@@ -23,6 +23,12 @@ const jsonRPCVersion = "2.0"
 // open indefinitely; past this point the pipe is closed to unblock the reader.
 var stdoutDrainTimeout = 5 * time.Second
 
+// stopGracePeriod is how long a stopping ACP child's process group has, after
+// SIGTERM, to exit before the leader is killed. Harnesses use it to tear down
+// work they detached into separate sessions (shell tool commands, browsers),
+// which a process-group SIGKILL cannot reach.
+var stopGracePeriod = 3 * time.Second
+
 // Config describes an ACP-speaking child process. Stderr is copied verbatim to
 // Stderr; it is never mixed into the newline-delimited protocol stream.
 type Config struct {
@@ -108,6 +114,9 @@ func Start(ctx context.Context, cfg Config) (*Transport, error) {
 	childCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(childCtx, cfg.Command, cfg.Args...)
 	cmd.Dir, cmd.Env = cfg.Dir, cfg.Env
+	configureProcessGroup(cmd)
+	cmd.Cancel = func() error { return terminateGroup(cmd) }
+	cmd.WaitDelay = stopGracePeriod
 	if !nilWriter(cfg.Stderr) {
 		cmd.Stderr = cfg.Stderr
 	}
@@ -344,6 +353,13 @@ func (t *Transport) report(err error) {
 
 func (t *Transport) reap() {
 	err := t.cmd.Wait()
+	// The leader is gone, but descendants that stayed in its process group
+	// (MCP servers, npx wrappers) may not have noticed. Leaving them would
+	// orphan them under the service manager for the daemon's lifetime.
+	if kerr := killGroup(t.cmd); kerr != nil {
+		slog.Warn("acp: kill leftover process group failed", "pid", t.cmd.Process.Pid, "error", kerr)
+	}
+	slog.Debug("acp: child reaped", "pid", t.cmd.Process.Pid, "error", err)
 	select {
 	case <-t.readDone:
 	case <-time.After(stdoutDrainTimeout):

@@ -23,6 +23,9 @@ ExecStart=%h/Projects/tandem/start-dev-server.sh
 # Deferred redeploys intentionally exit cleanly after all active turns finish.
 Restart=always
 RestartSec=5
+# One agent's runaway command hitting the memory limit must not take the
+# daemon, and every other session, down with it: kill only the offender.
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target

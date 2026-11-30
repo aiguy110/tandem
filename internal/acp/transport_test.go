@@ -29,6 +29,12 @@ func TestHelperProcess(t *testing.T) {
 	if mode == "stderr" {
 		fmt.Fprint(os.Stderr, "agent diagnostic\n")
 	}
+	if mode == "grandchild" || mode == "grandchild-exit" {
+		startGrandchild()
+		if mode == "grandchild-exit" {
+			return
+		}
+	}
 
 	s := bufio.NewScanner(os.Stdin)
 	var held json.RawMessage

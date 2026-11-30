@@ -939,6 +939,9 @@ Environment=TANDEM_HOME=%s
 Environment=PATH=%s
 Restart=always
 RestartSec=5
+# One agent's runaway command hitting the memory limit must not take the
+# daemon, and every other session, down with it: kill only the offender.
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target
