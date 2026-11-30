@@ -1205,3 +1205,37 @@ func TestMarkReadPublishesMonotonicMarkerInSummaries(t *testing.T) {
 		t.Fatal("MarkRead accepted an unknown session")
 	}
 }
+
+// A listing whose deadline expires must keep each session's last known git
+// state rather than flickering it to "unknown".
+func TestSummariesKeepLastKnownGitStateWhenDeadlineExpires(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	r, _, _ := setup(t, &fakeFactory{})
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	s, err := r.Spawn(context.Background(), existing(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := r.Summaries(context.Background())
+	if len(first) != 1 || first[0].Workspace.GitState != "synced" {
+		t.Fatalf("initial summaries=%+v", first)
+	}
+	// Age the cached entry so the next listing re-queries git, then give it an
+	// already-expired deadline.
+	r.gitCache.mu.Lock()
+	e := r.gitCache.entries[s.ID]
+	e.at = time.Now().Add(-time.Hour)
+	r.gitCache.entries[s.ID] = e
+	r.gitCache.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got := r.Summaries(ctx)
+	if len(got) != 1 || got[0].Workspace.GitState != "synced" {
+		t.Fatalf("expired-deadline summaries=%+v", got)
+	}
+}

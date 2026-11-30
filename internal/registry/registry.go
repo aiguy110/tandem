@@ -117,6 +117,8 @@ type Registry struct {
 	instMu           sync.Mutex
 	browserInstances map[string]*browserInstanceList
 	defaultSources   map[string]*browser.Instance
+	// gitCache holds each session's last computed rail git state.
+	gitCache gitStateCache
 }
 
 type restoringAgent struct {
@@ -562,13 +564,21 @@ func (r *Registry) Summaries(ctx context.Context) []Summary {
 		restoring = append(restoring, pending)
 	}
 	r.mu.RUnlock()
+	reqs := make([]gitStateRequest, 0, len(items)+len(restoring))
+	for _, item := range items {
+		reqs = append(reqs, gitStateRequest{id: item.s.ID, cwd: item.cwd, ws: item.s.Spec.Workspace})
+	}
+	for _, pending := range restoring {
+		reqs = append(reqs, gitStateRequest{id: pending.rec.ID, cwd: pending.rec.CWD, ws: pending.spec.Workspace})
+	}
+	states := r.gitStates(ctx, reqs)
 	out := make([]Summary, 0, len(items)+len(restoring))
 	for _, item := range items {
 		s := item.s
-		out = append(out, r.summary(ctx, s.ID, s.DisplayName(), s.Spec, item.cwd, s.Status(), len(s.PendingApprovals()), s.ControlMode()))
+		out = append(out, r.summary(s.ID, s.DisplayName(), s.Spec, item.cwd, states[s.ID], s.Status(), len(s.PendingApprovals()), s.ControlMode()))
 	}
 	for _, pending := range restoring {
-		out = append(out, r.summary(ctx, pending.rec.ID, pending.rec.Name, pending.spec, pending.rec.CWD, session.Status(pending.rec.Status), 0, "transcript"))
+		out = append(out, r.summary(pending.rec.ID, pending.rec.Name, pending.spec, pending.rec.CWD, states[pending.rec.ID], session.Status(pending.rec.Status), 0, "transcript"))
 	}
 	r.mu.RLock()
 	sort.Slice(out, func(i, j int) bool { return railLess(r.ranks, out[i].ID, out[j].ID) })
@@ -576,14 +586,8 @@ func (r *Registry) Summaries(ctx context.Context) []Summary {
 	return out
 }
 
-func (r *Registry) summary(ctx context.Context, id, name string, spec agentadapter.Spec, cwd string, status session.Status, pendingApprovals int, controlMode string) Summary {
+func (r *Registry) summary(id, name string, spec agentadapter.Spec, cwd string, state workspace.GitState, status session.Status, pendingApprovals int, controlMode string) Summary {
 	ws := spec.Workspace
-	state, err := r.workspace.GitState(ctx, cwd, ws)
-	if err != nil {
-		// Do not let a failed git query leave the client displaying the last
-		// known state as if it were still authoritative.
-		state.Status = "unknown"
-	}
 	repoPath, repo, branch := ws.Repo, filepath.Base(ws.Repo), ws.Branch
 	if ws.Kind == workspace.KindExisting {
 		repoPath, repo, branch = ws.CWD, filepath.Base(ws.CWD), ""
