@@ -1295,13 +1295,18 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		}
 		copyJSONField(ev, "rawInput", u["rawInput"])
 		copyJSONField(ev, "toolKind", u["kind"])
+		terminalID := terminalIDFromToolContent(u["content"])
 		a.mu.Lock()
 		fileCandidate := a.toolFiles[id]
-		terminalID := a.toolTerminals[id]
+		if terminalID == "" {
+			terminalID = a.toolTerminals[id]
+		}
 		if status != "" && status != "pending" && status != "running" {
 			delete(a.liveTools, id)
 			delete(a.toolFiles, id)
 			delete(a.toolTerminals, id)
+		} else if terminalID != "" {
+			a.toolTerminals[id] = terminalID
 		}
 		a.mu.Unlock()
 		if terminalID != "" {

@@ -582,20 +582,22 @@ describe('TranscriptPane voice rendering', () => {
     expect(view.container.querySelector('.tool-terminal-output')?.textContent).toBe('On branch main');
   });
 
-  it('streams ACP terminal output into its running tool card', async () => {
+  it('folds early terminal output into its tool card when a progress update links it', async () => {
     const withTool = agent();
     withTool.events = [
       {
         seq: 1,
         event: {
-          kind: 'tool_call', id: 'bash-1', title: 'Bash', status: 'running', toolKind: 'execute',
-          rawInput: { command: 'while true; do date; done' }, terminalId: 'terminal-1',
+          kind: 'tool_call', id: 'bash-1', title: 'Bash', status: 'pending', toolKind: 'execute',
+          rawInput: { command: 'git branch --show-current' },
         },
       },
       { seq: 2, event: { kind: 'terminal_output', termId: 'terminal-1', chunk: 'first output line\n', truncated: false } },
-      { seq: 3, event: { kind: 'terminal_output', termId: 'terminal-1', chunk: 'second output line\n', truncated: false } },
+      { seq: 3, event: { kind: 'tool_call_update', id: 'bash-1', status: 'running', terminalId: 'terminal-1' } },
+      { seq: 4, event: { kind: 'terminal_output', termId: 'terminal-1', chunk: 'second output line\n', truncated: false } },
+      { seq: 5, event: { kind: 'tool_call_update', id: 'bash-1', status: 'done', content: 'first output line\nsecond output line\n' } },
     ];
-    withTool.lastSeq = 3;
+    withTool.lastSeq = 5;
     useStore.setState({
       ...initialState,
       sessions: { 'session-1': withTool }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },

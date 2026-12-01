@@ -785,6 +785,34 @@ func TestCompletedTerminalToolSnapshotsOutput(t *testing.T) {
 	}
 }
 
+func TestTerminalReferenceIntroducedByToolUpdate(t *testing.T) {
+	a := newUpdateAdapter(nil)
+	start := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"bash-1",` +
+		`"title":"git branch --show-current","kind":"execute","status":"pending"}}`
+	if err := a.handleUpdate(json.RawMessage(start)); err != nil {
+		t.Fatal(err)
+	}
+	waitEvent(t, a, "tool_call", nil)
+
+	progress := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1",` +
+		`"status":"in_progress","content":[{"type":"terminal","terminalId":"term_1"}]}}`
+	if err := a.handleUpdate(json.RawMessage(progress)); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitEvent(t, a, "tool_call_update", nil); got["terminalId"] != "term_1" {
+		t.Fatalf("progress update lost terminal reference: %#v", got)
+	}
+
+	done := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1",` +
+		`"status":"completed","content":[{"type":"content","content":{"type":"text","text":"branch-name\n"}}]}}`
+	if err := a.handleUpdate(json.RawMessage(done)); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitEvent(t, a, "tool_call_update", nil); got["terminalId"] != "term_1" || got["status"] != "done" {
+		t.Fatalf("completed update lost terminal association: %#v", got)
+	}
+}
+
 func TestCodexTerminalOutputMetaBecomesDurableTerminalEvents(t *testing.T) {
 	a := newUpdateAdapter(nil)
 	start := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"exec-1",` +
