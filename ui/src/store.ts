@@ -29,7 +29,9 @@ import type {
   BrowserDialog,
   BrowserInputWire,
   BrowserInstance,
+  BrowserInstanceGrant,
   BrowserInstanceSource,
+  BrowserWindowMode,
   BrowserPages,
   BrowserSnapshot,
   Channel,
@@ -82,6 +84,7 @@ export interface BrowserInstanceRequest {
   source: BrowserInstanceSource;
   reason: string;
   name?: string;
+  window?: BrowserWindowMode;
 }
 // Live state of one browser instance (from browser_state).
 export interface BrowserInstanceState {
@@ -96,6 +99,10 @@ export interface BrowserInstanceState {
   // The user chose to keep control despite agentWaiting; cleared once the
   // agent stops waiting so the next blocked call notifies again.
   waitDismissed?: boolean;
+  // 'native' while the browser is a real window on the daemon host's desktop.
+  window?: BrowserWindowMode;
+  // The daemon's host has a desktop a native window could open on.
+  nativeAvailable?: boolean;
 }
 
 // True when the agent is blocked on this browser and the user has not chosen
@@ -244,6 +251,8 @@ export interface SessionView {
   // Browser-local choice of which instance to watch; never redirects the agent.
   browserViewId: string;
   browserInstanceRequests: BrowserInstanceRequest[];
+  // Standing approvals: matching browser requests open without asking.
+  browserGrants: BrowserInstanceGrant[];
   takeovers: Takeover[];
   secretRequests: SecretRequest[];
   // Permission-mode + config-option (incl. model selector) state, from the last
@@ -547,7 +556,10 @@ interface StoreState {
   // Answers a JavaScript dialog in one of the session's browsers. Works
   // without holding control: a dialog blocks the agent and the human alike.
   answerBrowserDialog: (sessionId: string, browserId: string, targetId: string, accept: boolean, promptText?: string) => Promise<AckResult>;
-  resolveBrowserInstance: (sessionId: string, requestId: string, approve: boolean, savedProfileId?: string) => Promise<AckResult>;
+  resolveBrowserInstance: (sessionId: string, requestId: string, approve: boolean, savedProfileId?: string, always?: boolean) => Promise<AckResult>;
+  setBrowserWindow: (sessionId: string, browserId: string, window: BrowserWindowMode) => Promise<AckResult>;
+  // profileId '' is a fresh profile.
+  setBrowserGrant: (sessionId: string, profileId: string, enabled: boolean) => Promise<AckResult>;
 }
 
 // ---- ack correlation (spawn/close want structured results) ----
@@ -1198,7 +1210,7 @@ export const useStore = create<StoreState>((set, get, api) => {
           const takeoverHeld = msg.controlOwner === 'user' && ((previous?.takeoverHeld ?? false) || takeoverGrab);
           const agentWaiting = msg.controlOwner === 'user' && !!msg.agentWaiting;
           const waitDismissed = agentWaiting && !!previous?.agentWaiting && !!previous?.waitDismissed;
-          const browserStates = { ...a.browserStates, [browserId]: { active: msg.active, owner: msg.controlOwner, takeoverHeld, dialogs: msg.dialogs ?? [], agentWaiting, waitDismissed } };
+          const browserStates = { ...a.browserStates, [browserId]: { active: msg.active, owner: msg.controlOwner, takeoverHeld, dialogs: msg.dialogs ?? [], agentWaiting, waitDismissed, window: msg.window || undefined, nativeAvailable: !!msg.nativeAvailable } };
           return {
             sessions: {
               ...st.sessions,
@@ -1344,12 +1356,15 @@ export const useStore = create<StoreState>((set, get, api) => {
           const replayedSecrets: SecretRequest[] = [];
           const replayedInstanceRequests: BrowserInstanceRequest[] = [];
           let replayedInstances: BrowserInstance[] | null = null;
+          let replayedGrants: BrowserInstanceGrant[] | null = null;
           for (const entry of transcript) {
             const event = entry.event;
             if (event.kind === 'browser_instances') {
               replayedInstances = event.instances;
+            } else if (event.kind === 'browser_instance_grants') {
+              replayedGrants = event.grants ?? [];
             } else if (event.kind === 'browser_instance_request' && !replayedInstanceRequests.some((r) => r.requestId === event.requestId)) {
-              replayedInstanceRequests.push({ requestId: event.requestId, source: event.source, reason: event.reason, name: event.name });
+              replayedInstanceRequests.push({ requestId: event.requestId, source: event.source, reason: event.reason, name: event.name, window: event.window });
             } else if (event.kind === 'browser_instance_resolved') {
               const index = replayedInstanceRequests.findIndex((r) => r.requestId === event.requestId);
               if (index !== -1) replayedInstanceRequests.splice(index, 1);
@@ -1399,6 +1414,7 @@ export const useStore = create<StoreState>((set, get, api) => {
             takeovers: replayedTakeovers.filter((t) => !prev.browserStates[t.browserId ?? DEFAULT_BROWSER_ID]?.takeoverHeld),
             secretRequests: replayedSecrets,
             browserInstanceRequests: replayedInstanceRequests,
+            ...(replayedGrants ? { browserGrants: replayedGrants } : {}),
             ...(replayedInstances ? browserInstancesPatch(prev, replayedInstances) : {}),
             hasPty: prev.hasPty || msg.transcript.some((e) => e.event.kind === 'raw_pty'),
             shellExited,
@@ -2451,13 +2467,27 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAcks.set(corrId, resolve);
         client.send({ t: 'browser_dialog', sessionId, browserId, action: accept ? 'accept' : 'dismiss', event: { targetId, text: promptText }, corrId });
       }),
-    resolveBrowserInstance: (sessionId, requestId, approve, savedProfileId) =>
+    setBrowserWindow: (sessionId, browserId, window) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        // Switching relaunches the browser and reopens its pages.
+        const timer = setTimeout(() => { pendingAcks.delete(corrId); resolve({ error: 'Moving the browser timed out' }); }, 60000);
+        pendingAcks.set(corrId, (result) => { clearTimeout(timer); resolve(result); });
+        client.send({ t: 'set_browser_window', sessionId, browserId, window, corrId });
+      }),
+    setBrowserGrant: (sessionId, profileId, enabled) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, resolve);
+        client.send({ t: 'set_browser_grant', sessionId, snapshotId: profileId, enabled, corrId });
+      }),
+    resolveBrowserInstance: (sessionId, requestId, approve, savedProfileId, always) =>
       new Promise<AckResult>((resolve) => {
         const corrId = nextCorr();
         // Approval launches the browser before the daemon acknowledges.
         const timer = setTimeout(() => { pendingAcks.delete(corrId); resolve({ error: 'Opening the browser timed out' }); }, 60000);
         pendingAcks.set(corrId, (result) => { clearTimeout(timer); resolve(result); });
-        client.send({ t: 'resolve_browser_instance', sessionId, id: requestId, action: approve ? 'approve' : 'deny', ...(savedProfileId ? { snapshotId: savedProfileId } : {}), corrId });
+        client.send({ t: 'resolve_browser_instance', sessionId, id: requestId, action: approve ? 'approve' : 'deny', ...(savedProfileId ? { snapshotId: savedProfileId } : {}), ...(approve && always ? { always: true } : {}), corrId });
       }),
     nav: (dir) => {
       const previous = get().focusedId;
@@ -2559,6 +2589,7 @@ function shell(id: string): SessionView {
     browserStates: {},
     browserViewId: DEFAULT_BROWSER_ID,
     browserInstanceRequests: [],
+    browserGrants: [],
     takeovers: [],
     secretRequests: [],
     sessionConfig: null,
@@ -2641,9 +2672,10 @@ function applyEventToView(v: SessionView, event: WireEvent): void {
   if (event.kind === 'browser_instance_request') {
     v.status = 'blocked';
     if (!v.browserInstanceRequests.some((r) => r.requestId === event.requestId)) {
-      v.browserInstanceRequests = [...v.browserInstanceRequests, { requestId: event.requestId, source: event.source, reason: event.reason, name: event.name }];
+      v.browserInstanceRequests = [...v.browserInstanceRequests, { requestId: event.requestId, source: event.source, reason: event.reason, name: event.name, window: event.window }];
     }
   }
+  if (event.kind === 'browser_instance_grants') v.browserGrants = event.grants ?? [];
   if (event.kind === 'browser_instance_resolved') v.browserInstanceRequests = v.browserInstanceRequests.filter((r) => r.requestId !== event.requestId);
   if (event.kind === 'takeover_resolved') {
     v.takeovers = v.takeovers.filter((t) => t.reqId !== event.reqId);

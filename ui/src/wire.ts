@@ -174,8 +174,10 @@ export type SessionEvent =
   | { kind: 'takeover_request'; reqId: string; reason: string; browserId?: string }
   // Durable full list of the session's browser instances (newest wins).
   | { kind: 'browser_instances'; instances: BrowserInstance[] }
-  | { kind: 'browser_instance_request'; requestId: string; source: BrowserInstanceSource; reason: string; name?: string }
-  | { kind: 'browser_instance_resolved'; requestId: string; granted: boolean; browserId?: string }
+  | { kind: 'browser_instance_request'; requestId: string; source: BrowserInstanceSource; reason: string; name?: string; window?: BrowserWindowMode }
+  | { kind: 'browser_instance_resolved'; requestId: string; granted: boolean; browserId?: string; autoApproved?: boolean }
+  // Durable full list of the session's standing browser approvals (newest wins).
+  | { kind: 'browser_instance_grants'; grants: BrowserInstanceGrant[] }
   | { kind: 'takeover_resolved'; reqId: string }
   | { kind: 'secret_request'; requestId: string; service: string; reason: string; usage?: 'http' | 'file'; origin: string; path?: string; headerName: string }
   | { kind: 'secret_resolved'; requestId: string; granted: boolean }
@@ -505,6 +507,20 @@ export interface BrowserInstance {
   sourceProfileId?: string;
   sourceProfileName?: string;
   createdAt?: number;
+  // 'native' while shown as a real window on the daemon host's desktop.
+  window?: BrowserWindowMode;
+}
+
+// 'mirrored' browsers are shown through Tandem's screencast; 'native' ones
+// open as a real window on the desktop of the daemon's host.
+export type BrowserWindowMode = 'mirrored' | 'native';
+
+// A standing approval: the session's browser requests starting from this
+// saved profile (or a fresh profile, when profileId is empty) open unasked.
+export interface BrowserInstanceGrant {
+  profileId: string;
+  profileName?: string;
+  createdAt?: number;
 }
 
 export interface BrowserInstanceSource {
@@ -703,7 +719,12 @@ export type ClientMsg =
   | { t: 'dismiss_takeover'; sessionId: string; reqId: string; corrId?: string }
   // Answers a JavaScript dialog; event.text is the prompt reply.
   | { t: 'browser_dialog'; sessionId: string; browserId?: string; action: 'accept' | 'dismiss'; event: { targetId: string; text?: string }; corrId?: string }
-  | { t: 'resolve_browser_instance'; sessionId: string; id: string; action: 'approve' | 'deny'; snapshotId?: string; corrId?: string }
+  // always, on approve, also pre-approves later requests from the same profile.
+  | { t: 'resolve_browser_instance'; sessionId: string; id: string; action: 'approve' | 'deny'; snapshotId?: string; always?: boolean; corrId?: string }
+  // Moves a browser between Tandem's mirrored view and a native desktop window.
+  | { t: 'set_browser_window'; sessionId: string; browserId: string; window: BrowserWindowMode; corrId?: string }
+  // Adds (enabled) or removes a standing approval; snapshotId '' means fresh.
+  | { t: 'set_browser_grant'; sessionId: string; snapshotId: string; enabled: boolean; corrId?: string }
   | { t: 'restart_harness'; sessionId: string; corrId?: string }
   // Starts a new agent on a conversation-only fork of sessionId (workspace is
   // shared, not rolled back). seq anchors it to a user message; edit replaces
@@ -805,7 +826,7 @@ export type ServerMsg =
   | { t: 'automation'; corrId?: string; jobs?: AutomationJob[]; runs?: AutomationRun[]; error?: string }
   | { t: 'session_search'; corrId?: string; query?: string; results?: SessionSearchResult[]; error?: string }
   | { t: 'browser_frame'; sessionId: string; browserId?: string; dataB64: string; meta: { deviceWidth: number; deviceHeight: number; offsetTop: number; timestamp?: number } }
-  | { t: 'browser_state'; sessionId: string; browserId?: string; active: boolean; controlOwner: 'agent' | 'user'; dialogs?: BrowserDialog[]; agentWaiting?: boolean }
+  | { t: 'browser_state'; sessionId: string; browserId?: string; active: boolean; controlOwner: 'agent' | 'user'; dialogs?: BrowserDialog[]; agentWaiting?: boolean; window?: BrowserWindowMode | ''; nativeAvailable?: boolean }
   // A relayed reply carries the parent-namespaced sessionId and the leaf hostId.
   | { t: 'agent_links'; corrId?: string; sessionId: string; hostId?: string; links: AgentLink[]; listed: boolean; card?: string }
   | { t: 'messaging_state'; corrId?: string; hostId?: string; paused: boolean };

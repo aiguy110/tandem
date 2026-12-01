@@ -86,6 +86,7 @@ func (r *Registry) ListInstances(sessionID string) ([]browser.Instance, error) {
 	list := r.instanceList(sessionID)
 	if override := r.defaultSources[sessionID]; override != nil {
 		defaultInstance.SourceProfileID, defaultInstance.SourceProfileName = override.SourceProfileID, override.SourceProfileName
+		defaultInstance.Window = override.Window
 	}
 	return append([]browser.Instance{defaultInstance}, list.Instances...), nil
 }
@@ -140,13 +141,22 @@ func (r *Registry) ListSavedProfiles() ([]browser.SavedProfileInfo, error) {
 
 // OpenInstance launches an additional browser for a session. It must only be
 // called once a human approved the request; the caller enforces that.
-func (r *Registry) OpenInstance(ctx context.Context, sessionID, profileID, name string) (browser.Instance, error) {
+func (r *Registry) OpenInstance(ctx context.Context, sessionID, profileID, name, window string) (browser.Instance, error) {
 	s := r.Get(sessionID)
 	if s == nil {
 		return browser.Instance{}, fmt.Errorf("no such agent: %s", sessionID)
 	}
 	if r.browser == nil {
 		return browser.Instance{}, errors.New("browser subsystem disabled")
+	}
+	if window == browser.WindowMirrored {
+		window = ""
+	}
+	if !browser.ValidWindowMode(window) {
+		return browser.Instance{}, fmt.Errorf("window must be %q or %q", browser.WindowMirrored, browser.WindowNative)
+	}
+	if window == browser.WindowNative && !r.browser.NativeWindowAvailable() {
+		return browser.Instance{}, errors.New("this host has no desktop session to open a native browser window on")
 	}
 	var kind, ref, profileName string
 	if profileID != "" {
@@ -167,7 +177,7 @@ func (r *Registry) OpenInstance(ctx context.Context, sessionID, profileID, name 
 	instance := browser.Instance{
 		ID:              "b" + strconv.Itoa(list.Next),
 		SourceProfileID: profileID, SourceProfileName: profileName,
-		CreatedAt: time.Now().UnixMilli(),
+		CreatedAt: time.Now().UnixMilli(), Window: window,
 	}
 	list.Next++
 	instance.Name = uniqueInstanceName(list.Instances, firstNonEmpty(strings.TrimSpace(name), profileName, "Fresh browser"))
@@ -186,7 +196,7 @@ func (r *Registry) OpenInstance(ctx context.Context, sessionID, profileID, name 
 		_ = r.browser.Teardown(context.Background(), key)
 		return browser.Instance{}, fmt.Errorf("launch browser: %w", err)
 	}
-	slog.Info("browser instance opened", "session_id", sessionID, "browser_id", instance.ID, "saved_profile_id", profileID)
+	slog.Info("browser instance opened", "session_id", sessionID, "browser_id", instance.ID, "saved_profile_id", profileID, "window", firstNonEmpty(window, browser.WindowMirrored))
 	return instance, nil
 }
 
@@ -227,7 +237,11 @@ func (r *Registry) setInstanceSource(sessionID, browserID, profileID, profileNam
 	defer r.instMu.Unlock()
 	list := r.instanceList(sessionID)
 	if browserID == browser.DefaultBrowserID {
-		r.defaultSources[sessionID] = &browser.Instance{SourceProfileID: profileID, SourceProfileName: profileName}
+		window := ""
+		if prior := r.defaultSources[sessionID]; prior != nil {
+			window = prior.Window
+		}
+		r.defaultSources[sessionID] = &browser.Instance{SourceProfileID: profileID, SourceProfileName: profileName, Window: window}
 	} else {
 		for i := range list.Instances {
 			if list.Instances[i].ID == browserID {
@@ -238,6 +252,84 @@ func (r *Registry) setInstanceSource(sessionID, browserID, profileID, profileNam
 	r.persistInstancesLocked(sessionID, list)
 }
 
+// BrowserWindowNative is the broker's WindowMode hook: whether the browser
+// behind key should open as a native desktop window.
+func (r *Registry) BrowserWindowNative(key string) bool {
+	sessionID, browserID := browser.SplitInstanceKey(key)
+	if r.Get(sessionID) == nil {
+		return false
+	}
+	r.instMu.Lock()
+	defer r.instMu.Unlock()
+	list := r.instanceList(sessionID)
+	if browserID == browser.DefaultBrowserID {
+		override := r.defaultSources[sessionID]
+		return override != nil && override.Window == browser.WindowNative
+	}
+	for _, instance := range list.Instances {
+		if instance.ID == browserID {
+			return instance.Window == browser.WindowNative
+		}
+	}
+	return false
+}
+
+// SetBrowserWindow moves one browser of a session between a mirrored and a
+// native desktop window, relaunching it on its own profile if it is running.
+func (r *Registry) SetBrowserWindow(ctx context.Context, sessionID, browserID, window string) error {
+	if r.Get(sessionID) == nil {
+		return fmt.Errorf("no such agent: %s", sessionID)
+	}
+	if r.browser == nil {
+		return errors.New("browser subsystem disabled")
+	}
+	if browserID == "" {
+		browserID = browser.DefaultBrowserID
+	}
+	if window == browser.WindowMirrored {
+		window = ""
+	}
+	if !browser.ValidWindowMode(window) {
+		return fmt.Errorf("window must be %q or %q", browser.WindowMirrored, browser.WindowNative)
+	}
+	if !r.HasBrowserInstance(sessionID, browserID) {
+		return fmt.Errorf("no such browser instance: %s", browserID)
+	}
+	previous := r.setInstanceWindow(sessionID, browserID, window)
+	slog.Info("browser window change requested", "session_id", sessionID, "browser_id", browserID, "window", firstNonEmpty(window, browser.WindowMirrored))
+	if err := r.browser.SwitchWindow(ctx, browser.InstanceKey(sessionID, browserID), window == browser.WindowNative); err != nil {
+		r.setInstanceWindow(sessionID, browserID, previous)
+		slog.Warn("browser window change failed", "session_id", sessionID, "browser_id", browserID, "error", err)
+		return err
+	}
+	return nil
+}
+
+// setInstanceWindow records a browser's window mode and returns the previous one.
+func (r *Registry) setInstanceWindow(sessionID, browserID, window string) string {
+	r.instMu.Lock()
+	defer r.instMu.Unlock()
+	list := r.instanceList(sessionID)
+	previous := ""
+	if browserID == browser.DefaultBrowserID {
+		override := r.defaultSources[sessionID]
+		if override == nil {
+			source := r.defaultInstance(sessionID)
+			override = &browser.Instance{SourceProfileID: source.SourceProfileID, SourceProfileName: source.SourceProfileName}
+			r.defaultSources[sessionID] = override
+		}
+		previous, override.Window = override.Window, window
+	} else {
+		for i := range list.Instances {
+			if list.Instances[i].ID == browserID {
+				previous, list.Instances[i].Window = list.Instances[i].Window, window
+			}
+		}
+	}
+	r.persistInstancesLocked(sessionID, list)
+	return previous
+}
+
 // teardownInstances ends every additional browser of a closing session.
 func (r *Registry) teardownInstances(ctx context.Context, sessionID string) {
 	r.instMu.Lock()
@@ -245,6 +337,7 @@ func (r *Registry) teardownInstances(ctx context.Context, sessionID string) {
 	instances := append([]browser.Instance(nil), list.Instances...)
 	delete(r.browserInstances, sessionID)
 	delete(r.defaultSources, sessionID)
+	delete(r.browserGrants, sessionID)
 	r.instMu.Unlock()
 	if r.browser == nil {
 		return
@@ -264,6 +357,7 @@ func (r *Registry) persistInstancesLocked(sessionID string, list *browserInstanc
 	defaultInstance := r.defaultInstance(sessionID)
 	if override := r.defaultSources[sessionID]; override != nil {
 		defaultInstance.SourceProfileID, defaultInstance.SourceProfileName = override.SourceProfileID, override.SourceProfileName
+		defaultInstance.Window = override.Window
 	}
 	payload, err := json.Marshal(browserInstanceList{Kind: BrowserInstancesEvent, Instances: append([]browser.Instance{defaultInstance}, list.Instances...), Next: list.Next})
 	if err != nil {

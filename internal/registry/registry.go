@@ -117,6 +117,9 @@ type Registry struct {
 	instMu           sync.Mutex
 	browserInstances map[string]*browserInstanceList
 	defaultSources   map[string]*browser.Instance
+	// browserGrants holds each session's standing browser-instance
+	// approvals (loaded lazily from the event log); guarded by instMu.
+	browserGrants map[string][]browser.InstanceGrant
 	// gitCache holds each session's last computed rail git state.
 	gitCache gitStateCache
 }
@@ -362,7 +365,7 @@ func New(o Options) (*Registry, error) {
 	if cap == 0 {
 		cap = 1000
 	}
-	return &Registry{store: o.Store, config: o.Config, workspace: o.Workspace, factory: o.Factory, browser: o.Browser, ring: cap, sessions: map[string]*session.Session{}, cwds: map[string]string{}, known: known, counter: max, handoffs: map[string]*sync.Mutex{}, restoring: map[string]restoringAgent{}, ranks: ranks, browserInstances: map[string]*browserInstanceList{}, defaultSources: map[string]*browser.Instance{}, onSession: o.OnSession, onAudioPreference: o.OnAudioPreference, onAudioFocus: o.OnAudioFocus}, nil
+	return &Registry{store: o.Store, config: o.Config, workspace: o.Workspace, factory: o.Factory, browser: o.Browser, ring: cap, sessions: map[string]*session.Session{}, cwds: map[string]string{}, known: known, counter: max, handoffs: map[string]*sync.Mutex{}, restoring: map[string]restoringAgent{}, ranks: ranks, browserInstances: map[string]*browserInstanceList{}, defaultSources: map[string]*browser.Instance{}, browserGrants: map[string][]browser.InstanceGrant{}, onSession: o.OnSession, onAudioPreference: o.OnAudioPreference, onAudioFocus: o.OnAudioFocus}, nil
 }
 
 // initialRailRanks loads persisted rail positions and places live sessions

@@ -162,6 +162,11 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 			return agents.AuthorizeBrowserKey(key)
 		},
+		// A browser's window mode (mirrored or native desktop window) is
+		// persisted with the session's instance list.
+		WindowMode: func(key string) bool {
+			return agents != nil && agents.BrowserWindowNative(key)
+		},
 		WatchDialogs: true,
 	})
 	if err = broker.Start(); err != nil {
@@ -261,12 +266,17 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	browserInstances := browser.NewInstanceRequests(browser.InstanceRequestOptions{
 		Token: token, Service: agents,
 		AgentExists: func(id string) bool { return agents.Get(id) != nil },
+		AutoApprove: agents.AutoApproveBrowser,
+		Grant: func(sessionID, profileID string) error {
+			return agents.SetBrowserGrant(sessionID, profileID, true)
+		},
+		NativeAvailable: func() bool { return broker != nil && broker.NativeWindowAvailable() },
 		OnRequest: func(req browser.InstanceRequest) {
-			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "browser_instance_request", "requestId": req.RequestID, "source": req.Source, "reason": req.Reason, "name": req.Name})
+			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "browser_instance_request", "requestId": req.RequestID, "source": req.Source, "reason": req.Reason, "name": req.Name, "window": req.Window})
 			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "status", "status": "blocked"})
 		},
-		OnResolved: func(sessionID, requestID string, granted bool, browserID string) {
-			pushAgentEvent(agents, sessionID, map[string]any{"kind": "browser_instance_resolved", "requestId": requestID, "granted": granted, "browserId": browserID})
+		OnResolved: func(sessionID, requestID string, granted bool, browserID string, auto bool) {
+			pushAgentEvent(agents, sessionID, map[string]any{"kind": "browser_instance_resolved", "requestId": requestID, "granted": granted, "browserId": browserID, "autoApproved": auto})
 			if s := agents.Get(sessionID); s != nil && s.ActiveTurn() {
 				pushAgentEvent(agents, sessionID, map[string]any{"kind": "status", "status": "working"})
 			}
@@ -630,8 +640,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		slog.Info("browser takeover dismissed by user", "session", sessionID, "reqId", reqID, "was_live", takeovers.Dismiss(sessionID, reqID))
 		takeoverReconcile.resolve(sessionID, reqID)
 		return nil
-	}, ResolveBrowserInstance: func(resolveCtx context.Context, sessionID, requestID string, granted bool, savedProfileID string) error {
-		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID)
+	}, ResolveBrowserInstance: func(resolveCtx context.Context, sessionID, requestID string, granted bool, savedProfileID string, always bool) error {
+		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
 	}, History: historyLifecycle, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction, AgentDistributions: agentUpdateService.Catalog, InstallAgentDistribution: agentUpdateService.InstallVersion,
 		ACPForkRebaseProfile: rebaseProfile,

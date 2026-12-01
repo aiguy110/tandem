@@ -50,6 +50,9 @@ type Instance struct {
 	SourceProfileID   string `json:"sourceProfileId,omitempty"`
 	SourceProfileName string `json:"sourceProfileName,omitempty"`
 	CreatedAt         int64  `json:"createdAt,omitempty"`
+	// Window is "native" for a browser shown as a real desktop window on the
+	// daemon's host; empty means mirrored through the screencast.
+	Window string `json:"window,omitempty"`
 }
 
 // SavedProfileInfo is the agent-visible description of a saved browser
@@ -61,4 +64,13 @@ type SavedProfileInfo struct {
 	// Compatible is false when the profile was captured by a different browser
 	// driver and cannot be restored here.
 	Compatible bool `json:"compatible"`
+}
+
+// InstanceGrant is a standing approval, for one agent session, of browser
+// instance requests that start from one saved profile (or a fresh profile
+// when ProfileID is empty). Matching requests open without asking the human.
+type InstanceGrant struct {
+	ProfileID   string `json:"profileId"`
+	ProfileName string `json:"profileName,omitempty"`
+	CreatedAt   int64  `json:"createdAt,omitempty"`
 }

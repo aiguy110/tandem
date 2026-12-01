@@ -105,10 +105,27 @@ var basicPasswordStoreArgs = []string{"--password-store=basic"}
 // userAgent is non-empty it overrides the browser's default (used in headless
 // mode to hide the "HeadlessChrome" product token).
 func localLaunchArgs(port int, profile string, headless bool, userAgent string) []string {
-	args := []string{"--disable-gpu", "--disable-dev-shm-usage",
+	return launchArgs(port, profile, headless, userAgent, "")
+}
+
+// nativeLaunchArgs builds the command line for a browser shown as a real
+// window on the user's desktop. It keeps the GPU (the point of a native window
+// is judging animation and rendering at full frame rate) and lets the window
+// manager place the window. ozone is "wayland" or "x11".
+func nativeLaunchArgs(port int, profile, ozone string) []string {
+	return launchArgs(port, profile, false, "", ozone)
+}
+
+func launchArgs(port int, profile string, headless bool, userAgent, nativeOzone string) []string {
+	args := []string{"--disable-dev-shm-usage",
 		fmt.Sprintf("--remote-debugging-port=%d", port), "--user-data-dir=" + profile,
-		"--no-first-run", "--no-default-browser-check", "--window-size=1280,800", "--window-position=0,0"}
-	if headless {
+		"--no-first-run", "--no-default-browser-check", "--window-size=1280,800"}
+	if nativeOzone == "" {
+		args = append([]string{"--disable-gpu"}, append(args, "--window-position=0,0")...)
+	}
+	if nativeOzone != "" {
+		args = append(args, "--ozone-platform="+nativeOzone)
+	} else if headless {
 		args = append([]string{"--headless=new"}, args...)
 	} else {
 		// Headful runs target the private Xvfb display; without this Chrome's
@@ -170,6 +187,37 @@ func xvfbEnv(environ []string, display string) []string {
 		env = append(env, kv)
 	}
 	return append(env, "DISPLAY="+display, "XDG_SESSION_TYPE=x11")
+}
+
+// desktopOzone reports how a native browser window can reach the user's
+// desktop session from environ: "wayland", "x11", or "" when the daemon has
+// no desktop (a server, a container, an SSH-only host).
+func desktopOzone(environ []string) string {
+	var wayland, display, runtimeDir string
+	for _, kv := range environ {
+		key, value, _ := strings.Cut(kv, "=")
+		switch key {
+		case "WAYLAND_DISPLAY":
+			wayland = value
+		case "DISPLAY":
+			display = value
+		case "XDG_RUNTIME_DIR":
+			runtimeDir = value
+		}
+	}
+	if wayland != "" {
+		socket := wayland
+		if !filepath.IsAbs(socket) && runtimeDir != "" {
+			socket = filepath.Join(runtimeDir, socket)
+		}
+		if info, err := os.Stat(socket); err == nil && info.Mode()&os.ModeSocket != 0 {
+			return "wayland"
+		}
+	}
+	if display != "" {
+		return "x11"
+	}
+	return ""
 }
 
 // startXvfb launches a private virtual X server so Chrome can run headful
@@ -241,13 +289,18 @@ type LocalDriver struct {
 	mu      sync.Mutex
 	handles map[string]*localHandle
 	seeds   map[string]string // sessionID -> snapshot dir to copy in before first launch
+	// native marks browsers to open as real windows on the user's desktop
+	// instead of a private Xvfb display. It survives relaunches.
+	native map[string]bool
+	// environ is the process environment; tests replace it.
+	environ func() []string
 }
 
 func NewLocalDriver(cfg LocalConfig) *LocalDriver {
 	if cfg.LaunchTimeout == 0 {
 		cfg.LaunchTimeout = 20 * time.Second
 	}
-	return &LocalDriver{cfg: cfg, handles: make(map[string]*localHandle), seeds: make(map[string]string)}
+	return &LocalDriver{cfg: cfg, handles: make(map[string]*localHandle), seeds: make(map[string]string), native: make(map[string]bool), environ: os.Environ}
 }
 
 // ProfileDir is the on-disk user-data-dir Chromium uses for an agent, whether or
@@ -312,28 +365,47 @@ func (d *LocalDriver) Provision(ctx context.Context, id string) (ProvisionResult
 			}
 		}
 	}
-	xvfb, display, xerr := startXvfb(ctx)
-	headless := xerr != nil
-	var ua string
-	if headless {
-		ua = headfulUserAgent(exe)
-		slog.Warn("browser: Xvfb unavailable, falling back to headless chromium", "session_id", id, "error", xerr)
+	var (
+		xvfb     *exec.Cmd
+		display  string
+		headless bool
+		args     []string
+		env      []string
+	)
+	ozone := ""
+	if d.native[id] {
+		if ozone = desktopOzone(d.environ()); ozone == "" {
+			slog.Warn("browser: native window requested but this host has no desktop session; using the mirrored browser", "session_id", id)
+		}
+	}
+	if ozone != "" {
+		args, env = nativeLaunchArgs(port, profile, ozone), d.environ()
+	} else {
+		var xerr error
+		xvfb, display, xerr = startXvfb(ctx)
+		headless = xerr != nil
+		var ua string
+		if headless {
+			ua = headfulUserAgent(exe)
+			slog.Warn("browser: Xvfb unavailable, falling back to headless chromium", "session_id", id, "error", xerr)
+		}
+		args = localLaunchArgs(port, profile, headless, ua)
+		if display != "" {
+			env = xvfbEnv(d.environ(), display)
+		}
 	}
 	killXvfb := func() {
 		if xvfb != nil {
 			_ = xvfb.Process.Kill()
 		}
 	}
-	args := localLaunchArgs(port, profile, headless, ua)
 	cmd := exec.Command(exe, args...)
-	if display != "" {
-		cmd.Env = xvfbEnv(os.Environ(), display)
-	}
+	cmd.Env = env
 	if err := cmd.Start(); err != nil {
 		killXvfb()
 		return ProvisionResult{}, fmt.Errorf("launch chromium: %w", err)
 	}
-	slog.Info("browser: launched local chromium", "session_id", id, "pid", cmd.Process.Pid, "executable", exe, "headless", headless, "display", display, "cdp_port", port)
+	slog.Info("browser: launched local chromium", "session_id", id, "pid", cmd.Process.Pid, "executable", exe, "headless", headless, "display", display, "native_window", ozone, "cdp_port", port)
 	done := make(chan error, 1)
 	exited := make(chan struct{})
 	go func() {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestInstanceKeyRoundTrip(t *testing.T) {
@@ -87,7 +88,10 @@ func TestBrokerSessionStateCoversEveryInstance(t *testing.T) {
 }
 
 type fakeInstanceService struct {
-	opened []string
+	mu      sync.Mutex
+	opened  []string
+	windows []string
+	fail    error
 }
 
 func (f *fakeInstanceService) ListInstances(string) ([]Instance, error) {
@@ -96,9 +100,15 @@ func (f *fakeInstanceService) ListInstances(string) ([]Instance, error) {
 func (f *fakeInstanceService) ListSavedProfiles() ([]SavedProfileInfo, error) {
 	return []SavedProfileInfo{{ID: "snap-a", Name: "Work", Compatible: true}, {ID: "snap-old", Name: "Steel", Compatible: false}}, nil
 }
-func (f *fakeInstanceService) OpenInstance(_ context.Context, _, profileID, name string) (Instance, error) {
+func (f *fakeInstanceService) OpenInstance(_ context.Context, _, profileID, name, window string) (Instance, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return Instance{}, f.fail
+	}
 	f.opened = append(f.opened, profileID)
-	return Instance{ID: "b2", Name: name, SourceProfileID: profileID}, nil
+	f.windows = append(f.windows, window)
+	return Instance{ID: "b2", Name: name, SourceProfileID: profileID, Window: window}, nil
 }
 func (f *fakeInstanceService) CloseInstance(context.Context, string, string) error { return nil }
 
@@ -110,7 +120,7 @@ func TestInstanceRequestsRequireHumanApproval(t *testing.T) {
 		Token: "secret", Service: service,
 		AgentExists: func(id string) bool { return id == "s" },
 		OnRequest:   func(r InstanceRequest) { requested = append(requested, r) },
-		OnResolved:  func(_, _ string, granted bool, _ string) { resolved = append(resolved, granted) },
+		OnResolved:  func(_, _ string, granted bool, _ string, _ bool) { resolved = append(resolved, granted) },
 	})
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -134,10 +144,10 @@ func TestInstanceRequestsRequireHumanApproval(t *testing.T) {
 	if !strings.Contains(status.Body.String(), `"done":false`) || len(service.opened) != 0 {
 		t.Fatalf("instance opened before approval: %s", status.Body)
 	}
-	if _, err := q.Resolve(context.Background(), "s", registered.RequestID, true, "snap-other"); err == nil {
+	if _, err := q.Resolve(context.Background(), "s", registered.RequestID, true, "snap-other", false); err == nil {
 		t.Fatal("approval swapped in a different profile")
 	}
-	if _, err := q.Resolve(context.Background(), "s", registered.RequestID, true, ""); err != nil {
+	if _, err := q.Resolve(context.Background(), "s", registered.RequestID, true, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if len(service.opened) != 1 || service.opened[0] != "snap-a" || len(resolved) != 1 || !resolved[0] {
@@ -147,13 +157,13 @@ func TestInstanceRequestsRequireHumanApproval(t *testing.T) {
 	if !strings.Contains(status.Body.String(), `"id":"b2"`) {
 		t.Fatalf("status lacks instance: %s", status.Body)
 	}
-	if _, err := q.Resolve(context.Background(), "s", registered.RequestID, false, ""); err == nil {
+	if _, err := q.Resolve(context.Background(), "s", registered.RequestID, false, "", false); err == nil {
 		t.Fatal("resolved request twice")
 	}
 
 	w = do(http.MethodPost, InstanceRequestsPath+"/request", `{"sessionId":"s","source":{"kind":"user_choice"},"reason":"any"}`)
 	_ = json.Unmarshal(w.Body.Bytes(), &registered)
-	if _, err := q.Resolve(context.Background(), "s", registered.RequestID, false, ""); err != nil {
+	if _, err := q.Resolve(context.Background(), "s", registered.RequestID, false, "", false); err != nil {
 		t.Fatal(err)
 	}
 	status = do(http.MethodGet, InstanceRequestsPath+"/status?sessionId=s&requestId="+registered.RequestID, "")
@@ -165,5 +175,106 @@ func TestInstanceRequestsRequireHumanApproval(t *testing.T) {
 	q.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, InstanceRequestsPath+"?sessionId=s", nil))
 	if unauthorized.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated list = %d", unauthorized.Code)
+	}
+}
+
+func TestInstanceRequestsAutoApproveAndAlways(t *testing.T) {
+	service := &fakeInstanceService{}
+	var mu sync.Mutex
+	var requested []InstanceRequest
+	var autoResolved []bool
+	var granted []string
+	native := false
+	q := NewInstanceRequests(InstanceRequestOptions{
+		Token: "secret", Service: service,
+		AgentExists: func(id string) bool { return id == "s" },
+		OnRequest: func(r InstanceRequest) {
+			mu.Lock()
+			defer mu.Unlock()
+			requested = append(requested, r)
+		},
+		OnResolved: func(_, _ string, _ bool, _ string, auto bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			autoResolved = append(autoResolved, auto)
+		},
+		AutoApprove: func(_ string, source InstanceSource) (string, bool) {
+			return "", source.Kind == SourceFresh
+		},
+		Grant: func(_, profileID string) error {
+			granted = append(granted, profileID)
+			return nil
+		},
+		NativeAvailable: func() bool { return native },
+	})
+	post := func(body string) (int, string) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, InstanceRequestsPath+"/request", bytes.NewBufferString(body))
+		r.Header.Set("Authorization", "Bearer secret")
+		q.ServeHTTP(w, r)
+		var registered struct {
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &registered)
+		return w.Code, registered.RequestID
+	}
+	waitDone := func(id string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for q.Pending(id) {
+			if time.Now().After(deadline) {
+				t.Fatal("auto-approved request never resolved")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	if code, _ := post(`{"sessionId":"s","source":{"kind":"fresh"},"reason":"r","window":"native"}`); code != http.StatusBadRequest {
+		t.Fatalf("native window accepted without a desktop: %d", code)
+	}
+	native = true
+	_, id := post(`{"sessionId":"s","source":{"kind":"fresh"},"reason":"r","window":"native"}`)
+	waitDone(id)
+	mu.Lock()
+	if len(requested) != 0 || len(autoResolved) != 1 || !autoResolved[0] {
+		t.Fatalf("auto-approval asked the human: requested=%+v resolved=%v", requested, autoResolved)
+	}
+	mu.Unlock()
+	service.mu.Lock()
+	if len(service.windows) != 1 || service.windows[0] != WindowNative {
+		t.Fatalf("window mode not passed through: %v", service.windows)
+	}
+	service.fail = errors.New("chromium exploded")
+	service.mu.Unlock()
+
+	// A failed auto-launch falls back to the human.
+	_, id = post(`{"sessionId":"s","source":{"kind":"fresh"},"reason":"r"}`)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		n := len(requested)
+		mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("failed auto-approval never reached the human")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !q.Pending(id) || requested[0].AutoApproved {
+		t.Fatalf("fallback request = %+v pending=%v", requested[0], q.Pending(id))
+	}
+	service.mu.Lock()
+	service.fail = nil
+	service.mu.Unlock()
+
+	// "Always" on a human approval records a grant for the opened profile.
+	_, id = post(`{"sessionId":"s","source":{"kind":"user_choice"},"reason":"r"}`)
+	if _, err := q.Resolve(context.Background(), "s", id, true, "snap-a", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(granted) != 1 || granted[0] != "snap-a" {
+		t.Fatalf("always did not grant the chosen profile: %v", granted)
 	}
 }

@@ -393,6 +393,42 @@ act on the viewed instance. Browser commands (`browser_control`, `browser_input`
 `browser_pages`, `browser_select_page`, `restart_browser`, `capture_snapshot`) accept an
 optional `browserId`; `browser_state` and `browser_frame` carry one.
 
+### Native desktop windows
+
+A local-driver browser can run as a real window on the desktop of the machine running the
+daemon instead of on its private Xvfb display. This is for work the screencast cannot judge,
+such as animations, transitions and video at full frame rate. Native browsers keep the GPU
+(mirrored ones run with `--disable-gpu`) and use the desktop's Wayland or X11 session.
+
+- Agents ask with `browser_request_instance(..., window: "native")`. The request fails fast
+  when the host has no desktop session.
+- In the Browser pane, **Open on desktop** and **Back into Tandem** (`set_browser_window`)
+  move the viewed browser between modes. A running browser is stopped with SIGTERM, which
+  flushes its profile, then relaunched on the same profile. Logins and site data carry over,
+  and its open pages are reopened.
+- The mode is stored on the instance (`Instance.window` in the `browser_instances` event).
+  The broker's `WindowMode` hook applies it at every launch, so it survives restarts.
+- `browser_state` reports `window` and `nativeAvailable`. A host without a desktop never
+  offers the toggle, and a stored native mode falls back to mirrored there.
+- The screencast keeps running as a mirror. Input typed directly into the native window
+  bypasses the control token, because the broker can only gate input that arrives over CDP.
+
+### Standing approvals (auto-approve)
+
+A session can pre-approve browser-instance requests that start from a given saved profile,
+or from a fresh profile (`profileId: ""`). The human adds one with **Always allow** on a
+request card (`resolve_browser_instance` with `always: true`) or from the Browser pane's
+**Auto-approve** menu (`set_browser_grant`).
+
+Matching requests open without a card. A `fresh` or `saved_profile` request needs a grant
+for exactly that source. A `user_choice` request is answered only when the session has
+exactly one grant. A grant stops applying while the session has 6 or more additional
+browsers open, and such requests go back to the human. If an auto-approved browser fails
+to launch, the request also falls back to the human.
+
+Grants are per session and durable: each change appends a `browser_instance_grants` event
+holding the full list, and the newest one wins. Window mode is not part of a grant.
+
 ## Deferred
 
 - **VNC/desktop fallback** for OS-level needs (native file pickers, dialogs, extensions,

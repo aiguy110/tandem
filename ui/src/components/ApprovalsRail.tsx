@@ -312,10 +312,10 @@ function BrowserRequestCard({ sessionId, request, agentName }: { sessionId: stri
     if (!userChoice) return;
     void listSnapshots(hostId).then(setProfiles).catch(() => setProfiles([]));
   }, [userChoice, hostId, listSnapshots]);
-  const decide = async (approve: boolean) => {
+  const decide = async (approve: boolean, always = false) => {
     setBusy(true);
     setError('');
-    const result = await resolveBrowserInstance(sessionId, request.requestId, approve, approve && userChoice ? choice : undefined);
+    const result = await resolveBrowserInstance(sessionId, request.requestId, approve, approve && userChoice ? choice : undefined, always);
     if (result.error) {
       setError(result.error);
       setBusy(false);
@@ -326,10 +326,18 @@ function BrowserRequestCard({ sessionId, request, agentName }: { sessionId: stri
     : request.source.kind === 'fresh'
       ? <>wants a new browser with a fresh profile</>
       : <>wants a new browser — you choose its starting state</>;
+  const chosenName = userChoice ? (choice ? profiles?.find((p) => p.id === choice)?.name ?? 'this profile' : 'a fresh profile') : '';
+  // "Always" pre-approves this session's later requests that start from the
+  // same profile, so agents that open and close browsers often stop asking.
+  const alwaysTitle = request.source.kind === 'saved_profile'
+    ? `Open this and pre-approve ${agentName}'s later browser requests from “${request.source.profileName ?? request.source.profileId}”`
+    : request.source.kind === 'fresh'
+      ? `Open this and pre-approve ${agentName}'s later fresh-profile browser requests`
+      : `Open this and pre-approve ${agentName}'s later browser requests from ${chosenName}`;
   return (
     <div className="appr browser-request" onClick={(e) => e.stopPropagation()}>
       <div className="who"><span className="dot blocked" /> {agentName} · browser</div>
-      <div className="what">{what}{request.name ? <> (“{request.name}”)</> : null}</div>
+      <div className="what">{what}{request.name ? <> (“{request.name}”)</> : null}{request.window === 'native' ? <> as a <b>native window on your desktop</b></> : null}</div>
       <div className="notification-message">Agent-provided reason (untrusted): {request.reason}</div>
       {userChoice && (
         <select className="browser-request-profile" value={choice} disabled={busy} onChange={(e) => setChoice(e.target.value)} aria-label="Starting state">
@@ -343,6 +351,7 @@ function BrowserRequestCard({ sessionId, request, agentName }: { sessionId: stri
       {error && <div className="modal-err">{error}</div>}
       <div className="acts">
         <button className="btn-approve" disabled={busy} onClick={() => void decide(true)}>{busy ? 'Opening…' : 'Open browser'}</button>
+        <button className="btn-approve" disabled={busy} title={alwaysTitle} onClick={() => void decide(true, true)}>Always allow</button>
         <button className="btn-deny" disabled={busy} onClick={() => void decide(false)}>Deny</button>
       </div>
     </div>

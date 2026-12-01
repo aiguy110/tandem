@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -222,5 +223,43 @@ func TestHeadfulLaunchStaysOnXvfb(t *testing.T) {
 	want := []string{"HOME=/h", "DISPLAY=:7", "XDG_SESSION_TYPE=x11"}
 	if !slices.Equal(env, want) {
 		t.Fatalf("xvfbEnv = %v, want %v", env, want)
+	}
+}
+
+func TestNativeLaunchArgsKeepGPUAndTargetDesktop(t *testing.T) {
+	args := nativeLaunchArgs(9222, "/tmp/profile", "wayland")
+	for _, unwanted := range []string{"--disable-gpu", "--ozone-platform=x11", "--headless=new", "--window-position=0,0"} {
+		if slices.Contains(args, unwanted) {
+			t.Fatalf("native args contain %s: %v", unwanted, args)
+		}
+	}
+	if !slices.Contains(args, "--ozone-platform=wayland") || !slices.Contains(args, "--remote-debugging-port=9222") {
+		t.Fatalf("native args = %v", args)
+	}
+	if mirrored := localLaunchArgs(9222, "/tmp/profile", false, ""); !slices.Contains(mirrored, "--disable-gpu") {
+		t.Fatalf("mirrored args lost --disable-gpu: %v", mirrored)
+	}
+}
+
+func TestDesktopOzone(t *testing.T) {
+	dir := t.TempDir()
+	ln, err := net.Listen("unix", filepath.Join(dir, "wayland-9"))
+	if err != nil {
+		t.Skipf("unix sockets unavailable: %v", err)
+	}
+	defer ln.Close()
+	cases := []struct {
+		env  []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"XDG_RUNTIME_DIR=" + dir, "WAYLAND_DISPLAY=wayland-9"}, "wayland"},
+		{[]string{"XDG_RUNTIME_DIR=" + dir, "WAYLAND_DISPLAY=wayland-missing", "DISPLAY=:0"}, "x11"},
+		{[]string{"XDG_RUNTIME_DIR=" + dir, "WAYLAND_DISPLAY=wayland-missing"}, ""},
+	}
+	for _, c := range cases {
+		if got := desktopOzone(c.env); got != c.want {
+			t.Errorf("desktopOzone(%v) = %q, want %q", c.env, got, c.want)
+		}
 	}
 }

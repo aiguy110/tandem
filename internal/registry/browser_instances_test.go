@@ -55,14 +55,14 @@ func TestBrowserInstancesOpenPersistAndClose(t *testing.T) {
 	if err := r.AuthorizeBrowserKey(browser.InstanceKey(s.ID, "b2")); err == nil {
 		t.Fatal("unapproved instance authorized")
 	}
-	opened, err := r.OpenInstance(context.Background(), s.ID, "", "Docs")
+	opened, err := r.OpenInstance(context.Background(), s.ID, "", "Docs", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if opened.ID != "b2" || opened.Name != "Docs" || !driver.IsProvisioned(browser.InstanceKey(s.ID, "b2")) {
 		t.Fatalf("opened = %+v running=%v", opened, driver.running)
 	}
-	second, err := r.OpenInstance(context.Background(), s.ID, "", "Docs")
+	second, err := r.OpenInstance(context.Background(), s.ID, "", "Docs", "")
 	if err != nil || second.ID != "b3" || second.Name != "Docs (2)" {
 		t.Fatalf("second = %+v, %v", second, err)
 	}
@@ -83,7 +83,7 @@ func TestBrowserInstancesOpenPersistAndClose(t *testing.T) {
 	if r.HasBrowserInstance(s.ID, "b2") || driver.IsProvisioned(browser.InstanceKey(s.ID, "b2")) {
 		t.Fatal("closed instance still present")
 	}
-	third, err := r.OpenInstance(context.Background(), s.ID, "", "")
+	third, err := r.OpenInstance(context.Background(), s.ID, "", "", "")
 	if err != nil || third.ID != "b4" || third.Name != "Fresh browser" {
 		t.Fatalf("third = %+v, %v (IDs must not be reused)", third, err)
 	}

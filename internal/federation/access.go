@@ -217,6 +217,7 @@ var commandLevels = map[string]Level{
 	"grab":                      LevelOperate,
 	"release":                   LevelOperate,
 	"restart_browser":           LevelOperate,
+	"set_browser_window":        LevelOperate,
 	"restart_harness":           LevelOperate,
 	"browser_input":             LevelOperate,
 	"browser_dialog":            LevelOperate,

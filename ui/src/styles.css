@@ -1418,6 +1418,14 @@ body.dock-resizing .app { transition: none; }
 .owner-badge .browser-action-icon { width: 14px; height: 14px; }
 .browser-bar-message { max-width: 180px; overflow: hidden; text-overflow: ellipsis; color: var(--text-dim); font-size: var(--fs-xs); white-space: nowrap; }
 .snapshot-capture { display: inline-flex; align-items: center; gap: 6px; }
+.browser-grants { position: relative; }
+.browser-grants > summary { list-style: none; }
+.browser-grants > summary::-webkit-details-marker { display: none; }
+.browser-grants-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: 260px; display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface); box-shadow: 0 6px 18px rgba(0, 0, 0, .35); font-size: var(--fs-sm); }
+.browser-grant { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.browser-grant-add { display: flex; gap: 6px; }
+.browser-grant-add select { flex: 1; min-width: 0; height: 30px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font: inherit; }
+.browser-native-note { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 2; max-width: 80%; padding: 6px 10px; border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text-dim); font-size: var(--fs-xs); pointer-events: none; }
 .snapshot-capture input { width: 150px; height: 30px; padding: 0 9px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font: inherit; font-size: var(--fs-sm); }
 .snapshot-capture input:focus { border-color: var(--agent); outline: none; }
 .mobile-keyboard-btn { display: none; }

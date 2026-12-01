@@ -57,6 +57,8 @@ type Backend interface {
 	ListSnapshots() ([]store.BrowserSnapshot, error)
 	DeleteSnapshot(string) error
 	RestartBrowser(context.Context, string, string, string) error
+	SetBrowserWindow(ctx context.Context, sessionID, browserID, window string) error
+	SetBrowserGrant(sessionID, profileID string, allow bool) error
 	HasBrowserInstance(string, string) bool
 	CloseInstance(context.Context, string, string) error
 	RestartHarness(context.Context, string) error
@@ -86,7 +88,7 @@ type Options struct {
 	Browser        *browser.Broker
 	// ResolveBrowserInstance records the human's decision on an agent's
 	// request for an additional browser instance.
-	ResolveBrowserInstance func(ctx context.Context, sessionID, requestID string, granted bool, savedProfileID string) error
+	ResolveBrowserInstance func(ctx context.Context, sessionID, requestID string, granted bool, savedProfileID string, always bool) error
 	// DismissTakeover clears an agent's browser takeover request without the
 	// human taking the wheel, e.g. when the browser it referred to is gone.
 	DismissTakeover          func(sessionID, reqID string) error
@@ -467,20 +469,24 @@ type clientMessage struct {
 	Name              string                    `json:"name"`
 	ID                string                    `json:"id"`
 	SnapshotID        string                    `json:"snapshotId"`
-	BrowserID         string                    `json:"browserId"`
-	Project           string                    `json:"project"`
-	RepositoryID      string                    `json:"repositoryId"`
-	Enabled           bool                      `json:"enabled"`
-	Focused           bool                      `json:"focused"`
-	Seq               int64                     `json:"seq"`
-	Role              string                    `json:"role"`
-	Quote             string                    `json:"quote"`
-	Comment           string                    `json:"comment"`
-	Message           string                    `json:"message"`
-	Path              string                    `json:"path"`
-	PositionMs        int64                     `json:"positionMs"`
-	NotificationID    string                    `json:"notificationId"`
-	HostID            string                    `json:"hostId"`
+	// Always, on resolve_browser_instance approval, records a standing grant.
+	Always bool `json:"always,omitempty"`
+	// Window is a browser window mode: "mirrored" or "native".
+	Window         string `json:"window,omitempty"`
+	BrowserID      string `json:"browserId"`
+	Project        string `json:"project"`
+	RepositoryID   string `json:"repositoryId"`
+	Enabled        bool   `json:"enabled"`
+	Focused        bool   `json:"focused"`
+	Seq            int64  `json:"seq"`
+	Role           string `json:"role"`
+	Quote          string `json:"quote"`
+	Comment        string `json:"comment"`
+	Message        string `json:"message"`
+	Path           string `json:"path"`
+	PositionMs     int64  `json:"positionMs"`
+	NotificationID string `json:"notificationId"`
+	HostID         string `json:"hostId"`
 	// FederationOrigin is set only by this daemon's own federation bridge on
 	// a command it relays; see federation.OriginField.
 	FederationOrigin string `json:"federationOrigin,omitempty"`
@@ -630,7 +636,7 @@ func (c *connection) run() {
 			// Answered by the reader itself so the link probe measures the link,
 			// not whatever command happens to be running on this connection.
 			c.handle(m)
-		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff":
+		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window":
 			// Each may take seconds to minutes (download a release, relaunch a
 			// harness, walk a worktree) and nothing later on this connection
 			// depends on its completion, so it must not hold up the command queue.
@@ -2164,6 +2170,27 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		c.commandAck(m, m.SessionID)
+	case "set_browser_window":
+		if _, ok := c.requireSession(m); !ok {
+			return
+		}
+		// A running browser relaunches on its profile and reopens its pages.
+		ctx, cancel := context.WithTimeout(c.ctx, 45*time.Second)
+		defer cancel()
+		if err := c.server.opts.Registry.SetBrowserWindow(ctx, m.SessionID, browserIDOf(m), m.Window); err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.commandAck(m, m.SessionID)
+	case "set_browser_grant":
+		if _, ok := c.requireSession(m); !ok {
+			return
+		}
+		if err := c.server.opts.Registry.SetBrowserGrant(m.SessionID, m.SnapshotID, m.Enabled); err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.commandAck(m, m.SessionID)
 	case "close_browser_instance":
 		if _, ok := c.requireSession(m); !ok {
 			return
@@ -2205,7 +2232,7 @@ func (c *connection) handle(m clientMessage) {
 		// while on a cold profile copy.
 		ctx, cancel := context.WithTimeout(c.ctx, 45*time.Second)
 		defer cancel()
-		if err := c.server.opts.ResolveBrowserInstance(ctx, m.SessionID, m.ID, m.Action == "approve", m.SnapshotID); err != nil {
+		if err := c.server.opts.ResolveBrowserInstance(ctx, m.SessionID, m.ID, m.Action == "approve", m.SnapshotID, m.Always); err != nil {
 			c.commandError(m, err)
 			return
 		}
@@ -3258,7 +3285,7 @@ func (c *connection) subscribe(m clientMessage) {
 			if dialogs == nil {
 				dialogs = []browser.PendingDialog{}
 			}
-			c.send(map[string]any{"t": "browser_state", "sessionId": sess.ID, "browserId": browserID, "active": state.Active, "controlOwner": state.ControlOwner, "dialogs": dialogs, "agentWaiting": state.AgentWaiting})
+			c.send(map[string]any{"t": "browser_state", "sessionId": sess.ID, "browserId": browserID, "active": state.Active, "controlOwner": state.ControlOwner, "dialogs": dialogs, "agentWaiting": state.AgentWaiting, "window": state.Window, "nativeAvailable": state.NativeAvailable})
 		})
 		sub.mu.Lock()
 		active := sub.active.Load()

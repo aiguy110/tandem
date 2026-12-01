@@ -12,12 +12,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_BROWSER_ID, agentBlockedOn, useStore, type BrowserInstanceState, type Takeover } from '../../store';
 import { browserHub, type Frame } from '../../terminal/browserHub';
-import type { BrowserDialog, BrowserInputWire, BrowserInstance, BrowserPages } from '../../wire';
+import type { BrowserDialog, BrowserInputWire, BrowserInstance, BrowserInstanceGrant, BrowserPages } from '../../wire';
 
 const NO_TAKEOVERS: Takeover[] = [];
 const NO_DIALOGS: BrowserDialog[] = [];
 const NO_INSTANCES: BrowserInstance[] = [];
 const NO_STATES: Record<string, BrowserInstanceState> = {};
+const NO_GRANTS: BrowserInstanceGrant[] = [];
 
 // The page's own words for a dialog's two answers.
 function dialogChoices(type: string): { accept: string; dismiss?: string } {
@@ -97,6 +98,29 @@ export function BrowserPane() {
   const releaseBrowser = useStore((s) => s.releaseBrowser);
   const keepBrowserControl = useStore((s) => s.keepBrowserControl);
   const closeBrowserInstance = useStore((s) => s.closeBrowserInstance);
+  const setBrowserWindow = useStore((s) => s.setBrowserWindow);
+  const setBrowserGrant = useStore((s) => s.setBrowserGrant);
+  const grants = useStore((s) => s.sessions[sessionId]?.browserGrants ?? NO_GRANTS);
+  const viewedState = browserStates[viewId];
+  const native = viewedState?.window === 'native';
+  const nativeAvailable = !!viewedState?.nativeAvailable;
+  const [windowBusy, setWindowBusy] = useState(false);
+  const [windowMsg, setWindowMsg] = useState('');
+  const toggleNative = async () => {
+    if (windowBusy) return;
+    setWindowBusy(true);
+    setWindowMsg('');
+    const result = await setBrowserWindow(sessionId, viewId, native ? 'mirrored' : 'native');
+    setWindowMsg(result.error ?? '');
+    setWindowBusy(false);
+  };
+  const [grantPick, setGrantPick] = useState('');
+  const [grantMsg, setGrantMsg] = useState('');
+  const changeGrant = async (profileId: string, enabled: boolean) => {
+    setGrantMsg('');
+    const result = await setBrowserGrant(sessionId, profileId, enabled);
+    if (result.error) setGrantMsg(result.error);
+  };
   const takeovers = allTakeovers.filter((t) => (t.browserId ?? DEFAULT_BROWSER_ID) === viewId);
   const otherTakeover = allTakeovers.find((t) => (t.browserId ?? DEFAULT_BROWSER_ID) !== viewId);
   const viewed = instances.find((instance) => instance.id === viewId);
@@ -631,7 +655,7 @@ export function BrowserPane() {
             <BrowserIcon name={owner === 'user' ? 'user' : 'agent'} />
             {owner === 'user' ? 'You have control' : 'Agent has control'}
           </span>
-          {(restartMsg || snapMsg || navMsg) && <span role="status" className="browser-bar-message" title={restartMsg || snapMsg || navMsg}>{restartMsg || snapMsg || navMsg}</span>}
+          {(restartMsg || snapMsg || navMsg || windowMsg) && <span role="status" className="browser-bar-message" title={restartMsg || snapMsg || navMsg || windowMsg}>{restartMsg || snapMsg || navMsg || windowMsg}</span>}
         </div>
 
         <div className="browser-seed-group">
@@ -654,6 +678,38 @@ export function BrowserPane() {
               <BrowserIcon name="keyboard" />
             </button>
           )}
+          {(nativeAvailable || native) && (
+            <button className="browser-action-btn" disabled={windowBusy}
+              title={native
+                ? 'Relaunch this browser inside Tandem’s mirrored view (logins and open pages carry over)'
+                : 'Relaunch this browser as a real window on the desktop of the machine running this session, for full-frame-rate viewing (logins and open pages carry over)'}
+              onClick={() => void toggleNative()}>
+              {windowBusy ? 'Moving…' : native ? 'Back into Tandem' : 'Open on desktop'}
+            </button>
+          )}
+          <details className="browser-grants">
+            <summary className="browser-action-btn" title="Browser requests from this session that open without asking you">
+              Auto-approve{grants.length ? ` (${grants.length})` : ''}
+            </summary>
+            <div className="browser-grants-menu" onKeyDown={(event) => event.stopPropagation()}>
+              <div className="sub">New browsers this session requests from these profiles open without asking (up to 6 open at once).</div>
+              {grants.length === 0 && <div className="sub">None — every request asks you.</div>}
+              {grants.map((grant) => (
+                <div key={grant.profileId || 'fresh'} className="browser-grant">
+                  <span>{grant.profileId ? grant.profileName || grant.profileId : 'Fresh profile'}</span>
+                  <button className="browser-action-btn icon-only" aria-label="Stop auto-approving" title="Stop auto-approving" onClick={() => void changeGrant(grant.profileId, false)}>×</button>
+                </div>
+              ))}
+              <div className="browser-grant-add">
+                <select value={grantPick} onChange={(e) => setGrantPick(e.target.value)} aria-label="Profile to auto-approve">
+                  <option value="">Fresh profile</option>
+                  {snapshots.map((snapshot) => <option key={snapshot.id} value={snapshot.id}>{snapshot.name}</option>)}
+                </select>
+                <button className="browser-action-btn" disabled={grants.some((g) => g.profileId === grantPick)} onClick={() => void changeGrant(grantPick, true)}>Add</button>
+              </div>
+              {grantMsg && <div className="modal-err">{grantMsg}</div>}
+            </div>
+          </details>
           <button className={`browser-action-btn${takeoverHeld ? ' return-control' : ''}`} disabled={!active} onClick={() => toggleWheel(sessionId)}>
             <BrowserIcon name="wheel" />
             {owner === 'user' ? (takeoverHeld ? 'Return control' : 'Release control') : 'Take control'} <kbd>w</kbd>
@@ -801,6 +857,11 @@ export function BrowserPane() {
           onTouchEnd={onTouchEnd}
           onTouchCancel={() => { touchRef.current = null; }}
         >
+          {native && (
+            <div className="browser-native-note" role="status">
+              Open as a native window on the host’s desktop. This view is a mirror of it; input from either side reaches the same page, and Take control does not lock the native window.
+            </div>
+          )}
           <canvas ref={canvasRef} className="browser-canvas" />
           <textarea
             ref={kbdRef}

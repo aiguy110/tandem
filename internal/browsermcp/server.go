@@ -243,6 +243,7 @@ func (s *server) requestInstance(ctx context.Context, raw json.RawMessage) (any,
 		SavedProfileID string `json:"savedProfileId"`
 		Reason         string `json:"reason"`
 		Name           string `json:"name"`
+		Window         string `json:"window"`
 	}
 	if json.Unmarshal(raw, &args) != nil {
 		return nil, errors.New("invalid arguments")
@@ -250,7 +251,7 @@ func (s *server) requestInstance(ctx context.Context, raw json.RawMessage) (any,
 	var registered struct {
 		RequestID string `json:"requestId"`
 	}
-	body := browser.InstanceRequest{SessionID: s.cfg.SessionID, Source: browser.InstanceSource{Kind: args.Source, ProfileID: args.SavedProfileID}, Reason: args.Reason, Name: args.Name}
+	body := browser.InstanceRequest{SessionID: s.cfg.SessionID, Source: browser.InstanceSource{Kind: args.Source, ProfileID: args.SavedProfileID}, Reason: args.Reason, Name: args.Name, Window: args.Window}
 	if err := s.control(ctx, http.MethodPost, browser.InstanceRequestsPath+"/request", body, &registered); err != nil {
 		return nil, err
 	}
@@ -285,7 +286,11 @@ func (s *server) requestInstance(ctx context.Context, raw json.RawMessage) (any,
 		if instance.SourceProfileName != "" {
 			source = "saved profile \"" + instance.SourceProfileName + "\""
 		}
-		return toolText(fmt.Sprintf("Approved. Opened browser %q (browserId %q) from %s. Pass browserId %q to browser tools to act in it; your other browsers are unchanged.", instance.Name, instance.ID, source, instance.ID)), nil
+		where := ""
+		if instance.Window == browser.WindowNative {
+			where = " It is a native window on the human's desktop."
+		}
+		return toolText(fmt.Sprintf("Approved. Opened browser %q (browserId %q) from %s.%s Pass browserId %q to browser tools to act in it; your other browsers are unchanged.", instance.Name, instance.ID, source, where, instance.ID)), nil
 	}
 }
 
@@ -755,12 +760,13 @@ func routerDeclarations() []any {
 		},
 		map[string]any{
 			"name":        RequestInstanceTool,
-			"description": "Ask the human to open an additional, independent browser instance for this session. Blocks until the human approves or denies; on approval returns the new browserId. Existing browsers keep running unchanged. Use source \"user_choice\" when you do not know which saved profile (if any) is appropriate — the human picks.",
+			"description": "Ask the human to open an additional, independent browser instance for this session. Blocks until the human approves or denies (the human may have pre-approved such requests, in which case it opens at once); on approval returns the new browserId. Existing browsers keep running unchanged. Use source \"user_choice\" when you do not know which saved profile (if any) is appropriate — the human picks. Use window \"native\" when the human needs to watch the page at full frame rate (animations, transitions, video): it opens as a real window on their desktop instead of the mirrored view.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"source":         map[string]any{"type": "string", "enum": []string{browser.SourceFresh, browser.SourceSavedProfile, browser.SourceUserChoice}, "description": "fresh: an empty profile. saved_profile: start from savedProfileId. user_choice: let the human choose a saved profile or fresh."},
 				"savedProfileId": map[string]any{"type": "string", "description": "Required when source is saved_profile; an ID from browser_list_saved_profiles."},
 				"reason":         map[string]any{"type": "string", "description": "Why you need this browser; shown to the human."},
 				"name":           map[string]any{"type": "string", "description": "Optional short label for the browser, e.g. the task it is for."},
+				"window":         map[string]any{"type": "string", "enum": []string{browser.WindowMirrored, browser.WindowNative}, "description": "mirrored (default): shown to the human inside Tandem. native: a real window on the human's desktop, for judging animation and rendering; fails if that host has no desktop."},
 			}, "required": []string{"source", "reason"}},
 		},
 		map[string]any{

@@ -496,6 +496,10 @@ func (b *testBackend) CaptureSnapshot(context.Context, string, string, string) (
 func (b *testBackend) ListSnapshots() ([]store.BrowserSnapshot, error)              { return nil, nil }
 func (b *testBackend) DeleteSnapshot(string) error                                  { return nil }
 func (b *testBackend) RestartBrowser(context.Context, string, string, string) error { return nil }
+func (b *testBackend) SetBrowserWindow(context.Context, string, string, string) error {
+	return nil
+}
+func (b *testBackend) SetBrowserGrant(string, string, bool) error { return nil }
 func (b *testBackend) HasBrowserInstance(sessionID, browserID string) bool {
 	return browserID == "default" && b.Get(sessionID) != nil
 }

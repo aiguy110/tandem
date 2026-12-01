@@ -35,6 +35,10 @@ type BrokerConfig struct {
 	// enforcement point that keeps an unapproved browser instance from ever
 	// launching, whichever path (agent CDP proxy or human view) asks first.
 	Authorize func(key string) error
+	// WindowMode, when set, reports whether a browser should open as a native
+	// desktop window. It is consulted before every launch so a persisted
+	// choice survives daemon restarts and relaunches.
+	WindowMode func(key string) bool
 	// WatchDialogs keeps a dialog watcher on every provisioned browser so
 	// JavaScript dialogs appear in BrowserState and can be answered through
 	// HandleDialog (see dialogs.go).
@@ -72,6 +76,8 @@ type agentBrowser struct {
 	// behind the human's control lapses (see NoteAgentWaiting).
 	waitingUntil time.Time
 	waitingTimer *time.Timer
+	// native mirrors the driver's window mode for state reports.
+	native, nativeAvailable bool
 }
 
 // agentWaitingTTL is how long one report of a blocked agent tool call stays
@@ -96,6 +102,12 @@ type BrowserState struct {
 	// AgentWaiting reports that an agent browser tool call is stalled because
 	// the human holds control — the inverse of a takeover request.
 	AgentWaiting bool `json:"agentWaiting,omitempty"`
+	// Window is "native" while the browser shows as a real desktop window on
+	// the daemon's host; empty means mirrored through the screencast.
+	Window string `json:"window,omitempty"`
+	// NativeAvailable reports that this host has a desktop the browser could
+	// be moved onto.
+	NativeAvailable bool `json:"nativeAvailable,omitempty"`
 }
 
 // stateLocked snapshots a's state. a.mu must be held; the dialog watcher's
@@ -103,6 +115,10 @@ type BrowserState struct {
 func (a *agentBrowser) stateLocked() BrowserState {
 	state := BrowserState{Active: a.provisioned, ControlOwner: a.owner}
 	state.AgentWaiting = a.owner == ControlUser && time.Now().Before(a.waitingUntil)
+	if a.native {
+		state.Window = WindowNative
+	}
+	state.NativeAvailable = a.nativeAvailable
 	if a.dialogs != nil {
 		if dialogs := a.dialogs.Dialogs(); len(dialogs) > 0 {
 			state.Dialogs = dialogs
@@ -173,6 +189,9 @@ func (b *Broker) record(id string) *agentBrowser {
 	a := b.agents[id]
 	if a == nil {
 		a = &agentBrowser{owner: ControlAgent, links: make(map[*proxyLink]struct{}), wsRoutes: make(map[string]string), stateListeners: make(map[uint64]*browserStateListener), frameListeners: make(map[uint64]func(ScreencastFrame))}
+		if wd, ok := b.driver.(windowDriver); ok {
+			a.native, a.nativeAvailable = wd.WindowMode(id), wd.NativeWindowAvailable()
+		}
 		b.agents[id] = a
 	}
 	return a
@@ -182,7 +201,14 @@ func (b *Broker) State(id string) BrowserState {
 	a := b.agents[id]
 	b.mu.Unlock()
 	if a == nil {
-		return BrowserState{ControlOwner: ControlAgent}
+		state := BrowserState{ControlOwner: ControlAgent}
+		if wd, ok := b.driver.(windowDriver); ok {
+			state.NativeAvailable = wd.NativeWindowAvailable()
+			if wd.WindowMode(id) {
+				state.Window = WindowNative
+			}
+		}
+		return state
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -435,6 +461,13 @@ func (b *Broker) EnsureProvisioned(ctx context.Context, id string) error {
 	wait := make(chan struct{})
 	a.provisioning = wait
 	a.mu.Unlock()
+	if wd, ok := b.driver.(windowDriver); ok && b.cfg.WindowMode != nil {
+		native := b.cfg.WindowMode(id)
+		wd.SetWindowMode(id, native)
+		a.mu.Lock()
+		a.native = native
+		a.mu.Unlock()
+	}
 	result, err := b.driver.Provision(ctx, id)
 	var ws string
 	if err == nil {
@@ -954,6 +987,95 @@ func (b *Broker) Teardown(ctx context.Context, id string) error {
 // broker record (and therefore UI state/frame listeners) intact. ref is an
 // optional driver-specific snapshot reference; an empty ref starts fresh.
 func (b *Broker) Restart(ctx context.Context, id, kind, ref string) error {
+	if err := b.disconnect(id); err != nil {
+		return err
+	}
+	if err := b.driver.Teardown(ctx, id); err != nil {
+		return err
+	}
+	if seeder, ok := b.driver.(snapshotSeeder); ok {
+		// Always call SeedProfile, including for fresh state, so a prior spawn
+		// seed or Steel profile cannot leak into the replacement browser.
+		if kind == "" || kind == b.driver.Kind() {
+			seeder.SeedProfile(id, ref)
+		} else {
+			seeder.SeedProfile(id, "")
+		}
+	}
+	return b.EnsureProvisioned(ctx, id)
+}
+
+// NativeWindowAvailable reports whether browsers on this host can open as
+// native desktop windows.
+func (b *Broker) NativeWindowAvailable() bool {
+	wd, ok := b.driver.(windowDriver)
+	return ok && wd.NativeWindowAvailable()
+}
+
+// SetWindowMode chooses how a browser that is not running yet will open. It
+// does not touch a running browser; see SwitchWindow.
+func (b *Broker) SetWindowMode(id string, native bool) {
+	wd, ok := b.driver.(windowDriver)
+	if !ok {
+		return
+	}
+	wd.SetWindowMode(id, native)
+	b.mu.Lock()
+	a := b.agents[id]
+	b.mu.Unlock()
+	if a != nil {
+		a.mu.Lock()
+		a.native = native
+		a.mu.Unlock()
+	}
+}
+
+// SwitchWindow moves a browser between a mirrored and a native desktop
+// window. A running browser is relaunched on its own profile, so logins and
+// site data carry over, and its open pages are reopened.
+func (b *Broker) SwitchWindow(ctx context.Context, id string, native bool) error {
+	wd, ok := b.driver.(windowDriver)
+	if !ok {
+		return fmt.Errorf("the %s browser driver cannot open native windows", b.driver.Kind())
+	}
+	if native && !wd.NativeWindowAvailable() {
+		return errors.New("this host has no desktop session to open a native browser window on")
+	}
+	if wd.WindowMode(id) == native {
+		return nil
+	}
+	a := b.record(id)
+	a.mu.Lock()
+	running := a.provisioned
+	a.mu.Unlock()
+	if !running {
+		b.SetWindowMode(id, native)
+		b.emitState(id)
+		slog.Info("browser window mode set", "browser_key", id, "native", native, "running", false)
+		return nil
+	}
+	if err := b.disconnect(id); err != nil {
+		return err
+	}
+	urls, err := wd.Suspend(ctx, id)
+	if err != nil {
+		return err
+	}
+	b.SetWindowMode(id, native)
+	if err := b.EnsureProvisioned(ctx, id); err != nil {
+		return err
+	}
+	if err := wd.RestorePages(ctx, id, urls); err != nil {
+		slog.Warn("browser pages not fully reopened after window switch", "browser_key", id, "pages", len(urls), "error", err)
+	}
+	b.emitState(id)
+	slog.Info("browser window mode switched", "browser_key", id, "native", native, "pages", len(urls))
+	return nil
+}
+
+// disconnect drops every client of a running browser and marks it
+// unprovisioned, ready for the driver to stop it.
+func (b *Broker) disconnect(id string) error {
 	a := b.record(id)
 	a.mu.Lock()
 	if a.provisioning != nil {
@@ -987,19 +1109,7 @@ func (b *Broker) Restart(ctx context.Context, id, kind, ref string) error {
 		_ = link.upstream.Close()
 	}
 	b.emitState(id)
-	if err := b.driver.Teardown(ctx, id); err != nil {
-		return err
-	}
-	if seeder, ok := b.driver.(snapshotSeeder); ok {
-		// Always call SeedProfile, including for fresh state, so a prior spawn
-		// seed or Steel profile cannot leak into the replacement browser.
-		if kind == "" || kind == b.driver.Kind() {
-			seeder.SeedProfile(id, ref)
-		} else {
-			seeder.SeedProfile(id, "")
-		}
-	}
-	return b.EnsureProvisioned(ctx, id)
+	return nil
 }
 
 func (b *Broker) Stop(ctx context.Context) error {

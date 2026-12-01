@@ -41,6 +41,7 @@ function agent(): SessionView {
     browserStates: {},
     browserViewId: 'default',
     browserInstanceRequests: [],
+  browserGrants: [],
     takeovers: [],
     secretRequests: [],
     sessionConfig: null,
