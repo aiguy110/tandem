@@ -177,11 +177,11 @@ type Adapter struct {
 	replaying bool
 	// loading is set for the whole session/load replay, even when the replay
 	// is captured (replaying false), so replayed output never looks live.
-	loading        bool
-	permissions    map[string]pendingPermission
-	liveTools      map[string]struct{}
-	toolFiles      map[string]string
-	toolTerminals  map[string]string
+	loading       bool
+	permissions   map[string]pendingPermission
+	liveTools     map[string]struct{}
+	toolFiles     map[string]string
+	toolTerminals map[string]string
 	// lastToolUpdate holds the encoded form of the most recent forwarded
 	// tool_call_update per live tool call, so byte-identical repeats (omp
 	// re-sends unchanged terminal snapshots every 250ms) are dropped.
@@ -1742,6 +1742,7 @@ func (a *Adapter) pushUpdate(sessionID string, value map[string]any) {
 	}
 	a.push(value)
 }
+
 // duplicateToolUpdate reports whether ev is byte-identical to the previous
 // forwarded update for the same tool call. ACP tool_call_update merges into
 // the existing call, so an identical repeat carries no information. Terminal
