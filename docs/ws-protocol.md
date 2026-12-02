@@ -318,9 +318,11 @@ interface SessionSummary {
   subagent?: {
     externalId: string;            // ACP child session id, e.g. "<root>/<agentId>"
     title?: string; description?: string;
-    state: 'running'|'idle';
+    state: 'running'|'requires_action'|'idle'|'unknown';
     stopReason?: 'end_turn'|'error'|'cancelled'|string;
-    canPrompt: boolean;            // false until subagent prompting ships
+    canPrompt: boolean;           // accepts prompt / steer on this child
+    canCancel: boolean;           // accepts interrupt on this child
+    canSendToParent: boolean;     // accepts subagent_send_to_parent (omp)
   };
 }
 ```
@@ -333,7 +335,20 @@ reconciles the rail, then `subscribe`s to each agent with its tracked `sinceSeq`
 display basename; `repoPath` is the source-repo path used for "sibling" spawns.
 Subagent sessions are ordinary sessions (subscribe, replay, transcript) listed with
 `parentId`; the UI nests them under their parent. The daemon broadcasts `agents` when one is
-created or changes state. Prompts to them are rejected until subagent prompting ships.
+created or changes state or capabilities. The capabilities describe the live connection
+and are false after restart or hibernation until the child is announced again.
+
+### `subagent_send_to_parent`
+
+```ts
+{ t: 'subagent_send_to_parent'; sessionId: string; text?: string; corrId?: string }
+// → { t: 'ack', sessionId, corrId?, ok: true, delivery: 'turn'|'injected'|'woken'|'revived' }
+// or an error ack if the child cannot send or has no reply yet.
+```
+
+Address the child by its Tandem session id. Send `text`, or omit it to send the
+child's latest reply. Delivery appears on the parent's transcript; if it starts
+a turn on the root, the root is busy and interruptible until that turn ends.
 
 ### `list_agent_catalog` (configurable agents and profiles)
 

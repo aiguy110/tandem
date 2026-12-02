@@ -151,6 +151,19 @@ the adapter applies `acp.meta.parentToolCallIdPath` only on the main stream.
 The legacy in-transcript nesting by that id remains for runs without the
 RFD and for old event logs.
 
+The Tandem omp fork takes `session/prompt` and `session/cancel` with a child
+id when the child's `subagent_update._meta.omp.canPrompt` or `canCancel`
+permits it. Claude only advertises RFD `capabilities.cancel` on children.
+Child prompt responses and updates belong to that child, independently of
+any root turn. These capabilities expire when the connection ends.
+
+With `initialize._meta.omp.subagentSendToParent`, Tandem can call
+`_omp/subagent/send_to_parent {sessionId: <child>, text?}`. An idle root
+treats this as a client turn: it streams normally and returns
+`{delivery: "turn", stopReason}` when it ends, and can be cancelled with
+`session/cancel` on the root. Otherwise omp reports `"injected"`, `"woken"`,
+or `"revived"` as the delivery. See [`subagents.md`](subagents.md).
+
 ## Permissions
 
 - Agent → **request** `session/request_permission` `{ sessionId, toolCall: ToolCallUpdate,

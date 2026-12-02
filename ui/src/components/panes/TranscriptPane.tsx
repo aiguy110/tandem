@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { subagentPeer, useStore } from '../../store';
+import { subagentActive, subagentPeer, useStore } from '../../store';
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, ImageAssetRef, PromptBlock, QueuedPrompt, SlashCommand, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, ImageAssetRef, PromptBlock, QueuedPrompt, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressRef, agentHostLabel, agentRef, findAgentByAddress } from '../../messaging';
 import { renderMarkdown } from '../../markdown';
@@ -1060,22 +1060,65 @@ export function TranscriptPane() {
         {taskList && <TaskList item={taskList} />}
       </div>
       {audioPlaylist.length > 0 && <GlobalAudioPlayer sessionId={agent.id} />}
+      {agent.subagent?.canSendToParent && <SubagentParentBar sessionId={agent.id} canSendText={agent.subagent.canPrompt} />}
       {agent.subagent && !agent.subagent.canPrompt ? (
-        // Subagent children are read-only until the agent accepts prompts
-        // for them; their model/mode belong to the parent's run.
+        // A child the agent won't take prompts for stays readable; its
+        // model/mode belong to the parent's run.
         <div className="prompt-bar prompt-readonly">
           <div className="prompt-main">
-            <div className="prompt-text-wrap">
-              <textarea disabled rows={1} aria-label="Message" placeholder="Subagents can't be messaged yet" />
+            <div className="prompt-text-wrap" title={agent.agent === 'claude'
+              ? "Claude doesn't accept messages for its subagents."
+              : 'Its agent process no longer runs this subagent (e.g. after a restart), so it can only be read.'}>
+              <textarea disabled rows={1} aria-label="Message" placeholder={agent.agent === 'claude' ? "Claude subagents can't be messaged" : 'This subagent is no longer live'} />
             </div>
           </div>
         </div>
       ) : (
         <>
-          <PromptBar sessionId={agent.id} working={agent.status === 'working' || agent.status === 'blocked'} />
-          <SessionConfigBar sessionId={agent.id} sessionConfig={agent.sessionConfig} usage={agent.usage} />
+          <PromptBar sessionId={agent.id} working={agent.status === 'working' || agent.status === 'blocked'} subagent={agent.subagent} />
+          {!agent.subagent && <SessionConfigBar sessionId={agent.id} sessionConfig={agent.sessionConfig} usage={agent.usage} />}
         </>
       )}
+    </div>
+  );
+}
+
+const SEND_TO_PARENT_HINT = 'Ordinary messages to a subagent only leave a quiet note for its parent; this delivers to the parent and wakes it.';
+
+// Send-to-parent actions above a subagent child's composer: the child's latest
+// reply, or (when the child takes prompts) the composer text instead — also
+// Alt+Enter in the composer.
+function SubagentParentBar({ sessionId, canSendText }: { sessionId: string; canSendText: boolean }) {
+  const sendToParent = useStore((s) => s.subagentSendToParent);
+  const draft = useStore((s) => s.drafts[sessionId] ?? '');
+  const setDraft = useStore((s) => s.setDraft);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const text = canSendText ? draft.trim() : '';
+  const send = async (withText: boolean) => {
+    setSending(true);
+    setError(null);
+    try {
+      const result = await sendToParent(sessionId, withText ? text : undefined);
+      if (result.error) setError(result.error);
+      else if (withText) setDraft(sessionId, '');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not send to the parent.');
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <div className="subagent-parent-bar">
+      <button type="button" className="btn" disabled={sending} title={`Send this subagent's latest reply to its parent. ${SEND_TO_PARENT_HINT}`} onClick={() => void send(false)}>
+        Send result to parent
+      </button>
+      {text && (
+        <button type="button" className="btn" disabled={sending} title={`Send the composer text to the parent instead of this subagent (Alt+Enter). ${SEND_TO_PARENT_HINT}`} onClick={() => void send(true)}>
+          Send text to parent
+        </button>
+      )}
+      {error && <div className="prompt-attachment-error" role="alert">{error}</div>}
     </div>
   );
 }
@@ -2365,7 +2408,7 @@ const LARGE_PASTE_CHARS = 2048;
 const attachmentUploads = new Map<string, AbortController>();
 const attachmentUploadKey = (sessionId: string, localId: string) => `${sessionId}\0${localId}`;
 
-function PromptBar({ sessionId, working }: { sessionId: string; working: boolean }) {
+function PromptBar({ sessionId, working, subagent }: { sessionId: string; working: boolean; subagent?: SubagentInfo }) {
   const prompt = useStore((s) => s.prompt);
   const steer = useStore((s) => s.steer);
   const aside = useStore((s) => s.aside);
@@ -2412,7 +2455,10 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
   ];
   // A federated agent's ID is namespaced by its owning host, which reads as
   // noise in a placeholder; its name is what the rail shows.
-  const agentLabel = useStore((s) => s.sessions[sessionId]?.name || sessionId);
+  const agentLabel = useStore((s) => subagent?.title || s.sessions[sessionId]?.name || sessionId);
+  // A prompt to a running subagent child steers its current run (no queue).
+  const steersChild = subagent != null && (working || subagentActive(subagent));
+  const sendToParent = useStore((s) => s.subagentSendToParent);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
   // The draft is shared Zustand state so it survives pane remounts. Preserve
@@ -2827,6 +2873,28 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
     }
   };
 
+  // Alt+Enter on a subagent child: the text goes to the parent instead,
+  // waking it (SubagentParentBar's "Send text to parent").
+  const sendTextToParent = async () => {
+    const t = text.trim();
+    if (sendingRef.current || !t) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      const result = await sendToParent(sessionId, t);
+      if (result.error) setAttachmentError(result.error);
+      else {
+        setDraft(sessionId, '');
+        setAttachmentError(null);
+      }
+    } catch (error) {
+      setAttachmentError(error instanceof Error ? error.message : 'Could not send to the parent.');
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
   const canSubmit = !!text.trim() || attachments.length > 0 || annotations.length > 0;
   const uploadsPending = attachments.some((item) => item.status === 'uploading');
   const previewQueuedPrompt = (blocks: PromptBlock[]) => {
@@ -2982,7 +3050,9 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
           <textarea
             ref={textRef}
             data-prompt-agent={sessionId}
-            placeholder={scheduledRateLimit
+            placeholder={steersChild
+              ? (usesSoftKeyboard() ? `Steer the running subagent ${agentLabel}…  (use the button to steer)` : `Steer the running subagent ${agentLabel}…  (Enter to steer, Shift+Enter for newline)`)
+              : scheduledRateLimit
               ? (usesSoftKeyboard() ? 'Message for the scheduled wake-up…  (use the button to schedule)' : 'Message for the scheduled wake-up…  (Enter to schedule, Shift+Enter for newline)')
               : (usesSoftKeyboard()
                 ? (working ? 'Queue a follow-up…  (use the button to queue)' : `Prompt ${agentLabel}…  (use the button to send)`)
@@ -3045,6 +3115,11 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
                   return;
                 }
               }
+              if (e.key === 'Enter' && e.altKey && subagent?.canSendToParent) {
+                e.preventDefault();
+                void sendTextToParent();
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey && !usesSoftKeyboard()) {
                 e.preventDefault();
                 void send();
@@ -3053,7 +3128,7 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
             rows={1}
           />
         </div>
-        <div className={`prompt-actions${working ? ' working' : ''}${working && steeringSupport === true ? ' has-steering' : ''}`}>
+        <div className={`prompt-actions${working ? ' working' : ''}${working && !subagent && steeringSupport === true ? ' has-steering' : ''}`}>
           <div className="attachment-menu-wrap">
             <button
               type="button"
@@ -3080,12 +3155,12 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
               </div>
             )}
           </div>
-          {working && (
-              <button className="btn stop-btn" onClick={() => interrupt(sessionId)} title="Stop current turn; queued prompts will continue" aria-label="Stop current turn">
+          {working && (!subagent || subagent.canCancel) && (
+              <button className="btn stop-btn" onClick={() => interrupt(sessionId)} title={subagent ? "Stop this subagent's current run" : 'Stop current turn; queued prompts will continue'} aria-label={subagent ? 'Stop subagent' : 'Stop current turn'}>
               <span className="stop-btn-icon" aria-hidden="true" />
             </button>
           )}
-          {working && steeringSupport === true && (
+          {working && !subagent && steeringSupport === true && (
             <button
               className="btn steer-btn"
               onClick={() => void send(true)}
@@ -3130,9 +3205,9 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
             className="btn primary"
             onClick={() => void send()}
             disabled={sending || uploadsPending || !canSubmit}
-            title={scheduledRateLimit ? 'Send this multiline message when the rate limit resets' : working ? 'Send after the current turn finishes' : 'Send prompt'}
+            title={steersChild ? 'Send to the running subagent; it steers its current run without interrupting' : scheduledRateLimit ? 'Send this multiline message when the rate limit resets' : working ? 'Send after the current turn finishes' : 'Send prompt'}
           >
-            {sending ? (scheduledRateLimit ? 'Scheduling…' : 'Sending…') : scheduledRateLimit ? 'Schedule wake-up' : queuedPosition != null ? `Queued #${queuedPosition} ✓` : working ? 'Queue' : 'Send'}
+            {sending ? (scheduledRateLimit ? 'Scheduling…' : 'Sending…') : scheduledRateLimit ? 'Schedule wake-up' : queuedPosition != null ? `Queued #${queuedPosition} ✓` : steersChild ? 'Steer' : working ? 'Queue' : 'Send'}
           </button>
         </div>
       </div>

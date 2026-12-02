@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -145,7 +147,7 @@ func TestSubagentAnnouncementHostsNestedReadOnlyChildSessions(t *testing.T) {
 		t.Fatal("event for an unknown child accepted")
 	}
 
-	// Read-only in Release 1.
+	// Not drivable: no live connection allows prompting it.
 	if _, err := child.EnqueuePrompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: "hi"}}); !errors.Is(err, errSubagentPrompt) {
 		t.Fatalf("prompting a child = %v", err)
 	}
@@ -351,5 +353,231 @@ func TestSubagentRequiresActionBlocksAndDetachSettlesIt(t *testing.T) {
 	}
 	if r.hasRunningSubagents(parent.ID) {
 		t.Fatal("settled child still counts as running")
+	}
+}
+
+// fakeController stands in for the ACP adapter that drives the children its
+// connection announced.
+type fakeController struct {
+	mu        sync.Mutex
+	prompts   []string
+	cancels   []string
+	sends     []string
+	release   chan struct{}
+	promptErr error
+}
+
+func (c *fakeController) ValidateSubagentPrompt(string, []agentadapter.PromptBlock) error {
+	return nil
+}
+
+func (c *fakeController) PromptSubagent(ctx context.Context, externalID, sessionID string, blocks []agentadapter.PromptBlock) (string, error) {
+	c.mu.Lock()
+	c.prompts = append(c.prompts, externalID+" "+sessionID+" "+blocks[0].Text)
+	release, err := c.release, c.promptErr
+	c.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return "end_turn", nil
+}
+
+func (c *fakeController) CancelSubagent(externalID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cancels = append(c.cancels, externalID)
+	return nil
+}
+
+func (c *fakeController) SendSubagentToParent(_ context.Context, externalID, text string) (agentadapter.SubagentDelivery, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sends = append(c.sends, externalID+" "+text)
+	return agentadapter.SubagentDelivery{Delivery: "turn"}, nil
+}
+
+func (c *fakeController) calls() (prompts, cancels, sends []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.prompts...), append([]string(nil), c.cancels...), append([]string(nil), c.sends...)
+}
+
+func countKind(t *testing.T, s *session.Session, kind string) int {
+	t.Helper()
+	n := 0
+	for _, k := range logKinds(t, s) {
+		if k == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// What the agent connection that announced a child allows is live state: it
+// shows on the child's summary and gates prompting, steering, interrupting,
+// and sending to the parent through that connection, and is gone once the
+// connection ends or the daemon restarts.
+func TestSubagentCapabilitiesAreLiveConnectionState(t *testing.T) {
+	f := &fakeFactory{}
+	r, db, cfg := setup(t, f)
+	ctx := context.Background()
+	parent, router := spawnSubagentParent(t, r, f)
+	ctl := &fakeController{release: make(chan struct{})}
+	router.BindSubagentController(ctl)
+	ext := parent.ExternalSessionID() + "/0-Task"
+	all := &agentadapter.SubagentCapabilities{Prompt: true, Cancel: true}
+	router.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, Title: strPtr("0-Task"), State: "idle", Capabilities: all, SendToParent: true})
+	childID := r.subIndex.ids[ext]
+	child := r.Get(childID)
+	if s := summaryOf(t, r, childID).Subagent; !s.CanPrompt || !s.CanCancel || !s.CanSendToParent {
+		t.Fatalf("live child summary = %+v", s)
+	}
+	if !child.Capabilities().Steering {
+		t.Fatal("a promptable child does not take steering")
+	}
+
+	// A prompt goes to the agent over the announcing connection and is
+	// recorded like any turn of the user's; the parent's process stays up
+	// while it runs, and interrupting the child cancels only the child.
+	if _, err := child.EnqueuePrompt(ctx, []agentadapter.PromptBlock{{Type: "text", Text: "reply with PONG"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the prompt reaching the agent", func() bool { prompts, _, _ := ctl.calls(); return len(prompts) == 1 })
+	if prompts, _, _ := ctl.calls(); prompts[0] != ext+" "+childID+" reply with PONG" {
+		t.Fatalf("prompt = %q", prompts[0])
+	}
+	if countKind(t, child, "user_message") != 1 {
+		t.Fatal("the child's prompt was not recorded in its transcript")
+	}
+	if err := child.Steer(ctx, []agentadapter.PromptBlock{{Type: "text", Text: "make it uppercase"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the steer reaching the agent before the turn ends", func() bool {
+		prompts, _, _ := ctl.calls()
+		return len(prompts) == 2 && prompts[1] == ext+" "+childID+" make it uppercase"
+	})
+	if countKind(t, child, "user_message") != 2 {
+		t.Fatal("the child's steer was not recorded in its transcript")
+	}
+	if !r.hasRunningSubagents(parent.ID) {
+		t.Fatal("a child turn in flight must keep its parent's process up")
+	}
+	if slept, err := parent.Hibernate(ctx); slept || err != nil {
+		t.Fatalf("hibernated the parent during a child turn: %v, %v", slept, err)
+	}
+	if err := child.Interrupt(); err != nil {
+		t.Fatal(err)
+	}
+	if _, cancels, _ := ctl.calls(); len(cancels) != 1 || cancels[0] != ext {
+		t.Fatalf("cancels = %v", cancels)
+	}
+	close(ctl.release)
+	waitUntil(t, "the child turn ending", func() bool { return !child.ActiveTurn() && !r.hasRunningSubagents(parent.ID) })
+
+	if delivery, err := r.SubagentSendToParent(ctx, childID, "ship it"); err != nil || delivery != "turn" {
+		t.Fatalf("send to parent = %q, %v", delivery, err)
+	}
+	if _, _, sends := ctl.calls(); len(sends) != 1 || sends[0] != ext+" ship it" {
+		t.Fatalf("sends = %v", sends)
+	}
+	if _, err := r.SubagentSendToParent(ctx, parent.ID, ""); err == nil {
+		t.Fatal("a top-level session sent its result to a parent")
+	}
+
+	// The agent can no longer revive the child: it stops offering prompts
+	// until the agent says otherwise.
+	ctl.mu.Lock()
+	ctl.promptErr = fmt.Errorf("%w: it was released", agentadapter.ErrSubagentUnavailable)
+	ctl.mu.Unlock()
+	if _, err := child.Prompt(ctx, []agentadapter.PromptBlock{{Type: "text", Text: "again"}}); !errors.Is(err, agentadapter.ErrSubagentUnavailable) {
+		t.Fatalf("prompting a released child = %v", err)
+	}
+	if s := summaryOf(t, r, childID).Subagent; s.CanPrompt || !s.CanCancel {
+		t.Fatalf("released child summary = %+v", s)
+	}
+	waitUntil(t, "the failure recorded", func() bool { return countKind(t, child, "error") == 1 })
+	router.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, Capabilities: all, SendToParent: true})
+	if s := summaryOf(t, r, childID).Subagent; !s.CanPrompt {
+		t.Fatalf("re-advertised child summary = %+v", s)
+	}
+
+	// The connection ends (hibernation, restart, hand-off): nothing can be
+	// driven, and a prompt is refused before anything is recorded.
+	router.SubagentsDetached()
+	if s := summaryOf(t, r, childID).Subagent; s.CanPrompt || s.CanCancel || s.CanSendToParent {
+		t.Fatalf("detached child summary = %+v", s)
+	}
+	recorded := countKind(t, child, "user_message")
+	if _, err := child.EnqueuePrompt(ctx, []agentadapter.PromptBlock{{Type: "text", Text: "hi"}}); !errors.Is(err, errSubagentPrompt) || !errors.Is(err, errSubagentNotLive) {
+		t.Fatalf("prompting a detached child = %v", err)
+	}
+	if err := child.Steer(ctx, []agentadapter.PromptBlock{{Type: "text", Text: "hi"}}); err == nil {
+		t.Fatal("steering a detached child succeeded")
+	}
+	if err := child.Interrupt(); !errors.Is(err, errSubagentInterrupt) {
+		t.Fatalf("interrupting a detached child = %v", err)
+	}
+	if _, err := r.SubagentSendToParent(ctx, childID, "x"); !errors.Is(err, errSubagentSendToParent) {
+		t.Fatalf("sending a detached child's result = %v", err)
+	}
+	if countKind(t, child, "user_message") != recorded {
+		t.Fatal("a refused prompt was recorded")
+	}
+
+	// A new connection allows only what it announces.
+	next := r.newSubagentRouter(parent.ID)
+	next.BindSubagentController(ctl)
+	next.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, State: "running"})
+	if s := summaryOf(t, r, childID).Subagent; s.CanPrompt || s.CanCancel || s.CanSendToParent {
+		t.Fatalf("re-announced child summary = %+v", s)
+	}
+	next.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, Capabilities: &agentadapter.SubagentCapabilities{Cancel: true}})
+	if s := summaryOf(t, r, childID).Subagent; s.CanPrompt || !s.CanCancel {
+		t.Fatalf("cancel-only child summary = %+v", s)
+	}
+	if err := child.Interrupt(); err != nil {
+		t.Fatalf("interrupting a cancellable child = %v", err)
+	}
+
+	next.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, State: "idle", Capabilities: all, SendToParent: true})
+	if slept, err := parent.Hibernate(ctx); !slept || err != nil {
+		t.Fatalf("could not hibernate the idle parent: %v, %v", slept, err)
+	}
+	// Hibernation has marked the parent dormant; even if its connection has
+	// not reported shutdown yet, the child cannot use it.
+	if s := summaryOf(t, r, childID).Subagent; s.CanPrompt || s.CanCancel || s.CanSendToParent {
+		t.Fatalf("hibernated child summary = %+v", s)
+	}
+	if _, err := child.EnqueuePrompt(ctx, []agentadapter.PromptBlock{{Type: "text", Text: "wake up"}}); !errors.Is(err, errSubagentNotLive) {
+		t.Fatalf("prompting a child of a hibernated parent = %v", err)
+	}
+	if !parent.Dormant() || countKind(t, child, "user_message") != recorded {
+		t.Fatal("prompting a hibernated child woke the parent or modified the child's transcript")
+	}
+
+	// A daemon restart brings the child back with nothing to drive it.
+	if err := r.DisposeAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := New(Options{Store: db, Config: cfg, Factory: &fakeFactory{}, RingCapacity: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r2.DisposeAll(context.Background()) })
+	if err := r2.RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := summaryOf(t, r2, childID).Subagent; s.CanPrompt || s.CanCancel || s.CanSendToParent {
+		t.Fatalf("restored child summary = %+v", s)
+	}
+	if _, err := r2.Get(childID).EnqueuePrompt(ctx, []agentadapter.PromptBlock{{Type: "text", Text: "hi"}}); !errors.Is(err, errSubagentNotLive) {
+		t.Fatalf("prompting a restored child = %v", err)
 	}
 }

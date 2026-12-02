@@ -21,6 +21,20 @@
 //                    completes — resolved only by session/cancel.
 //   DERISK_SERVICE_CANCEL  a pending terminal/wait_for_exit request that must
 //                    be unblocked when the client cancels the turn.
+//
+// Subagent sessions (omp's form, FORK.md "Driving subagent sessions"), when
+// the client advertises `subagents` at initialize:
+//   DERISK_SUBAGENT  announces `<root>/Alpha` (runs, replies, goes idle) and
+//                    `<root>/Beta` (idle, no reply), each with `_meta.omp`
+//                    capabilities, then ends the root turn.
+//   session/prompt on a child: CHILD_GONE fails `subagent_unavailable`;
+//                    CHILD_HOLD runs and asks a permission until
+//                    session/cancel on the child; anything else replies
+//                    "Child reply: PONG" and ends the child's turn.
+//   _omp/subagent/send_to_parent: an idle root runs a turn (SEND_HOLD in the
+//                    text holds it until session/cancel on the root); a busy
+//                    root is "injected"; no text and no reply is `no_result`.
+// TANDEM_MOCK_HEARTBEAT=false stops the 250ms heartbeat.
 
 import process from 'node:process';
 import path from 'node:path';
@@ -36,7 +50,11 @@ let tick = 0;
 let inbuf = '';
 let pendingPromptId = null;
 let promptSessionId = null;
+// The in-flight root turn is a send_to_parent's, answered with its delivery.
+let pendingSendToParent = false;
 const liveSessions = new Set([sessionId]);
+// Subagent children by ACP id: { parent, lastReply, promptId }.
+const children = new Map();
 const PERM_REQ_ID = 1000; // high, to avoid colliding with the client's request ids
 
 // ---- client-request plumbing (agent -> client JSON-RPC calls) ----
@@ -49,6 +67,9 @@ function send(o) {
 function note(update) {
   send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: promptSessionId ?? sessionId, update } });
 }
+function noteTo(sid, update) {
+  send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } });
+}
 // Call a client method (fs/*, terminal/*) and await its response.
 function call(method, params) {
   const id = ++nextCallId;
@@ -59,17 +80,20 @@ function call(method, params) {
 }
 function finish(stopReason) {
   if (pendingPromptId != null) {
-    send({ jsonrpc: '2.0', id: pendingPromptId, result: { stopReason } });
+    send({ jsonrpc: '2.0', id: pendingPromptId, result: pendingSendToParent ? { delivery: 'turn', stopReason } : { stopReason } });
     pendingPromptId = null;
     promptSessionId = null;
+    pendingSendToParent = false;
   }
 }
 
 // steady heartbeat — the agent keeps producing regardless of who's attached
-setInterval(() => {
-  tick++;
-  note({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: `tick #${tick}` } });
-}, 250);
+if (process.env.TANDEM_MOCK_HEARTBEAT !== 'false') {
+  setInterval(() => {
+    tick++;
+    note({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: `tick #${tick}` } });
+  }, 250);
+}
 
 process.stdin.on('data', (d) => {
   inbuf += d.toString('utf8');
@@ -93,12 +117,16 @@ function handle(msg) {
 
   if (msg.method === 'initialize') {
     // Advertised so the client knows what we might exercise (informational).
+    const subagents = msg.params?.clientCapabilities?.subagents != null;
     send({
       jsonrpc: '2.0',
       id: msg.id,
       result: {
         protocolVersion: 1,
-        _meta: { steering: { supported: process.env.TANDEM_MOCK_STEERING_CAPABILITY !== 'false' } },
+        _meta: {
+          steering: { supported: process.env.TANDEM_MOCK_STEERING_CAPABILITY !== 'false' },
+          ...(subagents ? { omp: { subagentSendToParent: true } } : {}),
+        },
         agentCapabilities: {
           loadSession: true,
           sessionCapabilities: { list: true, fork: {} },
@@ -108,6 +136,7 @@ function handle(msg) {
     });
     return;
   }
+  if (msg.method === '_omp/subagent/send_to_parent') return void sendToParent(msg);
   if (msg.method === 'session/list') {
     // TANDEM_MOCK_LIST_PAGES=N serves N one-session pages linked by cursors;
     // "endless" always offers another page.
@@ -193,6 +222,7 @@ function handle(msg) {
   // Cancellation (notification, no id): resolve the in-flight prompt as cancelled.
   // The client has already answered our permission request as cancelled.
   if (msg.method === 'session/cancel') {
+    if (children.has(msg.params?.sessionId)) return void cancelChild(msg.params.sessionId);
     // ACP cancellation is session-scoped. Ignore a cancellation aimed at the
     // parent while a forked session owns the prompt, as a real agent would.
     if (msg.params?.sessionId !== promptSessionId) return;
@@ -201,6 +231,7 @@ function handle(msg) {
     return;
   }
   if (msg.method === 'session/prompt') {
+    if (children.has(msg.params?.sessionId)) return void promptChild(msg);
     if (!liveSessions.has(msg.params?.sessionId)) {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'Session not found' } });
       return;
@@ -209,6 +240,7 @@ function handle(msg) {
     promptSessionId = msg.params?.sessionId ?? sessionId;
     const blocks = msg.params?.prompt ?? [];
     const text = blocks.map((b) => b?.text ?? '').join(' ');
+    if (text.includes('DERISK_SUBAGENT')) return void runSubagents();
     if (text.includes('DERISK_FORK_CANCEL')) {
       // Announce the started turn so a client can cancel a prompt the agent has
       // demonstrably received; a session/cancel for a turn that never arrived is
@@ -430,4 +462,117 @@ function runCancel() {
   });
   // Intentionally never self-finishes: the harness interrupts, the client answers
   // the permission 'cancelled', and session/cancel resolves the prompt.
+}
+
+// ---- Subagent sessions (omp's form, see the header) ----
+const CHILD_PERM_REQ_ID = 1001;
+
+function textOf(blocks) {
+  return (blocks ?? []).map((b) => b?.text ?? '').join(' ');
+}
+
+// Every subagent_update carries what the client may do with the child now.
+function announce(id, patch) {
+  const running = patch.state?.state === 'running';
+  noteTo(children.get(id).parent, {
+    sessionUpdate: 'subagent_update', sessionId: id, ...patch,
+    _meta: { omp: { canPrompt: true, canCancel: running } },
+  });
+}
+
+function runSubagents() {
+  const root = sessionId;
+  const alpha = `${root}/Alpha`;
+  const beta = `${root}/Beta`;
+  children.set(alpha, { parent: root, lastReply: null, promptId: null });
+  children.set(beta, { parent: root, lastReply: null, promptId: null });
+  announce(alpha, { title: 'Alpha', description: 'find the bug', state: { state: 'running' } });
+  noteTo(alpha, {
+    sessionUpdate: 'session_message', messageId: `assignment:${alpha}:1`,
+    senderSessionId: root, recipientSessionId: alpha, content: [{ type: 'text', text: 'Find the bug.' }],
+  });
+  noteTo(alpha, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Alpha found it.' } });
+  children.get(alpha).lastReply = 'Alpha found it.';
+  announce(alpha, { state: { state: 'idle', stopReason: 'end_turn' } });
+  announce(beta, { title: 'Beta', state: { state: 'idle', stopReason: 'end_turn' } });
+  finish('end_turn');
+}
+
+function promptChild(msg) {
+  const id = msg.params.sessionId;
+  const child = children.get(id);
+  const text = textOf(msg.params?.prompt);
+  if (text.includes('CHILD_GONE')) {
+    send({
+      jsonrpc: '2.0', id: msg.id,
+      error: { code: -32600, message: `subagent ${id} cannot take messages: it was released`, data: { sessionId: id, reason: 'subagent_unavailable' } },
+    });
+    return;
+  }
+  child.promptId = msg.id;
+  announce(id, { state: { state: 'running' } });
+  if (text.includes('CHILD_HOLD')) {
+    noteTo(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Holding.' } });
+    send({
+      jsonrpc: '2.0', id: CHILD_PERM_REQ_ID, method: 'session/request_permission',
+      params: {
+        sessionId: id,
+        toolCall: { toolCallId: 'tc_child', title: 'child needs approval' },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      },
+    });
+    return;
+  }
+  noteTo(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child reply: PONG' } });
+  child.lastReply = 'Child reply: PONG';
+  endChild(id, 'end_turn');
+}
+
+function endChild(id, stopReason) {
+  const child = children.get(id);
+  announce(id, { state: { state: 'idle', stopReason } });
+  if (child.promptId != null) {
+    send({ jsonrpc: '2.0', id: child.promptId, result: { stopReason } });
+    child.promptId = null;
+  }
+}
+
+// session/cancel on a child stops only its run.
+function cancelChild(id) {
+  if (children.get(id).promptId == null) return;
+  noteTo(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child cancelled.' } });
+  endChild(id, 'cancelled');
+}
+
+function sendToParent(msg) {
+  const id = msg.params?.sessionId;
+  const child = children.get(id);
+  if (!child) {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `unknown subagent session: ${id}` } });
+    return;
+  }
+  const body = msg.params?.text?.trim() ? msg.params.text : child.lastReply;
+  if (!body) {
+    send({
+      jsonrpc: '2.0', id: msg.id,
+      error: { code: -32602, message: `subagent ${id} has no reply to send yet; pass text`, data: { sessionId: id, reason: 'no_result' } },
+    });
+    return;
+  }
+  if (pendingPromptId != null) {
+    note({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Injected: ${body}` } });
+    send({ jsonrpc: '2.0', id: msg.id, result: { delivery: 'injected' } });
+    return;
+  }
+  // An idle root runs a client turn for the message; the response waits for it.
+  pendingPromptId = msg.id;
+  promptSessionId = child.parent;
+  pendingSendToParent = true;
+  note({
+    sessionUpdate: 'session_message', messageId: `irc:${id}:${Date.now()}`,
+    senderSessionId: id, recipientSessionId: child.parent, content: [{ type: 'text', text: body }],
+  });
+  note({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Parent got: ${body}` } });
+  if (body.includes('SEND_HOLD')) return;
+  setTimeout(() => finish('end_turn'), 100);
 }

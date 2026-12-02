@@ -117,7 +117,7 @@ func (r *Registry) materializeHistorySubagent(parentID string, item store.Histor
 	}
 	_ = json.Unmarshal(item.SourceMeta, &meta)
 	title := item.Title
-	if err := r.applySubagentUpdate(parentID, agentadapter.SubagentUpdate{ExternalID: item.ExternalID, Title: &title, Description: &meta.Description}); err != nil {
+	if err := r.applySubagentUpdate(parentID, agentadapter.SubagentUpdate{ExternalID: item.ExternalID, Title: &title, Description: &meta.Description}, nil); err != nil {
 		return "", err
 	}
 	r.subMu.RLock()

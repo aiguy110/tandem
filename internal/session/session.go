@@ -46,6 +46,7 @@ type Session struct {
 	turnEndListeners map[uint64]func(TurnEnd)
 	mentionListeners map[uint64]func([]string)
 	active           int
+	adapterUsers     int
 	controlMode      string
 	adapterEpoch     uint64
 	disposeOnce      sync.Once
@@ -565,31 +566,41 @@ func (s *Session) SteerWithQueue(ctx context.Context, leading []agentadapter.Pro
 // steerLocked sends blocks to the adapter's active turn and records them.
 // The caller holds promptMu.
 func (s *Session) steerLocked(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event) error {
-	steerer, ok := s.adapter.(agentadapter.SteeringAdapter)
-	if !ok {
-		return errors.New("this agent does not support steering")
-	}
 	outbound := flattenQuoteBlocks(blocks)
 	if ev == nil {
 		// Only text the user typed; a relayed agent message carries its own
 		// reply instructions.
 		outbound = s.withAgentMentionNote(outbound)
 	}
+	record := func() {
+		if ev != nil {
+			s.emit(ev("steered"))
+			return
+		}
+		text := ""
+		for _, block := range blocks {
+			if block.Type == "text" {
+				text += block.Text
+			}
+		}
+		payload, _ := json.Marshal(map[string]any{"kind": "user_message", "text": text, "blocks": blocks})
+		s.emit(eventlog.Event{Kind: "user_message", Payload: payload})
+	}
+	// An ACP child steer is session/prompt: the RPC response arrives at
+	// turn end, not on acceptance. Record before it can start streaming.
+	if async, ok := s.adapter.(interface {
+		SteerAfterAdmission(context.Context, []agentadapter.PromptBlock, func()) error
+	}); ok {
+		return async.SteerAfterAdmission(ctx, outbound, record)
+	}
+	steerer, ok := s.adapter.(agentadapter.SteeringAdapter)
+	if !ok {
+		return errors.New("this agent does not support steering")
+	}
 	if err := steerer.Steer(ctx, outbound); err != nil {
 		return err
 	}
-	text := ""
-	for _, block := range blocks {
-		if block.Type == "text" {
-			text += block.Text
-		}
-	}
-	if ev != nil {
-		s.emit(ev("steered"))
-		return nil
-	}
-	payload, _ := json.Marshal(map[string]any{"kind": "user_message", "text": text, "blocks": blocks})
-	s.emit(eventlog.Event{Kind: "user_message", Payload: payload})
+	record()
 	return nil
 }
 

@@ -5,7 +5,7 @@ import type { SessionView } from '../store';
 import { SessionsRail } from './SessionsRail';
 
 // Tests that stub store actions must not leak them into the next test.
-const realActions = { focus: useStore.getState().focus, reorderAgent: useStore.getState().reorderAgent };
+const realActions = { focus: useStore.getState().focus, reorderAgent: useStore.getState().reorderAgent, subagentSendToParent: useStore.getState().subagentSendToParent };
 
 afterEach(() => {
   cleanup();
@@ -486,6 +486,7 @@ describe('SessionsRail subagent children', () => {
     expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Edit name' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'View details' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Send result to parent' })).toBeNull();
     // Only top-level sessions are counted.
     expect(view.container.querySelector('.rail-head .count')?.textContent).toBe('2');
   });
@@ -523,6 +524,16 @@ describe('SessionsRail subagent children', () => {
     expect(rollups).toHaveLength(1);
     expect(rollups[0].closest('.session-row')?.textContent).toContain('Task a');
     expect(rollups[0].textContent).toBe('↳1');
+  });
+
+  it("sends a live child's result to its parent from the context menu", async () => {
+    const subagentSendToParent = vi.fn().mockResolvedValue({ error: 'no result yet' });
+    useStore.setState({ subagentSendToParent });
+    const view = show([local('root'), child('kid', 'root', 'running', { subagent: { externalId: 'ext/kid', state: 'running', canPrompt: true, canSendToParent: true } })]);
+    fireEvent.contextMenu(view.container.querySelectorAll('.session-row')[1]);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Send result to parent' }));
+    expect(subagentSendToParent).toHaveBeenCalledWith('kid');
+    expect(await screen.findByText('no result yet')).toBeTruthy();
   });
 
   it('keeps a child whose parent is not listed as a top-level row', () => {

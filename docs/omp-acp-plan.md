@@ -332,10 +332,11 @@ Changes:
   - persist the parent link so children restore idle with their parent,
     re-announcements reuse the same session, and closing the parent closes
     them;
-  - children are read-only.
-  - The Claude `parentToolCallIdPath` rendering stays for Claude.
-- **Tandem (Release 2):** prompt, interrupt, and close a child on its own,
-  once omp accepts `session/prompt` / `session/cancel` for child ids.
+  - The legacy `parentToolCallIdPath` rendering stays for Claude runs
+    without the RFD.
+- **Tandem (Release 2, done):** prompt or steer an omp child, cancel a child
+  where the live agent supports it (omp or Claude), and ask omp to send a
+  child's reply to its parent. Children still close with their parent.
 - **Verify:** an omp turn that spawns two `task` subagents shows two nested
   child sessions with their own transcripts and end states. Checked against
   the fork build (19.4.0+fork.2cdcaba6c5bf): two children announced on the
@@ -494,7 +495,7 @@ Document the omp fork record and the monorepo fork fields in
 | 1.3 | Lenient restore of mode/config | Tandem | — |
 | 2.1 | Fork at message | Tandem gate, then omp | Discord, then PR |
 | 2.2 | Compaction updates | omp | PR, links #16969 |
-| 2.3 | Subagent sessions | omp (carry) + Tandem (Release 1 read-only done; prompting in Release 2) | PR #15043 (theirs) |
+| 2.3 | Subagent sessions | omp (carry) + Tandem (interactive) | PR #15043 (theirs) |
 | 3.1 | Elicitation | Tandem | — |
 | 3.2 | `session/list` paging | Tandem | — |
 | 3.3 | `session/resume` | Tandem | — |

@@ -47,6 +47,9 @@ type Backend interface {
 	// SubagentIDs lists the subagent sessions below a session; they close
 	// with it (docs/subagents.md).
 	SubagentIDs(string) []string
+	// SubagentSendToParent hands a subagent session's latest reply (or the
+	// given text) to its parent agent and returns the agent's delivery.
+	SubagentSendToParent(ctx context.Context, sessionID, text string) (string, error)
 	Summaries(context.Context) []registry.Summary
 	ListDirs(context.Context) ([]workspace.RepoInfo, error)
 	ListWorkspaceEntries(context.Context, string, string) ([]registry.WorkspaceEntry, error)
@@ -668,10 +671,11 @@ func (c *connection) run() {
 			// Answered by the reader itself so the link probe measures the link,
 			// not whatever command happens to be running on this connection.
 			c.handle(m)
-		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window":
+		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent":
 			// Each may take seconds to minutes (download a release, relaunch a
-			// harness, walk a worktree) and nothing later on this connection
-			// depends on its completion, so it must not hold up the command queue.
+			// harness, walk a worktree, wait for a parent agent to take a
+			// subagent's result) and nothing later on this connection depends
+			// on its completion, so it must not hold up the command queue.
 			go c.handle(m)
 		default:
 			c.enqueueCommand(m)
@@ -1843,6 +1847,16 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		c.commandAck(m, sess.ID)
+	case "subagent_send_to_parent":
+		if _, ok := c.requireSession(m); !ok {
+			return
+		}
+		delivery, err := c.server.opts.Registry.SubagentSendToParent(context.Background(), m.SessionID, m.Text)
+		if err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.send(withCorr(map[string]any{"t": "ack", "sessionId": m.SessionID, "ok": true, "delivery": delivery}, m.CorrID))
 	case "set_mode":
 		sess, ok := c.requireSession(m)
 		if !ok {

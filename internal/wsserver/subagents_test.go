@@ -2,6 +2,7 @@ package wsserver
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -36,5 +37,43 @@ func TestFederatedSubagentParentIDIsNamespacedLikeItsID(t *testing.T) {
 	}
 	if _, ok := byID["fed~host-one~root"]["parentId"]; ok {
 		t.Fatal("a top-level remote session gained a parentId")
+	}
+
+	send(t, c, map[string]any{"t": "subagent_send_to_parent", "sessionId": child["id"], "text": "ship it", "corrId": "remote-send"})
+	if got := recv(t, c); got["t"] != "ack" || got["sessionId"] != child["id"] || got["delivery"] != "injected" || got["corrId"] != "remote-send" {
+		t.Fatalf("remote send ack = %#v", got)
+	}
+	fed.mu.Lock()
+	payload := fed.calls[len(fed.calls)-1]
+	fed.mu.Unlock()
+	var forwarded clientMessage
+	if err := json.Unmarshal(payload, &forwarded); err != nil || forwarded.SessionID != "root-0-Task" || forwarded.HostID != "" || forwarded.Text != "ship it" {
+		t.Fatalf("forwarded send = %s, error = %v", payload, err)
+	}
+}
+
+func TestSubagentSendToParentAcksTheAgentsDelivery(t *testing.T) {
+	_, backend, _, _, url := setupWS(t, 0)
+	c := dial(t, url)
+
+	send(t, c, map[string]any{"t": "subagent_send_to_parent", "sessionId": "a", "text": "ship it", "corrId": "sent"})
+	if got := recv(t, c); got["t"] != "ack" || got["corrId"] != "sent" || got["sessionId"] != "a" || got["ok"] != true || got["delivery"] != "turn" || got["error"] != nil {
+		t.Fatalf("send ack = %#v", got)
+	}
+	backend.mu.Lock()
+	calls := append([]string(nil), backend.sentToParent...)
+	backend.sendToParentErr = errors.New("send to parent: subagent a has no reply to send yet; pass text")
+	backend.mu.Unlock()
+	if len(calls) != 1 || calls[0] != "a ship it" {
+		t.Fatalf("backend calls = %q", calls)
+	}
+
+	send(t, c, map[string]any{"t": "subagent_send_to_parent", "sessionId": "a", "corrId": "refused"})
+	if got := recv(t, c); got["corrId"] != "refused" || got["error"] != "send to parent: subagent a has no reply to send yet; pass text" {
+		t.Fatalf("refused send ack = %#v", got)
+	}
+	send(t, c, map[string]any{"t": "subagent_send_to_parent", "sessionId": "missing", "corrId": "missing"})
+	if got := recv(t, c); got["corrId"] != "missing" || got["error"] != "no such agent: missing" {
+		t.Fatalf("unknown session ack = %#v", got)
 	}
 }

@@ -208,9 +208,17 @@ type Adapter struct {
 	asideSessionID string
 	// children holds the ACP child session ids announced on this connection
 	// and accepted by cfg.Subagents.
-	children  map[string]struct{}
-	fatal     error
-	closeOnce sync.Once
+	children map[string]*subagentLink
+	// childTurns tracks the client turns in flight on each child
+	// (PromptSubagent), independently of the main session's turn.
+	childTurns map[string]*childTurn
+	// subagentSendToParent is set when initialize advertised omp's
+	// `_omp/subagent/send_to_parent` (`_meta.omp.subagentSendToParent`).
+	subagentSendToParent bool
+	// rootHandoff tracks a send_to_parent request that can open a root turn.
+	rootHandoff *rootHandoff
+	fatal       error
+	closeOnce   sync.Once
 	// parentPath is cfg.ParentToolCallIDPath pre-split on "." (nil when unset),
 	// used to pull a normalized parentId out of each update's `_meta`.
 	parentPath []string
@@ -237,6 +245,10 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 		cancel()
 		return nil, err
 	}
+	if cfg.MCPServers == nil {
+		// ACP requires an array; null is not accepted by omp on session/new.
+		cfg.MCPServers = []MCPServer{}
+	}
 	serviceCtx, serviceStop := context.WithCancel(childCtx)
 	a := &Adapter{cfg: cfg, ctx: childCtx, cancel: cancel, tr: tr, events: make(chan eventlog.Event, 256), errs: make(chan error, 32), done: make(chan struct{}), permissions: make(map[string]pendingPermission), liveTools: make(map[string]struct{}), toolFiles: make(map[string]string), toolTerminals: make(map[string]string), lastToolUpdate: make(map[string]string), serviceCtx: serviceCtx, serviceStop: serviceStop, auto: newAutonomousTracker()}
 	if cfg.ParentToolCallIDPath != "" {
@@ -246,6 +258,11 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	a.promptGate <- struct{}{}
 	a.replayBarrier = make(chan chan struct{})
 	a.asideBarrier = make(chan chan struct{})
+	if cfg.Subagents != nil {
+		// Bound before any child can be announced, so every child is
+		// drivable through this connection from its first update.
+		cfg.Subagents.BindSubagentController(a)
+	}
 	go a.readLoop()
 
 	var init struct {
@@ -263,6 +280,9 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 			Steering struct {
 				Supported bool `json:"supported"`
 			} `json:"steering"`
+			Omp struct {
+				SubagentSendToParent bool `json:"subagentSendToParent"`
+			} `json:"omp"`
 		} `json:"_meta"`
 	}
 	progress.Report(ctx, "Waiting for ACP adapter to initialize…")
@@ -280,7 +300,11 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	}
 	a.mu.Lock()
 	a.caps = Capabilities{Structured: true, LoadSession: init.AgentCapabilities.LoadSession, ForkSession: init.AgentCapabilities.SessionCapabilities.Fork != nil, Image: init.AgentCapabilities.PromptCapabilities.Image, Steering: init.Meta.Steering.Supported}
+	a.subagentSendToParent = cfg.Subagents != nil && init.Meta.Omp.SubagentSendToParent
 	a.mu.Unlock()
+	if a.subagentSendToParent {
+		slog.Info("acp agent can send subagent results to their parent", "session", cfg.SessionID)
+	}
 	a.emit(map[string]any{"kind": "prompt_capabilities", "image": init.AgentCapabilities.PromptCapabilities.Image})
 	a.emit(map[string]any{"kind": "aside_capabilities", "fork": init.AgentCapabilities.SessionCapabilities.Fork != nil})
 	a.emit(map[string]any{"kind": "steering_capabilities", "supported": init.Meta.Steering.Supported})
@@ -667,6 +691,13 @@ func (a *Adapter) resetServiceContext(promptCtx context.Context) context.CancelF
 }
 
 func (a *Adapter) resolvePrompt(blocks []PromptBlock) ([]map[string]any, error) {
+	return a.resolvePromptFor(a.cfg.SessionID, blocks)
+}
+
+// resolvePromptFor converts blocks to ACP content, reading image assets
+// uploaded to the Tandem session assetSession (a subagent session's prompt
+// carries the child's own uploads).
+func (a *Adapter) resolvePromptFor(assetSession string, blocks []PromptBlock) ([]map[string]any, error) {
 	images, total := 0, int64(0)
 	out := make([]map[string]any, 0, len(blocks))
 	for _, block := range blocks {
@@ -684,7 +715,7 @@ func (a *Adapter) resolvePrompt(blocks []PromptBlock) ([]map[string]any, error) 
 			if images > assets.MaxPromptImages {
 				return nil, fmt.Errorf("prompt may contain at most %d images", assets.MaxPromptImages)
 			}
-			asset, err := a.cfg.Assets.Get(a.cfg.SessionID, block.AssetID)
+			asset, err := a.cfg.Assets.Get(assetSession, block.AssetID)
 			if err != nil {
 				return nil, fmt.Errorf("resolve image %s: %w", block.AssetID, err)
 			}
@@ -745,8 +776,17 @@ func (a *Adapter) PendingApprovals() []Approval {
 
 func (a *Adapter) Interrupt() error {
 	a.mu.Lock()
-	permissions := a.permissions
-	a.permissions = make(map[string]pendingPermission)
+	// A subagent's permission request is part of the parent's turn unless the
+	// user is driving that child's own turn, which the parent's interrupt
+	// leaves alone (omp's session/cancel on the root does not stop it).
+	permissions := make([]pendingPermission, 0, len(a.permissions))
+	for reqID, pending := range a.permissions {
+		if turn := a.childTurns[pending.sessionID]; turn != nil && turn.active > 0 {
+			continue
+		}
+		permissions = append(permissions, pending)
+		delete(a.permissions, reqID)
+	}
 	tools := make([]string, 0, len(a.liveTools))
 	for id := range a.liveTools {
 		tools = append(tools, id)
@@ -824,6 +864,17 @@ func (a *Adapter) Close() error {
 
 func (a *Adapter) readLoop() {
 	defer close(a.done)
+	if a.cfg.Subagents != nil {
+		defer func() {
+			a.mu.RLock()
+			children := len(a.children)
+			a.mu.RUnlock()
+			if children > 0 {
+				slog.Info("acp connection ended; detaching subagent sessions", "session", a.cfg.SessionID, "children", children)
+			}
+			a.cfg.Subagents.SubagentsDetached()
+		}()
+	}
 	requests, notifications, transportErrors := a.tr.Requests(), a.tr.Notifications(), a.tr.Errors()
 	for requests != nil || notifications != nil || transportErrors != nil {
 		select {
@@ -921,15 +972,6 @@ func (a *Adapter) readLoop() {
 		a.emit(map[string]any{"kind": "status", "status": "error"})
 	} else if a.ctx.Err() == nil {
 		a.emit(map[string]any{"kind": "status", "status": "idle"})
-	}
-	if a.cfg.Subagents != nil {
-		a.mu.RLock()
-		children := len(a.children)
-		a.mu.RUnlock()
-		if children > 0 {
-			slog.Info("acp connection ended; detaching subagent sessions", "session", a.cfg.SessionID, "children", children)
-		}
-		a.cfg.Subagents.SubagentsDetached()
 	}
 }
 
@@ -1914,6 +1956,8 @@ func (a *Adapter) handleSubagentUpdate(outerSessionID string, raw json.RawMessag
 			State      string `json:"state"`
 			StopReason string `json:"stopReason"`
 		} `json:"state"`
+		Capabilities json.RawMessage `json:"capabilities"`
+		Meta         json.RawMessage `json:"_meta"`
 	}
 	if err := json.Unmarshal(raw, &u); err != nil || u.SessionID == "" {
 		slog.Warn("acp malformed subagent_update ignored", "session", a.cfg.SessionID, "acp_session", outerSessionID, "error", err)
@@ -1923,7 +1967,13 @@ func (a *Adapter) handleSubagentUpdate(outerSessionID string, raw json.RawMessag
 		a.diagnostic(&OptionalUpdateError{Variant: "subagent_update"})
 		return
 	}
-	update := agentadapter.SubagentUpdate{ExternalID: u.SessionID, Title: u.Title, Description: u.Description}
+	a.mu.RLock()
+	sendToParent := a.subagentSendToParent
+	a.mu.RUnlock()
+	update := agentadapter.SubagentUpdate{
+		ExternalID: u.SessionID, Title: u.Title, Description: u.Description,
+		Capabilities: a.subagentCapabilities(u.Capabilities, u.Meta), SendToParent: sendToParent,
+	}
 	if u.State != nil {
 		switch u.State.State {
 		case "running", "requires_action", "idle", "unknown":
@@ -1941,16 +1991,59 @@ func (a *Adapter) handleSubagentUpdate(outerSessionID string, raw json.RawMessag
 		slog.Warn("acp subagent_update on unknown parent session dropped", "session", a.cfg.SessionID, "acp_session", outerSessionID, "child_session", u.SessionID, "main_session", a.ExternalSessionID())
 		return
 	}
-	if !a.cfg.Subagents.SubagentUpdate(update) {
-		slog.Warn("acp subagent_update rejected", "session", a.cfg.SessionID, "parent_session", outerSessionID, "child_session", u.SessionID)
-		return
+	if update.Capabilities != nil {
+		slog.Debug("acp subagent capabilities", "session", a.cfg.SessionID, "child_session", u.SessionID, "can_prompt", update.Capabilities.Prompt, "can_cancel", update.Capabilities.Cancel, "can_send_to_parent", update.SendToParent)
 	}
+	// Install the route before handing the announcement to the registry:
+	// once it publishes capabilities a client may use the route immediately.
 	a.mu.Lock()
 	if a.children == nil {
-		a.children = make(map[string]struct{})
+		a.children = make(map[string]*subagentLink)
 	}
-	a.children[u.SessionID] = struct{}{}
+	prior := a.children[u.SessionID]
+	link := &subagentLink{parent: update.ParentExternalID, state: update.State}
+	if prior != nil && link.state == "" {
+		link.state = prior.state
+	}
+	a.children[u.SessionID] = link
 	a.mu.Unlock()
+	if !a.cfg.Subagents.SubagentUpdate(update) {
+		a.mu.Lock()
+		if prior == nil {
+			delete(a.children, u.SessionID)
+		} else {
+			a.children[u.SessionID] = prior
+		}
+		a.mu.Unlock()
+		slog.Warn("acp subagent_update rejected", "session", a.cfg.SessionID, "parent_session", outerSessionID, "child_session", u.SessionID)
+	}
+}
+
+// subagentCapabilities reads what the client may now do with a child from
+// its `subagent_update`: omp's `_meta.omp.{canPrompt,canCancel}`, sent on
+// every update, or else the RFD's `capabilities`, where `cancel: {}` grants
+// session/cancel (Claude). It is nil when the update says neither.
+func (a *Adapter) subagentCapabilities(capabilities, meta json.RawMessage) *agentadapter.SubagentCapabilities {
+	var omp struct {
+		Omp *struct {
+			CanPrompt bool `json:"canPrompt"`
+			CanCancel bool `json:"canCancel"`
+		} `json:"omp"`
+	}
+	if len(meta) > 0 && json.Unmarshal(meta, &omp) == nil && omp.Omp != nil {
+		return &agentadapter.SubagentCapabilities{Prompt: omp.Omp.CanPrompt, Cancel: omp.Omp.CanCancel}
+	}
+	if len(capabilities) == 0 {
+		return nil
+	}
+	var rfd struct {
+		Cancel *struct{} `json:"cancel"`
+	}
+	if string(capabilities) != "null" && json.Unmarshal(capabilities, &rfd) != nil {
+		slog.Warn("acp malformed subagent capabilities ignored", "session", a.cfg.SessionID, "capabilities", string(capabilities))
+		return nil
+	}
+	return &agentadapter.SubagentCapabilities{Cancel: rfd.Cancel != nil}
 }
 
 // handleSessionMessage normalizes an RFD `session_message` on the stream of
@@ -1985,6 +2078,9 @@ func (a *Adapter) handleSessionMessage(sessionID string, route updateRoute, u ma
 		ev["messageId"] = messageID
 	}
 	a.pushUpdate(sessionID, ev)
+	if route == routeMain {
+		a.noteRootHandoff(sender, recipient, text)
+	}
 }
 
 // attachSubagentRefs adds `subagents`, the ACP ids of the announced child

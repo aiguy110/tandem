@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../../store';
 import type { AgentEnvelope } from '../../wire';
-import type { SessionView } from '../../store';
+import type { SessionView, StoreState } from '../../store';
 import { findAgentToken, findFileToken, findSlashToken, TranscriptPane } from './TranscriptPane';
 import { __resetForTests } from '../../audio/engine';
 import { AudioEngineRoot } from '../audio/AudioEngineRoot';
@@ -197,15 +197,74 @@ describe('TranscriptPane prompt submission', () => {
     expect(view.getByRole('button', { name: 'Queued #2 ✓' })).toBeTruthy();
   });
 
-  it('keeps a subagent child readable but disables its composer', () => {
-    const child = { ...agent(), parentId: 'parent-1', subagent: { externalId: 'root/1', state: 'running' as const, canPrompt: false } };
-    useStore.setState({ ...initialState, sessions: { 'session-1': child }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] } }, true);
+  function showChild(subagent: Partial<NonNullable<SessionView['subagent']>>, overrides: Partial<SessionView> = {}, state: Partial<StoreState> = {}) {
+    const child: SessionView = { ...agent(), parentId: 'parent-1', subagent: { externalId: 'root/1', title: 'Fix tests', state: 'idle', canPrompt: false, ...subagent }, ...overrides };
+    useStore.setState({ ...initialState, sessions: { 'session-1': child }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] }, ...state }, true);
+    return render(<TranscriptPane />);
+  }
 
-    const view = render(<TranscriptPane />);
+  it('keeps a subagent child the agent no longer runs readable with a disabled composer', () => {
+    const view = showChild({ state: 'running', canPrompt: false });
     expect(view.getByText('Select these words on a phone.')).toBeTruthy();
-    const input = view.getByPlaceholderText("Subagents can't be messaged yet") as HTMLTextAreaElement;
+    const input = view.getByPlaceholderText('This subagent is no longer live') as HTMLTextAreaElement;
     expect(input.disabled).toBe(true);
     expect(view.container.querySelector('[data-prompt-agent]')).toBeNull();
+    expect(view.queryByRole('button', { name: 'Send result to parent' })).toBeNull();
+  });
+
+  it("says Claude subagents can't be messaged", () => {
+    const view = showChild({ canPrompt: false }, { agent: 'claude' });
+    expect((view.getByPlaceholderText("Claude subagents can't be messaged") as HTMLTextAreaElement).disabled).toBe(true);
+  });
+
+  it('prompts a promptable idle child normally', async () => {
+    const prompt = vi.fn().mockResolvedValue({});
+    const view = showChild({ canPrompt: true }, {}, { drafts: { 'session-1': 'Try again.' }, prompt });
+    expect(view.getByPlaceholderText(/^Prompt Fix tests…/)).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(prompt).toHaveBeenCalledWith('session-1', 'Try again.'));
+  });
+
+  it('steers a running promptable child and offers stop only when it can be cancelled', () => {
+    const view = showChild({ state: 'running', canPrompt: true, canCancel: false }, { status: 'working', steeringSupport: true });
+    expect(view.getByPlaceholderText(/^Steer the running subagent Fix tests…/)).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Steer' })).toBeTruthy();
+    expect(view.queryByRole('button', { name: 'Stop subagent' })).toBeNull();
+    // The send button already steers; no separate steer control.
+    expect(view.queryByRole('button', { name: 'Steer current turn' })).toBeNull();
+    cleanup();
+
+    const interrupt = vi.fn();
+    const cancellable = showChild({ state: 'running', canPrompt: true, canCancel: true }, { status: 'working' }, { interrupt });
+    fireEvent.click(cancellable.getByRole('button', { name: 'Stop subagent' }));
+    expect(interrupt).toHaveBeenCalledWith('session-1');
+  });
+
+  it("sends the child's result, or the composer text, to its parent", async () => {
+    const subagentSendToParent = vi.fn().mockResolvedValue({});
+    const view = showChild({ canPrompt: true, canSendToParent: true }, {}, { subagentSendToParent });
+    expect(view.queryByRole('button', { name: 'Send text to parent' })).toBeNull();
+    const result = view.getByRole('button', { name: 'Send result to parent' });
+    expect(result.getAttribute('title')).toMatch(/quiet note/);
+    fireEvent.click(result);
+    await waitFor(() => expect(subagentSendToParent).toHaveBeenCalledWith('session-1', undefined));
+
+    const input = view.getByPlaceholderText(/^Prompt Fix tests…/) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Ship it.' } });
+    fireEvent.click(view.getByRole('button', { name: 'Send text to parent' }));
+    await waitFor(() => expect(subagentSendToParent).toHaveBeenLastCalledWith('session-1', 'Ship it.'));
+    await waitFor(() => expect(input.value).toBe(''));
+
+    fireEvent.change(input, { target: { value: 'Via keyboard.' } });
+    fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+    await waitFor(() => expect(subagentSendToParent).toHaveBeenLastCalledWith('session-1', 'Via keyboard.'));
+  });
+
+  it('shows a send-to-parent rejection', async () => {
+    const subagentSendToParent = vi.fn().mockResolvedValue({ error: 'subagent has no result yet' });
+    const view = showChild({ canSendToParent: true }, {}, { subagentSendToParent });
+    fireEvent.click(view.getByRole('button', { name: 'Send result to parent' }));
+    expect((await view.findByRole('alert')).textContent).toBe('subagent has no result yet');
   });
 });
 

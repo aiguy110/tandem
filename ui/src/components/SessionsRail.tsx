@@ -774,6 +774,8 @@ function SessionRow({
   const [actionError, setActionError] = useState('');
   const [restartingHarness, setRestartingHarness] = useState(false);
   const [forking, setForking] = useState(false);
+  const [sendingToParent, setSendingToParent] = useState(false);
+  const subagentSendToParent = useStore((s) => s.subagentSendToParent);
   const [pendingContextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [pendingDetails, setDetails] = useState<{ x: number; y: number } | null>(null);
   const { rendered: contextMenu, closing: menuClosing } = useValuePresence(pendingContextMenu);
@@ -1078,6 +1080,24 @@ function SessionRow({
           <button type="button" role="menuitem" onClick={() => { onMarkUnread(); setContextMenu(null); }}>
             Mark as unread
           </button>
+          {child && agent.subagent?.canSendToParent && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={sendingToParent}
+              title="Send this subagent's latest reply to its parent and wake it. Ordinary messages to a subagent only leave a quiet note for the parent."
+              onClick={() => {
+                setSendingToParent(true);
+                setActionError('');
+                void subagentSendToParent(agent.id).then((result) => {
+                  if (result.error) setActionError(result.error);
+                  else setContextMenu(null);
+                }).finally(() => setSendingToParent(false));
+              }}
+            >
+              {sendingToParent ? 'Sending to parent…' : 'Send result to parent'}
+            </button>
+          )}
           {!child && <>
             <button type="button" role="menuitem" onClick={() => { beginRename(); setContextMenu(null); }}>
               Edit name

@@ -398,8 +398,10 @@ export interface SessionSummary {
   subagent?: SubagentInfo;
 }
 
-// An ACP subagent child session's daemon-reported state. Children are
-// read-only until the agent accepts prompts for them (canPrompt).
+// An ACP subagent child session's daemon-reported state. Capabilities are the
+// live agent process's: all false for a child the current process has not
+// (re)announced, e.g. after a daemon restart or idle hibernation. Older
+// daemons omit canCancel/canSendToParent; treat missing as false.
 export interface SubagentInfo {
   externalId: string;
   title?: string;
@@ -408,7 +410,13 @@ export interface SubagentInfo {
   // unknown = the agent can no longer observe it.
   state: 'running' | 'requires_action' | 'idle' | 'unknown';
   stopReason?: 'end_turn' | 'error' | 'cancelled' | (string & {});
+  // Prompts are accepted (on a running child they steer its current run).
   canPrompt: boolean;
+  // The child's own run can be stopped (session interrupt on its id).
+  canCancel?: boolean;
+  // subagent_send_to_parent delivers this child's reply (or given text) to
+  // its parent and wakes it.
+  canSendToParent?: boolean;
 }
 
 // A resumable coding-agent session for the Resume picker — either a session
@@ -707,6 +715,9 @@ export type ClientMsg =
   | { t: 'resize'; sessionId: string; cols: number; rows: number; corrId?: string }
   | { t: 'permission_response'; sessionId: string; reqId: string; optionId: string; corrId?: string }
   | { t: 'interrupt'; sessionId: string; corrId?: string }
+  // Delivers text (or, without it, the child's latest reply) from a subagent
+  // child session to its parent and wakes the parent.
+  | { t: 'subagent_send_to_parent'; sessionId: string; text?: string; corrId?: string }
   | { t: 'set_mode'; sessionId: string; modeId: string; corrId?: string }
   | { t: 'set_config_option'; sessionId: string; configId: string; value: string | boolean; corrId?: string }
   | { t: 'set_audio_enabled'; sessionId: string; enabled: boolean; corrId?: string }

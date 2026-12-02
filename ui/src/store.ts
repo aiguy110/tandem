@@ -339,7 +339,7 @@ export interface AckResult {
   cleared?: number;
 }
 
-interface StoreState {
+export interface StoreState {
   promptTimeouts: Record<string, boolean>;
   conn: ConnState;
   // Round-trip health of the daemon socket, from periodic pings.
@@ -523,6 +523,9 @@ interface StoreState {
   clearAnnotations: (sessionId: string) => Promise<AckResult>;
   setDraft: (sessionId: string, text: string) => void;
   interrupt: (sessionId: string) => void;
+  // From a subagent child: wakes its parent with `text`, or without it the
+  // child's latest reply (docs/subagents.md).
+  subagentSendToParent: (sessionId: string, text?: string) => Promise<AckResult>;
   respond: (sessionId: string, reqId: string, optionId: string) => void;
   setMode: (sessionId: string, modeId: string) => void;
   setConfigOption: (sessionId: string, configId: string, value: string | boolean) => void;
@@ -2395,6 +2398,12 @@ export const useStore = create<StoreState>((set, get, api) => {
       }),
     setDraft: (sessionId, text) => set((st) => ({ drafts: { ...st.drafts, [sessionId]: text } })),
     interrupt: (sessionId) => client.send({ t: 'interrupt', sessionId }),
+    subagentSendToParent: (sessionId, text) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, resolve);
+        client.send(text ? { t: 'subagent_send_to_parent', sessionId, text, corrId } : { t: 'subagent_send_to_parent', sessionId, corrId });
+      }),
     respond: (sessionId, reqId, optionId) => {
       // Optimistically drop the approval so the rail feels instant; the daemon
       // confirms via a status/event stream.

@@ -78,6 +78,8 @@ func (f *testFederation) Call(ctx context.Context, hostID string, payload json.R
 		return json.RawMessage(`{"t":"ack","agentId":"remote-agent"}`), nil
 	case "close_agent":
 		return json.RawMessage(`{"t":"ack","agentId":"remote-agent"}`), nil
+	case "subagent_send_to_parent":
+		return json.RawMessage(`{"t":"ack","sessionId":"root-0-Task","ok":true,"delivery":"injected"}`), nil
 	case "add_annotation":
 		return json.RawMessage(`{"t":"ack","agentId":"remote-agent","annotations":[{"id":"ann-remote","agentId":"remote-agent","seq":5,"role":"assistant","quote":"hello","comment":"clarify"}]}`), nil
 	case "subscribe":
@@ -120,6 +122,10 @@ type testBackend struct {
 	spawnOptionsGate chan struct{}
 	// closeGate, when set, holds Close until closed.
 	closeGate chan struct{}
+	// sentToParent records SubagentSendToParent calls ("<id> <text>");
+	// sendToParentErr, when set, fails them.
+	sentToParent    []string
+	sendToParentErr error
 }
 
 type stalledBrowserDriver struct {
@@ -439,7 +445,16 @@ func (b *testBackend) Close(_ context.Context, id string, _, _, _ bool) (bool, e
 	delete(b.sessions, id)
 	return true, nil
 }
-func (*testBackend) SubagentIDs(string) []string          { return nil }
+func (*testBackend) SubagentIDs(string) []string { return nil }
+func (b *testBackend) SubagentSendToParent(_ context.Context, id, text string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sentToParent = append(b.sentToParent, id+" "+text)
+	if b.sendToParentErr != nil {
+		return "", b.sendToParentErr
+	}
+	return "turn", nil
+}
 func (*testBackend) Rename(string, string) error          { return nil }
 func (*testBackend) MarkRead(string, int64) (bool, error) { return false, nil }
 func (*testBackend) Reorder(string, string, bool) error   { return nil }

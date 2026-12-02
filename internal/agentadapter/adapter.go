@@ -4,6 +4,7 @@ package agentadapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/workspace"
@@ -145,17 +146,62 @@ type SubagentSpec struct {
 // the child, or "" when that is the adapter's own main session. Title and
 // Description are nil when the update did not carry them; State is the RFD
 // work state ("running", "requires_action", "idle", "unknown") or "" when
-// unchanged, with StopReason accompanying "idle".
+// unchanged, with StopReason accompanying "idle". Capabilities is nil when the
+// update did not say what the client may do with the child.
 type SubagentUpdate struct {
 	ExternalID, ParentExternalID string
 	Title, Description           *string
 	State, StopReason            string
+	Capabilities                 *SubagentCapabilities
+	// SendToParent was advertised at initialize on this connection.
+	SendToParent bool
+}
+
+// SubagentCapabilities is a patch of a child's prompt and cancel capabilities.
+// These describe the current process and are never persisted.
+type SubagentCapabilities struct {
+	Prompt, Cancel bool
+}
+
+// SubagentDelivery is how the agent delivered a subagent's result to its
+// parent: "turn" (the idle root session ran a turn for it; StopReason is set
+// when the turn had already ended), "injected" (into the parent's running
+// turn), "woken", or "revived" (a parked subagent parent).
+type SubagentDelivery struct {
+	Delivery, StopReason string
+}
+
+// ErrSubagentUnavailable reports that the agent can no longer take messages
+// for a subagent (omp `-32600` `subagent_unavailable`).
+var ErrSubagentUnavailable = errors.New("this subagent can no longer take messages")
+
+// SubagentController drives the subagent sessions announced on one adapter
+// connection. Every call addresses a child by its ACP session id and goes
+// over the connection that announced it.
+type SubagentController interface {
+	// ValidateSubagentPrompt checks blocks without starting a turn; images
+	// resolve against the assets of the Tandem session sessionID.
+	ValidateSubagentPrompt(sessionID string, blocks []PromptBlock) error
+	// PromptSubagent runs one client turn on the child (`session/prompt`
+	// with its id) and returns its stop reason when that turn ends.
+	PromptSubagent(ctx context.Context, externalID, sessionID string, blocks []PromptBlock) (string, error)
+	// CancelSubagent cancels only the child's current run.
+	CancelSubagent(externalID string) error
+	// SendSubagentToParent hands the child's latest reply, or text when it
+	// is not empty, to its parent. When the agent opens a turn on the root
+	// session for it, the call returns once that turn has started; the
+	// adapter reports the root busy until it ends.
+	SendSubagentToParent(ctx context.Context, externalID, text string) (SubagentDelivery, error)
 }
 
 // SubagentRouter hosts the subagent (ACP child) sessions announced on one
-// adapter's connection. The adapter calls it from its single read loop, in
-// wire order.
+// adapter's connection. The adapter calls SubagentUpdate and SubagentEvent
+// from its single read loop, in wire order.
 type SubagentRouter interface {
+	// BindSubagentController names the controller that drives the children
+	// announced on this connection. The adapter binds itself before it
+	// starts reading the connection.
+	BindSubagentController(SubagentController)
 	// SubagentUpdate creates or updates the announced child. It reports false
 	// when the child cannot be hosted (its parent stream is unknown).
 	SubagentUpdate(SubagentUpdate) bool
@@ -163,7 +209,7 @@ type SubagentRouter interface {
 	// reports false when externalID is not a known child.
 	SubagentEvent(externalID string, ev eventlog.Event) bool
 	// SubagentsDetached reports that the adapter's connection ended, so no
-	// child it announced can still be running.
+	// child it announced can still be running or be driven.
 	SubagentsDetached()
 }
 

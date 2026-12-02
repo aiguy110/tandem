@@ -1006,6 +1006,10 @@ body.dock-resizing .app { transition: none; }
 .prompt-text-wrap textarea::placeholder { color: var(--text-faint); opacity: 1; }
 /* A subagent child's composer: visibly inert, transcript stays readable. */
 .prompt-readonly .prompt-text-wrap textarea { cursor: not-allowed; background: var(--surface-2); }
+/* Send-to-parent actions above a subagent child's composer. */
+.subagent-parent-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 8px 14px 0; border-top: 1px solid var(--border); background: var(--surface); }
+.subagent-parent-bar .btn { font-size: var(--fs-xs); }
+.subagent-parent-bar + .prompt-bar { border-top: none; }
 
 /* Keep the compact composer controls reachable on narrow screens. */
 @media (max-width: 600px) {

@@ -2,7 +2,8 @@
 
 An agent's subagents (omp `task` workers and Claude Agent/Task subagents)
 appear in Tandem as real sessions nested under the session that spawned them.
-Release 1 shows them read-only; Release 2 adds prompting and cancelling them.
+Where the running agent supports it, you can message or stop a child and
+send its reply to its parent.
 
 This is Tandem's client side of the unstable ACP **Subagent Sessions** RFD
 (agentclientprotocol/agent-client-protocol#1992, omp PR #15043), which both
@@ -34,8 +35,8 @@ the adapter can host children (every daemon-launched ACP session; omp checks
   `session/load`/`session/resume` of the parent within the same process. A new
   process (daemon restart, idle hibernation, hand-off) knows no children.
 
-omp rejects `session/prompt` and `session/cancel` for child ids, which is why
-Release 1 is read-only. Tandem ignores `capabilities` and `cwd` for now.
+Tandem ignores an announced `cwd`. Interaction depends on live capabilities,
+not on whether a child transcript is available.
 
 ### omp
 
@@ -43,6 +44,30 @@ Child ids are `<root protocol id>/<agentId>`, titled by the agent id. The
 parent keeps its `task` tool call; that call's `rawOutput.details`
 (`progress[]` while running, `results[]` when done) lists each worker's agent
 `id`, from which the adapter derives the child ids it links to (below).
+
+Interactive child prompts, steering and handoff require the Tandem omp fork
+with interactive subagent support. If you already track the fork, run
+`tandem acp sync omp` to build and pin its published branch tip. If you do not,
+see [`config.yml.example`](../config.yml.example) for setting up `acpForks`.
+The new pin applies to new harness processes, not to those already running.
+
+The Tandem omp fork advertises `canPrompt` and `canCancel` in
+`subagent_update._meta.omp`. `session/prompt` with the child's id steers a
+running child or revives an idle one for a new turn. Its result stays in the
+child transcript. The parent gets a hidden context note, not a new turn.
+When omp replays such notes on `session/load`, they arrive as
+`user_message_chunk`, which Tandem does not record.
+
+`session/cancel` on the child stops its run, not its parent's. If omp can no
+longer revive a child, Tandem reports the failure on the child's transcript
+and disables prompting until omp re-advertises it.
+
+The connection advertises explicit handoff via
+`initialize._meta.omp.subagentSendToParent`. Sending a child's reply (or
+your own text) to its parent adds an incoming message to the parent's
+conversation. It starts a turn if the root is idle; if the parent is
+already busy, it takes the message in its current turn. A subagent parent
+can also be woken or revived.
 
 ### Claude
 
@@ -73,6 +98,9 @@ Claude with no Claude-specific path:
 - Children announced before a `session/load` are re-announced in its replay;
   an agent resumed by SendMessage after a restart is re-announced with its
   ancestors from the session history.
+- A child announcing `capabilities: { cancel: {} }` can be stopped
+  individually. Claude does not accept direct prompts to children or the
+  send-to-parent command.
 
 ## Model: a child is a real session
 
@@ -84,13 +112,12 @@ cwd: Tandem ignores an announced `cwd`). Status follows the announced state:
 `running` → `working`, `requires_action` → `blocked`, `idle`/`unknown` →
 `idle`; the idle `stopReason` (including `error`) is kept on the summary.
 
-A child has no process. Its adapter (`registry.subagentAdapter`) is fed by the
-router; `Prompt`, `Steer`, `ValidatePrompt`, and `Interrupt` return "not
-supported yet" errors (a prompt is rejected before anything is recorded),
-capabilities are transcript-only, and `RespondPermission` forwards to the
-parent session, whose ACP connection holds the pending request. Children are
-left out of the messaging directory, never hibernate, cannot hand off to a CLI,
-restart a harness, or be forked.
+A child shares the ACP connection that announced it. Its prompts and
+permission responses travel over that connection, but are addressed to the
+child. User prompts are recorded in the child's transcript like ordinary
+prompts. The child can work alongside its parent's own turn. Children aren't
+listed in the messaging directory, cannot hand off to a CLI, restart their
+own harness, or be forked.
 
 ## Routing
 
@@ -104,9 +131,9 @@ restart a harness, or be forked.
 | a child announced on this connection | that child's Tandem session |
 | anything else | dropped with an `slog.Warn` (an unknown permission request is answered `cancelled`) |
 
-Child mode/config updates are ignored (they are not the parent's state), and a
-child's tool calls are not cancelled by interrupting the parent's turn. The
-`_meta` parent tool id nests events only on the main stream.
+Child mode/config updates are ignored (they are not the parent's state).
+Interrupting the parent does not cancel a separately prompted child turn.
+The `_meta` parent tool id nests events only on the main stream.
 
 A `session_message` addressed to a child on its own stream is that child's
 `user_message`. Any other message a stream's session sent or received becomes
@@ -124,8 +151,11 @@ but its state is registry-level and keyed by the child's ACP id, so it outlives
 any one adapter instance (`SwapAdapter` on hand-off, restart, or wake). On first
 sight of an id the registry hosts a session; a known id (live, or a closed row)
 reuses its session and log, so one ACP child never gets two sessions. When a
-connection ends, children it announced that are not idle go idle with stop
-reason `cancelled`. A parent with a running or waiting child is not hibernated.
+connection ends, its child capabilities are cleared. Children still working
+go idle with stop reason `cancelled`. A parent with a running or waiting
+child (including a turn in flight) does not hibernate. A parent with only
+idle children may hibernate; omp cannot address those children from a new
+process, so their existing transcripts remain readable but not interactive.
 
 ## Persistence and restore
 
@@ -145,8 +175,9 @@ The row's `externalSessionId` is the child ACP id. `Spec.Subagent` set means
 "subagent session" everywhere:
 
 - **Restore** brings a child back idle, without launching anything, attached to
-  its restored parent; its transcript replays from the store. A child whose
-  parent row is closed is closed instead.
+  its restored parent; its transcript replays from the store. Its capabilities
+  are false until a live agent announces them again. A child whose parent
+  row is closed is closed instead.
 - **Resume** never lists a child: the catalog skips child rows, history-search
   hits in a child resolve to its root session (labelled with the child's
   title), and resuming a child id resumes its root. Resuming a closed parent
@@ -195,7 +226,9 @@ Session summaries (`agents` / `list_agents`) of a child carry:
   "description": "…",
   "state": "running",
   "stopReason": "end_turn",
-  "canPrompt": false
+  "canPrompt": true,
+  "canCancel": true,
+  "canSendToParent": true
 }
 ```
 
@@ -203,9 +236,10 @@ Session summaries (`agents` / `list_agents`) of a child carry:
 `idle`, `unknown`). Children have no rail rank of their own; the UI nests them
 under `parentId`.
 The registry's `OnSubagentsChanged` hook broadcasts `agents` when a child is
-created, reopened, or changes title or state. `close_agent` on a parent also
-sends `agent_closed` for each child. Federation namespaces `parentId` exactly
-like `id` (`fed~<host>~<id>`).
+created, reopened, or changes title, state, or capabilities. `close_agent` on
+a parent also sends `agent_closed` for each child. Federation namespaces
+`parentId` exactly like `id` (`fed~<host>~<id>`). See
+[`ws-protocol.md`](ws-protocol.md) for the send-to-parent command.
 
 ### Transcript links
 
@@ -217,14 +251,7 @@ known child (omp's `task` call, Claude's shown launch/SendMessage/TaskStop
 calls). Old logs with `parentId`-nested Claude output still render nested
 under their Task call.
 
-## Release 2
+## Not supported
 
-- Prompt a child: route `session/prompt` to child ids once agents accept it,
-  and flip `canPrompt`. Neither does today: claude-agent-acp answers any
-  request naming an announced child except `session/cancel` with `-32602`.
-- Interrupt a child on its own. claude-agent-acp grants it: children are
-  announced with `capabilities: { cancel: {} }`, and `session/cancel` on a
-  child id stops that task (`query.stopTask`) without cancelling the parent.
-  omp has no individual cancel yet.
 - Close a child individually.
 - Honor an announced child `cwd` (Claude's `isolation: "worktree"` agents).

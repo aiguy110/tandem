@@ -128,6 +128,17 @@ func (a *Adapter) autoEmitEnded() {
 	}
 }
 
+// autonomousWorking reports whether the agent is in a turn of its own.
+func (a *Adapter) autonomousWorking() bool {
+	t := a.auto
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.working
+}
+
 // observeOutOfTurn inspects one session/update before it is normalized. It
 // emits "working" when it starts an autonomous stretch, and returns whether
 // the caller must emit "idle" after pushing the update (the stretch ended).

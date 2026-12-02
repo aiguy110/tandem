@@ -161,6 +161,24 @@ func (s *Session) ensureAwake(ctx context.Context) error {
 	return nil
 }
 
+// RetainLiveAdapter keeps an already-running harness available to a child
+// session without waking it or changing the root's prompt queue or status.
+// The caller must release the returned lease after using the connection.
+func (s *Session) RetainLiveAdapter() (_ func(), ok bool) {
+	s.mu.Lock()
+	if _, dormant := s.adapter.(*dormantAdapter); dormant || s.disposed || s.controlMode != "transcript" {
+		s.mu.Unlock()
+		return nil, false
+	}
+	s.adapterUsers++
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.adapterUsers--
+		s.mu.Unlock()
+	}, true
+}
+
 // Hibernate stops an idle agent's process, leaving the session dormant until
 // it is next needed. It refuses (returning false) while a turn is running or
 // queued, an approval is pending, a hand-off is in progress, or the session is
@@ -182,7 +200,7 @@ func (s *Session) Hibernate(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	s.mu.Lock()
-	if _, dormant := s.adapter.(*dormantAdapter); dormant || s.disposed || s.active > 0 || len(s.approvals) > 0 || s.controlMode != "transcript" {
+	if _, dormant := s.adapter.(*dormantAdapter); dormant || s.disposed || s.active > 0 || s.adapterUsers > 0 || s.status == Working || len(s.approvals) > 0 || s.controlMode != "transcript" {
 		s.mu.Unlock()
 		return false, nil
 	}
