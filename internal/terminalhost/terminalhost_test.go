@@ -292,3 +292,17 @@ func TestDefaultEnvironmentIsInheritedAndOverlaid(t *testing.T) {
 		t.Fatalf("environment output = %q; parent env contains=%v", out.Output, os.Getenv("TANDEM_INHERITED"))
 	}
 }
+
+func TestPagersAreNonInteractiveUnlessOverridden(t *testing.T) {
+	host, _ := hostWithLog(t, 1024)
+	t.Setenv("PAGER", "less")
+	t.Setenv("GIT_PAGER", "less")
+	id := createShell(t, host, `printf '%s/%s' "$PAGER" "$GIT_PAGER"`, func(o *CreateOptions) {
+		o.Env = []EnvVariable{{Name: "GIT_PAGER", Value: "custom"}}
+	})
+	waitExit(t, host, id)
+	out, _ := host.Output(id)
+	if out.Output != "cat/custom" {
+		t.Fatalf("pager env output = %q, want cat/custom", out.Output)
+	}
+}

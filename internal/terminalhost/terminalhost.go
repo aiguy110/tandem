@@ -149,6 +149,12 @@ func (h *Host) Create(ctx context.Context, opts CreateOptions) (string, error) {
 		cwd = h.opts.DefaultCwd
 	}
 	env := append([]string(nil), os.Environ()...)
+	// Agent commands run in a PTY nobody is typing into, so an interactive
+	// pager (git log/diff → less) would block forever on "Press RETURN".
+	// Force non-interactive pagers; an agent's explicit env still wins.
+	for _, name := range nonInteractivePagerVars {
+		env = setEnv(env, name, "cat")
+	}
 	for _, item := range opts.Env {
 		env = setEnv(env, item.Name, item.Value)
 	}
@@ -174,6 +180,8 @@ func (h *Host) Create(ctx context.Context, opts CreateOptions) (string, error) {
 	go h.capture(t)
 	return id, nil
 }
+
+var nonInteractivePagerVars = []string{"PAGER", "GIT_PAGER", "MANPAGER", "SYSTEMD_PAGER"}
 
 func setEnv(env []string, name, value string) []string {
 	prefix := name + "="
