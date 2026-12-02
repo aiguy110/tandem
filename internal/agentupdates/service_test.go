@@ -300,14 +300,14 @@ func TestRebasePromptLeadsWithUpstreamCheck(t *testing.T) {
 		"/opt/bin/tandem acp upstream pi",                                                // the retire path, by absolute path
 		"/opt/bin/tandem acp sync pi --check",                                            // another instance may have done it
 		"/opt/bin/tandem acp manifest pi --rebased-onto 0.0.34 --write tandem-fork.json", // publishing it
-		"--retired-for",                 // publishing a retirement
-		"/opt/bin/tandem acp sync pi\n", // the re-pin path, from the branch
-		"#114",                          // the PRs to check first
-		"--no-prs",                      // refreshing the PR list
-		"Emits usage_update",            // why the fork exists
-		"git rebase upstream/main",      // the rebase itself
-		"/rt/forks/pi",                  // where to work
-		"npm run typecheck && npm run lint && npm test",  // the checks
+		"--retired-for",                     // publishing a retirement
+		"/opt/bin/tandem acp sync pi\n",     // the re-pin path, from the branch
+		"#114",                              // the PRs to check first
+		"--no-prs",                          // refreshing the PR list
+		"Emits usage_update",                // why the fork exists
+		"git rebase --onto v0.0.34 v0.0.33", // the rebase itself, onto the release tag
+		"documents a rebase procedure",      // the fork's own procedure wins
+		"/rt/forks/pi",                      // where to work
 		"git -C /rt/forks/pi reset --hard origin/tandem", // syncing the clone
 		"Finish with your worktree clean",
 	} {
@@ -320,7 +320,7 @@ func TestRebasePromptLeadsWithUpstreamCheck(t *testing.T) {
 		t.Error("the shared-branch check must come before the upstreaming check")
 	}
 	// Retiring must be presented before rebasing, or an agent will rebase by reflex.
-	if strings.Index(prompt, "upstreamed") > strings.Index(prompt, "git rebase upstream/main") {
+	if strings.Index(prompt, "upstreamed") > strings.Index(prompt, "git rebase --onto") {
 		t.Error("the upstreaming check must come before the rebase instructions")
 	}
 }
