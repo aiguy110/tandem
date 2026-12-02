@@ -839,7 +839,6 @@ func TestCodexTerminalOutputMetaBecomesDurableTerminalEvents(t *testing.T) {
 			if got["termId"] != "exec-1" || got["chunk"] != tc.data || got["truncated"] != false {
 				t.Fatalf("terminal output = %#v", got)
 			}
-			waitEvent(t, a, "tool_call_update", nil)
 		})
 	}
 
@@ -847,9 +846,9 @@ func TestCodexTerminalOutputMetaBecomesDurableTerminalEvents(t *testing.T) {
 	if err := a.handleUpdate(json.RawMessage(done)); err != nil {
 		t.Fatal(err)
 	}
-	if got := waitEvent(t, a, "tool_call_update", nil); got["status"] != "done" {
-		t.Fatalf("completed update = %#v", got)
-	}
+	// The output-only updates normalize to identical events, so only the first
+	// is forwarded; the output itself travels as terminal_output.
+	waitEvent(t, a, "tool_call_update", func(e map[string]any) bool { return e["status"] == "done" })
 }
 
 func TestParentToolCallMetaAnnotatesSubagentUpdates(t *testing.T) {
@@ -1007,5 +1006,41 @@ func TestMessageChunksCarryACPMessageID(t *testing.T) {
 	}
 	if got := waitEvent(t, a, "message_chunk", nil); got["messageId"] != "msg_7" {
 		t.Fatalf("messageId = %v, want msg_7", got["messageId"])
+	}
+}
+
+func TestIdenticalToolUpdatesAreDropped(t *testing.T) {
+	a := newUpdateAdapter(nil)
+	send := func(raw string) {
+		t.Helper()
+		if err := a.handleUpdate(json.RawMessage(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(`{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"bash-1","title":"git log","kind":"execute","status":"pending"}}`)
+	waitEvent(t, a, "tool_call", nil)
+	snap := func(text string) string {
+		return `{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1","status":"in_progress",` +
+			`"content":[{"type":"content","content":{"type":"text","text":"` + text + `"}}]}}`
+	}
+	send(snap("a"))
+	send(snap("a"))
+	send(snap("a"))
+	send(snap("ab"))
+	send(`{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1","status":"completed"}}`)
+	send(`{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1","status":"completed"}}`)
+
+	var statuses []string
+	for i := 0; i < 4; i++ {
+		got := waitEvent(t, a, "tool_call_update", nil)
+		statuses = append(statuses, fmt.Sprint(got["status"]))
+	}
+	if strings.Join(statuses, ",") != "running,running,done,done" {
+		t.Fatalf("updates = %v", statuses)
+	}
+	select {
+	case ev := <-a.Events():
+		t.Fatalf("unexpected extra event %s", ev.Payload)
+	case <-time.After(50 * time.Millisecond):
 	}
 }

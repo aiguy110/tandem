@@ -182,6 +182,10 @@ type Adapter struct {
 	liveTools      map[string]struct{}
 	toolFiles      map[string]string
 	toolTerminals  map[string]string
+	// lastToolUpdate holds the encoded form of the most recent forwarded
+	// tool_call_update per live tool call, so byte-identical repeats (omp
+	// re-sends unchanged terminal snapshots every 250ms) are dropped.
+	lastToolUpdate map[string]string
 	serviceCtx     context.Context
 	serviceStop    context.CancelFunc
 	serviceWG      sync.WaitGroup
@@ -219,7 +223,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 		return nil, err
 	}
 	serviceCtx, serviceStop := context.WithCancel(childCtx)
-	a := &Adapter{cfg: cfg, ctx: childCtx, cancel: cancel, tr: tr, events: make(chan eventlog.Event, 256), errs: make(chan error, 32), done: make(chan struct{}), permissions: make(map[string]pendingPermission), liveTools: make(map[string]struct{}), toolFiles: make(map[string]string), toolTerminals: make(map[string]string), serviceCtx: serviceCtx, serviceStop: serviceStop, auto: newAutonomousTracker()}
+	a := &Adapter{cfg: cfg, ctx: childCtx, cancel: cancel, tr: tr, events: make(chan eventlog.Event, 256), errs: make(chan error, 32), done: make(chan struct{}), permissions: make(map[string]pendingPermission), liveTools: make(map[string]struct{}), toolFiles: make(map[string]string), toolTerminals: make(map[string]string), lastToolUpdate: make(map[string]string), serviceCtx: serviceCtx, serviceStop: serviceStop, auto: newAutonomousTracker()}
 	if cfg.ParentToolCallIDPath != "" {
 		a.parentPath = strings.Split(cfg.ParentToolCallIDPath, ".")
 	}
@@ -1324,6 +1328,9 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			}
 		}
 		attachParentID(ev, parentID)
+		if a.duplicateToolUpdate(id, status, ev) {
+			return nil
+		}
 		a.pushUpdate(note.SessionID, ev)
 	case "plan", "plan_update":
 		var entries []struct {
@@ -1735,6 +1742,31 @@ func (a *Adapter) pushUpdate(sessionID string, value map[string]any) {
 	}
 	a.push(value)
 }
+// duplicateToolUpdate reports whether ev is byte-identical to the previous
+// forwarded update for the same tool call. ACP tool_call_update merges into
+// the existing call, so an identical repeat carries no information. Terminal
+// statuses clear the remembered update.
+func (a *Adapter) duplicateToolUpdate(id, status string, ev map[string]any) bool {
+	encoded, err := json.Marshal(ev)
+	if err != nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if status != "" && status != "pending" && status != "running" {
+		delete(a.lastToolUpdate, id)
+		return false
+	}
+	if a.lastToolUpdate[id] == string(encoded) {
+		return true
+	}
+	if a.lastToolUpdate == nil {
+		a.lastToolUpdate = make(map[string]string)
+	}
+	a.lastToolUpdate[id] = string(encoded)
+	return false
+}
+
 func (a *Adapter) emit(value map[string]any) {
 	b, err := json.Marshal(value)
 	if err != nil {
