@@ -318,3 +318,38 @@ func TestSubagentsRestoreIdleUnderTheirParentAndCloseWithIt(t *testing.T) {
 		t.Fatalf("resuming a subagent = %v, %v", s, err)
 	}
 }
+
+// Claude (claude-agent-acp's RFD form) names a child by its agent id and
+// reports `requires_action` while the child waits on a permission request.
+func TestSubagentRequiresActionBlocksAndDetachSettlesIt(t *testing.T) {
+	f := &fakeFactory{}
+	r, _, _ := setup(t, f)
+	parent, router := spawnSubagentParent(t, r, f)
+
+	const ext = "a4f2c9e1b7d30a55"
+	if !router.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, Title: strPtr("Find the flaky test"), Description: strPtr("Explore"), State: "running"}) {
+		t.Fatal("announcement rejected")
+	}
+	childID := r.SubagentIDs(parent.ID)[0]
+	if childID != parent.ID+"-"+ext {
+		t.Fatalf("child id = %q", childID)
+	}
+	child := r.Get(childID)
+	router.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, State: "requires_action"})
+	waitUntil(t, "child blocked", func() bool { return child.Status() == session.Blocked })
+	if got := summaryOf(t, r, childID).Subagent; got == nil || got.State != "requires_action" || got.StopReason != "" {
+		t.Fatalf("summary subagent = %+v", got)
+	}
+	if !r.hasRunningSubagents(parent.ID) {
+		t.Fatal("a child waiting on the user must keep its parent's process up")
+	}
+
+	router.SubagentsDetached()
+	waitUntil(t, "detached child idle", func() bool { return child.Status() == session.Idle })
+	if got := summaryOf(t, r, childID).Subagent; got.State != "idle" || got.StopReason != "cancelled" {
+		t.Fatalf("detached summary = %+v", got)
+	}
+	if r.hasRunningSubagents(parent.ID) {
+		t.Fatal("settled child still counts as running")
+	}
+}

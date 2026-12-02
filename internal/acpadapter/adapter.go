@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1290,7 +1291,14 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			"chunk": output.Data, "truncated": false,
 		})
 	}
-	parentID := a.parentToolCallID(u["_meta"])
+	// Claude stamps a subagent's updates with the id of the Agent/Task call
+	// that launched it and routes them to that child (Subagent Sessions RFD),
+	// so inside a child the id names its own launch, a call of the parent's
+	// transcript. Only the main stream nests by it (legacy, non-RFD runs).
+	parentID := ""
+	if route != routeChild {
+		parentID = a.parentToolCallID(u["_meta"])
+	}
 	if a.observeOutOfTurn(note.SessionID, header.Variant, u, parentID) {
 		defer a.autoEmitEnded()
 	}
@@ -1359,6 +1367,7 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		}
 		copyJSONField(ev, "rawInput", u["rawInput"])
 		copyJSONField(ev, "toolKind", u["kind"])
+		a.attachSubagentRefs(ev, u)
 		attachParentID(ev, parentID)
 		a.pushUpdate(note.SessionID, ev)
 	case "tool_call_update":
@@ -1382,6 +1391,7 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		}
 		copyJSONField(ev, "rawInput", u["rawInput"])
 		copyJSONField(ev, "toolKind", u["kind"])
+		a.attachSubagentRefs(ev, u)
 		terminalID := terminalIDFromToolContent(u["content"])
 		a.mu.Lock()
 		fileCandidate := a.toolFiles[id]
@@ -1517,15 +1527,7 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		}
 		a.pushUpdate(note.SessionID, map[string]any{"kind": "compaction_summary_chunk", "id": id, "text": text})
 	case "session_message":
-		// omp opens each subagent run with the work its parent delegated,
-		// addressed to the child; show it as the child's user turn. Other
-		// agent-to-agent traffic has no normalized Tandem event yet.
-		if route == routeChild && rawString(u["recipientSessionId"]) == note.SessionID {
-			text, err := textContent(u["content"])
-			if err == nil && text != "" {
-				a.pushUpdate(note.SessionID, map[string]any{"kind": "user_message", "text": text, "blocks": []map[string]any{{"type": "text", "text": text}}})
-			}
-		}
+		a.handleSessionMessage(note.SessionID, route, u)
 	case "user_message_chunk", "plan_removed", "session_info_update":
 		// Known optional updates have no normalized Tandem event yet.
 	default:
@@ -1923,7 +1925,13 @@ func (a *Adapter) handleSubagentUpdate(outerSessionID string, raw json.RawMessag
 	}
 	update := agentadapter.SubagentUpdate{ExternalID: u.SessionID, Title: u.Title, Description: u.Description}
 	if u.State != nil {
-		update.State, update.StopReason = u.State.State, u.State.StopReason
+		switch u.State.State {
+		case "running", "requires_action", "idle", "unknown":
+			update.State, update.StopReason = u.State.State, u.State.StopReason
+		default:
+			// The RFD lets agents add states; an unknown one leaves the child's as is.
+			slog.Warn("acp subagent_update with unrecognized state ignored", "session", a.cfg.SessionID, "child_session", u.SessionID, "state", u.State.State)
+		}
 	}
 	switch a.routeOf(outerSessionID) {
 	case routeMain:
@@ -1943,6 +1951,92 @@ func (a *Adapter) handleSubagentUpdate(outerSessionID string, raw json.RawMessag
 	}
 	a.children[u.SessionID] = struct{}{}
 	a.mu.Unlock()
+}
+
+// handleSessionMessage normalizes an RFD `session_message` on the stream of
+// sessionID. The delegation a child's run opens with (omp's assignment,
+// Claude's Agent/Task prompt), addressed to the child, is the child's user
+// turn. Any other message the stream's session sent or received is a
+// `session_message` event naming the peer's ACP session id: Claude replaces
+// a launch's Agent/Task tool call in the parent's transcript with the
+// delegation it sent and the child's reply, and a SendMessage or hand-back
+// call likewise; omp reports agent messaging (IRC) this way.
+func (a *Adapter) handleSessionMessage(sessionID string, route updateRoute, u map[string]json.RawMessage) {
+	text, err := textContent(u["content"])
+	if err != nil || text == "" {
+		return
+	}
+	sender, recipient := rawString(u["senderSessionId"]), rawString(u["recipientSessionId"])
+	if route == routeChild && recipient == sessionID {
+		a.pushUpdate(sessionID, map[string]any{"kind": "user_message", "text": text, "blocks": []map[string]any{{"type": "text", "text": text}}})
+		return
+	}
+	ev := map[string]any{"kind": "session_message", "text": text}
+	switch {
+	case sender == sessionID && recipient != "":
+		ev["direction"], ev["peer"] = "out", recipient
+	case recipient == sessionID && sender != "":
+		ev["direction"], ev["peer"] = "in", sender
+	default:
+		slog.Debug("acp session_message without a peer dropped", "session", a.cfg.SessionID, "acp_session", sessionID, "sender", sender, "recipient", recipient)
+		return
+	}
+	if messageID := rawString(u["messageId"]); messageID != "" {
+		ev["messageId"] = messageID
+	}
+	a.pushUpdate(sessionID, ev)
+}
+
+// attachSubagentRefs adds `subagents`, the ACP ids of the announced child
+// sessions a tool call operates on, so the transcript can link the call to
+// them: the RFD's `{"type":"session","sessionId"}` content references
+// (Claude adds them to a shown launch, SendMessage, or TaskStop call) and the
+// agents in the details of omp's task tool result, whose child sessions are
+// `<root session>/<agentId>`.
+func (a *Adapter) attachSubagentRefs(ev map[string]any, u map[string]json.RawMessage) {
+	if a.cfg.Subagents == nil {
+		return
+	}
+	var candidates []string
+	var blocks []struct {
+		Type      string `json:"type"`
+		SessionID string `json:"sessionId"`
+	}
+	if len(u["content"]) > 0 && json.Unmarshal(u["content"], &blocks) == nil {
+		for _, block := range blocks {
+			if block.Type == "session" && block.SessionID != "" {
+				candidates = append(candidates, block.SessionID)
+			}
+		}
+	}
+	var output struct {
+		Details struct {
+			Results  []struct{ ID, Agent string } `json:"results"`
+			Progress []struct{ ID, Agent string } `json:"progress"`
+		} `json:"details"`
+	}
+	if len(u["rawOutput"]) > 0 && json.Unmarshal(u["rawOutput"], &output) == nil {
+		root := a.ExternalSessionID()
+		for _, agent := range append(output.Details.Results, output.Details.Progress...) {
+			if agent.ID != "" && agent.Agent != "" {
+				candidates = append(candidates, root+"/"+agent.ID)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	var refs []string
+	a.mu.RLock()
+	for _, id := range candidates {
+		if _, ok := a.children[id]; ok && !slices.Contains(refs, id) {
+			refs = append(refs, id)
+		}
+	}
+	a.mu.RUnlock()
+	if len(refs) > 0 {
+		ev["subagents"] = refs
+	}
 }
 
 // duplicateToolUpdate reports whether ev is byte-identical to the previous

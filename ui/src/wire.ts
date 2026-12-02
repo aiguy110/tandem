@@ -157,8 +157,14 @@ export type SessionEvent =
   // own seq is the last merged row; it is the block's first row.
   | { kind: 'message_chunk'; text: string; parentId?: string; startSeq?: number }
   | { kind: 'thought_chunk'; text: string; parentId?: string; startSeq?: number }
-  | { kind: 'tool_call'; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; terminalId?: string; parentId?: string }
-  | { kind: 'tool_call_update'; id: string; status?: ToolStatus; content?: unknown; title?: string; rawInput?: unknown; toolKind?: string; terminalId?: string; parentId?: string }
+  // subagents: ACP ids of the subagent child sessions the call launched or
+  // operates on (Summary.subagent.externalId); the transcript links to them.
+  | { kind: 'tool_call'; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; terminalId?: string; parentId?: string; subagents?: string[] }
+  | { kind: 'tool_call_update'; id: string; status?: ToolStatus; content?: unknown; title?: string; rawInput?: unknown; toolKind?: string; terminalId?: string; parentId?: string; subagents?: string[] }
+  // A message between this session and another session of its ACP subagent
+  // tree: a delegation to a child, a child's reply, or agent messaging. `peer`
+  // is the other session's ACP id (a child's Summary.subagent.externalId).
+  | { kind: 'session_message'; direction: 'in' | 'out'; peer: string; text: string; messageId?: string }
   // ACP context compaction (unstable spec). `summary`/`error` follow patch
   // semantics: absent = unchanged, '' = cleared, otherwise a full replacement.
   | { kind: 'compaction'; id: string; status: ToolStatus; summary?: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
@@ -385,8 +391,9 @@ export interface SessionSummary {
   unlisted?: boolean;
   // Highest transcript seq a user has acknowledged in any Tandem UI.
   readSeq?: number;
-  // Subagent sessions (omp ACP children): the immediate parent's Tandem
-  // session ID (federation-namespaced like `id`) and the child's ACP state.
+  // Subagent sessions (ACP children, e.g. omp task workers and Claude Agent
+  // subagents): the immediate parent's Tandem session ID (federation-
+  // namespaced like `id`) and the child's ACP state.
   parentId?: string;
   subagent?: SubagentInfo;
 }
@@ -397,7 +404,9 @@ export interface SubagentInfo {
   externalId: string;
   title?: string;
   description?: string;
-  state: 'running' | 'idle';
+  // ACP work state; requires_action = waiting on a permission or question,
+  // unknown = the agent can no longer observe it.
+  state: 'running' | 'requires_action' | 'idle' | 'unknown';
   stopReason?: 'end_turn' | 'error' | 'cancelled' | (string & {});
   canPrompt: boolean;
 }
@@ -459,6 +468,9 @@ export interface SessionSearchHit {
   match: HistoryExcerpt;
   before?: HistoryExcerpt;
   after?: HistoryExcerpt;
+  // Title of the subagent whose transcript matched, when the hit is in a
+  // child of the listed session rather than the session itself.
+  subagent?: string;
 }
 export interface SessionSearchResult {
   session: ResumableSession;

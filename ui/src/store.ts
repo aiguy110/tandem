@@ -797,12 +797,34 @@ export function railDescendants(node: RailNode): string[] {
   return node.children.flatMap((child) => [child.id, ...railDescendants(child)]);
 }
 
+// Whether a subagent's foreground work is in progress (running, or waiting on
+// a permission or question).
+export function subagentActive(info: SubagentInfo | undefined): boolean {
+  return info?.state === 'running' || info?.state === 'requires_action';
+}
+
 // Whether a parent's children are folded away: the user's choice when they
 // made one, otherwise folded once every subagent beneath it has gone idle.
 export function subagentChildrenFolded(node: RailNode, sessions: Record<string, SessionView>, folds: Record<string, boolean>): boolean {
   const chosen = folds[node.id];
   if (chosen !== undefined) return chosen;
-  return !railDescendants(node).some((id) => sessions[id]?.subagent?.state === 'running');
+  return !railDescendants(node).some((id) => subagentActive(sessions[id]?.subagent));
+}
+
+// The session an ACP session id names, seen from `from`'s subagent tree: the
+// child whose Summary.subagent.externalId it is, else (from inside a tree) the
+// tree's root, whose own ACP id summaries do not carry. Children are matched
+// on `from`'s host so federated trees cannot collide.
+export function subagentPeer(sessions: Record<string, SessionView>, from: SessionView, externalId: string): SessionView | undefined {
+  const child = Object.values(sessions).find((s) => s.subagent?.externalId === externalId && s.hostId === from.hostId);
+  if (child) return child;
+  let root: SessionView = from;
+  const seen = new Set([from.id]);
+  while (root.parentId && sessions[root.parentId] && !seen.has(root.parentId)) {
+    root = sessions[root.parentId];
+    seen.add(root.id);
+  }
+  return root === from ? undefined : root;
 }
 
 // Sessions in the rail's visual order: parents before their children, with

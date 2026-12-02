@@ -143,8 +143,9 @@ type SubagentSpec struct {
 // SubagentUpdate is one ACP `subagent_update` (unstable "Subagent Sessions"
 // RFD). ParentExternalID is the ACP session id of the stream that announced
 // the child, or "" when that is the adapter's own main session. Title and
-// Description are nil when the update did not carry them; State is "running",
-// "idle", or "" when unchanged, with StopReason accompanying "idle".
+// Description are nil when the update did not carry them; State is the RFD
+// work state ("running", "requires_action", "idle", "unknown") or "" when
+// unchanged, with StopReason accompanying "idle".
 type SubagentUpdate struct {
 	ExternalID, ParentExternalID string
 	Title, Description           *string

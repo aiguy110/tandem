@@ -285,6 +285,20 @@ func collect(history []eventlog.LoggedEvent) []entry {
 				who = payload.Envelope.From.Agent
 			}
 			appendText("", "user", "[message from agent "+who+"] "+payload.Envelope.Body)
+		case "session_message":
+			// An ACP subagent delegation (out) or a subagent's reply (in).
+			var payload struct {
+				Direction string `json:"direction"`
+				Text      string `json:"text"`
+			}
+			if json.Unmarshal(logged.Event.Payload, &payload) != nil || payload.Text == "" {
+				continue
+			}
+			if payload.Direction == "in" {
+				appendText("", "user", "[message from subagent] "+payload.Text)
+			} else {
+				appendText("", "assistant", "[message to subagent] "+payload.Text)
+			}
 		case "message_chunk":
 			var payload struct {
 				Text     string `json:"text"`

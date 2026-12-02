@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS history_sessions (
         importerId  TEXT NOT NULL DEFAULT '',
         importerVersion INTEGER NOT NULL DEFAULT 0,
         missingSince INTEGER,
+        parentExternalId TEXT NOT NULL DEFAULT '',
         UNIQUE (source, agent, externalId)
       );
 CREATE TABLE IF NOT EXISTS history_entries (
@@ -654,6 +655,7 @@ func Open(path string) (*Store, error) {
 		{"ALTER TABLE history_sessions ADD COLUMN importerId TEXT NOT NULL DEFAULT ''", "history_sessions.importerId"},
 		{"ALTER TABLE history_sessions ADD COLUMN importerVersion INTEGER NOT NULL DEFAULT 0", "history_sessions.importerVersion"},
 		{"ALTER TABLE history_sessions ADD COLUMN missingSince INTEGER", "history_sessions.missingSince"},
+		{"ALTER TABLE history_sessions ADD COLUMN parentExternalId TEXT NOT NULL DEFAULT ''", "history_sessions.parentExternalId"},
 		{"ALTER TABLE automation_jobs ADD COLUMN wakeSuppression TEXT NOT NULL DEFAULT 'until_closed'", "automation_jobs.wakeSuppression"},
 		{"ALTER TABLE message_audio ADD COLUMN durationMs INTEGER NOT NULL DEFAULT 0", "message_audio.durationMs"},
 		{"ALTER TABLE message_audio ADD COLUMN sourceText TEXT NOT NULL DEFAULT ''", "message_audio.sourceText"},

@@ -75,26 +75,53 @@ test("Pi imports all branch nodes, summaries, and ignores corrupt/base64 records
   assert.deepEqual((unchanged[1].sourceKeys as string[]), [path]);
 });
 
-test("oh-my-pi uses Pi's session format, its header title, and skips nested subagent sessions", async () => {
+test("oh-my-pi uses Pi's session format, its header title, and links nested subagent sessions", async () => {
   const root = await fixture("omp");
   const project = join(root, "-work");
   const artifacts = join(project, "2026-05-06_omp-session");
   await mkdir(artifacts, { recursive: true });
   await writeFile(`${artifacts}.jsonl`, [
+    JSON.stringify({ type: "title", v: 1, title: "" }),
     JSON.stringify({ type: "session", version: 3, id: "omp-session", cwd: "/work", timestamp: "2026-05-06T14:44:36Z", title: "Interpret Slash Command" }),
     JSON.stringify({ type: "model_change", id: "m1", parentId: null, model: "anthropic/claude-opus-5-5" }),
     JSON.stringify({ type: "message", id: "u1", parentId: "m1", timestamp: "2026-05-06T14:44:46Z", message: { role: "user", content: [{ type: "text", text: "explain the command" }] } }),
   ].join("\n"));
-  await writeFile(join(artifacts, "0-explore.jsonl"), [
-    JSON.stringify({ type: "session", version: 3, id: "subagent", cwd: "/work" }),
-    JSON.stringify({ type: "message", id: "s1", message: { role: "user", content: "subagent task" } }),
-  ].join("\n"));
+  const child = (id: string, text: string) => [
+    JSON.stringify({ type: "session", version: 3, id, cwd: "/work", timestamp: "2026-05-06T14:45:00Z", parentSession: `${artifacts}.jsonl` }),
+    JSON.stringify({ type: "message", id: "s1", timestamp: "2026-05-06T14:45:01Z", message: { role: "user", content: text } }),
+  ].join("\n");
+  await writeFile(join(artifacts, "Explore.jsonl"), child("child-uuid", "subagent task"));
+  // A subagent's own subagent shares the root's artifacts directory.
+  await writeFile(join(artifacts, "Explore.Deep.jsonl"), child("grandchild-uuid", "nested task"));
+  await writeFile(join(artifacts, "__advisor.jsonl"), child("advisor-uuid", "advisor notes"));
+  await writeFile(join(artifacts, "changes.jsonl"), JSON.stringify({ type: "change", tool: "write" }));
 
   const records = await run("omp.ts", ["--root", root]);
   const sessions = records.filter((v) => v.type === "begin_session").map((v) => v.session as RecordValue);
-  assert.deepEqual(sessions.map((v) => [v.id, v.title]), [["omp-session", "Interpret Slash Command"]]);
+  assert.deepEqual(sessions.map((v) => [v.id, v.parentId, v.title, v.resumable]), [
+    ["omp-session/Explore.Deep", "omp-session/Explore", "Explore.Deep", false],
+    ["omp-session/Explore", "omp-session", "Explore", false],
+    ["omp-session", undefined, "Interpret Slash Command", true],
+  ]);
+  assert.deepEqual(sessions[1].sourceMeta, {
+    path: "-work/2026-05-06_omp-session/Explore.jsonl", branches: "all", agentId: "Explore",
+  });
   const entries = records.filter((v) => v.type === "entry").map((v) => (v.entry as RecordValue).text);
-  assert.ok(entries.includes("explain the command"));
+  assert.deepEqual(entries, ["nested task", "subagent task", "explain the command"]);
+});
+
+test("Pi indexes a nested transcript as a session of its own", async () => {
+  const root = await fixture("pi-nested");
+  const artifacts = join(root, "-work", "root");
+  await mkdir(artifacts, { recursive: true });
+  await writeFile(`${artifacts}.jsonl`, JSON.stringify({ type: "session", id: "root", cwd: "/work" }));
+  await writeFile(join(artifacts, "other.jsonl"), [
+    JSON.stringify({ type: "session", id: "other", cwd: "/work" }),
+    JSON.stringify({ type: "message", id: "m", message: { role: "user", content: "hello" } }),
+  ].join("\n"));
+  const records = await run("pi.ts", ["--root", root]);
+  const sessions = records.filter((v) => v.type === "begin_session").map((v) => v.session as RecordValue);
+  assert.deepEqual(sessions.map((v) => [v.id, v.parentId]), [["other", undefined], ["root", undefined]]);
 });
 
 test("Claude normalizes messages and reads only session-local spilled tool results", async () => {
@@ -116,6 +143,36 @@ test("Claude normalizes messages and reads only session-local spilled tool resul
   assert.equal((records.find((v) => v.type === "begin_session")!.session as RecordValue).id, "claude-id");
   const entries = records.filter((v) => v.type === "entry").map((v) => (v.entry as RecordValue).text);
   assert.deepEqual(entries, ["find this phrase", "done", "safe local tool output"]);
+});
+
+test("Claude indexes subagent sidechains as child sessions of their parent", async () => {
+  const root = await fixture("claude-subagents");
+  const project = join(root, "projects", "-work");
+  const subagents = join(project, "parent-id", "subagents");
+  await mkdir(subagents, { recursive: true });
+  await mkdir(join(project, "parent-id", "tool-results"), { recursive: true });
+  await writeFile(join(project, "parent-id", "tool-results", "big.txt"), "spilled subagent output");
+  await writeFile(join(project, "parent-id.jsonl"), [
+    JSON.stringify({ type: "user", uuid: "p", sessionId: "parent-id", cwd: "/work", timestamp: "2025-02-01", message: { role: "user", content: "parent prompt" } }),
+  ].join("\n"));
+  await writeFile(join(subagents, "agent-a1b2.jsonl"), [
+    JSON.stringify({ type: "user", uuid: "s", sessionId: "parent-id", agentId: "a1b2", isSidechain: true, cwd: "/work", timestamp: "2025-02-02", message: { role: "user", content: "subagent prompt" } }),
+    JSON.stringify({ type: "tool_result", uuid: "t", sessionId: "parent-id", toolResultFile: "big.txt" }),
+  ].join("\n"));
+  await writeFile(join(subagents, "agent-a1b2.meta.json"), JSON.stringify({ agentType: "Explore", description: "Map the parser" }));
+
+  const records = await run("claude.ts", ["--root", root]);
+  const sessions = records.filter((v) => v.type === "begin_session").map((v) => v.session as RecordValue);
+  assert.deepEqual(sessions.map((v) => [v.id, v.parentId, v.title, v.resumable]), [
+    ["parent-id/a1b2", "parent-id", "Map the parser", false],
+    ["parent-id", undefined, "parent prompt", true],
+  ]);
+  assert.deepEqual(sessions[0].sourceMeta, {
+    path: "projects/-work/parent-id/subagents/agent-a1b2.jsonl", agentId: "a1b2",
+    description: "Map the parser", agentType: "Explore",
+  });
+  const entries = records.filter((v) => v.type === "entry").map((v) => (v.entry as RecordValue).text);
+  assert.deepEqual(entries, ["subagent prompt", "spilled subagent output", "parent prompt"]);
 });
 
 test("Codex scans active and archived rollouts and handles response/event variants", async () => {

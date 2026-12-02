@@ -95,12 +95,14 @@ type helloRecord struct {
 }
 
 type protocolSession struct {
-	ID         string          `json:"id"`
-	CWD        string          `json:"cwd,omitempty"`
-	Title      string          `json:"title,omitempty"`
-	CreatedAt  *int64          `json:"createdAt,omitempty"`
-	UpdatedAt  *int64          `json:"updatedAt,omitempty"`
-	Resumable  *bool           `json:"resumable,omitempty"`
+	ID        string `json:"id"`
+	CWD       string `json:"cwd,omitempty"`
+	Title     string `json:"title,omitempty"`
+	CreatedAt *int64 `json:"createdAt,omitempty"`
+	UpdatedAt *int64 `json:"updatedAt,omitempty"`
+	Resumable *bool  `json:"resumable,omitempty"`
+	// ParentID links a subagent transcript to the session that spawned it.
+	ParentID   string          `json:"parentId,omitempty"`
 	SourceMeta json.RawMessage `json:"sourceMeta,omitempty"`
 }
 
@@ -302,7 +304,7 @@ func (r *Runner) consume(reader io.Reader, agent string, importerID *string, res
 				if err := decodeStrict(line, &record); err != nil {
 					return lineError(lineNumber, err)
 				}
-				if record.Mode != "replace" || record.SourceKey == "" || record.Session.ID == "" {
+				if record.Mode != "replace" || record.SourceKey == "" || record.Session.ID == "" || record.Session.ParentID == record.Session.ID {
 					return fmt.Errorf("history importer line %d has invalid begin_session", lineNumber)
 				}
 				active, entries = &record, nil
@@ -352,7 +354,8 @@ func (r *Runner) consume(reader io.Reader, agent string, importerID *string, res
 				}
 				session := store.HistorySession{
 					Source: "history", Agent: agent, ExternalID: active.Session.ID,
-					CWD: active.Session.CWD, Title: active.Session.Title,
+					ParentExternalID: active.Session.ParentID,
+					CWD:              active.Session.CWD, Title: active.Session.Title,
 					CreatedAt: active.Session.CreatedAt, UpdatedAt: active.Session.UpdatedAt,
 					Resumable: resumable, SourceKey: active.SourceKey, SourceMeta: meta,
 				}

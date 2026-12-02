@@ -324,6 +324,9 @@ type SessionSearchHit struct {
 	Match     store.HistoryExcerpt  `json:"match"`
 	Before    *store.HistoryExcerpt `json:"before,omitempty"`
 	After     *store.HistoryExcerpt `json:"after,omitempty"`
+	// Subagent titles the subagent whose transcript matched when the hit
+	// is in a child of the listed session rather than in the session itself.
+	Subagent string `json:"subagent,omitempty"`
 }
 
 type SessionSearchResult struct {
@@ -1793,6 +1796,10 @@ func (r *Registry) ResumeCatalog(ctx context.Context) (ResumeCatalog, error) {
 		merge(entry, 3)
 	}
 	for _, item := range history {
+		// A subagent transcript is part of its root session's entry.
+		if item.ParentExternalID != "" {
+			continue
+		}
 		entry := r.historyCatalogSession(item)
 		attributeRepo(&entry, repoOf)
 		merge(entry, 2)
@@ -1893,8 +1900,10 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 	grouped := make(map[string]*SessionSearchResult)
 	seenHits := make(map[string]map[string]struct{})
 	order := make([]string, 0, min(limit, len(raw)))
+	var indexed []store.HistorySession // loaded on the first hit in a subagent transcript
 	for _, hit := range raw {
 		item, ok := byKey[key(hit.Session.Agent, hit.Session.ExternalID)]
+		subagent := ""
 		if sessionID := hit.Session.SessionID; sessionID != "" {
 			// A subagent's transcript is found through its root session,
 			// which is what the catalog lists and what resumes.
@@ -1904,6 +1913,24 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 			} else if root != sessionID {
 				continue
 			}
+			if root != sessionID {
+				subagent = hit.Session.Title
+			}
+		} else if hit.Session.ParentExternalID != "" {
+			// Likewise for an imported subagent transcript.
+			if indexed == nil {
+				if indexed, err = r.store.HistorySessions(hit.Session.Source); err != nil {
+					return nil, err
+				}
+			}
+			root, found := historyRoot(hit.Session, indexed)
+			if !found {
+				continue
+			}
+			if item, ok = byKey[key(root.Agent, root.ExternalID)]; !ok {
+				continue
+			}
+			subagent = hit.Session.Title
 		}
 		if !ok {
 			item = r.historyCatalogSession(hit.Session)
@@ -1936,7 +1963,7 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 		}
 		group.Hits = append(group.Hits, SessionSearchHit{
 			EntryID: hit.ExternalID, Role: hit.Role, Kind: hit.Kind, Timestamp: timestamp,
-			Match: hit.Match, Before: hit.Before, After: hit.After,
+			Match: hit.Match, Before: hit.Before, After: hit.After, Subagent: subagent,
 		})
 		if hit.Score < group.Score {
 			group.Score = hit.Score
@@ -2146,7 +2173,7 @@ func (r *Registry) Resume(ctx context.Context, externalSessionID, agent, cwd, so
 		return nil, errors.New("resume: unknown session — agent and cwd are required to resume an external session")
 	}
 	if source == "history" {
-		return r.resumeHistory(ctx, agent, cwd, externalSessionID)
+		return r.resumeHistory(ctx, agent, externalSessionID)
 	}
 	return r.spawnResumed(ctx, agent, cwd, externalSessionID, "acp")
 }
@@ -2246,7 +2273,7 @@ func (r *Registry) tandemSession(agent, externalSessionID string) (*store.Sessio
 	return match, nil
 }
 
-func (r *Registry) resumeHistory(ctx context.Context, agent, cwd, externalSessionID string) (*session.Session, error) {
+func (r *Registry) resumeHistory(ctx context.Context, agent, externalSessionID string) (*session.Session, error) {
 	var imported *store.HistorySession
 	history, err := r.store.HistorySessions("history")
 	if err != nil {
@@ -2261,13 +2288,32 @@ func (r *Registry) resumeHistory(ctx context.Context, agent, cwd, externalSessio
 	if imported == nil {
 		return nil, errors.New("resume: selected history session is no longer indexed")
 	}
+	// A subagent transcript resumes as part of its root session's tree.
+	if imported.ParentExternalID != "" {
+		root, ok := historyRoot(*imported, history)
+		if !ok {
+			return nil, errors.New("resume: the subagent transcript's root session is not indexed")
+		}
+		slog.Info("resuming history subagent through its root session", "agent", agent, "external_id", externalSessionID, "root_external_id", root.ExternalID)
+		return r.Resume(ctx, root.ExternalID, agent, root.CWD, "history")
+	}
 	entry := r.historyCatalogSession(*imported)
 	if !entry.Resumable {
 		return nil, fmt.Errorf("resume: %s", entry.ResumeError)
 	}
 	// The indexed source, not mutable client input, owns the workspace used to
 	// resume imported history.
-	cwd = imported.CWD
+	s, err := r.spawnHistory(ctx, agent, imported.CWD, externalSessionID)
+	if err != nil {
+		return nil, err
+	}
+	r.materializeHistorySubagents(s.ID, *imported, history)
+	return s, nil
+}
+
+// spawnHistory starts an imported history session with its agent's
+// configured resume policy.
+func (r *Registry) spawnHistory(ctx context.Context, agent, cwd, externalSessionID string) (*session.Session, error) {
 	def := r.config.Agents[agent]
 	switch def.History.Resume {
 	case "acp":

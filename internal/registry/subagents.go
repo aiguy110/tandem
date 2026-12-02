@@ -35,7 +35,10 @@ type SubagentSummary struct {
 	ExternalID  string `json:"externalId"`
 	Title       string `json:"title,omitempty"`
 	Description string `json:"description,omitempty"`
-	// State is "running" or "idle"; StopReason explains the last idle.
+	// State is the child's last announced RFD work state: "running",
+	// "requires_action" (waiting on a permission or question), "idle", or
+	// "unknown" (the agent can no longer observe it). StopReason explains the
+	// last idle.
 	State      string `json:"state"`
 	StopReason string `json:"stopReason,omitempty"`
 	// CanPrompt is false until subagent prompting ships (Release 2).
@@ -121,19 +124,37 @@ func (r *Registry) SubagentIDs(parentID string) []string {
 	return out
 }
 
-// hasRunningSubagents reports whether any subagent below id is running, in
-// which case the agent's process must stay up.
+// hasRunningSubagents reports whether any subagent below id is running or
+// waiting on the user, in which case the agent's process must stay up.
 func (r *Registry) hasRunningSubagents(id string) bool {
 	for _, child := range r.SubagentIDs(id) {
 		r.subMu.RLock()
 		c := r.subagents[child]
-		running := c != nil && c.state == "running"
+		active := c != nil && subagentActive(c.state)
 		r.subMu.RUnlock()
-		if running {
+		if active {
 			return true
 		}
 	}
 	return false
+}
+
+// subagentActive reports whether an announced work state means the child's
+// foreground work is still in progress.
+func subagentActive(state string) bool {
+	return state == "running" || state == "requires_action"
+}
+
+// subagentStatus maps an announced work state to the child session's status.
+func subagentStatus(state string) session.Status {
+	switch state {
+	case "running":
+		return session.Working
+	case "requires_action":
+		return session.Blocked
+	default:
+		return session.Idle
+	}
 }
 
 func (r *Registry) notifySubagentsChanged() {
@@ -202,7 +223,7 @@ func (rt *subagentRouter) SubagentEvent(externalID string, ev eventlog.Event) bo
 	return child.adapter.deliver(ev)
 }
 
-// SubagentsDetached settles children still marked running when the
+// SubagentsDetached settles children whose work state is not idle when the
 // connection that announced them ends: their work died with the process.
 func (rt *subagentRouter) SubagentsDetached() {
 	rt.mu.Lock()
@@ -215,12 +236,16 @@ func (rt *subagentRouter) SubagentsDetached() {
 		rt.r.subMu.RLock()
 		id := rt.r.subIndex.ids[externalID]
 		child := rt.r.subagents[id]
-		running := child != nil && child.state == "running"
+		state := ""
+		if child != nil {
+			state = child.state
+		}
+		settled := state == "idle" || state == ""
 		rt.r.subMu.RUnlock()
-		if !running {
+		if settled {
 			continue
 		}
-		slog.Info("subagent session detached while running", "session_id", id, "root_session_id", rt.rootID, "external_id", externalID)
+		slog.Info("subagent session detached with work in progress", "session_id", id, "root_session_id", rt.rootID, "external_id", externalID, "state", state)
 		_ = rt.r.applySubagentUpdate(child.parentID, agentadapter.SubagentUpdate{ExternalID: externalID, State: "idle", StopReason: "cancelled"})
 	}
 }
@@ -266,10 +291,7 @@ func (r *Registry) applySubagentUpdate(parentID string, u agentadapter.SubagentU
 	state, stopReason, adapter := child.state, child.stopReason, child.adapter
 	r.subMu.Unlock()
 	if stateChanged {
-		status := session.Idle
-		if state == "running" {
-			status = session.Working
-		}
+		status := subagentStatus(state)
 		slog.Info("subagent session state changed", "session_id", id, "parent_session_id", child.parentID, "external_id", u.ExternalID, "state", state, "stop_reason", stopReason)
 		payload, _ := json.Marshal(map[string]any{"kind": "status", "status": string(status)})
 		adapter.deliver(eventlog.Event{Kind: "status", Payload: payload})

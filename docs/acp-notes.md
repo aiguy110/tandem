@@ -99,8 +99,8 @@ directly on the `update` object — they are *not* nested under a `toolCall`/`pl
 | `usage_update` | UsageUpdate | `used`, `size`, `cost?` |
 | `compaction_update` | CompactionUpdate (unstable) | `compactionId`, `status`, `summary?`, `error?`, `_meta.contextCompaction?` |
 | `compaction_summary_chunk` | CompactionSummaryChunk (unstable) | `compactionId`, `content` |
-| `subagent_update` | SubagentUpdate (unstable) | `sessionId` (the child), `title?`, `description?`, `state?` |
-| `session_message` | SessionMessage (unstable, omp) | `senderSessionId?`, `recipientSessionId?`, `content` |
+| `subagent_update` | SubagentUpdate (unstable) | `sessionId` (the child), `title?`, `description?`, `state?`, `capabilities?`, `cwd?` |
+| `session_message` | SessionMessage (unstable) | `messageId`, `senderSessionId?`, `recipientSessionId?`, `content`, `senderMessageId?`/`recipientMessageId?` |
 | `current_mode_update`, `available_commands_update`, `config_option_update`, `session_info_update` | — | ignored for now |
 
 - **ContentBlock (text):** `{ type: "text", text }` (other types: image, audio,
@@ -117,8 +117,10 @@ directly on the `update` object — they are *not* nested under a `toolCall`/`pl
 | PlanEntryStatus `completed` | plan entry `done` (others pass through) |
 | `compaction_update` | `compaction` upsert; status `in_progress / completed / failed / cancelled` → `running / done / error / cancelled`; `summary` blocks flattened to text |
 | `compaction_summary_chunk` | `compaction_summary_chunk` (text appended to that compaction's summary) |
-| `subagent_update` | creates/updates a subagent session (no event in the parent; see below) |
-| `session_message` to a subagent, on its own stream | that child's `user_message` (other agent-to-agent traffic is ignored) |
+| `subagent_update` | creates/updates a subagent session (no event in the parent; see below); `state` `running / requires_action / idle / unknown` → child status `working / blocked / idle / idle` |
+| `session_message` to a subagent, on its own stream | that child's `user_message` (the delegation its run opens with) |
+| any other `session_message` the stream's session sent or received | `session_message` `{ direction: out / in, peer: <other ACP session id>, text, messageId? }` |
+| tool call `content` `{ type: "session", sessionId }` (RFD reference), or omp task `rawOutput.details.results/progress[].id` | `subagents: [<child ACP id>…]` on the `tool_call`/`tool_call_update`, announced children only |
 
 ### Context compaction
 
@@ -140,6 +142,14 @@ updates under the child `sessionId`. The adapter demuxes every
 session, the `/btw` fork, a known child (routed to that child's Tandem
 session), or unknown (logged and dropped; an unknown permission request is
 answered `cancelled`). See `docs/subagents.md`.
+
+claude-agent-acp (0.114.0 installed) implements the same RFD whenever the
+client advertises `subagents`, so Claude's Agent/Task subagents arrive as
+children too (id = the Claude agent id). Its routed child updates keep
+`_meta.claudeCode.parentToolUseId`, which then names the child's own launch;
+the adapter applies `acp.meta.parentToolCallIdPath` only on the main stream.
+The legacy in-transcript nesting by that id remains for runs without the
+RFD and for old event logs.
 
 ## Permissions
 

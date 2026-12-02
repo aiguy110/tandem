@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { open, readFile, readdir, stat } from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { HistoryEntry, JSONValue } from "../sdk.ts";
@@ -72,6 +73,36 @@ export async function readJSONLines(path: string): Promise<Array<{ value: unknow
     return out;
   }
   return out;
+}
+
+/**
+ * Returns the first record among a file's leading `maxLines` lines that
+ * `match` accepts, reading no further: a session header without the cost of
+ * parsing a whole (possibly large) transcript.
+ */
+export async function readLeadingRecord(
+  path: string, match: (record: Record<string, unknown>) => boolean, maxLines = 16,
+): Promise<Record<string, unknown> | undefined> {
+  let input;
+  try {
+    input = await open(path, "r");
+  } catch {
+    return undefined;
+  }
+  try {
+    // Leaving the loop early closes the line reader.
+    const lines = createInterface({ input: input.createReadStream({ encoding: "utf8" }), crlfDelay: Infinity });
+    let seen = 0;
+    for await (const raw of lines) {
+      if (++seen > maxLines) break;
+      let record: Record<string, unknown> | undefined;
+      try { record = object(JSON.parse(raw)); } catch { continue; }
+      if (record && match(record)) return record;
+    }
+    return undefined;
+  } finally {
+    await input.close();
+  }
 }
 
 export function object(value: unknown): Record<string, unknown> | undefined {

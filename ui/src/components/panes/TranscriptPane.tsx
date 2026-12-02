@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useStore } from '../../store';
+import { subagentPeer, useStore } from '../../store';
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, SessionView } from '../../store';
@@ -33,7 +33,7 @@ type Item =
   | { kind: 'user'; key: string; seq: number; blocks: PromptBlock[] }
   | { kind: 'message'; key: string; seq: number; text: string; parentId?: string }
   | { kind: 'thought'; key: string; seq: number; text: string; parentId?: string }
-  | { kind: 'tool'; key: string; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; terminalId?: string; terminalOutput?: string; terminalTruncated?: boolean; parentId?: string }
+  | { kind: 'tool'; key: string; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; terminalId?: string; terminalOutput?: string; terminalTruncated?: boolean; parentId?: string; subagents?: string[] }
   | { kind: 'compaction'; key: string; status: ToolStatus; summary: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
   | { kind: 'plan'; key: string; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[] }
   | { kind: 'terminal'; key: string; termId: string; text: string; truncated: boolean }
@@ -41,6 +41,7 @@ type Item =
   | { kind: 'error'; key: string; message: string }
   | { kind: 'mcp-auth'; key: string; server: string; serverKey: string }
   | { kind: 'agent-message'; key: string; id: string; direction: 'in' | 'out'; envelope: AgentEnvelope; status: string; error?: string }
+  | { kind: 'session-message'; key: string; direction: 'in' | 'out'; peer: string; text: string }
   | { kind: 'artifact'; key: string; artifact: ArtifactEvent }
   | { kind: 'rate-limit'; key: string; id: string; harness: string; resetAt: number; enabled: boolean; state: 'pending' | 'sent' | 'failed' | 'superseded'; queuedMessage?: string; error?: string }
   | { kind: 'aside'; key: string; id: string; question: string; answer: string; thought: string; complete: boolean; error?: string };
@@ -95,6 +96,7 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
   const compactions = new Map<string, Extract<Item, { kind: 'compaction' }>>();
   const rateLimits = new Map<string, Extract<Item, { kind: 'rate-limit' }>>();
   const agentMessages = new Map<string, Extract<Item, { kind: 'agent-message' }>>();
+  const sessionMessages = new Map<string, Extract<Item, { kind: 'session-message' }>>();
   const mcpNotices = new Set<string>();
 
   for (const { seq, event: ev } of events) {
@@ -133,6 +135,20 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
         }
         break;
       }
+      case 'session_message': {
+        // An agent may report one message twice under its id (omp's IRC
+        // record and its wake turn); keep one card.
+        const id = ev.messageId ? `${ev.direction}:${ev.messageId}` : undefined;
+        const existing = id ? sessionMessages.get(id) : undefined;
+        if (existing) {
+          existing.text = ev.text;
+          break;
+        }
+        const item: Extract<Item, { kind: 'session-message' }> = { kind: 'session-message', key: `sm${seq}`, direction: ev.direction, peer: ev.peer, text: ev.text };
+        if (id) sessionMessages.set(id, item);
+        items.push(item);
+        break;
+      }
       case 'message_chunk': {
         const last = items[items.length - 1];
         if (last && last.kind === 'message' && last.parentId === ev.parentId) last.text += ev.text;
@@ -158,9 +174,11 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
           if (ev.rawInput != null) existing.rawInput = ev.rawInput;
           if (ev.toolKind != null) existing.toolKind = ev.toolKind;
           if (ev.parentId != null) existing.parentId = ev.parentId;
+          // Linked subagents accumulate (omp reports workers in progress snapshots).
+          if (ev.subagents != null) existing.subagents = [...new Set([...(existing.subagents ?? []), ...ev.subagents])];
           if (ev.terminalId != null) associateTerminal(existing, ev.terminalId);
         } else {
-          const item: Extract<Item, { kind: 'tool' }> = { kind: 'tool', key: `tc${ev.id}`, id: ev.id, title: ev.title, status: ev.status, content: ev.content, rawInput: ev.rawInput, toolKind: ev.toolKind, parentId: ev.parentId };
+          const item: Extract<Item, { kind: 'tool' }> = { kind: 'tool', key: `tc${ev.id}`, id: ev.id, title: ev.title, status: ev.status, content: ev.content, rawInput: ev.rawInput, toolKind: ev.toolKind, parentId: ev.parentId, subagents: ev.subagents };
           tools.set(ev.id, item);
           items.push(item);
           if (ev.terminalId != null) associateTerminal(item, ev.terminalId);
@@ -180,6 +198,7 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
           if (ev.rawInput != null) t.rawInput = ev.rawInput;
           if (ev.toolKind != null) t.toolKind = ev.toolKind;
           if (ev.parentId != null) t.parentId = ev.parentId;
+          if (ev.subagents != null) t.subagents = [...new Set([...(t.subagents ?? []), ...ev.subagents])];
           if (ev.terminalId != null) associateTerminal(t, ev.terminalId);
         }
         break;
@@ -1359,7 +1378,7 @@ function Row({
         </details>
       );
     case 'tool':
-      return <ToolCard item={item} enterClass={enterClass} subagentActivity={subagentActivity} />;
+      return <ToolCard item={item} sessionId={sessionId} enterClass={enterClass} subagentActivity={subagentActivity} />;
     case 'compaction':
       return <CompactionCard item={item} enterClass={enterClass} />;
     case 'plan':
@@ -1391,6 +1410,8 @@ function Row({
       return <McpAuthNotice server={item.server} serverKey={item.serverKey} />;
     case 'agent-message':
       return <AgentMessageCard item={item} enterClass={enterClass} onOpenPeer={onOpenPeer} />;
+    case 'session-message':
+      return <SessionMessageCard item={item} sessionId={sessionId} enterClass={enterClass} />;
     case 'artifact':
       return <ArtifactCard sessionId={sessionId} artifact={item.artifact} />;
     case 'rate-limit':
@@ -1436,6 +1457,60 @@ function AgentMessageCard({ item, enterClass, onOpenPeer }: { item: Extract<Item
       </header>
       {envelope.body && <div className="agent-msg-body markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(envelope.body) }} onClick={handleCodeCopyClick} />}
     </section>
+  );
+}
+
+// A message between this session and another session of its ACP subagent
+// tree (docs/subagents.md): Claude's delegation to a subagent and its reply,
+// which stand in for the Agent/Task tool call, or omp's agent messaging. The
+// peer opens that session.
+function SessionMessageCard({ item, sessionId, enterClass }: { item: Extract<Item, { kind: 'session-message' }>; sessionId: string; enterClass: string }) {
+  const sessions = useStore((s) => s.sessions);
+  const focus = useStore((s) => s.focus);
+  const from = sessions[sessionId];
+  const peer = from ? subagentPeer(sessions, from, item.peer) : undefined;
+  const label = peer?.subagent?.title || peer?.name || item.peer;
+  return (
+    <section className={`agent-msg session-msg ${item.direction}${enterClass}`} aria-label={item.direction === 'in' ? 'Message from a subagent session' : 'Message to a subagent session'}>
+      <header className="agent-msg-head">
+        <span className="agent-msg-dir">{item.direction === 'in' ? '✉ from' : '→'}</span>
+        {peer ? (
+          <button type="button" className="agent-msg-peer" title={`Open ${label}`} onClick={() => focus(peer.id)}>{label}</button>
+        ) : (
+          <span className="agent-msg-peer">{label}</span>
+        )}
+        {peer?.subagent && <span className="agent-msg-kind">{peer.subagent.description || 'subagent'}</span>}
+      </header>
+      <div className="agent-msg-body markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }} onClick={handleCodeCopyClick} />
+    </section>
+  );
+}
+
+// Buttons on a tool call that launched or operates on subagent sessions,
+// each focusing that session. Ids without a known session render nothing.
+function SubagentLinks({ sessionId, externalIds }: { sessionId: string; externalIds: string[] }) {
+  const sessions = useStore((s) => s.sessions);
+  const focus = useStore((s) => s.focus);
+  const from = sessions[sessionId];
+  const targets = from ? externalIds.flatMap((id) => {
+    const target = subagentPeer(sessions, from, id);
+    return target?.subagent?.externalId === id ? [target] : [];
+  }) : [];
+  if (targets.length === 0) return null;
+  return (
+    <span className="subagent-links">
+      {targets.map((target) => (
+        <button
+          key={target.id}
+          type="button"
+          className="subagent-link"
+          title={`Open subagent session ${target.subagent?.title || target.name}`}
+          onClick={(event) => { event.stopPropagation(); focus(target.id); }}
+        >
+          Open {target.subagent?.title || target.name} ↗
+        </button>
+      ))}
+    </span>
   );
 }
 
@@ -1720,7 +1795,7 @@ function isSubagentTool(item: Extract<Item, { kind: 'tool' }>, hasActivity: bool
   return input != null && typeof input === 'object' && typeof (input as Record<string, unknown>).subagent_type === 'string';
 }
 
-function ToolCard({ item, enterClass, subagentActivity }: { item: Extract<Item, { kind: 'tool' }>; enterClass: string; subagentActivity?: React.ReactNode }) {
+function ToolCard({ item, sessionId, enterClass, subagentActivity }: { item: Extract<Item, { kind: 'tool' }>; sessionId: string; enterClass: string; subagentActivity?: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   // Keep the body mounted slightly beyond its 225ms collapse keyframe so the
   // final frame has time to paint before React removes it.
@@ -1744,7 +1819,7 @@ function ToolCard({ item, enterClass, subagentActivity }: { item: Extract<Item, 
   // params aren't a `command` string, say a script body), the args are the only
   // place the executed code appears, so they must stay visible.
   const showArgs = args != null && !(isExecute && command?.fromInput);
-  const subagent = isSubagentTool(item, subagentActivity != null);
+  const subagent = isSubagentTool(item, subagentActivity != null) || (item.subagents?.length ?? 0) > 0;
   const hasBody = body != null || showArgs || images.length > 0 || diffs.length > 0 || command != null || subagentActivity != null;
   useEffect(() => {
     if (images.length > 0) setOpen(true);
@@ -1767,6 +1842,7 @@ function ToolCard({ item, enterClass, subagentActivity }: { item: Extract<Item, 
         ) : (
           <span className="title">{item.title}</span>
         )}
+        {item.subagents && item.subagents.length > 0 && <SubagentLinks sessionId={sessionId} externalIds={item.subagents} />}
         <span className={`chip ${item.status}`}>{item.status}</span>
       </div>
       {bodyMounted && hasBody && (

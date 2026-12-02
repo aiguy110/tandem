@@ -5,5 +5,5 @@ import { piSessionImporter } from "./pi.ts";
 export default piSessionImporter({
   id: "omp",
   defaultRoot: homePath(".omp", "agent", "sessions"),
-  skipNestedSessions: true,
+  nestedSubagents: true,
 });

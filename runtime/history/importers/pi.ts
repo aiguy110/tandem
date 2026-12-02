@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
-import { dirname, relative } from "node:path";
+import { basename, dirname, relative } from "node:path";
 import { defineHistoryImporter, type HistoryEntry, type HistorySession } from "../sdk.ts";
 import {
-  argValue, entry, homePath, object, readJSONLines, sameCheckpoint,
-  sourceCheckpoint, stableId, string, timestamp, walk,
+  argValue, entry, homePath, object, readJSONLines, readLeadingRecord,
+  sameCheckpoint, sourceCheckpoint, stableId, string, timestamp, walk,
 } from "./common.ts";
 
 export interface PiSessionImporterOptions {
@@ -11,10 +11,16 @@ export interface PiSessionImporterOptions {
   // Environment variable that relocates the session store, if the harness has one.
   rootEnv?: string;
   defaultRoot: string;
-  // Skip transcripts nested in a `<session>/` artifact directory next to
-  // `<session>.jsonl`; oh-my-pi writes its subagents' sessions there.
-  skipNestedSessions?: boolean;
+  // oh-my-pi writes each subagent's transcript into the artifacts directory
+  // beside its root session: `<root>/<agentId>.jsonl`, a nested subagent as
+  // `<root>/<parentAgentId>.<agentId>.jsonl`. Index those as child sessions
+  // of the root instead of as sessions of their own.
+  nestedSubagents?: boolean;
 }
+
+// oh-my-pi's advisor transcripts share the artifacts directory but are not
+// subagents (omp: advisor/transcript-names.ts).
+const ADVISOR_STEM = "__advisor";
 
 // Pi's JSONL session tree is shared by harnesses built on its runtime
 // (oh-my-pi), so the scanner is parameterized by store location.
@@ -25,8 +31,13 @@ export function piSessionImporter(options: PiSessionImporterOptions) {
     async scan(ctx) {
       const root = argValue(ctx.args, "--root") ??
         (options.rootEnv ? process.env[options.rootEnv] : undefined) ?? options.defaultRoot;
+      // Root session IDs by root transcript path, read once per scan.
+      const rootIds = new Map<string, string | undefined>();
       for await (const path of walk(root, [".jsonl"])) {
-        if (options.skipNestedSessions && existsSync(`${dirname(path)}.jsonl`)) continue;
+        const rootPath = `${dirname(path)}.jsonl`;
+        const nested = options.nestedSubagents && existsSync(rootPath);
+        const agentId = basename(path, ".jsonl");
+        if (nested && (agentId === ADVISOR_STEM || agentId.startsWith(`${ADVISOR_STEM}.`))) continue;
         const checkpoint = await sourceCheckpoint(path);
         const sourceKey = path;
         ctx.source(sourceKey);
@@ -35,7 +46,22 @@ export function piSessionImporter(options: PiSessionImporterOptions) {
         const header = records.map(({ value }) => object(value))
           .find((v) => v?.type === "session");
         if (!header) continue;
-        const sessionId = string(header.id) ?? stableId(path);
+        let subagent: { id: string; parentId: string } | undefined;
+        if (nested) {
+          if (!rootIds.has(rootPath)) {
+            const rootHeader = await readLeadingRecord(rootPath, (v) => v.type === "session");
+            rootIds.set(rootPath, string(rootHeader?.id));
+          }
+          const rootId = rootIds.get(rootPath);
+          // Without its root's ID a subagent cannot be linked or addressed.
+          if (!rootId) continue;
+          const dot = agentId.lastIndexOf(".");
+          subagent = {
+            id: `${rootId}/${agentId}`,
+            parentId: dot > 0 ? `${rootId}/${agentId.slice(0, dot)}` : rootId,
+          };
+        }
+        const sessionId = subagent?.id ?? string(header.id) ?? stableId(path);
         const entries: HistoryEntry[] = [];
         for (const { value, line } of records) {
           const row = object(value);
@@ -54,14 +80,17 @@ export function piSessionImporter(options: PiSessionImporterOptions) {
         const session: HistorySession = {
           id: sessionId,
           cwd: string(header.cwd),
-          title: string(header.name) ?? string(header.title) ??
+          // A subagent is titled by its agent ID, as omp announces it live.
+          title: subagent ? agentId : string(header.name) ?? string(header.title) ??
             entries.find((v) => v.role === "user")?.text.slice(0, 120),
           createdAt: timestamp(header.timestamp) ?? times[0],
           updatedAt: times.at(-1) ?? timestamp(header.timestamp),
-          resumable: true,
+          // A subagent resumes only as part of its root session.
+          resumable: !subagent,
+          ...(subagent ? { parentId: subagent.parentId } : {}),
           // Pi stores a tree in one JSONL. All branches are searchable; parent IDs
           // remain in the vendor source, while entry IDs preserve stable nodes.
-          sourceMeta: { path: relative(root, path), branches: "all" },
+          sourceMeta: { path: relative(root, path), branches: "all", ...(subagent ? { agentId } : {}) },
         };
         await ctx.session({ session, sourceKey, entries, checkpoint });
       }

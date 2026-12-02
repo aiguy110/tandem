@@ -20,7 +20,9 @@ const (
 	defaultWatchCooldown = 15 * time.Second
 	watchRetryInterval   = time.Minute
 	// Transcript stores nest sessions a few levels deep at most (Codex uses
-	// sessions/YYYY/MM/DD); deeper trees are artifacts, not new sessions.
+	// sessions/YYYY/MM/DD; subagent transcripts sit at omp's
+	// <cwd>/<session>/ and Claude's projects/<project>/<session>/subagents/);
+	// deeper trees are artifacts, not new sessions.
 	maxWatchDepth = 4
 	// One inotify watch per directory: the cap keeps a sprawling store from
 	// exhausting the user's watch budget. Directories are added breadth-first,

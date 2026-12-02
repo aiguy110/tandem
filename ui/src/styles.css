@@ -274,6 +274,7 @@ body.dock-resizing .app { transition: none; }
 .subagent-state.running { color: var(--working); }
 .subagent-state.error { color: var(--err); }
 .subagent-state.cancelled { color: var(--warn); }
+.subagent-state.waiting { color: var(--warn); }
 .session-drop-end { min-height: 0; }
 /* Keep an unintrusive drop target after the final card without suggesting a
    phantom extra row while a card is being dragged. */
@@ -565,6 +566,9 @@ body.dock-resizing .app { transition: none; }
 .agent-msg-body { margin-top: 7px; color: var(--text); overflow-wrap: anywhere; }
 .agent-msg-body > :first-child { margin-top: 0; }
 .agent-msg-body > :last-child { margin-bottom: 0; }
+.subagent-links { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.subagent-link { padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-3); color: var(--text); font: inherit; font-size: var(--fs-xs); cursor: pointer; white-space: nowrap; }
+.subagent-link:hover { border-color: var(--agent); }
 /* Floating "jump to newest" affordance, shown only when scrolled up off the tail. */
 .scroll-latest {
   position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);

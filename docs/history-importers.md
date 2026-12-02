@@ -39,7 +39,9 @@ value support `{home}` (`TANDEM_HOME`), `{userHome}` (the OS user's home),
 `watch` lists the directories the importer reads; entries take the same
 substitutions and must resolve to absolute paths. The daemon watches them
 recursively (directories only, four levels deep, at most 2048 directories in
-total, added breadth-first) and re-runs the importer once a changed store has
+total, added breadth-first; four levels reach the shipped stores' subagent
+directories, omp's `<cwd>/<session>/` and Claude's `<project>/<session>/subagents/`)
+and re-runs the importer once a changed store has
 been quiet for three seconds — no later than thirty seconds after the first
 change, and at most once per fifteen seconds per agent. A change during a
 running scan queues one more scan. Missing directories are retried every
@@ -110,6 +112,38 @@ importer.
 Session and entry IDs are opaque vendor IDs. Entry text must be non-empty.
 Timestamps are Unix milliseconds. `sourceKey` identifies the physical source
 for incremental import and need not equal the resumable session ID.
+
+### Subagent transcripts
+
+A transcript a subagent wrote is emitted as its own session with `parentId`
+set to the ID of the session that spawned it (same importer, any depth):
+
+```ts
+session: {
+  id: "01a2…/Explore",        // the agent's own child-session ID, if it has one
+  parentId: "01a2…",
+  title: "Explore",
+  resumable: false,
+  sourceMeta: { agentId: "Explore", description: "Map the parser" },
+}
+```
+
+Tandem stores the link (`history_sessions.parentExternalId`) and treats the
+child as part of its root session's tree:
+
+- the Resume catalog never lists it;
+- a full-text hit in it is grouped under the root session, labelled
+  "in subagent `<title>`";
+- resuming it resumes the root;
+- resuming the root from history brings the indexed tree back as idle,
+  read-only subagent sessions under it (see
+  [subagents.md](subagents.md#history)), titled by `title` and described by
+  `sourceMeta.description` when it is a string.
+
+A child's `id` becomes its subagent session's external ID, so use the ID the
+agent announces the child under live, where it has one: a later live
+announcement of the same child then reuses the session. A child whose parent
+is not indexed is searchable only by its own (unlisted) ID.
 
 ## Wire protocol
 

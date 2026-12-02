@@ -21,21 +21,25 @@ var historyTerms = regexp.MustCompile(`[\pL\pN_]+`)
 // ExternalID is opaque to Tandem. SourceKey identifies the physical source used
 // for incremental import and may differ from the resume identifier.
 type HistorySession struct {
-	Source          string
-	Agent           string
-	ExternalID      string
-	SessionID       string
-	CWD             string
-	Title           string
-	CreatedAt       *int64
-	UpdatedAt       *int64
-	IndexedAt       int64
-	Resumable       bool
-	SourceKey       string
-	SourceMeta      json.RawMessage
-	ImporterID      string
-	ImporterVersion int
-	MissingSince    *int64
+	Source     string
+	Agent      string
+	ExternalID string
+	// ParentExternalID is set on a subagent transcript: the ExternalID (same
+	// source and agent) of the session that spawned it. Children are found
+	// through their root session and never resumed on their own.
+	ParentExternalID string
+	SessionID        string
+	CWD              string
+	Title            string
+	CreatedAt        *int64
+	UpdatedAt        *int64
+	IndexedAt        int64
+	Resumable        bool
+	SourceKey        string
+	SourceMeta       json.RawMessage
+	ImporterID       string
+	ImporterVersion  int
+	MissingSince     *int64
 }
 
 // HistoryEntry is one normalized, searchable unit in a transcript.
@@ -95,7 +99,7 @@ type HistorySearchHit struct {
 // HistorySessions returns normalized sessions for catalog integration without
 // exposing transcript rows. An empty source returns sessions from every source.
 func (s *Store) HistorySessions(source string) ([]HistorySession, error) {
-	query := `SELECT source, agent, externalId, sessionId, cwd, title, createdAt, updatedAt,
+	query := `SELECT source, agent, externalId, parentExternalId, sessionId, cwd, title, createdAt, updatedAt,
 indexedAt, resumable, sourceKey, sourceMeta, importerId, importerVersion, missingSince FROM history_sessions`
 	var args []any
 	if source != "" {
@@ -114,7 +118,7 @@ indexedAt, resumable, sourceKey, sourceMeta, importerId, importerVersion, missin
 		var created, updated sql.NullInt64
 		var missing sql.NullInt64
 		var sourceMeta string
-		if err := rows.Scan(&value.Source, &value.Agent, &value.ExternalID, &value.SessionID,
+		if err := rows.Scan(&value.Source, &value.Agent, &value.ExternalID, &value.ParentExternalID, &value.SessionID,
 			&value.CWD, &value.Title, &created, &updated, &value.IndexedAt,
 			&value.Resumable, &value.SourceKey, &sourceMeta, &value.ImporterID,
 			&value.ImporterVersion, &missing); err != nil {
@@ -124,6 +128,29 @@ indexedAt, resumable, sourceKey, sourceMeta, importerId, importerVersion, missin
 		value.UpdatedAt = nullableInt64(updated)
 		value.SourceMeta = json.RawMessage(sourceMeta)
 		value.MissingSince = nullableInt64(missing)
+		out = append(out, value)
+	}
+	return out, rows.Err()
+}
+
+// HistoryEntries returns one indexed transcript's entries in ordinal order.
+func (s *Store) HistoryEntries(source, agent, externalID string) ([]HistoryEntry, error) {
+	rows, err := s.db.Query(`SELECT he.externalId, he.ordinal, he.role, he.kind, he.ts, he.text, he.truncated
+FROM history_entries he JOIN history_sessions hs ON hs.id = he.historySessionId
+WHERE hs.source = ? AND hs.agent = ? AND hs.externalId = ?
+ORDER BY he.ordinal, he.id`, source, agent, externalID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HistoryEntry
+	for rows.Next() {
+		var value HistoryEntry
+		var ts sql.NullInt64
+		if err := rows.Scan(&value.ExternalID, &value.Ordinal, &value.Role, &value.Kind, &ts, &value.Text, &value.Truncated); err != nil {
+			return nil, err
+		}
+		value.Timestamp = nullableInt64(ts)
 		out = append(out, value)
 	}
 	return out, rows.Err()
@@ -348,14 +375,14 @@ func stringsToAny(values []string) []any {
 
 func replaceHistorySessionRow(tx *sql.Tx, session HistorySession) (int64, error) {
 	_, err := tx.Exec(`INSERT INTO history_sessions
-(source, agent, externalId, sessionId, cwd, title, createdAt, updatedAt, indexedAt, resumable, sourceKey, sourceMeta, importerId, importerVersion, missingSince)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+(source, agent, externalId, parentExternalId, sessionId, cwd, title, createdAt, updatedAt, indexedAt, resumable, sourceKey, sourceMeta, importerId, importerVersion, missingSince)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
 ON CONFLICT(source, agent, externalId) DO UPDATE SET
-sessionId=excluded.sessionId, cwd=excluded.cwd, title=excluded.title, createdAt=excluded.createdAt,
+parentExternalId=excluded.parentExternalId, sessionId=excluded.sessionId, cwd=excluded.cwd, title=excluded.title, createdAt=excluded.createdAt,
 updatedAt=excluded.updatedAt, indexedAt=excluded.indexedAt, resumable=excluded.resumable,
 sourceKey=excluded.sourceKey, sourceMeta=excluded.sourceMeta, importerId=excluded.importerId,
 importerVersion=excluded.importerVersion, missingSince=NULL`,
-		session.Source, session.Agent, session.ExternalID, session.SessionID, session.CWD, session.Title,
+		session.Source, session.Agent, session.ExternalID, session.ParentExternalID, session.SessionID, session.CWD, session.Title,
 		session.CreatedAt, session.UpdatedAt, session.IndexedAt, session.Resumable, session.SourceKey,
 		string(session.SourceMeta), session.ImporterID, session.ImporterVersion)
 	if err != nil {
@@ -380,7 +407,7 @@ func (s *Store) SearchHistory(query string, limit int) ([]HistorySearchHit, erro
 		limit = 100
 	}
 	rows, err := s.db.Query(`SELECT
-hs.source, hs.agent, hs.externalId, hs.sessionId, hs.cwd, hs.title, hs.createdAt, hs.updatedAt,
+hs.source, hs.agent, hs.externalId, hs.parentExternalId, hs.sessionId, hs.cwd, hs.title, hs.createdAt, hs.updatedAt,
 hs.indexedAt, hs.resumable, hs.sourceKey, hs.sourceMeta,
 he.id, he.externalId, he.ordinal, he.role, he.kind, he.ts,
 bm25(history_entries_fts), snippet(history_entries_fts, 0, char(1), char(2), ' … ', 32)
@@ -401,7 +428,7 @@ LIMIT ?`, match, limit)
 		var sourceMeta string
 		var marked string
 		if err := rows.Scan(
-			&hit.Session.Source, &hit.Session.Agent, &hit.Session.ExternalID, &hit.Session.SessionID,
+			&hit.Session.Source, &hit.Session.Agent, &hit.Session.ExternalID, &hit.Session.ParentExternalID, &hit.Session.SessionID,
 			&hit.Session.CWD, &hit.Session.Title, &created, &updated, &hit.Session.IndexedAt,
 			&resumable, &hit.Session.SourceKey, &sourceMeta,
 			&hit.EntryID, &hit.ExternalID, &hit.Ordinal, &hit.Role, &hit.Kind, &timestamp,

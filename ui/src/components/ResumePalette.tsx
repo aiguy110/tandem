@@ -37,6 +37,7 @@ function Hit({ hit }: { hit: SessionSearchHit }) {
   return (
     <div className="history-hit">
       <div className="history-match">
+        {hit.subagent && <span className="history-kind">in subagent {hit.subagent}</span>}
         {(hit.role || hit.kind) && <span className="history-kind">{hit.role || hit.kind}</span>}
         <Highlighted excerpt={hit.match} />
       </div>

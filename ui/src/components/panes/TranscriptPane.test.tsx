@@ -427,6 +427,51 @@ describe('TranscriptPane agent message navigation', () => {
   });
 });
 
+describe('TranscriptPane subagent session links', () => {
+  function tree(parentEvents: SessionView['events'], childEvents: SessionView['events'] = []) {
+    const parent = { ...agent(), events: parentEvents };
+    const child: SessionView = {
+      ...agent(), id: 'session-1-a4f2c9e1', name: 'session-1-a4f2c9e1', parentId: 'session-1', events: childEvents,
+      subagent: { externalId: 'a4f2c9e1', title: 'Find the flaky test', description: 'Explore', state: 'running', canPrompt: false },
+    };
+    useStore.setState({
+      ...initialState,
+      sessions: { [parent.id]: parent, [child.id]: child }, order: [parent.id], focusedId: parent.id,
+      annotations: { [parent.id]: [], [child.id]: [] },
+    }, true);
+  }
+
+  it("opens a Claude subagent from its delegation and reply, and its parent from the child's report", () => {
+    tree([
+      { seq: 1, event: { kind: 'session_message', direction: 'out', peer: 'a4f2c9e1', text: 'Find it.', messageId: 'toolu_1' } },
+      { seq: 2, event: { kind: 'session_message', direction: 'in', peer: 'a4f2c9e1', text: 'It was the clock.', messageId: 'toolu_1:reply' } },
+    ], [
+      { seq: 1, event: { kind: 'user_message', text: 'Find it.' } },
+      { seq: 2, event: { kind: 'session_message', direction: 'out', peer: 'root-acp-id', text: 'Report.', messageId: 'toolu_h' } },
+    ]);
+    const { container, getAllByTitle, getByTitle } = render(<TranscriptPane />);
+    expect(container.querySelectorAll('.session-msg')).toHaveLength(2);
+    expect(container.textContent).toContain('It was the clock.');
+    fireEvent.click(getAllByTitle('Open Find the flaky test')[1]);
+    expect(useStore.getState().focusedId).toBe('session-1-a4f2c9e1');
+    fireEvent.click(getByTitle('Open Mobile test'));
+    expect(useStore.getState().focusedId).toBe('session-1');
+  });
+
+  it('links a tool call to the subagent sessions it launched without toggling the card', () => {
+    tree([
+      { seq: 1, event: { kind: 'tool_call', id: 'task-1', title: 'task', status: 'running', subagents: ['a4f2c9e1'] } },
+      { seq: 2, event: { kind: 'tool_call_update', id: 'task-1', status: 'done', subagents: ['a4f2c9e1', 'gone'] } },
+    ]);
+    const { container, getAllByRole } = render(<TranscriptPane />);
+    const links = getAllByRole('button', { name: /^Open Find the flaky test/ });
+    expect(links).toHaveLength(1);
+    fireEvent.click(links[0]);
+    expect(useStore.getState().focusedId).toBe('session-1-a4f2c9e1');
+    expect(container.querySelector('.card-head.open')).toBeNull();
+  });
+});
+
 describe('TranscriptPane voice rendering', () => {
   it('shows daemon-reported clip duration before playback', async () => {
     const ready = agent();

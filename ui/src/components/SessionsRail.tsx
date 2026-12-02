@@ -1134,9 +1134,12 @@ type SubagentFold = {
   onToggle: () => void;
 };
 
-// A subagent's state as shown on its row: running, or how it last stopped.
-function subagentTone(info: SubagentInfo): 'running' | 'idle' | 'error' | 'cancelled' {
+// A subagent's state as shown on its row: its work in progress, or how it
+// last stopped.
+function subagentTone(info: SubagentInfo): 'running' | 'waiting' | 'unknown' | 'idle' | 'error' | 'cancelled' {
   if (info.state === 'running') return 'running';
+  if (info.state === 'requires_action') return 'waiting';
+  if (info.state === 'unknown') return 'unknown';
   if (info.stopReason === 'error') return 'error';
   if (info.stopReason === 'cancelled') return 'cancelled';
   return 'idle';

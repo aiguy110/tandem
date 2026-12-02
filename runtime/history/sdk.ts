@@ -30,6 +30,14 @@ export interface HistorySession {
   createdAt?: number;
   updatedAt?: number;
   resumable?: boolean;
+  /**
+   * ID of the session that spawned this one, for a subagent transcript.
+   * A child is searchable but never listed or resumed on its own: it is
+   * shown, read-only, under its parent when that session's tree is resumed.
+   * Its `id` becomes the subagent session's external ID, so use the agent's
+   * own child-session ID where it has one (oh-my-pi: `<root id>/<agentId>`).
+   */
+  parentId?: string;
   sourceMeta?: { [key: string]: JSONValue };
 }
 

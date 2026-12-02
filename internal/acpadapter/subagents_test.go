@@ -156,3 +156,103 @@ func TestSubagentPermissionRequestIsShownInTheChild(t *testing.T) {
 		t.Fatalf("pending permission session = %q", pending.sessionID)
 	}
 }
+
+// drainEvents returns every event the adapter queued for its own session.
+func drainEvents(t *testing.T, a *Adapter) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for {
+		select {
+		case ev := <-a.events:
+			out = append(out, eventMap(t, ev))
+		default:
+			return out
+		}
+	}
+}
+
+// Claude (claude-agent-acp, RFD form) announces an Agent/Task subagent with
+// its agent id as the child session id, hides the launch call from the
+// parent, and replaces it with session messages: the delegation (outgoing on
+// the parent, incoming on the child) and the child's reply. The child's
+// updates keep `_meta.claudeCode.parentToolUseId`, which names the launch.
+func TestClaudeSubagentRFDTraffic(t *testing.T) {
+	router := &fakeSubagentRouter{}
+	a := newSubagentAdapter(router)
+	a.parentPath = []string{"claudeCode", "parentToolUseId"}
+	const launch = "toolu_01Launch"
+	meta := `"_meta":{"claudeCode":{"parentToolUseId":"` + launch + `"}}`
+
+	mustUpdate(t, a, "root", `{"sessionUpdate":"subagent_update","sessionId":"a4f2c9e1","title":"Find the flaky test","description":"Explore","capabilities":{"cancel":{}},"state":{"state":"running"}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"session_message","messageId":"`+launch+`","senderSessionId":"root","recipientSessionId":"a4f2c9e1","content":[{"type":"text","text":"Find it."}],"recipientMessageId":"`+launch+`"}`)
+	mustUpdate(t, a, "a4f2c9e1", `{"sessionUpdate":"session_message","messageId":"`+launch+`","senderSessionId":"root","recipientSessionId":"a4f2c9e1","content":[{"type":"text","text":"Find it."}],"senderMessageId":"`+launch+`"}`)
+	mustUpdate(t, a, "a4f2c9e1", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"looking"},`+meta+`}`)
+	mustUpdate(t, a, "a4f2c9e1", `{"sessionUpdate":"tool_call","toolCallId":"toolu_02Read","title":"Read","kind":"read","status":"pending",`+meta+`}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"subagent_update","sessionId":"a4f2c9e1","state":{"state":"requires_action"}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"subagent_update","sessionId":"a4f2c9e1","state":{"state":"thinking-hard"}}`)
+	// A launch a permission request already showed stays a parent tool call,
+	// with the RFD session reference to the child it launched.
+	mustUpdate(t, a, "root", `{"sessionUpdate":"tool_call_update","toolCallId":"`+launch+`","status":"completed","content":[{"type":"content","content":{"type":"text","text":"done"}},{"type":"session","sessionId":"a4f2c9e1"},{"type":"session","sessionId":"never-announced"}]}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"session_message","messageId":"`+launch+`:reply","senderSessionId":"a4f2c9e1","recipientSessionId":"root","content":[{"type":"text","text":"It was the clock."}]}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"subagent_update","sessionId":"a4f2c9e1","state":{"state":"idle","stopReason":"end_turn"}}`)
+
+	router.mu.Lock()
+	var states []string
+	for _, u := range router.updates {
+		states = append(states, u.State+"/"+u.StopReason)
+	}
+	router.mu.Unlock()
+	if strings.Join(states, ",") != "running/,requires_action/,/,idle/end_turn" {
+		t.Fatalf("announced states = %v", states)
+	}
+
+	child := router.eventsFor("a4f2c9e1")
+	if len(child) != 3 || child[0]["kind"] != "user_message" || child[0]["text"] != "Find it." {
+		t.Fatalf("child events = %+v", child)
+	}
+	for _, ev := range child[1:] {
+		if _, nested := ev["parentId"]; nested {
+			t.Fatalf("child event nests under its own launch: %+v", ev)
+		}
+	}
+
+	root := drainEvents(t, a)
+	if len(root) != 3 {
+		t.Fatalf("root events = %+v", root)
+	}
+	if out := root[0]; out["kind"] != "session_message" || out["direction"] != "out" || out["peer"] != "a4f2c9e1" || out["text"] != "Find it." || out["messageId"] != launch {
+		t.Fatalf("delegation = %+v", out)
+	}
+	if refs, _ := root[1]["subagents"].([]any); root[1]["kind"] != "tool_call_update" || len(refs) != 1 || refs[0] != "a4f2c9e1" {
+		t.Fatalf("launch call = %+v", root[1])
+	}
+	if in := root[2]; in["kind"] != "session_message" || in["direction"] != "in" || in["peer"] != "a4f2c9e1" || in["text"] != "It was the clock." {
+		t.Fatalf("reply = %+v", in)
+	}
+}
+
+// Without the RFD (an agent or bridge that does not announce children), the
+// legacy `_meta` parent id still nests subagent output in the parent.
+func TestLegacyParentToolCallIDStillNestsOnTheMainStream(t *testing.T) {
+	a := newSubagentAdapter(&fakeSubagentRouter{})
+	a.parentPath = []string{"claudeCode", "parentToolUseId"}
+	mustUpdate(t, a, "root", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"sub"},"_meta":{"claudeCode":{"parentToolUseId":"toolu_9"}}}`)
+	if got := waitEvent(t, a, "message_chunk", nil); got["parentId"] != "toolu_9" {
+		t.Fatalf("main-stream chunk = %+v", got)
+	}
+}
+
+// omp's task tool reports its agents in rawOutput.details; their child
+// sessions are `<root>/<agentId>`.
+func TestOmpTaskToolLinksItsAnnouncedChildren(t *testing.T) {
+	a := newSubagentAdapter(&fakeSubagentRouter{})
+	mustUpdate(t, a, "root", `{"sessionUpdate":"subagent_update","sessionId":"root/0-Scout","title":"0-Scout","state":{"state":"running"}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"tool_call_update","toolCallId":"task-1","status":"in_progress","rawOutput":{"details":{"progress":[{"index":0,"id":"0-Scout","agent":"explore","status":"running"},{"index":1,"id":"1-Hidden","agent":"explore","status":"pending"}]}}}`)
+	got := waitEvent(t, a, "tool_call_update", nil)
+	if refs, _ := got["subagents"].([]any); len(refs) != 1 || refs[0] != "root/0-Scout" {
+		t.Fatalf("task call = %+v", got)
+	}
+	if _, raw := got["rawOutput"]; raw {
+		t.Fatalf("rawOutput leaked into the event: %+v", got)
+	}
+}

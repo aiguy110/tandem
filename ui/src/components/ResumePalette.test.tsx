@@ -195,6 +195,22 @@ describe('ResumePalette', () => {
     expect(view.container.textContent).not.toContain('unrelated following message');
   });
 
+  it('labels a hit found in a subagent transcript of the listed session', async () => {
+    vi.useFakeTimers();
+    const searchResult = result(session(), 'needle', 2);
+    searchResult.hits[1].subagent = 'Explore';
+    setup({ searchSessions: vi.fn().mockResolvedValue([searchResult]) });
+    const view = render(<ResumePalette />);
+    fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER), { target: { value: 'needle' } });
+    await act(async () => {
+      vi.advanceTimersByTime(125);
+      await Promise.resolve();
+    });
+    const hits = view.container.querySelectorAll('.history-hit');
+    expect(hits[0].textContent).not.toContain('in subagent');
+    expect(hits[1].textContent).toContain('in subagent Explore');
+  });
+
   it('arrow keys walk rows across repository groups', () => {
     setup({
       resumeCatalog: {
