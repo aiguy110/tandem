@@ -802,6 +802,26 @@ func (a *Adapter) readLoop() {
 				requests = nil
 				continue
 			}
+			// The transport's single reader enqueues messages in wire order, so
+			// any notification the agent sent before this request is already
+			// buffered. Dispatch those first; otherwise select's random choice
+			// can surface a permission request ahead of its own tool_call.
+			for draining := notifications != nil; draining; {
+				select {
+				case note, ok := <-notifications:
+					if !ok {
+						notifications = nil
+						draining = false
+						break
+					}
+					if err := a.dispatchNote(note); err != nil {
+						a.fail(err)
+						return
+					}
+				default:
+					draining = false
+				}
+			}
 			a.handleRequest(req)
 		case note, ok := <-notifications:
 			if !ok {
