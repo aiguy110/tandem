@@ -301,7 +301,11 @@ type ResumableSession struct {
 	Status      session.Status `json:"status,omitempty"`
 	Resumable   bool           `json:"resumable"`
 	HistoryOnly bool           `json:"historyOnly,omitempty"`
-	ResumeError string         `json:"resumeError,omitempty"`
+	// Tracked marks a session whose repository is one the user works in: under
+	// a configured project root, or a repo some Tandem session has run in.
+	// Resume ranks untracked sessions (scratch dirs, /tmp) lower, never hides them.
+	Tracked     bool   `json:"tracked,omitempty"`
+	ResumeError string `json:"resumeError,omitempty"`
 }
 type ResumeAdapterInfo struct {
 	Agent        string `json:"agent"`

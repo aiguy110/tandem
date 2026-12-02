@@ -205,8 +205,11 @@ type Adapter struct {
 	turnCancelled  bool
 	asideID        string
 	asideSessionID string
-	fatal          error
-	closeOnce      sync.Once
+	// children holds the ACP child session ids announced on this connection
+	// and accepted by cfg.Subagents.
+	children  map[string]struct{}
+	fatal     error
+	closeOnce sync.Once
 	// parentPath is cfg.ParentToolCallIDPath pre-split on "." (nil when unset),
 	// used to pull a normalized parentId out of each update's `_meta`.
 	parentPath []string

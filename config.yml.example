@@ -9,6 +9,7 @@ agents:
     history:
       parser: "{runtimeRoot}/history/importers/claude.ts"
       resume: auto
+      watch: ["{userHome}/.claude/projects"]
     acp:
       command: "{bun}"
       args:
@@ -30,6 +31,7 @@ agents:
     history:
       parser: "{runtimeRoot}/history/importers/codex.ts"
       resume: auto
+      watch: ["{userHome}/.codex/sessions", "{userHome}/.codex/archived_sessions"]
     acp:
       command: "{bun}"
       args:
@@ -44,6 +46,7 @@ agents:
     history:
       parser: "{runtimeRoot}/history/importers/pi.ts"
       resume: auto
+      watch: ["{userHome}/.pi/agent/sessions"]
     acp:
       command: "{bun}"
       args:
@@ -64,6 +67,7 @@ agents:
     history:
       parser: "{runtimeRoot}/history/importers/omp.ts"
       resume: auto
+      watch: ["{userHome}/.omp/agent/sessions"]
     acp:
       # oh-my-pi ships its own ACP server (`omp acp`) with a native MCP client,
       # so unlike pi it needs no bridge package or MCP wrapper. Tandem installs
@@ -85,6 +89,7 @@ agents:
     history:
       parser: "{runtimeRoot}/history/importers/opencode.ts"
       resume: terminal
+      watch: ["{userHome}/.local/share/opencode"]
     terminal:
       command: opencode
       startArgs: []
@@ -93,7 +98,12 @@ agents:
 # Agent definitions may attach a vendor-neutral transcript importer. Tandem
 # runs the TypeScript module with its Bun runtime and owns all
 # validation, checkpoints, SQLite writes, and FTS indexing. Importer env values
-# are treated as secrets in config diagnostics.
+# are treated as secrets in config diagnostics. `watch` names the directories
+# the importer reads ({userHome} is the OS user's home, {home} is TANDEM_HOME);
+# Tandem watches them recursively and re-scans a few seconds after they change,
+# so a new transcript is resumable without waiting for the periodic scan. If you
+# relocate a store (CLAUDE_CONFIG_DIR, CODEX_HOME, XDG_DATA_HOME, ...), override
+# `watch` to match; missing directories are retried until they appear.
 #
 #  custom:
 #    name: Custom
@@ -106,6 +116,7 @@ agents:
 #      env: {CUSTOM_HISTORY_ROOT: "{home}/.custom/history"}
 #      resume: terminal  # auto | acp | terminal
 #      enabled: true
+#      watch: ["{userHome}/.custom/history"]  # dirs re-scanned seconds after they change
 
 harnesses: {}
 

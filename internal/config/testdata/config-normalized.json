@@ -23,7 +23,10 @@
       "history": {
         "parser": "/fixtures/tandem/runtime/history/importers/claude.ts",
         "resume": "auto",
-        "enabled": true
+        "enabled": true,
+        "watch": [
+          "/fixtures/user/.claude/projects"
+        ]
       }
     },
     "codex": {
@@ -44,7 +47,11 @@
       "history": {
         "parser": "/fixtures/tandem/runtime/history/importers/codex.ts",
         "resume": "auto",
-        "enabled": true
+        "enabled": true,
+        "watch": [
+          "/fixtures/user/.codex/sessions",
+          "/fixtures/user/.codex/archived_sessions"
+        ]
       }
     },
     "custom": {
@@ -78,7 +85,10 @@
       "history": {
         "parser": "/fixtures/tandem/runtime/history/importers/omp.ts",
         "resume": "auto",
-        "enabled": true
+        "enabled": true,
+        "watch": [
+          "/fixtures/user/.omp/agent/sessions"
+        ]
       }
     },
     "opencode": {
@@ -93,7 +103,10 @@
       "history": {
         "parser": "/fixtures/tandem/runtime/history/importers/opencode.ts",
         "resume": "terminal",
-        "enabled": true
+        "enabled": true,
+        "watch": [
+          "/fixtures/user/.local/share/opencode"
+        ]
       }
     },
     "pi": {
@@ -117,7 +130,10 @@
       "history": {
         "parser": "/fixtures/tandem/runtime/history/importers/pi.ts",
         "resume": "auto",
-        "enabled": true
+        "enabled": true,
+        "watch": [
+          "/fixtures/user/.pi/agent/sessions"
+        ]
       }
     }
   },

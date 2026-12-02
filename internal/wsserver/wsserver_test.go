@@ -439,6 +439,7 @@ func (b *testBackend) Close(_ context.Context, id string, _, _, _ bool) (bool, e
 	delete(b.sessions, id)
 	return true, nil
 }
+func (*testBackend) SubagentIDs(string) []string          { return nil }
 func (*testBackend) Rename(string, string) error          { return nil }
 func (*testBackend) MarkRead(string, int64) (bool, error) { return false, nil }
 func (*testBackend) Reorder(string, string, bool) error   { return nil }
