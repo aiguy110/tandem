@@ -184,6 +184,22 @@ describe('buildResumeGroups ranking', () => {
     const entries = flattenGroups(buildResumeGroups('', [old, recent], [agent()], []));
     expect(entries.map((entry) => entry.session.externalSessionId || entry.liveAgentId)).toEqual(['session-1', 'recent', 'old']);
   });
+
+  it('ranks tracked sessions and repo groups first with no query, keeping untracked ones', () => {
+    const scratch = session({ externalSessionId: 'scratch', repo: 'tmp', repoPath: '/tmp/scratch', updatedAt: '2026-06-01T00:00:00Z' });
+    const tracked = session({ externalSessionId: 'tracked', tracked: true, updatedAt: '2020-01-01T00:00:00Z' });
+    const groups = buildResumeGroups('', [scratch, tracked], [], []);
+    expect(groups.map((group) => group.repo)).toEqual(['tandem', 'tmp']);
+    expect(flattenGroups(groups).map((entry) => entry.session.externalSessionId)).toEqual(['tracked', 'scratch']);
+  });
+
+  it('ranks tracked above untracked only within equal match quality', () => {
+    const untrackedExact = session({ externalSessionId: 'untracked-exact', title: 'deploy', repo: 'tmp', repoPath: '/tmp/a' });
+    const untrackedPrefix = session({ externalSessionId: 'untracked-prefix', title: 'deploy runner', repo: 'tmp', repoPath: '/tmp/b' });
+    const trackedPrefix = session({ externalSessionId: 'tracked-prefix', title: 'deploy pipeline', tracked: true });
+    const entries = flattenGroups(buildResumeGroups('deploy', [untrackedPrefix, trackedPrefix, untrackedExact], [], []));
+    expect(entries.map((entry) => entry.session.externalSessionId)).toEqual(['untracked-exact', 'tracked-prefix', 'untracked-prefix']);
+  });
 });
 
 describe('buildResumeGroups active sessions', () => {

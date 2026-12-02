@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/acp"
+	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/terminalhost"
@@ -98,6 +99,10 @@ type AdapterConfig struct {
 	// updates carrying it are annotated with a normalized `parentId`. Empty
 	// disables the lookup — the common case for agents without subagent meta.
 	ParentToolCallIDPath string
+	// Subagents hosts the agent's subagent sessions (ACP "Subagent Sessions"
+	// RFD). When set, the client advertises `subagents` and routes each child
+	// session's traffic to it; nil leaves subagent support unadvertised.
+	Subagents agentadapter.SubagentRouter
 }
 
 // ForkPoint names the external session to fork and, optionally, the agent
@@ -143,8 +148,11 @@ type ApprovalOption struct {
 }
 
 type pendingPermission struct {
-	wireID   json.RawMessage
-	approval Approval
+	wireID json.RawMessage
+	// sessionID is the ACP session the request addresses; a subagent's
+	// request is shown, and resolved, in that child's Tandem session.
+	sessionID string
+	approval  Approval
 }
 
 // OptionalUpdateError is diagnostic only. ACP can add session/update variants;
@@ -173,8 +181,11 @@ type Adapter struct {
 	mu        sync.RWMutex
 	caps      Capabilities
 	sessionID string
-	state     SessionState
-	replaying bool
+	// loadingSessionID is the session a session/load in flight is adopting;
+	// its replay addresses that id before sessionID is updated.
+	loadingSessionID string
+	state            SessionState
+	replaying        bool
 	// loading is set for the whole session/load replay, even when the replay
 	// is captured (replaying false), so replayed output never looks live.
 	loading       bool
@@ -305,6 +316,12 @@ func (a *Adapter) clientCapabilities() map[string]any {
 	// bridges fall back to a synthetic "Compact conversation" tool call that
 	// cannot carry the retained summary.
 	caps["session"] = map[string]any{"compaction": map[string]any{}}
+	// Opt in to the (unstable) Subagent Sessions RFD only when this adapter
+	// can host the child sessions; omp checks `subagents != null`.
+	if a.cfg.Subagents != nil {
+		caps["subagents"] = map[string]any{}
+		slog.Info("acp advertising subagent sessions", "session", a.cfg.SessionID)
+	}
 	return caps
 }
 
@@ -375,13 +392,18 @@ func (a *Adapter) load(ctx context.Context, sessionID string) error {
 	// configuration that was supplied only to the original session/new call.
 	a.mu.Lock()
 	a.loading = true
+	a.loadingSessionID = sessionID
 	a.mu.Unlock()
-	if err := a.tr.Call(ctx, "session/load", map[string]any{"sessionId": sessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}, &raw); err != nil {
+	err := a.tr.Call(ctx, "session/load", map[string]any{"sessionId": sessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}, &raw)
+	a.mu.Lock()
+	a.loadingSessionID = ""
+	if err == nil {
+		a.sessionID, a.state = sessionID, SessionState{Modes: cloneRaw(raw.Modes), ConfigOptions: normalizeConfigOptions(raw.ConfigOptions)}
+	}
+	a.mu.Unlock()
+	if err != nil {
 		return fmt.Errorf("acp session/load: %w", err)
 	}
-	a.mu.Lock()
-	a.sessionID, a.state = sessionID, SessionState{Modes: cloneRaw(raw.Modes), ConfigOptions: normalizeConfigOptions(raw.ConfigOptions)}
-	a.mu.Unlock()
 	return nil
 }
 
@@ -697,6 +719,10 @@ func (a *Adapter) RespondPermission(reqID, optionID string) error {
 	if err := a.tr.Respond(pending.wireID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": optionID}}); err != nil {
 		return err
 	}
+	if a.routeOf(pending.sessionID) == routeChild {
+		a.pushChild(pending.sessionID, map[string]any{"kind": "status", "status": "working"})
+		return nil
+	}
 	a.emit(map[string]any{"kind": "status", "status": "working"})
 	return nil
 }
@@ -892,6 +918,15 @@ func (a *Adapter) readLoop() {
 	} else if a.ctx.Err() == nil {
 		a.emit(map[string]any{"kind": "status", "status": "idle"})
 	}
+	if a.cfg.Subagents != nil {
+		a.mu.RLock()
+		children := len(a.children)
+		a.mu.RUnlock()
+		if children > 0 {
+			slog.Info("acp connection ended; detaching subagent sessions", "session", a.cfg.SessionID, "children", children)
+		}
+		a.cfg.Subagents.SubagentsDetached()
+	}
 }
 
 func (a *Adapter) dispatchNote(note acp.Notification) error {
@@ -934,6 +969,12 @@ func (a *Adapter) handleRequest(req acp.Request) {
 		a.fail(errors.New("acp: malformed required session/request_permission"))
 		return
 	}
+	route := a.routeOf(p.SessionID)
+	if route == routeUnknown {
+		slog.Warn("acp permission request for unknown session cancelled", "session", a.cfg.SessionID, "acp_session", p.SessionID, "main_session", a.ExternalSessionID(), "tool_call", p.ToolCall.ToolCallID)
+		_ = a.tr.Respond(req.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
+		return
+	}
 	reqID := fmt.Sprintf("perm_%d", permissionCounter.Add(1))
 	options := make([]map[string]string, len(p.Options))
 	approvalOptions := make([]ApprovalOption, len(p.Options))
@@ -946,9 +987,15 @@ func (a *Adapter) handleRequest(req acp.Request) {
 		title = "(command)"
 	}
 	a.mu.Lock()
-	a.permissions[reqID] = pendingPermission{wireID: cloneRaw(req.ID), approval: Approval{ReqID: reqID, ToolCallID: p.ToolCall.ToolCallID, Title: title, Options: approvalOptions}}
+	a.permissions[reqID] = pendingPermission{wireID: cloneRaw(req.ID), sessionID: p.SessionID, approval: Approval{ReqID: reqID, ToolCallID: p.ToolCall.ToolCallID, Title: title, Options: approvalOptions}}
 	a.mu.Unlock()
-	a.emit(map[string]any{"kind": "permission_request", "reqId": reqID, "toolCallId": p.ToolCall.ToolCallID, "title": title, "options": options})
+	ev := map[string]any{"kind": "permission_request", "reqId": reqID, "toolCallId": p.ToolCall.ToolCallID, "title": title, "options": options}
+	if route == routeChild {
+		slog.Info("acp subagent permission request", "session", a.cfg.SessionID, "acp_session", p.SessionID, "req_id", reqID, "tool_call", p.ToolCall.ToolCallID)
+		a.pushChild(p.SessionID, ev)
+		return
+	}
+	a.emit(ev)
 }
 
 const (
@@ -1216,6 +1263,15 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 	if err := json.Unmarshal(note.Update, &header); err != nil || header.Variant == "" {
 		return errors.New("acp: malformed required session/update payload")
 	}
+	if header.Variant == "subagent_update" {
+		a.handleSubagentUpdate(note.SessionID, note.Update)
+		return nil
+	}
+	route := a.routeOf(note.SessionID)
+	if route == routeUnknown {
+		slog.Warn("acp update for unknown session dropped", "session", a.cfg.SessionID, "acp_session", note.SessionID, "main_session", a.ExternalSessionID(), "variant", header.Variant)
+		return nil
+	}
 	var u map[string]json.RawMessage
 	if err := json.Unmarshal(note.Update, &u); err != nil {
 		return fmt.Errorf("acp: malformed %s update: %w", header.Variant, err)
@@ -1270,7 +1326,11 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			a.toolFiles[id] = fileCandidate
 		}
 		if status == "pending" || status == "running" {
-			a.liveTools[id] = struct{}{}
+			// A subagent's tool calls are cancelled by its own lifecycle,
+			// not by interrupting the parent's turn.
+			if route != routeChild {
+				a.liveTools[id] = struct{}{}
+			}
 			if terminalID != "" {
 				a.toolTerminals[id] = terminalID
 			}
@@ -1369,6 +1429,10 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		}
 		a.pushUpdate(note.SessionID, map[string]any{"kind": "plan", "entries": norm})
 	case "current_mode_update":
+		if route == routeChild {
+			// A subagent's mode/config is not the parent session's state.
+			break
+		}
 		mode, err := requiredString(u, "currentModeId")
 		if err != nil {
 			return err
@@ -1376,6 +1440,9 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		a.updateCurrentMode(mode)
 		a.pushConfig()
 	case "config_option_update":
+		if route == routeChild {
+			break
+		}
 		var options []json.RawMessage
 		if raw, ok := u["configOptions"]; !ok || json.Unmarshal(raw, &options) != nil {
 			return errors.New("acp: malformed config_option_update")
@@ -1446,6 +1513,16 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			return fmt.Errorf("acp: malformed compaction_summary_chunk update: %w", err)
 		}
 		a.pushUpdate(note.SessionID, map[string]any{"kind": "compaction_summary_chunk", "id": id, "text": text})
+	case "session_message":
+		// omp opens each subagent run with the work its parent delegated,
+		// addressed to the child; show it as the child's user turn. Other
+		// agent-to-agent traffic has no normalized Tandem event yet.
+		if route == routeChild && rawString(u["recipientSessionId"]) == note.SessionID {
+			text, err := textContent(u["content"])
+			if err == nil && text != "" {
+				a.pushUpdate(note.SessionID, map[string]any{"kind": "user_message", "text": text, "blocks": []map[string]any{{"type": "text", "text": text}}})
+			}
+		}
 	case "user_message_chunk", "plan_removed", "session_info_update":
 		// Known optional updates have no normalized Tandem event yet.
 	default:
@@ -1753,14 +1830,116 @@ func (a *Adapter) push(value map[string]any) {
 }
 
 func (a *Adapter) pushUpdate(sessionID string, value map[string]any) {
-	a.mu.RLock()
-	asideID, asideSessionID := a.asideID, a.asideSessionID
-	a.mu.RUnlock()
-	if asideID != "" && sessionID == asideSessionID {
+	switch a.routeOf(sessionID) {
+	case routeAside:
+		a.mu.RLock()
+		asideID := a.asideID
+		a.mu.RUnlock()
 		a.push(map[string]any{"kind": "aside_event", "asideId": asideID, "event": value})
+	case routeChild:
+		a.pushChild(sessionID, value)
+	case routeMain:
+		a.push(value)
+	}
+}
+
+// updateRoute is where a session/update or permission request addressed to
+// one ACP session id belongs.
+type updateRoute int
+
+const (
+	routeMain updateRoute = iota
+	routeAside
+	routeChild
+	routeUnknown
+)
+
+// routeOf classifies an ACP session id: the active aside fork, the adapter's
+// own session (also before session/new answers, and the session a load in
+// flight is adopting), a subagent announced on this connection, or unknown.
+func (a *Adapter) routeOf(sessionID string) updateRoute {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	switch {
+	case a.asideID != "" && sessionID == a.asideSessionID:
+		return routeAside
+	case sessionID == a.sessionID || a.sessionID == "" || sessionID == a.loadingSessionID:
+		return routeMain
+	}
+	if _, ok := a.children[sessionID]; ok {
+		return routeChild
+	}
+	return routeUnknown
+}
+
+// pushChild hands a normalized event to the subagent session it addresses.
+// Like push, it drops events while a session/load replay is suppressed.
+func (a *Adapter) pushChild(sessionID string, value map[string]any) {
+	a.mu.RLock()
+	replaying := a.replaying
+	a.mu.RUnlock()
+	if replaying || a.cfg.Subagents == nil {
 		return
 	}
-	a.push(value)
+	b, err := json.Marshal(value)
+	if err != nil {
+		slog.Warn("acp subagent event encode failed", "session", a.cfg.SessionID, "acp_session", sessionID, "error", err)
+		return
+	}
+	event, err := eventlog.ParseNormalized(b)
+	if err != nil {
+		slog.Warn("acp subagent event invalid", "session", a.cfg.SessionID, "acp_session", sessionID, "error", err)
+		return
+	}
+	if !a.cfg.Subagents.SubagentEvent(sessionID, event) {
+		slog.Warn("acp subagent event dropped: child session not hosted", "session", a.cfg.SessionID, "acp_session", sessionID, "kind", event.Kind)
+	}
+}
+
+// handleSubagentUpdate applies one `subagent_update` announced on the stream
+// of outerSessionID (the child's immediate parent). The update is metadata,
+// not transcript, so it is applied even during a suppressed load replay:
+// omp re-announces live children while a session is loaded again.
+func (a *Adapter) handleSubagentUpdate(outerSessionID string, raw json.RawMessage) {
+	var u struct {
+		SessionID   string  `json:"sessionId"`
+		Title       *string `json:"title"`
+		Description *string `json:"description"`
+		State       *struct {
+			State      string `json:"state"`
+			StopReason string `json:"stopReason"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &u); err != nil || u.SessionID == "" {
+		slog.Warn("acp malformed subagent_update ignored", "session", a.cfg.SessionID, "acp_session", outerSessionID, "error", err)
+		return
+	}
+	if a.cfg.Subagents == nil {
+		a.diagnostic(&OptionalUpdateError{Variant: "subagent_update"})
+		return
+	}
+	update := agentadapter.SubagentUpdate{ExternalID: u.SessionID, Title: u.Title, Description: u.Description}
+	if u.State != nil {
+		update.State, update.StopReason = u.State.State, u.State.StopReason
+	}
+	switch a.routeOf(outerSessionID) {
+	case routeMain:
+	case routeChild:
+		update.ParentExternalID = outerSessionID
+	default:
+		slog.Warn("acp subagent_update on unknown parent session dropped", "session", a.cfg.SessionID, "acp_session", outerSessionID, "child_session", u.SessionID, "main_session", a.ExternalSessionID())
+		return
+	}
+	if !a.cfg.Subagents.SubagentUpdate(update) {
+		slog.Warn("acp subagent_update rejected", "session", a.cfg.SessionID, "parent_session", outerSessionID, "child_session", u.SessionID)
+		return
+	}
+	a.mu.Lock()
+	if a.children == nil {
+		a.children = make(map[string]struct{})
+	}
+	a.children[u.SessionID] = struct{}{}
+	a.mu.Unlock()
 }
 
 // duplicateToolUpdate reports whether ev is byte-identical to the previous

@@ -277,10 +277,11 @@ FROM history_import_runs WHERE agent = ? ORDER BY id DESC LIMIT 1`, agent).Scan(
 // importer has completed successfully. Missing sources are retained for a
 // grace period so a transient mount/configuration issue cannot erase the last
 // useful index. Importer/version changes invalidate old checkpoints and mark
-// records from the superseded importer generation missing.
-func (s *Store) FinishHistoryImporterScan(agent, importerID string, importerVersion int, seen []string, grace time.Duration) error {
+// records from the superseded importer generation missing. It returns how many
+// indexed sessions were purged, so callers can tell whether the catalog changed.
+func (s *Store) FinishHistoryImporterScan(agent, importerID string, importerVersion int, seen []string, grace time.Duration) (int64, error) {
 	if agent == "" || importerID == "" || importerVersion < 1 {
-		return errors.New("valid agent, importer ID, and version are required")
+		return 0, errors.New("valid agent, importer ID, and version are required")
 	}
 	now := s.now().UnixMilli()
 	cutoff := now - grace.Milliseconds()
@@ -289,37 +290,45 @@ func (s *Store) FinishHistoryImporterScan(agent, importerID string, importerVers
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`UPDATE history_sessions SET missingSince = COALESCE(missingSince, ?)
 WHERE source = 'history' AND agent = ? AND
 (importerId != ? OR importerVersion != ? OR sourceKey NOT IN (`+
 		placeholders(len(seen))+`))`, append([]any{now, agent, importerID, importerVersion}, stringsToAny(seen)...)...); err != nil {
-		return err
+		return 0, err
 	}
 	if len(seen) > 0 {
 		if _, err := tx.Exec(`UPDATE history_sessions SET missingSince = NULL
 WHERE source = 'history' AND agent = ? AND importerId = ? AND importerVersion = ?
 AND sourceKey IN (`+placeholders(len(seen))+`)`,
 			append([]any{agent, importerID, importerVersion}, stringsToAny(seen)...)...); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM history_sessions
-WHERE source = 'history' AND agent = ? AND missingSince IS NOT NULL AND missingSince <= ?`, agent, cutoff); err != nil {
-		return err
+	purge, err := tx.Exec(`DELETE FROM history_sessions
+WHERE source = 'history' AND agent = ? AND missingSince IS NOT NULL AND missingSince <= ?`, agent, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	purged, err := purge.RowsAffected()
+	if err != nil {
+		return 0, err
 	}
 	if _, err := tx.Exec(`DELETE FROM history_import_state
 WHERE agent = ? AND (importerId != ? OR importerVersion != ?)`, agent, importerID, importerVersion); err != nil {
-		return err
+		return 0, err
 	}
 	if _, err := tx.Exec(`DELETE FROM history_import_state
 WHERE agent = ? AND importerId = ? AND importerVersion = ? AND sourceKey NOT IN (`+
 		placeholders(len(seen))+`)`, append([]any{agent, importerID, importerVersion}, stringsToAny(seen)...)...); err != nil {
-		return err
+		return 0, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return purged, nil
 }
 
 func placeholders(n int) string {

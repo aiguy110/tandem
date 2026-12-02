@@ -109,6 +109,22 @@ function handle(msg) {
     return;
   }
   if (msg.method === 'session/list') {
+    // TANDEM_MOCK_LIST_PAGES=N serves N one-session pages linked by cursors;
+    // "endless" always offers another page.
+    const pages = process.env.TANDEM_MOCK_LIST_PAGES;
+    if (pages) {
+      const page = Number(msg.params?.cursor?.replace('page-', '') ?? 1);
+      const more = pages === 'endless' || page < Number(pages);
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          sessions: [{ sessionId: `sess_page_${page}`, cwd: process.cwd(), title: `Page ${page}` }],
+          ...(more ? { nextCursor: `page-${page + 1}` } : {}),
+        },
+      });
+      return;
+    }
     send({
       jsonrpc: '2.0',
       id: msg.id,

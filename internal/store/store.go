@@ -880,6 +880,16 @@ func (s *Store) SetExternalSessionID(id, sessionID string) error {
 	return err
 }
 
+// SetSessionSpec replaces a session's spec JSON without touching its status
+// or lifecycle columns.
+func (s *Store) SetSessionSpec(id string, spec json.RawMessage) error {
+	if !json.Valid(spec) {
+		return errors.New("agent spec is not valid JSON")
+	}
+	_, err := s.db.Exec("UPDATE sessions SET spec = ? WHERE id = ?", string(spec), id)
+	return err
+}
+
 func (s *Store) CloseSession(id string) error {
 	_, err := s.db.Exec("UPDATE sessions SET status = 'idle', closedAt = ? WHERE id = ?", s.now().UnixMilli(), id)
 	return err

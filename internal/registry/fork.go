@@ -62,6 +62,9 @@ func (r *Registry) Fork(ctx context.Context, req ForkRequest) (*session.Session,
 	if spec.Adapter != "acp" {
 		return nil, errors.New("only structured (ACP) agents can be forked")
 	}
+	if spec.Subagent != nil {
+		return nil, errors.New("forking a subagent session is not supported yet")
+	}
 	if req.Edit && (req.AtSeq <= 0 || len(req.Blocks) == 0) {
 		return nil, errors.New("an edit needs the edited message and its replacement")
 	}

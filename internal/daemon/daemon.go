@@ -258,6 +258,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 		},
 		OnAudioFocus: audioCache.setFocus,
+		// Subagent sessions appear and change state without any browser
+		// subscribed to them, so refresh every client's agent list.
+		OnSubagentsChanged: func() {
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastAgents()
+			}
+		},
 	})
 	if err != nil {
 		return err

@@ -332,3 +332,50 @@ func TestResumeCatalogAttributesSessionsToRepositories(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeCatalogMarksTrackedRepositories(t *testing.T) {
+	f := &phaseFactory{}
+	r, db := historyRegistry(t, f, map[string]config.Agent{"fake": historyAgent("auto")})
+	gitRepo := func(path string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(path, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	projects := t.TempDir()
+	r.config.ProjectRoots = []string{projects}
+	underRoot := gitRepo(filepath.Join(projects, "app"))
+	tandemRepo := gitRepo(t.TempDir())
+	scratch := t.TempDir()
+	if _, err := r.Spawn(context.Background(), agentadapter.Spec{
+		Adapter: "acp", Agent: "fake",
+		Workspace: workspace.Workspace{Kind: workspace.KindExisting, CWD: tandemRepo},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(tandemRepo, "pkg")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	addImportedHistory(t, db, "fake", "sess_project", underRoot, "Project root session", true)
+	addImportedHistory(t, db, "fake", "sess_tandem_repo", nested, "Repo Tandem has used", true)
+	addImportedHistory(t, db, "fake", "sess_scratch", scratch, "Scratch session", true)
+
+	catalog, err := r.ResumeCatalog(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"sess_project": true, "sess_tandem_repo": true, "sess_scratch": false}
+	for _, session := range catalog.Sessions {
+		if expected, ok := want[session.ExternalSessionID]; ok {
+			if session.Tracked != expected {
+				t.Errorf("%s tracked=%v, want %v", session.ExternalSessionID, session.Tracked, expected)
+			}
+			delete(want, session.ExternalSessionID)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("catalog missing sessions %v", want)
+	}
+}

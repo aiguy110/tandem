@@ -52,6 +52,8 @@ function setup(state: Partial<ReturnType<typeof useStore.getState>>) {
     sessions: {},
     order: [],
     searchSessions: vi.fn().mockResolvedValue([]),
+    reloadSessions: vi.fn(),
+    historyUpdate: { revision: 0, hostId: 'local' },
     resumeSession: vi.fn().mockResolvedValue({}),
     focus: vi.fn(),
     setPane: vi.fn(),
@@ -205,5 +207,51 @@ describe('ResumePalette', () => {
     expect(view.container.querySelectorAll('.resume-row')[0].className).toContain('sel');
     fireEvent.keyDown(modal, { key: 'ArrowDown' });
     expect(view.container.querySelectorAll('.resume-row')[1].className).toContain('sel');
+  });
+
+  it('re-lists in place on a history update and keeps the selected row', async () => {
+    vi.useFakeTimers();
+    const reloadSessions = vi.fn();
+    const first = session({ externalSessionId: 'first', title: 'First', updatedAt: '2026-02-01T00:00:00Z' });
+    const second = session({ externalSessionId: 'second', title: 'Second' });
+    setup({ resumeCatalog: { sessions: [first, second], adapters: [] }, reloadSessions });
+    const view = render(<ResumePalette />);
+    fireEvent.keyDown(view.container.querySelector('.modal')!, { key: 'ArrowDown' });
+    expect(view.container.querySelector('.resume-row.sel')?.textContent).toContain('Second');
+
+    // Two agents finishing scans together coalesce into one re-list.
+    act(() => useStore.setState({ historyUpdate: { revision: 1, hostId: 'local' } }));
+    act(() => useStore.setState({ historyUpdate: { revision: 2, hostId: 'local' } }));
+    expect(reloadSessions).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(400));
+    expect(reloadSessions).toHaveBeenCalledTimes(1);
+    expect(reloadSessions).toHaveBeenCalledWith('local');
+
+    // The refreshed catalog gains a newer session above the selection.
+    const fresh = session({ externalSessionId: 'fresh', title: 'Fresh', updatedAt: '2026-03-01T00:00:00Z' });
+    act(() => useStore.setState({ resumeCatalog: { sessions: [fresh, first, second], adapters: [] } }));
+    expect(view.container.textContent).toContain('Fresh');
+    expect(view.container.querySelector('.resume-row.sel')?.textContent).toContain('Second');
+  });
+
+  it('re-runs the active search on a history update', async () => {
+    vi.useFakeTimers();
+    const searchSessions = vi.fn().mockResolvedValue([]);
+    setup({ searchSessions, historyUpdate: { revision: 7, hostId: 'local' } });
+    const view = render(<ResumePalette />);
+    fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER), { target: { value: 'needle' } });
+    await act(async () => vi.advanceTimersByTime(125));
+    expect(searchSessions).toHaveBeenCalledTimes(1);
+    // An update that predates the palette is not replayed on later renders.
+    await act(async () => vi.advanceTimersByTime(400));
+    expect(searchSessions).toHaveBeenCalledTimes(1);
+
+    const updated = session({ externalSessionId: 'new', title: 'zzz' });
+    searchSessions.mockResolvedValue([result(updated, 'needle fresh')]);
+    act(() => useStore.setState({ historyUpdate: { revision: 8, hostId: 'local' } }));
+    await act(async () => vi.advanceTimersByTime(400));
+    expect(searchSessions).toHaveBeenCalledTimes(2);
+    expect(searchSessions).toHaveBeenLastCalledWith('needle', undefined);
+    expect(view.container.textContent).toContain('needle fresh');
   });
 });

@@ -44,6 +44,9 @@ type Backend interface {
 	Spawn(context.Context, agentadapter.Spec) (*session.Session, error)
 	SpawnOptions(context.Context, string, string, []string, string) (registry.SpawnOptions, error)
 	Close(context.Context, string, bool, bool, bool) (bool, error)
+	// SubagentIDs lists the subagent sessions below a session; they close
+	// with it (docs/subagents.md).
+	SubagentIDs(string) []string
 	Summaries(context.Context) []registry.Summary
 	ListDirs(context.Context) ([]workspace.RepoInfo, error)
 	ListWorkspaceEntries(context.Context, string, string) ([]registry.WorkspaceEntry, error)
@@ -176,6 +179,12 @@ type HistoryLifecycle interface {
 	Status(string) ([]historyimport.AgentStatus, error)
 }
 
+// HistoryEvents is implemented by a HistoryLifecycle that reports committed
+// index changes, so open Resume palettes can refresh without polling.
+type HistoryEvents interface {
+	Subscribe(func(agent string)) func()
+}
+
 type HostMetrics interface {
 	History(int64, int) ([]store.HostMetric, error)
 }
@@ -190,6 +199,7 @@ type Handler struct {
 	closed                bool
 	unsubscribe           func()
 	unsubscribeFederation func()
+	unsubscribeHistory    func()
 	// remoteNotifications holds each connected host's own notification
 	// snapshot, keyed by host ID. A parent merges these into the list its
 	// browsers see so a host's update prompt is visible — and actionable —
@@ -217,6 +227,21 @@ func (h *Handler) federationHosts() []federation.Host {
 	return hosts
 }
 
+// broadcastHistoryUpdated tells every browser an agent's history index
+// changed. A parent relays it with the host ID like other host-wide events.
+func (h *Handler) broadcastHistoryUpdated(agent string) {
+	h.mu.Lock()
+	connections := make([]*connection, 0, len(h.connections))
+	for c := range h.connections {
+		connections = append(connections, c)
+	}
+	h.mu.Unlock()
+	slog.Debug("broadcasting history update", "agent", agent, "connections", len(connections))
+	for _, c := range connections {
+		c.send(map[string]any{"t": "history_updated", "agent": agent})
+	}
+}
+
 // broadcastHosts sends every browser this daemon's current host list.
 func (h *Handler) broadcastHosts() {
 	h.mu.Lock()
@@ -242,6 +267,9 @@ func New(opts Options) *Handler {
 	if source, ok := opts.Federation.(FederationEvents); ok {
 		h.unsubscribeFederation = source.Subscribe(h.broadcastFederationEvent)
 	}
+	if source, ok := opts.History.(HistoryEvents); ok {
+		h.unsubscribeHistory = source.Subscribe(h.broadcastHistoryUpdated)
+	}
 	return h
 }
 
@@ -255,6 +283,10 @@ func (h *Handler) Close() {
 	if h.unsubscribeFederation != nil {
 		h.unsubscribeFederation()
 		h.unsubscribeFederation = nil
+	}
+	if h.unsubscribeHistory != nil {
+		h.unsubscribeHistory()
+		h.unsubscribeHistory = nil
 	}
 	h.mu.Lock()
 	h.closed = true
@@ -2086,6 +2118,7 @@ func (c *connection) handle(m clientMessage) {
 			deleteWorktree = *m.DeleteWorktree
 		}
 		slog.Info("closing agent", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree, "deinit_submodules", m.DeinitSubmodules)
+		children := c.server.opts.Registry.SubagentIDs(m.SessionID)
 		closed, err := c.server.opts.Registry.Close(context.Background(), m.SessionID, m.Force, deleteWorktree, m.DeinitSubmodules)
 		if err != nil {
 			slog.Warn("close agent failed", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree, "deinit_submodules", m.DeinitSubmodules, "error", err)
@@ -2097,9 +2130,12 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, errors.New("no such agent"))
 			return
 		}
-		slog.Info("agent closed", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree)
+		slog.Info("agent closed", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree, "subagents", len(children))
 		c.server.broadcastClosed(m.SessionID)
-		if c.server.opts.Federation != nil {
+		for _, child := range children {
+			c.server.broadcastClosed(child)
+		}
+		if c.server.opts.Federation != nil || len(children) > 0 {
 			c.server.broadcastAgents()
 		}
 		c.commandAck(m, m.SessionID)
@@ -2679,6 +2715,11 @@ func (h *Handler) sessionSummaries() []any {
 				continue
 			}
 			agent["id"] = remoteSessionID(host.ID, id)
+			// A subagent's parent lives on the same host; namespace the
+			// link exactly like the id so the UI can nest it.
+			if parentID, _ := agent["parentId"].(string); parentID != "" {
+				agent["parentId"] = remoteSessionID(host.ID, parentID)
+			}
 			agent["hostId"] = host.ID
 			agent["hostName"] = host.Name
 			out = append(out, agent)

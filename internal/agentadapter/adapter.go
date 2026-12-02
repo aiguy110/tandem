@@ -123,6 +123,47 @@ type Spec struct {
 	HandoffMode    string          `json:"handoffMode,omitempty"`
 	Profile        *ProfileSpec    `json:"profile,omitempty"`
 	ResolvedLaunch *ResolvedLaunch `json:"resolvedLaunch,omitempty"`
+	// Subagent marks a harness-owned child session (an ACP subagent) of
+	// another Tandem session. Such a session has no process of its own: its
+	// events arrive through its root session's adapter (docs/subagents.md).
+	Subagent *SubagentSpec `json:"subagent,omitempty"`
+}
+
+// SubagentSpec is the durable parent link of a subagent session. ParentID is
+// the Tandem id of the immediate parent session; ExternalID is the child's ACP
+// session id, the identity a later re-announcement is matched on.
+type SubagentSpec struct {
+	ParentID    string `json:"parentId"`
+	ExternalID  string `json:"externalId"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	StopReason  string `json:"stopReason,omitempty"`
+}
+
+// SubagentUpdate is one ACP `subagent_update` (unstable "Subagent Sessions"
+// RFD). ParentExternalID is the ACP session id of the stream that announced
+// the child, or "" when that is the adapter's own main session. Title and
+// Description are nil when the update did not carry them; State is "running",
+// "idle", or "" when unchanged, with StopReason accompanying "idle".
+type SubagentUpdate struct {
+	ExternalID, ParentExternalID string
+	Title, Description           *string
+	State, StopReason            string
+}
+
+// SubagentRouter hosts the subagent (ACP child) sessions announced on one
+// adapter's connection. The adapter calls it from its single read loop, in
+// wire order.
+type SubagentRouter interface {
+	// SubagentUpdate creates or updates the announced child. It reports false
+	// when the child cannot be hosted (its parent stream is unknown).
+	SubagentUpdate(SubagentUpdate) bool
+	// SubagentEvent delivers a normalized event addressed to a child. It
+	// reports false when externalID is not a known child.
+	SubagentEvent(externalID string, ev eventlog.Event) bool
+	// SubagentsDetached reports that the adapter's connection ended, so no
+	// child it announced can still be running.
+	SubagentsDetached()
 }
 
 // ProfileSpec carries the human-facing settings that identify and name a
@@ -152,6 +193,9 @@ type StartRequest struct {
 	Fork *ForkPoint
 	Spec Spec
 	Log  *eventlog.Log
+	// Subagents, when set, hosts the subagent sessions the agent announces;
+	// adapters that cannot host them advertise no subagent support.
+	Subagents SubagentRouter
 }
 
 // ForkPoint names the external session to fork and, optionally, the agent

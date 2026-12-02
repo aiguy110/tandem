@@ -246,6 +246,10 @@ If Git refuses removal because initialized submodules are present, Tandem return
 `submodules_block_worktree_removal`. A subsequent `force:true, deinitSubmodules:true` request
 explicitly runs `git submodule deinit -f --all` before retrying; callers must show the
 submodule preflight because this can discard uncommitted submodule changes.
+Closing a session also closes its subagent sessions (`agent_closed` is broadcast for each,
+followed by `agents`); they share its workspace and never keep or remove it on their own.
+`close_agent` on a subagent session itself is refused ("a subagent session closes with its
+parent session"). See `docs/subagents.md`.
 
 **Structured errors:** today `ack.error` is still a plain string (no wire shape change), but
 WorkspaceManager errors are conventionally prefixed `"<code>: <detail>"` so a client can
@@ -308,6 +312,16 @@ interface SessionSummary {
                gitState?: 'dirty'|'ahead'|'behind'|'diverged'|'merged'|'synced'|'target_missing';
                ahead?: number; behind?: number; targetRef?: string; startCommit?: string };
   status: SessionStatus; pendingApprovals: number;
+  // Subagent sessions only (docs/subagents.md): the immediate parent's session id, and the
+  // child's ACP state. Federated summaries namespace parentId like id (fed~<host>~<id>).
+  parentId?: string;
+  subagent?: {
+    externalId: string;            // ACP child session id, e.g. "<root>/<agentId>"
+    title?: string; description?: string;
+    state: 'running'|'idle';
+    stopReason?: 'end_turn'|'error'|'cancelled'|string;
+    canPrompt: boolean;            // false until subagent prompting ships
+  };
 }
 ```
 
@@ -317,6 +331,9 @@ critically, one attaching after a **daemon restart** that restored agents) has n
 learn which agents exist or how to label them. The UI calls `list_agents` on every (re)connect,
 reconciles the rail, then `subscribe`s to each agent with its tracked `sinceSeq`. `repo` is a
 display basename; `repoPath` is the source-repo path used for "sibling" spawns.
+Subagent sessions are ordinary sessions (subscribe, replay, transcript) listed with
+`parentId`; the UI nests them under their parent. The daemon broadcasts `agents` when one is
+created or changes state. Prompts to them are rejected until subagent prompting ships.
 
 ### `list_agent_catalog` (configurable agents and profiles)
 

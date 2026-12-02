@@ -323,16 +323,24 @@ Changes:
     `<root>/<agentId>`.
 - **omp:** carry #15043 on `tandem` while it's open. Review and test it, and
   report findings on the PR (after confirmation).
-- **Tandem:** implement the Subagent Sessions client side:
-  - advertise `subagents`;
-  - track child sessions from `subagent_update`;
-  - route child `session/update`s into the parent transcript as a nested group
-    keyed by child session id.
-  - This generalizes the Claude `parentToolCallIdPath` rendering, which stays
-    for Claude. This is a sizeable Tandem feature, so plan it separately in
-    `docs/` before implementing.
+- **Tandem (Release 1, done):** the Subagent Sessions client side, planned
+  and documented in `docs/subagents.md`:
+  - advertise `subagents: {}`;
+  - host each child announced by `subagent_update` as a real Tandem session
+    nested under its parent (own log, status, approvals), demuxing every
+    `session/update` and permission request by ACP session id;
+  - persist the parent link so children restore idle with their parent,
+    re-announcements reuse the same session, and closing the parent closes
+    them;
+  - children are read-only.
+  - The Claude `parentToolCallIdPath` rendering stays for Claude.
+- **Tandem (Release 2):** prompt, interrupt, and close a child on its own,
+  once omp accepts `session/prompt` / `session/cancel` for child ids.
 - **Verify:** an omp turn that spawns two `task` subagents shows two nested
-  groups with their own tool calls and end states.
+  child sessions with their own transcripts and end states. Checked against
+  the fork build (19.4.0+fork.2cdcaba6c5bf): two children announced on the
+  root stream, each with its own delegated prompt and reply, both ending
+  `idle`/`end_turn`.
 
 ## Phase 3: omp features Tandem should use (Tandem-only)
 
@@ -486,7 +494,7 @@ Document the omp fork record and the monorepo fork fields in
 | 1.3 | Lenient restore of mode/config | Tandem | — |
 | 2.1 | Fork at message | Tandem gate, then omp | Discord, then PR |
 | 2.2 | Compaction updates | omp | PR, links #16969 |
-| 2.3 | Subagent sessions | omp (carry) + Tandem | PR #15043 (theirs) |
+| 2.3 | Subagent sessions | omp (carry) + Tandem (Release 1 read-only done; prompting in Release 2) | PR #15043 (theirs) |
 | 3.1 | Elicitation | Tandem | — |
 | 3.2 | `session/list` paging | Tandem | — |
 | 3.3 | `session/resume` | Tandem | — |

@@ -158,8 +158,8 @@ func TestHistoryImporterVersionInvalidationAndMissingGrace(t *testing.T) {
 	// A successful version bump marks the old generation missing but retains it
 	// during the grace period; the freshly imported source is current.
 	add("kept", "kept.jsonl", 2)
-	if err := s.FinishHistoryImporterScan("pi", "pi", 2, []string{"kept.jsonl"}, time.Hour); err != nil {
-		t.Fatal(err)
+	if purged, err := s.FinishHistoryImporterScan("pi", "pi", 2, []string{"kept.jsonl"}, time.Hour); err != nil || purged != 0 {
+		t.Fatalf("grace scan purged=%d err=%v", purged, err)
 	}
 	sessions, err := s.HistorySessions("history")
 	if err != nil || len(sessions) != 2 {
@@ -180,8 +180,8 @@ func TestHistoryImporterVersionInvalidationAndMissingGrace(t *testing.T) {
 	}
 
 	now = now.Add(2 * time.Hour)
-	if err := s.FinishHistoryImporterScan("pi", "pi", 2, []string{"kept.jsonl"}, time.Hour); err != nil {
-		t.Fatal(err)
+	if purged, err := s.FinishHistoryImporterScan("pi", "pi", 2, []string{"kept.jsonl"}, time.Hour); err != nil || purged != 1 {
+		t.Fatalf("expiry scan purged=%d err=%v", purged, err)
 	}
 	sessions, _ = s.HistorySessions("history")
 	if len(sessions) != 1 || sessions[0].ExternalID != "kept" {

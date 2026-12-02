@@ -122,6 +122,15 @@ type Registry struct {
 	browserGrants map[string][]browser.InstanceGrant
 	// gitCache holds each session's last computed rail git state.
 	gitCache gitStateCache
+	// Subagent sessions (subagents.go). subMu guards subagents (runtime state
+	// of live children, by Tandem id) and subIndex (every subagent row);
+	// subCreateMu serializes hosting a child so one ACP id never gets two
+	// sessions. Lock order: subCreateMu, then mu or subMu (never both).
+	subMu              sync.RWMutex
+	subCreateMu        sync.Mutex
+	subagents          map[string]*subagentChild
+	subIndex           subagentIndex
+	onSubagentsChanged func()
 }
 
 type restoringAgent struct {
@@ -187,6 +196,10 @@ type Summary struct {
 	// Tandem UI (mark_session_read); browsers clear completed-turn
 	// notifications at or below it.
 	ReadSeq int64 `json:"readSeq,omitempty"`
+	// ParentID and Subagent are set only on a subagent session: the Tandem id
+	// of its immediate parent and its child-session state (docs/subagents.md).
+	ParentID string           `json:"parentId,omitempty"`
+	Subagent *SubagentSummary `json:"subagent,omitempty"`
 }
 
 // MessagingHooks is what the registry needs from agent messaging
@@ -325,6 +338,9 @@ type Options struct {
 	OnSession         func(*session.Session)
 	OnAudioPreference func(*session.Session, bool)
 	OnAudioFocus      func(*session.Session, string, bool)
+	// OnSubagentsChanged runs (asynchronously) when a subagent session is
+	// created, reopened, or changes title or state, so agent lists refresh.
+	OnSubagentsChanged func()
 }
 
 func New(o Options) (*Registry, error) {
@@ -365,7 +381,7 @@ func New(o Options) (*Registry, error) {
 	if cap == 0 {
 		cap = 1000
 	}
-	return &Registry{store: o.Store, config: o.Config, workspace: o.Workspace, factory: o.Factory, browser: o.Browser, ring: cap, sessions: map[string]*session.Session{}, cwds: map[string]string{}, known: known, counter: max, handoffs: map[string]*sync.Mutex{}, restoring: map[string]restoringAgent{}, ranks: ranks, browserInstances: map[string]*browserInstanceList{}, defaultSources: map[string]*browser.Instance{}, browserGrants: map[string][]browser.InstanceGrant{}, onSession: o.OnSession, onAudioPreference: o.OnAudioPreference, onAudioFocus: o.OnAudioFocus}, nil
+	return &Registry{store: o.Store, config: o.Config, workspace: o.Workspace, factory: o.Factory, browser: o.Browser, ring: cap, sessions: map[string]*session.Session{}, cwds: map[string]string{}, known: known, counter: max, handoffs: map[string]*sync.Mutex{}, restoring: map[string]restoringAgent{}, ranks: ranks, browserInstances: map[string]*browserInstanceList{}, defaultSources: map[string]*browser.Instance{}, browserGrants: map[string][]browser.InstanceGrant{}, onSession: o.OnSession, onAudioPreference: o.OnAudioPreference, onAudioFocus: o.OnAudioFocus, subagents: map[string]*subagentChild{}, subIndex: newSubagentIndex(all), onSubagentsChanged: o.OnSubagentsChanged}, nil
 }
 
 // initialRailRanks loads persisted rail positions and places live sessions
@@ -606,6 +622,10 @@ func (r *Registry) summary(id, name string, spec agentadapter.Spec, cwd string, 
 	}
 	if p := spec.Profile; p != nil {
 		summary.Profile = &SummaryProfile{ID: p.ID, Model: p.Model, Effort: p.Effort, Permission: p.Permission, Snapshot: p.Snapshot}
+	}
+	if link := spec.Subagent; link != nil {
+		summary.ParentID = link.ParentID
+		summary.Subagent = r.subagentSummary(id, link)
 	}
 	summary.Workspace = SummaryWorkspace{Kind: ws.Kind, Repo: repo, RepoPath: repoPath, Branch: branch, CWD: cwd, GitState: state.Status, Ahead: state.Ahead, Behind: state.Behind, TargetRef: state.TargetRef}
 	if ws.Integration != nil {
@@ -1173,6 +1193,9 @@ func (r *Registry) launch(ctx context.Context, rec *store.Session, spec *agentad
 		}
 	}
 	req.SessionID, req.CWD, req.Spec, req.Log = rec.ID, rec.CWD, *spec, log
+	if spec.Adapter == "acp" {
+		req.Subagents = r.newSubagentRouter(rec.ID)
+	}
 	a, err := r.factory.Start(ctx, req)
 	if err != nil {
 		return nil, err
@@ -1203,9 +1226,13 @@ func (r *Registry) register(ctx context.Context, rec store.Session, s *session.S
 	r.cwds[rec.ID] = rec.CWD
 	r.known[rec.ID] = true
 	r.mu.Unlock()
-	r.placeAtTop(rec.ID)
-	if s.Spec.Adapter == "acp" {
-		s.SetWaker(r.waker(rec.ID))
+	// A subagent session has no process to wake and no rail position of its
+	// own: it is hosted by its parent and nested under it.
+	if s.Spec.Subagent == nil {
+		r.placeAtTop(rec.ID)
+		if s.Spec.Adapter == "acp" {
+			s.SetWaker(r.waker(rec.ID))
+		}
 	}
 	if r.onSession != nil {
 		r.onSession(s)
@@ -1528,6 +1555,14 @@ func (r *Registry) restoreOne(ctx context.Context, rec store.Session, workspaceM
 	started := time.Now()
 	var spec agentadapter.Spec
 	err := json.Unmarshal(rec.Spec, &spec)
+	if err == nil && spec.Subagent != nil {
+		// A subagent has no harness or workspace of its own: it comes back
+		// idle, attached to its parent, with its transcript in the store.
+		if err = r.restoreSubagent(rec, spec); err != nil {
+			slog.Warn("restore subagent session failed", "session_id", rec.ID, "parent_session_id", spec.Subagent.ParentID, "error", err)
+		}
+		return err
+	}
 	if err == nil {
 		workspaceMu.Lock()
 		rec.CWD, err = r.workspace.Reattach(ctx, spec.Workspace, rec.CWD)
@@ -1598,7 +1633,7 @@ func (r *Registry) StartIdleReaper(ctx context.Context, after time.Duration) {
 func (r *Registry) reapIdle(ctx context.Context, after time.Duration) {
 	live, dormant, hibernated := 0, 0, 0
 	for _, s := range r.List() {
-		if s.Spec.Adapter != "acp" {
+		if s.Spec.Adapter != "acp" || s.Spec.Subagent != nil {
 			continue
 		}
 		if s.Dormant() {
@@ -1606,7 +1641,8 @@ func (r *Registry) reapIdle(ctx context.Context, after time.Duration) {
 			continue
 		}
 		live++
-		if s.IdleFor() < after {
+		// The process hosts any running subagents; stopping it kills them.
+		if s.IdleFor() < after || r.hasRunningSubagents(s.ID) {
 			continue
 		}
 		ok, err := s.Hibernate(ctx)
@@ -1697,12 +1733,20 @@ func (r *Registry) ResumeCatalog(ctx context.Context) (ResumeCatalog, error) {
 		}
 		byKey[k] = ranked{session: entry, rank: rank}
 	}
+	// Every Tandem row's repo counts as tracked, including rows that never
+	// recorded an external session and so are not resumable themselves.
+	tandemRepos := map[string]bool{}
 	for _, rec := range rows {
-		if rec.ExternalSessionID == nil || *rec.ExternalSessionID == "" {
-			continue
-		}
 		var spec agentadapter.Spec
 		if json.Unmarshal(rec.Spec, &spec) != nil {
+			continue
+		}
+		if repo := tandemRepoPath(spec, rec.CWD); repo != "" {
+			tandemRepos[repo] = true
+		}
+		// A subagent session is part of its root session's entry, never
+		// its own resumable one.
+		if spec.Subagent != nil || rec.ExternalSessionID == nil || *rec.ExternalSessionID == "" {
 			continue
 		}
 		agent := spec.Agent
@@ -1750,11 +1794,61 @@ func (r *Registry) ResumeCatalog(ctx context.Context) (ResumeCatalog, error) {
 		merge(entry, 2)
 	}
 	sessions := make([]ResumableSession, 0, len(byKey))
+	roots := r.trackedProjectRoots()
 	for _, item := range byKey {
+		item.session.Tracked = isTrackedPath(item.session, roots, tandemRepos)
 		sessions = append(sessions, item.session)
 	}
 	sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].UpdatedAt > sessions[j].UpdatedAt })
 	return ResumeCatalog{Sessions: sessions, Adapters: adapters}, nil
+}
+
+// tandemRepoPath is the repository a Tandem session row worked in, as
+// ResumeCatalog attributes it: the source repo of a worktree, else its cwd.
+func tandemRepoPath(spec agentadapter.Spec, cwd string) string {
+	path := spec.Workspace.CWD
+	if spec.Workspace.Kind == workspace.KindWorktree && spec.Workspace.Repo != "" {
+		path = spec.Workspace.Repo
+	}
+	if path == "" {
+		path = cwd
+	}
+	if path == "" {
+		return ""
+	}
+	return filepath.Clean(path)
+}
+
+func (r *Registry) trackedProjectRoots() []string {
+	roots := make([]string, 0, len(r.config.ProjectRoots))
+	for _, root := range r.config.ProjectRoots {
+		if abs, err := filepath.Abs(root); err == nil {
+			roots = append(roots, abs)
+		}
+	}
+	return roots
+}
+
+// isTrackedPath reports whether a session's repo (or cwd, when no repo is
+// known) lies under a project root or is a repo Tandem sessions have used.
+func isTrackedPath(session ResumableSession, roots []string, tandemRepos map[string]bool) bool {
+	path := session.RepoPath
+	if path == "" {
+		path = session.CWD
+	}
+	if path == "" {
+		return false
+	}
+	path = filepath.Clean(path)
+	if tandemRepos[path] {
+		return true
+	}
+	for _, root := range roots {
+		if path == root || strings.HasPrefix(path, strings.TrimSuffix(root, string(filepath.Separator))+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // SearchSessions groups normalized FTS entry hits by their preferred resumable
@@ -1797,9 +1891,14 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 	order := make([]string, 0, min(limit, len(raw)))
 	for _, hit := range raw {
 		item, ok := byKey[key(hit.Session.Agent, hit.Session.ExternalID)]
-		if hit.Session.SessionID != "" {
-			if preferred, found := byAgentID[hit.Session.SessionID]; found {
+		if sessionID := hit.Session.SessionID; sessionID != "" {
+			// A subagent's transcript is found through its root session,
+			// which is what the catalog lists and what resumes.
+			root := r.subagentRoot(sessionID)
+			if preferred, found := byAgentID[root]; found {
 				item, ok = preferred, true
+			} else if root != sessionID {
+				continue
 			}
 		}
 		if !ok {
@@ -2021,6 +2120,9 @@ func (r *Registry) Resume(ctx context.Context, externalSessionID, agent, cwd, so
 		}
 	}
 	for _, s := range r.List() {
+		if s.Spec.Subagent != nil {
+			continue
+		}
 		sessionAgent := s.Spec.Agent
 		if sessionAgent == "" {
 			sessionAgent = r.config.ACP.Default
@@ -2046,6 +2148,18 @@ func (r *Registry) Resume(ctx context.Context, externalSessionID, agent, cwd, so
 }
 
 func (r *Registry) resumeTandemRecord(ctx context.Context, rec *store.Session) (*session.Session, error) {
+	// A subagent resumes as part of its root session's tree.
+	if root := r.subagentRoot(rec.ID); root != rec.ID {
+		parent, err := r.store.Session(root)
+		if err != nil {
+			return nil, err
+		}
+		if parent == nil {
+			return nil, fmt.Errorf("subagent session %s has no root session %s", rec.ID, root)
+		}
+		slog.Info("resuming subagent session through its root session", "session_id", rec.ID, "root_session_id", root)
+		rec = parent
+	}
 	if live := r.Get(rec.ID); live != nil {
 		return live, nil
 	}
@@ -2080,7 +2194,13 @@ func (r *Registry) resumeTandemRecord(ctx context.Context, rec *store.Session) (
 	if prompted, err := hasUserMessage(r.store, rec.ID); err == nil && !prompted {
 		resume = ""
 	}
-	return r.start(ctx, *rec, spec, resume)
+	s, err := r.start(ctx, *rec, spec, resume)
+	if err != nil {
+		return nil, err
+	}
+	// Its close cascaded to its subagents; bring their transcripts back too.
+	r.reopenSubagents(rec.ID)
+	return s, nil
 }
 
 func (r *Registry) tandemSession(agent, externalSessionID string) (*store.Session, error) {
@@ -2096,7 +2216,7 @@ func (r *Registry) tandemSession(agent, externalSessionID string) (*store.Sessio
 			continue
 		}
 		var spec agentadapter.Spec
-		if json.Unmarshal(rec.Spec, &spec) != nil {
+		if json.Unmarshal(rec.Spec, &spec) != nil || spec.Subagent != nil {
 			continue
 		}
 		specAgent := spec.Agent
@@ -2243,7 +2363,7 @@ func (r *Registry) EnterTerminal(ctx context.Context, id string, interrupt bool)
 	if s == nil {
 		return fmt.Errorf("no such agent: %s", id)
 	}
-	if s.Spec.Adapter != "acp" {
+	if s.Spec.Adapter != "acp" || s.Spec.Subagent != nil {
 		return errors.New("terminal handoff is only available for ACP agents")
 	}
 	if s.ControlMode() == "terminal" {
@@ -2302,7 +2422,7 @@ func (r *Registry) reloadACP(ctx context.Context, s *session.Session, cwd, exter
 		// this follows a live CLI handoff, so retaining that replay is how the
 		// structured transcript catches up with messages written through the
 		// resumable CLI while ACP was stopped.
-		return r.factory.Start(ctx, agentadapter.StartRequest{SessionID: s.ID, CWD: cwd, ResumeSessionID: externalSessionID, CaptureReplay: true, Spec: s.Spec, Log: s.Log})
+		return r.factory.Start(ctx, agentadapter.StartRequest{SessionID: s.ID, CWD: cwd, ResumeSessionID: externalSessionID, CaptureReplay: true, Spec: s.Spec, Log: s.Log, Subagents: r.newSubagentRouter(s.ID)})
 	}
 	err := s.SwapAdapter(ctx, startACP, "transcript", nil)
 	if err != nil {
@@ -2329,6 +2449,9 @@ func (r *Registry) RestartHarness(ctx context.Context, id string) error {
 	s := r.Get(id)
 	if s == nil {
 		return fmt.Errorf("no such agent: %s", id)
+	}
+	if s.Spec.Subagent != nil {
+		return errors.New("a subagent session has no harness of its own to restart")
 	}
 	rec, err := r.store.Session(id)
 	if err != nil {
@@ -2371,7 +2494,7 @@ func (r *Registry) RestartHarness(ctx context.Context, id string) error {
 		spec.ResolvedLaunch.Terminal.StartArgs = expand(args, id, s.DisplayName(), rec.CWD, resume)
 	}
 	start := func() (agentadapter.Adapter, error) {
-		return r.factory.Start(ctx, agentadapter.StartRequest{SessionID: id, CWD: rec.CWD, ResumeSessionID: resume, Spec: spec, Log: s.Log})
+		return r.factory.Start(ctx, agentadapter.StartRequest{SessionID: id, CWD: rec.CWD, ResumeSessionID: resume, Spec: spec, Log: s.Log, Subagents: r.newSubagentRouter(id)})
 	}
 	if err := s.SwapAdapter(ctx, start, "transcript", nil); err != nil {
 		// The old process is already gone. Make that visible durably rather
@@ -2496,6 +2619,9 @@ func (r *Registry) ResumeCLICommand(id string) (string, error) {
 }
 
 func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, deinitSubmodules bool) (bool, error) {
+	if r.isSubagent(id) {
+		return false, errSubagentClose
+	}
 	// Closing an agent mid-restore would let the restore relaunch it after the
 	// close, so settle the restore first.
 	r.awaitRestore(id)
@@ -2530,6 +2656,7 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 		if err := r.store.CloseSession(id); err != nil {
 			return false, err
 		}
+		r.closeSubagents(ctx, id)
 		if m := r.messagingHooks(); m != nil {
 			m.SessionClosed(id)
 		}
@@ -2559,6 +2686,9 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 	if err := r.store.CloseSession(id); err != nil {
 		return false, err
 	}
+	// Removed from sessions before its adapter stopped, so no late
+	// announcement can host a new child; now close the children it had.
+	r.closeSubagents(ctx, id)
 	if m := r.messagingHooks(); m != nil {
 		m.SessionClosed(id)
 	}

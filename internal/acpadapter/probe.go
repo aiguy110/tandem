@@ -3,6 +3,7 @@ package acpadapter
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
@@ -10,6 +11,10 @@ import (
 
 	"github.com/aiguy110/tandem/internal/acp"
 )
+
+// maxListPages bounds session/list pagination so an agent that keeps returning
+// a cursor cannot hold the probe until its deadline.
+const maxListPages = 40
 
 // ProbedSession is the portable subset of ACP session/list used by Tandem's
 // resume picker.
@@ -50,17 +55,45 @@ func ProbeSessions(ctx context.Context, launch acp.Config) (supportsList bool, s
 	}, &init) != nil || init.ProtocolVersion != 1 || len(init.AgentCapabilities.SessionCapabilities.List) == 0 || string(init.AgentCapabilities.SessionCapabilities.List) == "null" || string(init.AgentCapabilities.SessionCapabilities.List) == "false" {
 		return false, nil
 	}
-	var result struct {
-		Sessions []ProbedSession `json:"sessions"`
-	}
-	if tr.Call(ctx, "session/list", map[string]any{}, &result) != nil {
-		return false, nil
-	}
-	out := result.Sessions[:0]
-	for _, s := range result.Sessions {
-		if s.SessionID != "" && s.CWD != "" {
-			out = append(out, s)
+	// session/list is paginated: follow nextCursor so long histories are not
+	// truncated to the agent's first page. A later page failing keeps what was
+	// already listed; only a failed first page means listing is unsupported.
+	out := []ProbedSession{}
+	cursor := ""
+	pages := 0
+	for pages < maxListPages {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
 		}
+		var result struct {
+			Sessions   []ProbedSession `json:"sessions"`
+			NextCursor string          `json:"nextCursor"`
+		}
+		if err := tr.Call(ctx, "session/list", params, &result); err != nil {
+			if pages == 0 {
+				return false, nil
+			}
+			slog.Warn("ACP session/list pagination stopped early", "command", launch.Command, "pages", pages, "sessions", len(out), "error", err)
+			cursor = ""
+			break
+		}
+		pages++
+		for _, s := range result.Sessions {
+			if s.SessionID != "" && s.CWD != "" {
+				out = append(out, s)
+			}
+		}
+		if result.NextCursor == "" || result.NextCursor == cursor {
+			cursor = ""
+			break
+		}
+		cursor = result.NextCursor
+	}
+	if cursor != "" {
+		slog.Warn("ACP session/list page cap reached; older sessions omitted", "command", launch.Command, "pages", pages, "sessions", len(out))
+	} else {
+		slog.Debug("ACP session/list probed", "command", launch.Command, "pages", pages, "sessions", len(out))
 	}
 	return true, out
 }

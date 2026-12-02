@@ -58,6 +58,10 @@ type History struct {
 	Env     map[string]string `json:"env,omitempty"`
 	Resume  string            `json:"resume"`
 	Enabled bool              `json:"enabled"`
+	// Watch lists absolute directories the importer reads. The daemon watches
+	// them recursively and refreshes the index shortly after they change, so
+	// new transcripts become resumable without waiting for a periodic scan.
+	Watch []string `json:"watch,omitempty"`
 }
 
 type Agent struct {
@@ -906,7 +910,7 @@ func loadCatalog(o Options, home, bunCmd string) (catalog, error) {
 
 	// {node} predates Bun replacing Node as Tandem's runtime; it stays an alias
 	// so operator-defined agents keep launching.
-	subs := map[string]string{"bun": bunCmd, "node": bunCmd, "runtimeRoot": o.RuntimeRoot, "tandemRoot": o.TandemRoot, "home": home}
+	subs := map[string]string{"bun": bunCmd, "node": bunCmd, "runtimeRoot": o.RuntimeRoot, "tandemRoot": o.TandemRoot, "home": home, "userHome": o.HomeDir}
 	agents := make(map[string]Agent)
 	if err := mergeAgents(agents, shipped.Agents, subs, o); err != nil {
 		return catalog{}, err
@@ -1120,6 +1124,20 @@ func mergeAgents(dst map[string]Agent, entries map[string]any, subs map[string]s
 			if resume != "auto" && resume != "acp" && resume != "terminal" {
 				return fmt.Errorf("agents.%s.history.resume must be auto, acp, or terminal", id)
 			}
+			watch := prior.Watch
+			if raw, exists := v["watch"]; exists {
+				paths, e := stringArray(raw, "agents."+id+".history.watch")
+				if e != nil {
+					return e
+				}
+				watch = make([]string, 0, len(paths))
+				for _, path := range expandAll(paths, subs) {
+					if !filepath.IsAbs(path) {
+						return fmt.Errorf("agents.%s.history.watch entries must resolve to absolute paths", id)
+					}
+					watch = append(watch, filepath.Clean(path))
+				}
+			}
 			enabled := prior.Enabled
 			if raw, exists := v["enabled"]; exists {
 				var yes bool
@@ -1134,7 +1152,7 @@ func mergeAgents(dst map[string]Agent, entries map[string]any, subs map[string]s
 			}
 			agent.History = &History{
 				Parser: filepath.Clean(parser), Args: expandAll(args, subs),
-				Env: expandMap(env, subs), Resume: resume, Enabled: enabled,
+				Env: expandMap(env, subs), Resume: resume, Enabled: enabled, Watch: watch,
 			}
 		}
 		if agent.ACP == nil && agent.Terminal == nil {

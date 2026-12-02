@@ -1041,8 +1041,22 @@ export function TranscriptPane() {
         {taskList && <TaskList item={taskList} />}
       </div>
       {audioPlaylist.length > 0 && <GlobalAudioPlayer sessionId={agent.id} />}
-      <PromptBar sessionId={agent.id} working={agent.status === 'working' || agent.status === 'blocked'} />
-      <SessionConfigBar sessionId={agent.id} sessionConfig={agent.sessionConfig} usage={agent.usage} />
+      {agent.subagent && !agent.subagent.canPrompt ? (
+        // Subagent children are read-only until the agent accepts prompts
+        // for them; their model/mode belong to the parent's run.
+        <div className="prompt-bar prompt-readonly">
+          <div className="prompt-main">
+            <div className="prompt-text-wrap">
+              <textarea disabled rows={1} aria-label="Message" placeholder="Subagents can't be messaged yet" />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <PromptBar sessionId={agent.id} working={agent.status === 'working' || agent.status === 'blocked'} />
+          <SessionConfigBar sessionId={agent.id} sessionConfig={agent.sessionConfig} usage={agent.usage} />
+        </>
+      )}
     </div>
   );
 }

@@ -385,6 +385,21 @@ export interface SessionSummary {
   unlisted?: boolean;
   // Highest transcript seq a user has acknowledged in any Tandem UI.
   readSeq?: number;
+  // Subagent sessions (omp ACP children): the immediate parent's Tandem
+  // session ID (federation-namespaced like `id`) and the child's ACP state.
+  parentId?: string;
+  subagent?: SubagentInfo;
+}
+
+// An ACP subagent child session's daemon-reported state. Children are
+// read-only until the agent accepts prompts for them (canPrompt).
+export interface SubagentInfo {
+  externalId: string;
+  title?: string;
+  description?: string;
+  state: 'running' | 'idle';
+  stopReason?: 'end_turn' | 'error' | 'cancelled' | (string & {});
+  canPrompt: boolean;
 }
 
 // A resumable coding-agent session for the Resume picker — either a session
@@ -411,6 +426,9 @@ export interface ResumableSession {
   status?: SessionStatus;
   resumable: boolean;
   historyOnly?: boolean;
+  // The session's repo is under a configured project root or one a Tandem
+  // session has used. Resume ranks untracked sessions lower, never hides them.
+  tracked?: boolean;
   resumeError?: string;
   // Federation-aware catalog/search replies retain where a resumable session
   // lives. Undefined remains the local daemon for old servers.
@@ -823,6 +841,9 @@ export type ServerMsg =
   | { t: 'close_preview'; corrId?: string; preview?: ClosePreview; error?: string }
   | { t: 'diff'; corrId?: string; diff?: WorkspaceDiff; error?: string }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
+  // A host's history index changed (sessions imported or purged); an open
+  // Resume palette re-lists. A parent relays a child host's with its hostId.
+  | { t: 'history_updated'; agent: string; hostId?: string }
   | { t: 'automation'; corrId?: string; jobs?: AutomationJob[]; runs?: AutomationRun[]; error?: string }
   | { t: 'session_search'; corrId?: string; query?: string; results?: SessionSearchResult[]; error?: string }
   | { t: 'browser_frame'; sessionId: string; browserId?: string; dataB64: string; meta: { deviceWidth: number; deviceHeight: number; offsetTop: number; timestamp?: number } }

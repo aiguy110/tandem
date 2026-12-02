@@ -196,6 +196,17 @@ describe('TranscriptPane prompt submission', () => {
     await act(async () => resolvePrompt({ disposition: 'queued', position: 2 }));
     expect(view.getByRole('button', { name: 'Queued #2 ✓' })).toBeTruthy();
   });
+
+  it('keeps a subagent child readable but disables its composer', () => {
+    const child = { ...agent(), parentId: 'parent-1', subagent: { externalId: 'root/1', state: 'running' as const, canPrompt: false } };
+    useStore.setState({ ...initialState, sessions: { 'session-1': child }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] } }, true);
+
+    const view = render(<TranscriptPane />);
+    expect(view.getByText('Select these words on a phone.')).toBeTruthy();
+    const input = view.getByPlaceholderText("Subagents can't be messaged yet") as HTMLTextAreaElement;
+    expect(input.disabled).toBe(true);
+    expect(view.container.querySelector('[data-prompt-agent]')).toBeNull();
+  });
 });
 
 describe('TranscriptPane sub-agent groups', () => {

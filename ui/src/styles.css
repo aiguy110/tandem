@@ -258,6 +258,22 @@ body.dock-resizing .app { transition: none; }
 .session-row.drop-after { box-shadow: inset 0 -3px 0 var(--agent); }
 .session-row.active.drop-before { box-shadow: inset 2px 0 0 var(--agent), inset 0 3px 0 var(--agent); }
 .session-row.active.drop-after { box-shadow: inset 2px 0 0 var(--agent), inset 0 -3px 0 var(--agent); }
+/* Subagent children sit indented under their parent; each level adds a
+   step. They are not draggable, so they keep the ordinary pointer. */
+.session-row.subagent { padding-left: calc(12px + var(--rail-depth, 1) * 14px); cursor: pointer; }
+.session-row.subagent .name { font-weight: 500; }
+.subagent-fold {
+  display: inline-flex; align-items: center; gap: 2px; padding: 0 4px;
+  background: transparent; border: 1px solid var(--border); border-radius: 999px;
+  color: var(--text-dim); font-size: var(--fs-xs); font-weight: 500; line-height: 1.4;
+}
+.subagent-fold:hover { color: var(--text); background: var(--surface-3); }
+.subagent-fold .chevron { display: inline-block; transition: transform .15s var(--ease-out, ease-out); }
+.subagent-fold[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+.subagent-state { flex: none; }
+.subagent-state.running { color: var(--working); }
+.subagent-state.error { color: var(--err); }
+.subagent-state.cancelled { color: var(--warn); }
 .session-drop-end { min-height: 0; }
 /* Keep an unintrusive drop target after the final card without suggesting a
    phantom extra row while a card is being dragged. */
@@ -984,6 +1000,8 @@ body.dock-resizing .app { transition: none; }
 .prompt-text-wrap textarea::-webkit-scrollbar { display: none; }
 .prompt-text-wrap textarea:focus { outline: none; border-color: var(--agent); }
 .prompt-text-wrap textarea::placeholder { color: var(--text-faint); opacity: 1; }
+/* A subagent child's composer: visibly inert, transcript stays readable. */
+.prompt-readonly .prompt-text-wrap textarea { cursor: not-allowed; background: var(--surface-2); }
 
 /* Keep the compact composer controls reachable on narrow screens. */
 @media (max-width: 600px) {

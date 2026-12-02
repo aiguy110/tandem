@@ -99,6 +99,8 @@ directly on the `update` object — they are *not* nested under a `toolCall`/`pl
 | `usage_update` | UsageUpdate | `used`, `size`, `cost?` |
 | `compaction_update` | CompactionUpdate (unstable) | `compactionId`, `status`, `summary?`, `error?`, `_meta.contextCompaction?` |
 | `compaction_summary_chunk` | CompactionSummaryChunk (unstable) | `compactionId`, `content` |
+| `subagent_update` | SubagentUpdate (unstable) | `sessionId` (the child), `title?`, `description?`, `state?` |
+| `session_message` | SessionMessage (unstable, omp) | `senderSessionId?`, `recipientSessionId?`, `content` |
 | `current_mode_update`, `available_commands_update`, `config_option_update`, `session_info_update` | — | ignored for now |
 
 - **ContentBlock (text):** `{ type: "text", text }` (other types: image, audio,
@@ -115,6 +117,8 @@ directly on the `update` object — they are *not* nested under a `toolCall`/`pl
 | PlanEntryStatus `completed` | plan entry `done` (others pass through) |
 | `compaction_update` | `compaction` upsert; status `in_progress / completed / failed / cancelled` → `running / done / error / cancelled`; `summary` blocks flattened to text |
 | `compaction_summary_chunk` | `compaction_summary_chunk` (text appended to that compaction's summary) |
+| `subagent_update` | creates/updates a subagent session (no event in the parent; see below) |
+| `session_message` to a subagent, on its own stream | that child's `user_message` (other agent-to-agent traffic is ignored) |
 
 ### Context compaction
 
@@ -125,6 +129,17 @@ support it (claude-agent-acp ≥0.79, codex-acp) then report compaction through
 fallback for clients without the capability and never carries the summary.
 `summary`, `error`, and `_meta` are patches: absent leaves the value unchanged,
 `null` clears it.
+
+### Subagent sessions
+
+Tandem advertises `clientCapabilities.subagents: {}` (unstable Subagent
+Sessions RFD; omp ≥ the #15043 carry). Each child is announced by a
+`subagent_update` on its immediate parent's stream and then streams its own
+updates under the child `sessionId`. The adapter demuxes every
+`session/update` and `session/request_permission` by session id: its own
+session, the `/btw` fork, a known child (routed to that child's Tandem
+session), or unknown (logged and dropped; an unknown permission request is
+answered `cancelled`). See `docs/subagents.md`.
 
 ## Permissions
 
