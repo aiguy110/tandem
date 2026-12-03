@@ -209,6 +209,10 @@ type Handler struct {
 	// from mission control.
 	remoteNotifications map[string][]notifications.Notification
 	dirs                dirsCache
+	// agentsMu orders session-list snapshots: each is computed and queued
+	// under it, so a list computed earlier can never reach a browser after a
+	// newer one (which briefly dropped just-created sessions from the rail).
+	agentsMu sync.Mutex
 }
 
 func (h *Handler) federationHosts() []federation.Host {
@@ -1530,8 +1534,10 @@ func (c *connection) handle(m clientMessage) {
 	case "list_agents":
 		go func() {
 			started := time.Now()
+			c.server.agentsMu.Lock()
 			sessions := c.server.sessionSummaries()
 			c.send(withCorr(map[string]any{"t": "agents", "sessions": sessions, "agents": sessions}, m.CorrID))
+			c.server.agentsMu.Unlock()
 			slog.Info("websocket session listing completed", "connection_id", c.id, "sessions", len(sessions), "elapsed_ms", time.Since(started).Milliseconds())
 		}()
 	case "list_dirs":
@@ -3086,6 +3092,8 @@ func (h *Handler) broadcastAudioPosition(sessionID string, seq, positionMs, upda
 func (h *Handler) BroadcastAgents() { h.broadcastAgents() }
 
 func (h *Handler) broadcastAgents() {
+	h.agentsMu.Lock()
+	defer h.agentsMu.Unlock()
 	sessions := h.sessionSummaries()
 	h.mu.Lock()
 	connections := make([]*connection, 0, len(h.connections))

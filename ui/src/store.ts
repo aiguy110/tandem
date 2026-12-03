@@ -419,7 +419,8 @@ export interface StoreState {
 	sessionsRailCollapsed: boolean;
   // User overrides of each parent's subagent-children fold (true = folded),
   // keyed by parent session ID. Absent parents use subagentChildrenFolded's
-  // default. Persisted in localStorage like the rail's collapsed hosts.
+  // default (expanded only while the parent or one of its subagents is
+  // focused). Persisted in localStorage like the rail's collapsed hosts.
   subagentFolds: Record<string, boolean>;
   approvalsRailCollapsed: boolean;
   // Daemon-owned operational notifications, including self-update actions.
@@ -807,11 +808,12 @@ export function subagentActive(info: SubagentInfo | undefined): boolean {
 }
 
 // Whether a parent's children are folded away: the user's choice when they
-// made one, otherwise folded once every subagent beneath it has gone idle.
-export function subagentChildrenFolded(node: RailNode, sessions: Record<string, SessionView>, folds: Record<string, boolean>): boolean {
+// made one, otherwise folded unless the focused session is the parent or one
+// of its subagents, so only the tree being worked in spreads out in the rail.
+export function subagentChildrenFolded(node: RailNode, focusedId: string | null, folds: Record<string, boolean>): boolean {
   const chosen = folds[node.id];
   if (chosen !== undefined) return chosen;
-  return !railDescendants(node).some((id) => subagentActive(sessions[id]?.subagent));
+  return !focusedId || (focusedId !== node.id && !railDescendants(node).includes(focusedId));
 }
 
 // The session an ACP session id names, seen from `from`'s subagent tree: the
@@ -832,11 +834,11 @@ export function subagentPeer(sessions: Record<string, SessionView>, from: Sessio
 
 // Sessions in the rail's visual order: parents before their children, with
 // folded children skipped (keyboard navigation walks this).
-export function railVisibleOrder(st: Pick<StoreState, 'sessions' | 'order' | 'subagentFolds'>): string[] {
+export function railVisibleOrder(st: Pick<StoreState, 'sessions' | 'order' | 'subagentFolds' | 'focusedId'>): string[] {
   const out: string[] = [];
   const walk = (node: RailNode) => {
     out.push(node.id);
-    if (node.children.length && !subagentChildrenFolded(node, st.sessions, st.subagentFolds)) node.children.forEach(walk);
+    if (node.children.length && !subagentChildrenFolded(node, st.focusedId, st.subagentFolds)) node.children.forEach(walk);
   };
   sessionForest(st.sessions, rankSessions(st.sessions, st.order)).forEach(walk);
   return out;
@@ -1931,7 +1933,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (!node) return st;
       // Drop choices for parents that are gone so the stored map stays small.
       const subagentFolds: Record<string, boolean> = Object.fromEntries(Object.entries(st.subagentFolds).filter(([id]) => st.sessions[id]));
-      subagentFolds[parentId] = !subagentChildrenFolded(node, st.sessions, st.subagentFolds);
+      subagentFolds[parentId] = !subagentChildrenFolded(node, st.focusedId, st.subagentFolds);
       try { localStorage.setItem(SUBAGENT_FOLDS_KEY, JSON.stringify(subagentFolds)); } catch { /* storage unavailable */ }
       return { subagentFolds };
     }),
