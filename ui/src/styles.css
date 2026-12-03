@@ -782,9 +782,12 @@ body.dock-resizing .app { transition: none; }
 .task-list .plan { border-top: 1px solid var(--border); padding: 6px 12px; }
 .plan { list-style: none; margin: 0; padding: 4px 0; }
 .plan li { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: var(--fs-sm); }
-.plan .mark { width: 16px; text-align: center; }
-.plan .done { color: var(--text-faint); text-decoration: line-through; }
+.plan .mark { flex: 0 0 16px; text-align: center; }
+.plan .done, .plan .abandoned { color: var(--text-faint); text-decoration: line-through; }
 .plan .in_progress { color: var(--working); }
+.plan-phases { max-height: 30vh; overflow-y: auto; }
+.plan-phase-heading { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 0; font-size: var(--fs-sm); }
+.plan-tasks { list-style: none; padding: 0 0 0 12px; }
 
 .mini-term { background: #05090c; color: #d6e2ea; border: 1px solid var(--border); border-radius: var(--r-sm); padding: 8px 10px; font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; max-height: 240px; overflow-y: auto; }
 .mini-term .th { color: var(--agent); margin-bottom: 4px; }

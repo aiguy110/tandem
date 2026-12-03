@@ -1249,6 +1249,47 @@ describe('TranscriptPane composer completions', () => {
   });
 });
 
+describe('TranscriptPane task list', () => {
+  it('keeps omp phase groups through a flat refresh, then clears or replaces the plan', () => {
+    const session = agent();
+    const entries = [
+      { label: 'Find the checkout', status: 'done' },
+      { label: 'Run tests', status: 'in_progress' },
+      { label: 'Manual check', status: 'done' },
+    ] as const;
+    session.events = [
+      { seq: 1, event: {
+        kind: 'plan', entries: [...entries], phases: [
+          { name: 'Locate', tasks: [{ content: 'Find the checkout', status: 'completed' }] },
+          { name: 'Verify', tasks: [{ content: 'Run tests', status: 'in_progress' }, { content: 'Manual check', status: 'abandoned' }] },
+        ],
+      } },
+      { seq: 2, event: { kind: 'plan', entries: [...entries] } },
+    ];
+    const setEvents = (events: SessionView['events']) => useStore.setState({
+      sessions: { [session.id]: { ...session, events } },
+    });
+    useStore.setState({ ...initialState, order: [session.id], focusedId: session.id }, true);
+    setEvents(session.events);
+
+    const view = render(<TranscriptPane />);
+    const locate = within(view.getByRole('region', { name: 'Locate' }));
+    const verify = within(view.getByRole('region', { name: 'Verify' }));
+    expect(locate.getByRole('heading').textContent).toBe('Locate 1/1');
+    expect(locate.getByText('Find the checkout')).toBeTruthy();
+    expect(verify.getByRole('heading').textContent).toBe('Verify 1/2');
+    expect(verify.getByRole('img', { name: 'In progress' }).parentElement?.textContent).toContain('Run tests');
+    expect(verify.getByRole('img', { name: 'Abandoned' }).parentElement?.textContent).toContain('Manual check');
+
+    act(() => setEvents([...session.events, { seq: 3, event: { kind: 'plan', entries: [] } }]));
+    expect(view.queryByText('Task list')).toBeNull();
+
+    act(() => setEvents([...session.events, { seq: 3, event: { kind: 'plan', entries: [{ label: 'New flat task', status: 'pending' }] } }]));
+    expect(view.queryByRole('region', { name: 'Verify' })).toBeNull();
+    expect(view.getByText('New flat task')).toBeTruthy();
+  });
+});
+
 describe('TranscriptPane annotations', () => {
   it('renders annotations above the task list', () => {
     const withPlan = agent();

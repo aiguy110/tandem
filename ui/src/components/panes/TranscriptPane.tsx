@@ -29,13 +29,15 @@ import type { ArtifactEvent } from '../../artifacts';
 // tool rows are skipped for v1) can be anchored to it and turned into a
 // durable Annotation. `permission` and `plan` rows are never annotatable.
 
+type PlanEvent = Extract<WireEvent, { kind: 'plan' }>;
+
 type Item =
   | { kind: 'user'; key: string; seq: number; blocks: PromptBlock[] }
   | { kind: 'message'; key: string; seq: number; text: string; parentId?: string }
   | { kind: 'thought'; key: string; seq: number; text: string; parentId?: string }
   | { kind: 'tool'; key: string; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; terminalId?: string; terminalOutput?: string; terminalTruncated?: boolean; parentId?: string; subagents?: string[] }
   | { kind: 'compaction'; key: string; status: ToolStatus; summary: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
-  | { kind: 'plan'; key: string; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[] }
+  | (PlanEvent & { key: string })
   | { kind: 'terminal'; key: string; termId: string; text: string; truncated: boolean }
   | { kind: 'permission'; key: string; reqId: string; title: string; options: { optionId: string; name: string }[] }
   | { kind: 'error'; key: string; message: string }
@@ -226,12 +228,17 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
         if (item) item.summary += ev.text;
         break;
       }
-      case 'plan':
-        // A plan is current session state, not another point-in-time chat
-        // message. Keep one stable item and replace its contents on updates.
-        plan ??= { kind: 'plan', key: 'plan', entries: [] };
-        plan.entries = ev.entries;
+      case 'plan': {
+        // omp follows the structured snapshot with its flat ACP equivalent.
+        // A matching nonempty refresh must not discard the phase names.
+        const previous = plan?.phases ? plan.entries : undefined;
+        if (!ev.phases && previous && ev.entries.length && ev.entries.length === previous.length &&
+            ev.entries.every((entry, i) => entry.label === previous[i].label && entry.status === previous[i].status)) {
+          break;
+        }
+        plan = ev.entries.length ? { ...ev, key: 'plan' } : undefined;
         break;
+      }
       case 'terminal_output': {
         const tool = terminalTools.get(ev.termId);
         if (tool) {
@@ -1663,7 +1670,9 @@ function MessageAudio({ sessionId, seq, enabled, cachedAudio, renderingAudio }: 
 
 function TaskList({ item }: { item: Extract<Item, { kind: 'plan' }> }) {
   const [expanded, setExpanded] = useState(true);
-  const done = item.entries.filter((entry) => entry.status === 'done').length;
+  const done = item.phases
+    ? item.phases.reduce((count, phase) => count + closedTasks(phase), 0)
+    : item.entries.filter((entry) => entry.status === 'done').length;
   return (
     <details
       className="task-list card"
@@ -1675,17 +1684,52 @@ function TaskList({ item }: { item: Extract<Item, { kind: 'plan' }> }) {
         <span className="title">Task list</span>
         <span className="task-list-progress">{done}/{item.entries.length}</span>
       </summary>
-      <ul className="plan">
-        {item.entries.map((entry, index) => (
-          <li key={index} className={entry.status}>
-            <span className="mark">{entry.status === 'done' ? '✓' : entry.status === 'in_progress' ? '▸' : '○'}</span>
-            <span className={entry.status}>{entry.label}</span>
-          </li>
-        ))}
-      </ul>
+      {item.phases ? (
+        <div className="plan plan-phases">
+          {item.phases.map((phase) => (
+            <section key={phase.name} aria-label={phase.name}>
+              <h3 className="plan-phase-heading">
+                {phase.name} <span className="task-list-progress">{closedTasks(phase)}/{phase.tasks.length}</span>
+              </h3>
+              <ul className="plan-tasks">
+                {phase.tasks.map((task) => (
+                  <PlanTask key={task.content} label={task.content} status={task.status === 'completed' ? 'done' : task.status} />
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <ul className="plan">
+          {item.entries.map((entry, index) => <PlanTask key={index} {...entry} />)}
+        </ul>
+      )}
     </details>
   );
 }
+
+function closedTasks(phase: NonNullable<PlanEvent['phases']>[number]) {
+  let closed = 0;
+  for (const task of phase.tasks) if (task.status === 'completed' || task.status === 'abandoned') closed++;
+  return closed;
+}
+
+function PlanTask({ label, status }: PlanEvent['entries'][number] | { label: string; status: 'abandoned' }) {
+  const [mark, description] = planStatusDisplay[status];
+  return (
+    <li className={status}>
+      <span className="mark" role="img" aria-label={description} title={description}>{mark}</span>
+      <span>{label}</span>
+    </li>
+  );
+}
+
+const planStatusDisplay = {
+  done: ['✓', 'Completed'],
+  in_progress: ['▸', 'In progress'],
+  abandoned: ['–', 'Abandoned'],
+  pending: ['○', 'Pending'],
+};
 
 function assetUrl(sessionId: string, assetId: string): string {
   return `/api/agents/${encodeURIComponent(sessionId)}/assets/${encodeURIComponent(assetId)}`;

@@ -169,7 +169,7 @@ export type SessionEvent =
   // semantics: absent = unchanged, '' = cleared, otherwise a full replacement.
   | { kind: 'compaction'; id: string; status: ToolStatus; summary?: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
   | { kind: 'compaction_summary_chunk'; id: string; text: string }
-  | { kind: 'plan'; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[] }
+  | { kind: 'plan'; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[]; phases?: { name: string; tasks: { content: string; status: 'pending' | 'in_progress' | 'completed' | 'abandoned' }[] }[] }
   | { kind: 'terminal_output'; termId: string; chunk: string; truncated: boolean }
   | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: { optionId: string; name: string }[] }
   | { kind: 'status'; status: SessionStatus }

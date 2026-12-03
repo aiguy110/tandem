@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -743,6 +744,44 @@ func newUpdateAdapter(parentPath []string) *Adapter {
 		toolFiles:     map[string]string{},
 		toolTerminals: map[string]string{},
 		parentPath:    parentPath,
+	}
+}
+
+func TestOmpTodoToolResultKeepsPhaseTree(t *testing.T) {
+	const details = `"details":{"storage":"session","phases":[{"name":"Locate","tasks":[{"content":"Find the checkout","status":"completed"}]},{"name":"Verify","tasks":[{"content":"Run tests","status":"in_progress"},{"content":"Manual check","status":"abandoned"}]}]}`
+	a := newUpdateAdapter(nil)
+	a.sessionID = "root"
+	mustUpdate(t, a, "root", `{"sessionUpdate":"tool_call_update","toolCallId":"todo-1","status":"completed","rawOutput":{`+details+`}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"plan","entries":[{"content":"Find the checkout","status":"completed"},{"content":"Run tests","status":"in_progress"},{"content":"Manual check","status":"completed"}]}`)
+
+	events := drainEvents(t, a)
+	if len(events) != 3 || events[0]["kind"] != "tool_call_update" || events[1]["kind"] != "plan" || events[2]["kind"] != "plan" {
+		t.Fatalf("unexpected events: %+v", events)
+	}
+	if got, want := events[1]["entries"], events[2]["entries"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("structured plan flattened to %v, want %v", got, want)
+	}
+	var raw struct {
+		Details struct{ Phases any }
+	}
+	if err := json.Unmarshal([]byte(`{`+details+`}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := events[1]["phases"], raw.Details.Phases; !reflect.DeepEqual(got, want) {
+		t.Fatalf("structured phases = %v, want %v", got, want)
+	}
+}
+
+func TestOmpTodoInvalidOrFailedResultLeavesFlatPlanAlone(t *testing.T) {
+	a := newUpdateAdapter(nil)
+	a.sessionID = "root"
+	mustUpdate(t, a, "root", `{"sessionUpdate":"tool_call_update","toolCallId":"todo-1","status":"completed","rawOutput":{"details":{"storage":"memory","phases":[{"name":"Test","tasks":[{"status":"pending"}]}]}}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"tool_call_update","toolCallId":"todo-2","status":"failed","rawOutput":{"details":{"storage":"memory","phases":[]}}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"plan","entries":[{"content":"Fallback task","status":"pending"}]}`)
+
+	events := drainEvents(t, a)
+	if len(events) != 3 || events[2]["kind"] != "plan" || events[2]["phases"] != nil {
+		t.Fatalf("unexpected events: %+v", events)
 	}
 }
 

@@ -1467,6 +1467,11 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			return nil
 		}
 		a.pushUpdate(note.SessionID, ev)
+		if status == "done" && parentID == "" {
+			if plan := ompTodoPlan(u["rawOutput"]); plan != nil {
+				a.pushUpdate(note.SessionID, plan)
+			}
+		}
 	case "plan", "plan_update":
 		var entries []struct {
 			Content string `json:"content"`
@@ -1475,12 +1480,12 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		if raw, ok := u["entries"]; !ok || json.Unmarshal(raw, &entries) != nil {
 			return fmt.Errorf("acp: malformed %s update: entries are required", header.Variant)
 		}
-		norm := make([]map[string]string, len(entries))
+		norm := make([]planEntry, len(entries))
 		for i, e := range entries {
 			if e.Content == "" {
 				return fmt.Errorf("acp: malformed %s update: entry content is required", header.Variant)
 			}
-			norm[i] = map[string]string{"label": e.Content, "status": planStatus(e.Status)}
+			norm[i] = planEntry{Label: e.Content, Status: planStatus(e.Status)}
 		}
 		a.pushUpdate(note.SessionID, map[string]any{"kind": "plan", "entries": norm})
 	case "current_mode_update":
@@ -2259,6 +2264,58 @@ func planStatus(status string) string {
 	}
 	return "pending"
 }
+
+type planEntry struct {
+	Label  string `json:"label"`
+	Status string `json:"status"`
+}
+
+// omp sends the phase tree in the todo tool result, then sends the same tasks
+// as a standard flat ACP plan. Keep the structured snapshot in the replay log.
+func ompTodoPlan(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var output struct {
+		Details struct {
+			Storage string `json:"storage"`
+			Phases  []struct {
+				Name  string `json:"name"`
+				Tasks []struct {
+					Content string `json:"content"`
+					Status  string `json:"status"`
+				} `json:"tasks"`
+			} `json:"phases"`
+		} `json:"details"`
+	}
+	if json.Unmarshal(raw, &output) != nil || output.Details.Phases == nil ||
+		(output.Details.Storage != "session" && output.Details.Storage != "memory") {
+		return nil
+	}
+	entries := make([]planEntry, 0)
+	for _, phase := range output.Details.Phases {
+		if phase.Name == "" || phase.Tasks == nil {
+			return nil
+		}
+		for _, task := range phase.Tasks {
+			switch task.Status {
+			case "pending", "in_progress", "completed", "abandoned":
+				if task.Content == "" {
+					return nil
+				}
+			default:
+				return nil
+			}
+			status := planStatus(task.Status)
+			if task.Status == "abandoned" {
+				status = "done" // matches omp's standard ACP plan
+			}
+			entries = append(entries, planEntry{Label: task.Content, Status: status})
+		}
+	}
+	return map[string]any{"kind": "plan", "entries": entries, "phases": output.Details.Phases}
+}
+
 func copyJSONField(dst map[string]any, key string, raw json.RawMessage) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return
