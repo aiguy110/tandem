@@ -1310,6 +1310,28 @@ describe('TranscriptPane task list', () => {
     expect(view.queryByRole('region', { name: 'Verify' })).toBeNull();
     expect(view.getByText('New flat task')).toBeTruthy();
   });
+
+  it('remembers each session task list collapse across focus switches', () => {
+    const first = { ...agent(), id: 'task-a' };
+    const second = { ...agent(), id: 'task-b' };
+    const plan: SessionView['events'][number] = { seq: 2, event: { kind: 'plan', entries: [{ label: 'Do it', status: 'pending' }] } };
+    first.events = [...first.events, plan];
+    second.events = [...second.events, plan];
+    useStore.setState({ ...initialState, sessions: { 'task-a': first, 'task-b': second }, order: ['task-a', 'task-b'], focusedId: 'task-a' }, true);
+
+    const view = render(<TranscriptPane />);
+    const details = () => view.container.querySelector<HTMLDetailsElement>('.task-list')!;
+    act(() => {
+      details().open = false;
+      fireEvent(details(), new Event('toggle'));
+    });
+    expect(details().open).toBe(false);
+
+    act(() => useStore.setState({ focusedId: 'task-b' }));
+    expect(details().open).toBe(true);
+    act(() => useStore.setState({ focusedId: 'task-a' }));
+    expect(details().open).toBe(false);
+  });
 });
 
 describe('TranscriptPane annotations', () => {

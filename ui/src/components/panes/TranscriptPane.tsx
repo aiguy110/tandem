@@ -1066,7 +1066,7 @@ export function TranscriptPane() {
             onRemove={removeAnnotation}
           />
         )}
-        {taskList && <TaskList item={taskList} />}
+        {taskList && <TaskList key={agent.id} item={taskList} sessionId={agent.id} />}
       </div>
       {audioPlaylist.length > 0 && <GlobalAudioPlayer sessionId={agent.id} />}
       {agent.subagent?.canSendToParent && <SubagentParentBar sessionId={agent.id} canSendText={agent.subagent.canPrompt} />}
@@ -1434,7 +1434,7 @@ function Row({
     case 'compaction':
       return <CompactionCard item={item} enterClass={enterClass} />;
     case 'plan':
-      return <TaskList item={item} />;
+      return <TaskList item={item} sessionId={sessionId} />;
     case 'terminal':
       return (
         <div className="mini-term">
@@ -1670,8 +1670,12 @@ function MessageAudio({ sessionId, seq, enabled, cachedAudio, renderingAudio }: 
   );
 }
 
-function TaskList({ item }: { item: Extract<Item, { kind: 'plan' }> }) {
-  const [expanded, setExpanded] = useState(true);
+// Task list expansion per session, kept across focus switches (the pane
+// remounts the card for each session) for the lifetime of the page.
+const taskListExpanded = new Map<string, boolean>();
+
+function TaskList({ item, sessionId }: { item: Extract<Item, { kind: 'plan' }>; sessionId: string }) {
+  const [expanded, setExpanded] = useState(() => taskListExpanded.get(sessionId) ?? true);
   const done = item.phases
     ? item.phases.reduce((count, phase) => count + closedTasks(phase), 0)
     : item.entries.filter((entry) => entry.status === 'done').length;
@@ -1679,7 +1683,11 @@ function TaskList({ item }: { item: Extract<Item, { kind: 'plan' }> }) {
     <details
       className="task-list card"
       open={expanded}
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
+      onToggle={(event) => {
+        const open = event.currentTarget.open;
+        taskListExpanded.set(sessionId, open);
+        setExpanded(open);
+      }}
     >
       <summary className="card-head">
         <span className="task-list-chevron" aria-hidden="true">›</span>
