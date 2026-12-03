@@ -393,7 +393,9 @@ func New(o Options) (*Registry, error) {
 
 // initialRailRanks loads persisted rail positions and places live sessions
 // that predate them above the ranked ones, newest first, matching where a
-// freshly spawned session lands.
+// freshly spawned session lands. Subagent sessions nest under their parent
+// and never hold a rail position; ranks earlier versions gave them are dropped
+// so the daemon's order never lists a child ahead of its parent.
 func initialRailRanks(st *store.Store) (map[string]int64, error) {
 	ranks, err := st.SessionRailRanks()
 	if err != nil {
@@ -405,6 +407,13 @@ func initialRailRanks(st *store.Store) (map[string]int64, error) {
 	}
 	assigned := map[string]int64{}
 	for _, rec := range live { // oldest first
+		var spec struct {
+			Subagent *agentadapter.SubagentSpec `json:"subagent"`
+		}
+		if json.Unmarshal(rec.Spec, &spec) == nil && spec.Subagent != nil {
+			delete(ranks, rec.ID)
+			continue
+		}
 		if _, ok := ranks[rec.ID]; ok {
 			continue
 		}
@@ -451,16 +460,21 @@ func (r *Registry) placeAtTop(id string) {
 	}
 }
 
-// railOrderLocked lists live sessions in rail order. r.mu must be held.
+// railOrderLocked lists live top-level sessions in rail order; subagent
+// sessions have no rail position of their own. r.mu must be held.
 func (r *Registry) railOrderLocked() []string {
 	ids := make([]string, 0, len(r.sessions)+len(r.restoring))
-	for id := range r.sessions {
-		ids = append(ids, id)
+	for id, s := range r.sessions {
+		if s.Spec.Subagent == nil {
+			ids = append(ids, id)
+		}
 	}
 	// Agents still restoring keep their place so a reorder during startup
 	// does not collide with their persisted ranks.
-	for id := range r.restoring {
-		ids = append(ids, id)
+	for id, pending := range r.restoring {
+		if pending.spec.Subagent == nil {
+			ids = append(ids, id)
+		}
 	}
 	sort.Slice(ids, func(i, j int) bool { return railLess(r.ranks, ids[i], ids[j]) })
 	return ids
@@ -486,11 +500,15 @@ func (r *Registry) Reorder(id, targetID string, after bool) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.sessions[id] == nil {
+	if s := r.sessions[id]; s == nil {
 		return errors.New("no such live agent")
+	} else if s.Spec.Subagent != nil {
+		return errors.New("subagent sessions follow their parent")
 	}
-	if r.sessions[targetID] == nil {
+	if s := r.sessions[targetID]; s == nil {
 		return errors.New("no such live reorder target")
+	} else if s.Spec.Subagent != nil {
+		return errors.New("subagent sessions follow their parent")
 	}
 	order := r.railOrderLocked()
 	out := make([]string, 0, len(order))

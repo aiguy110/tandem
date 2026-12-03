@@ -280,7 +280,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
     const id = node.id;
     const agent = agents[id];
     const child = !!(agent.parentId || agent.subagent);
-    const folded = node.children.length > 0 && subagentChildrenFolded(node, agents, subagentFolds);
+    const folded = node.children.length > 0 && subagentChildrenFolded(node, focusedId, subagentFolds);
     let fold: SubagentFold | undefined;
     if (node.children.length > 0) {
       const descendants = railDescendants(node);
@@ -293,8 +293,12 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
         onToggle: () => toggleSubagentFold(id),
       };
     }
+    // A child is wrapped with its own subtree so the rail can draw the branch
+    // line from its parent down past every earlier sibling's subtree.
+    const Wrap = node.depth > 0 ? 'div' : Fragment;
+    const wrapProps = node.depth > 0 ? { className: 'session-node', style: { '--rail-depth': node.depth } as CSSProperties } : {};
     return (
-      <Fragment key={id}>
+      <Wrap key={id} {...wrapProps}>
         <SessionRow
           rowRef={registerRow(id)}
           agent={agent}
@@ -335,7 +339,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
             {node.children.map(renderNode)}
           </div>
         )}
-      </Fragment>
+      </Wrap>
     );
   };
 
@@ -890,10 +894,11 @@ function SessionRow({
     setContextMenu(null);
     suppressContextMenuUntil.current = Date.now() + 750;
   }, [dismissContextMenuToken]);
+  const displayName = child ? agent.subagent?.title || agent.name : agent.name;
   return (
     <div
       ref={rowRef}
-      className={`session-row${child ? ' subagent' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}`}
+      className={`session-row${child ? ' subagent' : ''}${fold && !fold.folded ? ' expanded' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}`}
       style={child ? ({ '--rail-depth': Math.max(1, depth) } as CSSProperties) : undefined}
       draggable={!child && !editing && !deleting}
       title={editing || child ? undefined : 'Drag to reorder session'}
@@ -960,8 +965,6 @@ function SessionRow({
       <span className={`dot ${agent.status}`} title={agent.status} />
       <div style={{ minWidth: 0 }}>
         <div className="name">
-          {agent.status === 'blocked' && '⚠ '}
-          {agent.status === 'error' && '⛔ '}
           {editing ? (
             <input
               className="session-rename-input"
@@ -985,7 +988,13 @@ function SessionRow({
                 }
               }}
             />
-          ) : child ? agent.subagent?.title || agent.name : agent.name}
+          ) : (
+            <span className="name-text" title={displayName}>
+              {agent.status === 'blocked' && '⚠ '}
+              {agent.status === 'error' && '⛔ '}
+              {displayName}
+            </span>
+          )}
           {fold && (
             <button
               type="button"
