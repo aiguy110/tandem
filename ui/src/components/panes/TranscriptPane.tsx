@@ -35,7 +35,7 @@ type Item =
   | { kind: 'user'; key: string; seq: number; blocks: PromptBlock[] }
   | { kind: 'message'; key: string; seq: number; text: string; parentId?: string }
   | { kind: 'thought'; key: string; seq: number; text: string; parentId?: string }
-  | { kind: 'tool'; key: string; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; terminalId?: string; terminalOutput?: string; terminalTruncated?: boolean; parentId?: string; subagents?: string[] }
+  | { kind: 'tool'; key: string; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; intent?: string; terminalId?: string; terminalOutput?: string; terminalTruncated?: boolean; parentId?: string; subagents?: string[] }
   | { kind: 'compaction'; key: string; status: ToolStatus; summary: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
   | (PlanEvent & { key: string })
   | { kind: 'terminal'; key: string; termId: string; text: string; truncated: boolean }
@@ -175,12 +175,13 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
           if (ev.content != null) existing.content = ev.content;
           if (ev.rawInput != null) existing.rawInput = ev.rawInput;
           if (ev.toolKind != null) existing.toolKind = ev.toolKind;
+          if (ev.intent != null) existing.intent = ev.intent;
           if (ev.parentId != null) existing.parentId = ev.parentId;
           // Linked subagents accumulate (omp reports workers in progress snapshots).
           if (ev.subagents != null) existing.subagents = [...new Set([...(existing.subagents ?? []), ...ev.subagents])];
           if (ev.terminalId != null) associateTerminal(existing, ev.terminalId);
         } else {
-          const item: Extract<Item, { kind: 'tool' }> = { kind: 'tool', key: `tc${ev.id}`, id: ev.id, title: ev.title, status: ev.status, content: ev.content, rawInput: ev.rawInput, toolKind: ev.toolKind, parentId: ev.parentId, subagents: ev.subagents };
+          const item: Extract<Item, { kind: 'tool' }> = { kind: 'tool', key: `tc${ev.id}`, id: ev.id, title: ev.title, status: ev.status, content: ev.content, rawInput: ev.rawInput, toolKind: ev.toolKind, intent: ev.intent, parentId: ev.parentId, subagents: ev.subagents };
           tools.set(ev.id, item);
           items.push(item);
           if (ev.terminalId != null) associateTerminal(item, ev.terminalId);
@@ -199,6 +200,7 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
           if (ev.title) t.title = ev.title;
           if (ev.rawInput != null) t.rawInput = ev.rawInput;
           if (ev.toolKind != null) t.toolKind = ev.toolKind;
+          if (ev.intent != null) t.intent = ev.intent;
           if (ev.parentId != null) t.parentId = ev.parentId;
           if (ev.subagents != null) t.subagents = [...new Set([...(t.subagents ?? []), ...ev.subagents])];
           if (ev.terminalId != null) associateTerminal(t, ev.terminalId);
@@ -1852,17 +1854,19 @@ function terminalCommand(item: Extract<Item, { kind: 'tool' }>): { text: string;
   return null;
 }
 
-// Claude's Bash tool carries a human-readable rawInput.description. The ACP
-// bridge also reports it as the call's text content until real output arrives,
-// so it would otherwise masquerade as the command's output while pending.
-function terminalDescription(item: Extract<Item, { kind: 'tool' }>): string | null {
+// A human-readable statement of what a tool call is for: Claude's Bash tool
+// carries it as rawInput.description, omp as the call's `_meta.intent` (the
+// daemon's `intent`). Claude's ACP bridge also reports the description as the
+// call's text content until real output arrives, so it would otherwise
+// masquerade as the command's output while pending.
+function toolDescription(item: Extract<Item, { kind: 'tool' }>): string | null {
   for (const source of [item.rawInput, (item.rawInput as { arguments?: unknown } | null)?.arguments]) {
     if (source && typeof source === 'object' && 'description' in source) {
       const desc = (source as { description?: unknown }).description;
       if (typeof desc === 'string' && desc.trim()) return desc.trim();
     }
   }
-  return null;
+  return item.intent?.trim() || null;
 }
 
 // Terminal output is already displayed in a preformatted block. Some ACP
@@ -1897,7 +1901,10 @@ function ToolCard({ item, sessionId, enterClass, subagentActivity }: { item: Ext
   const args = formatArgs(item.rawInput);
   const isExecute = item.toolKind === 'execute';
   const command = isExecute ? terminalCommand(item) : null;
-  const description = command != null ? terminalDescription(item) : null;
+  // A non-command card's title is often the intent itself (omp titles tools by
+  // it), so only show a description that adds something.
+  const toolDesc = toolDescription(item);
+  const description = command != null || toolDesc !== item.title.trim() ? toolDesc : null;
   const rawBody = item.terminalOutput ?? contentBody;
   const body = description != null && rawBody?.trim() === description ? null : rawBody;
   // For a plain execute call, the command *is* the args — showing it again as
@@ -1925,6 +1932,11 @@ function ToolCard({ item, sessionId, enterClass, subagentActivity }: { item: Ext
           <span className="title tool-cmd-title">
             {description != null && <span className="tool-cmd-desc">{description}</span>}
             <span className="tool-cmd-line"><span className="tool-prompt">$</span> {command.text}</span>
+          </span>
+        ) : description != null ? (
+          <span className="title tool-cmd-title">
+            <span className="tool-cmd-desc">{description}</span>
+            <span className="tool-cmd-line">{item.title}</span>
           </span>
         ) : (
           <span className="title">{item.title}</span>

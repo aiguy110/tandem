@@ -1289,6 +1289,25 @@ func (a *Adapter) parentToolCallID(meta json.RawMessage) string {
 // attachParentID adds the normalized parent attribution to an emitted event
 // when one was resolved. Kept separate so every emitting variant opts in with a
 // single line and an empty id never writes a noisy `"parentId":""`.
+// attachToolIntent copies a tool call's `_meta.intent` — a short
+// human-readable statement of what the call is for (omp emits it when intent
+// tracing is on) — onto the event, where the transcript shows it like Claude's
+// Bash rawInput.description.
+func attachToolIntent(ev map[string]any, rawMeta json.RawMessage) {
+	if len(rawMeta) == 0 {
+		return
+	}
+	var meta struct {
+		Intent string `json:"intent"`
+	}
+	if json.Unmarshal(rawMeta, &meta) != nil {
+		return
+	}
+	if intent := strings.TrimSpace(meta.Intent); intent != "" {
+		ev["intent"] = intent
+	}
+}
+
 func attachParentID(ev map[string]any, parentID string) {
 	if parentID != "" {
 		ev["parentId"] = parentID
@@ -1409,6 +1428,7 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		}
 		copyJSONField(ev, "rawInput", u["rawInput"])
 		copyJSONField(ev, "toolKind", u["kind"])
+		attachToolIntent(ev, u["_meta"])
 		a.attachSubagentRefs(ev, u)
 		attachParentID(ev, parentID)
 		a.pushUpdate(note.SessionID, ev)
@@ -1433,6 +1453,7 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		}
 		copyJSONField(ev, "rawInput", u["rawInput"])
 		copyJSONField(ev, "toolKind", u["kind"])
+		attachToolIntent(ev, u["_meta"])
 		a.attachSubagentRefs(ev, u)
 		terminalID := terminalIDFromToolContent(u["content"])
 		a.mu.Lock()

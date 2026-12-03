@@ -945,6 +945,42 @@ func TestParentToolCallMetaAbsentLeavesToolCallFlat(t *testing.T) {
 	}
 }
 
+func TestToolCallMetaIntentSurfacesAsIntent(t *testing.T) {
+	// omp reports the model's intent for a call under _meta.intent; it is
+	// forwarded trimmed on both the call and its updates, and absent otherwise.
+	a := newUpdateAdapter(nil)
+	update := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"bash-1",` +
+		`"title":"$ ls","kind":"execute","status":"in_progress","rawInput":{"command":"ls"},"_meta":{"intent":"  Listing files ","other":1}}}`
+	if err := a.handleUpdate(json.RawMessage(update)); err != nil {
+		t.Fatal(err)
+	}
+	got := waitEvent(t, a, "tool_call", func(m map[string]any) bool { return m["id"] == "bash-1" })
+	if got["intent"] != "Listing files" {
+		t.Fatalf("intent = %#v, want %q (event: %v)", got["intent"], "Listing files", got)
+	}
+
+	refined := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1","_meta":{"intent":"Listing the repo"}}}`
+	if err := a.handleUpdate(json.RawMessage(refined)); err != nil {
+		t.Fatal(err)
+	}
+	got = waitEvent(t, a, "tool_call_update", func(m map[string]any) bool { return m["id"] == "bash-1" })
+	if got["intent"] != "Listing the repo" {
+		t.Fatalf("update intent = %#v, want %q", got["intent"], "Listing the repo")
+	}
+
+	for name, meta := range map[string]string{"no-meta": ``, "blank": `,"_meta":{"intent":"  "}`, "non-string": `,"_meta":{"intent":3}`} {
+		id := "plain-" + name
+		plain := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"` + id + `","title":"Read","status":"in_progress"` + meta + `}}`
+		if err := a.handleUpdate(json.RawMessage(plain)); err != nil {
+			t.Fatal(err)
+		}
+		got := waitEvent(t, a, "tool_call", func(m map[string]any) bool { return m["id"] == id })
+		if _, ok := got["intent"]; ok {
+			t.Fatalf("%s: unexpected intent: %v", name, got)
+		}
+	}
+}
+
 func TestMCPServerMarshalJSONKeepsRequiredArrays(t *testing.T) {
 	http, err := json.Marshal(MCPServer{Name: "mem0", Type: "http", URL: "http://localhost:8081/mcp"})
 	if err != nil {

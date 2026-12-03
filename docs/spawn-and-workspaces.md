@@ -70,7 +70,8 @@ users; there are no agent-specific definitions in daemon code. Oh My Pi (`omp`) 
 launched through its built-in `omp acp` server, which consumes session `mcpServers`
 natively; Tandem installs and version-manages `@oh-my-pi/pi-coding-agent` like the ACP
 bridge packages and runs it on its Bun runtime. Configure its models in `~/.omp/agent`;
-the Terminal launch still expects an `omp` on PATH. User definitions with the same id override their
+the Terminal launch still expects an `omp` on PATH. Its ACP launch sets `PI_INTENT_TRACING=1` so each
+tool call carries the model's short intent (`_meta.intent`), shown above the command in the transcript. User definitions with the same id override their
 fields, and environment-variable launch overrides remain supported for backwards
 compatibility. Copy `config.yml.example` to `~/.tandem/config.yml` to start from a fully
 editable catalog, or keep the home file small and override only selected fields.

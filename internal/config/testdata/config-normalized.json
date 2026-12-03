@@ -73,7 +73,10 @@
         "args": [
           "/fixtures/tandem/runtime/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js",
           "acp"
-        ]
+        ],
+        "env": {
+          "PI_INTENT_TRACING": "1"
+        }
       },
       "terminal": {
         "cmd": "omp",

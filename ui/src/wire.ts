@@ -159,8 +159,8 @@ export type SessionEvent =
   | { kind: 'thought_chunk'; text: string; parentId?: string; startSeq?: number }
   // subagents: ACP ids of the subagent child sessions the call launched or
   // operates on (Summary.subagent.externalId); the transcript links to them.
-  | { kind: 'tool_call'; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; terminalId?: string; parentId?: string; subagents?: string[] }
-  | { kind: 'tool_call_update'; id: string; status?: ToolStatus; content?: unknown; title?: string; rawInput?: unknown; toolKind?: string; terminalId?: string; parentId?: string; subagents?: string[] }
+  | { kind: 'tool_call'; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; intent?: string; terminalId?: string; parentId?: string; subagents?: string[] }
+  | { kind: 'tool_call_update'; id: string; status?: ToolStatus; content?: unknown; title?: string; rawInput?: unknown; toolKind?: string; intent?: string; terminalId?: string; parentId?: string; subagents?: string[] }
   // A message between this session and another session of its ACP subagent
   // tree: a delegation to a child, a child's reply, or agent messaging. `peer`
   // is the other session's ACP id (a child's Summary.subagent.externalId).

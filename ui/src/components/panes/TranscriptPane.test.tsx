@@ -631,6 +631,28 @@ describe('TranscriptPane voice rendering', () => {
     expect(view.getByText('(no output)')).toBeTruthy();
   });
 
+  it('shows a tool call intent as the description, unless it repeats the title', () => {
+    const withTool = agent();
+    withTool.events = [
+      { seq: 1, event: { kind: 'tool_call', id: 'bash-1', title: '$ ls -la', status: 'done', toolKind: 'execute', rawInput: { command: 'ls -la' }, intent: 'Listing files' } },
+      { seq: 2, event: { kind: 'tool_call', id: 'read-1', title: 'Reading config', status: 'done', toolKind: 'read', rawInput: { path: 'a.yml' }, intent: 'Reading config' } },
+      { seq: 3, event: { kind: 'tool_call', id: 'grep-1', title: 'grep TODO', status: 'pending', toolKind: 'search', rawInput: { pattern: 'TODO' } } },
+      { seq: 4, event: { kind: 'tool_call_update', id: 'grep-1', status: 'done', intent: 'Finding TODOs' } },
+    ];
+    withTool.lastSeq = 4;
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': withTool }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
+    }, true);
+
+    const view = render(<TranscriptPane />);
+    const heads = [...view.container.querySelectorAll('.card-head')];
+    expect(heads.map((head) => head.querySelector('.tool-cmd-desc')?.textContent ?? null)).toEqual(['Listing files', null, 'Finding TODOs']);
+    expect(heads[0].querySelector('.tool-cmd-line')?.textContent).toBe('$ ls -la');
+    expect(heads[1].querySelector('.title')?.textContent).toBe('Reading config');
+    expect(heads[2].querySelector('.tool-cmd-line')?.textContent).toBe('grep TODO');
+  });
+
   it('shows arguments for an execute tool whose input is not a command string', () => {
     const withTool = agent();
     const code = 'import bpy\nbpy.ops.mesh.primitive_cube_add()';

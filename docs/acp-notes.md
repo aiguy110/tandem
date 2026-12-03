@@ -121,6 +121,7 @@ directly on the `update` object — they are *not* nested under a `toolCall`/`pl
 | `session_message` to a subagent, on its own stream | that child's `user_message` (the delegation its run opens with) |
 | any other `session_message` the stream's session sent or received | `session_message` `{ direction: out / in, peer: <other ACP session id>, text, messageId? }` |
 | tool call `content` `{ type: "session", sessionId }` (RFD reference), or omp task `rawOutput.details.results/progress[].id` | `subagents: [<child ACP id>…]` on the `tool_call`/`tool_call_update`, announced children only |
+| tool call `_meta.intent` (string; omp with intent tracing, `PI_INTENT_TRACING=1`) | `intent` (trimmed) on the `tool_call`/`tool_call_update`; the transcript shows it as the card's description line like Claude's Bash `rawInput.description` |
 
 ### Context compaction
 

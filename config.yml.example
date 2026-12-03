@@ -79,6 +79,12 @@ agents:
       args:
         - "{runtimeRoot}/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"
         - acp
+      env:
+        # omp disables intent tracing for ACP hosts by default; turn it on so
+        # each tool_call carries the model's short intent as `_meta.intent`,
+        # which the transcript shows above the command like Claude's Bash
+        # description.
+        PI_INTENT_TRACING: "1"
     terminal:
       command: omp
       startArgs: []
