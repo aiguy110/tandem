@@ -49,14 +49,14 @@ type Session struct {
 	// note for an agent an `@repo-agent:` reference just spawned; the prompt
 	// that mentions it consumes the note.
 	spawnedMentions map[string]string
-	active           int
-	adapterUsers     int
-	controlMode      string
-	adapterEpoch     uint64
-	disposeOnce      sync.Once
-	disposeErr       error
-	disposed         bool
-	done             chan struct{}
+	active          int
+	adapterUsers    int
+	controlMode     string
+	adapterEpoch    uint64
+	disposeOnce     sync.Once
+	disposeErr      error
+	disposed        bool
+	done            chan struct{}
 	// lastActivity is when the session last appended an event or started a
 	// turn; the registry hibernates agents that stay idle past a threshold.
 	lastActivity time.Time
