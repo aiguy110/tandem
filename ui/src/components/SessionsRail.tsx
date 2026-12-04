@@ -2,7 +2,6 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { usePresence, useValuePresence } from '../transitions';
-import { usesSoftKeyboard } from '../mobile';
 import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSeverity, railDescendants, sessionForest, subagentChildrenFolded } from '../store';
 import type { NotifSeverity, RailNode } from '../store';
 import type { PendingSpawn, SessionView } from '../store';
@@ -665,21 +664,23 @@ function PendingSpawnRow({ spawn, active, onClick, onDismiss }: { spawn: Pending
           {spawn.error && '⛔ '}
           {spawn.name || 'New session'}
           {spawn.hostId && <span className="session-host-badge">{spawn.hostName || spawn.hostId}</span>}
+          <span className="session-trailing">
+            <span className="session-actions">
+              <button
+                className="delete-btn"
+                title="Dismiss"
+                aria-label={spawn.error ? 'Dismiss failed spawn' : 'Dismiss in-progress spawn'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDismiss();
+                }}
+              >
+                ✕
+              </button>
+            </span>
+          </span>
         </div>
         <div className="ws"><span className="ws-text">{spawn.error ? `Spawn failed · ${spawn.label}` : spawn.phase}</span></div>
-      </div>
-      <div className="session-actions">
-        <button
-          className="delete-btn"
-          title="Dismiss"
-          aria-label={spawn.error ? 'Dismiss failed spawn' : 'Dismiss in-progress spawn'}
-          onClick={(e) => {
-            e.stopPropagation();
-            onDismiss();
-          }}
-        >
-          ✕
-        </button>
       </div>
     </div>
   );
@@ -824,11 +825,6 @@ function SessionRow({
     setEditing(false);
     setRenameError('');
   };
-  // Touch devices have no hover, so keep actions visible on the selected row.
-  // Mouse hover itself is CSS-driven: when deletion moves a different row
-  // under a stationary pointer, :hover is recomputed without needing a new
-  // pointerenter event on that row's React component.
-  const showTouchActions = active && usesSoftKeyboard();
   const beginRename = () => {
     setName(agent.name);
     setRenameError('');
@@ -995,22 +991,6 @@ function SessionRow({
               {displayName}
             </span>
           )}
-          {fold && (
-            <button
-              type="button"
-              className="subagent-fold"
-              aria-expanded={!fold.folded}
-              aria-label={`${fold.folded ? 'Show' : 'Hide'} ${fold.count} ${fold.count === 1 ? 'subagent' : 'subagents'}`}
-              title={fold.folded ? 'Show subagents' : 'Hide subagents'}
-              onClick={(e) => {
-                e.stopPropagation();
-                fold.onToggle();
-              }}
-            >
-              <span className="chevron" aria-hidden="true">›</span>
-              {fold.count}
-            </button>
-          )}
           {agent.hostId && (
             <span className="session-host-badge" title={`Running on ${agent.hostName || agent.hostId}`}>
               {agent.hostName || agent.hostId}
@@ -1030,6 +1010,55 @@ function SessionRow({
           {agent.openAsks > 0 && (
             <span className="session-ask-badge" title={`${agent.openAsks} unanswered ${agent.openAsks === 1 ? 'ask' : 'asks'} from other agents`}>
               ✉ {agent.openAsks}
+            </span>
+          )}
+          {(fold || (!editing && !child)) && (
+            // The far-right cluster: the subagent fold, joined on a hovered or
+            // selected row by the rename/delete actions in one chip. Actions
+            // stay mounted and CSS owns their visibility, so :hover transfers to
+            // a row that animates under a stationary pointer.
+            <span className="session-trailing">
+              {!editing && !child && (
+                <span className="session-actions">
+                  <button
+                    className="rename-btn"
+                    title="Rename session"
+                    aria-label={`Rename ${agent.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      beginRename();
+                    }}
+                  >
+                    ✎
+                  </button>
+                  <button
+                    className="delete-btn"
+                    title="Delete session"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDelete();
+                    }}
+                  >
+                    🗑
+                  </button>
+                </span>
+              )}
+              {fold && (
+                <button
+                  type="button"
+                  className="subagent-fold"
+                  aria-expanded={!fold.folded}
+                  aria-label={`${fold.folded ? 'Show' : 'Hide'} ${fold.count} ${fold.count === 1 ? 'subagent' : 'subagents'}`}
+                  title={fold.folded ? 'Show subagents' : 'Hide subagents'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    fold.onToggle();
+                  }}
+                >
+                  <span className="chevron" aria-hidden="true">›</span>
+                  {fold.count}
+                </button>
+              )}
             </span>
           )}
         </div>
@@ -1052,31 +1081,6 @@ function SessionRow({
           </div>
         )}
       </div>
-      {!editing && !child && (
-      <div className={`session-actions${showTouchActions ? ' touch-visible' : ''}`}>
-        <button
-          className="rename-btn"
-          title="Rename session"
-          aria-label={`Rename ${agent.name}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            beginRename();
-          }}
-        >
-          ✎
-        </button>
-        <button
-          className="delete-btn"
-          title="Delete session"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete();
-          }}
-        >
-          🗑
-        </button>
-      </div>
-      )}
       {contextMenu && (
         <div
           className={`session-context-menu${menuClosing ? ' closing' : ''}`}

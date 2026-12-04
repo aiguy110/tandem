@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { subagentActive, subagentPeer, useStore } from '../../store';
 import { UnifiedDiff } from '../diff/UnifiedDiff';
@@ -532,6 +532,13 @@ function applyQuoteHighlights(container: HTMLElement, links: QuoteLink[]) {
   }
 }
 
+// Whether the document's (non-empty) selection touches `el`.
+function selectionWithin(el: Element | null): boolean {
+  const sel = window.getSelection();
+  if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  return sel.getRangeAt(0).intersectsNode(el);
+}
+
 // Walks up from a Selection's anchorNode to the nearest annotatable row
 // (stamped with data-seq by Row, above). Text nodes aren't Elements, so start
 // from the parent when needed.
@@ -648,13 +655,6 @@ export function TranscriptPane() {
     () => [...transcriptItems].reverse().find((it): it is Extract<Item, { kind: 'message' }> => it.kind === 'message'),
     [transcriptItems],
   );
-  // The actively-streaming message row never offers annotation — its text is
-  // still growing underneath any selection the user made. Only the transcript's
-  // final row can be streaming: once a turn moves on to a tool call, thought, or
-  // the next user prompt, the latest message is complete and commentable.
-  const streamingMessageKey = agent?.status === 'working' && transcriptItems[transcriptItems.length - 1]?.kind === 'message'
-    ? transcriptItems[transcriptItems.length - 1].key
-    : null;
   // Rows animate in only when they arrive while the transcript is already on
   // screen; the first render for an agent (initial load, replay, or switching
   // agents) seeds the set silently so history does not stampede in.
@@ -903,11 +903,8 @@ export function TranscriptPane() {
     }
     const seq = Number(rowEl.dataset.seq);
     const role = rowEl.dataset.role ?? 'assistant';
-    // Never offer annotation on the row still streaming in.
-    if (streamingMessageKey && rowEl.dataset.key === streamingMessageKey) {
-      clearPendingSelection();
-      return;
-    }
+    // A still-streaming message row is commentable too: Row holds its rendered
+    // markdown while the selection is inside it (see `selectionWithin`).
     const rect = sel.getRangeAt(0).getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) {
       clearPendingSelection();
@@ -1336,15 +1333,50 @@ function Row({
   const userFlash = useUpdateFlash(
     item.kind === 'user' ? item.blocks.map((b) => (b.type === 'text' ? b.text : b.type)).join('\u0000') : null,
   );
+  // A streaming message re-renders its markdown on every chunk, which replaces
+  // the row's DOM and collapses any selection in it. Hold the last rendered
+  // HTML while the pointer is pressed in the row or a selection touches it, so
+  // an in-progress reply can be selected and commented on; the row catches up
+  // as soon as the selection clears.
+  const messageText = item.kind === 'message' ? item.text : null;
+  const messageHtml = useMemo(() => (messageText == null ? '' : renderMarkdown(messageText)), [messageText]);
+  const shownHtml = useRef(messageHtml);
+  const pressed = useRef(false);
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  if (shownHtml.current !== messageHtml && !pressed.current && !selectionWithin(sourceRef.current)) shownHtml.current = messageHtml;
+  const held = shownHtml.current !== messageHtml;
+  useEffect(() => {
+    if (!held) return;
+    document.addEventListener('selectionchange', refresh);
+    return () => document.removeEventListener('selectionchange', refresh);
+  }, [held]);
+  const holdWhilePressed = () => {
+    pressed.current = true;
+    const release = () => {
+      pressed.current = false;
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      refresh();
+    };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+  };
   // Re-highlighting unwraps and rebuilds the text nodes under the row, which
-  // would yank an in-progress native selection anchored inside them. The pane
-  // re-renders on every selectionchange, so key the pass on the links' content
-  // rather than the (freshly allocated) array identity.
+  // would yank an in-progress native selection anchored inside them. Every
+  // transcript event rebuilds every item object, so key the pass on the links'
+  // and the row's rendered content rather than on object identity.
   const quoteLinksKey = quoteLinks.map((link) => `${link.targetId}\u0000${link.quote}`).join('\u0001');
+  const highlightSource = item.kind === 'message'
+    ? shownHtml.current
+    : item.kind === 'thought'
+      ? item.text
+      : item.kind === 'user'
+        ? JSON.stringify(item.blocks)
+        : '';
   useLayoutEffect(() => {
     if (sourceRef.current) applyQuoteHighlights(sourceRef.current, quoteLinks);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quoteLinksKey, item]);
+  }, [quoteLinksKey, highlightSource, commands]);
 
   const onSourceClick = (event: React.MouseEvent<HTMLElement>) => {
     const highlight = (event.target as HTMLElement).closest<HTMLElement>('.annotation-quote-highlight');
@@ -1414,12 +1446,13 @@ function Row({
           data-seq={item.seq}
           data-role="assistant"
           data-key={item.key}
+          onPointerDown={holdWhilePressed}
           onClick={(event) => {
             if ((event.target as HTMLElement).closest('.annotation-quote-highlight')) onSourceClick(event);
             else handleCodeCopyClick(event);
           }}
         >
-          <div className="message-content markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }} />
+          <div className="message-content markdown" dangerouslySetInnerHTML={{ __html: shownHtml.current }} />
           <MessageAudio sessionId={sessionId} seq={item.seq} enabled={canRenderAudio} cachedAudio={cachedAudio} renderingAudio={renderingAudio} />
         </div>
       );
