@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within, type RenderResult } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LOCAL_HOST_ID, useStore } from '../store';
 import type { SessionView } from '../store';
 import { SessionsRail } from './SessionsRail';
@@ -289,6 +289,15 @@ describe('SessionsRail linked sessions', () => {
     { id: LOCAL_HOST_ID, name: 'This host', status: 'connected' as const, local: true },
     { id: 'worker', name: 'Worker', status: 'connected' as const, nodeId: 'worker' },
   ];
+  // jsdom has no layout, so no scrollIntoView; picking a peer scrolls to it.
+  const scrollIntoView = vi.fn();
+  beforeEach(() => {
+    scrollIntoView.mockClear();
+    Element.prototype.scrollIntoView = scrollIntoView;
+  });
+  afterEach(() => {
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
 
   it('unlinks a session from its context menu, both directions', async () => {
     const deleteAgentLink = vi.fn().mockResolvedValue({});
@@ -326,6 +335,30 @@ describe('SessionsRail linked sessions', () => {
     expect(list.style.left).toBe('8px');
     fireEvent.click(within(list).getByRole('menuitem', { name: /x/ }));
     expect(focus).toHaveBeenCalledWith('fed~worker~x');
+  });
+
+  it('opens the folded host section of a peer chosen from the list and scrolls to it', () => {
+    localStorage.setItem('tandem.sessionsRail.collapsedHosts', '["worker"]');
+    try {
+      const focus = vi.fn();
+      useStore.setState({
+        sessions: {
+          a: local('a', { linkedFrom: [{ from: { host: 'worker', agent: 'x' } }] }),
+          'fed~worker~x': { ...session(), id: 'fed~worker~x', name: 'x' } as SessionView,
+        },
+        order: ['a', 'fed~worker~x'], hosts, focus, reorderAgent: vi.fn(),
+      });
+      render(<SessionsRail />);
+      expect(screen.queryByRole('button', { name: 'Rename x' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /on other hosts/ }));
+      fireEvent.click(within(document.body.querySelector<HTMLElement>('.link-remote-list')!).getByRole('menuitem', { name: /x/ }));
+      expect(focus).toHaveBeenCalledWith('fed~worker~x');
+      const row = screen.getByRole('button', { name: 'Rename x' }).closest('.session-row');
+      expect(scrollIntoView.mock.contexts).toEqual([row]);
+      expect(localStorage.getItem('tandem.sessionsRail.collapsedHosts')).toBe('[]');
+    } finally {
+      localStorage.removeItem('tandem.sessionsRail.collapsedHosts');
+    }
   });
 });
 

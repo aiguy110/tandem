@@ -176,6 +176,27 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
       tops: new Map([...rowNodes.current].map(([id, node]) => [id, node.getBoundingClientRect().top])),
     };
   };
+  // A peer chosen from a cross-host list is focused and shown in the rail:
+  // its host's section opens if folded, then its row scrolls into view once
+  // that render has mounted it.
+  const [revealId, setRevealId] = useState<string | null>(null);
+  const revealPeer = (id: string) => {
+    focus(id);
+    const host = hostOf(id);
+    setCollapsedHosts((previous) => {
+      if (!previous.has(host)) return previous;
+      const next = new Set(previous);
+      next.delete(host);
+      try { localStorage.setItem(COLLAPSED_HOSTS_KEY, JSON.stringify([...next])); } catch { /* storage unavailable */ }
+      return next;
+    });
+    setRevealId(id);
+  };
+  useLayoutEffect(() => {
+    if (!revealId) return;
+    rowNodes.current.get(revealId)?.scrollIntoView({ block: 'nearest' });
+    setRevealId(null);
+  }, [revealId]);
   // Layout, not paint: the rows have to be displaced before the browser has a
   // chance to show them in their new places. Runs after every render but only
   // does anything when a drop or completed deletion asked for it.
@@ -339,7 +360,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
         .map((peer) => ({ ...peer, name: agents[peer.id].name, host: agents[peer.id].hostName || hostOf(peer.id) })),
       pulse: pulse && counterpart ? { at: pulse.at, remote: hostOf(counterpart) !== host } : undefined,
       onHover: (on) => setHoveredId((previous) => (on ? id : previous === id ? null : previous)),
-      onFocusPeer: (peer) => focus(peer),
+      onFocusPeer: revealPeer,
       // Drop every link into this session and every link out of it.
       onUnlink: async () => {
         const self = addressOf(agents[id], hosts);
