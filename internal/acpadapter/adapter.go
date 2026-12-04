@@ -229,12 +229,14 @@ type Adapter struct {
 var permissionCounter atomic.Uint64
 
 // StartAdapter launches an ACP process and completes initialize plus either
-// session/new or capability-gated session/load before returning.
+// session/new or capability-gated session/load before returning. ctx bounds
+// startup only: callers pass request- or timeout-scoped contexts, so the
+// process lives until Close rather than until ctx ends.
 func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	if cfg.SessionID == "" {
 		return nil, errors.New("acp adapter: agent ID is required")
 	}
-	childCtx, cancel := context.WithCancel(ctx)
+	childCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	transportCfg := cfg.Transport
 	if transportCfg.Dir == "" {
 		transportCfg.Dir = cfg.Cwd

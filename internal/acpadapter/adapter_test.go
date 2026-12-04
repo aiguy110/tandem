@@ -58,13 +58,13 @@ func mockPath(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "testdata", "mock-acp-agent.mjs"))
 }
 
-func startMock(t *testing.T, mutate func(*AdapterConfig)) *Adapter {
+func mockConfig(t *testing.T) AdapterConfig {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is required for the shared ACP mock")
 	}
-	cfg := AdapterConfig{
+	return AdapterConfig{
 		SessionID: "api-1",
 		Cwd:       t.TempDir(),
 		Transport: acp.Config{
@@ -74,6 +74,11 @@ func startMock(t *testing.T, mutate func(*AdapterConfig)) *Adapter {
 			Stderr:  io.Discard,
 		},
 	}
+}
+
+func startMock(t *testing.T, mutate func(*AdapterConfig)) *Adapter {
+	t.Helper()
+	cfg := mockConfig(t)
 	if mutate != nil {
 		mutate(&cfg)
 	}
@@ -85,6 +90,21 @@ func startMock(t *testing.T, mutate func(*AdapterConfig)) *Adapter {
 	}
 	t.Cleanup(func() { _ = a.Close() })
 	return a
+}
+
+// A spawn's context ends when the spawning request returns (`@repo-agent:`
+// cancels its timeout context right after the spawn); the agent must outlive it.
+func TestAdapterOutlivesStartContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	a, err := StartAdapter(ctx, mockConfig(t))
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	if err := a.ctx.Err(); err != nil {
+		t.Fatalf("adapter context ended with its start context: %v", err)
+	}
 }
 
 func TestConfiguredMCPServersAreDeclaredForNewAndLoadedSessions(t *testing.T) {
