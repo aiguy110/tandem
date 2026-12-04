@@ -363,9 +363,11 @@ body.dock-resizing .app { transition: none; }
   background: repeating-linear-gradient(to bottom, var(--link-color) 0 3px, transparent 3px 6px);
 }
 .link-dir {
+  display: inline-flex; gap: 3px; max-width: 16ch; overflow: hidden; white-space: nowrap;
   padding: 0 5px; border: 1px solid var(--link-color); border-radius: 999px;
   color: var(--link-color); font-size: var(--fs-xs); line-height: 1.4;
 }
+.link-dir-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .link-dir.paused { border-style: dashed; opacity: .75; }
 /* Peers on other hosts: a chip that opens into their list. The list is a
    viewport-clamped portal (see RemotePeersChip), so the rail's edge and

@@ -32,8 +32,9 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   gutter line in the group's color through their status dots; the docking is persisted to the
   local daemon's order (remote hosts' order is theirs, so their groups dock at render time
   only), so unlinking leaves members where they are. Dragging any member moves the whole card,
-  and nothing drops inside a card. Hovering a member (on touch: selecting it) highlights its
-  direct peers with direction arrows (dashed when paused) and dims the rest. Peers on other
+  and nothing drops inside a card. Hovering a member (on touch: selecting it) labels each direct
+  peer with an arrow toward or from the hovered session's name (`⇢ name`, `⇠ name`, `⇄ name`;
+  dashed and marked when paused) and dims the rest. Peers on other
   hosts appear as a `⇄N` chip; hovering or tapping it opens a viewport-clamped list whose
   entries focus that peer. The row's context menu (right-click or long-press) has **Unlink**,
   which removes every link to and from the session. A live message pulses the link it crossed
