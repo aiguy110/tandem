@@ -8,6 +8,12 @@ import type { PendingSpawn, SessionView } from '../store';
 import type { AgentWaitingOn, ClosePreview, FederationHost, SessionBuild, SubagentInfo } from '../wire';
 import { addressLabel, formatElapsed } from '../messaging';
 import { usesSoftKeyboard } from '../mobile';
+import { dockOrder, dockedBlock, linkGroups, railHost } from '../linkGroups';
+import type { LinkPeer } from '../linkGroups';
+
+// How long after a message is delivered its link still shows the pulse; a row
+// mounted later (host expanded, rail reopened) must not replay an old one.
+const LINK_PULSE_MS = 1500;
 
 // Badge color per severity, matching the Notifications panel (red > yellow > green).
 const SEVERITY_CLASS: Record<NotifSeverity, string> = {
@@ -50,6 +56,8 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   const toggleCollapsed = useStore((s) => s.toggleSessionsRail);
   const subagentFolds = useStore((s) => s.subagentFolds);
   const toggleSubagentFold = useStore((s) => s.toggleSubagentFold);
+  const linkPulses = useStore((s) => s.linkPulses);
+  const storedOrder = useStore((s) => s.order);
   // Subagent children render under their parent, so only top-level sessions
   // are grouped, counted, and reordered.
   const forest = sessionForest(agents, order);
@@ -65,9 +73,39 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   // as offline, using its last reported name from the session.
   const federationGrouping = hosts.some((host) => !host.local && ['connected', 'accepted', 'offline'].includes(host.status ?? ''))
     || Object.values(agents).some((agent) => !isLocalHost(agent.hostId));
-  const displayedGroups = federationGrouping
+  // Messaging links group top-level sessions; members on one host dock
+  // together in the rail (docs/ui.md "Linked sessions").
+  const { groupOf, peersOf } = linkGroups(agents, hosts);
+  const hostOf = (id: string) => railHost(agents[id]);
+  const displayedGroups = (federationGrouping
     ? groupedAgentRows(rootIds, agents, hosts)
-    : [{ hostId: 'all', label: '', local: true, link: null, ids: rootIds }];
+    : [{ hostId: 'all', label: '', local: true, link: null, ids: rootIds }]
+  ).map((group) => ({ ...group, ids: dockOrder(group.ids, groupOf, hostOf) }));
+  const blockOf = (id: string, ids: string[]) => dockedBlock(id, ids, groupOf, hostOf);
+  // The rail shows each group docked from the moment it forms; persist that
+  // order so unlinking later leaves the members where they are. Only the local
+  // daemon's order is ours to write: a remote host's order arrives in its own
+  // snapshot, so its groups are docked at render time alone. The stored order
+  // is used, not the ranked one, so a member floated up while blocked does
+  // not drag its group up for good.
+  const persistedDock = useRef('');
+  useEffect(() => {
+    const ids = storedOrder.filter((id) => agents[id] && isLocalHost(agents[id].hostId) && !agents[id].parentId && !agents[id].subagent);
+    const docked = dockOrder(ids, groupOf, hostOf);
+    const signature = docked.join('\n');
+    // A refused reorder would otherwise retry on every render.
+    if (signature === ids.join('\n') || signature === persistedDock.current) return;
+    persistedDock.current = signature;
+    for (let i = 1; i < docked.length; i++) {
+      const [previous, id] = [docked[i - 1], docked[i]];
+      if (!groupOf.has(id) || groupOf.get(previous) !== groupOf.get(id)) continue;
+      if (ids.indexOf(id) === ids.indexOf(previous) + 1) continue;
+      ids.splice(ids.indexOf(id), 1);
+      ids.splice(ids.indexOf(previous) + 1, 0, id);
+      reorderAgent(id, previous, true);
+    }
+  });
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [collapsedHosts, setCollapsedHosts] = useState(loadCollapsedHosts);
   const toggleHostCollapsed = (hostId: string) => {
     setCollapsedHosts((previous) => {
@@ -124,10 +162,10 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
     if (node) rowNodes.current.set(id, node);
     else rowNodes.current.delete(id);
   };
-  const captureRowTops = (droppedId: string) => {
+  const captureRowTops = (excluded: string[]) => {
     const tops = new Map<string, number>();
     for (const [id, node] of rowNodes.current) {
-      if (id !== droppedId) tops.set(id, node.getBoundingClientRect().top);
+      if (!excluded.includes(id)) tops.set(id, node.getBoundingClientRect().top);
     }
     rowTops.current = tops;
   };
@@ -237,15 +275,18 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   // promising them with a line is what makes a release look like it was
   // ignored. Reordering is meaningful only within a host group, since the rail
   // re-groups by host on every render and a cross-group move would leave the
-  // card exactly where it was.
+  // card exactly where it was. Linked sessions move as one docked block, and
+  // nothing lands inside another block: a crack within one snaps to its edge.
   const resolveDrop = (targetId: string, after: boolean): { id: string; after: boolean } | null => {
-    if (!draggedId || draggedId === targetId) return null;
+    if (!draggedId) return null;
     const ids = displayedGroups.find((group) => group.ids.includes(targetId))?.ids;
-    if (!ids) return null;
-    const from = ids.indexOf(draggedId);
-    if (from < 0) return null;
-    const insertion = ids.indexOf(targetId) + (after ? 1 : 0);
-    if (insertion === from || insertion === from + 1) return null;
+    if (!ids?.includes(draggedId)) return null;
+    const block = blockOf(draggedId, ids);
+    if (block.includes(targetId)) return null;
+    const target = blockOf(targetId, ids);
+    const insertion = ids.indexOf(after ? target.at(-1)! : target[0]) + (after ? 1 : 0);
+    const from = ids.indexOf(block[0]);
+    if (insertion === from || insertion === from + block.length) return null;
     const below = ids[insertion];
     return below ? { id: below, after: false } : { id: ids[insertion - 1], after: true };
   };
@@ -254,8 +295,49 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   // own group, for the same reason cross-group drops are refused above.
   const dropAtEnd = (): { id: string; after: boolean } | null => {
     if (!draggedId) return null;
-    const lastId = displayedGroups.find((group) => group.ids.includes(draggedId))?.ids.at(-1);
-    return lastId && lastId !== draggedId ? { id: lastId, after: true } : null;
+    const ids = displayedGroups.find((group) => group.ids.includes(draggedId))?.ids;
+    const lastId = ids?.at(-1);
+    return ids && lastId && !blockOf(draggedId, ids).includes(lastId) ? { id: lastId, after: true } : null;
+  };
+
+  const draggedBlock = draggedId ? blockOf(draggedId, displayedGroups.find((group) => group.ids.includes(draggedId))?.ids ?? [draggedId]) : [];
+  // Move the dragged session's whole docked block: its first member to the
+  // drop, then each next member straight after the one before it.
+  const dropBlock = (drop: { id: string; after: boolean } | null) => {
+    if (draggedId && drop) {
+      captureRowTops(draggedBlock);
+      reorderAgent(draggedBlock[0], drop.id, drop.after);
+      for (let i = 1; i < draggedBlock.length; i++) reorderAgent(draggedBlock[i], draggedBlock[i - 1], true);
+      dismissContextMenuAfterReorder(draggedId);
+    }
+    setDraggedId(null);
+    setDropTarget(null);
+  };
+
+  const now = Date.now();
+  // The link decoration of one top-level row docked in `block`.
+  const rowLink = (id: string, block: string[]): RowLink | undefined => {
+    const group = groupOf.get(id);
+    if (!group) return undefined;
+    const host = hostOf(id);
+    const peers = peersOf.get(id) ?? [];
+    const hovered = hoveredId && groupOf.get(hoveredId) === group ? hoveredId : null;
+    const toHovered = hovered && hovered !== id ? peers.find((peer) => peer.id === hovered) : undefined;
+    const pulse = [...linkPulses].reverse().find((entry) => (entry.from === id || entry.to === id) && now - entry.at < LINK_PULSE_MS);
+    const counterpart = pulse && (pulse.from === id ? pulse.to : pulse.from);
+    return {
+      color: group.color,
+      first: block[0] === id,
+      last: block.at(-1) === id,
+      state: !hovered ? null : hovered === id ? 'focus' : toHovered ? 'peer' : 'dim',
+      toHovered: toHovered && { ...toHovered, name: agents[hovered!]?.name ?? '' },
+      remote: peers
+        .filter((peer) => agents[peer.id] && hostOf(peer.id) !== host)
+        .map((peer) => ({ ...peer, name: agents[peer.id].name, host: agents[peer.id].hostName || hostOf(peer.id) })),
+      pulse: pulse && counterpart ? { at: pulse.at, remote: hostOf(counterpart) !== host } : undefined,
+      onHover: (on) => setHoveredId((previous) => (on ? id : previous === id ? null : previous)),
+      onFocusPeer: (peer) => focus(peer),
+    };
   };
 
   const promptForCommitMerge = (id: string) => {
@@ -276,7 +358,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   // A session row followed, unless folded, by its subagent children (each
   // recursively with its own). Children are read-only: no drag, no
   // lifecycle actions.
-  const renderNode = (node: RailNode): ReactElement => {
+  const renderNode = (node: RailNode, link?: RowLink): ReactElement => {
     const id = node.id;
     const agent = agents[id];
     const child = !!(agent.parentId || agent.subagent);
@@ -314,21 +396,13 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
           onHandOff={() => handOffAgent(id)}
           onFork={() => forkSession(id)}
           onRestartHarness={() => restartHarness(id)}
-          dragging={id === draggedId}
+          dragging={draggedBlock.includes(id)}
           dropPosition={dropTarget?.id === id ? (dropTarget.after ? 'after' : 'before') : null}
           dismissContextMenuToken={contextMenuDismissal?.id === id ? contextMenuDismissal.token : 0}
+          link={link}
           onDragStart={() => setDraggedId(id)}
           onDragOver={(after) => setDropTarget(resolveDrop(id, after))}
-          onDrop={(after) => {
-            const drop = resolveDrop(id, after);
-            if (draggedId && drop) {
-              captureRowTops(draggedId);
-              reorderAgent(draggedId, drop.id, drop.after);
-              dismissContextMenuAfterReorder(draggedId);
-            }
-            setDraggedId(null);
-            setDropTarget(null);
-          }}
+          onDrop={(after) => dropBlock(resolveDrop(id, after))}
           onDragEnd={() => {
             setDraggedId(null);
             setDropTarget(null);
@@ -336,7 +410,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
         />
         {node.children.length > 0 && !folded && (
           <div className="session-children" role="group" aria-label={`Subagents of ${agent.name}`}>
-            {node.children.map(renderNode)}
+            {node.children.map((childNode) => renderNode(childNode))}
           </div>
         )}
       </Wrap>
@@ -409,7 +483,23 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
               )}
               {!(federationGrouping && collapsedHosts.has(group.hostId)) && group.ids.map((id) => {
                 const node = nodes.get(id);
-                return node && renderNode(node);
+                if (!node) return null;
+                if (!groupOf.has(id)) return renderNode(node);
+                // The docked block renders once, at its first member, as one card.
+                const block = blockOf(id, group.ids);
+                if (block[0] !== id) return null;
+                return (
+                  <div
+                    key={`link:${id}`}
+                    className={`link-group${block.length > 1 ? ' multi' : ''}`}
+                    style={{ '--link-color': `var(--link-${groupOf.get(id)!.color})` } as CSSProperties}
+                  >
+                    {block.map((member) => {
+                      const memberNode = nodes.get(member);
+                      return memberNode && renderNode(memberNode, rowLink(member, block));
+                    })}
+                  </div>
+                );
               })}
             </section>
           ))}
@@ -423,14 +513,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
             }}
             onDrop={(event) => {
               event.preventDefault();
-              const drop = dropAtEnd();
-              if (draggedId && drop) {
-                captureRowTops(draggedId);
-                reorderAgent(draggedId, drop.id, drop.after);
-                dismissContextMenuAfterReorder(draggedId);
-              }
-              setDraggedId(null);
-              setDropTarget(null);
+              dropBlock(dropAtEnd());
             }}
           />
         </>
@@ -750,6 +833,7 @@ function SessionRow({
   onDragOver,
   onDrop,
   onDragEnd,
+  link,
 }: {
   rowRef: (node: HTMLDivElement | null) => void;
   agent: SessionView;
@@ -773,6 +857,8 @@ function SessionRow({
   onDragOver: (after: boolean) => void;
   onDrop: (after: boolean) => void;
   onDragEnd: () => void;
+  // Messaging-link decoration for a linked top-level session.
+  link?: RowLink;
 }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(agent.name);
@@ -900,7 +986,9 @@ function SessionRow({
   return (
     <div
       ref={rowRef}
-      className={`session-row${child ? ' subagent' : ''}${fold && !fold.folded ? ' expanded' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}`}
+      className={`session-row${child ? ' subagent' : ''}${fold && !fold.folded ? ' expanded' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}${link ? ` linked${link.first ? ' link-first' : ''}${link.last ? ' link-last' : ''}${link.state ? ` link-${link.state}` : ''}${link.toHovered?.paused ? ' link-paused' : ''}` : ''}`}
+      onMouseEnter={link && (() => link.onHover(true))}
+      onMouseLeave={link && (() => link.onHover(false))}
       style={child ? ({ '--rail-depth': Math.max(1, depth) } as CSSProperties) : undefined}
       draggable={!child && !editing && !deleting}
       title={editing || child ? undefined : 'Drag to reorder session'}
@@ -965,6 +1053,7 @@ function SessionRow({
       }}
     >
       <span className={`dot ${agent.status}`} title={agent.status} />
+      {link?.pulse && !link.pulse.remote && <span key={link.pulse.at} className="link-pulse" aria-hidden="true" />}
       <div style={{ minWidth: 0 }}>
         <div className="name">
           {editing ? (
@@ -1016,6 +1105,40 @@ function SessionRow({
           {agent.openAsks > 0 && (
             <span className="session-ask-badge" title={`${agent.openAsks} unanswered ${agent.openAsks === 1 ? 'ask' : 'asks'} from other agents`}>
               ✉ {agent.openAsks}
+            </span>
+          )}
+          {link?.toHovered && (
+            <span
+              className={`link-dir${link.toHovered.paused ? ' paused' : ''}`}
+              title={`${linkDirection(link.toHovered, agent.name, link.toHovered.name)}${link.toHovered.paused ? ' (paused)' : ''}`}
+            >
+              {linkGlyph(link.toHovered)}
+            </span>
+          )}
+          {link && link.remote.length > 0 && (
+            // Peers on other hosts live in their own host's section, so the
+            // row names them here instead of joining their card.
+            <span className="link-remote" onClick={(e) => e.stopPropagation()}>
+              <button type="button" className="link-remote-chip" aria-label={`Linked with ${link.remote.length} ${link.remote.length === 1 ? 'session' : 'sessions'} on other hosts`}>
+                ⇄{link.remote.length}
+                {link.pulse?.remote && <span key={link.pulse.at} className="link-pulse-chip" aria-hidden="true" />}
+              </button>
+              <span className="link-remote-list" role="menu">
+                {link.remote.map((peer) => (
+                  <button
+                    key={peer.id}
+                    type="button"
+                    role="menuitem"
+                    className={peer.paused ? 'paused' : undefined}
+                    title={`${linkDirection(peer, agent.name, peer.name)}${peer.paused ? ' (paused)' : ''}`}
+                    onClick={() => link.onFocusPeer(peer.id)}
+                  >
+                    <span className="link-glyph">{linkGlyph(peer)}</span>
+                    <span className="link-peer-name">{peer.name}</span>
+                    <span className="link-peer-host">{peer.host}</span>
+                  </button>
+                ))}
+              </span>
             </span>
           )}
           {(fold || (!editing && !child)) && (
@@ -1178,6 +1301,35 @@ type SubagentFold = {
   rollupSeverity: NotifSeverity | null;
   onToggle: () => void;
 };
+
+type RowLink = {
+  // Palette slot of the row's link group (`--link-<n>`).
+  color: number;
+  // The row opens / closes its docked card.
+  first: boolean;
+  last: boolean;
+  // Relative to the hovered member of the same group, if any.
+  state: 'focus' | 'peer' | 'dim' | null;
+  // On a peer of the hovered row: which ways the pair may message.
+  toHovered?: LinkPeer & { name: string };
+  remote: (LinkPeer & { name: string; host: string })[];
+  // The latest live message on one of the row's links; `remote` when its
+  // other end is on another host, so the chip pulses instead of the gutter.
+  pulse?: { at: number; remote: boolean };
+  onHover: (on: boolean) => void;
+  onFocusPeer: (id: string) => void;
+};
+
+// Arrows read from the row toward its peer.
+function linkGlyph(peer: LinkPeer): string {
+  if (peer.sends && peer.receives) return '⇄';
+  return peer.sends ? '⇢' : '⇠';
+}
+
+function linkDirection(peer: LinkPeer, self: string, other: string): string {
+  if (peer.sends && peer.receives) return `${self} and ${other} can message each other`;
+  return peer.sends ? `${self} can message ${other}` : `${other} can message ${self}`;
+}
 
 // A subagent's state as shown on its row: its work in progress, or how it
 // last stopped.

@@ -13,7 +13,7 @@ import { browserHub } from './terminal/browserHub';
 import { frontendVersion } from './version';
 import { loadAppearance, saveAppearance, type Appearance } from './appearance';
 import { loadSpawnCache, saveSpawnCache, type DirsStatus, type HostProfiles } from './spawnCache';
-import { controllableHosts, readableHosts, sessionRoute } from './messaging';
+import { controllableHosts, findAgentByAddress, readableHosts, sessionRoute } from './messaging';
 import type {
   SessionStatus,
   SessionSummary,
@@ -22,6 +22,7 @@ import type {
   AgentAddress,
   AgentCatalog,
   AgentLink,
+  AgentLinkPeer,
   AgentLinkInput,
   AgentWaitingOn,
   Annotation,
@@ -278,6 +279,7 @@ export interface SessionView {
   waitingOn: AgentWaitingOn[];
   openAsks: number;
   unlisted?: boolean;
+  linkedFrom?: AgentLinkPeer[];
   // Subagent child sessions: the immediate parent's session ID and the
   // child's ACP state. Children render nested under the parent in the rail.
   parentId?: string;
@@ -436,6 +438,10 @@ export interface StoreState {
   // default (expanded only while the parent or one of its subagents is
   // focused). Persisted in localStorage like the rail's collapsed hosts.
   subagentFolds: Record<string, boolean>;
+  // Recently delivered agent messages between rail sessions, newest last, so
+  // the rail can pulse the link they travelled. Browser-local and live-only:
+  // replayed history never pulses.
+  linkPulses: LinkPulse[];
   approvalsRailCollapsed: boolean;
   // Daemon-owned operational notifications, including self-update actions.
   systemNotifications: SystemNotification[];
@@ -682,6 +688,19 @@ function applyPendingReorders(order: string[]): void {
   pendingReorders = pendingReorders.filter((move) => move.expiresAt > now && !reorderSatisfied(order, move));
   for (const move of pendingReorders) moveInOrder(order, move.id, move.targetId, move.after);
 }
+export interface LinkPulse { from: string; to: string; at: number }
+const MAX_LINK_PULSES = 20;
+// An inbound message counts as live only when it was sent moments ago; older
+// ones are history replayed on (re)subscribe.
+const LINK_PULSE_LIVE_MS = 10_000;
+function linkPulse(st: Pick<StoreState, 'sessions' | 'hosts'>, to: string, event: WireEvent): LinkPulse | null {
+  if (event.kind !== 'agent_message' || event.direction !== 'in') return null;
+  const now = Date.now();
+  if (!(now - Date.parse(event.envelope.sentAt) < LINK_PULSE_LIVE_MS)) return null;
+  const from = findAgentByAddress(st.sessions, st.hosts, event.envelope.from);
+  return from ? { from: from.id, to, at: now } : null;
+}
+
 const pendingSpawnOptions = new Map<string, { resolve: (options: SpawnOptions) => void; reject: (error: Error) => void }>();
 const pendingGitRefs = new Map<string, { resolve: (refs: GitRefInfo[]) => void; reject: (error: Error) => void }>();
 const pendingWorkspaceEntries = new Map<string, { resolve: (entries: WorkspaceEntry[]) => void; reject: (error: Error) => void }>();
@@ -1635,7 +1654,8 @@ export const useStore = create<StoreState>((set, get, api) => {
           }
           const sessions = { ...st.sessions, [sessionId]: next };
           const order = st.order.includes(sessionId) ? st.order : [sessionId, ...st.order];
-          return { sessions, order };
+          const pulse = linkPulse(st, sessionId, event);
+          return pulse ? { sessions, order, linkPulses: [...st.linkPulses.slice(-(MAX_LINK_PULSES - 1)), pulse] } : { sessions, order };
         });
         return;
       }
@@ -1806,6 +1826,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     browserSubAgent: null,
 	sessionsRailCollapsed: isNarrowViewport(),
     subagentFolds: loadSubagentFolds(),
+    linkPulses: [],
     approvalsRailCollapsed: isNarrowViewport(),
     systemNotifications: [],
     mcpServers: null,
@@ -2815,7 +2836,7 @@ function mergeSummary(prev: SessionView | undefined, s: SessionSummary): Session
   // A turn acknowledged in another UI (another browser, or a federation
   // child/parent) is no longer unread here either.
   const turnNotifications = readSeq > base.readSeq ? base.turnNotifications.filter((n) => n.seq > readSeq) : base.turnNotifications;
-  return { ...base, name: s.name, agent: s.agent, hostId: s.hostId, hostName: s.hostName, profile: s.profile, workspace: s.workspace, status: s.status, controlMode: s.controlMode, adapter: s.adapter, canHandoff: s.canHandoff, waitingOn: s.waitingOn ?? [], openAsks: s.openAsks ?? 0, unlisted: s.unlisted, parentId: s.parentId, subagent: s.subagent, build: s.build, readSeq, turnNotifications };
+  return { ...base, name: s.name, agent: s.agent, hostId: s.hostId, hostName: s.hostName, profile: s.profile, workspace: s.workspace, status: s.status, controlMode: s.controlMode, adapter: s.adapter, canHandoff: s.canHandoff, waitingOn: s.waitingOn ?? [], openAsks: s.openAsks ?? 0, unlisted: s.unlisted, linkedFrom: s.linkedFrom, parentId: s.parentId, subagent: s.subagent, build: s.build, readSeq, turnNotifications };
 }
 
 // Fold status/permission side effects of an event into the view (mirrors the

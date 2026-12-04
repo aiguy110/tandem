@@ -206,6 +206,13 @@ type LinksView struct {
 	Card      string `json:"card"`
 }
 
+// LinkPeer is one inbound link as agent summaries carry it: the sender that
+// may message the session, and whether that link is paused.
+type LinkPeer struct {
+	From   Address `json:"from"`
+	Paused bool    `json:"paused,omitempty"`
+}
+
 // State is the host-wide messaging state.
 type State struct {
 	Paused bool `json:"paused"`

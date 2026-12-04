@@ -638,7 +638,10 @@ it causes. `SessionSummary` gains `waitingOn?: { requestId, to: Address, since, 
 and `openAsks?: number`; both are omitted when empty. It also gains `unlisted?: true`, present
 only when the agent is hidden from the messaging directory (`set_agent_listed` with
 `listed: false`); toggling it re-broadcasts agent summaries, so UIs can offer only
-directory-listed agents as `@agent:<host>/<agent>` references.
+directory-listed agents as `@agent:<host>/<agent>` references. `linkedFrom?: { from: Address,
+paused?: true }[]` lists the links granted to the session (each sender allowed to message it);
+any link change re-broadcasts agent summaries, and federation relays them, so the UI can draw
+link groups across hosts.
 
 A directory entry's `ref` is the canonical agent reference `@agent:<host>/<agent>` as the
 answering host names things. Host names are viewer-relative, so a browser composing a

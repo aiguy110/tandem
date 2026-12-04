@@ -63,6 +63,10 @@ export interface AgentAddress {
   agent: string;
   name?: string;
 }
+export interface AgentLinkPeer {
+  from: AgentAddress;
+  paused?: boolean;
+}
 export type AgentMessageKind = 'send' | 'ask' | 'reply' | 'decline' | 'system';
 export interface AgentEnvelope {
   id: string;
@@ -389,6 +393,9 @@ export interface SessionSummary {
   openAsks?: number;
   // Hidden from other agents' directories (and from @agent: completion).
   unlisted?: boolean;
+  // Messaging links granted to this session: each sender that may message it,
+  // and whether the human paused that link. Drives the rail's link groups.
+  linkedFrom?: AgentLinkPeer[];
   // Highest transcript seq a user has acknowledged in any Tandem UI.
   readSeq?: number;
   // Subagent sessions (ACP children, e.g. omp task workers and Claude Agent

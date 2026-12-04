@@ -963,11 +963,17 @@ func TestLinksCRUDAndBroadcast(t *testing.T) {
 	if len(h.linkChanges) != 2 {
 		t.Fatalf("OnLinksChanged calls = %v", h.linkChanges)
 	}
+	if peers := h.svc.LinkedFrom("bob"); len(peers) != 1 || !peers[0].From.Same(from) || !peers[0].Paused {
+		t.Fatalf("LinkedFrom = %+v", peers)
+	}
 	if err := h.svc.DeleteLink("bob", from); err != nil {
 		t.Fatal(err)
 	}
 	if view, _ := h.svc.Links("bob"); len(view.Links) != 0 {
 		t.Fatalf("links after delete = %+v", view)
+	}
+	if peers := h.svc.LinkedFrom("bob"); len(peers) != 0 {
+		t.Fatalf("LinkedFrom after delete = %+v", peers)
 	}
 	if _, err := h.svc.Links("nobody"); err == nil {
 		t.Fatal("links for an unknown session")

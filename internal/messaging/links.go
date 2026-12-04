@@ -114,8 +114,6 @@ func (s *Service) SetListed(sessionID string, listed bool) error {
 	slog.Info("agent directory listing set", "session_id", sessionID, "listed", listed)
 	s.invalidateDirectory()
 	s.linksChanged(sessionID)
-	// Summaries carry "unlisted" so browsers offer only listed agents.
-	s.summaryChanged()
 	return nil
 }
 

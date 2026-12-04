@@ -1279,7 +1279,10 @@ type stubMessaging struct {
 func (m *stubMessaging) SummaryState(id string) ([]messaging.WaitingOn, int) {
 	return []messaging.WaitingOn{{RequestID: "req_1", To: messaging.Address{Host: "h", Agent: "x"}}}, 2
 }
-func (m *stubMessaging) Unlisted(id string) bool  { return true }
+func (m *stubMessaging) Unlisted(id string) bool { return true }
+func (m *stubMessaging) LinkedFrom(id string) []messaging.LinkPeer {
+	return []messaging.LinkPeer{{From: messaging.Address{Host: "h", Agent: "y"}, Paused: true}}
+}
 func (m *stubMessaging) Watch(s *session.Session) { m.watched = append(m.watched, s.ID) }
 func (m *stubMessaging) SessionClosed(id string)  { m.closed = append(m.closed, id) }
 
@@ -1295,7 +1298,8 @@ func TestMessagingHooksDecorateSummariesWatchAndCloseSessions(t *testing.T) {
 		t.Fatalf("watched = %v", hooks.watched)
 	}
 	got := r.Summaries(context.Background())
-	if len(got) != 1 || got[0].OpenAsks != 2 || len(got[0].WaitingOn) != 1 || got[0].WaitingOn[0].RequestID != "req_1" || !got[0].Unlisted {
+	if len(got) != 1 || got[0].OpenAsks != 2 || len(got[0].WaitingOn) != 1 || got[0].WaitingOn[0].RequestID != "req_1" || !got[0].Unlisted ||
+		len(got[0].LinkedFrom) != 1 || got[0].LinkedFrom[0].From.Agent != "y" || !got[0].LinkedFrom[0].Paused {
 		t.Fatalf("summaries = %+v", got)
 	}
 	if r.CWD(s.ID) == "" {

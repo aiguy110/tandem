@@ -26,6 +26,16 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   (`idle · working · ⚠ blocked · error`), name, and workspace. The order stays user-arranged,
   even for blocked and error sessions. Click = focus; drag a row to reorder; the pencil edits the display name without renaming the
   stable agent id, worktree, or branch. Always visible.
+- **Linked sessions.** Top-level sessions joined by messaging links (either direction,
+  transitively) form a group; subagents never count and stay under their parent. A group's
+  members on one host dock into one tinted card at the highest member's position, joined by a
+  gutter line in the group's color through their status dots; the docking is persisted to the
+  local daemon's order (remote hosts' order is theirs, so their groups dock at render time
+  only), so unlinking leaves members where they are. Dragging any member moves the whole card,
+  and nothing drops inside a card. Hovering a member highlights its direct peers with
+  direction arrows (dashed when paused) and dims the rest. Peers on other hosts appear as a
+  `⇄N` chip that opens into a clickable list. A live message pulses the link it crossed
+  (the chip for a cross-host peer); replayed history does not. See `src/linkGroups.ts`.
 - **Center — Focus.** The selected agent, with pane tabs:
   - **Chat** (default) — structured ACP transcript or the agent's resumable CLI, selected
     whose selected tab becomes an ACP/CLI switch, with guarded confirmations around

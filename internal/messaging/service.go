@@ -104,6 +104,7 @@ type Service struct {
 	waiting  map[string][]WaitingOn
 	asks     map[string]int
 	unlisted map[string]bool
+	linked   map[string][]LinkPeer
 
 	lastOutbox atomic.Int64
 	lastPrune  atomic.Int64
@@ -345,6 +346,14 @@ func (s *Service) Unlisted(sessionID string) bool {
 	return s.unlisted[sessionID]
 }
 
+// LinkedFrom returns the senders linked to a session (its inbound links),
+// oldest first. Agent summaries carry them so browsers can draw link groups.
+func (s *Service) LinkedFrom(sessionID string) []LinkPeer {
+	s.sumMu.RLock()
+	defer s.sumMu.RUnlock()
+	return append([]LinkPeer(nil), s.linked[sessionID]...)
+}
+
 // refreshSummary rebuilds the in-memory summary state from the store.
 func (s *Service) refreshSummary() error {
 	reqs, err := s.st.OpenAgentMsgRequests()
@@ -376,8 +385,16 @@ func (s *Service) refreshSummary() error {
 			unlisted[id] = true
 		}
 	}
+	links, err := s.st.AllAgentMsgLinks()
+	if err != nil {
+		return fmt.Errorf("messaging: load links: %w", err)
+	}
+	linked := map[string][]LinkPeer{}
+	for _, l := range links {
+		linked[l.ToSession] = append(linked[l.ToSession], LinkPeer{From: Address{Host: l.FromHost, Agent: l.FromAgent, Name: l.FromName}, Paused: l.Paused})
+	}
 	s.sumMu.Lock()
-	s.waiting, s.asks, s.unlisted = waiting, asks, unlisted
+	s.waiting, s.asks, s.unlisted, s.linked = waiting, asks, unlisted, linked
 	s.sumMu.Unlock()
 	return nil
 }
@@ -393,8 +410,12 @@ func (s *Service) summaryChanged() {
 	}
 }
 
+// linksChanged tells browsers that a session's links, listing or card
+// changed: subscribers get its full link view, and every browser gets fresh
+// summaries, whose linkedFrom draws link groups on the rail.
 func (s *Service) linksChanged(sessionID string) {
 	if s.opts.OnLinksChanged != nil {
 		s.opts.OnLinksChanged(sessionID)
 	}
+	s.summaryChanged()
 }
