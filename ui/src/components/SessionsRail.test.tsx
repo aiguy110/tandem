@@ -1,11 +1,11 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, type RenderResult } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within, type RenderResult } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LOCAL_HOST_ID, useStore } from '../store';
 import type { SessionView } from '../store';
 import { SessionsRail } from './SessionsRail';
 
 // Tests that stub store actions must not leak them into the next test.
-const realActions = { focus: useStore.getState().focus, reorderAgent: useStore.getState().reorderAgent, subagentSendToParent: useStore.getState().subagentSendToParent, restartHarness: useStore.getState().restartHarness };
+const realActions = { focus: useStore.getState().focus, reorderAgent: useStore.getState().reorderAgent, deleteAgentLink: useStore.getState().deleteAgentLink, subagentSendToParent: useStore.getState().subagentSendToParent, restartHarness: useStore.getState().restartHarness };
 
 afterEach(() => {
   cleanup();
@@ -280,6 +280,52 @@ describe('SessionsRail drag-to-reorder indicator', () => {
     expect(rowFor(view, 0).className).toContain('dragging');
     over(rowFor(view, 3), 'bottom', 'drop');
     expect(reorderAgent.mock.calls).toEqual([['a', 'c', true], ['d', 'a', true]]);
+  });
+});
+
+describe('SessionsRail linked sessions', () => {
+  const local = (id: string, extra: Partial<SessionView> = {}) => ({ ...session(), id, name: id, hostId: LOCAL_HOST_ID, hostName: 'This host', ...extra }) as SessionView;
+  const hosts = [
+    { id: LOCAL_HOST_ID, name: 'This host', status: 'connected' as const, local: true },
+    { id: 'worker', name: 'Worker', status: 'connected' as const, nodeId: 'worker' },
+  ];
+
+  it('unlinks a session from its context menu, both directions', async () => {
+    const deleteAgentLink = vi.fn().mockResolvedValue({});
+    useStore.setState({
+      sessions: {
+        a: local('a', { linkedFrom: [{ from: { host: LOCAL_HOST_ID, agent: 'b' } }] }),
+        b: local('b', { linkedFrom: [{ from: { host: LOCAL_HOST_ID, agent: 'a' } }] }),
+      },
+      order: ['a', 'b'], hosts, deleteAgentLink, reorderAgent: vi.fn(),
+    });
+    const view = render(<SessionsRail />);
+    fireEvent.contextMenu(view.container.querySelectorAll('.session-row')[0]!, { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unlink' }));
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Unlink' })).toBeNull());
+    expect(deleteAgentLink.mock.calls).toEqual([
+      ['a', { host: LOCAL_HOST_ID, agent: 'b' }],
+      ['b', expect.objectContaining({ host: LOCAL_HOST_ID, agent: 'a' })],
+    ]);
+  });
+
+  it('lists cross-host peers in a viewport-clamped popover that focuses them', () => {
+    const focus = vi.fn();
+    useStore.setState({
+      sessions: {
+        a: local('a', { linkedFrom: [{ from: { host: 'worker', agent: 'x' } }] }),
+        'fed~worker~x': { ...session(), id: 'fed~worker~x', name: 'x' } as SessionView,
+      },
+      order: ['a', 'fed~worker~x'], hosts, focus, reorderAgent: vi.fn(),
+    });
+    render(<SessionsRail />);
+    const chips = screen.getAllByRole('button', { name: /on other hosts/ });
+    chips[0].getBoundingClientRect = () => ({ left: -40, bottom: 30 }) as DOMRect;
+    fireEvent.click(chips[0]);
+    const list = document.body.querySelector<HTMLElement>('.link-remote-list')!;
+    expect(list.style.left).toBe('8px');
+    fireEvent.click(within(list).getByRole('menuitem', { name: /x/ }));
+    expect(focus).toHaveBeenCalledWith('fed~worker~x');
   });
 });
 
