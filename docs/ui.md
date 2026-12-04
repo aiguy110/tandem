@@ -36,7 +36,8 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   peer with an arrow toward or from the hovered session's name (`⇢ name`, `⇠ name`, `⇄ name`;
   dashed and marked when paused) and dims the rest. Peers on other
   hosts appear as a `⇄N` chip; hovering or tapping it opens a viewport-clamped list whose
-  entries focus that peer. The row's context menu (right-click or long-press) has **Unlink**,
+  entries focus that peer, unfolding its host's section if needed and scrolling the rail to its
+  row. The row's context menu (right-click or long-press) has **Unlink**,
   which removes every link to and from the session. A live message pulses the link it crossed
   (the chip for a cross-host peer); replayed history does not. See `src/linkGroups.ts`.
 - **Center — Focus.** The selected agent, with pane tabs:
