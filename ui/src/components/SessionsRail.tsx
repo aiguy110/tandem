@@ -1121,11 +1121,17 @@ function SessionRow({
             </span>
           )}
           {link?.toHovered && (
+            // Shown only while another row is hovered, so pointing at it to read
+            // a tooltip would move the hover here and remove it. Spell the
+            // direction out instead: the arrow points from this row to the one
+            // named.
             <span
               className={`link-dir${link.toHovered.paused ? ' paused' : ''}`}
-              title={`${linkDirection(link.toHovered, agent.name, link.toHovered.name)}${link.toHovered.paused ? ' (paused)' : ''}`}
+              aria-label={`${linkDirection(link.toHovered, agent.name, link.toHovered.name)}${link.toHovered.paused ? ' (paused)' : ''}`}
             >
               {linkGlyph(link.toHovered)}
+              <span className="link-dir-name">{link.toHovered.name}</span>
+              {link.toHovered.paused && ' · paused'}
             </span>
           )}
           {link && link.remote.length > 0 && <RemotePeersChip link={link} self={agent.name} />}
