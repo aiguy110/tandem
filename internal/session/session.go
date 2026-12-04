@@ -190,6 +190,35 @@ func (s *Session) pump(adapter agentadapter.Adapter, epoch uint64, onExit func()
 		pending, pendingKey, pendingChunks = eventlog.Event{}, "", 0
 		timerC = nil
 	}
+	handle := func(ev eventlog.Event) {
+		s.mu.RLock()
+		current := epoch == s.adapterEpoch
+		s.mu.RUnlock()
+		if !current {
+			return
+		}
+		key, text, chunk := streamChunk(ev)
+		if !chunk {
+			flush()
+			s.emit(ev)
+			return
+		}
+		if pendingKey != "" && pendingKey != key {
+			flush()
+		}
+		if pendingKey == "" {
+			pending, pendingKey, pendingChunks = ev, key, 1
+			if timer == nil {
+				timer = time.NewTimer(chunkInterval)
+			} else {
+				timer.Reset(chunkInterval)
+			}
+			timerC = timer.C
+		} else {
+			pending = mergeStreamChunk(pending, text)
+			pendingChunks++
+		}
+	}
 	for {
 		select {
 		case ev, ok := <-adapter.Events():
@@ -197,33 +226,24 @@ func (s *Session) pump(adapter agentadapter.Adapter, epoch uint64, onExit func()
 				flush()
 				goto stopped
 			}
-			s.mu.RLock()
-			current := epoch == s.adapterEpoch
-			s.mu.RUnlock()
-			if !current {
-				continue
-			}
-			key, text, chunk := streamChunk(ev)
-			if !chunk {
-				flush()
-				s.emit(ev)
-				continue
-			}
-			if pendingKey != "" && pendingKey != key {
-				flush()
-			}
-			if pendingKey == "" {
-				pending, pendingKey, pendingChunks = ev, key, 1
-				if timer == nil {
-					timer = time.NewTimer(chunkInterval)
-				} else {
-					timer.Reset(chunkInterval)
+			handle(ev)
+		case <-adapter.Done():
+			// ACP adapters never close Events; Done is their exit signal. Keep
+			// what the adapter buffered before it stopped.
+			for drained := false; !drained; {
+				select {
+				case ev, ok := <-adapter.Events():
+					if !ok {
+						drained = true
+						break
+					}
+					handle(ev)
+				default:
+					drained = true
 				}
-				timerC = timer.C
-			} else {
-				pending = mergeStreamChunk(pending, text)
-				pendingChunks++
 			}
+			flush()
+			goto stopped
 		case <-timerC:
 			flush()
 		}
@@ -238,10 +258,63 @@ stopped:
 	// the exit hook exists to recover a live handoff, not to resurrect one.
 	current := epoch == s.adapterEpoch && !s.disposed
 	s.mu.RUnlock()
-	if current && onExit != nil {
-		onExit()
+	if !current {
+		return
 	}
+	if onExit != nil {
+		onExit()
+		return
+	}
+	s.adapterExited(adapter, epoch)
 }
+
+// adapterExited handles an agent process that stopped without Tandem closing
+// it (crash, external kill): every deliberate stop bumps the adapter epoch
+// first. A session that can be woken is left dormant, so its next prompt
+// relaunches and resumes the agent instead of failing against a dead process.
+func (s *Session) adapterExited(adapter agentadapter.Adapter, epoch uint64) {
+	s.mu.Lock()
+	if epoch != s.adapterEpoch || s.disposed || s.adapter != adapter {
+		s.mu.Unlock()
+		return
+	}
+	if s.waker == nil || s.controlMode != "transcript" {
+		s.mu.Unlock()
+		slog.Warn("agent process exited unexpectedly; session cannot be relaunched", "session_id", s.ID, "agent", s.Spec.Agent, "control_mode", s.controlMode, "pid", adapter.PID())
+		return
+	}
+	s.adapter = newDormantAdapter(adapter.ExternalSessionID(), adapter.Capabilities())
+	s.adapterEpoch++
+	dormantEpoch := s.adapterEpoch
+	// The dead process's turn, activity and approvals cannot complete.
+	s.active = 0
+	s.approvals = map[string]agentadapter.Approval{}
+	s.approvalHandlers = map[string]func(string) error{}
+	s.mu.Unlock()
+	slog.Warn("agent process exited unexpectedly; left dormant until the next prompt", "session_id", s.ID, "agent", s.Spec.Agent, "pid", adapter.PID(), "external_session_id", adapter.ExternalSessionID())
+	// Daemon shutdown signals every agent alongside the daemon, so their
+	// exits land here before disposal. Hold the transcript notice briefly: a
+	// stopping daemon disposes the session or exits first, and only a real
+	// crash reaches the user.
+	select {
+	case <-time.After(adapterExitNoticeDelay):
+	case <-s.done:
+		return
+	}
+	s.mu.RLock()
+	stillDormant := dormantEpoch == s.adapterEpoch && !s.disposed
+	s.mu.RUnlock()
+	if !stillDormant {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{"kind": "error", "message": "The agent process exited unexpectedly. Your next prompt restarts it."})
+	s.emit(eventlog.Event{Kind: "error", Payload: payload})
+	s.emitStatus(Idle)
+}
+
+// adapterExitNoticeDelay is how long adapterExited waits before reporting a
+// crash, so a daemon shutdown that killed the agent is not reported as one.
+var adapterExitNoticeDelay = 2 * time.Second
 
 // streamChunk identifies chunks that belong to the same rendered block. ACP
 // adapters are free to split text at arbitrary byte boundaries; parentId is
