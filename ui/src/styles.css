@@ -367,6 +367,9 @@ body.dock-resizing .app { transition: none; }
 .session-detail > span { color: var(--text-faint); }
 .session-detail code { min-width: 0; overflow-wrap: anywhere; color: var(--text); font: var(--fs-xs)/1.45 var(--font-mono); }
 .session-detail code.plain { font-family: inherit; font-size: var(--fs-sm); }
+/* A session pinned to an older managed ACP build than new sessions get. */
+.session-build-update { display: grid; gap: 8px; justify-items: start; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); }
+.session-build-update p { margin: 0; color: var(--warn); }
 .dot.idle { background: var(--ok); }
 .dot.working { background: var(--working); box-shadow: 0 0 0 3px var(--working-soft); animation: pulse 2.1s infinite; }
 .dot.blocked { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
@@ -379,6 +382,9 @@ body.dock-resizing .app { transition: none; }
 /* Agent messaging in the rail: an open outbound ask, and unanswered inbound asks. */
 .session-waiting { margin-top: 2px; color: var(--warn); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-ask-badge { padding: 0 5px; border-radius: 9px; background: var(--human-soft); color: var(--human); font-size: var(--fs-xs); font-weight: 600; }
+/* Shown in the focused session's header only, never in the rail. */
+.session-build-badge { flex-shrink: 0; padding: 0 6px; border: 0; border-radius: 9px; background: var(--warn-soft); color: var(--warn); font-family: inherit; font-size: var(--fs-xs); font-weight: 600; line-height: 1.6; white-space: nowrap; cursor: pointer; }
+.session-build-badge:disabled { cursor: progress; opacity: 0.7; }
 /* Host dividers are push-out sticky headers: each group is its own box, so a
    pinned divider is shoved off the top by the next group's divider rather than
    the two stacking up. They pin below the rail head, which is sticky at 0. */

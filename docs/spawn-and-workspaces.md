@@ -303,12 +303,26 @@ Tandem's compatible range. Selecting the newest version updates the adapter;
 selecting any older compatible version installs or rolls back to that exact
 version. Operations acknowledge immediately in the UI while npm work continues.
 
-Installing an update changes the preferred version for new sessions only.
-Every new session persists its exact npm package, version, integrity value,
-and install path in `ResolvedLaunch`; existing and restored sessions therefore
-continue using the version with which they were created. Previous versions are
-retained for durable sessions and version-specific rollback. Custom agent commands
-remain operator-managed and are not queried or changed.
+Installing an update (or re-pinning a tracked fork) changes the build new
+sessions get. Every session persists its exact package, version, integrity
+value, and install path in `ResolvedLaunch`, and its running harness never
+changes underneath it. A session moves onto the current build only when its
+harness starts at a turn boundary:
+
+- **Restart harness** (session context menu, or the details panel) re-resolves
+  the build, interrupting any running turn first.
+- After a daemon restart, a session that was idle when the daemon stopped moves
+  when its harness first starts again. One that was mid-turn (working, or
+  blocked on an approval) keeps its pinned build. If the current build fails to
+  start the session, it falls back to the pinned one.
+
+An open session whose pinned build differs from the current one shows an "old
+build" badge in its header (clicking it restarts the harness onto the current
+build); the rail does not flag it. Its details panel shows both versions and the
+restart action. The check reads only `config.yml` and the lockfile; it never builds,
+installs, or queries npm. Previous versions are retained for durable sessions
+and version-specific rollback. Custom agent commands remain operator-managed and
+are not queried or changed.
 
 The preferred resolutions live in
 `$TANDEM_HOME/runtime/agents.lock.json`. Install and lockfile replacement are

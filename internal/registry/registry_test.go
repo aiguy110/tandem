@@ -29,11 +29,19 @@ type fakeFactory struct {
 	fail     map[string]bool
 	adapters map[string]*regAdapter
 	requests map[string]agentadapter.StartRequest
+	// failEntry makes every launch of this ACP entry point fail.
+	failEntry string
 }
 
 func (f *fakeFactory) Start(_ context.Context, r agentadapter.StartRequest) (agentadapter.Adapter, error) {
 	if f.fail[r.SessionID] {
 		return nil, errors.New("boom")
+	}
+	f.mu.Lock()
+	failEntry := f.failEntry
+	f.mu.Unlock()
+	if failEntry != "" && r.Spec.ResolvedLaunch != nil && r.Spec.ResolvedLaunch.ACP != nil && r.Spec.ResolvedLaunch.ACP.Args[0] == failEntry {
+		return nil, errors.New("boom: cannot start " + failEntry)
 	}
 	a := &regAdapter{events: make(chan eventlog.Event, 16), done: make(chan struct{}), gate: make(chan struct{}, 2), sid: "session-" + r.SessionID}
 	f.mu.Lock()
@@ -841,7 +849,7 @@ func TestRefreshDistributionRepinsWhenTheResolutionMoved(t *testing.T) {
 	oldEntry := filepath.Join(cfg.RuntimeRoot, "agents", "pi", "0.0.31", "node_modules", "pi-acp", "dist", "index.js")
 	spec := piSpecPinnedTo(t.TempDir(), "0.0.31", oldEntry)
 
-	from := r.refreshDistribution(context.Background(), "agent-1", &spec)
+	from := r.refreshDistribution(context.Background(), "agent-1", &spec, "harness_restart")
 	if from != "0.0.31" {
 		t.Fatalf("expected a repin away from 0.0.31, got %q", from)
 	}
@@ -858,7 +866,7 @@ func TestRefreshDistributionIsANoopWhenAlreadyCurrent(t *testing.T) {
 	entry := writePiDist(t, cfg.RuntimeRoot, "0.0.33", nil)
 	spec := piSpecPinnedTo(t.TempDir(), "0.0.33", entry)
 
-	if from := r.refreshDistribution(context.Background(), "agent-1", &spec); from != "" {
+	if from := r.refreshDistribution(context.Background(), "agent-1", &spec, "harness_restart"); from != "" {
 		t.Fatalf("expected no repin, got %q", from)
 	}
 	if got := spec.ResolvedLaunch.ACP.Args[0]; got != entry {
@@ -872,7 +880,7 @@ func TestRefreshDistributionLeavesUnmanagedAndMalformedSpecsAlone(t *testing.T) 
 	custom := existing(t.TempDir())
 	custom.Agent = "some-custom-agent"
 	custom.ResolvedLaunch = &agentadapter.ResolvedLaunch{ACP: &agentadapter.Launch{Cmd: "custom", Args: []string{"serve"}}}
-	if from := r.refreshDistribution(context.Background(), "agent-1", &custom); from != "" {
+	if from := r.refreshDistribution(context.Background(), "agent-1", &custom, "harness_restart"); from != "" {
 		t.Fatalf("unmanaged agent was repinned: %q", from)
 	}
 	if custom.ResolvedLaunch.ACP.Args[0] != "serve" {
@@ -881,7 +889,7 @@ func TestRefreshDistributionLeavesUnmanagedAndMalformedSpecsAlone(t *testing.T) 
 	// A spec with nothing to rewrite must not panic.
 	bare := existing(t.TempDir())
 	bare.Agent = "pi"
-	if from := r.refreshDistribution(context.Background(), "agent-1", &bare); from != "" {
+	if from := r.refreshDistribution(context.Background(), "agent-1", &bare, "harness_restart"); from != "" {
 		t.Fatalf("bare spec was repinned: %q", from)
 	}
 }
@@ -925,21 +933,24 @@ func TestRestartHarnessAdoptsANewDistributionAndPersistsIt(t *testing.T) {
 	}
 }
 
-func TestRestoreKeepsThePinnedDistribution(t *testing.T) {
-	f := &fakeFactory{}
+// restoreBehindNewerPiDist spawns a pi session pinned to 0.0.31, makes 0.0.33
+// the current build, records the status the daemon stopped with, and restores
+// the session into a fresh registry, as a daemon restart would.
+func restoreBehindNewerPiDist(t *testing.T, f *fakeFactory, status string) (restored *Registry, db *store.Store, id, oldEntry, newEntry string) {
+	t.Helper()
 	r, db, cfg := setup(t, f)
-	dir := t.TempDir()
-	oldEntry := filepath.Join(cfg.RuntimeRoot, "agents", "pi", "0.0.31", "node_modules", "pi-acp", "dist", "index.js")
-	s, err := r.Spawn(context.Background(), piSpecPinnedTo(dir, "0.0.31", oldEntry))
+	oldEntry = filepath.Join(cfg.RuntimeRoot, "agents", "pi", "0.0.31", "node_modules", "pi-acp", "dist", "index.js")
+	s, err := r.Spawn(context.Background(), piSpecPinnedTo(t.TempDir(), "0.0.31", oldEntry))
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := s.ID
-	// A newer distribution becomes available while the session is not running.
-	writePiDist(t, cfg.RuntimeRoot, "0.0.33", nil)
+	id = s.ID
+	newEntry = writePiDist(t, cfg.RuntimeRoot, "0.0.33", nil)
 	r.DisposeAll(context.Background())
-
-	restored, err := New(Options{Store: db, Config: cfg, Factory: f, RingCapacity: 2})
+	if err := db.SetStatus(id, status); err != nil {
+		t.Fatal(err)
+	}
+	restored, err = New(Options{Store: db, Config: cfg, Factory: f, RingCapacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -950,16 +961,148 @@ func TestRestoreKeepsThePinnedDistribution(t *testing.T) {
 	f.mu.Lock()
 	delete(f.requests, id)
 	f.mu.Unlock()
-	if err := restored.Get(id).Wake(context.Background()); err != nil {
+	return restored, db, id, oldEntry, newEntry
+}
+
+func wakeAndLaunchedEntry(t *testing.T, r *Registry, f *fakeFactory, id string) string {
+	t.Helper()
+	if err := r.Get(id).Wake(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// Restore must not move a live session onto different code behind the
-	// operator's back; only an explicit harness restart re-resolves.
 	f.mu.Lock()
-	req := f.requests[id]
+	defer f.mu.Unlock()
+	return f.requests[id].Spec.ResolvedLaunch.ACP.Args[0]
+}
+
+func buildOf(t *testing.T, r *Registry, id string) SummaryBuild {
+	t.Helper()
+	for _, summary := range r.Summaries(context.Background()) {
+		if summary.ID == id {
+			if summary.Build == nil {
+				t.Fatalf("summary for %s has no build", id)
+			}
+			return *summary.Build
+		}
+	}
+	t.Fatalf("no summary for %s", id)
+	return SummaryBuild{}
+}
+
+func persistedVersion(t *testing.T, db *store.Store, id string) string {
+	t.Helper()
+	rec, err := db.Session(id)
+	if err != nil || rec == nil {
+		t.Fatalf("session record: %v", err)
+	}
+	var spec agentadapter.Spec
+	if err := json.Unmarshal(rec.Spec, &spec); err != nil {
+		t.Fatal(err)
+	}
+	return spec.ResolvedLaunch.Distribution.Version
+}
+
+// An agent that was idle when the daemon stopped sits at a turn boundary, so
+// its first harness start after the restart moves it onto the current build.
+func TestRestoreMovesIdleAgentOntoTheCurrentBuildWhenItStarts(t *testing.T) {
+	f := &fakeFactory{}
+	r, db, id, _, newEntry := restoreBehindNewerPiDist(t, f, "idle")
+	if got := buildOf(t, r, id); !got.Outdated || !got.UpdatesOnWake || got.Pinned != "0.0.31" || got.Current != "0.0.33" {
+		t.Fatalf("before wake build=%+v, want outdated 0.0.31→0.0.33 updating on wake", got)
+	}
+
+	if got := wakeAndLaunchedEntry(t, r, f, id); got != newEntry {
+		t.Fatalf("woke on %q, want the current build %q", got, newEntry)
+	}
+	if got := persistedVersion(t, db, id); got != "0.0.33" {
+		t.Fatalf("persisted distribution=%q want 0.0.33", got)
+	}
+	if got := buildOf(t, r, id); got.Outdated || got.Pinned != "0.0.33" {
+		t.Fatalf("after wake build=%+v, want current 0.0.33", got)
+	}
+}
+
+// An agent stopped mid-turn keeps the code that started that turn; it is only
+// flagged, and moves when the operator restarts its harness.
+func TestRestoreKeepsBusyAgentOnItsPinnedBuild(t *testing.T) {
+	f := &fakeFactory{}
+	r, db, id, oldEntry, newEntry := restoreBehindNewerPiDist(t, f, "working")
+
+	if got := wakeAndLaunchedEntry(t, r, f, id); got != oldEntry {
+		t.Fatalf("busy agent woke on %q; it must stay pinned to %q", got, oldEntry)
+	}
+	if got := persistedVersion(t, db, id); got != "0.0.31" {
+		t.Fatalf("persisted distribution=%q want 0.0.31", got)
+	}
+	if got := buildOf(t, r, id); !got.Outdated || got.UpdatesOnWake || got.Pinned != "0.0.31" || got.Current != "0.0.33" {
+		t.Fatalf("build=%+v, want flagged outdated without an automatic update", got)
+	}
+
+	if err := r.RestartHarness(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	got := f.requests[id].Spec.ResolvedLaunch.ACP.Args[0]
 	f.mu.Unlock()
-	if got := req.Spec.ResolvedLaunch.ACP.Args[0]; got != oldEntry {
-		t.Fatalf("restore changed the distribution to %q; it must stay pinned to %q", got, oldEntry)
+	if got != newEntry {
+		t.Fatalf("restart launched %q, want %q", got, newEntry)
+	}
+	if got := buildOf(t, r, id); got.Outdated || got.Pinned != "0.0.33" {
+		t.Fatalf("after restart build=%+v, want current 0.0.33", got)
+	}
+}
+
+// The automatic move is unrequested, so a current build that cannot start the
+// session must not fail the prompt that woke it.
+func TestRestoreFallsBackToThePinnedBuildWhenTheCurrentOneFailsToStart(t *testing.T) {
+	f := &fakeFactory{}
+	r, db, id, oldEntry, newEntry := restoreBehindNewerPiDist(t, f, "idle")
+	f.mu.Lock()
+	f.failEntry = newEntry
+	f.mu.Unlock()
+
+	if got := wakeAndLaunchedEntry(t, r, f, id); got != oldEntry {
+		t.Fatalf("woke on %q, want the pinned build %q", got, oldEntry)
+	}
+	if got := persistedVersion(t, db, id); got != "0.0.31" {
+		t.Fatalf("persisted distribution=%q want 0.0.31", got)
+	}
+	if got := buildOf(t, r, id); !got.Outdated || got.Pinned != "0.0.31" {
+		t.Fatalf("build=%+v, want still flagged outdated on 0.0.31", got)
+	}
+}
+
+func TestSummaryFlagsASessionBehindARepinnedFork(t *testing.T) {
+	r, _, cfg := setup(t, &fakeFactory{})
+	const forkConfig = `acpForks:
+  pi:
+    repo: https://github.com/me/pi-acp
+    ref: tandem
+    commit: %s
+    upstreamPackage: pi-acp
+    upstreamVersion: 0.0.33
+`
+	writeFork := func(commit string) {
+		t.Helper()
+		if err := os.WriteFile(config.ConfigFilePath(cfg.Home), []byte(strings.Replace(forkConfig, "%s", commit, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const pinnedCommit = "cda8601c56e2aa0000000000000000000000abcd"
+	writeFork(pinnedCommit)
+	entry := writePiDist(t, cfg.RuntimeRoot, "0.0.33+fork.cda8601c56e2",
+		&runtimeinstall.LockedFork{Repo: "https://github.com/me/pi-acp", Ref: "tandem", Commit: pinnedCommit, UpstreamVersion: "0.0.33"})
+	s, err := r.Spawn(context.Background(), piSpecPinnedTo(t.TempDir(), "0.0.33+fork.cda8601c56e2", entry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := buildOf(t, r, s.ID); got.Outdated || got.Current != "0.0.33+fork.cda8601c56e2" || !got.CurrentInstalled {
+		t.Fatalf("on the pinned commit build=%+v, want current", got)
+	}
+
+	writeFork("67b5fed39334aa0000000000000000000000abcd")
+	got := buildOf(t, r, s.ID)
+	if !got.Outdated || got.Pinned != "0.0.33+fork.cda8601c56e2" || got.Current != "0.0.33+fork.67b5fed39334" || got.CurrentInstalled {
+		t.Fatalf("after re-pin build=%+v, want outdated against the unbuilt 67b5fed39334", got)
 	}
 }
 

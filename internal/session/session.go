@@ -60,6 +60,10 @@ type Session struct {
 	// lastActivity is when the session last appended an event or started a
 	// turn; the registry hibernates agents that stay idle past a threshold.
 	lastActivity time.Time
+	// distribution is the managed ACP build the session's harness runs (or
+	// will run when it next starts). It begins as Spec's pin and moves when
+	// the registry repins the session; Spec itself is never rewritten.
+	distribution *agentadapter.Distribution
 
 	// waker relaunches the agent after it has been left dormant (see
 	// dormant.go); nil for sessions that cannot hibernate. wakeMu serializes
@@ -120,6 +124,21 @@ func (s *Session) SetDisplayName(name string) {
 	s.mu.Unlock()
 }
 
+// Distribution returns the managed ACP build the session is pinned to, nil for
+// an unmanaged or unpinned launch.
+func (s *Session) Distribution() *agentadapter.Distribution {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.distribution
+}
+
+// SetDistribution records that the session's harness now runs d.
+func (s *Session) SetDistribution(d *agentadapter.Distribution) {
+	s.mu.Lock()
+	s.distribution = d
+	s.mu.Unlock()
+}
+
 // QueuedPrompt is a prompt waiting for the active ACP turn to finish. The
 // currently-running prompt is deliberately excluded from this view.
 type QueuedPrompt struct {
@@ -163,6 +182,9 @@ func NewWithStatus(id, name string, spec agentadapter.Spec, adapter agentadapter
 		return nil, errors.New("session: adapter and event log are required")
 	}
 	s := &Session{ID: id, Name: name, Spec: spec, Log: log, adapter: adapter, status: status, controlMode: "transcript", lastActivity: time.Now(), approvals: map[string]agentadapter.Approval{}, approvalHandlers: map[string]func(string) error{}, listeners: map[uint64]func(eventlog.LoggedEvent){}, done: make(chan struct{})}
+	if spec.ResolvedLaunch != nil {
+		s.distribution = spec.ResolvedLaunch.Distribution
+	}
 	if binder, ok := adapter.(agentadapter.EventBinder); ok {
 		binder.BindEventSink(s.append)
 	}

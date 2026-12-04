@@ -2,10 +2,10 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { usePresence, useValuePresence } from '../transitions';
-import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSeverity, railDescendants, sessionForest, subagentChildrenFolded } from '../store';
+import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSeverity, railDescendants, sessionForest, subagentChildrenFolded, buildExplanation } from '../store';
 import type { NotifSeverity, RailNode } from '../store';
 import type { PendingSpawn, SessionView } from '../store';
-import type { AgentWaitingOn, ClosePreview, FederationHost, SubagentInfo } from '../wire';
+import type { AgentWaitingOn, ClosePreview, FederationHost, SessionBuild, SubagentInfo } from '../wire';
 import { addressLabel, formatElapsed } from '../messaging';
 import { usesSoftKeyboard } from '../mobile';
 
@@ -1136,15 +1136,21 @@ function SessionRow({
                 {forking ? 'Forking…' : 'Fork'}
               </button>
             )}
-            <button type="button" role="menuitem" disabled={restartingHarness} onClick={() => {
-              setRestartingHarness(true);
-              setActionError('');
-              void onRestartHarness().then((result) => {
-                if (result.error) setActionError(result.error);
-                else setContextMenu(null);
-              }).finally(() => setRestartingHarness(false));
-            }}>
-              {restartingHarness ? 'Restarting harness…' : 'Restart harness'}
+            <button
+              type="button"
+              role="menuitem"
+              disabled={restartingHarness}
+              title={agent.build?.outdated ? buildExplanation(agent.build) : undefined}
+              onClick={() => {
+                setRestartingHarness(true);
+                setActionError('');
+                void onRestartHarness().then((result) => {
+                  if (result.error) setActionError(result.error);
+                  else setContextMenu(null);
+                }).finally(() => setRestartingHarness(false));
+              }}
+            >
+              {restartingHarness ? 'Restarting harness…' : agent.build?.outdated ? 'Restart on current build' : 'Restart harness'}
             </button>
           </>}
           <button type="button" role="menuitem" onClick={() => openDetails(contextMenu)}>
@@ -1197,6 +1203,39 @@ function WaitingOnLine({ waiting }: { waiting: AgentWaitingOn[] }) {
   return (
     <div className="session-waiting" title={`Waiting on ${names}`}>
       ⏳ waiting on {names} · {formatElapsed(now - since)}
+    </div>
+  );
+}
+
+function buildSummaryText(build: SessionBuild): string {
+  if (build.outdated) return `${build.pinned} → current ${build.current || 'unknown'}`;
+  return build.current ? `${build.pinned} (current)` : build.pinned;
+}
+
+// The outdated-build notice in the details panel, with the action that moves
+// the session: the same harness restart as the rail's context menu.
+function BuildUpdate({ sessionId, build }: { sessionId: string; build: SessionBuild }) {
+  const restartHarness = useStore((s) => s.restartHarness);
+  const [restarting, setRestarting] = useState(false);
+  const [error, setError] = useState('');
+  return (
+    <div className="session-build-update">
+      <p>{buildExplanation(build)}</p>
+      <button
+        type="button"
+        className="btn primary"
+        disabled={restarting}
+        onClick={() => {
+          setRestarting(true);
+          setError('');
+          void restartHarness(sessionId).then((result) => {
+            if (result.error) setError(result.error);
+          }).finally(() => setRestarting(false));
+        }}
+      >
+        {restarting ? 'Restarting harness…' : 'Restart on current build'}
+      </button>
+      {error && <div className="session-rename-error">{error}</div>}
     </div>
   );
 }
@@ -1263,6 +1302,8 @@ function AgentDetails({
         {profile?.id && <Detail label="Profile ID" value={profile.id} mono />}
         {profile?.snapshot && <Detail label="Saved browser profile" value={profile.snapshot} mono />}
         <Detail label="Adapter" value={`${agent.adapter.toUpperCase()}${agent.canHandoff ? ' · CLI handoff available' : ''}`} />
+        {agent.build && <Detail label="Harness build" value={buildSummaryText(agent.build)} mono />}
+        {agent.build?.outdated && <BuildUpdate sessionId={agent.id} build={agent.build} />}
         <Detail label="Workspace" value={ws.kind === 'worktree' ? 'Isolated worktree' : 'Existing directory'} />
         <Detail label="Worktree path" value={ws.cwd} mono />
         <Detail label="Repository root" value={ws.repoPath || 'Unavailable'} mono />

@@ -128,7 +128,9 @@ func writeLock(root string, l Lockfile) error {
 }
 
 // EnsureManaged installs (once) and pins a managed adapter for a newly-created
-// session. Existing sessions already carrying a Distribution never call this.
+// session, or for an existing session the registry is moving onto the current
+// build (an explicit harness restart, or an idle session's first start after a
+// daemon restart).
 func EnsureManaged(ctx context.Context, cfg config.Config, agent string, log io.Writer) (*agentadapter.Distribution, error) {
 	p, ok := agentPins[agent]
 	if !ok {
@@ -184,6 +186,59 @@ func EnsureManaged(ctx context.Context, cfg config.Config, agent string, log io.
 		}
 	}
 	return &agentadapter.Distribution{Source: "npm", Package: locked.Package, Version: locked.Version, Integrity: locked.Integrity, Path: locked.Path}, nil
+}
+
+// CurrentBuild is the managed distribution a new session of an agent would pin
+// right now.
+type CurrentBuild struct {
+	Version string
+	// Installed reports whether that build is already provisioned. False means
+	// moving onto it first builds (a re-pinned fork) or installs it.
+	Installed bool
+}
+
+// Outdated reports whether a session pinned to pinned would run a different
+// build than a new session. A managed launch with no pin at all predates
+// pinning and runs whatever the shared tree holds, so it counts as outdated.
+func (c CurrentBuild) Outdated(pinned *agentadapter.Distribution) bool {
+	return pinned == nil || pinned.Version != c.Version
+}
+
+// CurrentDistribution reports which build EnsureManaged would pin for agent
+// right now, reading only config.yml's fork record and the lockfile: it never
+// contacts the registry, builds, or installs, so it is cheap enough to run for
+// every session summary. ok is false for an unmanaged agent, and for a
+// published agent with no usable lockfile entry, whose version EnsureManaged
+// would pick from the registry.
+//
+// It deliberately does not take installMu: an install holds it for the whole
+// download, and the lockfile is replaced by atomic rename, so a lock-free read
+// always sees a complete file.
+func CurrentDistribution(cfg config.Config, agent string) (current CurrentBuild, ok bool, err error) {
+	p, managed := agentPins[agent]
+	if !managed {
+		return CurrentBuild{}, false, nil
+	}
+	fork, forked, err := ForkFor(cfg, agent)
+	if err != nil {
+		return CurrentBuild{}, false, err
+	}
+	l, err := ReadLock(cfg.RuntimeRoot)
+	if err != nil {
+		return CurrentBuild{}, false, err
+	}
+	locked := l.Agents[agent]
+	if forked {
+		// Mirrors ensureFork: the fork record, not the lockfile, decides.
+		if forkLockCurrent(locked, fork, p.dist) {
+			return CurrentBuild{Version: locked.Version, Installed: true}, true, nil
+		}
+		return CurrentBuild{Version: fork.DistributionVersion()}, true, nil
+	}
+	if locked.Version == "" || !distExists(locked.Path, p.dist) {
+		return CurrentBuild{}, false, nil
+	}
+	return CurrentBuild{Version: locked.Version, Installed: true}, true, nil
 }
 
 func installAt(ctx context.Context, cfg config.Config, bun, root, spec string, log io.Writer) error {

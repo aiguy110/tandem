@@ -18,6 +18,7 @@ import type {
   SessionStatus,
   SessionSummary,
   SubagentInfo,
+  SessionBuild,
   AgentAddress,
   AgentCatalog,
   AgentLink,
@@ -160,6 +161,16 @@ function turnNotificationSeverity(prev: SessionStatus, next: SessionStatus): Not
   return null;
 }
 
+// Why a session's build is outdated and how it moves onto the current one.
+export function buildExplanation(build: SessionBuild): string {
+  const current = build.current || 'the current build';
+  const move = build.updatesOnWake
+    ? `It moves to ${current} by itself when its harness next starts; restart the harness to move now.`
+    : `Restart the harness to move it to ${current} (this interrupts a running turn).`;
+  const install = build.currentInstalled ? '' : ' That build is not installed yet, so moving to it builds or installs it first.';
+  return `Running ${build.pinned}; new sessions get ${current}. ${move}${install}`;
+}
+
 // Aggregate notification state for one agent's tab badge: the count of items
 // living under it (unread turns + pending approvals + browser takeovers) and
 // the highest severity among them, so the badge can be colored red > yellow >
@@ -271,6 +282,8 @@ export interface SessionView {
   // child's ACP state. Children render nested under the parent in the rail.
   parentId?: string;
   subagent?: SubagentInfo;
+  // Managed ACP build pinned vs current (daemon summary); absent when unmanaged.
+  build?: SessionBuild;
   // The agent's slash-command menu (ACP available_commands_update), for the
   // fuzzy-find popup in PromptBar. Empty for pty sessions / until first reported.
   commands: SlashCommand[];
@@ -2802,7 +2815,7 @@ function mergeSummary(prev: SessionView | undefined, s: SessionSummary): Session
   // A turn acknowledged in another UI (another browser, or a federation
   // child/parent) is no longer unread here either.
   const turnNotifications = readSeq > base.readSeq ? base.turnNotifications.filter((n) => n.seq > readSeq) : base.turnNotifications;
-  return { ...base, name: s.name, agent: s.agent, hostId: s.hostId, hostName: s.hostName, profile: s.profile, workspace: s.workspace, status: s.status, controlMode: s.controlMode, adapter: s.adapter, canHandoff: s.canHandoff, waitingOn: s.waitingOn ?? [], openAsks: s.openAsks ?? 0, unlisted: s.unlisted, parentId: s.parentId, subagent: s.subagent, readSeq, turnNotifications };
+  return { ...base, name: s.name, agent: s.agent, hostId: s.hostId, hostName: s.hostName, profile: s.profile, workspace: s.workspace, status: s.status, controlMode: s.controlMode, adapter: s.adapter, canHandoff: s.canHandoff, waitingOn: s.waitingOn ?? [], openAsks: s.openAsks ?? 0, unlisted: s.unlisted, parentId: s.parentId, subagent: s.subagent, build: s.build, readSeq, turnNotifications };
 }
 
 // Fold status/permission side effects of an event into the view (mirrors the

@@ -5,7 +5,7 @@ import type { SessionView } from '../store';
 import { SessionsRail } from './SessionsRail';
 
 // Tests that stub store actions must not leak them into the next test.
-const realActions = { focus: useStore.getState().focus, reorderAgent: useStore.getState().reorderAgent, subagentSendToParent: useStore.getState().subagentSendToParent };
+const realActions = { focus: useStore.getState().focus, reorderAgent: useStore.getState().reorderAgent, subagentSendToParent: useStore.getState().subagentSendToParent, restartHarness: useStore.getState().restartHarness };
 
 afterEach(() => {
   cleanup();
@@ -360,6 +360,27 @@ describe('SessionsRail agent messaging', () => {
     const view = render(<SessionsRail />);
     expect(view.container.querySelector('.session-waiting')).toBeNull();
     expect(view.container.querySelector('.session-ask-badge')).toBeNull();
+  });
+});
+
+describe('SessionsRail harness build', () => {
+  it('moves an outdated build with a harness restart', async () => {
+    const restartHarness = vi.fn().mockResolvedValue({});
+    const agent = { ...session(), build: { pinned: '19.4.1+fork.cda8601c56e2', current: '19.4.2+fork.67b5fed39334', currentInstalled: true, outdated: true } };
+    useStore.setState({ sessions: { [agent.id]: agent }, order: [agent.id], focusedId: agent.id, restartHarness });
+    const view = render(<SessionsRail />);
+
+    fireEvent.contextMenu(view.container.querySelector('.session-row')!);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Restart on current build' }));
+    await waitFor(() => expect(restartHarness).toHaveBeenCalledWith(agent.id));
+  });
+
+  it('offers a plain restart for a session on the current build', () => {
+    const agent = { ...session(), build: { pinned: '0.0.33', current: '0.0.33', currentInstalled: true } };
+    useStore.setState({ sessions: { [agent.id]: agent }, order: [agent.id], focusedId: agent.id });
+    const view = render(<SessionsRail />);
+    fireEvent.contextMenu(view.container.querySelector('.session-row')!);
+    expect(screen.getByRole('menuitem', { name: 'Restart harness' })).toBeTruthy();
   });
 });
 

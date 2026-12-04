@@ -112,6 +112,10 @@ type Registry struct {
 	// by session ID. restored is closed once the whole restore pass ends.
 	restoring map[string]restoringAgent
 	restored  chan struct{}
+	// repinOnWake marks restored agents that were idle when the daemon last
+	// stopped; their first harness start moves them onto the current managed
+	// build (see planRestoreRepin). Guarded by mu.
+	repinOnWake map[string]bool
 	// instMu guards the per-session additional browser instances (loaded
 	// lazily from the event log) and restarted default-browser sources.
 	instMu           sync.Mutex
@@ -200,6 +204,27 @@ type Summary struct {
 	// of its immediate parent and its child-session state (docs/subagents.md).
 	ParentID string           `json:"parentId,omitempty"`
 	Subagent *SubagentSummary `json:"subagent,omitempty"`
+	// Build compares the managed ACP build this session is pinned to with the
+	// one a new session would get; nil for launches Tandem does not manage.
+	Build *SummaryBuild `json:"build,omitempty"`
+}
+
+// SummaryBuild is a session's managed ACP build against the current one.
+type SummaryBuild struct {
+	// Pinned is the version the session's harness runs ("unpinned" for a
+	// managed launch that predates pinning).
+	Pinned string `json:"pinned"`
+	// Current is the version a new session would get; empty when it cannot be
+	// known without consulting the package registry.
+	Current string `json:"current,omitempty"`
+	// CurrentInstalled is false when moving onto Current first has to build or
+	// install it.
+	CurrentInstalled bool `json:"currentInstalled,omitempty"`
+	Outdated         bool `json:"outdated,omitempty"`
+	// UpdatesOnWake is set on an outdated session that will move onto Current
+	// by itself when its harness next starts; any other outdated session moves
+	// only through an explicit harness restart.
+	UpdatesOnWake bool `json:"updatesOnWake,omitempty"`
 }
 
 // MessagingHooks is what the registry needs from agent messaging
@@ -388,7 +413,7 @@ func New(o Options) (*Registry, error) {
 	if cap == 0 {
 		cap = 1000
 	}
-	return &Registry{store: o.Store, config: o.Config, workspace: o.Workspace, factory: o.Factory, browser: o.Browser, ring: cap, sessions: map[string]*session.Session{}, cwds: map[string]string{}, known: known, counter: max, handoffs: map[string]*sync.Mutex{}, restoring: map[string]restoringAgent{}, ranks: ranks, browserInstances: map[string]*browserInstanceList{}, defaultSources: map[string]*browser.Instance{}, browserGrants: map[string][]browser.InstanceGrant{}, onSession: o.OnSession, onAudioPreference: o.OnAudioPreference, onAudioFocus: o.OnAudioFocus, subagents: map[string]*subagentChild{}, subIndex: newSubagentIndex(all), onSubagentsChanged: o.OnSubagentsChanged}, nil
+	return &Registry{store: o.Store, config: o.Config, workspace: o.Workspace, factory: o.Factory, browser: o.Browser, ring: cap, sessions: map[string]*session.Session{}, cwds: map[string]string{}, known: known, counter: max, handoffs: map[string]*sync.Mutex{}, restoring: map[string]restoringAgent{}, repinOnWake: map[string]bool{}, ranks: ranks, browserInstances: map[string]*browserInstanceList{}, defaultSources: map[string]*browser.Instance{}, browserGrants: map[string][]browser.InstanceGrant{}, onSession: o.OnSession, onAudioPreference: o.OnAudioPreference, onAudioFocus: o.OnAudioFocus, subagents: map[string]*subagentChild{}, subIndex: newSubagentIndex(all), onSubagentsChanged: o.OnSubagentsChanged}, nil
 }
 
 // initialRailRanks loads persisted rail positions and places live sessions
@@ -617,17 +642,66 @@ func (r *Registry) Summaries(ctx context.Context) []Summary {
 	}
 	states := r.gitStates(ctx, reqs)
 	out := make([]Summary, 0, len(items)+len(restoring))
+	currents := map[string]*runtimeinstall.CurrentBuild{}
 	for _, item := range items {
 		s := item.s
-		out = append(out, r.summary(s.ID, s.DisplayName(), s.Spec, item.cwd, states[s.ID], s.Status(), len(s.PendingApprovals()), s.ControlMode()))
+		summary := r.summary(s.ID, s.DisplayName(), s.Spec, item.cwd, states[s.ID], s.Status(), len(s.PendingApprovals()), s.ControlMode())
+		summary.Build = r.buildSummary(s.ID, s.Spec, s.Distribution(), currents)
+		out = append(out, summary)
 	}
 	for _, pending := range restoring {
-		out = append(out, r.summary(pending.rec.ID, pending.rec.Name, pending.spec, pending.rec.CWD, states[pending.rec.ID], session.Status(pending.rec.Status), 0, "transcript"))
+		summary := r.summary(pending.rec.ID, pending.rec.Name, pending.spec, pending.rec.CWD, states[pending.rec.ID], session.Status(pending.rec.Status), 0, "transcript")
+		var pinned *agentadapter.Distribution
+		if pending.spec.ResolvedLaunch != nil {
+			pinned = pending.spec.ResolvedLaunch.Distribution
+		}
+		summary.Build = r.buildSummary(pending.rec.ID, pending.spec, pinned, currents)
+		out = append(out, summary)
 	}
 	r.mu.RLock()
 	sort.Slice(out, func(i, j int) bool { return railLess(r.ranks, out[i].ID, out[j].ID) })
 	r.mu.RUnlock()
 	return out
+}
+
+// buildSummary compares a session's pinned managed ACP build with the current
+// one. currents memoizes the current build per agent for one Summaries pass, so
+// a rail of many sessions reads config.yml and the lockfile once per agent.
+func (r *Registry) buildSummary(id string, spec agentadapter.Spec, pinned *agentadapter.Distribution, currents map[string]*runtimeinstall.CurrentBuild) *SummaryBuild {
+	if spec.Adapter != "acp" || spec.Subagent != nil || !managedLaunch(spec) {
+		return nil
+	}
+	current, seen := currents[spec.Agent]
+	if !seen {
+		build, ok, err := runtimeinstall.CurrentDistribution(r.config, spec.Agent)
+		if err != nil {
+			// Summaries are recomputed on every rail refresh; one broken
+			// config.yml would otherwise flood the log.
+			slog.Debug("could not read the current managed ACP build", "agent", spec.Agent, "error", err)
+		}
+		if ok {
+			current = &build
+		}
+		currents[spec.Agent] = current
+	}
+	out := &SummaryBuild{Pinned: distributionVersion(pinned)}
+	if current == nil {
+		return out
+	}
+	out.Current, out.CurrentInstalled, out.Outdated = current.Version, current.Installed, current.Outdated(pinned)
+	if out.Outdated {
+		r.mu.RLock()
+		out.UpdatesOnWake = r.repinOnWake[id]
+		r.mu.RUnlock()
+	}
+	return out
+}
+
+// managedLaunch reports whether spec launches its agent's Tandem-managed ACP
+// package, the only kind of launch a distribution can be repinned under.
+func managedLaunch(spec agentadapter.Spec) bool {
+	return spec.ResolvedLaunch != nil && spec.ResolvedLaunch.ACP != nil &&
+		runtimeinstall.ManagedLaunch(spec.Agent, spec.ResolvedLaunch.ACP.Args)
 }
 
 func (r *Registry) summary(id, name string, spec agentadapter.Spec, cwd string, state workspace.GitState, status session.Status, pendingApprovals int, controlMode string) Summary {
@@ -1334,15 +1408,91 @@ func (r *Registry) waker(id string) session.Waker {
 				resume = ""
 			}
 		}
+		pinned, repinnedFrom := spec, ""
+		if r.takeRepinOnWake(id) {
+			next := cloneSpec(spec)
+			if repinnedFrom = r.refreshDistribution(ctx, id, &next, "wake_after_restore"); repinnedFrom != "" {
+				spec = next
+			}
+		}
 		a, err := r.launch(ctx, rec, &spec, log, agentadapter.StartRequest{ResumeSessionID: resume})
+		if err != nil && repinnedFrom != "" {
+			// Nobody asked for this move, so a current build that cannot
+			// start the session (or load a conversation an older build
+			// wrote) must not fail the prompt that woke it.
+			slog.Warn("current ACP build failed to start a restored agent; falling back to its pinned build",
+				"session_id", id, "agent", spec.Agent, "pinned_version", repinnedFrom,
+				"current_version", distributionVersion(spec.ResolvedLaunch.Distribution), "error", err)
+			spec, repinnedFrom = pinned, ""
+			a, err = r.launch(ctx, rec, &spec, log, agentadapter.StartRequest{ResumeSessionID: resume})
+		}
 		if err != nil {
 			return nil, err
 		}
 		if sid := a.ExternalSessionID(); sid != "" {
 			_ = r.store.SetExternalSessionID(id, sid)
 		}
+		if repinnedFrom != "" {
+			r.mu.RLock()
+			s := r.sessions[id]
+			r.mu.RUnlock()
+			r.recordRepin(id, rec, spec, s)
+		}
 		return a, nil
 	}
+}
+
+// takeRepinOnWake reports and clears whether id's next harness start should
+// move it onto the current managed build.
+func (r *Registry) takeRepinOnWake(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	repin := r.repinOnWake[id]
+	delete(r.repinOnWake, id)
+	return repin
+}
+
+// planRestoreRepin decides whether a restored structured agent moves onto the
+// current managed build when its harness next starts. Restore leaves the agent
+// dormant, so that start is the first process the session has since the daemon
+// restarted: nothing runs that a swap could pull code out from under. Only an
+// agent that was idle when the daemon stopped moves; it sits at a turn
+// boundary, exactly where an explicit harness restart would leave it. An agent
+// stopped mid-turn (working, or blocked on an approval) keeps its pinned build
+// so that turn's continuation runs on the code that started it; its summary
+// flags it as outdated so the operator can restart it deliberately.
+//
+// Every idle agent is marked, not just ones outdated right now, so a fork
+// re-pinned between restore and first use still applies. The repin itself (and
+// any build or install it needs) waits for that first start rather than
+// running during daemon startup.
+func (r *Registry) planRestoreRepin(rec store.Session, spec agentadapter.Spec) {
+	if !managedLaunch(spec) {
+		return
+	}
+	status := session.Status(rec.Status)
+	busy := status == session.Working || status == session.Blocked
+	pinned := spec.ResolvedLaunch.Distribution
+	current, known, err := runtimeinstall.CurrentDistribution(r.config, spec.Agent)
+	if err != nil {
+		slog.Warn("could not read the current managed ACP build for a restored agent", "session_id", rec.ID, "agent", spec.Agent, "error", err)
+	}
+	outdated := known && current.Outdated(pinned)
+	if !busy {
+		r.mu.Lock()
+		r.repinOnWake[rec.ID] = true
+		r.mu.Unlock()
+	}
+	if !outdated {
+		return
+	}
+	attrs := []any{"session_id", rec.ID, "agent", spec.Agent, "status", rec.Status,
+		"pinned_version", distributionVersion(pinned), "current_version", current.Version, "current_installed", current.Installed}
+	if busy {
+		slog.Info("restored busy agent keeps its outdated pinned ACP build", attrs...)
+		return
+	}
+	slog.Info("restored idle agent moves to the current ACP build when its harness next starts", attrs...)
 }
 
 func recoverSessionConfig(log *eventlog.Log) json.RawMessage {
@@ -1480,7 +1630,7 @@ func (r *Registry) persistSessionConfig(s *session.Session, update func(*persist
 	if rec == nil {
 		return fmt.Errorf("no persisted agent: %s", s.ID)
 	}
-	spec := cloneSpec(s.Spec)
+	spec := sessionSpec(s)
 	spec.SessionConfig = rawConfig
 	rec.Spec, err = json.Marshal(spec)
 	if err != nil {
@@ -1613,8 +1763,13 @@ func (r *Registry) restoreOne(ctx context.Context, rec store.Session, workspaceM
 		if err == nil {
 			if spec.Adapter == "acp" {
 				// Structured agents come back dormant and launch on first
-				// use; their transcript replays from the event log.
-				_, err = r.startDormant(ctx, rec, spec)
+				// use; their transcript replays from the event log. Plan the
+				// repin before the session is registered, so whatever wakes
+				// it first already sees the plan.
+				r.planRestoreRepin(rec, spec)
+				if _, err = r.startDormant(ctx, rec, spec); err != nil {
+					r.takeRepinOnWake(rec.ID)
+				}
 			} else {
 				_, err = r.start(ctx, rec, spec, resume)
 			}
@@ -2413,6 +2568,25 @@ func cloneSpec(spec agentadapter.Spec) agentadapter.Spec {
 	return out
 }
 
+// sessionSpec is s.Spec carrying the managed build the session currently runs.
+// A repin moves only the session's recorded distribution (s.Spec is read
+// without synchronization and stays as created), so anything that relaunches or
+// re-persists the session from its in-memory spec must start here, or it would
+// silently move the session back onto its original build.
+func sessionSpec(s *session.Session) agentadapter.Spec {
+	spec := cloneSpec(s.Spec)
+	d := s.Distribution()
+	if d == nil || !managedLaunch(spec) {
+		return spec
+	}
+	if entry, ok := runtimeinstall.EntryPoint(spec.Agent, d); ok {
+		pinned := *d
+		spec.ResolvedLaunch.Distribution = &pinned
+		spec.ResolvedLaunch.ACP.Args[0] = entry
+	}
+	return spec
+}
+
 // canHandoff reports whether an agent can swap to its resumable CLI. It mirrors
 // the preconditions enforced in EnterTerminal so the UI only offers the switch
 // when it will succeed.
@@ -2490,7 +2664,7 @@ func (r *Registry) reloadACP(ctx context.Context, s *session.Session, cwd, exter
 		// this follows a live CLI handoff, so retaining that replay is how the
 		// structured transcript catches up with messages written through the
 		// resumable CLI while ACP was stopped.
-		return r.factory.Start(ctx, agentadapter.StartRequest{SessionID: s.ID, CWD: cwd, ResumeSessionID: externalSessionID, CaptureReplay: true, Spec: s.Spec, Log: s.Log, Subagents: r.newSubagentRouter(s.ID)})
+		return r.factory.Start(ctx, agentadapter.StartRequest{SessionID: s.ID, CWD: cwd, ResumeSessionID: externalSessionID, CaptureReplay: true, Spec: sessionSpec(s), Log: s.Log, Subagents: r.newSubagentRouter(s.ID)})
 	}
 	err := s.SwapAdapter(ctx, startACP, "transcript", nil)
 	if err != nil {
@@ -2528,6 +2702,9 @@ func (r *Registry) RestartHarness(ctx context.Context, id string) error {
 	if rec == nil || rec.ClosedAt != nil {
 		return fmt.Errorf("no such agent: %s", id)
 	}
+	// An explicit restart re-resolves the build itself, superseding any repin
+	// planned for a restored agent's first start.
+	r.takeRepinOnWake(id)
 	// A replacement cannot safely continue an in-flight request. Match the
 	// explicit ACP/CLI handoff behavior: cancel it and clear queued prompts
 	// before the old process exits.
@@ -2540,7 +2717,7 @@ func (r *Registry) RestartHarness(ctx context.Context, id string) error {
 		}
 	}
 
-	spec := cloneSpec(s.Spec)
+	spec := sessionSpec(s)
 	resume := ""
 	repinnedFrom := ""
 	if spec.Adapter == "acp" {
@@ -2550,7 +2727,7 @@ func (r *Registry) RestartHarness(ctx context.Context, id string) error {
 		if resume == "" {
 			resume = s.ExternalSessionID()
 		}
-		repinnedFrom = r.refreshDistribution(ctx, id, &spec)
+		repinnedFrom = r.refreshDistribution(ctx, id, &spec, "harness_restart")
 	} else if spec.ResolvedLaunch != nil && spec.ResolvedLaunch.Terminal != nil {
 		// StartArgs may contain an old expansion. Rebuild them for this process;
 		// prefer the resume command when the agent exposes one.
@@ -2576,40 +2753,49 @@ func (r *Registry) RestartHarness(ctx context.Context, id string) error {
 	if sid := s.ExternalSessionID(); sid != "" {
 		_ = r.store.SetExternalSessionID(id, sid)
 	}
-	// Persist the new pin only once the replacement has actually started, so a
+	// Record the new pin only once the replacement has actually started, so a
 	// distribution that fails to launch is not recorded as this session's.
 	if repinnedFrom != "" {
-		raw, marshalErr := json.Marshal(spec)
-		if marshalErr != nil {
-			slog.Error("could not record repinned ACP distribution", "session", id, "error", marshalErr)
-		} else {
-			rec.Spec = raw
-			if err := r.store.UpsertSession(*rec); err != nil {
-				// The restart succeeded and the session is running the new
-				// distribution; only the record is stale, and the next restart
-				// re-resolves it again.
-				slog.Error("could not persist repinned ACP distribution", "session", id, "error", err)
-			}
-		}
+		r.recordRepin(id, rec, spec, s)
 	}
 	return nil
 }
 
-// refreshDistribution re-resolves a managed ACP distribution during a harness
-// restart, updating spec in place and returning the version it moved away from
-// (empty when nothing changed).
+// recordRepin persists a session's moved distribution and reports it on the
+// live session. A failed write is only logged: the harness already runs the new
+// build, and the next restart or wake re-resolves it again.
+func (r *Registry) recordRepin(id string, rec *store.Session, spec agentadapter.Spec, s *session.Session) {
+	if s != nil {
+		s.SetDistribution(spec.ResolvedLaunch.Distribution)
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		slog.Error("could not record repinned ACP distribution", "session", id, "error", err)
+		return
+	}
+	rec.Spec = raw
+	if err := r.store.UpsertSession(*rec); err != nil {
+		slog.Error("could not persist repinned ACP distribution", "session", id, "error", err)
+	}
+}
+
+// refreshDistribution re-resolves a managed ACP distribution before a harness
+// process starts, updating spec in place and returning the version it moved
+// away from (empty when nothing changed). trigger names the occasion in logs.
 //
-// A restart is an explicit relaunch of the harness, which makes it the right
-// moment to adopt a changed managed distribution — an adapter update the
-// operator selected, or a newly tracked fork. Restore deliberately does not do
-// this: reconnecting to a live session must never silently swap the code running
-// underneath it, which is why the distribution is pinned into the session spec
-// in the first place.
+// A session's distribution is pinned into its spec so the code running
+// underneath it never changes behind its back. It moves only at a harness
+// start, before any process for the session is running, and only when the
+// session sits at a turn boundary: an explicit harness restart (which
+// interrupts any turn first), or the first start of an agent that was idle when
+// the daemon last stopped (see planRestoreRepin). An agent restored mid-turn
+// keeps its pin until the operator restarts it; its summary flags the build as
+// outdated.
 //
-// Provisioning failures are not fatal. Restarting onto the distribution the
-// session already had is far better than refusing to restart because npm or the
-// network is unavailable.
-func (r *Registry) refreshDistribution(ctx context.Context, id string, spec *agentadapter.Spec) string {
+// Provisioning failures are not fatal. Starting on the distribution the session
+// already had is far better than refusing to start because npm or the network
+// is unavailable.
+func (r *Registry) refreshDistribution(ctx context.Context, id string, spec *agentadapter.Spec, trigger string) string {
 	if spec.ResolvedLaunch == nil || spec.ResolvedLaunch.ACP == nil || len(spec.ResolvedLaunch.ACP.Args) == 0 {
 		return ""
 	}
@@ -2621,8 +2807,8 @@ func (r *Registry) refreshDistribution(ctx context.Context, id string, spec *age
 	current := spec.ResolvedLaunch.Distribution
 	next, err := runtimeinstall.EnsureManaged(ctx, r.config, spec.Agent, os.Stderr)
 	if err != nil {
-		slog.Warn("could not re-resolve ACP distribution on harness restart; keeping the pinned one",
-			"session", id, "agent", spec.Agent, "pinned_version", distributionVersion(current), "error", err)
+		slog.Warn("could not re-resolve ACP distribution; keeping the pinned one",
+			"session", id, "agent", spec.Agent, "trigger", trigger, "pinned_version", distributionVersion(current), "error", err)
 		return ""
 	}
 	// Unmanaged agents launch an arbitrary command Tandem does not provision.
@@ -2638,8 +2824,8 @@ func (r *Registry) refreshDistribution(ctx context.Context, id string, spec *age
 		return ""
 	}
 	from := distributionVersion(current)
-	slog.Info("repinning ACP distribution on harness restart",
-		"session", id, "agent", spec.Agent, "from_version", from, "to_version", next.Version,
+	slog.Info("repinning ACP distribution",
+		"session", id, "agent", spec.Agent, "trigger", trigger, "from_version", from, "to_version", next.Version,
 		"to_source", next.Source, "to_path", next.Path)
 	spec.ResolvedLaunch.Distribution = next
 	spec.ResolvedLaunch.ACP.Args[0] = entry
@@ -2743,6 +2929,7 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 	r.read.forget(id)
 	delete(r.cwds, id)
 	delete(r.ranks, id)
+	delete(r.repinOnWake, id)
 	r.mu.Unlock()
 	if r.browser != nil {
 		_ = r.browser.Teardown(ctx, id)

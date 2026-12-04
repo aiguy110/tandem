@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useStore, PANES, agentBlockedOn } from '../store';
+import { useStore, PANES, agentBlockedOn, buildExplanation } from '../store';
 import type { PaneId } from '../store';
 import { ChatPane } from './panes/ChatPane';
 import { ShellPane } from './panes/ShellPane';
@@ -43,12 +43,16 @@ export function FocusArea() {
   const setModal = useStore((s) => s.setModal);
   const [confirm, setConfirm] = useState<null | 'to-cli-busy' | 'to-acp'>(null);
   const [handoffError, setHandoffError] = useState<string | null>(null);
+  const restartHarness = useStore((s) => s.restartHarness);
+  const [restartingBuild, setRestartingBuild] = useState(false);
+  const [buildError, setBuildError] = useState<string | null>(null);
 
   // These were previously local to the mounted ChatPane. Keep the same reset
   // behavior now that the switch lives in the persistent focus header.
   useEffect(() => {
     setConfirm(null);
     setHandoffError(null);
+    setBuildError(null);
   }, [focusedId, pane]);
 
   if (!agent && pendingSpawn) {
@@ -113,6 +117,22 @@ export function FocusArea() {
             {agent.workspace.targetRef ? ` → ${agent.workspace.targetRef.replace(/^refs\/heads\//, '').replace(/^refs\/remotes\//, '')}` : ''}
           </span>
         </span>
+        {agent.build?.outdated && !agent.subagent && (
+          // Only the open session flags an outdated build; the rail stays quiet.
+          <button
+            type="button"
+            className="session-build-badge"
+            disabled={restartingBuild}
+            title={`${buildError ? `${buildError}\n\n` : ''}${buildExplanation(agent.build)}\n\nClick to restart on the current build.`}
+            onClick={() => {
+              setRestartingBuild(true);
+              setBuildError(null);
+              void restartHarness(agent.id).then((r) => r.error && setBuildError(r.error)).finally(() => setRestartingBuild(false));
+            }}
+          >
+            {restartingBuild ? 'restarting…' : buildError ? 'restart failed' : 'old build'}
+          </button>
+        )}
         <div className="tabs">
           <button
             type="button"

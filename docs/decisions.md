@@ -231,7 +231,11 @@ in their native CLI.
 **Managed distributions:** Built-in npm ACP bridges install side-by-side under the Tandem
 runtime root. A lockfile selects the default for new sessions, while every session persists
 its exact distribution in `ResolvedLaunch`. Update notifications can therefore install and
-roll back defaults without silently changing the executable beneath a durable session.
+roll back defaults without silently changing the executable beneath a running session: a
+session moves onto the current build only before a harness process starts, at a turn
+boundary — an explicit harness restart, or the first start after a daemon restart of a
+session that was idle when the daemon stopped. Sessions restored mid-turn keep their pin and
+are flagged as outdated in their session header.
 
 **Deferred:** ACP Registry manifest discovery and custom Git sources. Custom sources must
 still be pinned and provide registry-compatible build and launch metadata.

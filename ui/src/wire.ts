@@ -396,6 +396,21 @@ export interface SessionSummary {
   // namespaced like `id`) and the child's ACP state.
   parentId?: string;
   subagent?: SubagentInfo;
+  // Managed ACP build: absent for launches Tandem does not manage.
+  build?: SessionBuild;
+}
+
+// The managed ACP build a session is pinned to against the one a new session
+// would get. A session moves onto `current` only when its harness restarts;
+// `updatesOnWake` means it will do so by itself on its next start.
+export interface SessionBuild {
+  pinned: string;
+  // Empty when the daemon cannot know it without consulting the registry.
+  current?: string;
+  // False when moving onto `current` first builds or installs it.
+  currentInstalled?: boolean;
+  outdated?: boolean;
+  updatesOnWake?: boolean;
 }
 
 // An ACP subagent child session's daemon-reported state. Capabilities are the

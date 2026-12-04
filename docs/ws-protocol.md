@@ -324,6 +324,17 @@ interface SessionSummary {
     canCancel: boolean;           // accepts interrupt on this child
     canSendToParent: boolean;     // accepts subagent_send_to_parent (omp)
   };
+  // Managed ACP builds only (absent for custom launches and subagents): the version the
+  // session is pinned to against the one a new session would get. Read from config.yml and
+  // the lockfile, never npm. `restart_harness` moves an outdated session onto `current`;
+  // `updatesOnWake` means it will move by itself when its harness next starts.
+  build?: {
+    pinned: string;               // "unpinned" for a managed launch that predates pinning
+    current?: string;             // omitted when unknowable without querying npm
+    currentInstalled?: boolean;   // false: moving onto current builds/installs it first
+    outdated?: boolean;
+    updatesOnWake?: boolean;
+  };
 }
 ```
 
