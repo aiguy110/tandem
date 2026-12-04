@@ -70,6 +70,33 @@ func TestMCPAddHTTPTransport(t *testing.T) {
 	}
 }
 
+func TestMCPAddHTTPHeaders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("TANDEM_HOME", home)
+	var stdout, stderr bytes.Buffer
+	args := []string{"mcp", "add", "-H", "X-Team: core", "--transport", "http", "opentabs", "http://127.0.0.1:9515/mcp", "--header", "Authorization: Bearer abc:def"}
+	if code := Run(args, &stdout, &stderr); code != 0 {
+		t.Fatalf("HTTP mcp add with headers: code=%d stderr=%q", code, stderr.String())
+	}
+	servers, err := config.LoadMCPServers(home, "")
+	got := servers["opentabs"]
+	if err != nil || got.URL != "http://127.0.0.1:9515/mcp" || got.Headers["Authorization"] != "Bearer abc:def" || got.Headers["X-Team"] != "core" || len(got.Headers) != 2 {
+		t.Fatalf("HTTP MCP configuration = %#v, %v", servers, err)
+	}
+
+	for _, bad := range [][]string{
+		{"mcp", "add", "--header", "Authorization: x", "tools", "npx", "server"},
+		{"mcp", "add", "--transport", "http", "--header", "no-colon", "tools", "http://x/mcp"},
+		{"mcp", "add", "--transport", "http", "tools", "http://x/mcp", "extra"},
+		{"mcp", "add", "--transport", "http", "tools", "http://x/mcp", "--header"},
+	} {
+		stderr.Reset()
+		if code := Run(bad, &stdout, &stderr); code != 2 {
+			t.Fatalf("Run(%q) code=%d, want 2; stderr=%q", bad, code, stderr.String())
+		}
+	}
+}
+
 func TestVersionCommand(t *testing.T) {
 	oldVersion, oldCommit, oldBuildTime := buildinfo.Version, buildinfo.Commit, buildinfo.BuildTime
 	t.Cleanup(func() {
