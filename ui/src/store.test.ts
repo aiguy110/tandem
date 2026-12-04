@@ -34,12 +34,13 @@ function annotation(overrides: Partial<Annotation> = {}): Annotation {
 
 afterEach(() => {
 	vi.useRealTimers();
-  useStore.setState({ sessions: {}, order: [], annotations: {}, focusedId: null, pendingSpawns: [], focusedSpawnId: null, pane: 'chat', panesBySession: {}, drafts: {}, systemNotifications: [], hosts: [{ id: LOCAL_HOST_ID, name: 'This host', status: 'connected', local: true }], dirs: [], dirsByHost: {}, dirsStatusByHost: {}, dirsErrorByHost: {}, profilesByHost: {}, agentCatalog: null, agentCatalogByHost: {}, resumeCatalog: null, resumeCatalogByHost: {}, resumePendingHostIds: {}, resumeLoading: false });
+  useStore.setState({ sessions: {}, order: [], annotations: {}, focusedId: null, pendingSpawns: [], focusedSpawnId: null, pane: 'chat', panesBySession: {}, drafts: {}, subagentFolds: {}, systemNotifications: [], hosts: [{ id: LOCAL_HOST_ID, name: 'This host', status: 'connected', local: true }], dirs: [], dirsByHost: {}, dirsStatusByHost: {}, dirsErrorByHost: {}, profilesByHost: {}, agentCatalog: null, agentCatalogByHost: {}, resumeCatalog: null, resumeCatalogByHost: {}, resumePendingHostIds: {}, resumeLoading: false });
   localStorage.removeItem('tandem.agentOrder');
   localStorage.removeItem('tandem.focusedAgent');
   localStorage.removeItem('tandem.agentPanes');
   localStorage.removeItem('tandem.promptDrafts');
   localStorage.removeItem('tandem.spawnCache.v1');
+  localStorage.removeItem('tandem.sessionsRail.subagentFolds');
 });
 
 describe('prompt acknowledgements', () => {
@@ -183,6 +184,35 @@ describe('agent ordering', () => {
     useStore.setState({ order: ['a', 'b'] });
     __testApplyServerMsg({ t: 'agents', sessions: [summary({ id: 'b' }), summary({ id: 'c' }), summary({ id: 'a' })] });
     expect(useStore.getState().order).toEqual(['b', 'c', 'a']);
+  });
+
+  it('projects subagent fields and navigates the nested rail, skipping folded children', () => {
+    const running = { externalId: 'root/1', title: 'Explore', state: 'running' as const, canPrompt: false };
+    __testApplyServerMsg({ t: 'agents', sessions: [
+      summary({ id: 'kid', parentId: 'root', subagent: running }),
+      summary({ id: 'other' }),
+      summary({ id: 'root' }),
+      summary({ id: 'grandkid', parentId: 'kid', subagent: { ...running, externalId: 'root/1/2' } }),
+    ] });
+    expect(useStore.getState().sessions.kid).toMatchObject({ parentId: 'root', subagent: running });
+
+    useStore.setState({ focusedId: 'other' });
+    const walked: (string | null)[] = [];
+    for (let i = 0; i < 4; i++) {
+      useStore.getState().nav(1);
+      walked.push(useStore.getState().focusedId);
+    }
+    expect(walked).toEqual(['root', 'kid', 'grandkid', 'other']);
+
+    // Folding the root hides both descendants from navigation. A focused child
+    // folded out of view steps back onto its parent, or past it.
+    useStore.setState({ focusedId: 'grandkid' });
+    useStore.getState().toggleSubagentFold('root');
+    useStore.getState().nav(-1);
+    expect(useStore.getState().focusedId).toBe('root');
+    useStore.setState({ focusedId: 'grandkid' });
+    useStore.getState().nav(1);
+    expect(useStore.getState().focusedId).toBe('other');
   });
 });
 

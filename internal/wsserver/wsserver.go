@@ -44,6 +44,12 @@ type Backend interface {
 	Spawn(context.Context, agentadapter.Spec) (*session.Session, error)
 	SpawnOptions(context.Context, string, string, []string, string) (registry.SpawnOptions, error)
 	Close(context.Context, string, bool, bool, bool) (bool, error)
+	// SubagentIDs lists the subagent sessions below a session; they close
+	// with it (docs/subagents.md).
+	SubagentIDs(string) []string
+	// SubagentSendToParent hands a subagent session's latest reply (or the
+	// given text) to its parent agent and returns the agent's delivery.
+	SubagentSendToParent(ctx context.Context, sessionID, text string) (string, error)
 	Summaries(context.Context) []registry.Summary
 	ListDirs(context.Context) ([]workspace.RepoInfo, error)
 	ListWorkspaceEntries(context.Context, string, string) ([]registry.WorkspaceEntry, error)
@@ -176,6 +182,12 @@ type HistoryLifecycle interface {
 	Status(string) ([]historyimport.AgentStatus, error)
 }
 
+// HistoryEvents is implemented by a HistoryLifecycle that reports committed
+// index changes, so open Resume palettes can refresh without polling.
+type HistoryEvents interface {
+	Subscribe(func(agent string)) func()
+}
+
 type HostMetrics interface {
 	History(int64, int) ([]store.HostMetric, error)
 }
@@ -190,12 +202,17 @@ type Handler struct {
 	closed                bool
 	unsubscribe           func()
 	unsubscribeFederation func()
+	unsubscribeHistory    func()
 	// remoteNotifications holds each connected host's own notification
 	// snapshot, keyed by host ID. A parent merges these into the list its
 	// browsers see so a host's update prompt is visible — and actionable —
 	// from mission control.
 	remoteNotifications map[string][]notifications.Notification
 	dirs                dirsCache
+	// agentsMu orders session-list snapshots: each is computed and queued
+	// under it, so a list computed earlier can never reach a browser after a
+	// newer one (which briefly dropped just-created sessions from the rail).
+	agentsMu sync.Mutex
 }
 
 func (h *Handler) federationHosts() []federation.Host {
@@ -215,6 +232,21 @@ func (h *Handler) federationHosts() []federation.Host {
 		}
 	}
 	return hosts
+}
+
+// broadcastHistoryUpdated tells every browser an agent's history index
+// changed. A parent relays it with the host ID like other host-wide events.
+func (h *Handler) broadcastHistoryUpdated(agent string) {
+	h.mu.Lock()
+	connections := make([]*connection, 0, len(h.connections))
+	for c := range h.connections {
+		connections = append(connections, c)
+	}
+	h.mu.Unlock()
+	slog.Debug("broadcasting history update", "agent", agent, "connections", len(connections))
+	for _, c := range connections {
+		c.send(map[string]any{"t": "history_updated", "agent": agent})
+	}
 }
 
 // broadcastHosts sends every browser this daemon's current host list.
@@ -242,6 +274,9 @@ func New(opts Options) *Handler {
 	if source, ok := opts.Federation.(FederationEvents); ok {
 		h.unsubscribeFederation = source.Subscribe(h.broadcastFederationEvent)
 	}
+	if source, ok := opts.History.(HistoryEvents); ok {
+		h.unsubscribeHistory = source.Subscribe(h.broadcastHistoryUpdated)
+	}
 	return h
 }
 
@@ -255,6 +290,10 @@ func (h *Handler) Close() {
 	if h.unsubscribeFederation != nil {
 		h.unsubscribeFederation()
 		h.unsubscribeFederation = nil
+	}
+	if h.unsubscribeHistory != nil {
+		h.unsubscribeHistory()
+		h.unsubscribeHistory = nil
 	}
 	h.mu.Lock()
 	h.closed = true
@@ -636,10 +675,11 @@ func (c *connection) run() {
 			// Answered by the reader itself so the link probe measures the link,
 			// not whatever command happens to be running on this connection.
 			c.handle(m)
-		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window":
+		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent":
 			// Each may take seconds to minutes (download a release, relaunch a
-			// harness, walk a worktree) and nothing later on this connection
-			// depends on its completion, so it must not hold up the command queue.
+			// harness, walk a worktree, wait for a parent agent to take a
+			// subagent's result) and nothing later on this connection depends
+			// on its completion, so it must not hold up the command queue.
 			go c.handle(m)
 		default:
 			c.enqueueCommand(m)
@@ -1494,14 +1534,21 @@ func (c *connection) handle(m clientMessage) {
 	case "list_agents":
 		go func() {
 			started := time.Now()
+			c.server.agentsMu.Lock()
 			sessions := c.server.sessionSummaries()
 			c.send(withCorr(map[string]any{"t": "agents", "sessions": sessions, "agents": sessions}, m.CorrID))
+			c.server.agentsMu.Unlock()
 			slog.Info("websocket session listing completed", "connection_id", c.id, "sessions", len(sessions), "elapsed_ms", time.Since(started).Milliseconds())
 		}()
 	case "list_dirs":
 		// Scanning every project root can take seconds; answer off the read
 		// loop so this connection's other commands are not queued behind it.
 		go c.listDirs(m)
+	case "repo_agent_targets":
+		// Answering may scan the project roots; keep it off the read loop.
+		go c.sendRepoAgentTargets(m)
+	case "spawn_repo_agent":
+		c.handleSpawnRepoAgent(m)
 	case "list_workspace_entries":
 		if m.SessionID == "" {
 			c.send(withCorr(map[string]any{"t": "workspace_entries", "error": "sessionId is required"}, m.CorrID))
@@ -1811,6 +1858,16 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		c.commandAck(m, sess.ID)
+	case "subagent_send_to_parent":
+		if _, ok := c.requireSession(m); !ok {
+			return
+		}
+		delivery, err := c.server.opts.Registry.SubagentSendToParent(context.Background(), m.SessionID, m.Text)
+		if err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.send(withCorr(map[string]any{"t": "ack", "sessionId": m.SessionID, "ok": true, "delivery": delivery}, m.CorrID))
 	case "set_mode":
 		sess, ok := c.requireSession(m)
 		if !ok {
@@ -2086,6 +2143,7 @@ func (c *connection) handle(m clientMessage) {
 			deleteWorktree = *m.DeleteWorktree
 		}
 		slog.Info("closing agent", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree, "deinit_submodules", m.DeinitSubmodules)
+		children := c.server.opts.Registry.SubagentIDs(m.SessionID)
 		closed, err := c.server.opts.Registry.Close(context.Background(), m.SessionID, m.Force, deleteWorktree, m.DeinitSubmodules)
 		if err != nil {
 			slog.Warn("close agent failed", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree, "deinit_submodules", m.DeinitSubmodules, "error", err)
@@ -2097,9 +2155,12 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, errors.New("no such agent"))
 			return
 		}
-		slog.Info("agent closed", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree)
+		slog.Info("agent closed", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree, "subagents", len(children))
 		c.server.broadcastClosed(m.SessionID)
-		if c.server.opts.Federation != nil {
+		for _, child := range children {
+			c.server.broadcastClosed(child)
+		}
+		if c.server.opts.Federation != nil || len(children) > 0 {
 			c.server.broadcastAgents()
 		}
 		c.commandAck(m, m.SessionID)
@@ -2388,7 +2449,7 @@ func (c *connection) handle(m clientMessage) {
 var asyncForwards = map[string]bool{
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
 	"list_sessions": true, "search_sessions": true, "history_status": true,
-	"get_messaging_state": true, "list_agent_links": true,
+	"get_messaging_state": true, "list_agent_links": true, "repo_agent_targets": true,
 	"list_system_notifications": true,
 	"list_host_metrics":         true,
 	"list_artifacts":            true,
@@ -2475,7 +2536,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 	}
 	callTimeout := 30 * time.Second
 	switch m.T {
-	case "spawn_agent", "fork_session", "system_notification_action":
+	case "spawn_agent", "spawn_repo_agent", "fork_session", "system_notification_action":
 		// A remote spawn may install the agent runtime before acknowledging.
 		// Notification actions can spawn too (the updater's setup agent) or
 		// download and verify a release, so they get the same budget rather
@@ -2679,6 +2740,11 @@ func (h *Handler) sessionSummaries() []any {
 				continue
 			}
 			agent["id"] = remoteSessionID(host.ID, id)
+			// A subagent's parent lives on the same host; namespace the
+			// link exactly like the id so the UI can nest it.
+			if parentID, _ := agent["parentId"].(string); parentID != "" {
+				agent["parentId"] = remoteSessionID(host.ID, parentID)
+			}
 			agent["hostId"] = host.ID
 			agent["hostName"] = host.Name
 			out = append(out, agent)
@@ -3031,6 +3097,8 @@ func (h *Handler) broadcastAudioPosition(sessionID string, seq, positionMs, upda
 func (h *Handler) BroadcastAgents() { h.broadcastAgents() }
 
 func (h *Handler) broadcastAgents() {
+	h.agentsMu.Lock()
+	defer h.agentsMu.Unlock()
 	sessions := h.sessionSummaries()
 	h.mu.Lock()
 	connections := make([]*connection, 0, len(h.connections))

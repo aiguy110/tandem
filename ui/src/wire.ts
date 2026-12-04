@@ -157,13 +157,19 @@ export type SessionEvent =
   // own seq is the last merged row; it is the block's first row.
   | { kind: 'message_chunk'; text: string; parentId?: string; startSeq?: number }
   | { kind: 'thought_chunk'; text: string; parentId?: string; startSeq?: number }
-  | { kind: 'tool_call'; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; terminalId?: string; parentId?: string }
-  | { kind: 'tool_call_update'; id: string; status?: ToolStatus; content?: unknown; title?: string; rawInput?: unknown; toolKind?: string; terminalId?: string; parentId?: string }
+  // subagents: ACP ids of the subagent child sessions the call launched or
+  // operates on (Summary.subagent.externalId); the transcript links to them.
+  | { kind: 'tool_call'; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; intent?: string; terminalId?: string; parentId?: string; subagents?: string[] }
+  | { kind: 'tool_call_update'; id: string; status?: ToolStatus; content?: unknown; title?: string; rawInput?: unknown; toolKind?: string; intent?: string; terminalId?: string; parentId?: string; subagents?: string[] }
+  // A message between this session and another session of its ACP subagent
+  // tree: a delegation to a child, a child's reply, or agent messaging. `peer`
+  // is the other session's ACP id (a child's Summary.subagent.externalId).
+  | { kind: 'session_message'; direction: 'in' | 'out'; peer: string; text: string; messageId?: string }
   // ACP context compaction (unstable spec). `summary`/`error` follow patch
   // semantics: absent = unchanged, '' = cleared, otherwise a full replacement.
   | { kind: 'compaction'; id: string; status: ToolStatus; summary?: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
   | { kind: 'compaction_summary_chunk'; id: string; text: string }
-  | { kind: 'plan'; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[] }
+  | { kind: 'plan'; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[]; phases?: { name: string; tasks: { content: string; status: 'pending' | 'in_progress' | 'completed' | 'abandoned' }[] }[] }
   | { kind: 'terminal_output'; termId: string; chunk: string; truncated: boolean }
   | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: { optionId: string; name: string }[] }
   | { kind: 'status'; status: SessionStatus }
@@ -385,6 +391,32 @@ export interface SessionSummary {
   unlisted?: boolean;
   // Highest transcript seq a user has acknowledged in any Tandem UI.
   readSeq?: number;
+  // Subagent sessions (ACP children, e.g. omp task workers and Claude Agent
+  // subagents): the immediate parent's Tandem session ID (federation-
+  // namespaced like `id`) and the child's ACP state.
+  parentId?: string;
+  subagent?: SubagentInfo;
+}
+
+// An ACP subagent child session's daemon-reported state. Capabilities are the
+// live agent process's: all false for a child the current process has not
+// (re)announced, e.g. after a daemon restart or idle hibernation. Older
+// daemons omit canCancel/canSendToParent; treat missing as false.
+export interface SubagentInfo {
+  externalId: string;
+  title?: string;
+  description?: string;
+  // ACP work state; requires_action = waiting on a permission or question,
+  // unknown = the agent can no longer observe it.
+  state: 'running' | 'requires_action' | 'idle' | 'unknown';
+  stopReason?: 'end_turn' | 'error' | 'cancelled' | (string & {});
+  // Prompts are accepted (on a running child they steer its current run).
+  canPrompt: boolean;
+  // The child's own run can be stopped (session interrupt on its id).
+  canCancel?: boolean;
+  // subagent_send_to_parent delivers this child's reply (or given text) to
+  // its parent and wakes it.
+  canSendToParent?: boolean;
 }
 
 // A resumable coding-agent session for the Resume picker — either a session
@@ -411,6 +443,9 @@ export interface ResumableSession {
   status?: SessionStatus;
   resumable: boolean;
   historyOnly?: boolean;
+  // The session's repo is under a configured project root or one a Tandem
+  // session has used. Resume ranks untracked sessions lower, never hides them.
+  tracked?: boolean;
   resumeError?: string;
   // Federation-aware catalog/search replies retain where a resumable session
   // lives. Undefined remains the local daemon for old servers.
@@ -441,6 +476,9 @@ export interface SessionSearchHit {
   match: HistoryExcerpt;
   before?: HistoryExcerpt;
   after?: HistoryExcerpt;
+  // Title of the subagent whose transcript matched, when the hit is in a
+  // child of the listed session rather than the session itself.
+  subagent?: string;
 }
 export interface SessionSearchResult {
   session: ResumableSession;
@@ -583,6 +621,14 @@ export interface Profile {
   lastUsedAt: number;
 }
 
+// What an `@repo-agent:` reference may name on one host, with the slugs the
+// daemon resolves (docs/agent-messaging.md).
+export interface RepoAgentTargets {
+  repos: { slug: string; path: string; name: string }[];
+  profiles: { slug: string; profile: Profile }[];
+  recentByProject: Record<string, string[]>;
+}
+
 export interface AgentCatalogEntry {
   id: string;
   name: string;
@@ -677,6 +723,9 @@ export type ClientMsg =
   | { t: 'resize'; sessionId: string; cols: number; rows: number; corrId?: string }
   | { t: 'permission_response'; sessionId: string; reqId: string; optionId: string; corrId?: string }
   | { t: 'interrupt'; sessionId: string; corrId?: string }
+  // Delivers text (or, without it, the child's latest reply) from a subagent
+  // child session to its parent and wakes the parent.
+  | { t: 'subagent_send_to_parent'; sessionId: string; text?: string; corrId?: string }
   | { t: 'set_mode'; sessionId: string; modeId: string; corrId?: string }
   | { t: 'set_config_option'; sessionId: string; configId: string; value: string | boolean; corrId?: string }
   | { t: 'set_audio_enabled'; sessionId: string; enabled: boolean; corrId?: string }
@@ -698,6 +747,7 @@ export type ClientMsg =
   | { t: 'list_snapshots'; hostId?: string; corrId?: string }
   | { t: 'delete_snapshot'; id: string; corrId?: string }
   | { t: 'list_profiles'; project?: string; all?: boolean; hostId?: string; corrId?: string }
+  | { t: 'repo_agent_targets'; hostId?: string; corrId?: string }
   | { t: 'rename_profile'; id: string; name: string; project?: string; corrId?: string }
   | { t: 'forget_profile'; id: string; project: string; hostId?: string; corrId?: string }
   | { t: 'rename_agent'; sessionId: string; name: string; corrId?: string }
@@ -820,9 +870,13 @@ export type ServerMsg =
   | { t: 'spawn_options'; corrId?: string; options?: SpawnOptions; error?: string; hostId?: string }
   | { t: 'snapshots'; corrId?: string; snapshots?: BrowserSnapshot[]; captured?: BrowserSnapshot; error?: string; hostId?: string }
   | { t: 'profiles'; corrId?: string; profiles?: Profile[]; recent?: string[]; recentByProject?: Record<string, string[]>; project?: string; error?: string; hostId?: string }
+  | ({ t: 'repo_agent_targets'; corrId?: string; error?: string; hostId?: string } & Partial<RepoAgentTargets>)
   | { t: 'close_preview'; corrId?: string; preview?: ClosePreview; error?: string }
   | { t: 'diff'; corrId?: string; diff?: WorkspaceDiff; error?: string }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
+  // A host's history index changed (sessions imported or purged); an open
+  // Resume palette re-lists. A parent relays a child host's with its hostId.
+  | { t: 'history_updated'; agent: string; hostId?: string }
   | { t: 'automation'; corrId?: string; jobs?: AutomationJob[]; runs?: AutomationRun[]; error?: string }
   | { t: 'session_search'; corrId?: string; query?: string; results?: SessionSearchResult[]; error?: string }
   | { t: 'browser_frame'; sessionId: string; browserId?: string; dataB64: string; meta: { deviceWidth: number; deviceHeight: number; offsetTop: number; timestamp?: number } }

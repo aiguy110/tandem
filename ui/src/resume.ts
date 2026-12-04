@@ -98,6 +98,8 @@ export function sessionFromLiveAgent(agent: SessionView): ResumableSession {
     live: true,
     status: agent.status,
     resumable: true,
+    // A running agent is a Tandem session, so its repo is tracked by definition.
+    tracked: true,
     hostId: agent.hostId,
     hostName: agent.hostName,
   };
@@ -118,6 +120,10 @@ function recencyOf(entry: ResumeEntry): string {
 
 function compareEntries(a: ResumeEntry, b: ResumeEntry): number {
   if (a.quality !== b.quality) return b.quality - a.quality;
+  // A tracked session lives in a repo the user works in (a project root, or
+  // one Tandem has run in). Scratch-directory transcripts rank below tracked
+  // ones at equal match quality but are never hidden.
+  if (!!a.session.tracked !== !!b.session.tracked) return a.session.tracked ? -1 : 1;
   if (a.field !== b.field) return a.field - b.field;
   if (a.score !== b.score) return b.score - a.score;
   // Active sessions surface above dormant ones at equal relevance.
@@ -223,7 +229,8 @@ export function buildResumeGroups(
     group.entries.push(entry);
   }
   // Entries are already ranked, so each repo inherits the standing of its best
-  // individual match and insertion order is that ranking.
+  // individual match and insertion order is that ranking: within equal match
+  // quality (and always for an empty query) tracked repos come first.
   return [...groups.values()];
 }
 

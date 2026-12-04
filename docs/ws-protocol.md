@@ -246,6 +246,10 @@ If Git refuses removal because initialized submodules are present, Tandem return
 `submodules_block_worktree_removal`. A subsequent `force:true, deinitSubmodules:true` request
 explicitly runs `git submodule deinit -f --all` before retrying; callers must show the
 submodule preflight because this can discard uncommitted submodule changes.
+Closing a session also closes its subagent sessions (`agent_closed` is broadcast for each,
+followed by `agents`); they share its workspace and never keep or remove it on their own.
+`close_agent` on a subagent session itself is refused ("a subagent session closes with its
+parent session"). See `docs/subagents.md`.
 
 **Structured errors:** today `ack.error` is still a plain string (no wire shape change), but
 WorkspaceManager errors are conventionally prefixed `"<code>: <detail>"` so a client can
@@ -308,6 +312,18 @@ interface SessionSummary {
                gitState?: 'dirty'|'ahead'|'behind'|'diverged'|'merged'|'synced'|'target_missing';
                ahead?: number; behind?: number; targetRef?: string; startCommit?: string };
   status: SessionStatus; pendingApprovals: number;
+  // Subagent sessions only (docs/subagents.md): the immediate parent's session id, and the
+  // child's ACP state. Federated summaries namespace parentId like id (fed~<host>~<id>).
+  parentId?: string;
+  subagent?: {
+    externalId: string;            // ACP child session id, e.g. "<root>/<agentId>"
+    title?: string; description?: string;
+    state: 'running'|'requires_action'|'idle'|'unknown';
+    stopReason?: 'end_turn'|'error'|'cancelled'|string;
+    canPrompt: boolean;           // accepts prompt / steer on this child
+    canCancel: boolean;           // accepts interrupt on this child
+    canSendToParent: boolean;     // accepts subagent_send_to_parent (omp)
+  };
 }
 ```
 
@@ -317,6 +333,22 @@ critically, one attaching after a **daemon restart** that restored agents) has n
 learn which agents exist or how to label them. The UI calls `list_agents` on every (re)connect,
 reconciles the rail, then `subscribe`s to each agent with its tracked `sinceSeq`. `repo` is a
 display basename; `repoPath` is the source-repo path used for "sibling" spawns.
+Subagent sessions are ordinary sessions (subscribe, replay, transcript) listed with
+`parentId`; the UI nests them under their parent. The daemon broadcasts `agents` when one is
+created or changes state or capabilities. The capabilities describe the live connection
+and are false after restart or hibernation until the child is announced again.
+
+### `subagent_send_to_parent`
+
+```ts
+{ t: 'subagent_send_to_parent'; sessionId: string; text?: string; corrId?: string }
+// → { t: 'ack', sessionId, corrId?, ok: true, delivery: 'turn'|'injected'|'woken'|'revived' }
+// or an error ack if the child cannot send or has no reply yet.
+```
+
+Address the child by its Tandem session id. Send `text`, or omit it to send the
+child's latest reply. Delivery appears on the parent's transcript; if it starts
+a turn on the root, the root is busy and interruptible until that turn ends.
 
 ### `list_agent_catalog` (configurable agents and profiles)
 
@@ -356,6 +388,8 @@ type ClientMsg =
   | { t: 'set_mode'; sessionId: string; modeId: string }                 // ACP session/set_mode
   | { t: 'set_config_option'; sessionId: string; configId: string; value: string | boolean }
   | { t: 'spawn_agent'; spec: SpawnSpec }                               // see spawn-and-workspaces.md
+  | { t: 'repo_agent_targets'; hostId?: string }                         // → { t:'repo_agent_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@repo-agent:` reference may name (agent-messaging.md)
+  | { t: 'spawn_repo_agent'; repo: string; profile?: string; name?: string } // spawn for an `@repo-agent:` reference by slug → { t:'repo_agent_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
   | { t: 'rename_agent'; sessionId: string; name: string }                // display name only; stable id/worktree unchanged
   | { t: 'reorder_session'; sessionId: string; targetSessionId: string; after: boolean } // move within the owning host's rail order; `agents` arrays are sent in that order, new sessions first
   | { t: 'get_spawn_options'; agent: string; profile?: string; acpArgs?: string[]; cwd: string }

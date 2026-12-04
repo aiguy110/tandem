@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/acp"
+	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/terminalhost"
@@ -98,6 +100,10 @@ type AdapterConfig struct {
 	// updates carrying it are annotated with a normalized `parentId`. Empty
 	// disables the lookup — the common case for agents without subagent meta.
 	ParentToolCallIDPath string
+	// Subagents hosts the agent's subagent sessions (ACP "Subagent Sessions"
+	// RFD). When set, the client advertises `subagents` and routes each child
+	// session's traffic to it; nil leaves subagent support unadvertised.
+	Subagents agentadapter.SubagentRouter
 }
 
 // ForkPoint names the external session to fork and, optionally, the agent
@@ -143,8 +149,11 @@ type ApprovalOption struct {
 }
 
 type pendingPermission struct {
-	wireID   json.RawMessage
-	approval Approval
+	wireID json.RawMessage
+	// sessionID is the ACP session the request addresses; a subagent's
+	// request is shown, and resolved, in that child's Tandem session.
+	sessionID string
+	approval  Approval
 }
 
 // OptionalUpdateError is diagnostic only. ACP can add session/update variants;
@@ -173,15 +182,22 @@ type Adapter struct {
 	mu        sync.RWMutex
 	caps      Capabilities
 	sessionID string
-	state     SessionState
-	replaying bool
+	// loadingSessionID is the session a session/load in flight is adopting;
+	// its replay addresses that id before sessionID is updated.
+	loadingSessionID string
+	state            SessionState
+	replaying        bool
 	// loading is set for the whole session/load replay, even when the replay
 	// is captured (replaying false), so replayed output never looks live.
-	loading        bool
-	permissions    map[string]pendingPermission
-	liveTools      map[string]struct{}
-	toolFiles      map[string]string
-	toolTerminals  map[string]string
+	loading       bool
+	permissions   map[string]pendingPermission
+	liveTools     map[string]struct{}
+	toolFiles     map[string]string
+	toolTerminals map[string]string
+	// lastToolUpdate holds the encoded form of the most recent forwarded
+	// tool_call_update per live tool call, so byte-identical repeats (omp
+	// re-sends unchanged terminal snapshots every 250ms) are dropped.
+	lastToolUpdate map[string]string
 	serviceCtx     context.Context
 	serviceStop    context.CancelFunc
 	serviceWG      sync.WaitGroup
@@ -190,8 +206,19 @@ type Adapter struct {
 	turnCancelled  bool
 	asideID        string
 	asideSessionID string
-	fatal          error
-	closeOnce      sync.Once
+	// children holds the ACP child session ids announced on this connection
+	// and accepted by cfg.Subagents.
+	children map[string]*subagentLink
+	// childTurns tracks the client turns in flight on each child
+	// (PromptSubagent), independently of the main session's turn.
+	childTurns map[string]*childTurn
+	// subagentSendToParent is set when initialize advertised omp's
+	// `_omp/subagent/send_to_parent` (`_meta.omp.subagentSendToParent`).
+	subagentSendToParent bool
+	// rootHandoff tracks a send_to_parent request that can open a root turn.
+	rootHandoff *rootHandoff
+	fatal       error
+	closeOnce   sync.Once
 	// parentPath is cfg.ParentToolCallIDPath pre-split on "." (nil when unset),
 	// used to pull a normalized parentId out of each update's `_meta`.
 	parentPath []string
@@ -202,12 +229,14 @@ type Adapter struct {
 var permissionCounter atomic.Uint64
 
 // StartAdapter launches an ACP process and completes initialize plus either
-// session/new or capability-gated session/load before returning.
+// session/new or capability-gated session/load before returning. ctx bounds
+// startup only: callers pass request- or timeout-scoped contexts, so the
+// process lives until Close rather than until ctx ends.
 func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	if cfg.SessionID == "" {
 		return nil, errors.New("acp adapter: agent ID is required")
 	}
-	childCtx, cancel := context.WithCancel(ctx)
+	childCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	transportCfg := cfg.Transport
 	if transportCfg.Dir == "" {
 		transportCfg.Dir = cfg.Cwd
@@ -218,8 +247,12 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 		cancel()
 		return nil, err
 	}
+	if cfg.MCPServers == nil {
+		// ACP requires an array; null is not accepted by omp on session/new.
+		cfg.MCPServers = []MCPServer{}
+	}
 	serviceCtx, serviceStop := context.WithCancel(childCtx)
-	a := &Adapter{cfg: cfg, ctx: childCtx, cancel: cancel, tr: tr, events: make(chan eventlog.Event, 256), errs: make(chan error, 32), done: make(chan struct{}), permissions: make(map[string]pendingPermission), liveTools: make(map[string]struct{}), toolFiles: make(map[string]string), toolTerminals: make(map[string]string), serviceCtx: serviceCtx, serviceStop: serviceStop, auto: newAutonomousTracker()}
+	a := &Adapter{cfg: cfg, ctx: childCtx, cancel: cancel, tr: tr, events: make(chan eventlog.Event, 256), errs: make(chan error, 32), done: make(chan struct{}), permissions: make(map[string]pendingPermission), liveTools: make(map[string]struct{}), toolFiles: make(map[string]string), toolTerminals: make(map[string]string), lastToolUpdate: make(map[string]string), serviceCtx: serviceCtx, serviceStop: serviceStop, auto: newAutonomousTracker()}
 	if cfg.ParentToolCallIDPath != "" {
 		a.parentPath = strings.Split(cfg.ParentToolCallIDPath, ".")
 	}
@@ -227,6 +260,11 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	a.promptGate <- struct{}{}
 	a.replayBarrier = make(chan chan struct{})
 	a.asideBarrier = make(chan chan struct{})
+	if cfg.Subagents != nil {
+		// Bound before any child can be announced, so every child is
+		// drivable through this connection from its first update.
+		cfg.Subagents.BindSubagentController(a)
+	}
 	go a.readLoop()
 
 	var init struct {
@@ -244,6 +282,9 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 			Steering struct {
 				Supported bool `json:"supported"`
 			} `json:"steering"`
+			Omp struct {
+				SubagentSendToParent bool `json:"subagentSendToParent"`
+			} `json:"omp"`
 		} `json:"_meta"`
 	}
 	progress.Report(ctx, "Waiting for ACP adapter to initialize…")
@@ -261,7 +302,11 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	}
 	a.mu.Lock()
 	a.caps = Capabilities{Structured: true, LoadSession: init.AgentCapabilities.LoadSession, ForkSession: init.AgentCapabilities.SessionCapabilities.Fork != nil, Image: init.AgentCapabilities.PromptCapabilities.Image, Steering: init.Meta.Steering.Supported}
+	a.subagentSendToParent = cfg.Subagents != nil && init.Meta.Omp.SubagentSendToParent
 	a.mu.Unlock()
+	if a.subagentSendToParent {
+		slog.Info("acp agent can send subagent results to their parent", "session", cfg.SessionID)
+	}
 	a.emit(map[string]any{"kind": "prompt_capabilities", "image": init.AgentCapabilities.PromptCapabilities.Image})
 	a.emit(map[string]any{"kind": "aside_capabilities", "fork": init.AgentCapabilities.SessionCapabilities.Fork != nil})
 	a.emit(map[string]any{"kind": "steering_capabilities", "supported": init.Meta.Steering.Supported})
@@ -301,6 +346,12 @@ func (a *Adapter) clientCapabilities() map[string]any {
 	// bridges fall back to a synthetic "Compact conversation" tool call that
 	// cannot carry the retained summary.
 	caps["session"] = map[string]any{"compaction": map[string]any{}}
+	// Opt in to the (unstable) Subagent Sessions RFD only when this adapter
+	// can host the child sessions; omp checks `subagents != null`.
+	if a.cfg.Subagents != nil {
+		caps["subagents"] = map[string]any{}
+		slog.Info("acp advertising subagent sessions", "session", a.cfg.SessionID)
+	}
 	return caps
 }
 
@@ -371,13 +422,18 @@ func (a *Adapter) load(ctx context.Context, sessionID string) error {
 	// configuration that was supplied only to the original session/new call.
 	a.mu.Lock()
 	a.loading = true
+	a.loadingSessionID = sessionID
 	a.mu.Unlock()
-	if err := a.tr.Call(ctx, "session/load", map[string]any{"sessionId": sessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}, &raw); err != nil {
+	err := a.tr.Call(ctx, "session/load", map[string]any{"sessionId": sessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}, &raw)
+	a.mu.Lock()
+	a.loadingSessionID = ""
+	if err == nil {
+		a.sessionID, a.state = sessionID, SessionState{Modes: cloneRaw(raw.Modes), ConfigOptions: normalizeConfigOptions(raw.ConfigOptions)}
+	}
+	a.mu.Unlock()
+	if err != nil {
 		return fmt.Errorf("acp session/load: %w", err)
 	}
-	a.mu.Lock()
-	a.sessionID, a.state = sessionID, SessionState{Modes: cloneRaw(raw.Modes), ConfigOptions: normalizeConfigOptions(raw.ConfigOptions)}
-	a.mu.Unlock()
 	return nil
 }
 
@@ -637,6 +693,13 @@ func (a *Adapter) resetServiceContext(promptCtx context.Context) context.CancelF
 }
 
 func (a *Adapter) resolvePrompt(blocks []PromptBlock) ([]map[string]any, error) {
+	return a.resolvePromptFor(a.cfg.SessionID, blocks)
+}
+
+// resolvePromptFor converts blocks to ACP content, reading image assets
+// uploaded to the Tandem session assetSession (a subagent session's prompt
+// carries the child's own uploads).
+func (a *Adapter) resolvePromptFor(assetSession string, blocks []PromptBlock) ([]map[string]any, error) {
 	images, total := 0, int64(0)
 	out := make([]map[string]any, 0, len(blocks))
 	for _, block := range blocks {
@@ -654,7 +717,7 @@ func (a *Adapter) resolvePrompt(blocks []PromptBlock) ([]map[string]any, error) 
 			if images > assets.MaxPromptImages {
 				return nil, fmt.Errorf("prompt may contain at most %d images", assets.MaxPromptImages)
 			}
-			asset, err := a.cfg.Assets.Get(a.cfg.SessionID, block.AssetID)
+			asset, err := a.cfg.Assets.Get(assetSession, block.AssetID)
 			if err != nil {
 				return nil, fmt.Errorf("resolve image %s: %w", block.AssetID, err)
 			}
@@ -693,6 +756,10 @@ func (a *Adapter) RespondPermission(reqID, optionID string) error {
 	if err := a.tr.Respond(pending.wireID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": optionID}}); err != nil {
 		return err
 	}
+	if a.routeOf(pending.sessionID) == routeChild {
+		a.pushChild(pending.sessionID, map[string]any{"kind": "status", "status": "working"})
+		return nil
+	}
 	a.emit(map[string]any{"kind": "status", "status": "working"})
 	return nil
 }
@@ -711,8 +778,17 @@ func (a *Adapter) PendingApprovals() []Approval {
 
 func (a *Adapter) Interrupt() error {
 	a.mu.Lock()
-	permissions := a.permissions
-	a.permissions = make(map[string]pendingPermission)
+	// A subagent's permission request is part of the parent's turn unless the
+	// user is driving that child's own turn, which the parent's interrupt
+	// leaves alone (omp's session/cancel on the root does not stop it).
+	permissions := make([]pendingPermission, 0, len(a.permissions))
+	for reqID, pending := range a.permissions {
+		if turn := a.childTurns[pending.sessionID]; turn != nil && turn.active > 0 {
+			continue
+		}
+		permissions = append(permissions, pending)
+		delete(a.permissions, reqID)
+	}
 	tools := make([]string, 0, len(a.liveTools))
 	for id := range a.liveTools {
 		tools = append(tools, id)
@@ -790,6 +866,17 @@ func (a *Adapter) Close() error {
 
 func (a *Adapter) readLoop() {
 	defer close(a.done)
+	if a.cfg.Subagents != nil {
+		defer func() {
+			a.mu.RLock()
+			children := len(a.children)
+			a.mu.RUnlock()
+			if children > 0 {
+				slog.Info("acp connection ended; detaching subagent sessions", "session", a.cfg.SessionID, "children", children)
+			}
+			a.cfg.Subagents.SubagentsDetached()
+		}()
+	}
 	requests, notifications, transportErrors := a.tr.Requests(), a.tr.Notifications(), a.tr.Errors()
 	for requests != nil || notifications != nil || transportErrors != nil {
 		select {
@@ -797,6 +884,26 @@ func (a *Adapter) readLoop() {
 			if !ok {
 				requests = nil
 				continue
+			}
+			// The transport's single reader enqueues messages in wire order, so
+			// any notification the agent sent before this request is already
+			// buffered. Dispatch those first; otherwise select's random choice
+			// can surface a permission request ahead of its own tool_call.
+			for draining := notifications != nil; draining; {
+				select {
+				case note, ok := <-notifications:
+					if !ok {
+						notifications = nil
+						draining = false
+						break
+					}
+					if err := a.dispatchNote(note); err != nil {
+						a.fail(err)
+						return
+					}
+				default:
+					draining = false
+				}
 			}
 			a.handleRequest(req)
 		case note, ok := <-notifications:
@@ -910,6 +1017,12 @@ func (a *Adapter) handleRequest(req acp.Request) {
 		a.fail(errors.New("acp: malformed required session/request_permission"))
 		return
 	}
+	route := a.routeOf(p.SessionID)
+	if route == routeUnknown {
+		slog.Warn("acp permission request for unknown session cancelled", "session", a.cfg.SessionID, "acp_session", p.SessionID, "main_session", a.ExternalSessionID(), "tool_call", p.ToolCall.ToolCallID)
+		_ = a.tr.Respond(req.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
+		return
+	}
 	reqID := fmt.Sprintf("perm_%d", permissionCounter.Add(1))
 	options := make([]map[string]string, len(p.Options))
 	approvalOptions := make([]ApprovalOption, len(p.Options))
@@ -922,9 +1035,15 @@ func (a *Adapter) handleRequest(req acp.Request) {
 		title = "(command)"
 	}
 	a.mu.Lock()
-	a.permissions[reqID] = pendingPermission{wireID: cloneRaw(req.ID), approval: Approval{ReqID: reqID, ToolCallID: p.ToolCall.ToolCallID, Title: title, Options: approvalOptions}}
+	a.permissions[reqID] = pendingPermission{wireID: cloneRaw(req.ID), sessionID: p.SessionID, approval: Approval{ReqID: reqID, ToolCallID: p.ToolCall.ToolCallID, Title: title, Options: approvalOptions}}
 	a.mu.Unlock()
-	a.emit(map[string]any{"kind": "permission_request", "reqId": reqID, "toolCallId": p.ToolCall.ToolCallID, "title": title, "options": options})
+	ev := map[string]any{"kind": "permission_request", "reqId": reqID, "toolCallId": p.ToolCall.ToolCallID, "title": title, "options": options}
+	if route == routeChild {
+		slog.Info("acp subagent permission request", "session", a.cfg.SessionID, "acp_session", p.SessionID, "req_id", reqID, "tool_call", p.ToolCall.ToolCallID)
+		a.pushChild(p.SessionID, ev)
+		return
+	}
+	a.emit(ev)
 }
 
 const (
@@ -1172,6 +1291,25 @@ func (a *Adapter) parentToolCallID(meta json.RawMessage) string {
 // attachParentID adds the normalized parent attribution to an emitted event
 // when one was resolved. Kept separate so every emitting variant opts in with a
 // single line and an empty id never writes a noisy `"parentId":""`.
+// attachToolIntent copies a tool call's `_meta.intent` — a short
+// human-readable statement of what the call is for (omp emits it when intent
+// tracing is on) — onto the event, where the transcript shows it like Claude's
+// Bash rawInput.description.
+func attachToolIntent(ev map[string]any, rawMeta json.RawMessage) {
+	if len(rawMeta) == 0 {
+		return
+	}
+	var meta struct {
+		Intent string `json:"intent"`
+	}
+	if json.Unmarshal(rawMeta, &meta) != nil {
+		return
+	}
+	if intent := strings.TrimSpace(meta.Intent); intent != "" {
+		ev["intent"] = intent
+	}
+}
+
 func attachParentID(ev map[string]any, parentID string) {
 	if parentID != "" {
 		ev["parentId"] = parentID
@@ -1192,6 +1330,15 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 	if err := json.Unmarshal(note.Update, &header); err != nil || header.Variant == "" {
 		return errors.New("acp: malformed required session/update payload")
 	}
+	if header.Variant == "subagent_update" {
+		a.handleSubagentUpdate(note.SessionID, note.Update)
+		return nil
+	}
+	route := a.routeOf(note.SessionID)
+	if route == routeUnknown {
+		slog.Warn("acp update for unknown session dropped", "session", a.cfg.SessionID, "acp_session", note.SessionID, "main_session", a.ExternalSessionID(), "variant", header.Variant)
+		return nil
+	}
 	var u map[string]json.RawMessage
 	if err := json.Unmarshal(note.Update, &u); err != nil {
 		return fmt.Errorf("acp: malformed %s update: %w", header.Variant, err)
@@ -1207,7 +1354,14 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			"chunk": output.Data, "truncated": false,
 		})
 	}
-	parentID := a.parentToolCallID(u["_meta"])
+	// Claude stamps a subagent's updates with the id of the Agent/Task call
+	// that launched it and routes them to that child (Subagent Sessions RFD),
+	// so inside a child the id names its own launch, a call of the parent's
+	// transcript. Only the main stream nests by it (legacy, non-RFD runs).
+	parentID := ""
+	if route != routeChild {
+		parentID = a.parentToolCallID(u["_meta"])
+	}
 	if a.observeOutOfTurn(note.SessionID, header.Variant, u, parentID) {
 		defer a.autoEmitEnded()
 	}
@@ -1246,7 +1400,11 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			a.toolFiles[id] = fileCandidate
 		}
 		if status == "pending" || status == "running" {
-			a.liveTools[id] = struct{}{}
+			// A subagent's tool calls are cancelled by its own lifecycle,
+			// not by interrupting the parent's turn.
+			if route != routeChild {
+				a.liveTools[id] = struct{}{}
+			}
 			if terminalID != "" {
 				a.toolTerminals[id] = terminalID
 			}
@@ -1272,6 +1430,8 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		}
 		copyJSONField(ev, "rawInput", u["rawInput"])
 		copyJSONField(ev, "toolKind", u["kind"])
+		attachToolIntent(ev, u["_meta"])
+		a.attachSubagentRefs(ev, u)
 		attachParentID(ev, parentID)
 		a.pushUpdate(note.SessionID, ev)
 	case "tool_call_update":
@@ -1295,13 +1455,20 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		}
 		copyJSONField(ev, "rawInput", u["rawInput"])
 		copyJSONField(ev, "toolKind", u["kind"])
+		attachToolIntent(ev, u["_meta"])
+		a.attachSubagentRefs(ev, u)
+		terminalID := terminalIDFromToolContent(u["content"])
 		a.mu.Lock()
 		fileCandidate := a.toolFiles[id]
-		terminalID := a.toolTerminals[id]
+		if terminalID == "" {
+			terminalID = a.toolTerminals[id]
+		}
 		if status != "" && status != "pending" && status != "running" {
 			delete(a.liveTools, id)
 			delete(a.toolFiles, id)
 			delete(a.toolTerminals, id)
+		} else if terminalID != "" {
+			a.toolTerminals[id] = terminalID
 		}
 		a.mu.Unlock()
 		if terminalID != "" {
@@ -1319,7 +1486,15 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			}
 		}
 		attachParentID(ev, parentID)
+		if a.duplicateToolUpdate(id, status, ev) {
+			return nil
+		}
 		a.pushUpdate(note.SessionID, ev)
+		if status == "done" && parentID == "" {
+			if plan := ompTodoPlan(u["rawOutput"]); plan != nil {
+				a.pushUpdate(note.SessionID, plan)
+			}
+		}
 	case "plan", "plan_update":
 		var entries []struct {
 			Content string `json:"content"`
@@ -1328,15 +1503,19 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		if raw, ok := u["entries"]; !ok || json.Unmarshal(raw, &entries) != nil {
 			return fmt.Errorf("acp: malformed %s update: entries are required", header.Variant)
 		}
-		norm := make([]map[string]string, len(entries))
+		norm := make([]planEntry, len(entries))
 		for i, e := range entries {
 			if e.Content == "" {
 				return fmt.Errorf("acp: malformed %s update: entry content is required", header.Variant)
 			}
-			norm[i] = map[string]string{"label": e.Content, "status": planStatus(e.Status)}
+			norm[i] = planEntry{Label: e.Content, Status: planStatus(e.Status)}
 		}
 		a.pushUpdate(note.SessionID, map[string]any{"kind": "plan", "entries": norm})
 	case "current_mode_update":
+		if route == routeChild {
+			// A subagent's mode/config is not the parent session's state.
+			break
+		}
 		mode, err := requiredString(u, "currentModeId")
 		if err != nil {
 			return err
@@ -1344,6 +1523,9 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		a.updateCurrentMode(mode)
 		a.pushConfig()
 	case "config_option_update":
+		if route == routeChild {
+			break
+		}
 		var options []json.RawMessage
 		if raw, ok := u["configOptions"]; !ok || json.Unmarshal(raw, &options) != nil {
 			return errors.New("acp: malformed config_option_update")
@@ -1414,6 +1596,8 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			return fmt.Errorf("acp: malformed compaction_summary_chunk update: %w", err)
 		}
 		a.pushUpdate(note.SessionID, map[string]any{"kind": "compaction_summary_chunk", "id": id, "text": text})
+	case "session_message":
+		a.handleSessionMessage(note.SessionID, route, u)
 	case "user_message_chunk", "plan_removed", "session_info_update":
 		// Known optional updates have no normalized Tandem event yet.
 	default:
@@ -1721,15 +1905,289 @@ func (a *Adapter) push(value map[string]any) {
 }
 
 func (a *Adapter) pushUpdate(sessionID string, value map[string]any) {
-	a.mu.RLock()
-	asideID, asideSessionID := a.asideID, a.asideSessionID
-	a.mu.RUnlock()
-	if asideID != "" && sessionID == asideSessionID {
+	switch a.routeOf(sessionID) {
+	case routeAside:
+		a.mu.RLock()
+		asideID := a.asideID
+		a.mu.RUnlock()
 		a.push(map[string]any{"kind": "aside_event", "asideId": asideID, "event": value})
+	case routeChild:
+		a.pushChild(sessionID, value)
+	case routeMain:
+		a.push(value)
+	}
+}
+
+// updateRoute is where a session/update or permission request addressed to
+// one ACP session id belongs.
+type updateRoute int
+
+const (
+	routeMain updateRoute = iota
+	routeAside
+	routeChild
+	routeUnknown
+)
+
+// routeOf classifies an ACP session id: the active aside fork, the adapter's
+// own session (also before session/new answers, and the session a load in
+// flight is adopting), a subagent announced on this connection, or unknown.
+func (a *Adapter) routeOf(sessionID string) updateRoute {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	switch {
+	case a.asideID != "" && sessionID == a.asideSessionID:
+		return routeAside
+	case sessionID == a.sessionID || a.sessionID == "" || sessionID == a.loadingSessionID:
+		return routeMain
+	}
+	if _, ok := a.children[sessionID]; ok {
+		return routeChild
+	}
+	return routeUnknown
+}
+
+// pushChild hands a normalized event to the subagent session it addresses.
+// Like push, it drops events while a session/load replay is suppressed.
+func (a *Adapter) pushChild(sessionID string, value map[string]any) {
+	a.mu.RLock()
+	replaying := a.replaying
+	a.mu.RUnlock()
+	if replaying || a.cfg.Subagents == nil {
 		return
 	}
-	a.push(value)
+	b, err := json.Marshal(value)
+	if err != nil {
+		slog.Warn("acp subagent event encode failed", "session", a.cfg.SessionID, "acp_session", sessionID, "error", err)
+		return
+	}
+	event, err := eventlog.ParseNormalized(b)
+	if err != nil {
+		slog.Warn("acp subagent event invalid", "session", a.cfg.SessionID, "acp_session", sessionID, "error", err)
+		return
+	}
+	if !a.cfg.Subagents.SubagentEvent(sessionID, event) {
+		slog.Warn("acp subagent event dropped: child session not hosted", "session", a.cfg.SessionID, "acp_session", sessionID, "kind", event.Kind)
+	}
 }
+
+// handleSubagentUpdate applies one `subagent_update` announced on the stream
+// of outerSessionID (the child's immediate parent). The update is metadata,
+// not transcript, so it is applied even during a suppressed load replay:
+// omp re-announces live children while a session is loaded again.
+func (a *Adapter) handleSubagentUpdate(outerSessionID string, raw json.RawMessage) {
+	var u struct {
+		SessionID   string  `json:"sessionId"`
+		Title       *string `json:"title"`
+		Description *string `json:"description"`
+		State       *struct {
+			State      string `json:"state"`
+			StopReason string `json:"stopReason"`
+		} `json:"state"`
+		Capabilities json.RawMessage `json:"capabilities"`
+		Meta         json.RawMessage `json:"_meta"`
+	}
+	if err := json.Unmarshal(raw, &u); err != nil || u.SessionID == "" {
+		slog.Warn("acp malformed subagent_update ignored", "session", a.cfg.SessionID, "acp_session", outerSessionID, "error", err)
+		return
+	}
+	if a.cfg.Subagents == nil {
+		a.diagnostic(&OptionalUpdateError{Variant: "subagent_update"})
+		return
+	}
+	a.mu.RLock()
+	sendToParent := a.subagentSendToParent
+	a.mu.RUnlock()
+	update := agentadapter.SubagentUpdate{
+		ExternalID: u.SessionID, Title: u.Title, Description: u.Description,
+		Capabilities: a.subagentCapabilities(u.Capabilities, u.Meta), SendToParent: sendToParent,
+	}
+	if u.State != nil {
+		switch u.State.State {
+		case "running", "requires_action", "idle", "unknown":
+			update.State, update.StopReason = u.State.State, u.State.StopReason
+		default:
+			// The RFD lets agents add states; an unknown one leaves the child's as is.
+			slog.Warn("acp subagent_update with unrecognized state ignored", "session", a.cfg.SessionID, "child_session", u.SessionID, "state", u.State.State)
+		}
+	}
+	switch a.routeOf(outerSessionID) {
+	case routeMain:
+	case routeChild:
+		update.ParentExternalID = outerSessionID
+	default:
+		slog.Warn("acp subagent_update on unknown parent session dropped", "session", a.cfg.SessionID, "acp_session", outerSessionID, "child_session", u.SessionID, "main_session", a.ExternalSessionID())
+		return
+	}
+	if update.Capabilities != nil {
+		slog.Debug("acp subagent capabilities", "session", a.cfg.SessionID, "child_session", u.SessionID, "can_prompt", update.Capabilities.Prompt, "can_cancel", update.Capabilities.Cancel, "can_send_to_parent", update.SendToParent)
+	}
+	// Install the route before handing the announcement to the registry:
+	// once it publishes capabilities a client may use the route immediately.
+	a.mu.Lock()
+	if a.children == nil {
+		a.children = make(map[string]*subagentLink)
+	}
+	prior := a.children[u.SessionID]
+	link := &subagentLink{parent: update.ParentExternalID, state: update.State}
+	if prior != nil && link.state == "" {
+		link.state = prior.state
+	}
+	a.children[u.SessionID] = link
+	a.mu.Unlock()
+	if !a.cfg.Subagents.SubagentUpdate(update) {
+		a.mu.Lock()
+		if prior == nil {
+			delete(a.children, u.SessionID)
+		} else {
+			a.children[u.SessionID] = prior
+		}
+		a.mu.Unlock()
+		slog.Warn("acp subagent_update rejected", "session", a.cfg.SessionID, "parent_session", outerSessionID, "child_session", u.SessionID)
+	}
+}
+
+// subagentCapabilities reads what the client may now do with a child from
+// its `subagent_update`: omp's `_meta.omp.{canPrompt,canCancel}`, sent on
+// every update, or else the RFD's `capabilities`, where `cancel: {}` grants
+// session/cancel (Claude). It is nil when the update says neither.
+func (a *Adapter) subagentCapabilities(capabilities, meta json.RawMessage) *agentadapter.SubagentCapabilities {
+	var omp struct {
+		Omp *struct {
+			CanPrompt bool `json:"canPrompt"`
+			CanCancel bool `json:"canCancel"`
+		} `json:"omp"`
+	}
+	if len(meta) > 0 && json.Unmarshal(meta, &omp) == nil && omp.Omp != nil {
+		return &agentadapter.SubagentCapabilities{Prompt: omp.Omp.CanPrompt, Cancel: omp.Omp.CanCancel}
+	}
+	if len(capabilities) == 0 {
+		return nil
+	}
+	var rfd struct {
+		Cancel *struct{} `json:"cancel"`
+	}
+	if string(capabilities) != "null" && json.Unmarshal(capabilities, &rfd) != nil {
+		slog.Warn("acp malformed subagent capabilities ignored", "session", a.cfg.SessionID, "capabilities", string(capabilities))
+		return nil
+	}
+	return &agentadapter.SubagentCapabilities{Cancel: rfd.Cancel != nil}
+}
+
+// handleSessionMessage normalizes an RFD `session_message` on the stream of
+// sessionID. The delegation a child's run opens with (omp's assignment,
+// Claude's Agent/Task prompt), addressed to the child, is the child's user
+// turn. Any other message the stream's session sent or received is a
+// `session_message` event naming the peer's ACP session id: Claude replaces
+// a launch's Agent/Task tool call in the parent's transcript with the
+// delegation it sent and the child's reply, and a SendMessage or hand-back
+// call likewise; omp reports agent messaging (IRC) this way.
+func (a *Adapter) handleSessionMessage(sessionID string, route updateRoute, u map[string]json.RawMessage) {
+	text, err := textContent(u["content"])
+	if err != nil || text == "" {
+		return
+	}
+	sender, recipient := rawString(u["senderSessionId"]), rawString(u["recipientSessionId"])
+	if route == routeChild && recipient == sessionID {
+		a.pushUpdate(sessionID, map[string]any{"kind": "user_message", "text": text, "blocks": []map[string]any{{"type": "text", "text": text}}})
+		return
+	}
+	ev := map[string]any{"kind": "session_message", "text": text}
+	switch {
+	case sender == sessionID && recipient != "":
+		ev["direction"], ev["peer"] = "out", recipient
+	case recipient == sessionID && sender != "":
+		ev["direction"], ev["peer"] = "in", sender
+	default:
+		slog.Debug("acp session_message without a peer dropped", "session", a.cfg.SessionID, "acp_session", sessionID, "sender", sender, "recipient", recipient)
+		return
+	}
+	if messageID := rawString(u["messageId"]); messageID != "" {
+		ev["messageId"] = messageID
+	}
+	a.pushUpdate(sessionID, ev)
+	if route == routeMain {
+		a.noteRootHandoff(sender, recipient, text)
+	}
+}
+
+// attachSubagentRefs adds `subagents`, the ACP ids of the announced child
+// sessions a tool call operates on, so the transcript can link the call to
+// them: the RFD's `{"type":"session","sessionId"}` content references
+// (Claude adds them to a shown launch, SendMessage, or TaskStop call) and the
+// agents in the details of omp's task tool result, whose child sessions are
+// `<root session>/<agentId>`.
+func (a *Adapter) attachSubagentRefs(ev map[string]any, u map[string]json.RawMessage) {
+	if a.cfg.Subagents == nil {
+		return
+	}
+	var candidates []string
+	var blocks []struct {
+		Type      string `json:"type"`
+		SessionID string `json:"sessionId"`
+	}
+	if len(u["content"]) > 0 && json.Unmarshal(u["content"], &blocks) == nil {
+		for _, block := range blocks {
+			if block.Type == "session" && block.SessionID != "" {
+				candidates = append(candidates, block.SessionID)
+			}
+		}
+	}
+	var output struct {
+		Details struct {
+			Results  []struct{ ID, Agent string } `json:"results"`
+			Progress []struct{ ID, Agent string } `json:"progress"`
+		} `json:"details"`
+	}
+	if len(u["rawOutput"]) > 0 && json.Unmarshal(u["rawOutput"], &output) == nil {
+		root := a.ExternalSessionID()
+		for _, agent := range append(output.Details.Results, output.Details.Progress...) {
+			if agent.ID != "" && agent.Agent != "" {
+				candidates = append(candidates, root+"/"+agent.ID)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	var refs []string
+	a.mu.RLock()
+	for _, id := range candidates {
+		if _, ok := a.children[id]; ok && !slices.Contains(refs, id) {
+			refs = append(refs, id)
+		}
+	}
+	a.mu.RUnlock()
+	if len(refs) > 0 {
+		ev["subagents"] = refs
+	}
+}
+
+// duplicateToolUpdate reports whether ev is byte-identical to the previous
+// forwarded update for the same tool call. ACP tool_call_update merges into
+// the existing call, so an identical repeat carries no information. Terminal
+// statuses clear the remembered update.
+func (a *Adapter) duplicateToolUpdate(id, status string, ev map[string]any) bool {
+	encoded, err := json.Marshal(ev)
+	if err != nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if status != "" && status != "pending" && status != "running" {
+		delete(a.lastToolUpdate, id)
+		return false
+	}
+	if a.lastToolUpdate[id] == string(encoded) {
+		return true
+	}
+	if a.lastToolUpdate == nil {
+		a.lastToolUpdate = make(map[string]string)
+	}
+	a.lastToolUpdate[id] = string(encoded)
+	return false
+}
+
 func (a *Adapter) emit(value map[string]any) {
 	b, err := json.Marshal(value)
 	if err != nil {
@@ -1829,6 +2287,58 @@ func planStatus(status string) string {
 	}
 	return "pending"
 }
+
+type planEntry struct {
+	Label  string `json:"label"`
+	Status string `json:"status"`
+}
+
+// omp sends the phase tree in the todo tool result, then sends the same tasks
+// as a standard flat ACP plan. Keep the structured snapshot in the replay log.
+func ompTodoPlan(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var output struct {
+		Details struct {
+			Storage string `json:"storage"`
+			Phases  []struct {
+				Name  string `json:"name"`
+				Tasks []struct {
+					Content string `json:"content"`
+					Status  string `json:"status"`
+				} `json:"tasks"`
+			} `json:"phases"`
+		} `json:"details"`
+	}
+	if json.Unmarshal(raw, &output) != nil || output.Details.Phases == nil ||
+		(output.Details.Storage != "session" && output.Details.Storage != "memory") {
+		return nil
+	}
+	entries := make([]planEntry, 0)
+	for _, phase := range output.Details.Phases {
+		if phase.Name == "" || phase.Tasks == nil {
+			return nil
+		}
+		for _, task := range phase.Tasks {
+			switch task.Status {
+			case "pending", "in_progress", "completed", "abandoned":
+				if task.Content == "" {
+					return nil
+				}
+			default:
+				return nil
+			}
+			status := planStatus(task.Status)
+			if task.Status == "abandoned" {
+				status = "done" // matches omp's standard ACP plan
+			}
+			entries = append(entries, planEntry{Label: task.Content, Status: status})
+		}
+	}
+	return map[string]any{"kind": "plan", "entries": entries, "phases": output.Details.Phases}
+}
+
 func copyJSONField(dst map[string]any, key string, raw json.RawMessage) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return

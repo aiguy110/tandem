@@ -223,3 +223,37 @@ printf '%s\n' \
 		t.Fatalf("reindex result=%+v err=%v", result, err)
 	}
 }
+
+func TestSubagentSessionKeepsItsParentLink(t *testing.T) {
+	runner, db, root := testRunner(t, `
+printf '%s\n' \
+'{"type":"hello","protocolVersion":1,"importer":{"id":"fixture","version":1}}' \
+'{"type":"begin_session","mode":"replace","sourceKey":"child","session":{"id":"root/Alpha","parentId":"root","resumable":false}}' \
+'{"type":"entry","entry":{"id":"1","ordinal":1,"text":"delegated quartz work"}}' \
+'{"type":"end_session","sourceKey":"child","checkpoint":{}}' \
+'{"type":"complete","sourceKeys":["child"]}'
+`)
+	if _, err := runner.Import(context.Background(), "custom", config.History{
+		Parser: filepath.Join(root, "parser.ts"), Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := db.SearchHistory("quartz", 10)
+	if err != nil || len(hits) != 1 || hits[0].Session.ParentExternalID != "root" || hits[0].Session.Resumable {
+		t.Fatalf("hits=%#v err=%v", hits, err)
+	}
+}
+
+func TestSelfParentedSessionIsRejected(t *testing.T) {
+	runner, _, root := testRunner(t, `
+printf '%s\n' \
+'{"type":"hello","protocolVersion":1,"importer":{"id":"fixture","version":1}}' \
+'{"type":"begin_session","mode":"replace","sourceKey":"loop","session":{"id":"loop","parentId":"loop"}}'
+`)
+	_, err := runner.Import(context.Background(), "custom", config.History{
+		Parser: filepath.Join(root, "parser.ts"), Enabled: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid begin_session") {
+		t.Fatalf("err=%v", err)
+	}
+}

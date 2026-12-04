@@ -8,7 +8,9 @@ import {
 
 export default defineHistoryImporter({
   id: "claude",
-  version: 1,
+  // 2: subagent transcripts became child sessions; version 1 had indexed
+  // them under their parent's ID, replacing the parent's transcript.
+  version: 2,
   async scan(ctx) {
     const configRoot = argValue(ctx.args, "--root") ??
       process.env.CLAUDE_CONFIG_DIR ?? homePath(".claude");
@@ -19,17 +21,26 @@ export default defineHistoryImporter({
       const sourceKey = path;
       if (!transcriptCheckpoint) continue;
       ctx.source(sourceKey);
+      // A subagent (Task) transcript lives at
+      // `<project>/<session>/subagents/agent-<agentId>.jsonl`, beside its
+      // `.meta.json`; its records carry the parent's sessionId.
+      const subagentDir = basename(dirname(path)) === "subagents";
+      const sessionDir = subagentDir ? dirname(dirname(path)) : join(dirname(path), filenameSessionId(path));
+      const metaPath = subagentDir ? path.replace(/\.jsonl$/, ".meta.json") : undefined;
       const spills: Record<string, JSONValue> = {};
-      const spillRoot = join(dirname(path), filenameSessionId(path), "tool-results");
+      const spillRoot = join(sessionDir, "tool-results");
       for await (const spill of walk(spillRoot, [".txt"])) {
         spills[basename(spill)] = await sourceCheckpoint(spill) ?? null;
       }
-      const checkpoint = { transcript: transcriptCheckpoint, spills };
+      const checkpoint: JSONValue = metaPath
+        ? { transcript: transcriptCheckpoint, spills, meta: await sourceCheckpoint(metaPath) ?? null }
+        : { transcript: transcriptCheckpoint, spills };
       if (sameCheckpoint(ctx.checkpoints.get(sourceKey), checkpoint)) continue;
       const records = await readJSONLines(path);
       const entries: HistoryEntry[] = [];
       let cwd: string | undefined;
       let sessionId: string | undefined;
+      let agentId: string | undefined;
       // Resuming or rewinding a session can re-append records Claude already
       // wrote, with their original uuid. The first copy is kept.
       const seen = new Set<string>();
@@ -41,6 +52,7 @@ export default defineHistoryImporter({
         seen.add(id);
         cwd ??= string(row.cwd);
         sessionId ??= string(row.sessionId) ?? string(row.session_id);
+        agentId ??= string(row.agentId);
         const message = object(row.message);
         const type = string(row.type) ?? "message";
         const role = string(message?.role) ?? (type === "user" || type === "assistant" ? type : "");
@@ -59,6 +71,30 @@ export default defineHistoryImporter({
       }
       if (!entries.length) continue;
       const times = entries.map((v) => v.timestamp).filter((v): v is number => v !== undefined);
+      if (metaPath) {
+        const parentId = sessionId ?? basename(sessionDir);
+        agentId ??= filenameSessionId(path).replace(/^agent-/, "");
+        let meta: Record<string, unknown> | undefined;
+        try { meta = object(JSON.parse(await readTextFileSafely(metaPath) ?? "null")); } catch { /* titled by agent ID */ }
+        const description = string(meta?.description);
+        const agentType = string(meta?.agentType);
+        await ctx.session({
+          session: {
+            id: `${parentId}/${agentId}`, parentId, cwd,
+            title: description ?? agentType ?? agentId,
+            createdAt: times[0], updatedAt: times.at(-1),
+            // A subagent resumes only as part of its parent session.
+            resumable: false,
+            sourceMeta: {
+              path: relative(configRoot, path), agentId,
+              ...(description ? { description } : {}),
+              ...(agentType ? { agentType } : {}),
+            },
+          },
+          sourceKey, entries, checkpoint,
+        });
+        continue;
+      }
       await ctx.session({
         session: {
           id: sessionId ?? filenameSessionId(path),

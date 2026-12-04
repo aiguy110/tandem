@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -57,13 +58,13 @@ func mockPath(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "testdata", "mock-acp-agent.mjs"))
 }
 
-func startMock(t *testing.T, mutate func(*AdapterConfig)) *Adapter {
+func mockConfig(t *testing.T) AdapterConfig {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is required for the shared ACP mock")
 	}
-	cfg := AdapterConfig{
+	return AdapterConfig{
 		SessionID: "api-1",
 		Cwd:       t.TempDir(),
 		Transport: acp.Config{
@@ -73,6 +74,11 @@ func startMock(t *testing.T, mutate func(*AdapterConfig)) *Adapter {
 			Stderr:  io.Discard,
 		},
 	}
+}
+
+func startMock(t *testing.T, mutate func(*AdapterConfig)) *Adapter {
+	t.Helper()
+	cfg := mockConfig(t)
 	if mutate != nil {
 		mutate(&cfg)
 	}
@@ -84,6 +90,21 @@ func startMock(t *testing.T, mutate func(*AdapterConfig)) *Adapter {
 	}
 	t.Cleanup(func() { _ = a.Close() })
 	return a
+}
+
+// A spawn's context ends when the spawning request returns (`@repo-agent:`
+// cancels its timeout context right after the spawn); the agent must outlive it.
+func TestAdapterOutlivesStartContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	a, err := StartAdapter(ctx, mockConfig(t))
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	if err := a.ctx.Err(); err != nil {
+		t.Fatalf("adapter context ended with its start context: %v", err)
+	}
 }
 
 func TestConfiguredMCPServersAreDeclaredForNewAndLoadedSessions(t *testing.T) {
@@ -746,6 +767,44 @@ func newUpdateAdapter(parentPath []string) *Adapter {
 	}
 }
 
+func TestOmpTodoToolResultKeepsPhaseTree(t *testing.T) {
+	const details = `"details":{"storage":"session","phases":[{"name":"Locate","tasks":[{"content":"Find the checkout","status":"completed"}]},{"name":"Verify","tasks":[{"content":"Run tests","status":"in_progress"},{"content":"Manual check","status":"abandoned"}]}]}`
+	a := newUpdateAdapter(nil)
+	a.sessionID = "root"
+	mustUpdate(t, a, "root", `{"sessionUpdate":"tool_call_update","toolCallId":"todo-1","status":"completed","rawOutput":{`+details+`}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"plan","entries":[{"content":"Find the checkout","status":"completed"},{"content":"Run tests","status":"in_progress"},{"content":"Manual check","status":"completed"}]}`)
+
+	events := drainEvents(t, a)
+	if len(events) != 3 || events[0]["kind"] != "tool_call_update" || events[1]["kind"] != "plan" || events[2]["kind"] != "plan" {
+		t.Fatalf("unexpected events: %+v", events)
+	}
+	if got, want := events[1]["entries"], events[2]["entries"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("structured plan flattened to %v, want %v", got, want)
+	}
+	var raw struct {
+		Details struct{ Phases any }
+	}
+	if err := json.Unmarshal([]byte(`{`+details+`}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := events[1]["phases"], raw.Details.Phases; !reflect.DeepEqual(got, want) {
+		t.Fatalf("structured phases = %v, want %v", got, want)
+	}
+}
+
+func TestOmpTodoInvalidOrFailedResultLeavesFlatPlanAlone(t *testing.T) {
+	a := newUpdateAdapter(nil)
+	a.sessionID = "root"
+	mustUpdate(t, a, "root", `{"sessionUpdate":"tool_call_update","toolCallId":"todo-1","status":"completed","rawOutput":{"details":{"storage":"memory","phases":[{"name":"Test","tasks":[{"status":"pending"}]}]}}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"tool_call_update","toolCallId":"todo-2","status":"failed","rawOutput":{"details":{"storage":"memory","phases":[]}}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"plan","entries":[{"content":"Fallback task","status":"pending"}]}`)
+
+	events := drainEvents(t, a)
+	if len(events) != 3 || events[2]["kind"] != "plan" || events[2]["phases"] != nil {
+		t.Fatalf("unexpected events: %+v", events)
+	}
+}
+
 func TestCompletedTerminalToolSnapshotsOutput(t *testing.T) {
 	host, err := terminalhost.New(terminalhost.Options{DefaultCwd: t.TempDir(), EventLog: discardEvents{}})
 	if err != nil {
@@ -785,6 +844,34 @@ func TestCompletedTerminalToolSnapshotsOutput(t *testing.T) {
 	}
 }
 
+func TestTerminalReferenceIntroducedByToolUpdate(t *testing.T) {
+	a := newUpdateAdapter(nil)
+	start := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"bash-1",` +
+		`"title":"git branch --show-current","kind":"execute","status":"pending"}}`
+	if err := a.handleUpdate(json.RawMessage(start)); err != nil {
+		t.Fatal(err)
+	}
+	waitEvent(t, a, "tool_call", nil)
+
+	progress := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1",` +
+		`"status":"in_progress","content":[{"type":"terminal","terminalId":"term_1"}]}}`
+	if err := a.handleUpdate(json.RawMessage(progress)); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitEvent(t, a, "tool_call_update", nil); got["terminalId"] != "term_1" {
+		t.Fatalf("progress update lost terminal reference: %#v", got)
+	}
+
+	done := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1",` +
+		`"status":"completed","content":[{"type":"content","content":{"type":"text","text":"branch-name\n"}}]}}`
+	if err := a.handleUpdate(json.RawMessage(done)); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitEvent(t, a, "tool_call_update", nil); got["terminalId"] != "term_1" || got["status"] != "done" {
+		t.Fatalf("completed update lost terminal association: %#v", got)
+	}
+}
+
 func TestCodexTerminalOutputMetaBecomesDurableTerminalEvents(t *testing.T) {
 	a := newUpdateAdapter(nil)
 	start := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"exec-1",` +
@@ -811,7 +898,6 @@ func TestCodexTerminalOutputMetaBecomesDurableTerminalEvents(t *testing.T) {
 			if got["termId"] != "exec-1" || got["chunk"] != tc.data || got["truncated"] != false {
 				t.Fatalf("terminal output = %#v", got)
 			}
-			waitEvent(t, a, "tool_call_update", nil)
 		})
 	}
 
@@ -819,9 +905,9 @@ func TestCodexTerminalOutputMetaBecomesDurableTerminalEvents(t *testing.T) {
 	if err := a.handleUpdate(json.RawMessage(done)); err != nil {
 		t.Fatal(err)
 	}
-	if got := waitEvent(t, a, "tool_call_update", nil); got["status"] != "done" {
-		t.Fatalf("completed update = %#v", got)
-	}
+	// The output-only updates normalize to identical events, so only the first
+	// is forwarded; the output itself travels as terminal_output.
+	waitEvent(t, a, "tool_call_update", func(e map[string]any) bool { return e["status"] == "done" })
 }
 
 func TestParentToolCallMetaAnnotatesSubagentUpdates(t *testing.T) {
@@ -876,6 +962,42 @@ func TestParentToolCallMetaAbsentLeavesToolCallFlat(t *testing.T) {
 				t.Fatalf("unexpected parentId on flat tool call: %v", got)
 			}
 		})
+	}
+}
+
+func TestToolCallMetaIntentSurfacesAsIntent(t *testing.T) {
+	// omp reports the model's intent for a call under _meta.intent; it is
+	// forwarded trimmed on both the call and its updates, and absent otherwise.
+	a := newUpdateAdapter(nil)
+	update := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"bash-1",` +
+		`"title":"$ ls","kind":"execute","status":"in_progress","rawInput":{"command":"ls"},"_meta":{"intent":"  Listing files ","other":1}}}`
+	if err := a.handleUpdate(json.RawMessage(update)); err != nil {
+		t.Fatal(err)
+	}
+	got := waitEvent(t, a, "tool_call", func(m map[string]any) bool { return m["id"] == "bash-1" })
+	if got["intent"] != "Listing files" {
+		t.Fatalf("intent = %#v, want %q (event: %v)", got["intent"], "Listing files", got)
+	}
+
+	refined := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1","_meta":{"intent":"Listing the repo"}}}`
+	if err := a.handleUpdate(json.RawMessage(refined)); err != nil {
+		t.Fatal(err)
+	}
+	got = waitEvent(t, a, "tool_call_update", func(m map[string]any) bool { return m["id"] == "bash-1" })
+	if got["intent"] != "Listing the repo" {
+		t.Fatalf("update intent = %#v, want %q", got["intent"], "Listing the repo")
+	}
+
+	for name, meta := range map[string]string{"no-meta": ``, "blank": `,"_meta":{"intent":"  "}`, "non-string": `,"_meta":{"intent":3}`} {
+		id := "plain-" + name
+		plain := `{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"` + id + `","title":"Read","status":"in_progress"` + meta + `}}`
+		if err := a.handleUpdate(json.RawMessage(plain)); err != nil {
+			t.Fatal(err)
+		}
+		got := waitEvent(t, a, "tool_call", func(m map[string]any) bool { return m["id"] == id })
+		if _, ok := got["intent"]; ok {
+			t.Fatalf("%s: unexpected intent: %v", name, got)
+		}
 	}
 }
 
@@ -979,5 +1101,41 @@ func TestMessageChunksCarryACPMessageID(t *testing.T) {
 	}
 	if got := waitEvent(t, a, "message_chunk", nil); got["messageId"] != "msg_7" {
 		t.Fatalf("messageId = %v, want msg_7", got["messageId"])
+	}
+}
+
+func TestIdenticalToolUpdatesAreDropped(t *testing.T) {
+	a := newUpdateAdapter(nil)
+	send := func(raw string) {
+		t.Helper()
+		if err := a.handleUpdate(json.RawMessage(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(`{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"bash-1","title":"git log","kind":"execute","status":"pending"}}`)
+	waitEvent(t, a, "tool_call", nil)
+	snap := func(text string) string {
+		return `{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1","status":"in_progress",` +
+			`"content":[{"type":"content","content":{"type":"text","text":"` + text + `"}}]}}`
+	}
+	send(snap("a"))
+	send(snap("a"))
+	send(snap("a"))
+	send(snap("ab"))
+	send(`{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1","status":"completed"}}`)
+	send(`{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bash-1","status":"completed"}}`)
+
+	var statuses []string
+	for i := 0; i < 4; i++ {
+		got := waitEvent(t, a, "tool_call_update", nil)
+		statuses = append(statuses, fmt.Sprint(got["status"]))
+	}
+	if strings.Join(statuses, ",") != "running,running,done,done" {
+		t.Fatalf("updates = %v", statuses)
+	}
+	select {
+	case ev := <-a.Events():
+		t.Fatalf("unexpected extra event %s", ev.Payload)
+	case <-time.After(50 * time.Millisecond):
 	}
 }

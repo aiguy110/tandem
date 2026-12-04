@@ -78,6 +78,8 @@ func (f *testFederation) Call(ctx context.Context, hostID string, payload json.R
 		return json.RawMessage(`{"t":"ack","agentId":"remote-agent"}`), nil
 	case "close_agent":
 		return json.RawMessage(`{"t":"ack","agentId":"remote-agent"}`), nil
+	case "subagent_send_to_parent":
+		return json.RawMessage(`{"t":"ack","sessionId":"root-0-Task","ok":true,"delivery":"injected"}`), nil
 	case "add_annotation":
 		return json.RawMessage(`{"t":"ack","agentId":"remote-agent","annotations":[{"id":"ann-remote","agentId":"remote-agent","seq":5,"role":"assistant","quote":"hello","comment":"clarify"}]}`), nil
 	case "subscribe":
@@ -120,6 +122,10 @@ type testBackend struct {
 	spawnOptionsGate chan struct{}
 	// closeGate, when set, holds Close until closed.
 	closeGate chan struct{}
+	// sentToParent records SubagentSendToParent calls ("<id> <text>");
+	// sendToParentErr, when set, fails them.
+	sentToParent    []string
+	sendToParentErr error
 }
 
 type stalledBrowserDriver struct {
@@ -438,6 +444,16 @@ func (b *testBackend) Close(_ context.Context, id string, _, _, _ bool) (bool, e
 	}
 	delete(b.sessions, id)
 	return true, nil
+}
+func (*testBackend) SubagentIDs(string) []string { return nil }
+func (b *testBackend) SubagentSendToParent(_ context.Context, id, text string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sentToParent = append(b.sentToParent, id+" "+text)
+	if b.sendToParentErr != nil {
+		return "", b.sendToParentErr
+	}
+	return "turn", nil
 }
 func (*testBackend) Rename(string, string) error          { return nil }
 func (*testBackend) MarkRead(string, int64) (bool, error) { return false, nil }
@@ -993,6 +1009,14 @@ type testHistoryLifecycle struct {
 	triggers int
 	refresh  int
 	reindex  bool
+	updated  func(string)
+}
+
+func (h *testHistoryLifecycle) Subscribe(fn func(string)) func() {
+	h.mu.Lock()
+	h.updated = fn
+	h.mu.Unlock()
+	return func() {}
 }
 
 func (h *testHistoryLifecycle) TriggerStale(string) {
@@ -1212,6 +1236,27 @@ func TestHistoryLifecycleProtocolTriggersNonblockingRefresh(t *testing.T) {
 	defer history.mu.Unlock()
 	if history.triggers != 2 || history.refresh != 1 || !history.reindex {
 		t.Fatalf("history lifecycle calls=%+v", history)
+	}
+}
+
+func TestHistoryUpdateIsBroadcastToConnections(t *testing.T) {
+	history := &testHistoryLifecycle{}
+	_, _, _, _, url := setupWSHistory(t, 0, history)
+	c := dial(t, url)
+	// A round trip guarantees the connection is registered for broadcasts.
+	send(t, c, map[string]any{"t": "history_status", "agent": "omp", "corrId": "status"})
+	if got := recv(t, c); got["t"] != "history_status" {
+		t.Fatalf("status response %#v", got)
+	}
+	history.mu.Lock()
+	updated := history.updated
+	history.mu.Unlock()
+	if updated == nil {
+		t.Fatal("handler did not subscribe to history updates")
+	}
+	updated("omp")
+	if got := recv(t, c); got["t"] != "history_updated" || got["agent"] != "omp" {
+		t.Fatalf("history update %#v", got)
 	}
 }
 

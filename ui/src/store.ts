@@ -17,6 +17,7 @@ import { controllableHosts, readableHosts, sessionRoute } from './messaging';
 import type {
   SessionStatus,
   SessionSummary,
+  SubagentInfo,
   AgentAddress,
   AgentCatalog,
   AgentLink,
@@ -45,6 +46,7 @@ import type {
   GalleryArtifact,
   ArtifactRevisionInfo,
   Profile,
+  RepoAgentTargets,
   RepoInfo,
   ResumableSession,
   ResumeCatalog,
@@ -265,6 +267,10 @@ export interface SessionView {
   waitingOn: AgentWaitingOn[];
   openAsks: number;
   unlisted?: boolean;
+  // Subagent child sessions: the immediate parent's session ID and the
+  // child's ACP state. Children render nested under the parent in the rail.
+  parentId?: string;
+  subagent?: SubagentInfo;
   // The agent's slash-command menu (ACP available_commands_update), for the
   // fuzzy-find popup in PromptBar. Empty for pty sessions / until first reported.
   commands: SlashCommand[];
@@ -334,7 +340,7 @@ export interface AckResult {
   cleared?: number;
 }
 
-interface StoreState {
+export interface StoreState {
   promptTimeouts: Record<string, boolean>;
   conn: ConnState;
   // Round-trip health of the daemon socket, from periodic pings.
@@ -393,6 +399,9 @@ interface StoreState {
   resumeCatalogByHost: Record<string, ResumeCatalog>;
   resumePendingHostIds: Record<string, boolean>;
   resumeLoading: boolean;
+  // Bumped by each history_updated broadcast so an open Resume palette can
+  // re-list the host whose history index changed.
+  historyUpdate: { revision: number; hostId: string };
   // Unsent prompt drafts, keyed by sessionId. Lives here (not in the pane's local
   // state) so a draft survives tab switches and agent switches, which remount the
   // TranscriptPane.
@@ -409,6 +418,11 @@ interface StoreState {
   // Left/right rail collapse (mobile-friendly docking). Defaults from a
   // matchMedia breakpoint at boot, then user-toggleable regardless of width.
 	sessionsRailCollapsed: boolean;
+  // User overrides of each parent's subagent-children fold (true = folded),
+  // keyed by parent session ID. Absent parents use subagentChildrenFolded's
+  // default (expanded only while the parent or one of its subagents is
+  // focused). Persisted in localStorage like the rail's collapsed hosts.
+  subagentFolds: Record<string, boolean>;
   approvalsRailCollapsed: boolean;
   // Daemon-owned operational notifications, including self-update actions.
   systemNotifications: SystemNotification[];
@@ -431,6 +445,7 @@ interface StoreState {
   setTheme: (theme: 'dark' | 'light') => void;
   setAppearance: (a: Appearance) => void;
   toggleSessionsRail: () => void;
+  toggleSubagentFold: (parentId: string) => void;
   toggleApprovalsRail: () => void;
   setModal: (m: ModalKind) => void;
   openSpawnAtHost: (hostId: string) => void;
@@ -459,6 +474,8 @@ interface StoreState {
   refreshAgentCatalog: (hostId: string) => void;
   refreshAgents: () => void;
   refreshSessions: (hostId?: string) => void;
+  // Re-lists one host's catalog in place: rows stay visible while it loads.
+  reloadSessions: (hostId: string) => void;
   refreshAutomation: (repositoryId?: string) => Promise<void>;
   setAutomationEnabled: (id: string, enabled: boolean) => Promise<void>;
   searchSessions: (query: string, hostId?: string) => Promise<SessionSearchResult[]>;
@@ -488,6 +505,8 @@ interface StoreState {
   listSnapshots: (hostId?: string) => Promise<BrowserSnapshot[]>;
   deleteSnapshot: (id: string) => Promise<BrowserSnapshot[]>;
   listProfiles: (project?: string, hostId?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
+  // What `@repo-agent:` references may name on a host (hostId omitted: this daemon).
+  listRepoAgentTargets: (hostId?: string) => Promise<RepoAgentTargets>;
   renameProfile: (id: string, name: string, project?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
   renameAgent: (sessionId: string, name: string) => Promise<AckResult>;
   renameHost: (hostId: string, name: string) => Promise<AckResult>;
@@ -508,6 +527,9 @@ interface StoreState {
   clearAnnotations: (sessionId: string) => Promise<AckResult>;
   setDraft: (sessionId: string, text: string) => void;
   interrupt: (sessionId: string) => void;
+  // From a subagent child: wakes its parent with `text`, or without it the
+  // child's latest reply (docs/subagents.md).
+  subagentSendToParent: (sessionId: string, text?: string) => Promise<AckResult>;
   respond: (sessionId: string, reqId: string, optionId: string) => void;
   setMode: (sessionId: string, modeId: string) => void;
   setConfigOption: (sessionId: string, configId: string, value: string | boolean) => void;
@@ -662,6 +684,7 @@ const pendingAllProfiles = new Map<string, string>();
 const DIRS_REFRESH_GIVE_UP_MS = 60_000;
 const dirsRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProfiles = new Map<string, { resolve: (r: { profiles: Profile[]; recent: string[] }) => void; reject: (error: Error) => void }>();
+const pendingRepoAgentTargets = new Map<string, { resolve: (targets: RepoAgentTargets) => void; reject: (error: Error) => void }>();
 const pendingSessionSearches = new Map<string, { resolve: (results: SessionSearchResult[]) => void; reject: (error: Error) => void }>();
 const pendingAutomation = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
 const pendingAgentDistributions = new Map<string, { resolve: (result: AgentDistributions) => void; reject: (error: Error) => void }>();
@@ -747,6 +770,94 @@ function rankSessions(sessions: Record<string, SessionView>, order: string[]): s
   // `order` is the daemon-owned rail order (shared by every browser and
   // federation parent). Filter stale entries rather than re-sorting it.
   return [...new Set(order)].filter((id) => !!sessions[id]);
+}
+
+// One rail entry: a session and its subagent children, in rail order.
+export interface RailNode { id: string; depth: number; children: RailNode[] }
+
+// The rail's nesting: each subagent child sits under its immediate parent
+// (recursively). A child whose parent is not listed (or whose parent chain
+// loops) is a root, so no session ever disappears from the rail.
+export function sessionForest(sessions: Record<string, SessionView>, ids: string[]): RailNode[] {
+  const listed = new Set(ids);
+  const nestsUnder = (id: string): string | null => {
+    const parentId = sessions[id]?.parentId;
+    if (!parentId || !listed.has(parentId)) return null;
+    const seen = new Set([id]);
+    for (let at: string | undefined = parentId; at && listed.has(at); at = sessions[at]?.parentId) {
+      if (seen.has(at)) return null;
+      seen.add(at);
+    }
+    return parentId;
+  };
+  const childIds = new Map<string, string[]>();
+  const rootIds: string[] = [];
+  for (const id of ids) {
+    const parentId = nestsUnder(id);
+    if (!parentId) rootIds.push(id);
+    else childIds.set(parentId, [...(childIds.get(parentId) ?? []), id]);
+  }
+  const build = (id: string, depth: number): RailNode => ({ id, depth, children: (childIds.get(id) ?? []).map((child) => build(child, depth + 1)) });
+  return rootIds.map((id) => build(id, 0));
+}
+
+export function railDescendants(node: RailNode): string[] {
+  return node.children.flatMap((child) => [child.id, ...railDescendants(child)]);
+}
+
+// Whether a subagent's foreground work is in progress (running, or waiting on
+// a permission or question).
+export function subagentActive(info: SubagentInfo | undefined): boolean {
+  return info?.state === 'running' || info?.state === 'requires_action';
+}
+
+// Whether a parent's children are folded away: the user's choice when they
+// made one, otherwise folded unless the focused session is the parent or one
+// of its subagents, so only the tree being worked in spreads out in the rail.
+export function subagentChildrenFolded(node: RailNode, focusedId: string | null, folds: Record<string, boolean>): boolean {
+  const chosen = folds[node.id];
+  if (chosen !== undefined) return chosen;
+  return !focusedId || (focusedId !== node.id && !railDescendants(node).includes(focusedId));
+}
+
+// The session an ACP session id names, seen from `from`'s subagent tree: the
+// child whose Summary.subagent.externalId it is, else (from inside a tree) the
+// tree's root, whose own ACP id summaries do not carry. Children are matched
+// on `from`'s host so federated trees cannot collide.
+export function subagentPeer(sessions: Record<string, SessionView>, from: SessionView, externalId: string): SessionView | undefined {
+  const child = Object.values(sessions).find((s) => s.subagent?.externalId === externalId && s.hostId === from.hostId);
+  if (child) return child;
+  let root: SessionView = from;
+  const seen = new Set([from.id]);
+  while (root.parentId && sessions[root.parentId] && !seen.has(root.parentId)) {
+    root = sessions[root.parentId];
+    seen.add(root.id);
+  }
+  return root === from ? undefined : root;
+}
+
+// Sessions in the rail's visual order: parents before their children, with
+// folded children skipped (keyboard navigation walks this).
+export function railVisibleOrder(st: Pick<StoreState, 'sessions' | 'order' | 'subagentFolds' | 'focusedId'>): string[] {
+  const out: string[] = [];
+  const walk = (node: RailNode) => {
+    out.push(node.id);
+    if (node.children.length && !subagentChildrenFolded(node, st.focusedId, st.subagentFolds)) node.children.forEach(walk);
+  };
+  sessionForest(st.sessions, rankSessions(st.sessions, st.order)).forEach(walk);
+  return out;
+}
+
+const SUBAGENT_FOLDS_KEY = 'tandem.sessionsRail.subagentFolds';
+
+function loadSubagentFolds(): Record<string, boolean> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(SUBAGENT_FOLDS_KEY) ?? '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'));
+  } catch {
+    return {};
+  }
 }
 
 const initialTheme = (): 'dark' | 'light' => {
@@ -1084,6 +1195,14 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'repo_agent_targets': {
+        const pending = msg.corrId ? pendingRepoAgentTargets.get(msg.corrId) : undefined;
+        if (!pending || !msg.corrId) return;
+        pendingRepoAgentTargets.delete(msg.corrId);
+        if (msg.error || !msg.repos || !msg.profiles) pending.reject(new Error(msg.error ?? 'repo-agent targets unavailable'));
+        else pending.resolve({ repos: msg.repos, profiles: msg.profiles, recentByProject: msg.recentByProject ?? {} });
+        return;
+      }
       case 'profiles': {
         const requestedAll = msg.corrId ? pendingAllProfiles.get(msg.corrId) : undefined;
         if (msg.corrId) pendingAllProfiles.delete(msg.corrId);
@@ -1133,6 +1252,9 @@ export const useStore = create<StoreState>((set, get, api) => {
             resumeLoading: Object.keys(resumePendingHostIds).length > 0,
           };
         });
+        return;
+      case 'history_updated':
+        set((st) => ({ historyUpdate: { revision: st.historyUpdate.revision + 1, hostId: msg.hostId ?? LOCAL_HOST_ID } }));
         return;
       case 'automation': {
         if (msg.error) {
@@ -1664,11 +1786,13 @@ export const useStore = create<StoreState>((set, get, api) => {
     resumeCatalogByHost: {},
     resumePendingHostIds: {},
     resumeLoading: false,
+    historyUpdate: { revision: 0, hostId: LOCAL_HOST_ID },
     drafts: initialDrafts(),
     draftAttachments: {},
     annotations: {},
     browserSubAgent: null,
 	sessionsRailCollapsed: isNarrowViewport(),
+    subagentFolds: loadSubagentFolds(),
     approvalsRailCollapsed: isNarrowViewport(),
     systemNotifications: [],
     mcpServers: null,
@@ -1809,6 +1933,22 @@ export const useStore = create<StoreState>((set, get, api) => {
       set({ appearance });
     },
 	toggleSessionsRail: () => set((st) => ({ sessionsRailCollapsed: !st.sessionsRailCollapsed })),
+    toggleSubagentFold: (parentId) => set((st) => {
+      const find = (nodes: RailNode[]): RailNode | undefined => {
+        for (const n of nodes) {
+          const hit = n.id === parentId ? n : find(n.children);
+          if (hit) return hit;
+        }
+        return undefined;
+      };
+      const node = find(sessionForest(st.sessions, rankSessions(st.sessions, st.order)));
+      if (!node) return st;
+      // Drop choices for parents that are gone so the stored map stays small.
+      const subagentFolds: Record<string, boolean> = Object.fromEntries(Object.entries(st.subagentFolds).filter(([id]) => st.sessions[id]));
+      subagentFolds[parentId] = !subagentChildrenFolded(node, st.focusedId, st.subagentFolds);
+      try { localStorage.setItem(SUBAGENT_FOLDS_KEY, JSON.stringify(subagentFolds)); } catch { /* storage unavailable */ }
+      return { subagentFolds };
+    }),
     toggleApprovalsRail: () => set((st) => ({ approvalsRailCollapsed: !st.approvalsRailCollapsed })),
     setModal: (m) => {
       // The spawn palette requests its host's dirs, catalog, and profiles
@@ -1893,6 +2033,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       });
       for (const host of targets) client.send(isLocalHost(host.id) ? { t: 'list_sessions' } : { t: 'list_sessions', hostId: host.id });
     },
+    reloadSessions: (hostId) => client.send(isLocalHost(hostId) ? { t: 'list_sessions' } : { t: 'list_sessions', hostId }),
     refreshAutomation: (repositoryId) =>
       new Promise<void>((resolve, reject) => {
         const corrId = nextCorr();
@@ -2151,6 +2292,12 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingProfiles.set(corrId, { resolve, reject });
         client.send(isLocalHost(hostId) ? { t: 'list_profiles', project, corrId } : { t: 'list_profiles', project, hostId, corrId });
       }),
+    listRepoAgentTargets: (hostId) =>
+      new Promise<RepoAgentTargets>((resolve, reject) => {
+        const corrId = nextCorr();
+        pendingRepoAgentTargets.set(corrId, { resolve, reject });
+        client.send(isLocalHost(hostId) ? { t: 'repo_agent_targets', corrId } : { t: 'repo_agent_targets', hostId, corrId });
+      }),
     renameProfile: (id, name, project) =>
       new Promise<{ profiles: Profile[]; recent: string[] }>((resolve, reject) => {
         const corrId = nextCorr();
@@ -2271,6 +2418,12 @@ export const useStore = create<StoreState>((set, get, api) => {
       }),
     setDraft: (sessionId, text) => set((st) => ({ drafts: { ...st.drafts, [sessionId]: text } })),
     interrupt: (sessionId) => client.send({ t: 'interrupt', sessionId }),
+    subagentSendToParent: (sessionId, text) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, resolve);
+        client.send(text ? { t: 'subagent_send_to_parent', sessionId, text, corrId } : { t: 'subagent_send_to_parent', sessionId, corrId });
+      }),
     respond: (sessionId, reqId, optionId) => {
       // Optimistically drop the approval so the rail feels instant; the daemon
       // confirms via a status/event stream.
@@ -2493,10 +2646,21 @@ export const useStore = create<StoreState>((set, get, api) => {
       const previous = get().focusedId;
       const previousHadPty = previous ? wantsPty(previous) : false;
       set((st) => {
-        const ranked = rankSessions(st.sessions, st.order);
-        if (ranked.length === 0) return st;
-        const i = st.focusedId ? ranked.indexOf(st.focusedId) : -1;
-        const next = ranked[(i + dir + ranked.length) % ranked.length];
+        // Walk the rail as drawn: parents before their children, folded
+        // children skipped. A focused child folded out of view steps from
+        // its nearest visible ancestor (back onto it, or past it).
+        const visible = railVisibleOrder(st);
+        if (visible.length === 0) return st;
+        let at: string | undefined = st.focusedId ?? undefined;
+        const seen = new Set<string>();
+        while (at && !visible.includes(at) && !seen.has(at)) {
+          seen.add(at);
+          at = st.sessions[at]?.parentId;
+        }
+        const i = at ? visible.indexOf(at) : -1;
+        const hidden = i >= 0 && at !== st.focusedId;
+        const step = hidden && dir < 0 ? 0 : dir;
+        const next = visible[(i + step + visible.length) % visible.length];
         return { focusedId: next };
       });
       const next = get().focusedId;
@@ -2638,7 +2802,7 @@ function mergeSummary(prev: SessionView | undefined, s: SessionSummary): Session
   // A turn acknowledged in another UI (another browser, or a federation
   // child/parent) is no longer unread here either.
   const turnNotifications = readSeq > base.readSeq ? base.turnNotifications.filter((n) => n.seq > readSeq) : base.turnNotifications;
-  return { ...base, name: s.name, agent: s.agent, hostId: s.hostId, hostName: s.hostName, profile: s.profile, workspace: s.workspace, status: s.status, controlMode: s.controlMode, adapter: s.adapter, canHandoff: s.canHandoff, waitingOn: s.waitingOn ?? [], openAsks: s.openAsks ?? 0, unlisted: s.unlisted, readSeq, turnNotifications };
+  return { ...base, name: s.name, agent: s.agent, hostId: s.hostId, hostName: s.hostName, profile: s.profile, workspace: s.workspace, status: s.status, controlMode: s.controlMode, adapter: s.adapter, canHandoff: s.canHandoff, waitingOn: s.waitingOn ?? [], openAsks: s.openAsks ?? 0, unlisted: s.unlisted, parentId: s.parentId, subagent: s.subagent, readSeq, turnNotifications };
 }
 
 // Fold status/permission side effects of an event into the view (mirrors the

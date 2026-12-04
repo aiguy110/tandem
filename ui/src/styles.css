@@ -178,7 +178,7 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 /* ---- rails ---- */
 .rail { border-right: 1px solid var(--border); background: var(--surface); overflow-y: auto; position: relative; }
 .rail-r { border-right: none; border-left: 1px solid var(--border); }
-.dock-resize-handle { position: absolute; z-index: 3; top: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; }
+.dock-resize-handle { position: absolute; z-index: 4; top: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; }
 .dock-resize-handle-right { right: 0; }
 .dock-resize-handle-left { left: 0; }
 .dock-resize-handle:hover, body.dock-resizing .dock-resize-handle { background: var(--agent); opacity: .45; }
@@ -188,7 +188,7 @@ body.dock-resizing .app { transition: none; }
 .approvals { grid-area: approvals; }
 .rail-head {
   /* Above the host dividers, which slide up underneath it as they push out. */
-  position: sticky; top: 0; z-index: 2;
+  position: sticky; top: 0; z-index: 3;
   padding: 10px 12px 6px; font-size: var(--fs-xs); letter-spacing: .8px;
   text-transform: uppercase; color: var(--text-faint); background: var(--surface);
   display: flex; align-items: center; gap: 6px;
@@ -258,25 +258,66 @@ body.dock-resizing .app { transition: none; }
 .session-row.drop-after { box-shadow: inset 0 -3px 0 var(--agent); }
 .session-row.active.drop-before { box-shadow: inset 2px 0 0 var(--agent), inset 0 3px 0 var(--agent); }
 .session-row.active.drop-after { box-shadow: inset 2px 0 0 var(--agent), inset 0 -3px 0 var(--agent); }
+/* Subagent children sit indented under their parent; each level adds a
+   step. They are not draggable, so they keep the ordinary pointer. */
+.session-row.subagent { padding-left: calc(12px + var(--rail-depth, 1) * 14px); cursor: pointer; }
+/* Branch lines tie each subagent to its parent: a trunk drops from the
+   parent's status dot, and every child hangs off it with an elbow into its own
+   dot. The trunk stops at the last child's elbow. Lines paint above the row
+   backgrounds (hover, active) so a highlighted row never breaks the branch. */
+.session-node { position: relative; }
+.session-row.expanded::after,
+.session-node::before,
+.session-node::after {
+  content: ''; position: absolute; z-index: 1; pointer-events: none;
+  background: var(--border-strong);
+}
+.session-row.expanded::after { left: calc(16px + var(--rail-depth, 0) * 14px); width: 1px; top: 24px; bottom: -1px; }
+.session-node::before { left: calc(2px + var(--rail-depth) * 14px); width: 1px; top: 0; bottom: 0; }
+.session-node:last-child::before { bottom: auto; height: 18px; }
+.session-node::after { left: calc(3px + var(--rail-depth) * 14px); width: 7px; height: 1px; top: 17px; }
+.session-node:has(> .session-row.active)::after { background: var(--agent); }
+.session-row.subagent .name { font-weight: 500; }
+.subagent-fold {
+  display: inline-flex; align-items: center; gap: 2px; padding: 0 4px;
+  background: transparent; border: 1px solid var(--border); border-radius: 999px;
+  color: var(--text-dim); font-size: var(--fs-xs); font-weight: 500; line-height: 1.4;
+}
+.subagent-fold:hover { color: var(--text); background: var(--surface-3); }
+.subagent-fold .chevron { display: inline-block; transition: transform .15s var(--ease-out, ease-out); }
+.subagent-fold[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+.subagent-state { flex: none; }
+.subagent-state.running { color: var(--working); }
+.subagent-state.error { color: var(--err); }
+.subagent-state.cancelled { color: var(--warn); }
+.subagent-state.waiting { color: var(--warn); }
 .session-drop-end { min-height: 0; }
 /* Keep an unintrusive drop target after the final card without suggesting a
    phantom extra row while a card is being dragged. */
 .session-drop-end.active { min-height: 32px; }
 .session-row .dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 4px; }
-/* The actions float over the row's own text, so they carry an opaque chip of
-   their own rather than trying to read against whatever they overlap. Covering
-   a few characters of the name is preferable to an invisible pencil. */
-.session-actions {
-  position: absolute; right: 8px; top: 6px;
-  display: flex; gap: 2px; padding: 2px;
-  background: var(--surface-3); border: 1px solid var(--border-strong);
-  border-radius: var(--r-sm); box-shadow: 0 2px 8px rgba(0, 0, 0, .28);
-  opacity: 0; visibility: hidden; pointer-events: none;
+/* The far right of a row's name line holds the subagent fold. On a hovered
+   row (or the selected row on touch devices) the rename/delete actions join it
+   to its left, and the pair becomes one opaque chip. The chip's negative block
+   margin keeps the name line's height steady as it appears. */
+.session-row .name > .session-trailing {
+  margin-left: auto; margin-block: -3px;
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 2px; border: 1px solid transparent; border-radius: var(--r-sm);
 }
-.session-row:hover > .session-actions,
-.session-row:focus-within > .session-actions,
-.session-actions.touch-visible {
-  opacity: 1; visibility: visible; pointer-events: auto;
+/* A right-aligned badge already took the free space; follow it directly. */
+.session-row .name > .badge ~ .session-trailing { margin-left: 0; }
+.session-actions { display: none; gap: 2px; }
+.session-row:is(:hover, :focus-within) .session-actions,
+.session-actions.touch-visible { display: flex; }
+.session-row:is(:hover, :focus-within) .session-trailing:has(> .session-actions),
+.session-trailing:has(> .session-actions.touch-visible) {
+  background: var(--surface-3); border-color: var(--border-strong);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .28);
+}
+.session-row:is(:hover, :focus-within) .session-actions + .subagent-fold,
+.session-actions.touch-visible + .subagent-fold {
+  border-color: transparent; border-left-color: var(--border); border-radius: 0 999px 999px 0;
 }
 .session-row .delete-btn, .session-row .rename-btn {
   align-self: center; background: transparent; border: none; padding: 2px 5px;
@@ -332,6 +373,8 @@ body.dock-resizing .app { transition: none; }
 .dot.error { background: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .4; } }
 .session-row .name { font-weight: 600; font-size: var(--fs-sm); display: flex; align-items: center; gap: 6px; }
+.session-row .name > :not(.name-text, .session-rename-input) { flex: none; }
+.session-row .name > .name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-host-badge { max-width: 7.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 5px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-dim); font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 500; }
 /* Agent messaging in the rail: an open outbound ask, and unanswered inbound asks. */
 .session-waiting { margin-top: 2px; color: var(--warn); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -341,7 +384,7 @@ body.dock-resizing .app { transition: none; }
    the two stacking up. They pin below the rail head, which is sticky at 0. */
 .session-host-group { display: flow-root; }
 .session-host-divider {
-  position: sticky; top: var(--rail-head-h, 34px); z-index: 1;
+  position: sticky; top: var(--rail-head-h, 34px); z-index: 2;
   display: flex; align-items: center; gap: 7px; margin: 0; padding: 5px 12px;
   background: var(--surface-2); border-top: 1px solid var(--border); border-bottom: 2px solid var(--border-strong);
   color: var(--text-dim); font: 600 var(--fs-xs) var(--font-mono); text-transform: uppercase; letter-spacing: .06em;
@@ -549,6 +592,9 @@ body.dock-resizing .app { transition: none; }
 .agent-msg-body { margin-top: 7px; color: var(--text); overflow-wrap: anywhere; }
 .agent-msg-body > :first-child { margin-top: 0; }
 .agent-msg-body > :last-child { margin-bottom: 0; }
+.subagent-links { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.subagent-link { padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-3); color: var(--text); font: inherit; font-size: var(--fs-xs); cursor: pointer; white-space: nowrap; }
+.subagent-link:hover { border-color: var(--agent); }
 /* Floating "jump to newest" affordance, shown only when scrolled up off the tail. */
 .scroll-latest {
   position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
@@ -762,9 +808,12 @@ body.dock-resizing .app { transition: none; }
 .task-list .plan { border-top: 1px solid var(--border); padding: 6px 12px; }
 .plan { list-style: none; margin: 0; padding: 4px 0; }
 .plan li { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: var(--fs-sm); }
-.plan .mark { width: 16px; text-align: center; }
-.plan .done { color: var(--text-faint); text-decoration: line-through; }
+.plan .mark { flex: 0 0 16px; text-align: center; }
+.plan .done, .plan .abandoned { color: var(--text-faint); text-decoration: line-through; }
 .plan .in_progress { color: var(--working); }
+.plan-phases { max-height: 30vh; overflow-y: auto; }
+.plan-phase-heading { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 0; font-size: var(--fs-sm); }
+.plan-tasks { list-style: none; padding: 0 0 0 12px; }
 
 .mini-term { background: #05090c; color: #d6e2ea; border: 1px solid var(--border); border-radius: var(--r-sm); padding: 8px 10px; font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; max-height: 240px; overflow-y: auto; }
 .mini-term .th { color: var(--agent); margin-bottom: 4px; }
@@ -964,6 +1013,7 @@ body.dock-resizing .app { transition: none; }
 .aside-mention { color: var(--agent); }
 /* Same glyph widths as plain text so the overlay stays aligned with the textarea. */
 .mention-agent { color: var(--agent); text-decoration: underline dotted; text-underline-offset: 2px; }
+.mention-repo-agent { color: var(--agent); text-decoration: underline dashed; text-underline-offset: 2px; }
 .prompt-text-wrap { flex: 1; min-width: 0; position: relative; }
 .prompt-text-highlight {
   position: absolute; inset: 0; box-sizing: border-box; overflow: hidden; pointer-events: none;
@@ -984,6 +1034,12 @@ body.dock-resizing .app { transition: none; }
 .prompt-text-wrap textarea::-webkit-scrollbar { display: none; }
 .prompt-text-wrap textarea:focus { outline: none; border-color: var(--agent); }
 .prompt-text-wrap textarea::placeholder { color: var(--text-faint); opacity: 1; }
+/* A subagent child's composer: visibly inert, transcript stays readable. */
+.prompt-readonly .prompt-text-wrap textarea { cursor: not-allowed; background: var(--surface-2); }
+/* Send-to-parent actions above a subagent child's composer. */
+.subagent-parent-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 8px 14px 0; border-top: 1px solid var(--border); background: var(--surface); }
+.subagent-parent-bar .btn { font-size: var(--fs-xs); }
+.subagent-parent-bar + .prompt-bar { border-top: none; }
 
 /* Keep the compact composer controls reachable on narrow screens. */
 @media (max-width: 600px) {

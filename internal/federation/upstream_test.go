@@ -353,7 +353,7 @@ func TestMessageLevelSitsBetweenViewAndOperate(t *testing.T) {
 // granted `message` may deliver messages and ask for links but nothing that
 // edits links or drives agents.
 func TestAuthorizeEnforcesMessageLevel(t *testing.T) {
-	svc, err := New(Options{Store: openStore(t), Policy: Policy{{From: "sibling-*", Level: LevelMessage}, {From: "viewer-*", Level: LevelView}}})
+	svc, err := New(Options{Store: openStore(t), Policy: Policy{{From: "sibling-*", Level: LevelMessage}, {From: "viewer-*", Level: LevelView}, {From: "operator-*", Level: LevelOperate}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,11 +363,14 @@ func TestAuthorizeEnforcesMessageLevel(t *testing.T) {
 			t.Errorf("message level must allow %s: %v", typ, err)
 		}
 	}
-	for _, typ := range []string{"set_agent_link", "delete_agent_link", "set_agent_listed", "set_messaging_paused", "prompt", "spawn_agent"} {
+	for _, typ := range []string{"set_agent_link", "delete_agent_link", "set_agent_listed", "set_messaging_paused", "prompt", "spawn_agent", "subagent_send_to_parent"} {
 		err := svc.authorize("sibling-1", false, command(typ))
 		if err == nil || !IsAccessDenied(err) {
 			t.Errorf("message level must deny %s as an access denial, got %v", typ, err)
 		}
+	}
+	if err := svc.authorize("operator-1", false, command("subagent_send_to_parent")); err != nil {
+		t.Errorf("operate level must allow sending a subagent result to its parent: %v", err)
 	}
 	for _, typ := range []string{"agent_directory", "agent_message_deliver", "agent_link_request"} {
 		if err := svc.authorize("viewer-1", false, command(typ)); !IsAccessDenied(err) {

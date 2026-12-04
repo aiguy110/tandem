@@ -99,6 +99,8 @@ directly on the `update` object — they are *not* nested under a `toolCall`/`pl
 | `usage_update` | UsageUpdate | `used`, `size`, `cost?` |
 | `compaction_update` | CompactionUpdate (unstable) | `compactionId`, `status`, `summary?`, `error?`, `_meta.contextCompaction?` |
 | `compaction_summary_chunk` | CompactionSummaryChunk (unstable) | `compactionId`, `content` |
+| `subagent_update` | SubagentUpdate (unstable) | `sessionId` (the child), `title?`, `description?`, `state?`, `capabilities?`, `cwd?` |
+| `session_message` | SessionMessage (unstable) | `messageId`, `senderSessionId?`, `recipientSessionId?`, `content`, `senderMessageId?`/`recipientMessageId?` |
 | `current_mode_update`, `available_commands_update`, `config_option_update`, `session_info_update` | — | ignored for now |
 
 - **ContentBlock (text):** `{ type: "text", text }` (other types: image, audio,
@@ -115,6 +117,11 @@ directly on the `update` object — they are *not* nested under a `toolCall`/`pl
 | PlanEntryStatus `completed` | plan entry `done` (others pass through) |
 | `compaction_update` | `compaction` upsert; status `in_progress / completed / failed / cancelled` → `running / done / error / cancelled`; `summary` blocks flattened to text |
 | `compaction_summary_chunk` | `compaction_summary_chunk` (text appended to that compaction's summary) |
+| `subagent_update` | creates/updates a subagent session (no event in the parent; see below); `state` `running / requires_action / idle / unknown` → child status `working / blocked / idle / idle` |
+| `session_message` to a subagent, on its own stream | that child's `user_message` (the delegation its run opens with) |
+| any other `session_message` the stream's session sent or received | `session_message` `{ direction: out / in, peer: <other ACP session id>, text, messageId? }` |
+| tool call `content` `{ type: "session", sessionId }` (RFD reference), or omp task `rawOutput.details.results/progress[].id` | `subagents: [<child ACP id>…]` on the `tool_call`/`tool_call_update`, announced children only |
+| tool call `_meta.intent` (string; omp with intent tracing, `PI_INTENT_TRACING=1`) | `intent` (trimmed) on the `tool_call`/`tool_call_update`; the transcript shows it as the card's description line like Claude's Bash `rawInput.description` |
 
 ### Context compaction
 
@@ -125,6 +132,38 @@ support it (claude-agent-acp ≥0.79, codex-acp) then report compaction through
 fallback for clients without the capability and never carries the summary.
 `summary`, `error`, and `_meta` are patches: absent leaves the value unchanged,
 `null` clears it.
+
+### Subagent sessions
+
+Tandem advertises `clientCapabilities.subagents: {}` (unstable Subagent
+Sessions RFD; omp ≥ the #15043 carry). Each child is announced by a
+`subagent_update` on its immediate parent's stream and then streams its own
+updates under the child `sessionId`. The adapter demuxes every
+`session/update` and `session/request_permission` by session id: its own
+session, the `/btw` fork, a known child (routed to that child's Tandem
+session), or unknown (logged and dropped; an unknown permission request is
+answered `cancelled`). See `docs/subagents.md`.
+
+claude-agent-acp (0.114.0 installed) implements the same RFD whenever the
+client advertises `subagents`, so Claude's Agent/Task subagents arrive as
+children too (id = the Claude agent id). Its routed child updates keep
+`_meta.claudeCode.parentToolUseId`, which then names the child's own launch;
+the adapter applies `acp.meta.parentToolCallIdPath` only on the main stream.
+The legacy in-transcript nesting by that id remains for runs without the
+RFD and for old event logs.
+
+The Tandem omp fork takes `session/prompt` and `session/cancel` with a child
+id when the child's `subagent_update._meta.omp.canPrompt` or `canCancel`
+permits it. Claude only advertises RFD `capabilities.cancel` on children.
+Child prompt responses and updates belong to that child, independently of
+any root turn. These capabilities expire when the connection ends.
+
+With `initialize._meta.omp.subagentSendToParent`, Tandem can call
+`_omp/subagent/send_to_parent {sessionId: <child>, text?}`. An idle root
+treats this as a client turn: it streams normally and returns
+`{delivery: "turn", stopReason}` when it ends, and can be cancelled with
+`session/cancel` on the root. Otherwise omp reports `"injected"`, `"woken"`,
+or `"revived"` as the delivery. See [`subagents.md`](subagents.md).
 
 ## Permissions
 

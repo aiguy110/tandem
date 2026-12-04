@@ -1,12 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useStore } from '../../store';
+import { subagentActive, subagentPeer, useStore } from '../../store';
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, ImageAssetRef, PromptBlock, QueuedPrompt, SlashCommand, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, ImageAssetRef, PromptBlock, QueuedPrompt, RepoAgentTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
-import { addressRef, agentHostLabel, agentRef, findAgentByAddress } from '../../messaging';
+import { addressRef, agentHostLabel, agentRef, findAgentByAddress, hostRefLabel } from '../../messaging';
+import { parseRepoAgentQuery, profileSettings, REPO_AGENT_PREFIX } from '../../repoAgent';
 import { renderMarkdown } from '../../markdown';
 import { fuzzyFilter, fuzzyFilterFields } from '../../fuzzy';
 import { usesSoftKeyboard } from '../../mobile';
@@ -29,18 +30,21 @@ import type { ArtifactEvent } from '../../artifacts';
 // tool rows are skipped for v1) can be anchored to it and turned into a
 // durable Annotation. `permission` and `plan` rows are never annotatable.
 
+type PlanEvent = Extract<WireEvent, { kind: 'plan' }>;
+
 type Item =
   | { kind: 'user'; key: string; seq: number; blocks: PromptBlock[] }
   | { kind: 'message'; key: string; seq: number; text: string; parentId?: string }
   | { kind: 'thought'; key: string; seq: number; text: string; parentId?: string }
-  | { kind: 'tool'; key: string; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; terminalId?: string; terminalOutput?: string; terminalTruncated?: boolean; parentId?: string }
+  | { kind: 'tool'; key: string; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; intent?: string; terminalId?: string; terminalOutput?: string; terminalTruncated?: boolean; parentId?: string; subagents?: string[] }
   | { kind: 'compaction'; key: string; status: ToolStatus; summary: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
-  | { kind: 'plan'; key: string; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[] }
+  | (PlanEvent & { key: string })
   | { kind: 'terminal'; key: string; termId: string; text: string; truncated: boolean }
   | { kind: 'permission'; key: string; reqId: string; title: string; options: { optionId: string; name: string }[] }
   | { kind: 'error'; key: string; message: string }
   | { kind: 'mcp-auth'; key: string; server: string; serverKey: string }
   | { kind: 'agent-message'; key: string; id: string; direction: 'in' | 'out'; envelope: AgentEnvelope; status: string; error?: string }
+  | { kind: 'session-message'; key: string; direction: 'in' | 'out'; peer: string; text: string }
   | { kind: 'artifact'; key: string; artifact: ArtifactEvent }
   | { kind: 'rate-limit'; key: string; id: string; harness: string; resetAt: number; enabled: boolean; state: 'pending' | 'sent' | 'failed' | 'superseded'; queuedMessage?: string; error?: string }
   | { kind: 'aside'; key: string; id: string; question: string; answer: string; thought: string; complete: boolean; error?: string };
@@ -95,6 +99,7 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
   const compactions = new Map<string, Extract<Item, { kind: 'compaction' }>>();
   const rateLimits = new Map<string, Extract<Item, { kind: 'rate-limit' }>>();
   const agentMessages = new Map<string, Extract<Item, { kind: 'agent-message' }>>();
+  const sessionMessages = new Map<string, Extract<Item, { kind: 'session-message' }>>();
   const mcpNotices = new Set<string>();
 
   for (const { seq, event: ev } of events) {
@@ -133,6 +138,20 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
         }
         break;
       }
+      case 'session_message': {
+        // An agent may report one message twice under its id (omp's IRC
+        // record and its wake turn); keep one card.
+        const id = ev.messageId ? `${ev.direction}:${ev.messageId}` : undefined;
+        const existing = id ? sessionMessages.get(id) : undefined;
+        if (existing) {
+          existing.text = ev.text;
+          break;
+        }
+        const item: Extract<Item, { kind: 'session-message' }> = { kind: 'session-message', key: `sm${seq}`, direction: ev.direction, peer: ev.peer, text: ev.text };
+        if (id) sessionMessages.set(id, item);
+        items.push(item);
+        break;
+      }
       case 'message_chunk': {
         const last = items[items.length - 1];
         if (last && last.kind === 'message' && last.parentId === ev.parentId) last.text += ev.text;
@@ -157,10 +176,13 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
           if (ev.content != null) existing.content = ev.content;
           if (ev.rawInput != null) existing.rawInput = ev.rawInput;
           if (ev.toolKind != null) existing.toolKind = ev.toolKind;
+          if (ev.intent != null) existing.intent = ev.intent;
           if (ev.parentId != null) existing.parentId = ev.parentId;
+          // Linked subagents accumulate (omp reports workers in progress snapshots).
+          if (ev.subagents != null) existing.subagents = [...new Set([...(existing.subagents ?? []), ...ev.subagents])];
           if (ev.terminalId != null) associateTerminal(existing, ev.terminalId);
         } else {
-          const item: Extract<Item, { kind: 'tool' }> = { kind: 'tool', key: `tc${ev.id}`, id: ev.id, title: ev.title, status: ev.status, content: ev.content, rawInput: ev.rawInput, toolKind: ev.toolKind, parentId: ev.parentId };
+          const item: Extract<Item, { kind: 'tool' }> = { kind: 'tool', key: `tc${ev.id}`, id: ev.id, title: ev.title, status: ev.status, content: ev.content, rawInput: ev.rawInput, toolKind: ev.toolKind, intent: ev.intent, parentId: ev.parentId, subagents: ev.subagents };
           tools.set(ev.id, item);
           items.push(item);
           if (ev.terminalId != null) associateTerminal(item, ev.terminalId);
@@ -179,7 +201,9 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
           if (ev.title) t.title = ev.title;
           if (ev.rawInput != null) t.rawInput = ev.rawInput;
           if (ev.toolKind != null) t.toolKind = ev.toolKind;
+          if (ev.intent != null) t.intent = ev.intent;
           if (ev.parentId != null) t.parentId = ev.parentId;
+          if (ev.subagents != null) t.subagents = [...new Set([...(t.subagents ?? []), ...ev.subagents])];
           if (ev.terminalId != null) associateTerminal(t, ev.terminalId);
         }
         break;
@@ -207,12 +231,17 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
         if (item) item.summary += ev.text;
         break;
       }
-      case 'plan':
-        // A plan is current session state, not another point-in-time chat
-        // message. Keep one stable item and replace its contents on updates.
-        plan ??= { kind: 'plan', key: 'plan', entries: [] };
-        plan.entries = ev.entries;
+      case 'plan': {
+        // omp follows the structured snapshot with its flat ACP equivalent.
+        // A matching nonempty refresh must not discard the phase names.
+        const previous = plan?.phases ? plan.entries : undefined;
+        if (!ev.phases && previous && ev.entries.length && ev.entries.length === previous.length &&
+            ev.entries.every((entry, i) => entry.label === previous[i].label && entry.status === previous[i].status)) {
+          break;
+        }
+        plan = ev.entries.length ? { ...ev, key: 'plan' } : undefined;
         break;
+      }
       case 'terminal_output': {
         const tool = terminalTools.get(ev.termId);
         if (tool) {
@@ -503,6 +532,13 @@ function applyQuoteHighlights(container: HTMLElement, links: QuoteLink[]) {
   }
 }
 
+// Whether the document's (non-empty) selection touches `el`.
+function selectionWithin(el: Element | null): boolean {
+  const sel = window.getSelection();
+  if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  return sel.getRangeAt(0).intersectsNode(el);
+}
+
 // Walks up from a Selection's anchorNode to the nearest annotatable row
 // (stamped with data-seq by Row, above). Text nodes aren't Elements, so start
 // from the parent when needed.
@@ -619,13 +655,6 @@ export function TranscriptPane() {
     () => [...transcriptItems].reverse().find((it): it is Extract<Item, { kind: 'message' }> => it.kind === 'message'),
     [transcriptItems],
   );
-  // The actively-streaming message row never offers annotation — its text is
-  // still growing underneath any selection the user made. Only the transcript's
-  // final row can be streaming: once a turn moves on to a tool call, thought, or
-  // the next user prompt, the latest message is complete and commentable.
-  const streamingMessageKey = agent?.status === 'working' && transcriptItems[transcriptItems.length - 1]?.kind === 'message'
-    ? transcriptItems[transcriptItems.length - 1].key
-    : null;
   // Rows animate in only when they arrive while the transcript is already on
   // screen; the first render for an agent (initial load, replay, or switching
   // agents) seeds the set silently so history does not stampede in.
@@ -874,11 +903,8 @@ export function TranscriptPane() {
     }
     const seq = Number(rowEl.dataset.seq);
     const role = rowEl.dataset.role ?? 'assistant';
-    // Never offer annotation on the row still streaming in.
-    if (streamingMessageKey && rowEl.dataset.key === streamingMessageKey) {
-      clearPendingSelection();
-      return;
-    }
+    // A still-streaming message row is commentable too: Row holds its rendered
+    // markdown while the selection is inside it (see `selectionWithin`).
     const rect = sel.getRangeAt(0).getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) {
       clearPendingSelection();
@@ -1038,11 +1064,68 @@ export function TranscriptPane() {
             onRemove={removeAnnotation}
           />
         )}
-        {taskList && <TaskList item={taskList} />}
+        {taskList && <TaskList key={agent.id} item={taskList} sessionId={agent.id} />}
       </div>
       {audioPlaylist.length > 0 && <GlobalAudioPlayer sessionId={agent.id} />}
-      <PromptBar sessionId={agent.id} working={agent.status === 'working' || agent.status === 'blocked'} />
-      <SessionConfigBar sessionId={agent.id} sessionConfig={agent.sessionConfig} usage={agent.usage} />
+      {agent.subagent?.canSendToParent && <SubagentParentBar sessionId={agent.id} canSendText={agent.subagent.canPrompt} />}
+      {agent.subagent && !agent.subagent.canPrompt ? (
+        // A child the agent won't take prompts for stays readable; its
+        // model/mode belong to the parent's run.
+        <div className="prompt-bar prompt-readonly">
+          <div className="prompt-main">
+            <div className="prompt-text-wrap" title={agent.agent === 'claude'
+              ? "Claude doesn't accept messages for its subagents."
+              : 'Its agent process no longer runs this subagent (e.g. after a restart), so it can only be read.'}>
+              <textarea disabled rows={1} aria-label="Message" placeholder={agent.agent === 'claude' ? "Claude subagents can't be messaged" : 'This subagent is no longer live'} />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <PromptBar sessionId={agent.id} working={agent.status === 'working' || agent.status === 'blocked'} subagent={agent.subagent} />
+          {!agent.subagent && <SessionConfigBar sessionId={agent.id} sessionConfig={agent.sessionConfig} usage={agent.usage} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+const SEND_TO_PARENT_HINT = 'Ordinary messages to a subagent only leave a quiet note for its parent; this delivers to the parent and wakes it.';
+
+// Send-to-parent actions above a subagent child's composer: the child's latest
+// reply, or (when the child takes prompts) the composer text instead — also
+// Alt+Enter in the composer.
+function SubagentParentBar({ sessionId, canSendText }: { sessionId: string; canSendText: boolean }) {
+  const sendToParent = useStore((s) => s.subagentSendToParent);
+  const draft = useStore((s) => s.drafts[sessionId] ?? '');
+  const setDraft = useStore((s) => s.setDraft);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const text = canSendText ? draft.trim() : '';
+  const send = async (withText: boolean) => {
+    setSending(true);
+    setError(null);
+    try {
+      const result = await sendToParent(sessionId, withText ? text : undefined);
+      if (result.error) setError(result.error);
+      else if (withText) setDraft(sessionId, '');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not send to the parent.');
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <div className="subagent-parent-bar">
+      <button type="button" className="btn" disabled={sending} title={`Send this subagent's latest reply to its parent. ${SEND_TO_PARENT_HINT}`} onClick={() => void send(false)}>
+        Send result to parent
+      </button>
+      {text && (
+        <button type="button" className="btn" disabled={sending} title={`Send the composer text to the parent instead of this subagent (Alt+Enter). ${SEND_TO_PARENT_HINT}`} onClick={() => void send(true)}>
+          Send text to parent
+        </button>
+      )}
+      {error && <div className="prompt-attachment-error" role="alert">{error}</div>}
     </div>
   );
 }
@@ -1250,15 +1333,50 @@ function Row({
   const userFlash = useUpdateFlash(
     item.kind === 'user' ? item.blocks.map((b) => (b.type === 'text' ? b.text : b.type)).join('\u0000') : null,
   );
+  // A streaming message re-renders its markdown on every chunk, which replaces
+  // the row's DOM and collapses any selection in it. Hold the last rendered
+  // HTML while the pointer is pressed in the row or a selection touches it, so
+  // an in-progress reply can be selected and commented on; the row catches up
+  // as soon as the selection clears.
+  const messageText = item.kind === 'message' ? item.text : null;
+  const messageHtml = useMemo(() => (messageText == null ? '' : renderMarkdown(messageText)), [messageText]);
+  const shownHtml = useRef(messageHtml);
+  const pressed = useRef(false);
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  if (shownHtml.current !== messageHtml && !pressed.current && !selectionWithin(sourceRef.current)) shownHtml.current = messageHtml;
+  const held = shownHtml.current !== messageHtml;
+  useEffect(() => {
+    if (!held) return;
+    document.addEventListener('selectionchange', refresh);
+    return () => document.removeEventListener('selectionchange', refresh);
+  }, [held]);
+  const holdWhilePressed = () => {
+    pressed.current = true;
+    const release = () => {
+      pressed.current = false;
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      refresh();
+    };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+  };
   // Re-highlighting unwraps and rebuilds the text nodes under the row, which
-  // would yank an in-progress native selection anchored inside them. The pane
-  // re-renders on every selectionchange, so key the pass on the links' content
-  // rather than the (freshly allocated) array identity.
+  // would yank an in-progress native selection anchored inside them. Every
+  // transcript event rebuilds every item object, so key the pass on the links'
+  // and the row's rendered content rather than on object identity.
   const quoteLinksKey = quoteLinks.map((link) => `${link.targetId}\u0000${link.quote}`).join('\u0001');
+  const highlightSource = item.kind === 'message'
+    ? shownHtml.current
+    : item.kind === 'thought'
+      ? item.text
+      : item.kind === 'user'
+        ? JSON.stringify(item.blocks)
+        : '';
   useLayoutEffect(() => {
     if (sourceRef.current) applyQuoteHighlights(sourceRef.current, quoteLinks);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quoteLinksKey, item]);
+  }, [quoteLinksKey, highlightSource, commands]);
 
   const onSourceClick = (event: React.MouseEvent<HTMLElement>) => {
     const highlight = (event.target as HTMLElement).closest<HTMLElement>('.annotation-quote-highlight');
@@ -1328,12 +1446,13 @@ function Row({
           data-seq={item.seq}
           data-role="assistant"
           data-key={item.key}
+          onPointerDown={holdWhilePressed}
           onClick={(event) => {
             if ((event.target as HTMLElement).closest('.annotation-quote-highlight')) onSourceClick(event);
             else handleCodeCopyClick(event);
           }}
         >
-          <div className="message-content markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }} />
+          <div className="message-content markdown" dangerouslySetInnerHTML={{ __html: shownHtml.current }} />
           <MessageAudio sessionId={sessionId} seq={item.seq} enabled={canRenderAudio} cachedAudio={cachedAudio} renderingAudio={renderingAudio} />
         </div>
       );
@@ -1345,11 +1464,11 @@ function Row({
         </details>
       );
     case 'tool':
-      return <ToolCard item={item} enterClass={enterClass} subagentActivity={subagentActivity} />;
+      return <ToolCard item={item} sessionId={sessionId} enterClass={enterClass} subagentActivity={subagentActivity} />;
     case 'compaction':
       return <CompactionCard item={item} enterClass={enterClass} />;
     case 'plan':
-      return <TaskList item={item} />;
+      return <TaskList item={item} sessionId={sessionId} />;
     case 'terminal':
       return (
         <div className="mini-term">
@@ -1377,6 +1496,8 @@ function Row({
       return <McpAuthNotice server={item.server} serverKey={item.serverKey} />;
     case 'agent-message':
       return <AgentMessageCard item={item} enterClass={enterClass} onOpenPeer={onOpenPeer} />;
+    case 'session-message':
+      return <SessionMessageCard item={item} sessionId={sessionId} enterClass={enterClass} />;
     case 'artifact':
       return <ArtifactCard sessionId={sessionId} artifact={item.artifact} />;
     case 'rate-limit':
@@ -1422,6 +1543,60 @@ function AgentMessageCard({ item, enterClass, onOpenPeer }: { item: Extract<Item
       </header>
       {envelope.body && <div className="agent-msg-body markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(envelope.body) }} onClick={handleCodeCopyClick} />}
     </section>
+  );
+}
+
+// A message between this session and another session of its ACP subagent
+// tree (docs/subagents.md): Claude's delegation to a subagent and its reply,
+// which stand in for the Agent/Task tool call, or omp's agent messaging. The
+// peer opens that session.
+function SessionMessageCard({ item, sessionId, enterClass }: { item: Extract<Item, { kind: 'session-message' }>; sessionId: string; enterClass: string }) {
+  const sessions = useStore((s) => s.sessions);
+  const focus = useStore((s) => s.focus);
+  const from = sessions[sessionId];
+  const peer = from ? subagentPeer(sessions, from, item.peer) : undefined;
+  const label = peer?.subagent?.title || peer?.name || item.peer;
+  return (
+    <section className={`agent-msg session-msg ${item.direction}${enterClass}`} aria-label={item.direction === 'in' ? 'Message from a subagent session' : 'Message to a subagent session'}>
+      <header className="agent-msg-head">
+        <span className="agent-msg-dir">{item.direction === 'in' ? '✉ from' : '→'}</span>
+        {peer ? (
+          <button type="button" className="agent-msg-peer" title={`Open ${label}`} onClick={() => focus(peer.id)}>{label}</button>
+        ) : (
+          <span className="agent-msg-peer">{label}</span>
+        )}
+        {peer?.subagent && <span className="agent-msg-kind">{peer.subagent.description || 'subagent'}</span>}
+      </header>
+      <div className="agent-msg-body markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }} onClick={handleCodeCopyClick} />
+    </section>
+  );
+}
+
+// Buttons on a tool call that launched or operates on subagent sessions,
+// each focusing that session. Ids without a known session render nothing.
+function SubagentLinks({ sessionId, externalIds }: { sessionId: string; externalIds: string[] }) {
+  const sessions = useStore((s) => s.sessions);
+  const focus = useStore((s) => s.focus);
+  const from = sessions[sessionId];
+  const targets = from ? externalIds.flatMap((id) => {
+    const target = subagentPeer(sessions, from, id);
+    return target?.subagent?.externalId === id ? [target] : [];
+  }) : [];
+  if (targets.length === 0) return null;
+  return (
+    <span className="subagent-links">
+      {targets.map((target) => (
+        <button
+          key={target.id}
+          type="button"
+          className="subagent-link"
+          title={`Open subagent session ${target.subagent?.title || target.name}`}
+          onClick={(event) => { event.stopPropagation(); focus(target.id); }}
+        >
+          Open {target.subagent?.title || target.name} ↗
+        </button>
+      ))}
+    </span>
   );
 }
 
@@ -1529,31 +1704,76 @@ function MessageAudio({ sessionId, seq, enabled, cachedAudio, renderingAudio }: 
   );
 }
 
-function TaskList({ item }: { item: Extract<Item, { kind: 'plan' }> }) {
-  const [expanded, setExpanded] = useState(true);
-  const done = item.entries.filter((entry) => entry.status === 'done').length;
+// Task list expansion per session, kept across focus switches (the pane
+// remounts the card for each session) for the lifetime of the page.
+const taskListExpanded = new Map<string, boolean>();
+
+function TaskList({ item, sessionId }: { item: Extract<Item, { kind: 'plan' }>; sessionId: string }) {
+  const [expanded, setExpanded] = useState(() => taskListExpanded.get(sessionId) ?? true);
+  const done = item.phases
+    ? item.phases.reduce((count, phase) => count + closedTasks(phase), 0)
+    : item.entries.filter((entry) => entry.status === 'done').length;
   return (
     <details
       className="task-list card"
       open={expanded}
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
+      onToggle={(event) => {
+        const open = event.currentTarget.open;
+        taskListExpanded.set(sessionId, open);
+        setExpanded(open);
+      }}
     >
       <summary className="card-head">
         <span className="task-list-chevron" aria-hidden="true">›</span>
         <span className="title">Task list</span>
         <span className="task-list-progress">{done}/{item.entries.length}</span>
       </summary>
-      <ul className="plan">
-        {item.entries.map((entry, index) => (
-          <li key={index} className={entry.status}>
-            <span className="mark">{entry.status === 'done' ? '✓' : entry.status === 'in_progress' ? '▸' : '○'}</span>
-            <span className={entry.status}>{entry.label}</span>
-          </li>
-        ))}
-      </ul>
+      {item.phases ? (
+        <div className="plan plan-phases">
+          {item.phases.map((phase) => (
+            <section key={phase.name} aria-label={phase.name}>
+              <h3 className="plan-phase-heading">
+                {phase.name} <span className="task-list-progress">{closedTasks(phase)}/{phase.tasks.length}</span>
+              </h3>
+              <ul className="plan-tasks">
+                {phase.tasks.map((task) => (
+                  <PlanTask key={task.content} label={task.content} status={task.status === 'completed' ? 'done' : task.status} />
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <ul className="plan">
+          {item.entries.map((entry, index) => <PlanTask key={index} {...entry} />)}
+        </ul>
+      )}
     </details>
   );
 }
+
+function closedTasks(phase: NonNullable<PlanEvent['phases']>[number]) {
+  let closed = 0;
+  for (const task of phase.tasks) if (task.status === 'completed' || task.status === 'abandoned') closed++;
+  return closed;
+}
+
+function PlanTask({ label, status }: PlanEvent['entries'][number] | { label: string; status: 'abandoned' }) {
+  const [mark, description] = planStatusDisplay[status];
+  return (
+    <li className={status}>
+      <span className="mark" role="img" aria-label={description} title={description}>{mark}</span>
+      <span>{label}</span>
+    </li>
+  );
+}
+
+const planStatusDisplay = {
+  done: ['✓', 'Completed'],
+  in_progress: ['▸', 'In progress'],
+  abandoned: ['–', 'Abandoned'],
+  pending: ['○', 'Pending'],
+};
 
 function assetUrl(sessionId: string, assetId: string): string {
   return `/api/agents/${encodeURIComponent(sessionId)}/assets/${encodeURIComponent(assetId)}`;
@@ -1676,17 +1896,19 @@ function terminalCommand(item: Extract<Item, { kind: 'tool' }>): { text: string;
   return null;
 }
 
-// Claude's Bash tool carries a human-readable rawInput.description. The ACP
-// bridge also reports it as the call's text content until real output arrives,
-// so it would otherwise masquerade as the command's output while pending.
-function terminalDescription(item: Extract<Item, { kind: 'tool' }>): string | null {
+// A human-readable statement of what a tool call is for: Claude's Bash tool
+// carries it as rawInput.description, omp as the call's `_meta.intent` (the
+// daemon's `intent`). Claude's ACP bridge also reports the description as the
+// call's text content until real output arrives, so it would otherwise
+// masquerade as the command's output while pending.
+function toolDescription(item: Extract<Item, { kind: 'tool' }>): string | null {
   for (const source of [item.rawInput, (item.rawInput as { arguments?: unknown } | null)?.arguments]) {
     if (source && typeof source === 'object' && 'description' in source) {
       const desc = (source as { description?: unknown }).description;
       if (typeof desc === 'string' && desc.trim()) return desc.trim();
     }
   }
-  return null;
+  return item.intent?.trim() || null;
 }
 
 // Terminal output is already displayed in a preformatted block. Some ACP
@@ -1706,7 +1928,7 @@ function isSubagentTool(item: Extract<Item, { kind: 'tool' }>, hasActivity: bool
   return input != null && typeof input === 'object' && typeof (input as Record<string, unknown>).subagent_type === 'string';
 }
 
-function ToolCard({ item, enterClass, subagentActivity }: { item: Extract<Item, { kind: 'tool' }>; enterClass: string; subagentActivity?: React.ReactNode }) {
+function ToolCard({ item, sessionId, enterClass, subagentActivity }: { item: Extract<Item, { kind: 'tool' }>; sessionId: string; enterClass: string; subagentActivity?: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   // Keep the body mounted slightly beyond its 225ms collapse keyframe so the
   // final frame has time to paint before React removes it.
@@ -1721,7 +1943,10 @@ function ToolCard({ item, enterClass, subagentActivity }: { item: Extract<Item, 
   const args = formatArgs(item.rawInput);
   const isExecute = item.toolKind === 'execute';
   const command = isExecute ? terminalCommand(item) : null;
-  const description = command != null ? terminalDescription(item) : null;
+  // A non-command card's title is often the intent itself (omp titles tools by
+  // it), so only show a description that adds something.
+  const toolDesc = toolDescription(item);
+  const description = command != null || toolDesc !== item.title.trim() ? toolDesc : null;
   const rawBody = item.terminalOutput ?? contentBody;
   const body = description != null && rawBody?.trim() === description ? null : rawBody;
   // For a plain execute call, the command *is* the args — showing it again as
@@ -1730,7 +1955,7 @@ function ToolCard({ item, enterClass, subagentActivity }: { item: Extract<Item, 
   // params aren't a `command` string, say a script body), the args are the only
   // place the executed code appears, so they must stay visible.
   const showArgs = args != null && !(isExecute && command?.fromInput);
-  const subagent = isSubagentTool(item, subagentActivity != null);
+  const subagent = isSubagentTool(item, subagentActivity != null) || (item.subagents?.length ?? 0) > 0;
   const hasBody = body != null || showArgs || images.length > 0 || diffs.length > 0 || command != null || subagentActivity != null;
   useEffect(() => {
     if (images.length > 0) setOpen(true);
@@ -1750,9 +1975,15 @@ function ToolCard({ item, enterClass, subagentActivity }: { item: Extract<Item, 
             {description != null && <span className="tool-cmd-desc">{description}</span>}
             <span className="tool-cmd-line"><span className="tool-prompt">$</span> {command.text}</span>
           </span>
+        ) : description != null ? (
+          <span className="title tool-cmd-title">
+            <span className="tool-cmd-desc">{description}</span>
+            <span className="tool-cmd-line">{item.title}</span>
+          </span>
         ) : (
           <span className="title">{item.title}</span>
         )}
+        {item.subagents && item.subagents.length > 0 && <SubagentLinks sessionId={sessionId} externalIds={item.subagents} />}
         <span className={`chip ${item.status}`}>{item.status}</span>
       </div>
       {bodyMounted && hasBody && (
@@ -2022,6 +2253,19 @@ export function findAgentToken(text: string, caret: number): CompletionToken | n
 
 const AGENT_MENTION_PREFIX = '@agent:';
 
+// A repo-agent reference is `@repo-agent:<host>/<repo>[:<profile>][/<name>]`;
+// the token is whatever has been typed after the prefix so far.
+export function findRepoAgentToken(text: string, caret: number): CompletionToken | null {
+  if (caret <= 0 || caret > text.length) return null;
+  let i = caret;
+  while (i > 0 && /[A-Za-z0-9._/:-]/.test(text[i - 1])) i--;
+  // The scan crosses the prefix's own ':'; find the prefix inside it.
+  const run = text.slice(i, caret);
+  const prefix = REPO_AGENT_PREFIX.slice(1);
+  if (!run.startsWith(prefix) || i === 0 || text[i - 1] !== '@' || !isMentionBoundary(text, i - 1)) return null;
+  return { start: i - 1, end: caret, query: run.slice(prefix.length) };
+}
+
 function fileCompletionRequest(query: string): { dir: string; filter: string } | null {
   if (query.startsWith('/') || (query.startsWith('~') && query !== '~' && !query.startsWith('~/')) || (!query.startsWith('~/') && query !== '~' && (query.startsWith('../../') || query === '../..' || query.split('/').slice(1).some((segment) => segment === '..')))) return null;
   const slash = query.lastIndexOf('/');
@@ -2030,13 +2274,13 @@ function fileCompletionRequest(query: string): { dir: string; filter: string } |
     : { dir: query.slice(0, slash) || '.', filter: query.slice(slash + 1) };
 }
 
-type MentionSegment = string | { token: string; aside: boolean; agent: boolean };
+type MentionSegment = string | { token: string; aside: boolean; agent: boolean; repoAgent: boolean };
 
 // Splits text into plain runs and the kinds of composer tokens: known slash
 // commands, agent mentions and workspace file mentions.
 function mentionSegments(text: string, names: Set<string>, asideSupport: boolean | null = false): MentionSegment[] {
   const parts: MentionSegment[] = [];
-  const pattern = /\/[A-Za-z0-9_-]+|@(?:agent:(?:[A-Za-z0-9._/-]*[A-Za-z0-9_/-])?|"[^"\n]*"|[A-Za-z0-9_./~-]+)/g;
+  const pattern = /\/[A-Za-z0-9_-]+|@(?:repo-agent:(?:[A-Za-z0-9._/:-]*[A-Za-z0-9_/-])?|agent:(?:[A-Za-z0-9._/-]*[A-Za-z0-9_/-])?|"[^"\n]*"|[A-Za-z0-9_./~-]+)/g;
   let previous = 0;
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const start = match.index;
@@ -2050,11 +2294,12 @@ function mentionSegments(text: string, names: Set<string>, asideSupport: boolean
       && text.slice(0, start).trim() === ''
       && /^\/btw$/i.test(token)
       && (start + token.length === text.length || /\s/.test(text[start + token.length]));
+    const isRepoAgentMention = token.startsWith(REPO_AGENT_PREFIX);
     const isAgentMention = token.startsWith(AGENT_MENTION_PREFIX);
     const isFileMention = token[0] === '@';
     if (!isMentionBoundary(text, start) || (!isKnownCommand && !isAside && !isFileMention)) continue;
     if (start > previous) parts.push(text.slice(previous, start));
-    parts.push({ token, aside: isAside, agent: isAgentMention });
+    parts.push({ token, aside: isAside, agent: isAgentMention, repoAgent: isRepoAgentMention });
     previous = start + token.length;
   }
   if (previous < text.length) parts.push(text.slice(previous));
@@ -2072,7 +2317,7 @@ function SkillText({ text, commands, asideSupport = false }: { text: string; com
       return part;
     }
     offset += part.token.length;
-    return <span className={part.aside ? 'aside-mention' : part.agent ? 'mention-agent' : 'skill-mention'} key={start}>{part.token}</span>;
+    return <span className={part.aside ? 'aside-mention' : part.repoAgent ? 'mention-repo-agent' : part.agent ? 'mention-agent' : 'skill-mention'} key={start}>{part.token}</span>;
   });
   return <>{parts}</>;
 }
@@ -2096,7 +2341,7 @@ function renderUserMarkdown(text: string, commands: SlashCommand[]): string {
     node.replaceWith(...parts.map((part) => {
       if (typeof part === 'string') return part;
       const span = document.createElement('span');
-      span.className = part.agent ? 'mention-agent' : 'skill-mention';
+      span.className = part.repoAgent ? 'mention-repo-agent' : part.agent ? 'mention-agent' : 'skill-mention';
       span.textContent = part.token;
       return span;
     }));
@@ -2275,7 +2520,7 @@ const LARGE_PASTE_CHARS = 2048;
 const attachmentUploads = new Map<string, AbortController>();
 const attachmentUploadKey = (sessionId: string, localId: string) => `${sessionId}\0${localId}`;
 
-function PromptBar({ sessionId, working }: { sessionId: string; working: boolean }) {
+function PromptBar({ sessionId, working, subagent }: { sessionId: string; working: boolean; subagent?: SubagentInfo }) {
   const prompt = useStore((s) => s.prompt);
   const steer = useStore((s) => s.steer);
   const aside = useStore((s) => s.aside);
@@ -2322,7 +2567,10 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
   ];
   // A federated agent's ID is namespaced by its owning host, which reads as
   // noise in a placeholder; its name is what the rail shows.
-  const agentLabel = useStore((s) => s.sessions[sessionId]?.name || sessionId);
+  const agentLabel = useStore((s) => subagent?.title || s.sessions[sessionId]?.name || sessionId);
+  // A prompt to a running subagent child steers its current run (no queue).
+  const steersChild = subagent != null && (working || subagentActive(subagent));
+  const sendToParent = useStore((s) => s.subagentSendToParent);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
   // The draft is shared Zustand state so it survives pane remounts. Preserve
@@ -2370,9 +2618,11 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
     ? fuzzyFilter(fileRequest.filter, fileEntries, (entry) => entry.path).slice(0, 8)
     : []), [fileEntries, fileEntriesDir, fileRequest]);
   const agentToken = useMemo(() => findAgentToken(text, caret), [text, caret]);
-  // `@`, `@a`, `@ag`… also offers the agent: prefix, so agent mentions are
-  // discoverable from the file picker.
+  const repoAgentToken = useMemo(() => findRepoAgentToken(text, caret), [text, caret]);
+  // `@`, `@a`, `@ag`, `@r`… also offers the agent: and repo-agent: prefixes,
+  // so both are discoverable from the file picker.
   const agentHint = !!file && !agentToken && AGENT_MENTION_PREFIX.slice(1).startsWith(file.query);
+  const repoAgentHint = !!file && REPO_AGENT_PREFIX.slice(1).startsWith(file.query);
   // Read straight from the store (like the peer-card navigation) so the
   // composer does not re-render on every other agent's events.
   const agentCandidates = useMemo(() => {
@@ -2390,16 +2640,74 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
       [c.session.workspace.repo, 1],
     ]).slice(0, 8)
     : []), [agentToken, agentCandidates]);
+  const repoAgentQuery = useMemo(() => (repoAgentToken ? parseRepoAgentQuery(repoAgentToken.query) : null), [repoAgentToken]);
+  // Hosts a reference may spawn on: reachable, with admin access (absent
+  // access is a daemon predating access control: full access).
+  const repoAgentHosts = useMemo(() => {
+    if (!repoAgentToken) return [];
+    const { hosts } = useStore.getState();
+    return hosts
+      .filter((host) => host.local || (host.status === 'connected' && (!host.access || host.access === 'admin')))
+      .map((host) => ({ host, label: hostRefLabel(hosts, host) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoAgentToken?.start]);
+  const repoAgentHost = repoAgentQuery?.repo !== undefined
+    ? repoAgentHosts.find((candidate) => candidate.label.toLowerCase() === repoAgentQuery.host.toLowerCase())
+    : undefined;
+  const repoAgentHostRoute = repoAgentHost ? (repoAgentHost.host.local ? '' : repoAgentHost.host.id) : undefined;
+  const listRepoAgentTargets = useStore((s) => s.listRepoAgentTargets);
+  const [repoTargets, setRepoTargets] = useState<{ host: string; targets: RepoAgentTargets } | null>(null);
+  useEffect(() => {
+    if (repoAgentHostRoute === undefined || repoTargets?.host === repoAgentHostRoute) return;
+    let current = true;
+    void listRepoAgentTargets(repoAgentHostRoute || undefined).then(
+      (targets) => { if (current) setRepoTargets({ host: repoAgentHostRoute, targets }); },
+      () => { /* the reference still resolves on send; it just has no completion */ },
+    );
+    return () => { current = false; };
+  }, [repoAgentHostRoute, repoTargets?.host, listRepoAgentTargets]);
+  const repoAgentMatches = useMemo(() => {
+    if (!repoAgentToken || !repoAgentQuery) return [];
+    const prefix = `${REPO_AGENT_PREFIX}${repoAgentQuery.host}/`;
+    if (repoAgentQuery.repo === undefined) {
+      return fuzzyFilter(repoAgentQuery.host, repoAgentHosts, (c) => c.label).slice(0, 8)
+        .map((c) => ({ kind: 'repo-agent' as const, key: `host:${c.host.id}`, insertion: `${REPO_AGENT_PREFIX}${c.label}/`, name: c.label, hint: c.host.local ? 'this host' : '', desc: 'host to spawn on' }));
+    }
+    const targets = repoTargets && repoTargets.host === repoAgentHostRoute ? repoTargets.targets : null;
+    if (!targets || repoAgentQuery.name !== undefined) return [];
+    if (repoAgentQuery.profile === undefined) {
+      return fuzzyFilter(repoAgentQuery.repo, targets.repos, (repo) => repo.slug).slice(0, 8)
+        .map((repo) => ({ kind: 'repo-agent' as const, key: `repo:${repo.path}`, insertion: `${prefix}${repo.slug}:`, name: repo.slug, hint: '', desc: repo.path }));
+    }
+    const repo = targets.repos.find((candidate) => candidate.slug === repoAgentQuery.repo);
+    if (!repo) return [];
+    const recent = targets.recentByProject[repo.path] ?? [];
+    const rank = (id: string) => { const i = recent.indexOf(id); return i < 0 ? recent.length : i; };
+    const ordered = [...targets.profiles].sort((a, b) => rank(a.profile.id) - rank(b.profile.id));
+    const profiles = fuzzyFilterFields(repoAgentQuery.profile, ordered, (p) => [[p.slug, 3], [p.profile.name, 2]])
+      .map((p) => ({ kind: 'repo-agent' as const, key: `profile:${p.profile.id}`, insertion: `${prefix}${repo.slug}:${p.slug} `, name: p.slug, hint: recent.includes(p.profile.id) ? 'recent' : '', desc: [p.profile.name !== p.slug ? p.profile.name : '', profileSettings(p.profile)].filter(Boolean).join(' · ') }));
+    const fallback = recent.length > 0 ? 'most recent profile for this repo' : 'default agent settings';
+    return [
+      ...(repoAgentQuery.profile === '' ? [{ kind: 'repo-agent' as const, key: 'profile:', insertion: `${prefix}${repo.slug} `, name: '(no profile)', hint: '', desc: fallback }] : []),
+      ...profiles,
+    ].slice(0, 8);
+  }, [repoAgentToken, repoAgentQuery, repoAgentHosts, repoTargets, repoAgentHostRoute]);
+  const mentionHints = [
+    ...(agentHint && agentCandidates.length > 0 ? [{ kind: 'agent-hint' as const, prefix: AGENT_MENTION_PREFIX, desc: 'mention another agent' }] : []),
+    ...(repoAgentHint ? [{ kind: 'agent-hint' as const, prefix: REPO_AGENT_PREFIX, desc: 'spawn a new agent in a repo and mention it' }] : []),
+  ];
   const completionMatches = slash
     ? commandMatches.map((command) => ({ kind: 'command' as const, command }))
-    : agentToken
-      ? agentMatches.map((candidate) => ({ kind: 'agent' as const, candidate }))
-      : file
-        ? [
-          ...(agentHint && agentCandidates.length > 0 ? [{ kind: 'agent-hint' as const }] : []),
-          ...fileMatches.map((entry) => ({ kind: 'file' as const, entry })),
-        ]
-        : [];
+    : repoAgentToken
+      ? repoAgentMatches
+      : agentToken
+        ? agentMatches.map((candidate) => ({ kind: 'agent' as const, candidate }))
+        : file
+          ? [
+            ...mentionHints,
+            ...fileMatches.map((entry) => ({ kind: 'file' as const, entry })),
+          ]
+          : [];
   const showPopup = completionMatches.length > 0 && !dismissed;
 
   useEffect(() => {
@@ -2455,7 +2763,7 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
     setSel(0);
     setDismissed(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slash?.start, slash?.query, file?.start, file?.query, agentToken?.start, agentToken?.query]);
+  }, [slash?.start, slash?.query, file?.start, file?.query, agentToken?.start, agentToken?.query, repoAgentToken?.start, repoAgentToken?.query]);
 
   const updateCaret = (el: HTMLTextAreaElement) => setCaret(el.selectionStart ?? 0);
 
@@ -2497,10 +2805,10 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
     });
   };
 
-  // Replaces the current token with an agent reference, or with the bare
-  // `@agent:` prefix (keeping the popup open on the agent list).
+  // Replaces the current token with an agent reference, or with a bare
+  // mention prefix (keeping the popup open on the next completion stage).
   const applyAgent = (insertion: string) => {
-    const token = agentToken ?? file;
+    const token = repoAgentToken ?? agentToken ?? file;
     if (!token) return;
     const next = text.slice(0, token.start) + insertion + text.slice(token.end);
     setDraft(sessionId, next);
@@ -2519,7 +2827,8 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
     if (!completion) return;
     if (completion.kind === 'command') applyCommand(completion.command);
     else if (completion.kind === 'agent') applyAgent(`${completion.candidate.ref} `);
-    else if (completion.kind === 'agent-hint') applyAgent(AGENT_MENTION_PREFIX);
+    else if (completion.kind === 'agent-hint') applyAgent(completion.prefix);
+    else if (completion.kind === 'repo-agent') applyAgent(completion.insertion);
     else applyFile(completion.entry);
   };
 
@@ -2737,6 +3046,28 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
     }
   };
 
+  // Alt+Enter on a subagent child: the text goes to the parent instead,
+  // waking it (SubagentParentBar's "Send text to parent").
+  const sendTextToParent = async () => {
+    const t = text.trim();
+    if (sendingRef.current || !t) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      const result = await sendToParent(sessionId, t);
+      if (result.error) setAttachmentError(result.error);
+      else {
+        setDraft(sessionId, '');
+        setAttachmentError(null);
+      }
+    } catch (error) {
+      setAttachmentError(error instanceof Error ? error.message : 'Could not send to the parent.');
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
   const canSubmit = !!text.trim() || attachments.length > 0 || annotations.length > 0;
   const uploadsPending = attachments.some((item) => item.status === 'uploading');
   const previewQueuedPrompt = (blocks: PromptBlock[]) => {
@@ -2791,7 +3122,7 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
         <div className="slash-popup">
           {completionMatches.map((completion, i) => (
             <div
-              key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? 'agent:' : completion.entry.path}
+              key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? completion.prefix : completion.kind === 'repo-agent' ? completion.key : completion.entry.path}
               className={`slash-row${i === sel ? ' sel' : ''}`}
               onMouseEnter={() => setSel(i)}
               onMouseDown={(e) => {
@@ -2808,8 +3139,12 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
                 <span className="hint">{completion.candidate.host}</span>
                 <span className="desc">{[completion.candidate.session.workspace.repo, completion.candidate.session.status].filter(Boolean).join(' · ')}</span>
               </> : completion.kind === 'agent-hint' ? <>
-                <span className="name">agent:</span>
-                <span className="desc">mention another agent</span>
+                <span className="name">{completion.prefix.slice(1)}</span>
+                <span className="desc">{completion.desc}</span>
+              </> : completion.kind === 'repo-agent' ? <>
+                <span className="name">{completion.name}</span>
+                {completion.hint && <span className="hint">{completion.hint}</span>}
+                {completion.desc && <span className="desc" title={completion.desc}>{completion.desc}</span>}
               </> : <>
                 <span className="name">@{completion.entry.path}{completion.entry.isDir ? '/' : ''}</span>
                 <span className="desc">{completion.entry.isDir ? 'folder' : 'file'}</span>
@@ -2892,7 +3227,9 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
           <textarea
             ref={textRef}
             data-prompt-agent={sessionId}
-            placeholder={scheduledRateLimit
+            placeholder={steersChild
+              ? (usesSoftKeyboard() ? `Steer the running subagent ${agentLabel}…  (use the button to steer)` : `Steer the running subagent ${agentLabel}…  (Enter to steer, Shift+Enter for newline)`)
+              : scheduledRateLimit
               ? (usesSoftKeyboard() ? 'Message for the scheduled wake-up…  (use the button to schedule)' : 'Message for the scheduled wake-up…  (Enter to schedule, Shift+Enter for newline)')
               : (usesSoftKeyboard()
                 ? (working ? 'Queue a follow-up…  (use the button to queue)' : `Prompt ${agentLabel}…  (use the button to send)`)
@@ -2955,6 +3292,11 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
                   return;
                 }
               }
+              if (e.key === 'Enter' && e.altKey && subagent?.canSendToParent) {
+                e.preventDefault();
+                void sendTextToParent();
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey && !usesSoftKeyboard()) {
                 e.preventDefault();
                 void send();
@@ -2963,7 +3305,7 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
             rows={1}
           />
         </div>
-        <div className={`prompt-actions${working ? ' working' : ''}${working && steeringSupport === true ? ' has-steering' : ''}`}>
+        <div className={`prompt-actions${working ? ' working' : ''}${working && !subagent && steeringSupport === true ? ' has-steering' : ''}`}>
           <div className="attachment-menu-wrap">
             <button
               type="button"
@@ -2990,12 +3332,12 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
               </div>
             )}
           </div>
-          {working && (
-              <button className="btn stop-btn" onClick={() => interrupt(sessionId)} title="Stop current turn; queued prompts will continue" aria-label="Stop current turn">
+          {working && (!subagent || subagent.canCancel) && (
+              <button className="btn stop-btn" onClick={() => interrupt(sessionId)} title={subagent ? "Stop this subagent's current run" : 'Stop current turn; queued prompts will continue'} aria-label={subagent ? 'Stop subagent' : 'Stop current turn'}>
               <span className="stop-btn-icon" aria-hidden="true" />
             </button>
           )}
-          {working && steeringSupport === true && (
+          {working && !subagent && steeringSupport === true && (
             <button
               className="btn steer-btn"
               onClick={() => void send(true)}
@@ -3040,9 +3382,9 @@ function PromptBar({ sessionId, working }: { sessionId: string; working: boolean
             className="btn primary"
             onClick={() => void send()}
             disabled={sending || uploadsPending || !canSubmit}
-            title={scheduledRateLimit ? 'Send this multiline message when the rate limit resets' : working ? 'Send after the current turn finishes' : 'Send prompt'}
+            title={steersChild ? 'Send to the running subagent; it steers its current run without interrupting' : scheduledRateLimit ? 'Send this multiline message when the rate limit resets' : working ? 'Send after the current turn finishes' : 'Send prompt'}
           >
-            {sending ? (scheduledRateLimit ? 'Scheduling…' : 'Sending…') : scheduledRateLimit ? 'Schedule wake-up' : queuedPosition != null ? `Queued #${queuedPosition} ✓` : working ? 'Queue' : 'Send'}
+            {sending ? (scheduledRateLimit ? 'Scheduling…' : 'Sending…') : scheduledRateLimit ? 'Schedule wake-up' : queuedPosition != null ? `Queued #${queuedPosition} ✓` : steersChild ? 'Steer' : working ? 'Queue' : 'Send'}
           </button>
         </div>
       </div>

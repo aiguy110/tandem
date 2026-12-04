@@ -45,13 +45,18 @@ type Session struct {
 	nextListener     uint64
 	turnEndListeners map[uint64]func(TurnEnd)
 	mentionListeners map[uint64]func([]string)
-	active           int
-	controlMode      string
-	adapterEpoch     uint64
-	disposeOnce      sync.Once
-	disposeErr       error
-	disposed         bool
-	done             chan struct{}
+	// spawnedMentions holds, by lowercased `@agent:` reference, the agent-only
+	// note for an agent an `@repo-agent:` reference just spawned; the prompt
+	// that mentions it consumes the note.
+	spawnedMentions map[string]string
+	active          int
+	adapterUsers    int
+	controlMode     string
+	adapterEpoch    uint64
+	disposeOnce     sync.Once
+	disposeErr      error
+	disposed        bool
+	done            chan struct{}
 	// lastActivity is when the session last appended an event or started a
 	// turn; the registry hibernates agents that stay idle past a threshold.
 	lastActivity time.Time
@@ -185,6 +190,35 @@ func (s *Session) pump(adapter agentadapter.Adapter, epoch uint64, onExit func()
 		pending, pendingKey, pendingChunks = eventlog.Event{}, "", 0
 		timerC = nil
 	}
+	handle := func(ev eventlog.Event) {
+		s.mu.RLock()
+		current := epoch == s.adapterEpoch
+		s.mu.RUnlock()
+		if !current {
+			return
+		}
+		key, text, chunk := streamChunk(ev)
+		if !chunk {
+			flush()
+			s.emit(ev)
+			return
+		}
+		if pendingKey != "" && pendingKey != key {
+			flush()
+		}
+		if pendingKey == "" {
+			pending, pendingKey, pendingChunks = ev, key, 1
+			if timer == nil {
+				timer = time.NewTimer(chunkInterval)
+			} else {
+				timer.Reset(chunkInterval)
+			}
+			timerC = timer.C
+		} else {
+			pending = mergeStreamChunk(pending, text)
+			pendingChunks++
+		}
+	}
 	for {
 		select {
 		case ev, ok := <-adapter.Events():
@@ -192,33 +226,24 @@ func (s *Session) pump(adapter agentadapter.Adapter, epoch uint64, onExit func()
 				flush()
 				goto stopped
 			}
-			s.mu.RLock()
-			current := epoch == s.adapterEpoch
-			s.mu.RUnlock()
-			if !current {
-				continue
-			}
-			key, text, chunk := streamChunk(ev)
-			if !chunk {
-				flush()
-				s.emit(ev)
-				continue
-			}
-			if pendingKey != "" && pendingKey != key {
-				flush()
-			}
-			if pendingKey == "" {
-				pending, pendingKey, pendingChunks = ev, key, 1
-				if timer == nil {
-					timer = time.NewTimer(chunkInterval)
-				} else {
-					timer.Reset(chunkInterval)
+			handle(ev)
+		case <-adapter.Done():
+			// ACP adapters never close Events; Done is their exit signal. Keep
+			// what the adapter buffered before it stopped.
+			for drained := false; !drained; {
+				select {
+				case ev, ok := <-adapter.Events():
+					if !ok {
+						drained = true
+						break
+					}
+					handle(ev)
+				default:
+					drained = true
 				}
-				timerC = timer.C
-			} else {
-				pending = mergeStreamChunk(pending, text)
-				pendingChunks++
 			}
+			flush()
+			goto stopped
 		case <-timerC:
 			flush()
 		}
@@ -233,10 +258,63 @@ stopped:
 	// the exit hook exists to recover a live handoff, not to resurrect one.
 	current := epoch == s.adapterEpoch && !s.disposed
 	s.mu.RUnlock()
-	if current && onExit != nil {
-		onExit()
+	if !current {
+		return
 	}
+	if onExit != nil {
+		onExit()
+		return
+	}
+	s.adapterExited(adapter, epoch)
 }
+
+// adapterExited handles an agent process that stopped without Tandem closing
+// it (crash, external kill): every deliberate stop bumps the adapter epoch
+// first. A session that can be woken is left dormant, so its next prompt
+// relaunches and resumes the agent instead of failing against a dead process.
+func (s *Session) adapterExited(adapter agentadapter.Adapter, epoch uint64) {
+	s.mu.Lock()
+	if epoch != s.adapterEpoch || s.disposed || s.adapter != adapter {
+		s.mu.Unlock()
+		return
+	}
+	if s.waker == nil || s.controlMode != "transcript" {
+		s.mu.Unlock()
+		slog.Warn("agent process exited unexpectedly; session cannot be relaunched", "session_id", s.ID, "agent", s.Spec.Agent, "control_mode", s.controlMode, "pid", adapter.PID())
+		return
+	}
+	s.adapter = newDormantAdapter(adapter.ExternalSessionID(), adapter.Capabilities())
+	s.adapterEpoch++
+	dormantEpoch := s.adapterEpoch
+	// The dead process's turn, activity and approvals cannot complete.
+	s.active = 0
+	s.approvals = map[string]agentadapter.Approval{}
+	s.approvalHandlers = map[string]func(string) error{}
+	s.mu.Unlock()
+	slog.Warn("agent process exited unexpectedly; left dormant until the next prompt", "session_id", s.ID, "agent", s.Spec.Agent, "pid", adapter.PID(), "external_session_id", adapter.ExternalSessionID())
+	// Daemon shutdown signals every agent alongside the daemon, so their
+	// exits land here before disposal. Hold the transcript notice briefly: a
+	// stopping daemon disposes the session or exits first, and only a real
+	// crash reaches the user.
+	select {
+	case <-time.After(adapterExitNoticeDelay):
+	case <-s.done:
+		return
+	}
+	s.mu.RLock()
+	stillDormant := dormantEpoch == s.adapterEpoch && !s.disposed
+	s.mu.RUnlock()
+	if !stillDormant {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{"kind": "error", "message": "The agent process exited unexpectedly. Your next prompt restarts it."})
+	s.emit(eventlog.Event{Kind: "error", Payload: payload})
+	s.emitStatus(Idle)
+}
+
+// adapterExitNoticeDelay is how long adapterExited waits before reporting a
+// crash, so a daemon shutdown that killed the agent is not reported as one.
+var adapterExitNoticeDelay = 2 * time.Second
 
 // streamChunk identifies chunks that belong to the same rendered block. ACP
 // adapters are free to split text at arbitrary byte boundaries; parentId is
@@ -565,31 +643,41 @@ func (s *Session) SteerWithQueue(ctx context.Context, leading []agentadapter.Pro
 // steerLocked sends blocks to the adapter's active turn and records them.
 // The caller holds promptMu.
 func (s *Session) steerLocked(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event) error {
-	steerer, ok := s.adapter.(agentadapter.SteeringAdapter)
-	if !ok {
-		return errors.New("this agent does not support steering")
-	}
 	outbound := flattenQuoteBlocks(blocks)
 	if ev == nil {
 		// Only text the user typed; a relayed agent message carries its own
 		// reply instructions.
 		outbound = s.withAgentMentionNote(outbound)
 	}
+	record := func() {
+		if ev != nil {
+			s.emit(ev("steered"))
+			return
+		}
+		text := ""
+		for _, block := range blocks {
+			if block.Type == "text" {
+				text += block.Text
+			}
+		}
+		payload, _ := json.Marshal(map[string]any{"kind": "user_message", "text": text, "blocks": blocks})
+		s.emit(eventlog.Event{Kind: "user_message", Payload: payload})
+	}
+	// An ACP child steer is session/prompt: the RPC response arrives at
+	// turn end, not on acceptance. Record before it can start streaming.
+	if async, ok := s.adapter.(interface {
+		SteerAfterAdmission(context.Context, []agentadapter.PromptBlock, func()) error
+	}); ok {
+		return async.SteerAfterAdmission(ctx, outbound, record)
+	}
+	steerer, ok := s.adapter.(agentadapter.SteeringAdapter)
+	if !ok {
+		return errors.New("this agent does not support steering")
+	}
 	if err := steerer.Steer(ctx, outbound); err != nil {
 		return err
 	}
-	text := ""
-	for _, block := range blocks {
-		if block.Type == "text" {
-			text += block.Text
-		}
-	}
-	if ev != nil {
-		s.emit(ev("steered"))
-		return nil
-	}
-	payload, _ := json.Marshal(map[string]any{"kind": "user_message", "text": text, "blocks": blocks})
-	s.emit(eventlog.Event{Kind: "user_message", Payload: payload})
+	record()
 	return nil
 }
 

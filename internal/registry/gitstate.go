@@ -83,7 +83,10 @@ func (r *Registry) gitStates(ctx context.Context, reqs []gitStateRequest) map[st
 		live[req.id] = true
 		prev, havePrev := r.gitCache.get(req.id, req.cwd)
 		if havePrev && time.Since(prev.at) < gitStateFresh {
+			// Workers started for earlier requests may be writing out.
+			mu.Lock()
 			out[req.id] = prev.state
+			mu.Unlock()
 			cached++
 			continue
 		}

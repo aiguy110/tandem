@@ -17,17 +17,67 @@ import (
 // the daemon-side equivalent of applying a saved profile in SpawnPalette and is
 // used by automation wakeups and failure recovery.
 func (r *Registry) SpawnProfile(ctx context.Context, profileRef, repo, task string) (*session.Session, error) {
-	return r.spawnProfile(ctx, profileRef, repo, task, "", "")
+	return r.spawnProfile(ctx, profileRef, repo, task, "", "", "")
 }
 
 // SpawnProfileSeeded is SpawnProfile with a one-run browser-state seed. The
 // browser is provisioned before the initial prompt so a temporary seed may be
 // removed as soon as this method returns without racing the awakened agent.
 func (r *Registry) SpawnProfileSeeded(ctx context.Context, profileRef, repo, task, browserKind, browserRef string) (*session.Session, error) {
-	return r.spawnProfile(ctx, profileRef, repo, task, browserKind, browserRef)
+	return r.spawnProfile(ctx, profileRef, repo, task, browserKind, browserRef, "")
 }
 
-func (r *Registry) spawnProfile(ctx context.Context, profileRef, repo, task, browserKind, browserRef string) (*session.Session, error) {
+// SpawnRepoAgent starts a fresh worktree agent in repo for an `@repo-agent:`
+// prompt reference, with no task. profileID "" applies what the spawn palette
+// would preselect: the repository's most recently used profile, else a plain
+// spawn of the default harness (the returned profile is then nil). A non-empty
+// name must not belong to an existing agent.
+func (r *Registry) SpawnRepoAgent(ctx context.Context, repo, profileID, name string) (*session.Session, *store.Profile, error) {
+	if name != "" && r.nameTaken(name) {
+		return nil, nil, fmt.Errorf("an agent named %q already exists", name)
+	}
+	if profileID == "" {
+		recent, err := r.store.ProfileRecency(repo)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(recent) > 0 {
+			profileID = recent[0]
+		}
+	}
+	if profileID == "" {
+		agent, err := r.Spawn(ctx, agentadapter.Spec{
+			Adapter: "acp", Name: name,
+			Workspace: workspace.Workspace{Kind: workspace.KindWorktree, Repo: repo},
+		})
+		return agent, nil, err
+	}
+	profile, err := r.resolveProfileRef(profileID)
+	if err != nil {
+		return nil, nil, err
+	}
+	agent, err := r.spawnProfile(ctx, profile.ID, repo, "", "", "", name)
+	return agent, profile, err
+}
+
+// nameTaken reports whether an open or restorable agent already uses name as
+// its ID or display name.
+func (r *Registry) nameTaken(name string) bool {
+	r.mu.Lock()
+	taken := r.known[name]
+	r.mu.Unlock()
+	if taken {
+		return true
+	}
+	for _, s := range r.List() {
+		if strings.EqualFold(s.ID, name) || strings.EqualFold(s.DisplayName(), name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Registry) spawnProfile(ctx context.Context, profileRef, repo, task, browserKind, browserRef, name string) (*session.Session, error) {
 	profile, err := r.resolveProfileRef(profileRef)
 	if err != nil {
 		return nil, err
@@ -38,6 +88,7 @@ func (r *Registry) spawnProfile(ctx context.Context, profileRef, repo, task, bro
 	}
 	spec := agentadapter.Spec{
 		Adapter:       "acp",
+		Name:          name,
 		Agent:         profile.Agent,
 		Harness:       profile.Harness,
 		Workspace:     workspace.Workspace{Kind: workspace.KindWorktree, Repo: repo},

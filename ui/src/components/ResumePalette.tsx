@@ -4,6 +4,10 @@ import type { ResumeEntry } from '../resume';
 import { useStore } from '../store';
 import type { HistoryExcerpt, SessionSearchHit, SessionSearchResult } from '../wire';
 
+// Coalesces history_updated bursts (several agents finishing scans together)
+// into one re-list while the palette is open.
+const HISTORY_REFRESH_DEBOUNCE_MS = 400;
+
 function displayDate(value?: string): string {
   if (!value) return '';
   const date = new Date(value);
@@ -33,6 +37,7 @@ function Hit({ hit }: { hit: SessionSearchHit }) {
   return (
     <div className="history-hit">
       <div className="history-match">
+        {hit.subagent && <span className="history-kind">in subagent {hit.subagent}</span>}
         {(hit.role || hit.kind) && <span className="history-kind">{hit.role || hit.kind}</span>}
         <Highlighted excerpt={hit.match} />
       </div>
@@ -52,6 +57,8 @@ export function ResumePalette() {
   const loading = useStore((s) => s.resumeLoading);
   const hosts = useStore((s) => s.hosts);
   const refreshSessions = useStore((s) => s.refreshSessions);
+  const reloadSessions = useStore((s) => s.reloadSessions);
+  const historyUpdate = useStore((s) => s.historyUpdate);
   const agents = useStore((s) => s.sessions);
   const order = useStore((s) => s.order);
   const searchSessions = useStore((s) => s.searchSessions);
@@ -69,6 +76,13 @@ export function ResumePalette() {
   const searchGeneration = useRef(0);
   const initialHostScope = useRef(true);
   const rowsRef = useRef<HTMLDivElement | null>(null);
+  // history_updated handling: hosts awaiting a debounced re-list, the last
+  // revision acted on (so an update from before the palette opened is
+  // ignored), and the row to keep selected while refreshed rows reorder.
+  const staleHosts = useRef(new Set<string>());
+  const handledRevision = useRef(historyUpdate.revision);
+  const preservedKey = useRef<string | null>(null);
+  const latest = useRef({ query, flat: [] as ResumeEntry[], sel });
 
   const sessions = useMemo(() => (catalog?.sessions ?? []).filter((session) => !hostScope || (session.hostId ?? 'local') === hostScope), [catalog, hostScope]);
   const liveAgents = useMemo(
@@ -83,8 +97,19 @@ export function ResumePalette() {
   const flat = useMemo(() => flattenGroups(groups), [groups]);
 
   useEffect(() => {
+    latest.current = { query, flat, sel };
+  }, [query, flat, sel]);
+
+  // Explicit navigation ends any selection kept across a background refresh.
+  const select = (update: number | ((index: number) => number)) => {
+    preservedKey.current = null;
+    setSel(update);
+  };
+
+  useEffect(() => {
     const trimmed = query.trim();
     const generation = ++searchGeneration.current;
+    preservedKey.current = null;
     setSel(0);
     setError(null);
     if (!trimmed) {
@@ -121,6 +146,44 @@ export function ResumePalette() {
     }
     refreshSessions(hostScope || undefined);
   }, [hostScope, refreshSessions]);
+
+  // A host's history index changed while the palette is open: re-list it (and
+  // re-run an active search) in place, coalescing bursts across agents.
+  useEffect(() => {
+    if (historyUpdate.revision === handledRevision.current) return;
+    handledRevision.current = historyUpdate.revision;
+    if (hostScope && historyUpdate.hostId !== hostScope) return;
+    staleHosts.current.add(historyUpdate.hostId);
+    const timer = window.setTimeout(() => {
+      const { query: current, flat: rows, sel: index } = latest.current;
+      const selected = rows[index];
+      if (selected && preservedKey.current === null) preservedKey.current = sessionKey(selected.session);
+      for (const hostId of staleHosts.current) reloadSessions(hostId);
+      staleHosts.current.clear();
+      const trimmed = current.trim();
+      if (!trimmed) return;
+      const generation = ++searchGeneration.current;
+      void searchSessions(trimmed, hostScope || undefined).then(
+        (next) => {
+          if (searchGeneration.current !== generation) return;
+          setHistoryResults(next);
+          setSearching(false);
+        },
+        () => {
+          // Keep the results already shown; the next update retries.
+          if (searchGeneration.current === generation) setSearching(false);
+        },
+      );
+    }, HISTORY_REFRESH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [historyUpdate, hostScope, reloadSessions, searchSessions]);
+
+  useEffect(() => {
+    const key = preservedKey.current;
+    if (key === null) return;
+    const index = flat.findIndex((entry) => sessionKey(entry.session) === key);
+    if (index >= 0) setSel(index);
+  }, [flat]);
 
   useEffect(() => {
     if (sel >= flat.length) setSel(Math.max(0, flat.length - 1));
@@ -164,10 +227,10 @@ export function ResumePalette() {
           if (event.key === 'Escape') return setModal('none');
           if (event.key === 'ArrowDown') {
             event.preventDefault();
-            setSel((index) => (flat.length === 0 ? 0 : Math.min(flat.length - 1, index + 1)));
+            select((index) => (flat.length === 0 ? 0 : Math.min(flat.length - 1, index + 1)));
           } else if (event.key === 'ArrowUp') {
             event.preventDefault();
-            setSel((index) => Math.max(0, index - 1));
+            select((index) => Math.max(0, index - 1));
           } else if (event.key === 'Enter') {
             event.preventDefault();
             // A result is a session, even when it contains several transcript hits.
@@ -215,7 +278,7 @@ export function ResumePalette() {
                     style={busy ? { opacity: 0.6 } : undefined}
                     aria-disabled={disabled}
                     title={disabled ? session.resumeError : undefined}
-                    onMouseEnter={() => setSel(index)}
+                    onMouseEnter={() => select(index)}
                     onClick={() => void open(entry)}
                   >
                     <div className="resume-content">

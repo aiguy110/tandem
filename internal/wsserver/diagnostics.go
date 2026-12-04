@@ -87,6 +87,7 @@ type clientDiag struct {
 // this log line separates a late send from a late daemon.
 var commandsLoggedOnReceipt = map[string]bool{
 	"spawn_agent":       true,
+	"spawn_repo_agent":  true,
 	"close_agent":       true,
 	"get_close_preview": true,
 	"get_spawn_options": true,

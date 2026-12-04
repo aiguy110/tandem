@@ -1,12 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { CSSProperties, ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { usePresence, useValuePresence } from '../transitions';
-import { usesSoftKeyboard } from '../mobile';
-import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge } from '../store';
-import type { NotifSeverity } from '../store';
+import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSeverity, railDescendants, sessionForest, subagentChildrenFolded } from '../store';
+import type { NotifSeverity, RailNode } from '../store';
 import type { PendingSpawn, SessionView } from '../store';
-import type { AgentWaitingOn, ClosePreview, FederationHost } from '../wire';
+import type { AgentWaitingOn, ClosePreview, FederationHost, SubagentInfo } from '../wire';
 import { addressLabel, formatElapsed } from '../messaging';
+import { usesSoftKeyboard } from '../mobile';
 
 // Badge color per severity, matching the Notifications panel (red > yellow > green).
 const SEVERITY_CLASS: Record<NotifSeverity, string> = {
@@ -19,7 +20,8 @@ const SEVERITY_CLASS: Record<NotifSeverity, string> = {
 const SLOW_DELETE_MS = 3000;
 
 // Left rail — the orchestra. One row per agent in the order arranged by the
-// user. Click = focus; drag = reorder.
+// user, with subagent child sessions nested under their parent. Click =
+// focus; drag = reorder (top-level sessions only).
 export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: number) => void }) {
   const order = useStore(rankedOrder);
   const agents = useStore((s) => s.sessions);
@@ -46,6 +48,13 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
 	const openHostMetrics = useStore((s) => s.openHostMetrics);
 	const collapsed = useStore((s) => s.sessionsRailCollapsed);
   const toggleCollapsed = useStore((s) => s.toggleSessionsRail);
+  const subagentFolds = useStore((s) => s.subagentFolds);
+  const toggleSubagentFold = useStore((s) => s.toggleSubagentFold);
+  // Subagent children render under their parent, so only top-level sessions
+  // are grouped, counted, and reordered.
+  const forest = sessionForest(agents, order);
+  const nodes = new Map(forest.map((node) => [node.id, node]));
+  const rootIds = forest.map((node) => node.id);
   // Keep the familiar uninterrupted rail until federation has at least one
   // accepted/known child. Once it does, every group (including local) has a
   // labeled divider so the placement of remote controls is unambiguous.
@@ -57,8 +66,8 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   const federationGrouping = hosts.some((host) => !host.local && ['connected', 'accepted', 'offline'].includes(host.status ?? ''))
     || Object.values(agents).some((agent) => !isLocalHost(agent.hostId));
   const displayedGroups = federationGrouping
-    ? groupedAgentRows(order, agents, hosts)
-    : [{ hostId: 'all', label: '', local: true, link: null, ids: order }];
+    ? groupedAgentRows(rootIds, agents, hosts)
+    : [{ hostId: 'all', label: '', local: true, link: null, ids: rootIds }];
   const [collapsedHosts, setCollapsedHosts] = useState(loadCollapsedHosts);
   const toggleHostCollapsed = (hostId: string) => {
     setCollapsedHosts((previous) => {
@@ -264,13 +273,83 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
     }));
   };
 
+  // A session row followed, unless folded, by its subagent children (each
+  // recursively with its own). Children are read-only: no drag, no
+  // lifecycle actions.
+  const renderNode = (node: RailNode): ReactElement => {
+    const id = node.id;
+    const agent = agents[id];
+    const child = !!(agent.parentId || agent.subagent);
+    const folded = node.children.length > 0 && subagentChildrenFolded(node, focusedId, subagentFolds);
+    let fold: SubagentFold | undefined;
+    if (node.children.length > 0) {
+      const descendants = railDescendants(node);
+      const badges = folded ? descendants.map((descendant) => agentBadge(agents[descendant])) : [];
+      fold = {
+        folded,
+        count: descendants.length,
+        rollupCount: badges.reduce((sum, badge) => sum + badge.count, 0),
+        rollupSeverity: maxSeverity(badges.flatMap((badge) => (badge.severity ? [badge.severity] : []))),
+        onToggle: () => toggleSubagentFold(id),
+      };
+    }
+    // A child is wrapped with its own subtree so the rail can draw the branch
+    // line from its parent down past every earlier sibling's subtree.
+    const Wrap = node.depth > 0 ? 'div' : Fragment;
+    const wrapProps = node.depth > 0 ? { className: 'session-node', style: { '--rail-depth': node.depth } as CSSProperties } : {};
+    return (
+      <Wrap key={id} {...wrapProps}>
+        <SessionRow
+          rowRef={registerRow(id)}
+          agent={agent}
+          child={child}
+          depth={node.depth}
+          fold={fold}
+          active={id === focusedId}
+          deleting={deleting.has(id)}
+          onClick={() => focus(id)}
+          onMarkUnread={() => markAgentUnread(id)}
+          onRename={(name) => renameAgent(id, name)}
+          onDelete={() => void requestDelete(id)}
+          onHandOff={() => handOffAgent(id)}
+          onFork={() => forkSession(id)}
+          onRestartHarness={() => restartHarness(id)}
+          dragging={id === draggedId}
+          dropPosition={dropTarget?.id === id ? (dropTarget.after ? 'after' : 'before') : null}
+          dismissContextMenuToken={contextMenuDismissal?.id === id ? contextMenuDismissal.token : 0}
+          onDragStart={() => setDraggedId(id)}
+          onDragOver={(after) => setDropTarget(resolveDrop(id, after))}
+          onDrop={(after) => {
+            const drop = resolveDrop(id, after);
+            if (draggedId && drop) {
+              captureRowTops(draggedId);
+              reorderAgent(draggedId, drop.id, drop.after);
+              dismissContextMenuAfterReorder(draggedId);
+            }
+            setDraggedId(null);
+            setDropTarget(null);
+          }}
+          onDragEnd={() => {
+            setDraggedId(null);
+            setDropTarget(null);
+          }}
+        />
+        {node.children.length > 0 && !folded && (
+          <div className="session-children" role="group" aria-label={`Subagents of ${agent.name}`}>
+            {node.children.map(renderNode)}
+          </div>
+        )}
+      </Wrap>
+    );
+  };
+
   return (
 	<div className={`rail sessions${collapsed ? ' collapsed' : ''}`}>
       {collapsed && !expandedMounted && (
         <button className="rail-toggle" title="Show sessions" onClick={toggleCollapsed}>
           <span className="chevron">›</span>
           <span className="label">Sessions</span>
-          {order.length > 0 && <span className="count">{order.length}</span>}
+          {rootIds.length > 0 && <span className="count">{rootIds.length}</span>}
         </button>
       )}
       {expandedMounted && (
@@ -290,7 +369,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
           ‹
         </button>
         <span className="rail-head-label" onClick={toggleCollapsed}>
-          Sessions <span className="count">{order.length}</span>
+          Sessions <span className="count">{rootIds.length}</span>
         </span>
       </div>
       {pendingSpawns.length > 0 && (
@@ -328,41 +407,10 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
                   onMetrics={() => openHostMetrics(group.hostId)}
                 />
               )}
-              {!(federationGrouping && collapsedHosts.has(group.hostId)) && group.ids.map((id) => (
-                <SessionRow
-                  key={id}
-                  rowRef={registerRow(id)}
-                  agent={agents[id]}
-                  active={id === focusedId}
-                  deleting={deleting.has(id)}
-                  onClick={() => focus(id)}
-                  onMarkUnread={() => markAgentUnread(id)}
-                  onRename={(name) => renameAgent(id, name)}
-                  onDelete={() => void requestDelete(id)}
-                  onHandOff={() => handOffAgent(id)}
-                  onFork={() => forkSession(id)}
-                  onRestartHarness={() => restartHarness(id)}
-                  dragging={id === draggedId}
-                  dropPosition={dropTarget?.id === id ? (dropTarget.after ? 'after' : 'before') : null}
-                  dismissContextMenuToken={contextMenuDismissal?.id === id ? contextMenuDismissal.token : 0}
-                  onDragStart={() => setDraggedId(id)}
-                  onDragOver={(after) => setDropTarget(resolveDrop(id, after))}
-                  onDrop={(after) => {
-                    const drop = resolveDrop(id, after);
-                    if (draggedId && drop) {
-                      captureRowTops(draggedId);
-                      reorderAgent(draggedId, drop.id, drop.after);
-                      dismissContextMenuAfterReorder(draggedId);
-                    }
-                    setDraggedId(null);
-                    setDropTarget(null);
-                  }}
-                  onDragEnd={() => {
-                    setDraggedId(null);
-                    setDropTarget(null);
-                  }}
-                />
-              ))}
+              {!(federationGrouping && collapsedHosts.has(group.hostId)) && group.ids.map((id) => {
+                const node = nodes.get(id);
+                return node && renderNode(node);
+              })}
             </section>
           ))}
           <div
@@ -617,21 +665,23 @@ function PendingSpawnRow({ spawn, active, onClick, onDismiss }: { spawn: Pending
           {spawn.error && '⛔ '}
           {spawn.name || 'New session'}
           {spawn.hostId && <span className="session-host-badge">{spawn.hostName || spawn.hostId}</span>}
+          <span className="session-trailing">
+            <span className="session-actions">
+              <button
+                className="delete-btn"
+                title="Dismiss"
+                aria-label={spawn.error ? 'Dismiss failed spawn' : 'Dismiss in-progress spawn'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDismiss();
+                }}
+              >
+                ✕
+              </button>
+            </span>
+          </span>
         </div>
         <div className="ws"><span className="ws-text">{spawn.error ? `Spawn failed · ${spawn.label}` : spawn.phase}</span></div>
-      </div>
-      <div className="session-actions">
-        <button
-          className="delete-btn"
-          title="Dismiss"
-          aria-label={spawn.error ? 'Dismiss failed spawn' : 'Dismiss in-progress spawn'}
-          onClick={(e) => {
-            e.stopPropagation();
-            onDismiss();
-          }}
-        >
-          ✕
-        </button>
       </div>
     </div>
   );
@@ -681,6 +731,9 @@ function groupedAgentRows(order: string[], agents: Record<string, SessionView>, 
 function SessionRow({
   rowRef,
   agent,
+  child,
+  depth,
+  fold,
   active,
   deleting,
   onClick,
@@ -700,6 +753,10 @@ function SessionRow({
 }: {
   rowRef: (node: HTMLDivElement | null) => void;
   agent: SessionView;
+  // A subagent child session: nested, read-only, not draggable.
+  child: boolean;
+  depth: number;
+  fold?: SubagentFold;
   active: boolean;
   deleting: boolean;
   onClick: () => void;
@@ -723,6 +780,8 @@ function SessionRow({
   const [actionError, setActionError] = useState('');
   const [restartingHarness, setRestartingHarness] = useState(false);
   const [forking, setForking] = useState(false);
+  const [sendingToParent, setSendingToParent] = useState(false);
+  const subagentSendToParent = useStore((s) => s.subagentSendToParent);
   const [pendingContextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [pendingDetails, setDetails] = useState<{ x: number; y: number } | null>(null);
   const { rendered: contextMenu, closing: menuClosing } = useValuePresence(pendingContextMenu);
@@ -837,12 +896,14 @@ function SessionRow({
     setContextMenu(null);
     suppressContextMenuUntil.current = Date.now() + 750;
   }, [dismissContextMenuToken]);
+  const displayName = child ? agent.subagent?.title || agent.name : agent.name;
   return (
     <div
       ref={rowRef}
-      className={`session-row${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}`}
-      draggable={!editing && !deleting}
-      title={editing ? undefined : 'Drag to reorder session'}
+      className={`session-row${child ? ' subagent' : ''}${fold && !fold.folded ? ' expanded' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}`}
+      style={child ? ({ '--rail-depth': Math.max(1, depth) } as CSSProperties) : undefined}
+      draggable={!child && !editing && !deleting}
+      title={editing || child ? undefined : 'Drag to reorder session'}
       onClick={() => {
         if (longPressOpened.current) {
           longPressOpened.current = false;
@@ -880,12 +941,14 @@ function SessionRow({
         onDragStart();
       }}
       onDragOver={(event) => {
+        if (child) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
         const bounds = event.currentTarget.getBoundingClientRect();
         onDragOver(event.clientY > bounds.top + bounds.height / 2);
       }}
       onDrop={(event) => {
+        if (child) return;
         event.preventDefault();
         const bounds = event.currentTarget.getBoundingClientRect();
         onDrop(event.clientY > bounds.top + bounds.height / 2);
@@ -904,8 +967,6 @@ function SessionRow({
       <span className={`dot ${agent.status}`} title={agent.status} />
       <div style={{ minWidth: 0 }}>
         <div className="name">
-          {agent.status === 'blocked' && '⚠ '}
-          {agent.status === 'error' && '⛔ '}
           {editing ? (
             <input
               className="session-rename-input"
@@ -929,7 +990,13 @@ function SessionRow({
                 }
               }}
             />
-          ) : agent.name}
+          ) : (
+            <span className="name-text" title={displayName}>
+              {agent.status === 'blocked' && '⚠ '}
+              {agent.status === 'error' && '⛔ '}
+              {displayName}
+            </span>
+          )}
           {agent.hostId && (
             <span className="session-host-badge" title={`Running on ${agent.hostName || agent.hostId}`}>
               {agent.hostName || agent.hostId}
@@ -938,49 +1005,88 @@ function SessionRow({
           {badge.count > 0 && badge.severity && (
             <span className={`count badge notification-badge ${SEVERITY_CLASS[badge.severity]}`}>{badge.count}</span>
           )}
+          {fold?.folded && fold.rollupCount > 0 && fold.rollupSeverity && (
+            <span
+              className={`count badge notification-badge subagent-rollup ${SEVERITY_CLASS[fold.rollupSeverity]}`}
+              title={`${fold.rollupCount} unread or pending in hidden subagents`}
+            >
+              ↳{fold.rollupCount}
+            </span>
+          )}
           {agent.openAsks > 0 && (
             <span className="session-ask-badge" title={`${agent.openAsks} unanswered ${agent.openAsks === 1 ? 'ask' : 'asks'} from other agents`}>
               ✉ {agent.openAsks}
             </span>
           )}
+          {(fold || (!editing && !child)) && (
+            // The far-right cluster: the subagent fold, joined on a hovered or
+            // selected row by the rename/delete actions in one chip. Actions
+            // stay mounted and CSS owns their visibility, so :hover transfers to
+            // a row that animates under a stationary pointer.
+            <span className="session-trailing">
+              {!editing && !child && (
+                <span className={`session-actions${showTouchActions ? ' touch-visible' : ''}`}>
+                  <button
+                    className="rename-btn"
+                    title="Rename session"
+                    aria-label={`Rename ${agent.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      beginRename();
+                    }}
+                  >
+                    ✎
+                  </button>
+                  <button
+                    className="delete-btn"
+                    title="Delete session"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDelete();
+                    }}
+                  >
+                    🗑
+                  </button>
+                </span>
+              )}
+              {fold && (
+                <button
+                  type="button"
+                  className="subagent-fold"
+                  aria-expanded={!fold.folded}
+                  aria-label={`${fold.folded ? 'Show' : 'Hide'} ${fold.count} ${fold.count === 1 ? 'subagent' : 'subagents'}`}
+                  title={fold.folded ? 'Show subagents' : 'Hide subagents'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    fold.onToggle();
+                  }}
+                >
+                  <span className="chevron" aria-hidden="true">›</span>
+                  {fold.count}
+                </button>
+              )}
+            </span>
+          )}
         </div>
         {agent.waitingOn?.length > 0 && <WaitingOnLine waiting={agent.waitingOn} />}
         {renameError && <div className="session-rename-error">{renameError}</div>}
-        <div className="ws" title={ws.cwd}>
-          {ws.gitState && <span className={`git-state ${ws.gitState}`} title={gitStateTitle} />}
-          <span className="ws-text">
-            {ws.repo || '—'}
-            {branch && ` · ${branch}`}
-            {target && ` → ${target}`}
-            {(ws.ahead || ws.behind) ? ` · +${ws.ahead ?? 0}/-${ws.behind ?? 0}` : ''}
-          </span>
-        </div>
+        {child && agent.subagent ? (
+          <div className="ws" title={agent.subagent.description}>
+            <span className={`subagent-state ${subagentTone(agent.subagent)}`}>{subagentTone(agent.subagent)}</span>
+            {agent.subagent.description && <span className="ws-text">· {agent.subagent.description}</span>}
+          </div>
+        ) : (
+          <div className="ws" title={ws.cwd}>
+            {ws.gitState && <span className={`git-state ${ws.gitState}`} title={gitStateTitle} />}
+            <span className="ws-text">
+              {ws.repo || '—'}
+              {branch && ` · ${branch}`}
+              {target && ` → ${target}`}
+              {(ws.ahead || ws.behind) ? ` · +${ws.ahead ?? 0}/-${ws.behind ?? 0}` : ''}
+            </span>
+          </div>
+        )}
       </div>
-      {!editing && (
-      <div className={`session-actions${showTouchActions ? ' touch-visible' : ''}`}>
-        <button
-          className="rename-btn"
-          title="Rename session"
-          aria-label={`Rename ${agent.name}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            beginRename();
-          }}
-        >
-          ✎
-        </button>
-        <button
-          className="delete-btn"
-          title="Delete session"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete();
-          }}
-        >
-          🗑
-        </button>
-      </div>
-      )}
       {contextMenu && (
         <div
           className={`session-context-menu${menuClosing ? ' closing' : ''}`}
@@ -993,46 +1099,89 @@ function SessionRow({
           <button type="button" role="menuitem" onClick={() => { onMarkUnread(); setContextMenu(null); }}>
             Mark as unread
           </button>
-          <button type="button" role="menuitem" onClick={() => { beginRename(); setContextMenu(null); }}>
-            Edit name
-          </button>
-          <button type="button" role="menuitem" onClick={() => { onHandOff(); setContextMenu(null); }}>
-            Hand off…
-          </button>
-          {agent.adapter === 'acp' && agent.asideSupport !== false && (
-            <button type="button" role="menuitem" disabled={forking} title="New session with this conversation, sharing the same workspace" onClick={() => {
-              setForking(true);
-              setActionError('');
-              void onFork().then((result) => {
-                if (result.error) setActionError(result.error);
-                else setContextMenu(null);
-              }).finally(() => setForking(false));
-            }}>
-              {forking ? 'Forking…' : 'Fork'}
+          {child && agent.subagent?.canSendToParent && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={sendingToParent}
+              title="Send this subagent's latest reply to its parent and wake it. Ordinary messages to a subagent only leave a quiet note for the parent."
+              onClick={() => {
+                setSendingToParent(true);
+                setActionError('');
+                void subagentSendToParent(agent.id).then((result) => {
+                  if (result.error) setActionError(result.error);
+                  else setContextMenu(null);
+                }).finally(() => setSendingToParent(false));
+              }}
+            >
+              {sendingToParent ? 'Sending to parent…' : 'Send result to parent'}
             </button>
           )}
-          <button type="button" role="menuitem" disabled={restartingHarness} onClick={() => {
-            setRestartingHarness(true);
-            setActionError('');
-            void onRestartHarness().then((result) => {
-              if (result.error) setActionError(result.error);
-              else setContextMenu(null);
-            }).finally(() => setRestartingHarness(false));
-          }}>
-            {restartingHarness ? 'Restarting harness…' : 'Restart harness'}
-          </button>
+          {!child && <>
+            <button type="button" role="menuitem" onClick={() => { beginRename(); setContextMenu(null); }}>
+              Edit name
+            </button>
+            <button type="button" role="menuitem" onClick={() => { onHandOff(); setContextMenu(null); }}>
+              Hand off…
+            </button>
+            {agent.adapter === 'acp' && agent.asideSupport !== false && (
+              <button type="button" role="menuitem" disabled={forking} title="New session with this conversation, sharing the same workspace" onClick={() => {
+                setForking(true);
+                setActionError('');
+                void onFork().then((result) => {
+                  if (result.error) setActionError(result.error);
+                  else setContextMenu(null);
+                }).finally(() => setForking(false));
+              }}>
+                {forking ? 'Forking…' : 'Fork'}
+              </button>
+            )}
+            <button type="button" role="menuitem" disabled={restartingHarness} onClick={() => {
+              setRestartingHarness(true);
+              setActionError('');
+              void onRestartHarness().then((result) => {
+                if (result.error) setActionError(result.error);
+                else setContextMenu(null);
+              }).finally(() => setRestartingHarness(false));
+            }}>
+              {restartingHarness ? 'Restarting harness…' : 'Restart harness'}
+            </button>
+          </>}
           <button type="button" role="menuitem" onClick={() => openDetails(contextMenu)}>
             View details
           </button>
-          <button type="button" className="danger" role="menuitem" onClick={() => { onDelete(); setContextMenu(null); }}>
-            Delete
-          </button>
+          {!child && (
+            <button type="button" className="danger" role="menuitem" onClick={() => { onDelete(); setContextMenu(null); }}>
+              Delete
+            </button>
+          )}
         </div>
       )}
       {details && <AgentDetails agent={agent} position={details} closing={detailsClosing} onClose={() => setDetails(null)} onMove={setDetails} />}
       {actionError && <div className="session-rename-error">{actionError}</div>}
     </div>
   );
+}
+
+type SubagentFold = {
+  folded: boolean;
+  // Subagents beneath the parent, at any depth.
+  count: number;
+  // Unread turns and pending approvals hidden by the fold, for the parent's badge.
+  rollupCount: number;
+  rollupSeverity: NotifSeverity | null;
+  onToggle: () => void;
+};
+
+// A subagent's state as shown on its row: its work in progress, or how it
+// last stopped.
+function subagentTone(info: SubagentInfo): 'running' | 'waiting' | 'unknown' | 'idle' | 'error' | 'cancelled' {
+  if (info.state === 'running') return 'running';
+  if (info.state === 'requires_action') return 'waiting';
+  if (info.state === 'unknown') return 'unknown';
+  if (info.stopReason === 'error') return 'error';
+  if (info.stopReason === 'cancelled') return 'cancelled';
+  return 'idle';
 }
 
 // "waiting on @x" for an agent whose ask has not been answered yet, with the

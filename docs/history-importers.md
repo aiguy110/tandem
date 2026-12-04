@@ -25,14 +25,31 @@ agents:
       parser: "{home}/importers/acme.ts"
       args: [--include-tool-output]
       env:
-        ACME_HISTORY_ROOT: "{home}/.acme/history"
+        ACME_HISTORY_ROOT: "{userHome}/.acme/history"
       resume: terminal
       enabled: true
+      watch: ["{userHome}/.acme/history"]
 ```
 
 `parser` must resolve to an absolute path. It and every argument/environment
-value support `{home}`, `{runtimeRoot}`, `{tandemRoot}`, and `{bun}` (alias `{node}`)
-substitutions. `enabled` defaults to true and `resume` defaults to `auto`.
+value support `{home}` (`TANDEM_HOME`), `{userHome}` (the OS user's home),
+`{runtimeRoot}`, `{tandemRoot}`, and `{bun}` (alias `{node}`) substitutions.
+`enabled` defaults to true and `resume` defaults to `auto`.
+
+`watch` lists the directories the importer reads; entries take the same
+substitutions and must resolve to absolute paths. The daemon watches them
+recursively (directories only, four levels deep, at most 2048 directories in
+total, added breadth-first; four levels reach the shipped stores' subagent
+directories, omp's `<cwd>/<session>/` and Claude's `<project>/<session>/subagents/`)
+and re-runs the importer once a changed store has
+been quiet for three seconds — no later than thirty seconds after the first
+change, and at most once per fifteen seconds per agent. A change during a
+running scan queues one more scan. Missing directories are retried every
+minute, so a store created after the daemon starts is picked up. The shipped
+agents watch their default stores; override `watch` if you relocate one
+(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_SESSION_DIR`,
+`XDG_DATA_HOME`). Without `watch`, an agent's index refreshes only on the
+periodic and Resume-triggered scans described below.
 
 The process is launched directly, never through a shell. It receives a small
 allowlist of discovery-related environment variables (`HOME`, `PATH`,
@@ -96,6 +113,38 @@ Session and entry IDs are opaque vendor IDs. Entry text must be non-empty.
 Timestamps are Unix milliseconds. `sourceKey` identifies the physical source
 for incremental import and need not equal the resumable session ID.
 
+### Subagent transcripts
+
+A transcript a subagent wrote is emitted as its own session with `parentId`
+set to the ID of the session that spawned it (same importer, any depth):
+
+```ts
+session: {
+  id: "01a2…/Explore",        // the agent's own child-session ID, if it has one
+  parentId: "01a2…",
+  title: "Explore",
+  resumable: false,
+  sourceMeta: { agentId: "Explore", description: "Map the parser" },
+}
+```
+
+Tandem stores the link (`history_sessions.parentExternalId`) and treats the
+child as part of its root session's tree:
+
+- the Resume catalog never lists it;
+- a full-text hit in it is grouped under the root session, labelled
+  "in subagent `<title>`";
+- resuming it resumes the root;
+- resuming the root from history brings the indexed tree back as idle,
+  read-only subagent sessions under it (see
+  [subagents.md](subagents.md#history)), titled by `title` and described by
+  `sourceMeta.description` when it is a string.
+
+A child's `id` becomes its subagent session's external ID, so use the ID the
+agent announces the child under live, where it has one: a later live
+announcement of the same child then reuses the session. A child whose parent
+is not indexed is searchable only by its own (unlisted) ID.
+
 ## Wire protocol
 
 The SDK handles framing, but the protocol is intentionally small and
@@ -123,10 +172,14 @@ live in `history_import_state`.
 The runner enforces a two-minute default timeout, a 2 MiB NDJSON-line limit,
 a 256 MiB total-output limit, 100,000 entries per session, and a bounded stderr
 diagnostic. The daemon schedules a nonblocking startup scan, refreshes stale
-indexes when the Resume surface is opened, and runs a low-frequency periodic
-scan. Per-agent singleflight prevents overlap; `refresh_history` supports
-explicit refresh or checkpoint-free reindex, and `history_status` reports the
-latest run. Search/list requests always return the existing index without
-waiting for this work. Callers invoke `historyimport.Runner.Import` or `ImportAll`;
+indexes when the Resume surface is opened, rescans soon after a `watch`
+directory changes, and runs a low-frequency periodic scan. Per-agent
+singleflight prevents overlap; `refresh_history` supports explicit refresh or
+checkpoint-free reindex, and `history_status` reports the latest run.
+Search/list requests always return the existing index without waiting for this
+work. After a scan that imported or purged at least one session, the daemon
+broadcasts `{"t":"history_updated","agent":"<id>"}` to every WebSocket client
+(a parent relays a child host's with its `hostId`), and an open Resume palette
+re-lists. Callers invoke `historyimport.Runner.Import` or `ImportAll`;
 standalone deployments first call `runtimeinstall.EnsureHistory` to stage the
 embedded version-matched SDK/runner/importers (and the managed Bun runtime).

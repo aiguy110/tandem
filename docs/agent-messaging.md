@@ -97,6 +97,24 @@ set there through federation (`list_agent_links`, then `set_agent_link`, which n
 `operate` access); without that access the host falls back to an ordinary link request,
 approved by the human on the other host. Relayed agent messages never create links.
 
+**Spawning agents from a prompt.** `@repo-agent:<host>/<repo>[:<profile>][/<name>]` in a
+user prompt asks for a fresh agent: before the prompt is recorded, the prompted agent's
+host spawns a worktree agent in `<repo>` on `<host>` (the `@agent:` host label), links
+it to the prompted agent in both directions like a mention, and rewrites the reference
+to the new agent's `@agent:` reference. The prompted agent also gets a note that the
+agent was just spawned for it, with its repository and profile, and has no task yet.
+`<repo>` and `<profile>` are slugs the target host computes from its spawn-palette
+repositories and profile names (lowercase, non-alphanumerics → `-`; colliding repo
+slugs gain parent directory components joined by `.`). Without a profile the repo's
+most recent profile is used, else the default agent settings; `<name>` names the new
+agent. A reference is all-or-nothing: if any spawn fails, the agents already spawned
+for that prompt are closed (worktrees deleted) and the prompt is rejected with the
+reason, listing the valid repositories or profiles (with their full settings) when a
+slug does not match. Spawning on another host sends it `spawn_repo_agent` through
+federation, which needs `admin` access there; a prompt relayed from another host may
+only spawn agents when that host has `admin` access here. Retrying a prompt request
+returns its stored receipt and never spawns again.
+
 Replies and declines need no link when the asker's host holds an open outbound request
 with that `requestId` addressed to the replying agent. A reply to a request that has
 since closed (for example because a later message from the same agent arrived first)

@@ -1,15 +1,16 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, type RenderResult } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LOCAL_HOST_ID, useStore } from '../store';
 import type { SessionView } from '../store';
 import { SessionsRail } from './SessionsRail';
 
 // Tests that stub store actions must not leak them into the next test.
-const realActions = { focus: useStore.getState().focus, reorderAgent: useStore.getState().reorderAgent };
+const realActions = { focus: useStore.getState().focus, reorderAgent: useStore.getState().reorderAgent, subagentSendToParent: useStore.getState().subagentSendToParent };
 
 afterEach(() => {
   cleanup();
-  useStore.setState({ sessions: {}, order: [], hosts: [], focusedId: null, ...realActions });
+  useStore.setState({ sessions: {}, order: [], hosts: [], focusedId: null, subagentFolds: {}, ...realActions });
+  localStorage.removeItem('tandem.sessionsRail.subagentFolds');
 });
 
 function session(): SessionView {
@@ -443,4 +444,109 @@ it('splits host counts into read and unread sessions, including manual reminders
   expect(screen.getByLabelText('1 read, 1 unread sessions').textContent).toBe('1+1');
   act(() => useStore.getState().focus(unread.id));
   expect(screen.getByLabelText('2 read, 0 unread sessions').textContent).toBe('2');
+});
+
+describe('SessionsRail subagent children', () => {
+  // A local session; `parent` plus `subagent` make it a subagent child.
+  function local(id: string, overrides: Partial<SessionView> = {}): SessionView {
+    return { ...session(), id, name: id, hostId: undefined, hostName: undefined, ...overrides };
+  }
+  function child(id: string, parentId: string, state: 'running' | 'idle', overrides: Partial<SessionView> = {}): SessionView {
+    return local(id, {
+      parentId,
+      subagent: { externalId: `ext/${id}`, title: `Task ${id}`, description: `Does ${id}`, state, canPrompt: false },
+      status: state === 'running' ? 'working' : 'idle',
+      ...overrides,
+    });
+  }
+  function show(sessions: SessionView[], order = sessions.map((s) => s.id)) {
+    useStore.setState({ sessions: Object.fromEntries(sessions.map((s) => [s.id, s])), order });
+    return render(<SessionsRail />);
+  }
+  const rowNames = (view: RenderResult) =>
+    [...view.container.querySelectorAll('.session-row .name')].map((name) => name.firstChild?.textContent);
+
+  it('nests children (and grandchildren) under their parent as read-only rows', () => {
+    // The daemon order interleaves children with unrelated sessions; the rail
+    // still draws each child directly beneath its parent.
+    useStore.setState({ focusedId: 'grandkid' });
+    const view = show(
+      [local('root'), local('other'), child('kid', 'root', 'running'), child('grandkid', 'kid', 'running')],
+      ['kid', 'root', 'grandkid', 'other'],
+    );
+
+    expect(rowNames(view)).toEqual(['root', 'Task kid', 'Task grandkid', 'other']);
+    expect(view.container.querySelector('[aria-label="Subagents of root"] [aria-label="Subagents of kid"]')).toBeTruthy();
+    const kid = view.container.querySelectorAll<HTMLElement>('.session-row')[1];
+    expect(kid.className).toContain('subagent');
+    expect(kid.getAttribute('draggable')).toBe('false');
+    expect(kid.querySelector('.delete-btn, .rename-btn')).toBeNull();
+    expect(kid.textContent).toContain('running');
+    expect(kid.textContent).toContain('Does kid');
+    fireEvent.contextMenu(kid);
+    expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Edit name' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'View details' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Send result to parent' })).toBeNull();
+    // Only top-level sessions are counted.
+    expect(view.container.querySelector('.rail-head .count')?.textContent).toBe('2');
+  });
+
+  it('expands children only while their tree is focused, and remembers the user’s choice', () => {
+    const view = show([local('root'), child('kid', 'root', 'idle', { subagent: { externalId: 'ext/kid', state: 'idle', stopReason: 'error', canPrompt: false } }), local('other')]);
+    expect(rowNames(view)).toEqual(['root', 'other']);
+
+    act(() => useStore.setState({ focusedId: 'root' }));
+    expect(rowNames(view)).toEqual(['root', 'kid', 'other']);
+    act(() => useStore.setState({ focusedId: 'kid' }));
+    expect(rowNames(view)).toEqual(['root', 'kid', 'other']);
+    act(() => useStore.setState({ focusedId: 'other' }));
+    expect(rowNames(view)).toEqual(['root', 'other']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 subagent' }));
+    // Untitled children fall back to the session name and show how they stopped.
+    expect(rowNames(view)).toEqual(['root', 'kid', 'other']);
+    expect(view.container.querySelectorAll('.session-row')[1].textContent).toContain('error');
+    expect(JSON.parse(localStorage.getItem('tandem.sessionsRail.subagentFolds')!)).toEqual({ root: false });
+
+    // Focusing the tree would expand it by default; the stored choice still wins.
+    fireEvent.click(screen.getByRole('button', { name: 'Hide 1 subagent' }));
+    act(() => useStore.setState({ focusedId: 'root' }));
+    expect(rowNames(view)).toEqual(['root', 'other']);
+  });
+
+  it('rolls hidden children’s unread turns and approvals up onto the folded parent', () => {
+    const approval = { reqId: 'r1', toolCallId: 't1', title: 'Run', options: [] };
+    const view = show([
+      local('root'),
+      child('a', 'root', 'idle', { turnNotifications: [{ seq: 4, severity: 'success', createdAt: 1 }] as SessionView['turnNotifications'] }),
+      child('b', 'a', 'idle', { pendingApprovals: [approval] as SessionView['pendingApprovals'] }),
+    ]);
+    const rollup = view.container.querySelector('.subagent-rollup');
+    expect(rollup?.textContent).toBe('↳2');
+    expect(rollup?.className).toContain('sev-attention');
+
+    // Expanding the root moves the badge down to the still-folded child.
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 subagents' }));
+    const rollups = view.container.querySelectorAll('.subagent-rollup');
+    expect(rollups).toHaveLength(1);
+    expect(rollups[0].closest('.session-row')?.textContent).toContain('Task a');
+    expect(rollups[0].textContent).toBe('↳1');
+  });
+
+  it("sends a live child's result to its parent from the context menu", async () => {
+    const subagentSendToParent = vi.fn().mockResolvedValue({ error: 'no result yet' });
+    useStore.setState({ subagentSendToParent, focusedId: 'kid' });
+    const view = show([local('root'), child('kid', 'root', 'running', { subagent: { externalId: 'ext/kid', state: 'running', canPrompt: true, canSendToParent: true } })]);
+    fireEvent.contextMenu(view.container.querySelectorAll('.session-row')[1]);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Send result to parent' }));
+    expect(subagentSendToParent).toHaveBeenCalledWith('kid');
+    expect(await screen.findByText('no result yet')).toBeTruthy();
+  });
+
+  it('keeps a child whose parent is not listed as a top-level row', () => {
+    const view = show([local('other'), child('orphan', 'gone', 'running')]);
+    expect(rowNames(view)).toEqual(['other', 'Task orphan']);
+    expect(view.container.querySelector('.session-children')).toBeNull();
+  });
 });

@@ -163,8 +163,10 @@ free-text block.
   `range.getBoundingClientRect()`. On coarse-pointer devices the button and
   composer are fixed at the viewport's top-center so Android/iOS's native
   selection toolbar, Android's contextual-search bottom sheet, the soft
-  keyboard, and viewport edges cannot cover them. Don't offer it on the
-  actively-streaming last message row.
+  keyboard, and viewport edges cannot cover them. A still-streaming message row
+  is commentable: while the pointer is pressed in it or a selection touches it,
+  the row holds its last rendered markdown instead of replacing its DOM on
+  every chunk, then catches up once the selection clears.
 - **Mobile composer movement.** The quote header is a thumb-sized drag handle.
   Pointer capture keeps the drag active under the thumb, and movement is
   clamped to the current visual viewport so the composer remains recoverable

@@ -20,6 +20,7 @@ Supported roots and overrides:
 | Claude | `~/.claude/projects` | `CLAUDE_CONFIG_DIR` | `--root` (config root) |
 | Codex | `~/.codex` | `CODEX_HOME` | `--root` |
 | Pi | `~/.pi/agent/sessions` | `PI_CODING_AGENT_SESSION_DIR` | `--root` |
+| oh-my-pi | `~/.omp/agent/sessions` | — | `--root` |
 | OpenCode | platform data root | `OPENCODE_DB`, `XDG_DATA_HOME` | `--database`, `--root` |
 
 Pi's JSONL is a tree rather than a single linear chat. The importer indexes all
@@ -35,3 +36,13 @@ includes both the database and WAL file in its checkpoint; pre-SQLite
 session-shaped JSON files have a conservative fallback. Claude only follows a
 spilled tool-result basename inside the matching session's `tool-results`
 directory.
+
+Subagent transcripts are emitted as child sessions (`parentId`, see
+`docs/history-importers.md`). oh-my-pi writes them beside their root session,
+`<root>/<agentId>.jsonl` (a nested subagent as `<parent>.<child>.jsonl`), and
+they get the ID omp announces live, `<root id>/<agentId>`, titled by agent ID;
+advisor transcripts (`__advisor*.jsonl`) and other artifacts are skipped.
+Claude writes `<session>/subagents/agent-<agentId>.jsonl` with a `.meta.json`;
+they get the ID `<session id>/<agentId>`, titled by the Task description, and
+follow spilled tool results into the parent session's `tool-results`. Pi has no
+subagents; a transcript nested under a Pi session is indexed on its own.

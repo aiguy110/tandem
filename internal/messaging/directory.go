@@ -40,7 +40,8 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 	names := s.hostNames()
 	for _, sess := range s.opts.Sessions.List() {
 		cfg, hasCfg := settings[sess.ID]
-		if hasCfg && !cfg.Listed {
+		// Subagent sessions cannot be prompted yet, so they take no messages.
+		if (hasCfg && !cfg.Listed) || sess.Spec.Subagent != nil {
 			continue
 		}
 		if requester != nil && requester.Host == self && requester.Agent == sess.ID {

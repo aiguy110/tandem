@@ -47,18 +47,26 @@ func (c *connection) handlePromptRequest(m clientMessage) {
 		blocks = []agentadapter.PromptBlock{{Type: "text", Text: m.Text}}
 	}
 	var err error
-	switch m.T {
-	case "prompt", "aside":
-		if m.T == "prompt" {
-			receipt, e := sess.EnqueuePrompt(context.Background(), blocks)
-			err = e
-			reply["promptId"], reply["disposition"], reply["position"] = receipt.ID, receipt.Disposition, receipt.Position
-		} else {
-			receipt, e := sess.EnqueueAside(context.Background(), m.Text)
-			err = e
-			reply["promptId"], reply["disposition"], reply["position"] = receipt.ID, receipt.Disposition, receipt.Position
+	var spawned []spawnedRepoAgent
+	if m.T != "aside" {
+		// Spawn `@repo-agent:` references before the prompt is recorded, so
+		// the transcript shows the agents they became.
+		blocks, spawned, err = c.server.resolveRepoAgents(sess, m.FederationOrigin, blocks)
+		if err == nil && m.Blocks != nil {
+			m.Blocks = blocks
 		}
-	case "steer":
+	}
+	switch {
+	case err != nil:
+	case m.T == "prompt":
+		receipt, e := sess.EnqueuePrompt(context.Background(), blocks)
+		err = e
+		reply["promptId"], reply["disposition"], reply["position"] = receipt.ID, receipt.Disposition, receipt.Position
+	case m.T == "aside":
+		receipt, e := sess.EnqueueAside(context.Background(), m.Text)
+		err = e
+		reply["promptId"], reply["disposition"], reply["position"] = receipt.ID, receipt.Disposition, receipt.Position
+	case m.T == "steer":
 		if m.IncludeQueue {
 			var cleared int
 			cleared, err = sess.SteerWithQueue(context.Background(), m.Blocks)
@@ -67,6 +75,12 @@ func (c *connection) handlePromptRequest(m clientMessage) {
 			err = sess.Steer(context.Background(), blocks)
 		}
 		reply["disposition"] = "steered"
+	}
+	if err != nil && len(spawned) > 0 {
+		slog.Warn("prompt with @repo-agent: references failed; closing the agents it spawned", "session_id", sess.ID, "spawned", len(spawned), "error", err)
+		if msgr, ok := c.server.opts.Messaging.(repoAgentMessaging); ok {
+			c.server.closeRepoAgents(msgr, spawned)
+		}
 	}
 	if err != nil {
 		reply["error"] = err.Error()

@@ -258,6 +258,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 		},
 		OnAudioFocus: audioCache.setFocus,
+		// Subagent sessions appear and change state without any browser
+		// subscribed to them, so refresh every client's agent list.
+		OnSubagentsChanged: func() {
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastAgents()
+			}
+		},
 	})
 	if err != nil {
 		return err
@@ -1278,7 +1285,7 @@ func isTurnStartEvent(ev eventlog.Event) bool {
 
 func messageBlockBoundary(kind string) bool {
 	switch kind {
-	case "thought_chunk", "tool_call", "tool_call_update", "compaction", "compaction_summary_chunk", "plan", "terminal_output", "permission_request", "error", "user_message", "agent_message":
+	case "thought_chunk", "tool_call", "tool_call_update", "compaction", "compaction_summary_chunk", "plan", "terminal_output", "permission_request", "error", "user_message", "agent_message", "session_message":
 		return true
 	default:
 		return false

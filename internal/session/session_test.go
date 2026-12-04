@@ -729,3 +729,74 @@ func TestAgentMentionNotifiesListeners(t *testing.T) {
 		t.Fatal("no mention notification")
 	}
 }
+
+// An agent process that dies on its own (crash, external kill) must leave the
+// session dormant, so the next prompt relaunches it instead of failing with
+// "adapter is closed".
+func TestUnexpectedAdapterExitLeavesSessionWakeable(t *testing.T) {
+	prevDelay := adapterExitNoticeDelay
+	adapterExitNoticeDelay = 0
+	t.Cleanup(func() { adapterExitNoticeDelay = prevDelay })
+	s, crashed, _ := testSession(t)
+	relaunched := newFake()
+	wakes := make(chan struct{}, 1)
+	s.SetWaker(func(context.Context, *eventlog.Log) (agentadapter.Adapter, error) {
+		wakes <- struct{}{}
+		return relaunched, nil
+	})
+	notices := make(chan string, 8)
+	s.OnEvent(func(event eventlog.LoggedEvent) {
+		if event.Event.Kind == "error" {
+			notices <- string(event.Event.Payload)
+		}
+	})
+
+	close(crashed.done)
+	select {
+	case notice := <-notices:
+		if !strings.Contains(notice, "exited unexpectedly") {
+			t.Fatalf("exit notice = %s", notice)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no notice after the agent process exited")
+	}
+	if !s.Dormant() {
+		t.Fatal("session is not dormant after its agent exited")
+	}
+
+	relaunched.gate <- struct{}{}
+	if _, err := s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: "again"}}); err != nil {
+		t.Fatalf("prompt after exit: %v", err)
+	}
+	select {
+	case <-wakes:
+	default:
+		t.Fatal("prompt did not relaunch the agent")
+	}
+	if got := relaunched.prompts; len(got) != 1 || got[0] != "again" {
+		t.Fatalf("relaunched prompts = %v", got)
+	}
+}
+
+// Closing the adapter deliberately (hibernate) is not a crash.
+func TestHibernateIsNotReportedAsAdapterExit(t *testing.T) {
+	prevDelay := adapterExitNoticeDelay
+	adapterExitNoticeDelay = 0
+	t.Cleanup(func() { adapterExitNoticeDelay = prevDelay })
+	s, _, _ := testSession(t)
+	s.SetWaker(func(context.Context, *eventlog.Log) (agentadapter.Adapter, error) { return newFake(), nil })
+	notices := make(chan string, 8)
+	s.OnEvent(func(event eventlog.LoggedEvent) {
+		if event.Event.Kind == "error" {
+			notices <- string(event.Event.Payload)
+		}
+	})
+	if slept, err := s.Hibernate(context.Background()); !slept || err != nil {
+		t.Fatalf("hibernate = %v, %v", slept, err)
+	}
+	select {
+	case notice := <-notices:
+		t.Fatalf("hibernate reported as a crash: %s", notice)
+	case <-time.After(100 * time.Millisecond):
+	}
+}

@@ -80,12 +80,13 @@ and stop — do not repeat the review or rebase.
 Do this before any rebase work. If upstream now does what the fork does, the
 correct outcome is to **retire the fork**, not to rebase it.
 
-    git fetch upstream
+    git fetch upstream --tags
 
 Then check, using the fork's reason above to know what to look for:
 
 - Have any of the upstream PRs listed above been merged? (` + "`gh pr view <n> --repo <upstream> --json state,mergedAt`" + `)
-- Does ` + "`upstream/main`" + ` already contain the behaviour? Diff the fork's carried
+- Does the new release (tag ` + "`v" + u.LatestVersion + "`" + `, or ` + "`upstream/main`" + ` if upstream does
+  not tag releases) already contain the behaviour? Diff the fork's carried
   commits against it rather than trusting the PR list — the change may have
   landed through a different PR, or been reimplemented differently.
 - Read the upstream CHANGELOG for the new release.
@@ -111,23 +112,34 @@ Report what you verified and stop — do not rebase.
 
 ## Step 2 — otherwise, rebase
 
+If ` + "`FORK.md`" + ` documents a rebase procedure (a script, the base to rebase
+onto, the checks to run), follow it: it is specific to this fork and overrides
+the generic commands below.
+
 Your worktree is on its own branch, and the clone itself has ` + "`" + fork.Ref + "`" + `
 checked out, so do not try to check out ` + "`" + fork.Ref + "`" + ` here. Rebuild the fork
 branch on this worktree's branch instead:
 
-    git fetch origin && git fetch upstream
+    git fetch origin && git fetch upstream --tags
     git reset --hard origin/` + fork.Ref + `
-    git rebase upstream/main
+    git rebase --onto v` + u.LatestVersion + ` v` + u.CurrentVersion + `
+
+Rebase onto the release you are moving to, not ` + "`upstream/main`" + `: the release
+tag is what npm published as ` + u.LatestVersion + `, and commits past it are unreleased
+(and may depend on artifacts, such as prebuilt native addons, that are not
+published yet). If upstream names its tags differently, find them with
+` + "`git tag -l '*" + u.LatestVersion + "*'`" + `; only if it does not tag releases at all,
+rebase onto ` + "`upstream/main`" + ` instead and say so in your report.
 
 Resolve conflicts with a bias toward upstream's structure: the fork's job is to
 be a small, re-appliable delta, so prefer reshaping the fork's change to fit
 refactored upstream code over reverting upstream's refactor.
 
 Then run the fork's own checks — do not skip these, a fork that builds but
-misbehaves is worse than a stale one:
-
-    npm ci    # or npm install if there is no lockfile
-    npm run typecheck && npm run lint && npm test
+misbehaves is worse than a stale one. Use the commands ` + "`FORK.md`" + ` gives;
+otherwise install with the package manager the lockfile belongs to (` + "`bun.lock`" + `
+→ ` + "`bun install --frozen-lockfile`" + `, ` + "`package-lock.json`" + ` → ` + "`npm ci`" + `, and so on) and
+run the typecheck, lint and test scripts the package defines.
 
 Also confirm the packaging invariants Tandem depends on, which a rebase can
 quietly break:

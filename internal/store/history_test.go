@@ -1,8 +1,10 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -158,8 +160,8 @@ func TestHistoryImporterVersionInvalidationAndMissingGrace(t *testing.T) {
 	// A successful version bump marks the old generation missing but retains it
 	// during the grace period; the freshly imported source is current.
 	add("kept", "kept.jsonl", 2)
-	if err := s.FinishHistoryImporterScan("pi", "pi", 2, []string{"kept.jsonl"}, time.Hour); err != nil {
-		t.Fatal(err)
+	if purged, err := s.FinishHistoryImporterScan("pi", "pi", 2, []string{"kept.jsonl"}, time.Hour); err != nil || purged != 0 {
+		t.Fatalf("grace scan purged=%d err=%v", purged, err)
 	}
 	sessions, err := s.HistorySessions("history")
 	if err != nil || len(sessions) != 2 {
@@ -180,8 +182,8 @@ func TestHistoryImporterVersionInvalidationAndMissingGrace(t *testing.T) {
 	}
 
 	now = now.Add(2 * time.Hour)
-	if err := s.FinishHistoryImporterScan("pi", "pi", 2, []string{"kept.jsonl"}, time.Hour); err != nil {
-		t.Fatal(err)
+	if purged, err := s.FinishHistoryImporterScan("pi", "pi", 2, []string{"kept.jsonl"}, time.Hour); err != nil || purged != 1 {
+		t.Fatalf("expiry scan purged=%d err=%v", purged, err)
 	}
 	sessions, _ = s.HistorySessions("history")
 	if len(sessions) != 1 || sessions[0].ExternalID != "kept" {
@@ -215,5 +217,74 @@ func BenchmarkSearchHistoryGenerated(b *testing.B) {
 		if _, err := s.SearchHistory("ordinary searchable needle", 30); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestHistorySubagentLinkAndOrderedEntries(t *testing.T) {
+	s, _ := openTestStore(t)
+	child := HistorySession{
+		Source: "history", Agent: "omp", ExternalID: "root/Alpha", ParentExternalID: "root",
+		Title: "Alpha", SourceKey: "/sessions/root/Alpha.jsonl",
+	}
+	if err := s.ReplaceHistorySession(child, []HistoryEntry{
+		{ExternalID: "b", Ordinal: 7, Role: "assistant", Text: "second cobalt reply"},
+		{ExternalID: "a", Ordinal: 2, Role: "user", Text: "first"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := s.HistorySessions("history")
+	if err != nil || len(sessions) != 1 || sessions[0].ParentExternalID != "root" {
+		t.Fatalf("sessions=%#v err=%v", sessions, err)
+	}
+	hits, err := s.SearchHistory("cobalt", 10)
+	if err != nil || len(hits) != 1 || hits[0].Session.ParentExternalID != "root" {
+		t.Fatalf("hits=%#v err=%v", hits, err)
+	}
+	entries, err := s.HistoryEntries("history", "omp", "root/Alpha")
+	if err != nil || len(entries) != 2 || entries[0].ExternalID != "a" || entries[1].ExternalID != "b" {
+		t.Fatalf("entries=%#v err=%v", entries, err)
+	}
+	if entries, err := s.HistoryEntries("history", "other", "root/Alpha"); err != nil || len(entries) != 0 {
+		t.Fatalf("other agent's entries=%#v err=%v", entries, err)
+	}
+}
+
+func TestHistoryParentColumnMigratesExistingDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`CREATE TABLE history_sessions (
+        id          INTEGER PRIMARY KEY,
+        source      TEXT NOT NULL,
+        agent       TEXT NOT NULL,
+        externalId  TEXT NOT NULL,
+        sessionId     TEXT NOT NULL DEFAULT '',
+        cwd         TEXT NOT NULL DEFAULT '',
+        title       TEXT NOT NULL DEFAULT '',
+        createdAt   INTEGER,
+        updatedAt   INTEGER,
+        indexedAt   INTEGER NOT NULL,
+        resumable   INTEGER NOT NULL DEFAULT 1,
+        sourceKey   TEXT NOT NULL,
+        sourceMeta  TEXT NOT NULL DEFAULT '{}',
+        importerId  TEXT NOT NULL DEFAULT '',
+        importerVersion INTEGER NOT NULL DEFAULT 0,
+        missingSince INTEGER,
+        UNIQUE (source, agent, externalId)
+      );
+INSERT INTO history_sessions (source, agent, externalId, indexedAt, sourceKey) VALUES ('history', 'omp', 'old', 1, 'k');`); err != nil {
+		t.Fatal(err)
+	}
+	legacy.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sessions, err := s.HistorySessions("history")
+	if err != nil || len(sessions) != 1 || sessions[0].ExternalID != "old" || sessions[0].ParentExternalID != "" {
+		t.Fatalf("sessions=%#v err=%v", sessions, err)
 	}
 }

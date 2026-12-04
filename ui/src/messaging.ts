@@ -116,6 +116,11 @@ export function addressRef(hosts: FederationHost[], address: AgentAddress): stri
   return `@agent:${refSegment(addressHostLabel(hosts, address), address.host)}/${refSegment(address.name, address.agent)}`;
 }
 
+// The `<host>` segment that names a host in a mention.
+export function hostRefLabel(hosts: FederationHost[], host: FederationHost): string {
+  return refSegment(host.name, hostNodeId(hosts, host.id));
+}
+
 // Elapsed time as a compact duration: "42s", "3m 12s", "1h 05m".
 export function formatElapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));

@@ -3,6 +3,8 @@ package historyimport
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -183,6 +185,150 @@ func TestLifecycleOnlySchedulesStaleAgents(t *testing.T) {
 		defer fake.mu.Unlock()
 		return fake.calls == 1
 	})
+}
+
+func (f *lifecycleImporter) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func TestChangeDebounceWaitsForQuietWithinMaxDelayAndCooldown(t *testing.T) {
+	base := time.Unix(1_000, 0)
+	quiet, maxDelay, cooldown := 3*time.Second, 30*time.Second, 15*time.Second
+	var d changeDebounce
+	d.observe(base)
+	if got := d.due(quiet, maxDelay, cooldown); !got.Equal(base.Add(quiet)) {
+		t.Fatalf("first change due %v, want quiet period", got.Sub(base))
+	}
+	// A burst keeps pushing the deadline out until the max delay caps it.
+	for i := 1; i <= 20; i++ {
+		d.observe(base.Add(time.Duration(i) * 2 * time.Second))
+	}
+	if got := d.due(quiet, maxDelay, cooldown); !got.Equal(base.Add(maxDelay)) {
+		t.Fatalf("continuous writes due %v, want max delay", got.Sub(base))
+	}
+	// After a scan, the next change waits out the cooldown.
+	d = changeDebounce{lastRun: base}
+	d.observe(base.Add(time.Second))
+	if got := d.due(quiet, maxDelay, cooldown); !got.Equal(base.Add(cooldown)) {
+		t.Fatalf("post-scan change due %v, want cooldown", got.Sub(base))
+	}
+}
+
+func TestLifecycleNotifiesOnlyWhenScanChangedSessions(t *testing.T) {
+	fake := &lifecycleImporter{result: Result{Complete: true, ImporterID: "fixture", ImporterVersion: 1}}
+	lifecycle, _ := newLifecycleTest(t, fake, nil)
+	var mu sync.Mutex
+	notified := []string{}
+	lifecycle.Subscribe(func(agent string) {
+		mu.Lock()
+		notified = append(notified, agent)
+		mu.Unlock()
+	})
+	idle := func() bool {
+		status, _ := lifecycle.Status("test")
+		return len(status) == 1 && !status[0].Running
+	}
+	if _, err := lifecycle.Refresh("test", false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return fake.callCount() == 1 && idle() })
+	fake.mu.Lock()
+	fake.result.Sessions = 1
+	fake.mu.Unlock()
+	if _, err := lifecycle.Refresh("test", false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return fake.callCount() == 2 && idle() })
+	mu.Lock()
+	defer mu.Unlock()
+	if fmt.Sprint(notified) != "[test]" {
+		t.Fatalf("notifications=%v, want one for the changing scan", notified)
+	}
+}
+
+func TestLifecycleChangeDuringScanRunsAgain(t *testing.T) {
+	fake := &lifecycleImporter{started: make(chan struct{}, 2), release: make(chan struct{})}
+	lifecycle, _ := newLifecycleTest(t, fake, nil)
+	lifecycle.refreshForChange("test")
+	<-fake.started
+	// The running scan may already have passed the changed source.
+	lifecycle.refreshForChange("test")
+	lifecycle.refreshForChange("test")
+	close(fake.release)
+	eventually(t, func() bool {
+		status, _ := lifecycle.Status("test")
+		return fake.callCount() == 2 && len(status) == 1 && !status[0].Running
+	})
+	time.Sleep(10 * time.Millisecond)
+	if calls := fake.callCount(); calls != 2 {
+		t.Fatalf("changes during one scan ran %d scans, want exactly one more", calls)
+	}
+}
+
+func TestLifecycleWatchRefreshesAfterStoreChanges(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "sessions")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := &lifecycleImporter{result: Result{Sessions: 1, Complete: true, ImporterID: "fixture", ImporterVersion: 1}}
+	lifecycle, _ := newLifecycleTest(t, fake, func(o *LifecycleOptions) {
+		o.Agents = map[string]config.Agent{"test": {
+			History: &config.History{Parser: "/fixture.ts", Enabled: true, Watch: []string{root}},
+		}}
+		o.WatchQuiet, o.WatchMaxDelay, o.WatchCooldown = 20*time.Millisecond, 200*time.Millisecond, time.Millisecond
+	})
+	updated := make(chan string, 16)
+	lifecycle.Subscribe(func(agent string) { updated <- agent })
+	lifecycle.Start(context.Background())
+	// The startup stale scan runs first and is not change-driven.
+	eventually(t, func() bool { return fake.callCount() == 1 })
+	<-updated
+
+	// The watcher registers asynchronously, so keep touching the store until
+	// it reacts, then let trailing debounced scans drain.
+	deadline := time.Now().Add(5 * time.Second)
+	for i := 0; fake.callCount() < 2; i++ {
+		if time.Now().After(deadline) {
+			t.Fatal("store change did not trigger a refresh")
+		}
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("s%d.jsonl", i)), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case agent := <-updated:
+		if agent != "test" {
+			t.Fatalf("updated agent=%q", agent)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("change-driven scan did not notify subscribers")
+	}
+	settle := func() int {
+		last, stableSince := fake.callCount(), time.Now()
+		for time.Since(stableSince) < 150*time.Millisecond {
+			time.Sleep(5 * time.Millisecond)
+			if n := fake.callCount(); n != last {
+				last, stableSince = n, time.Now()
+			}
+		}
+		return last
+	}
+	// A directory created after startup is watched as it appears, so a
+	// session written inside it is noticed too.
+	before := settle()
+	project := filepath.Join(root, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return fake.callCount() > before })
+	before = settle()
+	if err := os.WriteFile(filepath.Join(project, "nested.jsonl"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return fake.callCount() > before })
 }
 
 func eventually(t *testing.T, condition func() bool) {

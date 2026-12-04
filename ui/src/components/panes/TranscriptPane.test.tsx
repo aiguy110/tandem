@@ -2,8 +2,8 @@ import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../../store';
 import type { AgentEnvelope } from '../../wire';
-import type { SessionView } from '../../store';
-import { findAgentToken, findFileToken, findSlashToken, TranscriptPane } from './TranscriptPane';
+import type { SessionView, StoreState } from '../../store';
+import { findAgentToken, findFileToken, findRepoAgentToken, findSlashToken, TranscriptPane } from './TranscriptPane';
 import { __resetForTests } from '../../audio/engine';
 import { AudioEngineRoot } from '../audio/AudioEngineRoot';
 
@@ -195,6 +195,76 @@ describe('TranscriptPane prompt submission', () => {
 
     await act(async () => resolvePrompt({ disposition: 'queued', position: 2 }));
     expect(view.getByRole('button', { name: 'Queued #2 ✓' })).toBeTruthy();
+  });
+
+  function showChild(subagent: Partial<NonNullable<SessionView['subagent']>>, overrides: Partial<SessionView> = {}, state: Partial<StoreState> = {}) {
+    const child: SessionView = { ...agent(), parentId: 'parent-1', subagent: { externalId: 'root/1', title: 'Fix tests', state: 'idle', canPrompt: false, ...subagent }, ...overrides };
+    useStore.setState({ ...initialState, sessions: { 'session-1': child }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] }, ...state }, true);
+    return render(<TranscriptPane />);
+  }
+
+  it('keeps a subagent child the agent no longer runs readable with a disabled composer', () => {
+    const view = showChild({ state: 'running', canPrompt: false });
+    expect(view.getByText('Select these words on a phone.')).toBeTruthy();
+    const input = view.getByPlaceholderText('This subagent is no longer live') as HTMLTextAreaElement;
+    expect(input.disabled).toBe(true);
+    expect(view.container.querySelector('[data-prompt-agent]')).toBeNull();
+    expect(view.queryByRole('button', { name: 'Send result to parent' })).toBeNull();
+  });
+
+  it("says Claude subagents can't be messaged", () => {
+    const view = showChild({ canPrompt: false }, { agent: 'claude' });
+    expect((view.getByPlaceholderText("Claude subagents can't be messaged") as HTMLTextAreaElement).disabled).toBe(true);
+  });
+
+  it('prompts a promptable idle child normally', async () => {
+    const prompt = vi.fn().mockResolvedValue({});
+    const view = showChild({ canPrompt: true }, {}, { drafts: { 'session-1': 'Try again.' }, prompt });
+    expect(view.getByPlaceholderText(/^Prompt Fix tests…/)).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(prompt).toHaveBeenCalledWith('session-1', 'Try again.'));
+  });
+
+  it('steers a running promptable child and offers stop only when it can be cancelled', () => {
+    const view = showChild({ state: 'running', canPrompt: true, canCancel: false }, { status: 'working', steeringSupport: true });
+    expect(view.getByPlaceholderText(/^Steer the running subagent Fix tests…/)).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Steer' })).toBeTruthy();
+    expect(view.queryByRole('button', { name: 'Stop subagent' })).toBeNull();
+    // The send button already steers; no separate steer control.
+    expect(view.queryByRole('button', { name: 'Steer current turn' })).toBeNull();
+    cleanup();
+
+    const interrupt = vi.fn();
+    const cancellable = showChild({ state: 'running', canPrompt: true, canCancel: true }, { status: 'working' }, { interrupt });
+    fireEvent.click(cancellable.getByRole('button', { name: 'Stop subagent' }));
+    expect(interrupt).toHaveBeenCalledWith('session-1');
+  });
+
+  it("sends the child's result, or the composer text, to its parent", async () => {
+    const subagentSendToParent = vi.fn().mockResolvedValue({});
+    const view = showChild({ canPrompt: true, canSendToParent: true }, {}, { subagentSendToParent });
+    expect(view.queryByRole('button', { name: 'Send text to parent' })).toBeNull();
+    const result = view.getByRole('button', { name: 'Send result to parent' });
+    expect(result.getAttribute('title')).toMatch(/quiet note/);
+    fireEvent.click(result);
+    await waitFor(() => expect(subagentSendToParent).toHaveBeenCalledWith('session-1', undefined));
+
+    const input = view.getByPlaceholderText(/^Prompt Fix tests…/) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Ship it.' } });
+    fireEvent.click(view.getByRole('button', { name: 'Send text to parent' }));
+    await waitFor(() => expect(subagentSendToParent).toHaveBeenLastCalledWith('session-1', 'Ship it.'));
+    await waitFor(() => expect(input.value).toBe(''));
+
+    fireEvent.change(input, { target: { value: 'Via keyboard.' } });
+    fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+    await waitFor(() => expect(subagentSendToParent).toHaveBeenLastCalledWith('session-1', 'Via keyboard.'));
+  });
+
+  it('shows a send-to-parent rejection', async () => {
+    const subagentSendToParent = vi.fn().mockResolvedValue({ error: 'subagent has no result yet' });
+    const view = showChild({ canSendToParent: true }, {}, { subagentSendToParent });
+    fireEvent.click(view.getByRole('button', { name: 'Send result to parent' }));
+    expect((await view.findByRole('alert')).textContent).toBe('subagent has no result yet');
   });
 });
 
@@ -416,6 +486,51 @@ describe('TranscriptPane agent message navigation', () => {
   });
 });
 
+describe('TranscriptPane subagent session links', () => {
+  function tree(parentEvents: SessionView['events'], childEvents: SessionView['events'] = []) {
+    const parent = { ...agent(), events: parentEvents };
+    const child: SessionView = {
+      ...agent(), id: 'session-1-a4f2c9e1', name: 'session-1-a4f2c9e1', parentId: 'session-1', events: childEvents,
+      subagent: { externalId: 'a4f2c9e1', title: 'Find the flaky test', description: 'Explore', state: 'running', canPrompt: false },
+    };
+    useStore.setState({
+      ...initialState,
+      sessions: { [parent.id]: parent, [child.id]: child }, order: [parent.id], focusedId: parent.id,
+      annotations: { [parent.id]: [], [child.id]: [] },
+    }, true);
+  }
+
+  it("opens a Claude subagent from its delegation and reply, and its parent from the child's report", () => {
+    tree([
+      { seq: 1, event: { kind: 'session_message', direction: 'out', peer: 'a4f2c9e1', text: 'Find it.', messageId: 'toolu_1' } },
+      { seq: 2, event: { kind: 'session_message', direction: 'in', peer: 'a4f2c9e1', text: 'It was the clock.', messageId: 'toolu_1:reply' } },
+    ], [
+      { seq: 1, event: { kind: 'user_message', text: 'Find it.' } },
+      { seq: 2, event: { kind: 'session_message', direction: 'out', peer: 'root-acp-id', text: 'Report.', messageId: 'toolu_h' } },
+    ]);
+    const { container, getAllByTitle, getByTitle } = render(<TranscriptPane />);
+    expect(container.querySelectorAll('.session-msg')).toHaveLength(2);
+    expect(container.textContent).toContain('It was the clock.');
+    fireEvent.click(getAllByTitle('Open Find the flaky test')[1]);
+    expect(useStore.getState().focusedId).toBe('session-1-a4f2c9e1');
+    fireEvent.click(getByTitle('Open Mobile test'));
+    expect(useStore.getState().focusedId).toBe('session-1');
+  });
+
+  it('links a tool call to the subagent sessions it launched without toggling the card', () => {
+    tree([
+      { seq: 1, event: { kind: 'tool_call', id: 'task-1', title: 'task', status: 'running', subagents: ['a4f2c9e1'] } },
+      { seq: 2, event: { kind: 'tool_call_update', id: 'task-1', status: 'done', subagents: ['a4f2c9e1', 'gone'] } },
+    ]);
+    const { container, getAllByRole } = render(<TranscriptPane />);
+    const links = getAllByRole('button', { name: /^Open Find the flaky test/ });
+    expect(links).toHaveLength(1);
+    fireEvent.click(links[0]);
+    expect(useStore.getState().focusedId).toBe('session-1-a4f2c9e1');
+    expect(container.querySelector('.card-head.open')).toBeNull();
+  });
+});
+
 describe('TranscriptPane voice rendering', () => {
   it('shows daemon-reported clip duration before playback', async () => {
     const ready = agent();
@@ -516,6 +631,28 @@ describe('TranscriptPane voice rendering', () => {
     expect(view.getByText('(no output)')).toBeTruthy();
   });
 
+  it('shows a tool call intent as the description, unless it repeats the title', () => {
+    const withTool = agent();
+    withTool.events = [
+      { seq: 1, event: { kind: 'tool_call', id: 'bash-1', title: '$ ls -la', status: 'done', toolKind: 'execute', rawInput: { command: 'ls -la' }, intent: 'Listing files' } },
+      { seq: 2, event: { kind: 'tool_call', id: 'read-1', title: 'Reading config', status: 'done', toolKind: 'read', rawInput: { path: 'a.yml' }, intent: 'Reading config' } },
+      { seq: 3, event: { kind: 'tool_call', id: 'grep-1', title: 'grep TODO', status: 'pending', toolKind: 'search', rawInput: { pattern: 'TODO' } } },
+      { seq: 4, event: { kind: 'tool_call_update', id: 'grep-1', status: 'done', intent: 'Finding TODOs' } },
+    ];
+    withTool.lastSeq = 4;
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': withTool }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
+    }, true);
+
+    const view = render(<TranscriptPane />);
+    const heads = [...view.container.querySelectorAll('.card-head')];
+    expect(heads.map((head) => head.querySelector('.tool-cmd-desc')?.textContent ?? null)).toEqual(['Listing files', null, 'Finding TODOs']);
+    expect(heads[0].querySelector('.tool-cmd-line')?.textContent).toBe('$ ls -la');
+    expect(heads[1].querySelector('.title')?.textContent).toBe('Reading config');
+    expect(heads[2].querySelector('.tool-cmd-line')?.textContent).toBe('grep TODO');
+  });
+
   it('shows arguments for an execute tool whose input is not a command string', () => {
     const withTool = agent();
     const code = 'import bpy\nbpy.ops.mesh.primitive_cube_add()';
@@ -582,20 +719,22 @@ describe('TranscriptPane voice rendering', () => {
     expect(view.container.querySelector('.tool-terminal-output')?.textContent).toBe('On branch main');
   });
 
-  it('streams ACP terminal output into its running tool card', async () => {
+  it('folds early terminal output into its tool card when a progress update links it', async () => {
     const withTool = agent();
     withTool.events = [
       {
         seq: 1,
         event: {
-          kind: 'tool_call', id: 'bash-1', title: 'Bash', status: 'running', toolKind: 'execute',
-          rawInput: { command: 'while true; do date; done' }, terminalId: 'terminal-1',
+          kind: 'tool_call', id: 'bash-1', title: 'Bash', status: 'pending', toolKind: 'execute',
+          rawInput: { command: 'git branch --show-current' },
         },
       },
       { seq: 2, event: { kind: 'terminal_output', termId: 'terminal-1', chunk: 'first output line\n', truncated: false } },
-      { seq: 3, event: { kind: 'terminal_output', termId: 'terminal-1', chunk: 'second output line\n', truncated: false } },
+      { seq: 3, event: { kind: 'tool_call_update', id: 'bash-1', status: 'running', terminalId: 'terminal-1' } },
+      { seq: 4, event: { kind: 'terminal_output', termId: 'terminal-1', chunk: 'second output line\n', truncated: false } },
+      { seq: 5, event: { kind: 'tool_call_update', id: 'bash-1', status: 'done', content: 'first output line\nsecond output line\n' } },
     ];
-    withTool.lastSeq = 3;
+    withTool.lastSeq = 5;
     useStore.setState({
       ...initialState,
       sessions: { 'session-1': withTool }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
@@ -1066,6 +1205,50 @@ describe('TranscriptPane composer completions', () => {
     expect(view.queryByText('agent:')).toBeNull();
   });
 
+  it('recognizes @repo-agent: tokens across their separators', () => {
+    expect(findRepoAgentToken('@repo-agent:', 12)).toMatchObject({ start: 0, end: 12, query: '' });
+    expect(findRepoAgentToken('ask @repo-agent:bif/tandem:pro/x', 32)).toMatchObject({ start: 4, query: 'bif/tandem:pro/x' });
+    expect(findRepoAgentToken('x@repo-agent:bif', 16)).toBeNull();
+    expect(findRepoAgentToken('@agent:bif', 10)).toBeNull();
+    expect(findAgentToken('@repo-agent:bif/r', 17)).toBeNull();
+    expect(findFileToken('@repo-agent:bif', 15)).toBeNull();
+  });
+
+  it('completes @repo-agent: hosts, repos, then profiles with their settings', async () => {
+    agentComposerState('');
+    const listRepoAgentTargets = vi.fn().mockResolvedValue({
+      repos: [{ slug: 'tandem', path: '/p/tandem', name: 'tandem' }, { slug: 'other', path: '/p/other', name: 'other' }],
+      profiles: [
+        { slug: 'fast', profile: { id: 'p1', name: 'fast', agent: 'codex', harness: '', model: 'gpt-5', effort: 'low', permission: 'auto', snapshotId: '' } },
+        { slug: 'opus', profile: { id: 'p2', name: 'opus', agent: 'claude', harness: '', model: 'opus', effort: 'high', permission: 'bypass', snapshotId: 's1' } },
+      ],
+      recentByProject: { '/p/tandem': ['p2'] },
+    });
+    useStore.setState({ listRepoAgentTargets });
+    const view = render(<TranscriptPane />);
+    const composer = view.getByPlaceholderText(/Prompt Mobile test/i) as HTMLTextAreaElement;
+
+    fireEvent.change(composer, { target: { value: '@r', selectionStart: 2 } });
+    fireEvent.mouseDown(view.getByText('repo-agent:'));
+    expect(composer.value).toBe('@repo-agent:');
+    fireEvent.mouseDown(view.getByText('bifrost'));
+    expect(composer.value).toBe('@repo-agent:bifrost/');
+    await waitFor(() => expect(listRepoAgentTargets).toHaveBeenCalledWith('b'));
+
+    fireEvent.change(composer, { target: { value: 'ask @repo-agent:bifrost/tan', selectionStart: 27 } });
+    fireEvent.mouseDown(await waitFor(() => view.getByText('tandem')));
+    expect(composer.value).toBe('ask @repo-agent:bifrost/tandem:');
+
+    // The repo's recent profile comes first, with its full launch settings.
+    const rows = Array.from(view.container.querySelectorAll('.slash-popup .slash-row .name')).map((n) => n.textContent);
+    expect(rows).toEqual(['(no profile)', 'opus', 'fast']);
+    expect(view.getByText('claude, opus, high effort, bypass, browser profile')).toBeTruthy();
+    fireEvent.mouseDown(view.getByText('fast'));
+    expect(composer.value).toBe('ask @repo-agent:bifrost/tandem:fast ');
+    const highlight = view.container.querySelector('.prompt-text-highlight');
+    expect(Array.from(highlight?.querySelectorAll('.mention-repo-agent') ?? []).map((n) => n.textContent)).toEqual(['@repo-agent:bifrost/tandem:fast']);
+  });
+
   it('lists and inserts workspace file mentions', async () => {
     const listWorkspaceEntries = vi.fn().mockResolvedValue([{ path: 'src/index.ts', isDir: false }]);
     useStore.setState({
@@ -1129,6 +1312,69 @@ describe('TranscriptPane composer completions', () => {
     const option = await waitFor(() => view.getByText('@~/Downloads/State of Israel - Ministry of Finance.odt'));
     fireEvent.mouseDown(option);
     expect(composer.value).toBe('@"~/Downloads/State of Israel - Ministry of Finance.odt" ');
+  });
+});
+
+describe('TranscriptPane task list', () => {
+  it('keeps omp phase groups through a flat refresh, then clears or replaces the plan', () => {
+    const session = agent();
+    const entries = [
+      { label: 'Find the checkout', status: 'done' },
+      { label: 'Run tests', status: 'in_progress' },
+      { label: 'Manual check', status: 'done' },
+    ] as const;
+    session.events = [
+      { seq: 1, event: {
+        kind: 'plan', entries: [...entries], phases: [
+          { name: 'Locate', tasks: [{ content: 'Find the checkout', status: 'completed' }] },
+          { name: 'Verify', tasks: [{ content: 'Run tests', status: 'in_progress' }, { content: 'Manual check', status: 'abandoned' }] },
+        ],
+      } },
+      { seq: 2, event: { kind: 'plan', entries: [...entries] } },
+    ];
+    const setEvents = (events: SessionView['events']) => useStore.setState({
+      sessions: { [session.id]: { ...session, events } },
+    });
+    useStore.setState({ ...initialState, order: [session.id], focusedId: session.id }, true);
+    setEvents(session.events);
+
+    const view = render(<TranscriptPane />);
+    const locate = within(view.getByRole('region', { name: 'Locate' }));
+    const verify = within(view.getByRole('region', { name: 'Verify' }));
+    expect(locate.getByRole('heading').textContent).toBe('Locate 1/1');
+    expect(locate.getByText('Find the checkout')).toBeTruthy();
+    expect(verify.getByRole('heading').textContent).toBe('Verify 1/2');
+    expect(verify.getByRole('img', { name: 'In progress' }).parentElement?.textContent).toContain('Run tests');
+    expect(verify.getByRole('img', { name: 'Abandoned' }).parentElement?.textContent).toContain('Manual check');
+
+    act(() => setEvents([...session.events, { seq: 3, event: { kind: 'plan', entries: [] } }]));
+    expect(view.queryByText('Task list')).toBeNull();
+
+    act(() => setEvents([...session.events, { seq: 3, event: { kind: 'plan', entries: [{ label: 'New flat task', status: 'pending' }] } }]));
+    expect(view.queryByRole('region', { name: 'Verify' })).toBeNull();
+    expect(view.getByText('New flat task')).toBeTruthy();
+  });
+
+  it('remembers each session task list collapse across focus switches', () => {
+    const first = { ...agent(), id: 'task-a' };
+    const second = { ...agent(), id: 'task-b' };
+    const plan: SessionView['events'][number] = { seq: 2, event: { kind: 'plan', entries: [{ label: 'Do it', status: 'pending' }] } };
+    first.events = [...first.events, plan];
+    second.events = [...second.events, plan];
+    useStore.setState({ ...initialState, sessions: { 'task-a': first, 'task-b': second }, order: ['task-a', 'task-b'], focusedId: 'task-a' }, true);
+
+    const view = render(<TranscriptPane />);
+    const details = () => view.container.querySelector<HTMLDetailsElement>('.task-list')!;
+    act(() => {
+      details().open = false;
+      fireEvent(details(), new Event('toggle'));
+    });
+    expect(details().open).toBe(false);
+
+    act(() => useStore.setState({ focusedId: 'task-b' }));
+    expect(details().open).toBe(true);
+    act(() => useStore.setState({ focusedId: 'task-a' }));
+    expect(details().open).toBe(false);
   });
 });
 
@@ -1241,6 +1487,48 @@ describe('TranscriptPane annotations', () => {
     document.dispatchEvent(new Event('selectionchange'));
 
     await waitFor(() => view.getByRole('button', { name: /comment/i }));
+  });
+
+  it('keeps a selection in the still-streaming message commentable as chunks arrive', async () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }));
+    const working = agent();
+    working.status = 'working';
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': working }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
+    }, true);
+    const view = render(<TranscriptPane />);
+    const row = view.container.querySelector('.ev.msg')!;
+    const text = row.querySelector('p')?.firstChild as Text;
+    const before = row.textContent;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 6);
+    Object.defineProperty(range, 'getBoundingClientRect', {
+      value: () => ({ top: 100, left: 20, width: 140, height: 20, right: 160, bottom: 120, x: 20, y: 100, toJSON: () => ({}) }),
+    });
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    await waitFor(() => view.getByRole('button', { name: /comment/i }));
+
+    const lastSeq = working.events[working.events.length - 1].seq;
+    act(() => {
+      useStore.setState((st) => ({
+        sessions: { 'session-1': { ...st.sessions['session-1'], events: [...st.sessions['session-1'].events, { seq: lastSeq + 1, event: { kind: 'message_chunk', text: ' more streamed text' } }] } },
+      }));
+    });
+    // The selected text node survives the chunk, so the selection does too.
+    expect(text.isConnected).toBe(true);
+    expect(row.textContent).toBe(before);
+    expect(window.getSelection()!.toString()).toBe(text.data.slice(0, 6));
+
+    act(() => {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    await waitFor(() => expect(row.textContent).toContain('more streamed text'));
   });
 
   it('keeps a native selection anchored when a row already has a highlighted annotation', async () => {

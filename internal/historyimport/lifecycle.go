@@ -3,6 +3,7 @@ package historyimport
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -31,6 +32,11 @@ type LifecycleOptions struct {
 	ScanInterval  time.Duration
 	MissingGrace  time.Duration
 	Now           func() time.Time
+	// WatchQuiet, WatchMaxDelay, and WatchCooldown tune how history.watch
+	// changes are debounced into scans (see changeDebounce).
+	WatchQuiet    time.Duration
+	WatchMaxDelay time.Duration
+	WatchCooldown time.Duration
 }
 
 type AgentStatus struct {
@@ -50,13 +56,22 @@ type Lifecycle struct {
 	staleAfter, interval, grace time.Duration
 	now                         func() time.Time
 
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	mu       sync.Mutex
-	running  map[string]bool
+	watchQuiet, watchMaxDelay, watchCooldown time.Duration
+
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	mu      sync.Mutex
+	running map[string]bool
+	// rerun records a change observed while that agent's scan was already
+	// running; the scan may have passed the changed source, so it runs again.
+	rerun    map[string]bool
 	ensureMu sync.Mutex
 	ensured  bool
+
+	subMu   sync.Mutex
+	subs    map[int]func(agent string)
+	nextSub int
 }
 
 func NewLifecycle(options LifecycleOptions) (*Lifecycle, error) {
@@ -75,16 +90,60 @@ func NewLifecycle(options LifecycleOptions) (*Lifecycle, error) {
 	if options.Now == nil {
 		options.Now = time.Now
 	}
+	if options.WatchQuiet <= 0 {
+		options.WatchQuiet = defaultWatchQuiet
+	}
+	if options.WatchMaxDelay <= 0 {
+		options.WatchMaxDelay = defaultWatchMaxDelay
+	}
+	if options.WatchCooldown <= 0 {
+		options.WatchCooldown = defaultWatchCooldown
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Lifecycle{
 		store: options.Store, importer: options.Importer, agents: options.Agents,
 		ensure: options.EnsureRuntime, staleAfter: options.StaleAfter,
 		interval: options.ScanInterval, grace: options.MissingGrace, now: options.Now,
-		ctx: ctx, cancel: cancel, running: map[string]bool{},
+		watchQuiet: options.WatchQuiet, watchMaxDelay: options.WatchMaxDelay, watchCooldown: options.WatchCooldown,
+		ctx: ctx, cancel: cancel, running: map[string]bool{}, rerun: map[string]bool{},
+		subs: map[int]func(string){},
 	}, nil
 }
 
-// Start schedules an immediate nonblocking stale scan and periodic refreshes.
+// Subscribe registers fn to run after a scan that changed an agent's indexed
+// sessions (imported or purged at least one) has committed. fn runs on the
+// scan goroutine and must not block. The returned func unsubscribes.
+func (l *Lifecycle) Subscribe(fn func(agent string)) func() {
+	if l == nil {
+		// The daemon passes a nil lifecycle when no agent imports history.
+		return func() {}
+	}
+	l.subMu.Lock()
+	id := l.nextSub
+	l.nextSub++
+	l.subs[id] = fn
+	l.subMu.Unlock()
+	return func() {
+		l.subMu.Lock()
+		delete(l.subs, id)
+		l.subMu.Unlock()
+	}
+}
+
+func (l *Lifecycle) notifyUpdated(agent string) {
+	l.subMu.Lock()
+	subs := make([]func(string), 0, len(l.subs))
+	for _, fn := range l.subs {
+		subs = append(subs, fn)
+	}
+	l.subMu.Unlock()
+	for _, fn := range subs {
+		fn(agent)
+	}
+}
+
+// Start schedules an immediate nonblocking stale scan and periodic refreshes,
+// and watches each agent's history.watch roots for change-driven refreshes.
 func (l *Lifecycle) Start(parent context.Context) {
 	l.wg.Add(1)
 	go func() {
@@ -96,6 +155,7 @@ func (l *Lifecycle) Start(parent context.Context) {
 		default:
 		}
 		l.TriggerStale("")
+		l.startWatcher()
 		ticker := time.NewTicker(l.interval)
 		defer ticker.Stop()
 		for {
@@ -135,12 +195,27 @@ func (l *Lifecycle) TriggerStale(agent string) {
 // reports whether a new scan was scheduled; an overlapping request is folded
 // into the already-running scan.
 func (l *Lifecycle) Refresh(agent string, reindex bool) (bool, error) {
+	return l.schedule(agent, reindex, false)
+}
+
+// refreshForChange schedules a scan after a watched store changed. Unlike an
+// overlapping Refresh, a change during a running scan queues one more scan.
+func (l *Lifecycle) refreshForChange(agent string) {
+	if _, err := l.schedule(agent, false, true); err != nil {
+		slog.Warn("history change refresh failed", "agent", agent, "error", err)
+	}
+}
+
+func (l *Lifecycle) schedule(agent string, reindex, rerunIfBusy bool) (bool, error) {
 	definition, ok := l.agents[agent]
 	if !ok || definition.History == nil || !definition.History.Enabled {
 		return false, errors.New("agent has no enabled history importer")
 	}
 	l.mu.Lock()
 	if l.running[agent] {
+		if rerunIfBusy {
+			l.rerun[agent] = true
+		}
 		l.mu.Unlock()
 		return false, nil
 	}
@@ -152,12 +227,20 @@ func (l *Lifecycle) Refresh(agent string, reindex bool) (bool, error) {
 		defer func() {
 			l.mu.Lock()
 			delete(l.running, agent)
+			again := l.rerun[agent]
+			delete(l.rerun, agent)
 			l.mu.Unlock()
+			if again && l.ctx.Err() == nil {
+				slog.Debug("history changed during scan; scanning again", "agent", agent)
+				_, _ = l.schedule(agent, false, false)
+			}
 		}()
 		if err := l.ensureReady(l.ctx); err != nil {
+			slog.Warn("history runtime unavailable", "agent", agent, "error", err)
 			l.recordLifecycleFailure(agent, err)
 			return
 		}
+		started := time.Now()
 		var result Result
 		var err error
 		if reindex {
@@ -165,11 +248,28 @@ func (l *Lifecycle) Refresh(agent string, reindex bool) (bool, error) {
 		} else {
 			result, err = l.importer.Import(l.ctx, agent, *definition.History)
 		}
-		if err != nil || !result.Complete {
-			return
+		var purged int64
+		if err == nil && result.Complete {
+			var finishErr error
+			if purged, finishErr = l.store.FinishHistoryImporterScan(agent, result.ImporterID, result.ImporterVersion, result.SourceKeys, l.grace); finishErr != nil {
+				slog.Warn("history scan reconciliation failed", "agent", agent, "error", finishErr)
+				l.recordLifecycleFailure(agent, finishErr)
+			}
 		}
-		if err := l.store.FinishHistoryImporterScan(agent, result.ImporterID, result.ImporterVersion, result.SourceKeys, l.grace); err != nil {
-			l.recordLifecycleFailure(agent, err)
+		attrs := []any{"agent", agent, "reindex", reindex, "sessions", result.Sessions, "entries", result.Entries,
+			"purged", purged, "complete", result.Complete, "duration_ms", time.Since(started).Milliseconds()}
+		switch {
+		case err != nil && l.ctx.Err() == nil:
+			slog.Warn("history scan failed", append(attrs, "error", err)...)
+		case result.Sessions > 0 || purged > 0:
+			slog.Info("history scan updated index", attrs...)
+		default:
+			slog.Debug("history scan found no changes", attrs...)
+		}
+		// Sessions commit one at a time as the importer streams them, so even a
+		// failed run may have changed what Resume should show.
+		if result.Sessions > 0 || purged > 0 {
+			l.notifyUpdated(agent)
 		}
 	}()
 	return true, nil

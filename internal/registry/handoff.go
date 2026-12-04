@@ -158,7 +158,9 @@ func (r *Registry) Cohabitants(dir, excludeID string) []string {
 	}
 	var names []string
 	for _, rec := range rows {
-		if rec.ID == excludeID || rec.ClosedAt != nil || rec.CWD == "" {
+		// Subagent sessions share their parent's workspace and close with it,
+		// so they never keep a worktree alive on their own.
+		if rec.ID == excludeID || rec.ClosedAt != nil || rec.CWD == "" || r.isSubagent(rec.ID) {
 			continue
 		}
 		if abs, err := filepath.Abs(rec.CWD); err == nil && abs == target {
