@@ -338,6 +338,27 @@ describe('thread audio preference', () => {
     expect(notifications[0]).toMatchObject({ seq: 4, severity: 'failure' });
   });
 
+  it('pulses a link only for a live inbound message, not replayed history', () => {
+    useStore.setState({ linkPulses: [] });
+    for (const sessionId of ['session-1', 'session-2']) {
+      __testApplyServerMsg({
+        t: 'snapshot', sessionId, seq: 0, transcript: [], status: 'idle', controlMode: 'transcript', pendingApprovals: [], queuedPrompts: [],
+      });
+    }
+    const message = (seq: number, sentAt: string) => __testApplyServerMsg({
+      t: 'event', sessionId: 'session-1', seq,
+      event: {
+        kind: 'agent_message', direction: 'in', status: 'steered',
+        envelope: { id: `m${seq}`, threadId: 't', kind: 'send', from: { host: LOCAL_HOST_ID, agent: 'session-2' }, to: { host: LOCAL_HOST_ID, agent: 'session-1' }, body: 'hi', hop: 0, sentAt },
+      },
+    });
+
+    message(1, new Date(Date.now() - 60_000).toISOString());
+    expect(useStore.getState().linkPulses).toEqual([]);
+    message(2, new Date().toISOString());
+    expect(useStore.getState().linkPulses).toMatchObject([{ from: 'session-2', to: 'session-1' }]);
+  });
+
   it('clears a completed-turn notification acknowledged in another UI', () => {
     __testApplyServerMsg({
       t: 'snapshot', sessionId: 'session-2', seq: 0, transcript: [], status: 'idle', controlMode: 'transcript', pendingApprovals: [], queuedPrompts: [],

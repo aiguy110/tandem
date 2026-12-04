@@ -326,6 +326,88 @@ body.dock-resizing .app { transition: none; }
 }
 .session-row .rename-btn:hover { color: var(--agent); background: var(--agent-soft); }
 .session-row .delete-btn:hover { color: var(--err); background: var(--err-soft); }
+/* Linked sessions (docs/ui.md): members of one messaging-link group on one
+   host dock into a single tinted card, joined by a gutter line in the group's
+   color running through their status dots. */
+:root {
+  --link-0: #4fb3d9; --link-1: #c98be0; --link-2: #e0a04f;
+  --link-3: #5fc48c; --link-4: #e07a8b; --link-5: #8f9cf0;
+}
+.link-group {
+  margin: 3px 6px; border: 1px solid color-mix(in srgb, var(--link-color) 40%, var(--border));
+  border-radius: var(--r-md); background: color-mix(in srgb, var(--link-color) 6%, transparent);
+}
+.link-group > .session-row { border-bottom: none; padding-left: 11px; }
+.link-group > .session-row.link-first { border-radius: var(--r-md) var(--r-md) 0 0; }
+.link-group > .session-row.link-last:last-child { border-radius: 0 0 var(--r-md) var(--r-md); }
+.link-group > .session-row.link-first.link-last:last-child { border-radius: var(--r-md); }
+.session-row.linked > .dot { position: relative; box-shadow: 0 0 0 2px color-mix(in srgb, var(--link-color) 55%, transparent); }
+.link-group.multi > .session-row.linked::before,
+.link-group.multi > .session-row.linked:not(.link-last) + .session-children::before {
+  content: ''; position: absolute; z-index: 1; pointer-events: none;
+  left: 4px; width: 2px; top: 0; bottom: 0; background: var(--link-color);
+}
+.link-group.multi > .session-row.linked:not(.link-last) + .session-children { position: relative; }
+.link-group.multi > .session-row.link-first::before { top: 17px; }
+.link-group.multi > .session-row.link-last::before { bottom: auto; height: 17px; }
+.link-group.multi > .session-row.link-first.link-last::before { display: none; }
+/* A tick from the gutter line into each member's dot. */
+.link-group.multi > .session-row.linked > .dot::before {
+  content: ''; position: absolute; right: 100%; top: 3.5px; width: 5px; height: 2px; background: var(--link-color);
+}
+/* Hovering a member picks out its direct peers and recedes the rest. */
+.session-row.linked { transition: opacity .15s var(--ease-out, ease-out); }
+.session-row.link-dim { opacity: .5; }
+.session-row.link-focus, .session-row.link-peer { background: color-mix(in srgb, var(--link-color) 14%, transparent); }
+.link-group.multi > .session-row.link-paused::before {
+  background: repeating-linear-gradient(to bottom, var(--link-color) 0 3px, transparent 3px 6px);
+}
+.link-dir {
+  padding: 0 5px; border: 1px solid var(--link-color); border-radius: 999px;
+  color: var(--link-color); font-size: var(--fs-xs); line-height: 1.4;
+}
+.link-dir.paused { border-style: dashed; opacity: .75; }
+/* Peers on other hosts: a chip that opens into their list. */
+.link-remote { position: relative; display: inline-flex; }
+.link-remote-chip {
+  position: relative; padding: 0 5px; border-radius: 999px; line-height: 1.4;
+  border: 1px solid color-mix(in srgb, var(--link-color) 55%, transparent);
+  background: color-mix(in srgb, var(--link-color) 12%, transparent);
+  color: var(--link-color); font-size: var(--fs-xs); font-weight: 600;
+}
+.link-remote-list {
+  display: none; position: absolute; z-index: 40; top: 100%; right: 0; flex-direction: column;
+  min-width: 190px; max-width: 280px; padding: 4px; margin-top: 2px;
+  background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: var(--r-sm);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .35); font-weight: 400;
+}
+.link-remote-list::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 4px; }
+.link-remote:is(:hover, :focus-within) .link-remote-list { display: flex; }
+.link-remote-list button {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: baseline;
+  padding: 4px 6px; border: none; border-radius: var(--r-sm); background: transparent;
+  color: var(--text); font-size: var(--fs-sm); text-align: left;
+}
+.link-remote-list button:hover { background: color-mix(in srgb, var(--link-color) 16%, transparent); }
+.link-remote-list button.paused { color: var(--text-dim); }
+.link-remote-list .link-glyph { color: var(--link-color); }
+.link-remote-list .link-peer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-remote-list .link-peer-host { color: var(--text-dim); font-size: var(--fs-xs); font-family: var(--font-mono); }
+/* A message just crossed one of the row's links. */
+.link-pulse {
+  position: absolute; z-index: 2; pointer-events: none; left: 2px; top: 0; bottom: 0; width: 6px;
+  border-radius: 3px; background: var(--link-color); box-shadow: 0 0 10px var(--link-color);
+  opacity: 0; animation: link-pulse 1.2s var(--ease-out, ease-out);
+}
+.link-pulse-chip {
+  position: absolute; inset: -3px; border-radius: 999px; pointer-events: none;
+  box-shadow: 0 0 0 2px var(--link-color), 0 0 12px var(--link-color);
+  opacity: 0; animation: link-pulse 1.2s var(--ease-out, ease-out);
+}
+@keyframes link-pulse { 0% { opacity: 0; } 20% { opacity: .9; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .link-pulse, .link-pulse-chip { display: none; }
+}
 .session-context-menu {
   /* This menu is shared by cards and host dividers. Reset the latter's compact
      uppercase mono heading font so both menus use the same UI text treatment. */

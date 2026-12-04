@@ -197,6 +197,24 @@ func (s *Store) AgentMsgLinks(toSession string) ([]AgentMsgLink, error) {
 	return out, rows.Err()
 }
 
+// AllAgentMsgLinks lists every stored link, oldest first.
+func (s *Store) AllAgentMsgLinks() ([]AgentMsgLink, error) {
+	rows, err := s.db.Query(`SELECT ` + agentMsgLinkColumns + ` FROM agent_msg_links ORDER BY createdAt, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AgentMsgLink{}
+	for rows.Next() {
+		l, err := scanAgentMsgLink(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
 // AgentMsgLinkFromHosts lists the distinct sender hosts of every link.
 func (s *Store) AgentMsgLinkFromHosts() ([]string, error) {
 	rows, err := s.db.Query(`SELECT DISTINCT fromHost FROM agent_msg_links`)

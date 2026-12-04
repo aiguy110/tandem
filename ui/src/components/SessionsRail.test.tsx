@@ -247,6 +247,40 @@ describe('SessionsRail drag-to-reorder indicator', () => {
     over(rowFor(view, 0), 'top', 'drop');
     expect(reorderAgent).toHaveBeenCalledWith('b', 'a', false);
   });
+
+  it('docks linked sessions and drags them as one block that nothing drops into', () => {
+    const sessions = ['a', 'b', 'c', 'd'].map((suffix) => ({
+      ...session(), id: suffix, name: suffix, hostId: LOCAL_HOST_ID, hostName: 'This host',
+      linkedFrom: suffix === 'd' ? [{ from: { host: LOCAL_HOST_ID, agent: 'a' }, paused: true }] : undefined,
+    }));
+    const reorderAgent = vi.fn();
+    useStore.setState({
+      sessions: Object.fromEntries(sessions.map((s) => [s.id, s])),
+      order: ['a', 'b', 'c', 'd'],
+      hosts: [{ id: LOCAL_HOST_ID, name: 'This host', status: 'connected', local: true }],
+      reorderAgent,
+    });
+    const view = render(<SessionsRail />);
+    const names = () => [...view.container.querySelectorAll('.session-row .name-text')].map((node) => node.textContent);
+    // 'd' docks under 'a' in one card, and that order is persisted once.
+    expect(names()).toEqual(['a', 'd', 'b', 'c']);
+    expect(view.container.querySelectorAll('.link-group .session-row')).toHaveLength(2);
+    expect(reorderAgent.mock.calls).toEqual([['d', 'a', true]]);
+    reorderAgent.mockClear();
+
+    // Another card hovering inside the block snaps to its edge: the top half
+    // of the block's second row means above the whole block.
+    fireEvent(rowFor(view, 3), dragEvent('dragstart', 0));
+    over(rowFor(view, 1), 'top', 'dragover');
+    expect(rowFor(view, 0).className).toContain('drop-before');
+    fireEvent(rowFor(view, 3), dragEvent('dragend', 0));
+
+    // Dragging either member carries the whole block.
+    fireEvent(rowFor(view, 1), dragEvent('dragstart', 0));
+    expect(rowFor(view, 0).className).toContain('dragging');
+    over(rowFor(view, 3), 'bottom', 'drop');
+    expect(reorderAgent.mock.calls).toEqual([['a', 'c', true], ['d', 'a', true]]);
+  });
 });
 
 describe('SessionsRail drop animation', () => {

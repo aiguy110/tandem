@@ -192,6 +192,9 @@ type Summary struct {
 	// directory (set_agent_listed), so UIs offer only listed agents as
 	// message targets.
 	Unlisted bool `json:"unlisted,omitempty"`
+	// LinkedFrom lists the agents linked to message this one (its inbound
+	// links, stored on this host); browsers draw link groups from them.
+	LinkedFrom []messaging.LinkPeer `json:"linkedFrom,omitempty"`
 	// ReadSeq is the highest transcript seq a user has acknowledged in any
 	// Tandem UI (mark_session_read); browsers clear completed-turn
 	// notifications at or below it.
@@ -212,6 +215,8 @@ type MessagingHooks interface {
 	// Unlisted reports whether the agent is hidden from the messaging
 	// directory.
 	Unlisted(sessionID string) bool
+	// LinkedFrom returns the senders linked to the session.
+	LinkedFrom(sessionID string) []messaging.LinkPeer
 	// Watch is called for every session as it starts (including restores).
 	Watch(*session.Session)
 	// SessionClosed is called after a session is closed by a user, not when
@@ -644,6 +649,7 @@ func (r *Registry) summary(id, name string, spec agentadapter.Spec, cwd string, 
 	if m := r.messagingHooks(); m != nil {
 		summary.WaitingOn, summary.OpenAsks = m.SummaryState(id)
 		summary.Unlisted = m.Unlisted(id)
+		summary.LinkedFrom = m.LinkedFrom(id)
 	}
 	if p := spec.Profile; p != nil {
 		summary.Profile = &SummaryProfile{ID: p.ID, Model: p.Model, Effort: p.Effort, Permission: p.Permission, Snapshot: p.Snapshot}
