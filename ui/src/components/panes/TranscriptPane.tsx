@@ -4,9 +4,10 @@ import { subagentActive, subagentPeer, useStore } from '../../store';
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, ImageAssetRef, PromptBlock, QueuedPrompt, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, ImageAssetRef, PromptBlock, QueuedPrompt, RepoAgentTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
-import { addressRef, agentHostLabel, agentRef, findAgentByAddress } from '../../messaging';
+import { addressRef, agentHostLabel, agentRef, findAgentByAddress, hostRefLabel } from '../../messaging';
+import { parseRepoAgentQuery, profileSettings, REPO_AGENT_PREFIX } from '../../repoAgent';
 import { renderMarkdown } from '../../markdown';
 import { fuzzyFilter, fuzzyFilterFields } from '../../fuzzy';
 import { usesSoftKeyboard } from '../../mobile';
@@ -2219,6 +2220,19 @@ export function findAgentToken(text: string, caret: number): CompletionToken | n
 
 const AGENT_MENTION_PREFIX = '@agent:';
 
+// A repo-agent reference is `@repo-agent:<host>/<repo>[:<profile>][/<name>]`;
+// the token is whatever has been typed after the prefix so far.
+export function findRepoAgentToken(text: string, caret: number): CompletionToken | null {
+  if (caret <= 0 || caret > text.length) return null;
+  let i = caret;
+  while (i > 0 && /[A-Za-z0-9._/:-]/.test(text[i - 1])) i--;
+  // The scan crosses the prefix's own ':'; find the prefix inside it.
+  const run = text.slice(i, caret);
+  const prefix = REPO_AGENT_PREFIX.slice(1);
+  if (!run.startsWith(prefix) || i === 0 || text[i - 1] !== '@' || !isMentionBoundary(text, i - 1)) return null;
+  return { start: i - 1, end: caret, query: run.slice(prefix.length) };
+}
+
 function fileCompletionRequest(query: string): { dir: string; filter: string } | null {
   if (query.startsWith('/') || (query.startsWith('~') && query !== '~' && !query.startsWith('~/')) || (!query.startsWith('~/') && query !== '~' && (query.startsWith('../../') || query === '../..' || query.split('/').slice(1).some((segment) => segment === '..')))) return null;
   const slash = query.lastIndexOf('/');
@@ -2227,13 +2241,13 @@ function fileCompletionRequest(query: string): { dir: string; filter: string } |
     : { dir: query.slice(0, slash) || '.', filter: query.slice(slash + 1) };
 }
 
-type MentionSegment = string | { token: string; aside: boolean; agent: boolean };
+type MentionSegment = string | { token: string; aside: boolean; agent: boolean; repoAgent: boolean };
 
 // Splits text into plain runs and the kinds of composer tokens: known slash
 // commands, agent mentions and workspace file mentions.
 function mentionSegments(text: string, names: Set<string>, asideSupport: boolean | null = false): MentionSegment[] {
   const parts: MentionSegment[] = [];
-  const pattern = /\/[A-Za-z0-9_-]+|@(?:agent:(?:[A-Za-z0-9._/-]*[A-Za-z0-9_/-])?|"[^"\n]*"|[A-Za-z0-9_./~-]+)/g;
+  const pattern = /\/[A-Za-z0-9_-]+|@(?:repo-agent:(?:[A-Za-z0-9._/:-]*[A-Za-z0-9_/-])?|agent:(?:[A-Za-z0-9._/-]*[A-Za-z0-9_/-])?|"[^"\n]*"|[A-Za-z0-9_./~-]+)/g;
   let previous = 0;
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const start = match.index;
@@ -2247,11 +2261,12 @@ function mentionSegments(text: string, names: Set<string>, asideSupport: boolean
       && text.slice(0, start).trim() === ''
       && /^\/btw$/i.test(token)
       && (start + token.length === text.length || /\s/.test(text[start + token.length]));
+    const isRepoAgentMention = token.startsWith(REPO_AGENT_PREFIX);
     const isAgentMention = token.startsWith(AGENT_MENTION_PREFIX);
     const isFileMention = token[0] === '@';
     if (!isMentionBoundary(text, start) || (!isKnownCommand && !isAside && !isFileMention)) continue;
     if (start > previous) parts.push(text.slice(previous, start));
-    parts.push({ token, aside: isAside, agent: isAgentMention });
+    parts.push({ token, aside: isAside, agent: isAgentMention, repoAgent: isRepoAgentMention });
     previous = start + token.length;
   }
   if (previous < text.length) parts.push(text.slice(previous));
@@ -2269,7 +2284,7 @@ function SkillText({ text, commands, asideSupport = false }: { text: string; com
       return part;
     }
     offset += part.token.length;
-    return <span className={part.aside ? 'aside-mention' : part.agent ? 'mention-agent' : 'skill-mention'} key={start}>{part.token}</span>;
+    return <span className={part.aside ? 'aside-mention' : part.repoAgent ? 'mention-repo-agent' : part.agent ? 'mention-agent' : 'skill-mention'} key={start}>{part.token}</span>;
   });
   return <>{parts}</>;
 }
@@ -2293,7 +2308,7 @@ function renderUserMarkdown(text: string, commands: SlashCommand[]): string {
     node.replaceWith(...parts.map((part) => {
       if (typeof part === 'string') return part;
       const span = document.createElement('span');
-      span.className = part.agent ? 'mention-agent' : 'skill-mention';
+      span.className = part.repoAgent ? 'mention-repo-agent' : part.agent ? 'mention-agent' : 'skill-mention';
       span.textContent = part.token;
       return span;
     }));
@@ -2570,9 +2585,11 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     ? fuzzyFilter(fileRequest.filter, fileEntries, (entry) => entry.path).slice(0, 8)
     : []), [fileEntries, fileEntriesDir, fileRequest]);
   const agentToken = useMemo(() => findAgentToken(text, caret), [text, caret]);
-  // `@`, `@a`, `@ag`… also offers the agent: prefix, so agent mentions are
-  // discoverable from the file picker.
+  const repoAgentToken = useMemo(() => findRepoAgentToken(text, caret), [text, caret]);
+  // `@`, `@a`, `@ag`, `@r`… also offers the agent: and repo-agent: prefixes,
+  // so both are discoverable from the file picker.
   const agentHint = !!file && !agentToken && AGENT_MENTION_PREFIX.slice(1).startsWith(file.query);
+  const repoAgentHint = !!file && REPO_AGENT_PREFIX.slice(1).startsWith(file.query);
   // Read straight from the store (like the peer-card navigation) so the
   // composer does not re-render on every other agent's events.
   const agentCandidates = useMemo(() => {
@@ -2590,16 +2607,74 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
       [c.session.workspace.repo, 1],
     ]).slice(0, 8)
     : []), [agentToken, agentCandidates]);
+  const repoAgentQuery = useMemo(() => (repoAgentToken ? parseRepoAgentQuery(repoAgentToken.query) : null), [repoAgentToken]);
+  // Hosts a reference may spawn on: reachable, with admin access (absent
+  // access is a daemon predating access control: full access).
+  const repoAgentHosts = useMemo(() => {
+    if (!repoAgentToken) return [];
+    const { hosts } = useStore.getState();
+    return hosts
+      .filter((host) => host.local || (host.status === 'connected' && (!host.access || host.access === 'admin')))
+      .map((host) => ({ host, label: hostRefLabel(hosts, host) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoAgentToken?.start]);
+  const repoAgentHost = repoAgentQuery?.repo !== undefined
+    ? repoAgentHosts.find((candidate) => candidate.label.toLowerCase() === repoAgentQuery.host.toLowerCase())
+    : undefined;
+  const repoAgentHostRoute = repoAgentHost ? (repoAgentHost.host.local ? '' : repoAgentHost.host.id) : undefined;
+  const listRepoAgentTargets = useStore((s) => s.listRepoAgentTargets);
+  const [repoTargets, setRepoTargets] = useState<{ host: string; targets: RepoAgentTargets } | null>(null);
+  useEffect(() => {
+    if (repoAgentHostRoute === undefined || repoTargets?.host === repoAgentHostRoute) return;
+    let current = true;
+    void listRepoAgentTargets(repoAgentHostRoute || undefined).then(
+      (targets) => { if (current) setRepoTargets({ host: repoAgentHostRoute, targets }); },
+      () => { /* the reference still resolves on send; it just has no completion */ },
+    );
+    return () => { current = false; };
+  }, [repoAgentHostRoute, repoTargets?.host, listRepoAgentTargets]);
+  const repoAgentMatches = useMemo(() => {
+    if (!repoAgentToken || !repoAgentQuery) return [];
+    const prefix = `${REPO_AGENT_PREFIX}${repoAgentQuery.host}/`;
+    if (repoAgentQuery.repo === undefined) {
+      return fuzzyFilter(repoAgentQuery.host, repoAgentHosts, (c) => c.label).slice(0, 8)
+        .map((c) => ({ kind: 'repo-agent' as const, key: `host:${c.host.id}`, insertion: `${REPO_AGENT_PREFIX}${c.label}/`, name: c.label, hint: c.host.local ? 'this host' : '', desc: 'host to spawn on' }));
+    }
+    const targets = repoTargets && repoTargets.host === repoAgentHostRoute ? repoTargets.targets : null;
+    if (!targets || repoAgentQuery.name !== undefined) return [];
+    if (repoAgentQuery.profile === undefined) {
+      return fuzzyFilter(repoAgentQuery.repo, targets.repos, (repo) => repo.slug).slice(0, 8)
+        .map((repo) => ({ kind: 'repo-agent' as const, key: `repo:${repo.path}`, insertion: `${prefix}${repo.slug}:`, name: repo.slug, hint: '', desc: repo.path }));
+    }
+    const repo = targets.repos.find((candidate) => candidate.slug === repoAgentQuery.repo);
+    if (!repo) return [];
+    const recent = targets.recentByProject[repo.path] ?? [];
+    const rank = (id: string) => { const i = recent.indexOf(id); return i < 0 ? recent.length : i; };
+    const ordered = [...targets.profiles].sort((a, b) => rank(a.profile.id) - rank(b.profile.id));
+    const profiles = fuzzyFilterFields(repoAgentQuery.profile, ordered, (p) => [[p.slug, 3], [p.profile.name, 2]])
+      .map((p) => ({ kind: 'repo-agent' as const, key: `profile:${p.profile.id}`, insertion: `${prefix}${repo.slug}:${p.slug} `, name: p.slug, hint: recent.includes(p.profile.id) ? 'recent' : '', desc: [p.profile.name !== p.slug ? p.profile.name : '', profileSettings(p.profile)].filter(Boolean).join(' · ') }));
+    const fallback = recent.length > 0 ? 'most recent profile for this repo' : 'default agent settings';
+    return [
+      ...(repoAgentQuery.profile === '' ? [{ kind: 'repo-agent' as const, key: 'profile:', insertion: `${prefix}${repo.slug} `, name: '(no profile)', hint: '', desc: fallback }] : []),
+      ...profiles,
+    ].slice(0, 8);
+  }, [repoAgentToken, repoAgentQuery, repoAgentHosts, repoTargets, repoAgentHostRoute]);
+  const mentionHints = [
+    ...(agentHint && agentCandidates.length > 0 ? [{ kind: 'agent-hint' as const, prefix: AGENT_MENTION_PREFIX, desc: 'mention another agent' }] : []),
+    ...(repoAgentHint ? [{ kind: 'agent-hint' as const, prefix: REPO_AGENT_PREFIX, desc: 'spawn a new agent in a repo and mention it' }] : []),
+  ];
   const completionMatches = slash
     ? commandMatches.map((command) => ({ kind: 'command' as const, command }))
-    : agentToken
-      ? agentMatches.map((candidate) => ({ kind: 'agent' as const, candidate }))
-      : file
-        ? [
-          ...(agentHint && agentCandidates.length > 0 ? [{ kind: 'agent-hint' as const }] : []),
-          ...fileMatches.map((entry) => ({ kind: 'file' as const, entry })),
-        ]
-        : [];
+    : repoAgentToken
+      ? repoAgentMatches
+      : agentToken
+        ? agentMatches.map((candidate) => ({ kind: 'agent' as const, candidate }))
+        : file
+          ? [
+            ...mentionHints,
+            ...fileMatches.map((entry) => ({ kind: 'file' as const, entry })),
+          ]
+          : [];
   const showPopup = completionMatches.length > 0 && !dismissed;
 
   useEffect(() => {
@@ -2655,7 +2730,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     setSel(0);
     setDismissed(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slash?.start, slash?.query, file?.start, file?.query, agentToken?.start, agentToken?.query]);
+  }, [slash?.start, slash?.query, file?.start, file?.query, agentToken?.start, agentToken?.query, repoAgentToken?.start, repoAgentToken?.query]);
 
   const updateCaret = (el: HTMLTextAreaElement) => setCaret(el.selectionStart ?? 0);
 
@@ -2697,10 +2772,10 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     });
   };
 
-  // Replaces the current token with an agent reference, or with the bare
-  // `@agent:` prefix (keeping the popup open on the agent list).
+  // Replaces the current token with an agent reference, or with a bare
+  // mention prefix (keeping the popup open on the next completion stage).
   const applyAgent = (insertion: string) => {
-    const token = agentToken ?? file;
+    const token = repoAgentToken ?? agentToken ?? file;
     if (!token) return;
     const next = text.slice(0, token.start) + insertion + text.slice(token.end);
     setDraft(sessionId, next);
@@ -2719,7 +2794,8 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     if (!completion) return;
     if (completion.kind === 'command') applyCommand(completion.command);
     else if (completion.kind === 'agent') applyAgent(`${completion.candidate.ref} `);
-    else if (completion.kind === 'agent-hint') applyAgent(AGENT_MENTION_PREFIX);
+    else if (completion.kind === 'agent-hint') applyAgent(completion.prefix);
+    else if (completion.kind === 'repo-agent') applyAgent(completion.insertion);
     else applyFile(completion.entry);
   };
 
@@ -3013,7 +3089,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
         <div className="slash-popup">
           {completionMatches.map((completion, i) => (
             <div
-              key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? 'agent:' : completion.entry.path}
+              key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? completion.prefix : completion.kind === 'repo-agent' ? completion.key : completion.entry.path}
               className={`slash-row${i === sel ? ' sel' : ''}`}
               onMouseEnter={() => setSel(i)}
               onMouseDown={(e) => {
@@ -3030,8 +3106,12 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
                 <span className="hint">{completion.candidate.host}</span>
                 <span className="desc">{[completion.candidate.session.workspace.repo, completion.candidate.session.status].filter(Boolean).join(' · ')}</span>
               </> : completion.kind === 'agent-hint' ? <>
-                <span className="name">agent:</span>
-                <span className="desc">mention another agent</span>
+                <span className="name">{completion.prefix.slice(1)}</span>
+                <span className="desc">{completion.desc}</span>
+              </> : completion.kind === 'repo-agent' ? <>
+                <span className="name">{completion.name}</span>
+                {completion.hint && <span className="hint">{completion.hint}</span>}
+                {completion.desc && <span className="desc" title={completion.desc}>{completion.desc}</span>}
               </> : <>
                 <span className="name">@{completion.entry.path}{completion.entry.isDir ? '/' : ''}</span>
                 <span className="desc">{completion.entry.isDir ? 'folder' : 'file'}</span>

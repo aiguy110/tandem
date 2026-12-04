@@ -75,8 +75,37 @@ func (s *Session) withAgentMentionNote(blocks []agentadapter.PromptBlock) []agen
 	if len(refs) > 0 {
 		s.notifyAgentMention(refs)
 	}
+	note := agentMentionNote
+	s.mu.Lock()
+	for _, ref := range refs {
+		key := strings.ToLower(ref)
+		if detail, ok := s.spawnedMentions[key]; ok {
+			note += "\n" + detail
+			delete(s.spawnedMentions, key)
+		}
+	}
+	s.mu.Unlock()
 	out := append([]agentadapter.PromptBlock(nil), blocks...)
-	return append(out, agentadapter.PromptBlock{Type: "text", Text: "\n\n" + agentMentionNote})
+	return append(out, agentadapter.PromptBlock{Type: "text", Text: "\n\n" + note})
+}
+
+// NoteSpawnedMention records that ref (an `@agent:` reference) names an agent
+// an `@repo-agent:` reference in the prompt about to be enqueued just spawned
+// in repo with the named profile ("" for a plain default spawn). The prompt's
+// agent-only note then tells this agent the new agent has no task yet.
+func (s *Session) NoteSpawnedMention(ref, repo, profile string) {
+	with := "the default agent settings"
+	if profile != "" {
+		with = "profile " + profile
+	}
+	detail := "[Tandem note — not shown to the user: `" + ref + "` was just spawned for you in `" + repo + "` with " + with +
+		". It has no task yet: your first `messages_send` to it is its assignment, so make that message a complete, self-contained brief.]"
+	s.mu.Lock()
+	if s.spawnedMentions == nil {
+		s.spawnedMentions = map[string]string{}
+	}
+	s.spawnedMentions[strings.ToLower(ref)] = detail
+	s.mu.Unlock()
 }
 
 // OnAgentMention registers cb to be called with the agent references a user

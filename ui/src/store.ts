@@ -46,6 +46,7 @@ import type {
   GalleryArtifact,
   ArtifactRevisionInfo,
   Profile,
+  RepoAgentTargets,
   RepoInfo,
   ResumableSession,
   ResumeCatalog,
@@ -504,6 +505,8 @@ export interface StoreState {
   listSnapshots: (hostId?: string) => Promise<BrowserSnapshot[]>;
   deleteSnapshot: (id: string) => Promise<BrowserSnapshot[]>;
   listProfiles: (project?: string, hostId?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
+  // What `@repo-agent:` references may name on a host (hostId omitted: this daemon).
+  listRepoAgentTargets: (hostId?: string) => Promise<RepoAgentTargets>;
   renameProfile: (id: string, name: string, project?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
   renameAgent: (sessionId: string, name: string) => Promise<AckResult>;
   renameHost: (hostId: string, name: string) => Promise<AckResult>;
@@ -681,6 +684,7 @@ const pendingAllProfiles = new Map<string, string>();
 const DIRS_REFRESH_GIVE_UP_MS = 60_000;
 const dirsRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProfiles = new Map<string, { resolve: (r: { profiles: Profile[]; recent: string[] }) => void; reject: (error: Error) => void }>();
+const pendingRepoAgentTargets = new Map<string, { resolve: (targets: RepoAgentTargets) => void; reject: (error: Error) => void }>();
 const pendingSessionSearches = new Map<string, { resolve: (results: SessionSearchResult[]) => void; reject: (error: Error) => void }>();
 const pendingAutomation = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
 const pendingAgentDistributions = new Map<string, { resolve: (result: AgentDistributions) => void; reject: (error: Error) => void }>();
@@ -1189,6 +1193,14 @@ export const useStore = create<StoreState>((set, get, api) => {
           if (msg.error) pending.reject(new Error(msg.error));
           else pending.resolve({ adapters: msg.adapters ?? [], rebaseProfile: msg.rebaseProfile });
         }
+        return;
+      }
+      case 'repo_agent_targets': {
+        const pending = msg.corrId ? pendingRepoAgentTargets.get(msg.corrId) : undefined;
+        if (!pending || !msg.corrId) return;
+        pendingRepoAgentTargets.delete(msg.corrId);
+        if (msg.error || !msg.repos || !msg.profiles) pending.reject(new Error(msg.error ?? 'repo-agent targets unavailable'));
+        else pending.resolve({ repos: msg.repos, profiles: msg.profiles, recentByProject: msg.recentByProject ?? {} });
         return;
       }
       case 'profiles': {
@@ -2279,6 +2291,12 @@ export const useStore = create<StoreState>((set, get, api) => {
         const corrId = nextCorr();
         pendingProfiles.set(corrId, { resolve, reject });
         client.send(isLocalHost(hostId) ? { t: 'list_profiles', project, corrId } : { t: 'list_profiles', project, hostId, corrId });
+      }),
+    listRepoAgentTargets: (hostId) =>
+      new Promise<RepoAgentTargets>((resolve, reject) => {
+        const corrId = nextCorr();
+        pendingRepoAgentTargets.set(corrId, { resolve, reject });
+        client.send(isLocalHost(hostId) ? { t: 'repo_agent_targets', corrId } : { t: 'repo_agent_targets', hostId, corrId });
       }),
     renameProfile: (id, name, project) =>
       new Promise<{ profiles: Profile[]; recent: string[] }>((resolve, reject) => {

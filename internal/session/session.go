@@ -45,6 +45,10 @@ type Session struct {
 	nextListener     uint64
 	turnEndListeners map[uint64]func(TurnEnd)
 	mentionListeners map[uint64]func([]string)
+	// spawnedMentions holds, by lowercased `@agent:` reference, the agent-only
+	// note for an agent an `@repo-agent:` reference just spawned; the prompt
+	// that mentions it consumes the note.
+	spawnedMentions map[string]string
 	active           int
 	adapterUsers     int
 	controlMode      string

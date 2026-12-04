@@ -36,27 +36,32 @@ func (s *Service) linkMentioned(sess *session.Session, refs []string) {
 			log.Info("agent mention not linked: reference did not resolve", "error", err)
 			continue
 		}
-		if dest.Same(from) {
-			continue
+		s.linkMention(ctx, sess, from, dest, log)
+	}
+}
+
+// linkMention links from (sess's address) and dest in both directions.
+func (s *Service) linkMention(ctx context.Context, sess *session.Session, from, dest Address, log *slog.Logger) {
+	if dest.Same(from) {
+		return
+	}
+	log = log.With("to", dest.String())
+	// The mentioned agent may message this one.
+	s.ensureLocalLink(dest, sess.ID, log)
+	// This agent may message the mentioned one.
+	if dest.Host == s.selfID() {
+		if s.opts.Sessions.Get(dest.Agent) == nil {
+			log.Info("agent mention target is not open here")
+			return
 		}
-		log = log.With("to", dest.String())
-		// The mentioned agent may message this one.
-		s.ensureLocalLink(dest, sess.ID, log)
-		// This agent may message the mentioned one.
-		if dest.Host == s.selfID() {
-			if s.opts.Sessions.Get(dest.Agent) == nil {
-				log.Info("agent mention target is not open here")
-				continue
-			}
-			s.ensureLocalLink(from, dest.Agent, log)
-			continue
-		}
-		if err := s.ensureRemoteLink(ctx, from, dest, log); err != nil {
-			log.Info("agent mention could not set the remote link directly; requesting it", "error", err)
-			reason := fmt.Sprintf("The user mentioned this agent in a prompt to %s.", firstNonEmpty(from.Name, from.Agent))
-			if _, rerr := s.RequestLink(ctx, sess.ID, s.Ref(dest), reason); rerr != nil {
-				log.Warn("agent mention link request failed", "error", rerr)
-			}
+		s.ensureLocalLink(from, dest.Agent, log)
+		return
+	}
+	if err := s.ensureRemoteLink(ctx, from, dest, log); err != nil {
+		log.Info("agent mention could not set the remote link directly; requesting it", "error", err)
+		reason := fmt.Sprintf("The user mentioned this agent in a prompt to %s.", firstNonEmpty(from.Name, from.Agent))
+		if _, rerr := s.RequestLink(ctx, sess.ID, s.Ref(dest), reason); rerr != nil {
+			log.Warn("agent mention link request failed", "error", rerr)
 		}
 	}
 }

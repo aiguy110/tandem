@@ -388,6 +388,8 @@ type ClientMsg =
   | { t: 'set_mode'; sessionId: string; modeId: string }                 // ACP session/set_mode
   | { t: 'set_config_option'; sessionId: string; configId: string; value: string | boolean }
   | { t: 'spawn_agent'; spec: SpawnSpec }                               // see spawn-and-workspaces.md
+  | { t: 'repo_agent_targets'; hostId?: string }                         // → { t:'repo_agent_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@repo-agent:` reference may name (agent-messaging.md)
+  | { t: 'spawn_repo_agent'; repo: string; profile?: string; name?: string } // spawn for an `@repo-agent:` reference by slug → { t:'repo_agent_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
   | { t: 'rename_agent'; sessionId: string; name: string }                // display name only; stable id/worktree unchanged
   | { t: 'reorder_session'; sessionId: string; targetSessionId: string; after: boolean } // move within the owning host's rail order; `agents` arrays are sent in that order, new sessions first
   | { t: 'get_spawn_options'; agent: string; profile?: string; acpArgs?: string[]; cwd: string }

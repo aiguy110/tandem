@@ -1544,6 +1544,11 @@ func (c *connection) handle(m clientMessage) {
 		// Scanning every project root can take seconds; answer off the read
 		// loop so this connection's other commands are not queued behind it.
 		go c.listDirs(m)
+	case "repo_agent_targets":
+		// Answering may scan the project roots; keep it off the read loop.
+		go c.sendRepoAgentTargets(m)
+	case "spawn_repo_agent":
+		c.handleSpawnRepoAgent(m)
 	case "list_workspace_entries":
 		if m.SessionID == "" {
 			c.send(withCorr(map[string]any{"t": "workspace_entries", "error": "sessionId is required"}, m.CorrID))
@@ -2444,7 +2449,7 @@ func (c *connection) handle(m clientMessage) {
 var asyncForwards = map[string]bool{
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
 	"list_sessions": true, "search_sessions": true, "history_status": true,
-	"get_messaging_state": true, "list_agent_links": true,
+	"get_messaging_state": true, "list_agent_links": true, "repo_agent_targets": true,
 	"list_system_notifications": true,
 	"list_host_metrics":         true,
 	"list_artifacts":            true,
@@ -2531,7 +2536,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 	}
 	callTimeout := 30 * time.Second
 	switch m.T {
-	case "spawn_agent", "fork_session", "system_notification_action":
+	case "spawn_agent", "spawn_repo_agent", "fork_session", "system_notification_action":
 		// A remote spawn may install the agent runtime before acknowledging.
 		// Notification actions can spawn too (the updater's setup agent) or
 		// download and verify a release, so they get the same budget rather

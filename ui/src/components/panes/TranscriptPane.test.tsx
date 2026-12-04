@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../../store';
 import type { AgentEnvelope } from '../../wire';
 import type { SessionView, StoreState } from '../../store';
-import { findAgentToken, findFileToken, findSlashToken, TranscriptPane } from './TranscriptPane';
+import { findAgentToken, findFileToken, findRepoAgentToken, findSlashToken, TranscriptPane } from './TranscriptPane';
 import { __resetForTests } from '../../audio/engine';
 import { AudioEngineRoot } from '../audio/AudioEngineRoot';
 
@@ -1203,6 +1203,50 @@ describe('TranscriptPane composer completions', () => {
     const view = render(<TranscriptPane />);
     fireEvent.change(view.getByPlaceholderText(/Prompt Mobile test/i), { target: { value: '@', selectionStart: 1 } });
     expect(view.queryByText('agent:')).toBeNull();
+  });
+
+  it('recognizes @repo-agent: tokens across their separators', () => {
+    expect(findRepoAgentToken('@repo-agent:', 12)).toMatchObject({ start: 0, end: 12, query: '' });
+    expect(findRepoAgentToken('ask @repo-agent:bif/tandem:pro/x', 32)).toMatchObject({ start: 4, query: 'bif/tandem:pro/x' });
+    expect(findRepoAgentToken('x@repo-agent:bif', 16)).toBeNull();
+    expect(findRepoAgentToken('@agent:bif', 10)).toBeNull();
+    expect(findAgentToken('@repo-agent:bif/r', 17)).toBeNull();
+    expect(findFileToken('@repo-agent:bif', 15)).toBeNull();
+  });
+
+  it('completes @repo-agent: hosts, repos, then profiles with their settings', async () => {
+    agentComposerState('');
+    const listRepoAgentTargets = vi.fn().mockResolvedValue({
+      repos: [{ slug: 'tandem', path: '/p/tandem', name: 'tandem' }, { slug: 'other', path: '/p/other', name: 'other' }],
+      profiles: [
+        { slug: 'fast', profile: { id: 'p1', name: 'fast', agent: 'codex', harness: '', model: 'gpt-5', effort: 'low', permission: 'auto', snapshotId: '' } },
+        { slug: 'opus', profile: { id: 'p2', name: 'opus', agent: 'claude', harness: '', model: 'opus', effort: 'high', permission: 'bypass', snapshotId: 's1' } },
+      ],
+      recentByProject: { '/p/tandem': ['p2'] },
+    });
+    useStore.setState({ listRepoAgentTargets });
+    const view = render(<TranscriptPane />);
+    const composer = view.getByPlaceholderText(/Prompt Mobile test/i) as HTMLTextAreaElement;
+
+    fireEvent.change(composer, { target: { value: '@r', selectionStart: 2 } });
+    fireEvent.mouseDown(view.getByText('repo-agent:'));
+    expect(composer.value).toBe('@repo-agent:');
+    fireEvent.mouseDown(view.getByText('bifrost'));
+    expect(composer.value).toBe('@repo-agent:bifrost/');
+    await waitFor(() => expect(listRepoAgentTargets).toHaveBeenCalledWith('b'));
+
+    fireEvent.change(composer, { target: { value: 'ask @repo-agent:bifrost/tan', selectionStart: 27 } });
+    fireEvent.mouseDown(await waitFor(() => view.getByText('tandem')));
+    expect(composer.value).toBe('ask @repo-agent:bifrost/tandem:');
+
+    // The repo's recent profile comes first, with its full launch settings.
+    const rows = Array.from(view.container.querySelectorAll('.slash-popup .slash-row .name')).map((n) => n.textContent);
+    expect(rows).toEqual(['(no profile)', 'opus', 'fast']);
+    expect(view.getByText('claude, opus, high effort, bypass, browser profile')).toBeTruthy();
+    fireEvent.mouseDown(view.getByText('fast'));
+    expect(composer.value).toBe('ask @repo-agent:bifrost/tandem:fast ');
+    const highlight = view.container.querySelector('.prompt-text-highlight');
+    expect(Array.from(highlight?.querySelectorAll('.mention-repo-agent') ?? []).map((n) => n.textContent)).toEqual(['@repo-agent:bifrost/tandem:fast']);
   });
 
   it('lists and inserts workspace file mentions', async () => {

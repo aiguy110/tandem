@@ -161,6 +161,7 @@ var commandLevels = map[string]Level{
 	"get_spawn_options":         LevelView,
 	"list_snapshots":            LevelView,
 	"list_profiles":             LevelView,
+	"repo_agent_targets":        LevelView,
 	"render_message_audio":      LevelView,
 	"get_asset":                 LevelView,
 	"list_artifacts":            LevelView,
