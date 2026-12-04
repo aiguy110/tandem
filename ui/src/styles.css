@@ -296,10 +296,10 @@ body.dock-resizing .app { transition: none; }
    phantom extra row while a card is being dragged. */
 .session-drop-end.active { min-height: 32px; }
 .session-row .dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 4px; }
-/* The far right of a row's name line holds the subagent fold. On a hovered or
-   selected row the rename/delete actions join it to its left, and the pair
-   becomes one opaque chip. The chip's negative block margin keeps the name
-   line's height steady as it appears. */
+/* The far right of a row's name line holds the subagent fold. On a hovered
+   row (or the selected row on touch devices) the rename/delete actions join it
+   to its left, and the pair becomes one opaque chip. The chip's negative block
+   margin keeps the name line's height steady as it appears. */
 .session-row .name > .session-trailing {
   margin-left: auto; margin-block: -3px;
   display: inline-flex; align-items: center; gap: 2px;
@@ -308,12 +308,15 @@ body.dock-resizing .app { transition: none; }
 /* A right-aligned badge already took the free space; follow it directly. */
 .session-row .name > .badge ~ .session-trailing { margin-left: 0; }
 .session-actions { display: none; gap: 2px; }
-.session-row:is(:hover, :focus-within, .active) .session-actions { display: flex; }
-.session-row:is(:hover, :focus-within, .active) .session-trailing:has(> .session-actions) {
+.session-row:is(:hover, :focus-within) .session-actions,
+.session-actions.touch-visible { display: flex; }
+.session-row:is(:hover, :focus-within) .session-trailing:has(> .session-actions),
+.session-trailing:has(> .session-actions.touch-visible) {
   background: var(--surface-3); border-color: var(--border-strong);
   box-shadow: 0 2px 8px rgba(0, 0, 0, .28);
 }
-.session-row:is(:hover, :focus-within, .active) .session-actions + .subagent-fold {
+.session-row:is(:hover, :focus-within) .session-actions + .subagent-fold,
+.session-actions.touch-visible + .subagent-fold {
   border-color: transparent; border-left-color: var(--border); border-radius: 0 999px 999px 0;
 }
 .session-row .delete-btn, .session-row .rename-btn {

@@ -7,6 +7,7 @@ import type { NotifSeverity, RailNode } from '../store';
 import type { PendingSpawn, SessionView } from '../store';
 import type { AgentWaitingOn, ClosePreview, FederationHost, SubagentInfo } from '../wire';
 import { addressLabel, formatElapsed } from '../messaging';
+import { usesSoftKeyboard } from '../mobile';
 
 // Badge color per severity, matching the Notifications panel (red > yellow > green).
 const SEVERITY_CLASS: Record<NotifSeverity, string> = {
@@ -825,6 +826,11 @@ function SessionRow({
     setEditing(false);
     setRenameError('');
   };
+  // Touch devices have no hover, so keep actions visible on the selected row.
+  // Mouse hover itself is CSS-driven: when deletion moves a different row
+  // under a stationary pointer, :hover is recomputed without needing a new
+  // pointerenter event on that row's React component.
+  const showTouchActions = active && usesSoftKeyboard();
   const beginRename = () => {
     setName(agent.name);
     setRenameError('');
@@ -1019,7 +1025,7 @@ function SessionRow({
             // a row that animates under a stationary pointer.
             <span className="session-trailing">
               {!editing && !child && (
-                <span className="session-actions">
+                <span className={`session-actions${showTouchActions ? ' touch-visible' : ''}`}>
                   <button
                     className="rename-btn"
                     title="Rename session"
