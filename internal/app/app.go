@@ -23,7 +23,7 @@ import (
 	"github.com/mattn/go-isatty"
 )
 
-const usage = "usage: tandem [--parent URL|setup [--agent|--complete]|mcp add [--project] [--transport stdio|http] NAME COMMAND-or-URL [ARGS...]|acp status|acp fork AGENT [flags]|acp upstream AGENT|update|version|debug config]"
+const usage = "usage: tandem [--parent URL|setup [--agent|--complete]|mcp add [--project] [--transport stdio|http] [--header 'Name: Value']... NAME COMMAND-or-URL [ARGS...]|acp status|acp fork AGENT [flags]|acp upstream AGENT|update|version|debug config]"
 
 var stdinIsTerminal = func() bool {
 	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
@@ -208,27 +208,79 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
+const mcpAddUsage = "usage: tandem mcp add [--project] [--transport stdio|http] [--header 'Name: Value']... NAME COMMAND-or-URL [ARGS...]"
+
 func addMCP(args []string, stdout, stderr io.Writer) int {
 	project := false
 	transport := "stdio"
-	for len(args) > 0 {
+	var headers map[string]string
+	// parseFlag consumes one flag at the front of args, reporting whether it
+	// was one and the exit code when it was malformed.
+	parseFlag := func() (bool, int) {
 		switch args[0] {
 		case "--project":
 			project = true
 			args = args[1:]
 		case "--transport":
 			if len(args) < 2 || (args[1] != "stdio" && args[1] != "http") {
-				fmt.Fprintln(stderr, "usage: tandem mcp add [--project] [--transport stdio|http] NAME COMMAND-or-URL [ARGS...]")
-				return 2
+				fmt.Fprintln(stderr, mcpAddUsage)
+				return true, 2
 			}
 			transport, args = args[1], args[2:]
+		case "--header", "-H":
+			if len(args) < 2 {
+				fmt.Fprintln(stderr, mcpAddUsage)
+				return true, 2
+			}
+			name, value, ok := strings.Cut(args[1], ":")
+			name = strings.TrimSpace(name)
+			if !ok || name == "" {
+				fmt.Fprintf(stderr, "mcp: header %q must have the form 'Name: Value'\n", args[1])
+				return true, 2
+			}
+			if headers == nil {
+				headers = map[string]string{}
+			}
+			headers[name] = strings.TrimSpace(value)
+			args = args[2:]
 		default:
-			goto flagsDone
+			return false, 0
+		}
+		return true, 0
+	}
+	for len(args) > 0 {
+		isFlag, code := parseFlag()
+		if code != 0 {
+			return code
+		}
+		if !isFlag {
+			break
 		}
 	}
-flagsDone:
 	if len(args) < 2 {
-		fmt.Fprintln(stderr, "usage: tandem mcp add [--project] [--transport stdio|http] NAME COMMAND-or-URL [ARGS...]")
+		fmt.Fprintln(stderr, mcpAddUsage)
+		return 2
+	}
+	server := config.MCPServer{Command: args[1], Args: args[2:]}
+	if transport == "http" {
+		// An HTTP server takes no trailing arguments, so flags may also
+		// follow NAME URL, as in Claude Code's `mcp add`.
+		name, url := args[0], args[1]
+		args = args[2:]
+		for len(args) > 0 {
+			isFlag, code := parseFlag()
+			if code != 0 {
+				return code
+			}
+			if !isFlag {
+				fmt.Fprintln(stderr, "mcp: HTTP transport accepts exactly NAME and URL")
+				return 2
+			}
+		}
+		args = []string{name}
+		server = config.MCPServer{Type: "http", URL: url, Headers: headers}
+	} else if headers != nil {
+		fmt.Fprintln(stderr, "mcp: --header requires --transport http")
 		return 2
 	}
 	home, err := setupHome()
@@ -244,24 +296,25 @@ flagsDone:
 	if project {
 		cwd = projectRoot(cwd)
 	}
-	server := config.MCPServer{Command: args[1], Args: args[2:]}
-	if transport == "http" {
-		if len(args) != 2 {
-			fmt.Fprintln(stderr, "mcp: HTTP transport accepts exactly NAME and URL")
-			return 2
-		}
-		server = config.MCPServer{Type: "http", URL: args[1]}
-	}
 	path, err := config.AddMCPServer(home, cwd, args[0], server, project)
 	if err != nil {
 		fmt.Fprintf(stderr, "mcp: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "added MCP server %q to %s; new Tandem agent sessions will use it immediately\n", args[0], path)
-	if server.Type == "http" && !project {
+	if server.Type == "http" && !project && !hasAuthorizationHeader(server.Headers) {
 		fmt.Fprintln(stdout, "if it requires sign-in, the Tandem UI will show an Authorize notification within a few seconds")
 	}
 	return 0
+}
+
+func hasAuthorizationHeader(headers map[string]string) bool {
+	for name := range headers {
+		if strings.EqualFold(name, "Authorization") {
+			return true
+		}
+	}
+	return false
 }
 
 // projectRoot finds the nearest Git worktree/repository root. A .git entry may

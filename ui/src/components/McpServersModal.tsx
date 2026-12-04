@@ -67,7 +67,7 @@ export function McpServersModal() {
       <div className="automation-header"><div><div className="primary" id="mcp-title">MCP servers</div><div className="sub">Sign in once and every new agent session gets the server's tools. Restart a running session's harness to give it access.</div></div><button type="button" className="automation-close" onClick={() => setModal('none')} aria-label="Close MCP servers">×</button></div>
       <div className="rows adapter-rows">
         {loading && servers === null && <div className="empty">Loading MCP servers…</div>}
-        {!loading && rows.length === 0 && <div className="empty">No HTTP MCP servers are configured. Add one with <code>tandem mcp add --transport http NAME URL</code>.</div>}
+        {!loading && rows.length === 0 && <div className="empty">No HTTP MCP servers are configured. Add one with <code>tandem mcp add --transport http NAME URL [--header 'Name: Value']</code>.</div>}
         {rows.map((row) => {
           const working = busy === row.key;
           return <div className={`adapter-row mcp-row mcp-${row.state}`} key={row.key}>
