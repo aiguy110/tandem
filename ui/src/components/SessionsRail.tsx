@@ -6,7 +6,7 @@ import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSever
 import type { NotifSeverity, RailNode } from '../store';
 import type { PendingSpawn, SessionView } from '../store';
 import type { AgentWaitingOn, ClosePreview, FederationHost, SubagentInfo } from '../wire';
-import { addressLabel, formatElapsed } from '../messaging';
+import { addressLabel, addressOf, formatElapsed } from '../messaging';
 import { usesSoftKeyboard } from '../mobile';
 import { dockOrder, dockedBlock, linkGroups, railHost } from '../linkGroups';
 import type { LinkPeer } from '../linkGroups';
@@ -57,6 +57,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   const subagentFolds = useStore((s) => s.subagentFolds);
   const toggleSubagentFold = useStore((s) => s.toggleSubagentFold);
   const linkPulses = useStore((s) => s.linkPulses);
+  const deleteAgentLink = useStore((s) => s.deleteAgentLink);
   const storedOrder = useStore((s) => s.order);
   // Subagent children render under their parent, so only top-level sessions
   // are grouped, counted, and reordered.
@@ -321,7 +322,9 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
     if (!group) return undefined;
     const host = hostOf(id);
     const peers = peersOf.get(id) ?? [];
-    const hovered = hoveredId && groupOf.get(hoveredId) === group ? hoveredId : null;
+    // Touch has no hover, so the selected row picks out its peers instead.
+    const pointed = hoveredId ?? (usesSoftKeyboard() ? focusedId : null);
+    const hovered = pointed && groupOf.get(pointed) === group ? pointed : null;
     const toHovered = hovered && hovered !== id ? peers.find((peer) => peer.id === hovered) : undefined;
     const pulse = [...linkPulses].reverse().find((entry) => (entry.from === id || entry.to === id) && now - entry.at < LINK_PULSE_MS);
     const counterpart = pulse && (pulse.from === id ? pulse.to : pulse.from);
@@ -337,6 +340,15 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
       pulse: pulse && counterpart ? { at: pulse.at, remote: hostOf(counterpart) !== host } : undefined,
       onHover: (on) => setHoveredId((previous) => (on ? id : previous === id ? null : previous)),
       onFocusPeer: (peer) => focus(peer),
+      // Drop every link into this session and every link out of it.
+      onUnlink: async () => {
+        const self = addressOf(agents[id], hosts);
+        const results = await Promise.all([
+          ...(agents[id].linkedFrom ?? []).map((entry) => deleteAgentLink(id, entry.from)),
+          ...peers.filter((peer) => peer.sends).map((peer) => deleteAgentLink(peer.id, self)),
+        ]);
+        return { error: results.find((result) => result.error)?.error };
+      },
     };
   };
 
@@ -866,6 +878,7 @@ function SessionRow({
   const [actionError, setActionError] = useState('');
   const [restartingHarness, setRestartingHarness] = useState(false);
   const [forking, setForking] = useState(false);
+  const [unlinking, setUnlinking] = useState(false);
   const [sendingToParent, setSendingToParent] = useState(false);
   const subagentSendToParent = useStore((s) => s.subagentSendToParent);
   const [pendingContextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
@@ -1115,32 +1128,7 @@ function SessionRow({
               {linkGlyph(link.toHovered)}
             </span>
           )}
-          {link && link.remote.length > 0 && (
-            // Peers on other hosts live in their own host's section, so the
-            // row names them here instead of joining their card.
-            <span className="link-remote" onClick={(e) => e.stopPropagation()}>
-              <button type="button" className="link-remote-chip" aria-label={`Linked with ${link.remote.length} ${link.remote.length === 1 ? 'session' : 'sessions'} on other hosts`}>
-                ⇄{link.remote.length}
-                {link.pulse?.remote && <span key={link.pulse.at} className="link-pulse-chip" aria-hidden="true" />}
-              </button>
-              <span className="link-remote-list" role="menu">
-                {link.remote.map((peer) => (
-                  <button
-                    key={peer.id}
-                    type="button"
-                    role="menuitem"
-                    className={peer.paused ? 'paused' : undefined}
-                    title={`${linkDirection(peer, agent.name, peer.name)}${peer.paused ? ' (paused)' : ''}`}
-                    onClick={() => link.onFocusPeer(peer.id)}
-                  >
-                    <span className="link-glyph">{linkGlyph(peer)}</span>
-                    <span className="link-peer-name">{peer.name}</span>
-                    <span className="link-peer-host">{peer.host}</span>
-                  </button>
-                ))}
-              </span>
-            </span>
-          )}
+          {link && link.remote.length > 0 && <RemotePeersChip link={link} self={agent.name} />}
           {(fold || (!editing && !child)) && (
             // The far-right cluster: the subagent fold, joined on a hovered or
             // selected row by the rename/delete actions in one chip. Actions
@@ -1269,6 +1257,18 @@ function SessionRow({
             }}>
               {restartingHarness ? 'Restarting harness…' : 'Restart harness'}
             </button>
+            {link && (
+              <button type="button" role="menuitem" disabled={unlinking} title="Remove every messaging link to and from this session" onClick={() => {
+                setUnlinking(true);
+                setActionError('');
+                void link.onUnlink().then((result) => {
+                  if (result.error) setActionError(result.error);
+                  else setContextMenu(null);
+                }).finally(() => setUnlinking(false));
+              }}>
+                {unlinking ? 'Unlinking…' : 'Unlink'}
+              </button>
+            )}
           </>}
           <button type="button" role="menuitem" onClick={() => openDetails(contextMenu)}>
             View details
@@ -1312,6 +1312,7 @@ type RowLink = {
   pulse?: { at: number; remote: boolean };
   onHover: (on: boolean) => void;
   onFocusPeer: (id: string) => void;
+  onUnlink: () => Promise<{ error?: string }>;
 };
 
 // Arrows read from the row toward its peer.
@@ -1323,6 +1324,101 @@ function linkGlyph(peer: LinkPeer): string {
 function linkDirection(peer: LinkPeer, self: string, other: string): string {
   if (peer.sends && peer.receives) return `${self} and ${other} can message each other`;
   return peer.sends ? `${self} can message ${other}` : `${other} can message ${self}`;
+}
+
+// Peers on other hosts live in their own host's section, so a linked row
+// names them in a chip instead of joining their card. Hovering (mouse) or
+// tapping (touch) opens the list in a portal, clamped to the viewport: the
+// rail sits at the screen's edge and clips its own overflow.
+function RemotePeersChip({ link, self }: { link: RowLink; self: string }) {
+  const chipRef = useRef<HTMLButtonElement | null>(null);
+  const closeTimer = useRef(0);
+  const [pendingMenu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const { rendered: menu, closing } = useValuePresence(pendingMenu);
+  const open = () => {
+    window.clearTimeout(closeTimer.current);
+    const rect = chipRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = 260;
+    setMenu({ x: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)), y: rect.bottom + 4 });
+  };
+  // Leaving the chip for the list crosses a small gap; wait before closing.
+  const closeSoon = () => {
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => setMenu(null), 150);
+  };
+  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+  useEffect(() => {
+    if (!pendingMenu) return;
+    const dismiss = () => setMenu(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismiss();
+    };
+    window.addEventListener('pointerdown', dismiss);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      window.removeEventListener('pointerdown', dismiss);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [pendingMenu]);
+  return (
+    <>
+      <button
+        ref={chipRef}
+        type="button"
+        className="link-remote-chip"
+        aria-haspopup="menu"
+        aria-expanded={!!pendingMenu}
+        aria-label={`Linked with ${link.remote.length} ${link.remote.length === 1 ? 'session' : 'sessions'} on other hosts`}
+        onPointerEnter={(event) => event.pointerType === 'mouse' && open()}
+        onPointerLeave={(event) => event.pointerType === 'mouse' && closeSoon()}
+        // Keep the row's own press handling (long-press menu, the window
+        // dismissal above) away from the chip.
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (pendingMenu) setMenu(null);
+          else open();
+        }}
+      >
+        ⇄{link.remote.length}
+        {link.pulse?.remote && <span key={link.pulse.at} className="link-pulse-chip" aria-hidden="true" />}
+      </button>
+      {menu && createPortal(
+        <div
+          className={`link-remote-list${closing ? ' closing' : ''}`}
+          role="menu"
+          // The portal leaves the card, so carry the group's color along.
+          style={{ '--link-color': `var(--link-${link.color})`, left: menu.x, top: menu.y } as CSSProperties}
+          onPointerEnter={() => window.clearTimeout(closeTimer.current)}
+          onPointerLeave={(event) => event.pointerType === 'mouse' && closeSoon()}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {link.remote.map((peer) => (
+            <button
+              key={peer.id}
+              type="button"
+              role="menuitem"
+              className={peer.paused ? 'paused' : undefined}
+              title={`${linkDirection(peer, self, peer.name)}${peer.paused ? ' (paused)' : ''}`}
+              onClick={() => {
+                setMenu(null);
+                link.onFocusPeer(peer.id);
+              }}
+            >
+              <span className="link-glyph">{linkGlyph(peer)}</span>
+              <span className="link-peer-name">{peer.name}</span>
+              <span className="link-peer-host">{peer.host}</span>
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
 }
 
 // A subagent's state as shown on its row: its work in progress, or how it

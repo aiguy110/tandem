@@ -367,8 +367,9 @@ body.dock-resizing .app { transition: none; }
   color: var(--link-color); font-size: var(--fs-xs); line-height: 1.4;
 }
 .link-dir.paused { border-style: dashed; opacity: .75; }
-/* Peers on other hosts: a chip that opens into their list. */
-.link-remote { position: relative; display: inline-flex; }
+/* Peers on other hosts: a chip that opens into their list. The list is a
+   viewport-clamped portal (see RemotePeersChip), so the rail's edge and
+   overflow cannot cut it off. */
 .link-remote-chip {
   position: relative; padding: 0 5px; border-radius: 999px; line-height: 1.4;
   border: 1px solid color-mix(in srgb, var(--link-color) 55%, transparent);
@@ -376,18 +377,21 @@ body.dock-resizing .app { transition: none; }
   color: var(--link-color); font-size: var(--fs-xs); font-weight: 600;
 }
 .link-remote-list {
-  display: none; position: absolute; z-index: 40; top: 100%; right: 0; flex-direction: column;
-  min-width: 190px; max-width: 280px; padding: 4px; margin-top: 2px;
+  position: fixed; z-index: 60; display: flex; flex-direction: column;
+  min-width: 190px; max-width: min(260px, calc(100vw - 16px)); padding: 4px;
   background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: var(--r-sm);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, .35); font-weight: 400;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+  font: 400 var(--fs-sm) var(--font-ui);
 }
-.link-remote-list::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 4px; }
-.link-remote:is(:hover, :focus-within) .link-remote-list { display: flex; }
+/* Bridges the gap below the chip so moving the mouse down keeps it open. */
+.link-remote-list::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 5px; }
+.link-remote-list.closing { opacity: 0; transition: opacity .12s; }
 .link-remote-list button {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: baseline;
   padding: 4px 6px; border: none; border-radius: var(--r-sm); background: transparent;
   color: var(--text); font-size: var(--fs-sm); text-align: left;
 }
+@media (pointer: coarse) { .link-remote-list button { padding: 9px 8px; } }
 .link-remote-list button:hover { background: color-mix(in srgb, var(--link-color) 16%, transparent); }
 .link-remote-list button.paused { color: var(--text-dim); }
 .link-remote-list .link-glyph { color: var(--link-color); }
