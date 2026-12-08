@@ -253,19 +253,20 @@ type spawnedRepoAgent struct {
 }
 
 // resolveRepoAgents spawns an agent for every distinct `@repo-agent:`
-// reference in blocks' text, links each to sess, and returns blocks with each
-// reference replaced by the new agent's `@agent:` reference. It is
-// all-or-nothing: when any spawn fails, the ones already made are closed.
-// origin is the federation origin of a relayed prompt ("" for this host's own
-// browsers); a relayed prompt may only spawn with admin access here.
+// reference in blocks' text and annotation comments, links each to sess, and
+// returns blocks with each reference replaced by the new agent's `@agent:`
+// reference. It is all-or-nothing: when any spawn fails, the ones already made
+// are closed. origin is the federation origin of a relayed prompt ("" for this
+// host's own browsers); a relayed prompt may only spawn with admin access here.
 func (h *Handler) resolveRepoAgents(sess *session.Session, origin string, blocks []agentadapter.PromptBlock) ([]agentadapter.PromptBlock, []spawnedRepoAgent, error) {
 	var tokens []repoagent.Token
 	seen := map[string]bool{}
-	for _, b := range blocks {
-		if b.Type != "text" || !strings.Contains(b.Text, repoagent.Prefix) {
+	for i := range blocks {
+		text := userText(&blocks[i])
+		if text == nil || !strings.Contains(*text, repoagent.Prefix) {
 			continue
 		}
-		for _, t := range repoagent.Parse(b.Text) {
+		for _, t := range repoagent.Parse(*text) {
 			if !seen[t.Key()] {
 				seen[t.Key()] = true
 				tokens = append(tokens, t)
@@ -303,21 +304,21 @@ func (h *Handler) resolveRepoAgents(sess *session.Session, origin string, blocks
 		spawned = append(spawned, agent)
 		refs[t.Key()] = agent.ref
 	}
-	out := make([]agentadapter.PromptBlock, len(blocks))
-	for i, b := range blocks {
-		out[i] = b
-		if b.Type != "text" || !strings.Contains(b.Text, repoagent.Prefix) {
+	out := append([]agentadapter.PromptBlock(nil), blocks...)
+	for i := range out {
+		text := userText(&out[i])
+		if text == nil || !strings.Contains(*text, repoagent.Prefix) {
 			continue
 		}
-		var text strings.Builder
+		var b strings.Builder
 		last := 0
-		for _, t := range repoagent.Parse(b.Text) {
-			text.WriteString(b.Text[last:t.Start])
-			text.WriteString(refs[t.Key()])
+		for _, t := range repoagent.Parse(*text) {
+			b.WriteString((*text)[last:t.Start])
+			b.WriteString(refs[t.Key()])
 			last = t.End
 		}
-		text.WriteString(b.Text[last:])
-		out[i].Text = text.String()
+		b.WriteString((*text)[last:])
+		*text = b.String()
 	}
 	for _, agent := range spawned {
 		msgr.LinkSpawned(ctx, sess, agent.host, agent.SessionID, agent.Name)
@@ -325,6 +326,18 @@ func (h *Handler) resolveRepoAgents(sess *session.Session, origin string, blocks
 	}
 	log.Info("@repo-agent: references resolved", "spawned", len(spawned))
 	return out, spawned, nil
+}
+
+// userText returns the user-typed text of a prompt block that may hold
+// references: a text block's text or an annotation's comment.
+func userText(b *agentadapter.PromptBlock) *string {
+	switch b.Type {
+	case "text":
+		return &b.Text
+	case "quote":
+		return &b.Comment
+	}
+	return nil
 }
 
 // spawnForToken spawns the agent one reference names, on this host or

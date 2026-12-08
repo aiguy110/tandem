@@ -1602,6 +1602,44 @@ describe('TranscriptPane annotations', () => {
     );
   });
 
+  it('completes @ file mentions in a comment, with Enter choosing the file rather than adding', async () => {
+    const addAnnotation = vi.fn().mockResolvedValue({});
+    const listWorkspaceEntries = vi.fn().mockResolvedValue([{ path: 'src/index.ts', isDir: false }]);
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': agent() },
+      order: ['session-1'],
+      focusedId: 'session-1',
+      annotations: { 'session-1': [] },
+      addAnnotation,
+      listWorkspaceEntries,
+    }, true);
+    const view = render(<TranscriptPane />);
+    const text = view.container.querySelector('.ev.msg p')?.firstChild;
+    const range = document.createRange();
+    range.setStart(text!, 0);
+    range.setEnd(text!, 18);
+    Object.defineProperty(range, 'getBoundingClientRect', {
+      value: () => ({ top: 100, left: 20, width: 140, height: 20, right: 160, bottom: 120, x: 20, y: 100, toJSON: () => ({}) }),
+    });
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+
+    fireEvent.click(await waitFor(() => view.getByRole('button', { name: /comment/i })));
+    const input = view.getByPlaceholderText('Add a comment…') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'see @src/in', selectionStart: 11 } });
+    await waitFor(() => expect(view.container.querySelector('.annotation-popover .slash-row .name')?.textContent).toBe('@src/index.ts'));
+    expect(listWorkspaceEntries).toHaveBeenCalledWith('session-1', 'src');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input.value).toBe('see @src/index.ts ');
+    expect(addAnnotation).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(addAnnotation).toHaveBeenCalledWith('session-1', { seq: 1, role: 'assistant', quote: 'Select these words' }, 'see @src/index.ts');
+  });
+
   it('keeps and restores an open comment draft across outside clicks, refreshes, and chat switches', async () => {
     vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }));
     const second = agent();

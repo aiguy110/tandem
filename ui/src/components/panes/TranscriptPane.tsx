@@ -566,7 +566,8 @@ function mobilePopoverPosition() {
   return { top: viewport.top + 8, left: viewport.left + (viewport.width - width) / 2 };
 }
 
-function CommentPopover({ draft, autoFocus, onChange, onCancel, onAdd }: {
+function CommentPopover({ sessionId, draft, autoFocus, onChange, onCancel, onAdd }: {
+  sessionId: string;
   draft: CommentDraft;
   autoFocus: boolean;
   onChange: (change: Partial<Pick<CommentDraft, 'position' | 'text'>>) => void;
@@ -605,12 +606,13 @@ function CommentPopover({ draft, autoFocus, onChange, onCancel, onAdd }: {
       >
         &ldquo;{previewText(draft.anchor.quote, 160)}&rdquo;
       </div>
-      <textarea
+      <MentionTextarea
+        sessionId={sessionId}
         autoFocus={autoFocus}
         rows={2}
         placeholder="Add a comment…"
         value={draft.text}
-        onChange={(e) => onChange({ text: e.target.value })}
+        onValueChange={(text) => onChange({ text })}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
@@ -1042,6 +1044,7 @@ export function TranscriptPane() {
           {draftsSessionId === agent.id && commentDrafts.map((draft) => (
             <CommentPopover
               key={draft.id}
+              sessionId={agent.id}
               draft={draft}
               autoFocus={focusedDraftId === draft.id}
               onChange={(change) => saveCommentDrafts(commentDrafts.map((item) => item.id === draft.id ? { ...item, ...change } : item))}
@@ -1215,7 +1218,7 @@ function AnnotationTray({
             </div>
             {editing ? (
               <div className="annotation-edit">
-                <textarea rows={2} autoFocus value={editText} onChange={(e) => setEditText(e.target.value)} />
+                <MentionTextarea sessionId={sessionId} rows={2} autoFocus value={editText} onValueChange={setEditText} />
                 <div className="annotation-edit-actions">
                   <button type="button" onClick={() => void saveEdit()}>Save</button>
                   <button type="button" onClick={() => setEditingId(null)}>Cancel</button>
@@ -2520,100 +2523,29 @@ const LARGE_PASTE_CHARS = 2048;
 const attachmentUploads = new Map<string, AbortController>();
 const attachmentUploadKey = (sessionId: string, localId: string) => `${sessionId}\0${localId}`;
 
-function PromptBar({ sessionId, working, subagent }: { sessionId: string; working: boolean; subagent?: SubagentInfo }) {
-  const prompt = useStore((s) => s.prompt);
-  const steer = useStore((s) => s.steer);
-  const aside = useStore((s) => s.aside);
-  const setRateLimitAutoContinue = useStore((s) => s.setRateLimitAutoContinue);
-  const interrupt = useStore((s) => s.interrupt);
-  const removeQueuedPrompt = useStore((s) => s.removeQueuedPrompt);
-  const clearPromptQueue = useStore((s) => s.clearPromptQueue);
-  // Pending annotations (review tray) consumed into quote blocks on send.
-  const annotations = useStore((s) => s.annotations[sessionId] ?? []);
-  const clearAnnotations = useStore((s) => s.clearAnnotations);
-  // Draft lives in the store (keyed by agent) so it survives the remounts that a
-  // tab switch or agent switch cause.
-  const text = useStore((s) => s.drafts[sessionId] ?? '');
-  const setDraft = useStore((s) => s.setDraft);
-  // The most recent rate-limit event is authoritative. While it is pending,
-  // the ordinary composer becomes the multiline message for its wake-up.
-  const scheduledRateLimitEvent = useStore((s) => {
-    const events = s.sessions[sessionId]?.events ?? [];
-    for (let i = events.length - 1; i >= 0; i--) {
-      const event = events[i].event;
-      // A prompt sent after the limit was detected (e.g. via "Send now") ends the wake-up flow.
-      if (event.kind === 'user_message') return null;
-      if (event.kind === 'rate_limit') return event.state === 'pending' ? event : null;
-    }
-    return null;
-  });
-  // Escape hatch: the limit may have been lifted early (e.g. a raised spend
-  // cap), so let the user abandon the wake-up and prompt the agent directly.
-  const [bypassedLimitId, setBypassedLimitId] = useState<string | null>(null);
-  const scheduledRateLimit = scheduledRateLimitEvent && scheduledRateLimitEvent.id !== bypassedLimitId ? scheduledRateLimitEvent : null;
-  const commands = useStore((s) => s.sessions[sessionId]?.commands ?? []);
+// Completion for a text field's `/command`, `@file`, `@agent:` and
+// `@repo-agent:` tokens. The prompt composer and annotation comments share it;
+// comments omit `commands`, since a slash command only runs from the prompt.
+function useMentionCompletion({ sessionId, text, setText, inputRef, commands, popupClassName = 'slash-popup' }: {
+  sessionId: string;
+  text: string;
+  setText: (text: string) => void;
+  inputRef: React.RefObject<HTMLTextAreaElement | null>;
+  commands?: SlashCommand[];
+  popupClassName?: string;
+}) {
   const listWorkspaceEntries = useStore((s) => s.listWorkspaceEntries);
-  const imageSupport = useStore((s) => s.sessions[sessionId]?.imagePromptSupport ?? null);
-  const asideSupport = useStore((s) => s.sessions[sessionId]?.asideSupport ?? null);
-  const steeringSupport = useStore((s) => s.sessions[sessionId]?.steeringSupport ?? null);
-  const turnQueuedPrompts = useStore((s) => s.sessions[sessionId]?.queuedPrompts ?? []);
-  const wakePromptId = scheduledRateLimit ? `wake-${scheduledRateLimit.id}` : null;
-  const queuedPrompts: QueuedPrompt[] = [
-    ...(scheduledRateLimit?.enabled && scheduledRateLimit.queuedMessage ? [{
-      id: wakePromptId!, blocks: [{ type: 'text' as const, text: scheduledRateLimit.queuedMessage }],
-      queuedAt: new Date(scheduledRateLimit.detectedAt).toISOString(),
-    }] : []),
-    ...turnQueuedPrompts,
-  ];
-  // A federated agent's ID is namespaced by its owning host, which reads as
-  // noise in a placeholder; its name is what the rail shows.
-  const agentLabel = useStore((s) => subagent?.title || s.sessions[sessionId]?.name || sessionId);
-  // A prompt to a running subagent child steers its current run (no queue).
-  const steersChild = subagent != null && (working || subagentActive(subagent));
-  const sendToParent = useStore((s) => s.subagentSendToParent);
-  const textRef = useRef<HTMLTextAreaElement>(null);
-  const highlightRef = useRef<HTMLDivElement>(null);
-  // The draft is shared Zustand state so it survives pane remounts. Preserve
-  // the native selection across that controlled-value update; otherwise some
-  // browsers collapse it to the end while the user is typing mid-prompt.
-  const pendingSelectionRef = useRef<{ value: string; start: number; end: number } | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const photoRef = useRef<HTMLInputElement>(null);
+  const listRepoAgentTargets = useStore((s) => s.listRepoAgentTargets);
   const [caret, setCaret] = useState(0);
   const [sel, setSel] = useState(0);
   const [dismissed, setDismissed] = useState(false);
-  const attachments = useStore((s) => s.draftAttachments[sessionId] ?? []);
-  const setAttachments = (update: DraftAttachment[] | ((current: DraftAttachment[]) => DraftAttachment[])) => {
-    useStore.setState((state) => {
-      const current = state.draftAttachments[sessionId] ?? [];
-      const next = typeof update === 'function' ? update(current) : update;
-      return { draftAttachments: { ...state.draftAttachments, [sessionId]: next } };
-    });
-  };
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
-  const [promptRecoveryId, setPromptRecoveryId] = useState<string>();
-  const promptUnconfirmed = useStore(st => promptRecoveryId ? st.promptTimeouts[promptRecoveryId] : undefined);
-  useEffect(() => {
-    if (promptRecoveryId && promptUnconfirmed === false) {
-      setAttachmentError(null);
-      setPromptRecoveryId(undefined);
-    }
-  }, [promptRecoveryId, promptUnconfirmed]);
-
-  const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
-  const { mounted: attachmentMenuMounted, closing: attachmentMenuClosing } = usePresence(attachmentMenuOpen);
-  const [dragging, setDragging] = useState(false);
-  const [sending, setSending] = useState(false);
-  const sendingRef = useRef(false);
-  const [queuedPosition, setQueuedPosition] = useState<number | null>(null);
   const [fileEntries, setFileEntries] = useState<WorkspaceEntry[]>([]);
   const [fileEntriesDir, setFileEntriesDir] = useState<string | null>(null);
-
-  const slash = useMemo(() => findSlashToken(text, caret), [text, caret]);
+  const slashEnabled = commands !== undefined;
+  const slash = useMemo(() => (slashEnabled ? findSlashToken(text, caret) : null), [slashEnabled, text, caret]);
   const file = useMemo(() => findFileToken(text, caret), [text, caret]);
   const fileRequest = useMemo(() => file ? fileCompletionRequest(file.query) : null, [file]);
-  const commandsWithBtw = useMemo(() => asideSupport ? [{ name: 'btw', description: 'Ask without adding to future context', input: 'question' }, ...commands.filter((c) => c.name !== 'btw')] : commands, [asideSupport, commands]);
-  const commandMatches = useMemo(() => (slash ? fuzzyFilter(slash.query, commandsWithBtw, (c) => c.name).slice(0, 8) : []), [slash, commandsWithBtw]);
+  const commandMatches = useMemo(() => (slash && commands ? fuzzyFilter(slash.query, commands, (c) => c.name).slice(0, 8) : []), [slash, commands]);
   const fileMatches = useMemo(() => (fileRequest && fileEntriesDir === fileRequest.dir
     ? fuzzyFilter(fileRequest.filter, fileEntries, (entry) => entry.path).slice(0, 8)
     : []), [fileEntries, fileEntriesDir, fileRequest]);
@@ -2624,7 +2556,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
   const agentHint = !!file && !agentToken && AGENT_MENTION_PREFIX.slice(1).startsWith(file.query);
   const repoAgentHint = !!file && REPO_AGENT_PREFIX.slice(1).startsWith(file.query);
   // Read straight from the store (like the peer-card navigation) so the
-  // composer does not re-render on every other agent's events.
+  // field does not re-render on every other agent's events.
   const agentCandidates = useMemo(() => {
     if (!agentToken && !agentHint) return [];
     const { sessions, hosts } = useStore.getState();
@@ -2655,7 +2587,6 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     ? repoAgentHosts.find((candidate) => candidate.label.toLowerCase() === repoAgentQuery.host.toLowerCase())
     : undefined;
   const repoAgentHostRoute = repoAgentHost ? (repoAgentHost.host.local ? '' : repoAgentHost.host.id) : undefined;
-  const listRepoAgentTargets = useStore((s) => s.listRepoAgentTargets);
   const [repoTargets, setRepoTargets] = useState<{ host: string; targets: RepoAgentTargets } | null>(null);
   useEffect(() => {
     if (repoAgentHostRoute === undefined || repoTargets?.host === repoAgentHostRoute) return;
@@ -2731,6 +2662,238 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     };
   }, [sessionId, file?.start, fileRequest?.dir, listWorkspaceEntries]);
 
+  // Re-arm the popup (and reset the highlighted row) whenever the token itself
+  // changes — a fresh "/" or continued typing should reopen it even if the
+  // previous token was dismissed with Escape.
+  useEffect(() => {
+    setSel(0);
+    setDismissed(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slash?.start, slash?.query, file?.start, file?.query, agentToken?.start, agentToken?.query, repoAgentToken?.start, repoAgentToken?.query]);
+
+  const updateCaret = (el: HTMLTextAreaElement) => setCaret(el.selectionStart ?? 0);
+
+  // Replaces token with insertion and puts the caret after it.
+  const replaceToken = (token: CompletionToken, insertion: string) => {
+    const next = text.slice(0, token.start) + insertion + text.slice(token.end);
+    setText(next);
+    const pos = token.start + insertion.length;
+    setCaret(pos);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(pos, pos);
+      }
+    });
+  };
+
+  const applyCompletion = (completion: typeof completionMatches[number] | undefined) => {
+    if (!completion) return;
+    if (completion.kind === 'command') {
+      if (slash) replaceToken(slash, `/${completion.command.name} `);
+      return;
+    }
+    if (completion.kind === 'file') {
+      if (!file) return;
+      const { entry } = completion;
+      const path = `${entry.path}${entry.isDir ? '/' : ''}`;
+      // Quotes make the path unambiguous to the agent when it contains a space.
+      // Escape the two characters meaningful inside a double-quoted path too,
+      // since POSIX filenames may legally contain either one.
+      const mentionPath = /\s/.test(path) ? `"${path.replace(/([\\"])/g, '\\$1')}"` : path;
+      replaceToken(file, `@${mentionPath}${entry.isDir ? '' : ' '}`);
+      return;
+    }
+    // An agent reference, or a bare mention prefix (keeping the popup open on
+    // the next completion stage).
+    const token = repoAgentToken ?? agentToken ?? file;
+    if (!token) return;
+    replaceToken(token, completion.kind === 'agent' ? `${completion.candidate.ref} ` : completion.kind === 'agent-hint' ? completion.prefix : completion.insertion);
+  };
+
+  // Handles the popup's navigation keys; true when the key was consumed.
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (!showPopup) return false;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSel((i) => Math.min(completionMatches.length - 1, i + 1));
+      return true;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSel((i) => Math.max(0, i - 1));
+      return true;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      applyCompletion(completionMatches[sel]);
+      return true;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setDismissed(true);
+      return true;
+    }
+    return false;
+  };
+
+  const popup = showPopup ? (
+    <div className={popupClassName}>
+      {completionMatches.map((completion, i) => (
+        <div
+          key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? completion.prefix : completion.kind === 'repo-agent' ? completion.key : completion.entry.path}
+          className={`slash-row${i === sel ? ' sel' : ''}`}
+          onMouseEnter={() => setSel(i)}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            applyCompletion(completion);
+          }}
+        >
+          {completion.kind === 'command' ? <>
+            <span className="name">/{completion.command.name}</span>
+            {completion.command.input && <span className="hint">{completion.command.input}</span>}
+            {completion.command.description && <span className="desc">{completion.command.description}</span>}
+          </> : completion.kind === 'agent' ? <>
+            <span className="name">@{completion.candidate.session.name || completion.candidate.session.id}</span>
+            <span className="hint">{completion.candidate.host}</span>
+            <span className="desc">{[completion.candidate.session.workspace.repo, completion.candidate.session.status].filter(Boolean).join(' · ')}</span>
+          </> : completion.kind === 'agent-hint' ? <>
+            <span className="name">{completion.prefix.slice(1)}</span>
+            <span className="desc">{completion.desc}</span>
+          </> : completion.kind === 'repo-agent' ? <>
+            <span className="name">{completion.name}</span>
+            {completion.hint && <span className="hint">{completion.hint}</span>}
+            {completion.desc && <span className="desc" title={completion.desc}>{completion.desc}</span>}
+          </> : <>
+            <span className="name">@{completion.entry.path}{completion.entry.isDir ? '/' : ''}</span>
+            <span className="desc">{completion.entry.isDir ? 'folder' : 'file'}</span>
+          </>}
+        </div>
+      ))}
+    </div>
+  ) : null;
+
+  return { popup, handleKeyDown, updateCaret, setCaret, dismiss: () => setDismissed(true) };
+}
+
+// A plain textarea with `@` file and agent completion, for annotation
+// comments (they reach the agent as prompt text, so the same mentions apply).
+function MentionTextarea({ sessionId, value, onValueChange, onKeyDown, ...props }: {
+  sessionId: string;
+  value: string;
+  onValueChange: (value: string) => void;
+} & Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const mention = useMentionCompletion({ sessionId, text: value, setText: onValueChange, inputRef: ref, popupClassName: 'slash-popup mention-popup' });
+  return (
+    <div className="mention-textarea">
+      <textarea
+        {...props}
+        ref={ref}
+        value={value}
+        onChange={(e) => {
+          onValueChange(e.target.value);
+          mention.updateCaret(e.target);
+        }}
+        onClick={(e) => mention.updateCaret(e.currentTarget)}
+        onKeyUp={(e) => mention.updateCaret(e.currentTarget)}
+        onKeyDown={(e) => {
+          if (!mention.handleKeyDown(e)) onKeyDown?.(e);
+        }}
+      />
+      {mention.popup}
+    </div>
+  );
+}
+
+function PromptBar({ sessionId, working, subagent }: { sessionId: string; working: boolean; subagent?: SubagentInfo }) {
+  const prompt = useStore((s) => s.prompt);
+  const steer = useStore((s) => s.steer);
+  const aside = useStore((s) => s.aside);
+  const setRateLimitAutoContinue = useStore((s) => s.setRateLimitAutoContinue);
+  const interrupt = useStore((s) => s.interrupt);
+  const removeQueuedPrompt = useStore((s) => s.removeQueuedPrompt);
+  const clearPromptQueue = useStore((s) => s.clearPromptQueue);
+  // Pending annotations (review tray) consumed into quote blocks on send.
+  const annotations = useStore((s) => s.annotations[sessionId] ?? []);
+  const clearAnnotations = useStore((s) => s.clearAnnotations);
+  // Draft lives in the store (keyed by agent) so it survives the remounts that a
+  // tab switch or agent switch cause.
+  const text = useStore((s) => s.drafts[sessionId] ?? '');
+  const setDraft = useStore((s) => s.setDraft);
+  // The most recent rate-limit event is authoritative. While it is pending,
+  // the ordinary composer becomes the multiline message for its wake-up.
+  const scheduledRateLimitEvent = useStore((s) => {
+    const events = s.sessions[sessionId]?.events ?? [];
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i].event;
+      // A prompt sent after the limit was detected (e.g. via "Send now") ends the wake-up flow.
+      if (event.kind === 'user_message') return null;
+      if (event.kind === 'rate_limit') return event.state === 'pending' ? event : null;
+    }
+    return null;
+  });
+  // Escape hatch: the limit may have been lifted early (e.g. a raised spend
+  // cap), so let the user abandon the wake-up and prompt the agent directly.
+  const [bypassedLimitId, setBypassedLimitId] = useState<string | null>(null);
+  const scheduledRateLimit = scheduledRateLimitEvent && scheduledRateLimitEvent.id !== bypassedLimitId ? scheduledRateLimitEvent : null;
+  const commands = useStore((s) => s.sessions[sessionId]?.commands ?? []);
+  const imageSupport = useStore((s) => s.sessions[sessionId]?.imagePromptSupport ?? null);
+  const asideSupport = useStore((s) => s.sessions[sessionId]?.asideSupport ?? null);
+  const steeringSupport = useStore((s) => s.sessions[sessionId]?.steeringSupport ?? null);
+  const turnQueuedPrompts = useStore((s) => s.sessions[sessionId]?.queuedPrompts ?? []);
+  const wakePromptId = scheduledRateLimit ? `wake-${scheduledRateLimit.id}` : null;
+  const queuedPrompts: QueuedPrompt[] = [
+    ...(scheduledRateLimit?.enabled && scheduledRateLimit.queuedMessage ? [{
+      id: wakePromptId!, blocks: [{ type: 'text' as const, text: scheduledRateLimit.queuedMessage }],
+      queuedAt: new Date(scheduledRateLimit.detectedAt).toISOString(),
+    }] : []),
+    ...turnQueuedPrompts,
+  ];
+  // A federated agent's ID is namespaced by its owning host, which reads as
+  // noise in a placeholder; its name is what the rail shows.
+  const agentLabel = useStore((s) => subagent?.title || s.sessions[sessionId]?.name || sessionId);
+  // A prompt to a running subagent child steers its current run (no queue).
+  const steersChild = subagent != null && (working || subagentActive(subagent));
+  const sendToParent = useStore((s) => s.subagentSendToParent);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const highlightRef = useRef<HTMLDivElement>(null);
+  // The draft is shared Zustand state so it survives pane remounts. Preserve
+  // the native selection across that controlled-value update; otherwise some
+  // browsers collapse it to the end while the user is typing mid-prompt.
+  const pendingSelectionRef = useRef<{ value: string; start: number; end: number } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const photoRef = useRef<HTMLInputElement>(null);
+  const attachments = useStore((s) => s.draftAttachments[sessionId] ?? []);
+  const setAttachments = (update: DraftAttachment[] | ((current: DraftAttachment[]) => DraftAttachment[])) => {
+    useStore.setState((state) => {
+      const current = state.draftAttachments[sessionId] ?? [];
+      const next = typeof update === 'function' ? update(current) : update;
+      return { draftAttachments: { ...state.draftAttachments, [sessionId]: next } };
+    });
+  };
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [promptRecoveryId, setPromptRecoveryId] = useState<string>();
+  const promptUnconfirmed = useStore(st => promptRecoveryId ? st.promptTimeouts[promptRecoveryId] : undefined);
+  useEffect(() => {
+    if (promptRecoveryId && promptUnconfirmed === false) {
+      setAttachmentError(null);
+      setPromptRecoveryId(undefined);
+    }
+  }, [promptRecoveryId, promptUnconfirmed]);
+
+  const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
+  const { mounted: attachmentMenuMounted, closing: attachmentMenuClosing } = usePresence(attachmentMenuOpen);
+  const [dragging, setDragging] = useState(false);
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const [queuedPosition, setQueuedPosition] = useState<number | null>(null);
+  const commandsWithBtw = useMemo(() => asideSupport ? [{ name: 'btw', description: 'Ask without adding to future context', input: 'question' }, ...commands.filter((c) => c.name !== 'btw')] : commands, [asideSupport, commands]);
+  const mention = useMentionCompletion({ sessionId, text, setText: (next) => setDraft(sessionId, next), inputRef: textRef, commands: commandsWithBtw });
+  const { setCaret, updateCaret } = mention;
+
   useLayoutEffect(() => {
     const el = textRef.current;
     if (!el) return;
@@ -2755,82 +2918,6 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
       pendingSelectionRef.current = null;
     }
   }, [text]);
-
-  // Re-arm the popup (and reset the highlighted row) whenever the token itself
-  // changes — a fresh "/" or continued typing should reopen it even if the
-  // previous token was dismissed with Escape.
-  useEffect(() => {
-    setSel(0);
-    setDismissed(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slash?.start, slash?.query, file?.start, file?.query, agentToken?.start, agentToken?.query, repoAgentToken?.start, repoAgentToken?.query]);
-
-  const updateCaret = (el: HTMLTextAreaElement) => setCaret(el.selectionStart ?? 0);
-
-  const applyCommand = (cmd: SlashCommand | undefined) => {
-    if (!slash || !cmd) return;
-    const insertion = `/${cmd.name} `;
-    const next = text.slice(0, slash.start) + insertion + text.slice(slash.end);
-    setDraft(sessionId, next);
-    const pos = slash.start + insertion.length;
-    setCaret(pos);
-    requestAnimationFrame(() => {
-      const el = textRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(pos, pos);
-      }
-    });
-  };
-
-  const applyFile = (entry: WorkspaceEntry | undefined) => {
-    if (!file || !entry) return;
-    const path = `${entry.path}${entry.isDir ? '/' : ''}`;
-    // Quotes make the path unambiguous to the agent when it contains a space.
-    // Escape the two characters meaningful inside a double-quoted path too,
-    // since POSIX filenames may legally contain either one.
-    const quoted = /\s/.test(path);
-    const mentionPath = quoted ? `"${path.replace(/([\\"])/g, '\\$1')}"` : path;
-    const insertion = `@${mentionPath}${entry.isDir ? '' : ' '}`;
-    const next = text.slice(0, file.start) + insertion + text.slice(file.end);
-    setDraft(sessionId, next);
-    const pos = file.start + insertion.length;
-    setCaret(pos);
-    requestAnimationFrame(() => {
-      const el = textRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(pos, pos);
-      }
-    });
-  };
-
-  // Replaces the current token with an agent reference, or with a bare
-  // mention prefix (keeping the popup open on the next completion stage).
-  const applyAgent = (insertion: string) => {
-    const token = repoAgentToken ?? agentToken ?? file;
-    if (!token) return;
-    const next = text.slice(0, token.start) + insertion + text.slice(token.end);
-    setDraft(sessionId, next);
-    const pos = token.start + insertion.length;
-    setCaret(pos);
-    requestAnimationFrame(() => {
-      const el = textRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(pos, pos);
-      }
-    });
-  };
-
-  const applyCompletion = (completion: typeof completionMatches[number] | undefined) => {
-    if (!completion) return;
-    if (completion.kind === 'command') applyCommand(completion.command);
-    else if (completion.kind === 'agent') applyAgent(`${completion.candidate.ref} `);
-    else if (completion.kind === 'agent-hint') applyAgent(completion.prefix);
-    else if (completion.kind === 'repo-agent') applyAgent(completion.insertion);
-    else applyFile(completion.entry);
-  };
 
   const upload = async (attachment: DraftAttachment) => {
     const controller = new AbortController();
@@ -3118,41 +3205,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
         addFiles(Array.from(e.dataTransfer.files));
       }}
     >
-      {showPopup && (
-        <div className="slash-popup">
-          {completionMatches.map((completion, i) => (
-            <div
-              key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? completion.prefix : completion.kind === 'repo-agent' ? completion.key : completion.entry.path}
-              className={`slash-row${i === sel ? ' sel' : ''}`}
-              onMouseEnter={() => setSel(i)}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                applyCompletion(completion);
-              }}
-            >
-              {completion.kind === 'command' ? <>
-                <span className="name">/{completion.command.name}</span>
-                {completion.command.input && <span className="hint">{completion.command.input}</span>}
-                {completion.command.description && <span className="desc">{completion.command.description}</span>}
-              </> : completion.kind === 'agent' ? <>
-                <span className="name">@{completion.candidate.session.name || completion.candidate.session.id}</span>
-                <span className="hint">{completion.candidate.host}</span>
-                <span className="desc">{[completion.candidate.session.workspace.repo, completion.candidate.session.status].filter(Boolean).join(' · ')}</span>
-              </> : completion.kind === 'agent-hint' ? <>
-                <span className="name">{completion.prefix.slice(1)}</span>
-                <span className="desc">{completion.desc}</span>
-              </> : completion.kind === 'repo-agent' ? <>
-                <span className="name">{completion.name}</span>
-                {completion.hint && <span className="hint">{completion.hint}</span>}
-                {completion.desc && <span className="desc" title={completion.desc}>{completion.desc}</span>}
-              </> : <>
-                <span className="name">@{completion.entry.path}{completion.entry.isDir ? '/' : ''}</span>
-                <span className="desc">{completion.entry.isDir ? 'folder' : 'file'}</span>
-              </>}
-            </div>
-          ))}
-        </div>
-      )}
+      {mention.popup}
       {attachments.length > 0 && (
         <div className="prompt-attachments">
           {attachments.map((attachment) => (
@@ -3271,27 +3324,11 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault();
-                setDismissed(true);
+                mention.dismiss();
                 e.currentTarget.blur();
                 return;
               }
-              if (showPopup) {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setSel((i) => Math.min(completionMatches.length - 1, i + 1));
-                  return;
-                }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setSel((i) => Math.max(0, i - 1));
-                  return;
-                }
-                if (e.key === 'Enter' || e.key === 'Tab') {
-                  e.preventDefault();
-                  applyCompletion(completionMatches[sel]);
-                  return;
-                }
-              }
+              if (mention.handleKeyDown(e)) return;
               if (e.key === 'Enter' && e.altKey && subagent?.canSendToParent) {
                 e.preventDefault();
                 void sendTextToParent();

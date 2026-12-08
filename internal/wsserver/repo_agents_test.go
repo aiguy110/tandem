@@ -115,6 +115,42 @@ func TestRepoAgentReferenceSpawnsLinksAndRewritesPrompt(t *testing.T) {
 	}
 }
 
+func TestRepoAgentReferenceInAnnotationCommentIsResolved(t *testing.T) {
+	rb, adapter, _, c := setupRepoAgentWS(t)
+	send(t, c, map[string]any{"t": "prompt", "sessionId": "a", "corrId": "p", "blocks": []map[string]any{
+		{"type": "quote", "refSeq": 1, "role": "agent", "quote": "the diff", "comment": "have @repo-agent:hostA/repo/helper review this"},
+	}})
+	for {
+		got := recv(t, c)
+		if got["corrId"] != "p" {
+			continue
+		}
+		if got["error"] != nil {
+			t.Fatalf("prompt ack = %#v", got)
+		}
+		break
+	}
+	if rb.Get("helper") == nil {
+		t.Fatal("annotation comment reference did not spawn an agent")
+	}
+	var sent string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && sent == ""; time.Sleep(10 * time.Millisecond) {
+		adapter.mu.Lock()
+		if len(adapter.prompts) > 0 {
+			for _, b := range adapter.prompts[0] {
+				sent += b.Text
+			}
+		}
+		adapter.mu.Unlock()
+	}
+	if !strings.Contains(sent, "have @agent:hostA/helper review this") || strings.Contains(sent, "@repo-agent:") {
+		t.Fatalf("agent received %q", sent)
+	}
+	if !strings.Contains(sent, "`@agent:hostA/helper` was just spawned for you") {
+		t.Fatalf("agent note missing spawn details: %q", sent)
+	}
+}
+
 func TestRepoAgentFailureClosesSpawnedAgentsAndRejectsPrompt(t *testing.T) {
 	rb, adapter, _, c := setupRepoAgentWS(t)
 	ack := promptAck(t, c, "@repo-agent:hostA/repo/helper then @repo-agent:hostA/repo:nope/other")

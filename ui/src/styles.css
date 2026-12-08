@@ -1103,6 +1103,10 @@ body.dock-resizing .app { transition: none; }
 .slash-row .name { font-family: var(--font-mono); color: var(--agent); font-weight: 600; white-space: nowrap; }
 .slash-row .hint { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-dim); white-space: nowrap; }
 .slash-row .desc { color: var(--text-faint); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+/* Annotation comment fields: the popup opens under the field, since the
+   floating comment box often sits near the top of the viewport. */
+.mention-textarea { position: relative; }
+.mention-textarea > .mention-popup { left: 0; right: 0; top: 100%; bottom: auto; margin: 4px 0 0; z-index: 41; }
 .skill-mention { color: var(--agent); }
 .aside-mention { color: var(--agent); }
 /* Same glyph widths as plain text so the overlay stays aligned with the textarea. */
