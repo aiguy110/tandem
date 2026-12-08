@@ -1,9 +1,10 @@
 // Package homebase scaffolds and maintains the per-installation "home base"
 // repository at $TANDEM_HOME/home-base. The home base is the canonical,
 // agent-navigable home for Tandem-specific knowledge and non-repo automation
-// (scheduled scripts, personal connectors, self-evolving skills). It is a
-// git repo so that self-evolving skills accumulate with reviewable history,
-// and it is surfaced in the spawn palette via config.Config.HomeBaseDir.
+// (scheduled scripts, personal connectors). It is a git repo so authored
+// content accumulates with reviewable history, and it is surfaced in the spawn
+// palette via config.Config.HomeBaseDir. Skills are not kept here: they live in
+// the user-level ~/.agents/skills directory.
 //
 // Ensure is idempotent and runs on every daemon start: it creates the repo on
 // first boot and, on later boots, refreshes only the daemon-generated block of
@@ -64,9 +65,6 @@ func Ensure(ctx context.Context, cfg config.Config, out io.Writer) error {
 		return err
 	}
 	if err := ensureStarterTree(dir); err != nil {
-		return err
-	}
-	if err := ensureSkillBridges(dir, out); err != nil {
 		return err
 	}
 
@@ -144,8 +142,8 @@ func renderGenerated(cfg config.Config) string {
 	b.WriteString("browser-based orchestration layer for terminal coding agents: a self-hosted ")
 	b.WriteString("daemon owns all state, and agents run in isolated git worktrees. This repo is ")
 	b.WriteString("the canonical, editable home for Tandem-specific knowledge and for automation ")
-	b.WriteString("that isn't tied to any product repo — scheduled scripts, personal connectors, ")
-	b.WriteString("and self-evolving skills.\n\n")
+	b.WriteString("that isn't tied to any product repo — scheduled scripts and personal ")
+	b.WriteString("connectors.\n\n")
 
 	b.WriteString("## This installation\n\n")
 	if localDocs := localDocsDir(cfg); localDocs != "" {
@@ -168,14 +166,11 @@ func renderGenerated(cfg config.Config) string {
 	b.WriteString("optional cron schedule, and how it wakes an agent on a condition of interest. ")
 	b.WriteString("Adding a file never activates a schedule — registration is explicit.\n\n")
 
-	b.WriteString("## Self-evolving skills\n\n")
-	b.WriteString("`skills/` holds skills you (agents) create and refine over time — durable ")
-	b.WriteString("guidance and automations that accumulate with git history so a bad change can ")
-	b.WriteString("be reviewed and reverted. When you learn something reusable about operating ")
-	b.WriteString("Tandem or the user's environment, capture it here.\n\n")
-	b.WriteString("Tandem bridges `skills/` into Claude Code, Codex, OpenCode, and Pi. Codex ")
-	b.WriteString("requires a current build with repo-local skill support; Pi loads project-local ")
-	b.WriteString("skills only after this project is trusted.\n\n")
+	b.WriteString("## Skills\n\n")
+	b.WriteString("Skills do not live here. They live in `~/.agents/skills`, a local git repo ")
+	b.WriteString("read directly by OMP, Codex, and Pi, and by Claude Code through the ")
+	b.WriteString("`~/.claude/skills` symlink. When you learn something reusable about operating ")
+	b.WriteString("Tandem or the user's environment, capture it there and commit.\n\n")
 
 	b.WriteString("**Invariant:** a skill or script may *propose* new capabilities, but a human ")
 	b.WriteString("approves any new MCP grant — agents can request grants, never self-approve.\n")
@@ -203,10 +198,6 @@ const authoredStarter = `## Notes
 
 _Your notes, conventions, and links live here. Tandem never rewrites anything
 below the generated block above._
-
-## Skills index
-
-- (none yet — see ` + "`skills/`" + `)
 `
 
 // ensureClaudeSymlink points CLAUDE.md at AGENTS.md so Claude-convention
@@ -226,101 +217,23 @@ func ensureClaudeSymlink(dir string) error {
 	return nil
 }
 
-// ensureStarterTree creates the skills/ and .tandem/scripts/ directories with a
-// one-time README each, so agents land somewhere obvious. Existing files are
-// left alone.
+// ensureStarterTree creates .tandem/scripts/ with a one-time README so agents
+// land somewhere obvious. An existing README is left alone.
 func ensureStarterTree(dir string) error {
-	entries := map[string]string{
-		filepath.Join("skills", "README.md"): "# Skills\n\n" +
-			"Self-evolving skills for this Tandem installation. Each skill is a directory " +
-			"with guidance (and optionally scripts under `.tandem/scripts/`). Create and " +
-			"refine them as you learn; git history is the safety net.\n",
-		filepath.Join(".tandem", "scripts", "README.md"): "# Automation scripts\n\n" +
-			"TypeScript automations (`*.ts`) run via the `tandem-scripts` MCP tools. Declare " +
-			"an `@tandem` frontmatter block for name, requested MCP tools, schedule, and wake " +
-			"behavior. Adding a file does not activate its schedule — register it explicitly " +
-			"with `scripts_preapprove`.\n",
-	}
-	for rel, body := range entries {
-		full := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return err
-		}
-		if _, err := os.Stat(full); err == nil {
-			continue
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ensureSkillBridges makes the canonical skills/ directory discoverable by the
-// supported coding-agent harnesses. Existing user-authored bridge files are
-// never overwritten; conflicting entries are reported so their owner can
-// reconcile them with the canonical skills directory.
-func ensureSkillBridges(dir string, out io.Writer) error {
-	if err := ensureSkillSymlink(dir, filepath.Join(".claude", "skills"), out); err != nil {
+	full := filepath.Join(dir, ".tandem", "scripts", "README.md")
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	if err := ensureSkillSymlink(dir, filepath.Join(".codex", "skills"), out); err != nil {
-		return err
-	}
-
-	return ensureBridgeFiles(dir, out)
-}
-
-func ensureSkillSymlink(dir, rel string, out io.Writer) error {
-	path := filepath.Join(dir, rel)
-	if target, err := os.Readlink(path); err == nil {
-		if target != "../skills" {
-			fmt.Fprintf(out, "tandem: home base skill bridge %s points to %q; leaving it unchanged\n", rel, target)
-		}
+	if _, err := os.Stat(full); err == nil {
 		return nil
 	} else if !os.IsNotExist(err) {
-		if _, statErr := os.Lstat(path); statErr == nil {
-			fmt.Fprintf(out, "tandem: home base skill bridge %s already exists; leaving it unchanged\n", rel)
-			return nil
-		}
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.Symlink("../skills", path)
-}
-
-func ensureBridgeFiles(dir string, out io.Writer) error {
-	entries := map[string]string{
-		"opencode.json": "{\n" +
-			"  \"$schema\": \"https://opencode.ai/config.json\",\n" +
-			"  \"skills\": { \"paths\": [\"./skills\"] }\n" +
-			"}\n",
-		filepath.Join(".pi", "settings.json"): "{ \"skills\": [\"../skills\"] }\n",
-	}
-	for rel, body := range entries {
-		path := filepath.Join(dir, rel)
-		existing, err := os.ReadFile(path)
-		if err == nil {
-			if string(existing) != body {
-				fmt.Fprintf(out, "tandem: home base skill bridge %s already exists; leaving it unchanged\n", rel)
-			}
-			continue
-		}
-		if !os.IsNotExist(err) {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			return err
-		}
-	}
-	return nil
+	return os.WriteFile(full, []byte("# Automation scripts\n\n"+
+		"TypeScript automations (`*.ts`) run via the `tandem-scripts` MCP tools. Declare "+
+		"an `@tandem` frontmatter block for name, requested MCP tools, schedule, and wake "+
+		"behavior. Adding a file does not activate its schedule — register it explicitly "+
+		"with `scripts_preapprove`.\n"), 0o644)
 }
 
 func isGitInstalled() bool {

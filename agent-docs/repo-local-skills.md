@@ -12,6 +12,3 @@ Expose that directory with these project-local bridges when they are absent:
 Preserve an existing bridge or Pi settings file; merge its configuration rather
 than overwriting it. A skill directory may include optional `agents/`,
 `scripts/`, `references/`, and `assets/` alongside `SKILL.md`.
-
-For Tandem's generated home-base implementation, see
-[`internal/homebase`](../internal/homebase/homebase.go).
