@@ -44,7 +44,7 @@ var agentPins = map[string]pin{
 	"pi": {packageName: "pi-acp", spec: "pi-acp@~0.0.33", dist: filepath.Join("node_modules", "pi-acp", "dist", "index.js")},
 	// Oh My Pi is its own ACP server (`omp acp`), so the managed package is the
 	// agent itself. It requires Bun, which is why Tandem's runtime is Bun.
-	"omp": {packageName: "@oh-my-pi/pi-coding-agent", spec: "@oh-my-pi/pi-coding-agent@^18.11.0", dist: filepath.Join("node_modules", "@oh-my-pi", "pi-coding-agent", "dist", "cli.js")},
+	"omp": {packageName: "@oh-my-pi/pi-coding-agent", spec: "@oh-my-pi/pi-coding-agent@^19.4.9", dist: filepath.Join("node_modules", "@oh-my-pi", "pi-coding-agent", "dist", "cli.js")},
 }
 
 // playwrightPin is the Playwright MCP server Tandem installs alongside an
