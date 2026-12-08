@@ -2211,11 +2211,12 @@ function isMentionBoundary(text: string, index: number): boolean {
 
 // Finds a slash command only at the beginning of a message or after
 // whitespace. This prevents ordinary paths such as src/foo from opening the
-// command picker while still allowing slash commands on later lines.
+// command picker while still allowing slash commands on later lines. Names may
+// be namespaced with ':' (omp advertises skills as `/skill:<name>`).
 export function findSlashToken(text: string, caret: number): CompletionToken | null {
   if (caret <= 0 || caret > text.length) return null;
   let i = caret;
-  while (i > 0 && /[A-Za-z0-9_-]/.test(text[i - 1])) i--;
+  while (i > 0 && /[A-Za-z0-9_:-]/.test(text[i - 1])) i--;
   if (i === 0 || text[i - 1] !== '/' || !isMentionBoundary(text, i - 1)) return null;
   const query = text.slice(i, caret);
   if (!query) return null;
@@ -2283,7 +2284,7 @@ type MentionSegment = string | { token: string; aside: boolean; agent: boolean; 
 // commands, agent mentions and workspace file mentions.
 function mentionSegments(text: string, names: Set<string>, asideSupport: boolean | null = false): MentionSegment[] {
   const parts: MentionSegment[] = [];
-  const pattern = /\/[A-Za-z0-9_-]+|@(?:repo-agent:(?:[A-Za-z0-9._/:-]*[A-Za-z0-9_/-])?|agent:(?:[A-Za-z0-9._/-]*[A-Za-z0-9_/-])?|"[^"\n]*"|[A-Za-z0-9_./~-]+)/g;
+  const pattern = /\/[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*|@(?:repo-agent:(?:[A-Za-z0-9._/:-]*[A-Za-z0-9_/-])?|agent:(?:[A-Za-z0-9._/-]*[A-Za-z0-9_/-])?|"[^"\n]*"|[A-Za-z0-9_./~-]+)/g;
   let previous = 0;
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const start = match.index;

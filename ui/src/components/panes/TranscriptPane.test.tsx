@@ -1016,6 +1016,8 @@ describe('TranscriptPane composer completions', () => {
     expect(findSlashToken('ask /help', 9)).toMatchObject({ start: 4, query: 'help' });
     expect(findSlashToken('src/help', 8)).toBeNull();
     expect(findSlashToken('email/help', 10)).toBeNull();
+    expect(findSlashToken('run /skill:nac-v8', 17)).toMatchObject({ start: 4, query: 'skill:nac-v8' });
+    expect(findSlashToken('/skill:', 7)).toMatchObject({ start: 0, query: 'skill:' });
   });
 
   it('recognizes workspace-relative @ file mentions', () => {
@@ -1070,6 +1072,20 @@ describe('TranscriptPane composer completions', () => {
     const highlight = view.container.querySelector('.prompt-text-highlight');
     expect(highlight?.querySelector('.skill-mention')?.textContent).toBe('/help');
     expect(highlight?.querySelectorAll('.skill-mention')).toHaveLength(1);
+  });
+
+  it('highlights namespaced slash commands such as omp skills', () => {
+    const withCommand = agent();
+    withCommand.commands = [{ name: 'skill:nac-v8-migration', description: 'Migrate' }, { name: 'help', description: 'Show help' }];
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': withCommand }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
+      drafts: { 'session-1': 'Execute /skill:nac-v8-migration on another host, then /help: done' },
+    }, true);
+
+    const view = render(<TranscriptPane />);
+    const mentions = Array.from(view.container.querySelectorAll('.prompt-text-highlight .skill-mention')).map((n) => n.textContent);
+    expect(mentions).toEqual(['/skill:nac-v8-migration', '/help']);
   });
 
   it('keeps a trailing newline line box in the composer highlight layer', () => {
