@@ -60,3 +60,10 @@ offer to start the configured default ACP agent in `$TANDEM_HOME`. Unversioned d
 builds (`dev`) and installations with `TANDEM_NO_UPDATE_CHECK` set do not make update-check
 requests. A source build stamped from its nearest release, such as `v0.8.0.f1817c0c`, checks
 for and can install newer releases.
+
+Managed ACP adapters are checked when the daemon starts and every six hours. On the first
+check that succeeds, omp switches to Tandem's in-house fork
+(`https://github.com/aiguy110/oh-my-pi`, branch `tandem`). Tandem pins and builds the tree
+published on that branch, so the first omp spawn doesn't have to wait for the build. It
+happens once per host: `tandem acp upstream omp` returns omp to the published package for
+good. `TANDEM_NO_UPDATE_CHECK` turns off these adapter checks and the default fork as well.

@@ -149,3 +149,33 @@ func TestForkCloneDirDefaultsUnderRuntimeRoot(t *testing.T) {
 		t.Fatalf("override clone dir = %q", got)
 	}
 }
+
+func TestACPForkDefaultAppliedSurvivesForkEdits(t *testing.T) {
+	home := t.TempDir()
+	if applied, err := ACPForkDefaultApplied(home, "omp"); err != nil || applied {
+		t.Fatalf("fresh home: applied=%v err=%v", applied, err)
+	}
+	for range 2 {
+		if err := MarkACPForkDefaultApplied(home, "omp"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Tracking and then retiring a fork rewrites config.yml; the marker must
+	// survive, or a retired default would be applied again.
+	if _, err := SaveACPFork(home, "pi", sampleFork()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := DeleteACPFork(home, "pi"); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := ACPForkDefaultApplied(home, "omp"); err != nil || !applied {
+		t.Fatalf("after fork edits: applied=%v err=%v", applied, err)
+	}
+	b, err := os.ReadFile(ConfigFilePath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(b), "omp") != 1 {
+		t.Fatalf("marker recorded more than once:\n%s", b)
+	}
+}

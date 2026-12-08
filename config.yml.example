@@ -161,6 +161,14 @@ harnesses: {}
 # other instance sees the new tip on its update check and offers to adopt it
 # (`tandem acp sync AGENT`) instead of spawning its own rebase.
 #
+# omp ships tracked by default: on its first adapter check (at daemon start,
+# then every 6 hours until it succeeds), Tandem pins the tree published on the
+# `tandem` branch of https://github.com/aiguy110/oh-my-pi, builds it, and adds
+# omp to `acpForkDefaultsApplied:`. That happens once per host: an existing
+# omp fork record is kept, and `tandem acp upstream omp` stays in effect. A
+# tree that fails to build is dropped and retried on the next check.
+# TANDEM_NO_UPDATE_CHECK skips it along with the update checks.
+#
 # acpForks:
 #   pi:
 #     repo: https://github.com/you/pi-acp      # fork remote (http/https)

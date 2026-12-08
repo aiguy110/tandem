@@ -537,7 +537,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return session.ID, nil
 	}
 	agentUpdateService := agentupdates.NewService(agentupdates.Options{Config: cfg, Center: notificationCenter, Log: stdout, SpawnRebase: spawnRebase, RebaseProfile: rebaseProfile,
-		RebaseStatePath: filepath.Join(cfg.Home, "acp-fork-rebases.json"),
+		ApplyDefaultForks: runtimeinstall.EnsureDefaultForks,
+		RebaseStatePath:   filepath.Join(cfg.Home, "acp-fork-rebases.json"),
 		SessionOpen: func(id string) bool {
 			rec, err := db.Session(id)
 			return err == nil && rec != nil && rec.ClosedAt == nil

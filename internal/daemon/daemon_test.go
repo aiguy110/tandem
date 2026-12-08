@@ -30,6 +30,14 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// TestMain keeps every Serve in this package offline: the adapter update check
+// and the default-fork fetch would reach the network and, with no runtime root
+// configured, write a fork cache into the package directory.
+func TestMain(m *testing.M) {
+	os.Setenv("TANDEM_NO_UPDATE_CHECK", "1")
+	os.Exit(m.Run())
+}
+
 func TestTakeoverResolvedStatusDoesNotResurrectCancelledTurn(t *testing.T) {
 	tests := []struct {
 		name    string

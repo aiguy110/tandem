@@ -49,6 +49,11 @@ type Options struct {
 	// Sync adopts a fork tree published on the fork branch, or retires the fork
 	// when the branch says so. Defaults to runtimeinstall.SyncBlessed.
 	Sync func(context.Context, config.Config, string, io.Writer) (runtimeinstall.SyncResult, error)
+	// ApplyDefaultForks tracks Tandem's built-in default ACP forks this host has
+	// not yet applied. It runs before every check, so a failed attempt is
+	// retried on the next one. Nil applies none; the daemon passes
+	// runtimeinstall.EnsureDefaultForks.
+	ApplyDefaultForks func(context.Context, config.Config, io.Writer) error
 	// RebaseStatePath persists which session was spawned to rebase each fork,
 	// so a daemon restart does not re-offer a rebase an agent is already doing.
 	// Empty keeps the record in memory only.
@@ -211,6 +216,11 @@ func (s *Service) Start(ctx context.Context) {
 	}()
 }
 func (s *Service) poll(ctx context.Context) {
+	if s.opts.ApplyDefaultForks != nil {
+		if err := s.opts.ApplyDefaultForks(ctx, s.opts.Config, s.opts.Log); err != nil {
+			slog.Warn("could not apply default ACP fork; retrying on the next check", "error", err)
+		}
+	}
 	items, err := s.opts.Check(ctx, s.opts.Config)
 	if err != nil {
 		slog.Error("ACP adapter update check failed", "error", err)
