@@ -401,12 +401,15 @@ func AdapterCatalog(ctx context.Context, cfg config.Config) ([]AdapterStatus, er
 	return out, nil
 }
 
+// installedVersions never returns nil: AdapterStatus serializes it, and the UI
+// reads it as an array, so an agent with nothing installed must be `[]`, not
+// `null`.
 func installedVersions(root, agent string, p pin) []string {
+	out := []string{}
 	entries, err := os.ReadDir(filepath.Join(root, "agents", agent))
 	if err != nil {
-		return nil
+		return out
 	}
-	var out []string
 	for _, entry := range entries {
 		// Fork builds live beside published versions but are not points on the
 		// published version line: offering one as a selectable version would
