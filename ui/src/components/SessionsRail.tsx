@@ -1120,11 +1120,6 @@ function SessionRow({
               {displayName}
             </span>
           )}
-          {agent.hostId && (
-            <span className="session-host-badge" title={`Running on ${agent.hostName || agent.hostId}`}>
-              {agent.hostName || agent.hostId}
-            </span>
-          )}
           {badge.count > 0 && badge.severity && (
             <span className={`count badge notification-badge ${SEVERITY_CLASS[badge.severity]}`}>{badge.count}</span>
           )}
