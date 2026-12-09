@@ -210,7 +210,7 @@ func toolDeclarations() []any {
 	return []any{
 		tool(ToolDirectory, "List Tandem sessions and identities on this host and on federated hosts. Pass an entry's ref (@session: or @identity:) as `to` to the other tools. Each entry shows whether you already hold a link (canMessage). Optionally filter with a query.",
 			map[string]any{"query": str("Case-insensitive text matched against name, purpose, repo, path and host.")}),
-		tool(ToolSend, "Send a message over a human-granted link. An @identity: reference reaches the identity's primary session, starting one if needed; paused identities reject delivery. Pass the threadId when replying or following up. Replies arrive later as messages in your conversation, so end your turn normally instead of waiting. Fails with no_link if you have no link; use messages_request_link.",
+		tool(ToolSend, "Send a message over a human-granted link. An @identity: reference queues the message for the identity's primary session, starting one if needed. Paused identities keep messages queued until resumed. Pass the threadId when replying or following up. Replies arrive later as messages in your conversation, so end your turn normally instead of waiting. Fails with no_link if you have no link; use messages_request_link.",
 			map[string]any{"to": str(toAddr), "body": str("Message text."), "threadId": str("Continue an existing thread (optional)."),
 				"expectsReply":   map[string]any{"type": "boolean", "description": "You are waiting on an answer: it is tracked and you are told if none arrives in time (optional)."},
 				"timeoutMinutes": map[string]any{"type": "integer", "description": "With expectsReply: stop waiting after this many minutes (default 30, max 1440)."}}, "to", "body"),

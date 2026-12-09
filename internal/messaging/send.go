@@ -169,15 +169,12 @@ func (s *Service) openObligationNamed(sessionID, to string) *store.AgentMsgOblig
 // closeObligationsFrom closes every ask peer has open with the sending
 // endpoint: the asker's host stops waiting on any message from this address.
 func (s *Service) closeObligationsFrom(sessionID string, peer Address) {
-	obs, err := s.st.OpenAgentMsgObligations(sessionID)
+	closed, err := s.st.CloseAgentMsgObligationsFrom(sessionID, peer.Host, peer.Agent, ms(s.now()))
 	if err != nil {
-		slog.Warn("agent obligation lookup failed", "session_id", sessionID, "error", err)
-		return
-	}
-	for _, ob := range obs {
-		if ob.AskerHost == peer.Host && ob.AskerAgent == peer.Agent {
-			s.closeObligation(ob.RequestID)
-		}
+		slog.Warn("agent peer obligations could not be closed", "session_id", sessionID, "peer", peer.String(), "error", err)
+	} else if closed {
+		slog.Info("agent peer obligations closed", "session_id", sessionID, "peer", peer.String())
+		s.summaryChanged()
 	}
 }
 

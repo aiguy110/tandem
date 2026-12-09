@@ -40,13 +40,13 @@ func (s *Session) PromptWithEventWhenIdle(ctx context.Context, blocks []agentada
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	receipt, err := s.enqueuePrompt(ctx, blocks, func(string) eventlog.Event { return event }, true)
+	receipt, err := s.enqueuePrompt(ctx, blocks, func(string) eventlog.Event { return event }, nil, true)
 	if err != nil {
 		return "", err
 	}
 	select {
-	case result := <-receipt.done:
-		return result.stopReason, result.err
+	case <-receipt.prompt.done:
+		return receipt.prompt.result.stopReason, receipt.prompt.result.err
 	case <-s.Done():
 		return "", errAdapterReplaced
 	case <-ctx.Done():

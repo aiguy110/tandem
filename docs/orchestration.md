@@ -111,10 +111,9 @@ inbox. It can also have any number of worker sessions. The primary sends and rec
 `@identity:`, so links held by or granted to the identity survive rotation; worker sessions
 keep their own `@session:` references.
 
-A message to an identity with no live primary spawns one. Spawns are single-flight per
-identity: messages that arrive while a spawn is in flight wait for that spawn instead of
-starting another, and every sender is still bound by its link's budget. A paused identity
-rejects messages as unavailable until the inbox (step 3) exists.
+Sending to an identity enqueues a durable inbox item. Its consumer starts a primary when
+none is live. Spawns are single-flight, every sender remains bound by its link's budget,
+and a paused identity collects authorized messages without waking.
 
 The `session` policy in the charter controls rotation:
 - `per-wake`: a fresh session for each wake.
@@ -169,7 +168,14 @@ good first case to convert.
 
 ## Inbox, events, and triggers
 
-The daemon publishes events onto one bus:
+**Implemented:** authenticated identity messages are recorded in a local event journal
+and acknowledged as `queued` only after the inbox entry is committed. Each identity
+processes its own inbox in order. Interrupted work can replay after restart if Tandem
+cannot confirm that the turn completed. The rail shows pending and failed counts;
+archiving discards unfinished inbox work. Direct session messages retain their existing
+delivery modes.
+
+The full bus design includes these producers:
 - a session goes idle or reaches `requires_action`
 - a turn ends
 - a message is received

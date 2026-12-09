@@ -422,8 +422,8 @@ func TestExplicitPromptQueueIsFIFOAndRemovable(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	a.gate <- struct{}{}
-	if result := <-third.done; result.err != nil {
-		t.Fatal(result.err)
+	if _, err := third.Wait(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

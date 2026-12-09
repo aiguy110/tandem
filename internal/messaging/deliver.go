@@ -74,19 +74,16 @@ func (s *Service) Deliver(ctx context.Context, origin string, env Envelope) Resu
 	return res
 }
 
-// accept applies the recipient-side rules and presents the message to the
-// agent. The caller has authenticated the sender and checked the kill switch.
-//
-// The recipient is a local session or an identity endpoint
-// ("identity:<slug>"). An identity's rules (links, budgets, open asks) are
-// checked against the endpoint before anything is spawned; the message is
-// then presented to the identity's primary, which WakePrimary starts when
-// none is live. Everything recorded (inbound, thread hops, obligations) is
-// keyed by the endpoint, so it survives the primary being replaced.
+// accept applies the executing host's recipient-side rules. Only ordinary
+// messages addressed to a standing identity enter the durable inbox; session
+// addresses and system/link-waiter outcomes take the existing direct path.
 func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Result {
 	to := env.To.Agent
 
 	slug, isIdentity := identitySlug(to)
+	if isIdentity && env.Kind != KindSystem {
+		return s.admitIdentityMessage(env, slug, log)
+	}
 	var sess *session.Session
 	if isIdentity {
 		log = log.With("identity", slug)
@@ -173,10 +170,7 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 		}
 	}
 	if env.Kind == KindAsk {
-		ob := store.AgentMsgObligation{
-			RequestID: env.RequestID, Session: to, AskerHost: env.From.Host, AskerAgent: env.From.Agent, AskerName: env.From.Name,
-			ThreadID: env.ThreadID, MessageID: env.ID, Hop: env.Hop, CreatedAt: ms(s.now()),
-		}
+		ob := inboundObligation(env, ms(s.now()))
 		if status != StatusSteered {
 			ob.ArmedPrompt = promptID
 		}

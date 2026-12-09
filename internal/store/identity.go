@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"log/slog"
 )
 
 // Identity persistence (docs/orchestration.md, "Sessions and identities").
@@ -115,6 +116,9 @@ func upsertIdentity(tx *sql.Tx, i Identity, now int64) error {
 	_, err := tx.Exec(`INSERT INTO identities (`+identityColumns+`) VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(slug) DO UPDATE SET home=excluded.home, status=excluded.status, primarySession=excluded.primarySession, updatedAt=excluded.updatedAt`,
 		i.Slug, i.Home, i.Status, i.PrimarySession, now, now)
+	if err == nil && i.Status == "archived" {
+		_, err = discardIdentityInbox(tx, i.Slug, now)
+	}
 	return err
 }
 
@@ -161,8 +165,21 @@ func (s *Store) IdentitySlugForPrimary(id string) (string, error) {
 
 // SetIdentityStatus changes an identity's status.
 func (s *Store) SetIdentityStatus(slug, status string) error {
-	_, err := s.db.Exec(`UPDATE identities SET status = ?, updatedAt = ? WHERE slug = ?`, status, s.now().UnixMilli(), slug)
-	return err
+	const updateStatus = `UPDATE identities SET status = ?, updatedAt = ? WHERE slug = ?`
+	now := s.now().UnixMilli()
+	if status != "archived" {
+		_, err := s.db.Exec(updateStatus, status, now, slug)
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(updateStatus, status, now, slug); err != nil {
+		return err
+	}
+	return commitIdentityInboxDiscard(tx, slug, now)
 }
 
 // SetIdentityPrimary records the identity's primary session ("" for none).
@@ -187,8 +204,29 @@ func (s *Store) ClearIdentityPrimary(sessionID string) (string, error) {
 
 // DeleteIdentity removes the identity row. Its audit trail is kept.
 func (s *Store) DeleteIdentity(slug string) error {
-	_, err := s.db.Exec(`DELETE FROM identities WHERE slug = ?`, slug)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM identities WHERE slug = ?`, slug); err != nil {
+		return err
+	}
+	return commitIdentityInboxDiscard(tx, slug, s.now().UnixMilli())
+}
+
+func commitIdentityInboxDiscard(tx *sql.Tx, slug string, now int64) error {
+	n, err := discardIdentityInbox(tx, slug, now)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if n != 0 {
+		slog.Info("identity inbox items discarded", "identity", slug, "count", n, "outcome", "discarded")
+	}
+	return nil
 }
 
 // AddIdentityAudit appends one audit row.

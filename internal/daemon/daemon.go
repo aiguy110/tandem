@@ -41,6 +41,7 @@ import (
 	"github.com/aiguy110/tandem/internal/httpserver"
 	"github.com/aiguy110/tandem/internal/identity"
 	"github.com/aiguy110/tandem/internal/identitymcp"
+	"github.com/aiguy110/tandem/internal/inbox"
 	"github.com/aiguy110/tandem/internal/languagemodel"
 	"github.com/aiguy110/tandem/internal/mcpauth"
 	"github.com/aiguy110/tandem/internal/messaging"
@@ -474,12 +475,32 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return fmt.Errorf("configure agent messaging: %w", err)
 	}
 	agents.SetMessaging(messagingService)
+	var restored <-chan struct{}
+	identityInbox := inbox.New(inbox.Options{
+		Store: db,
+		Consume: func(ctx context.Context, item store.IdentityInboxItem) (bool, error) {
+			select {
+			case <-ctx.Done():
+				return true, ctx.Err()
+			case <-restored:
+				return messagingService.ConsumeIdentityMessage(ctx, item)
+			}
+		},
+		OnChange: scheduleIdentityBroadcast,
+	})
+	messagingService.SetInboxWake(func() {
+		scheduleIdentityBroadcast()
+		identityInbox.Wake()
+	})
 	userHome, _ := os.UserHomeDir()
 	identityService := identity.New(identity.Options{
 		Store: db, Sessions: agents, HomeBaseDir: cfg.HomeBaseDir, UserHome: userHome,
 		ProjectRoots: cfg.ProjectRoots, DirScanDepth: cfg.DirScanDepth, Token: token,
 		HostID: messagingService.SelfID, Ref: messagingService.Ref, LinkRevoker: messagingService.RevokeIdentityLinks,
-		OnChange: scheduleIdentityBroadcast,
+		OnChange: func() {
+			scheduleIdentityBroadcast()
+			identityInbox.Wake()
+		},
 		OnSessionClosed: func(sessionID string) {
 			if h := wsHandler.Load(); h != nil {
 				h.BroadcastIdentitySessionClosed(sessionID)
@@ -722,7 +743,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// restoring agent is listed from its durable row and lookups wait for it.
 	// Browser re-attach needs the restored agents, so it follows the restore.
 	adoptedBrowsers := adoptBrowsers(db, driver, stdout)
-	restored, err := agents.StartRestore(ctx, func(string) { scheduleIdentityBroadcast() })
+	restored, err = agents.StartRestore(ctx, func(string) { scheduleIdentityBroadcast() })
 	if err != nil {
 		return fmt.Errorf("restore agents: %w", err)
 	}
@@ -742,6 +763,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// restored sessions; timeouts and the outbox resume from the store.
 	messagingService.Start(ctx)
 	defer messagingService.Close()
+	inboxCtx, stopInbox := context.WithCancel(ctx)
+	defer func() {
+		stopInbox()
+		identityInbox.Wait()
+	}()
+	if err := identityInbox.Start(inboxCtx); err != nil {
+		return fmt.Errorf("start identity inbox: %w", err)
+	}
 	takeoverReconcile.events = db.EventsOfKinds
 	takeoverReconcile.live = func(id, reqID string) bool {
 		// A takeover blocks its tool call, which blocks the turn. Once the turn

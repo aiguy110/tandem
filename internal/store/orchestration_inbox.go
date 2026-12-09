@@ -1,0 +1,296 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+const orchestrationInboxSchema = `
+CREATE TABLE IF NOT EXISTS orchestration_events (
+        kind      TEXT NOT NULL,
+        id        TEXT NOT NULL,
+        payload   TEXT NOT NULL,
+        createdAt INTEGER NOT NULL,
+        PRIMARY KEY (kind, id)
+      );
+CREATE INDEX IF NOT EXISTS orchestration_events_age ON orchestration_events(createdAt);
+CREATE TABLE IF NOT EXISTS orchestration_identity_inbox (
+        seq        INTEGER PRIMARY KEY,
+        kind       TEXT NOT NULL,
+        eventId    TEXT NOT NULL,
+        slug       TEXT NOT NULL,
+        state      TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'done', 'failed', 'discarded')),
+        claimed    INTEGER NOT NULL DEFAULT 0,
+        attempts   INTEGER NOT NULL DEFAULT 0,
+        readyAt    INTEGER NOT NULL,
+        finishedAt INTEGER,
+        UNIQUE (kind, eventId, slug),
+        FOREIGN KEY (kind, eventId) REFERENCES orchestration_events(kind, id)
+      );
+CREATE INDEX IF NOT EXISTS orchestration_inbox_pending ON orchestration_identity_inbox(slug, seq) WHERE state = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS orchestration_inbox_claimed ON orchestration_identity_inbox(slug) WHERE claimed = 1;
+CREATE INDEX IF NOT EXISTS orchestration_inbox_finished ON orchestration_identity_inbox(finishedAt) WHERE claimed = 0 AND finishedAt IS NOT NULL;
+CREATE INDEX IF NOT EXISTS orchestration_pending_ask ON agent_msg_obligations(messageId) WHERE status = 'pending';
+CREATE TABLE IF NOT EXISTS orchestration_inbox_failures (
+        slug   TEXT PRIMARY KEY REFERENCES identities(slug) ON DELETE CASCADE,
+        failed INTEGER NOT NULL
+      );
+`
+
+var ErrIdentityInboxGone = errors.New("identity inbox missing or archived")
+
+type IdentityInboxItem struct {
+	ID       string
+	Slug     string
+	Kind     string
+	Payload  string
+	Attempts int
+}
+
+type IdentityInboxSummary struct {
+	Pending, Failed int
+}
+
+// AdmitIdentityMessage commits the journal event, destination, inbound receipt
+// and messaging bookkeeping together. Paused identities can receive new work.
+func (s *Store) AdmitIdentityMessage(item IdentityInboxItem, inbound AgentMsgInbound, obligation *AgentMsgObligation, threadID string, hop int, closeRequestID, closeStatus string, closePeer bool) (inserted bool, err error) {
+	if item.Kind != "message_received" || item.ID != inbound.ID {
+		return false, errors.New("inbox message event does not match its inbound receipt")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var status string
+	err = tx.QueryRow(`SELECT status FROM identities WHERE slug = ?`, item.Slug).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) || status == "archived" {
+		return false, ErrIdentityInboxGone
+	}
+	if err != nil {
+		return false, err
+	}
+	now := s.now().UnixMilli()
+	if inserted, err := addAgentMsgInbound(tx, inbound, now); err != nil || !inserted {
+		return false, err
+	}
+	res, err := tx.Exec(`INSERT INTO orchestration_events (kind, id, payload, createdAt) VALUES (?, ?, ?, ?)
+ON CONFLICT(kind, id) DO NOTHING`, item.Kind, item.ID, item.Payload, now)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO orchestration_identity_inbox (kind, eventId, slug, readyAt) VALUES (?, ?, ?, ?)`, item.Kind, item.ID, item.Slug, now); err != nil {
+		return false, err
+	}
+	if obligation != nil {
+		o := *obligation
+		o.Status, o.ArmedPrompt = "pending", ""
+		if err := addAgentMsgObligation(tx, o); err != nil {
+			return false, err
+		}
+	}
+	if threadID != "" {
+		if err := noteAgentMsgThreadHop(tx, inbound.ToSession, threadID, hop, now); err != nil {
+			return false, err
+		}
+	}
+	if closeRequestID != "" && closeStatus != "" {
+		if _, err := closeAgentMsgRequest(tx, closeRequestID, closeStatus, now); err != nil {
+			return false, err
+		}
+	}
+	if closePeer {
+		if _, err := tx.Exec(`UPDATE agent_msg_requests SET status = 'replied', closedAt = ?
+WHERE status = 'open' AND session = ? AND toHost = ? AND toAgent = ?`, now, inbound.ToSession, inbound.FromHost, inbound.FromAgent); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ArmIdentityInboxAsk associates an admitted ask with the turn that received
+// it. Replaying the inbox item may re-arm a still-open obligation.
+func (s *Store) ArmIdentityInboxAsk(requestID, messageID, promptID string) error {
+	_, err := s.db.Exec(`UPDATE agent_msg_obligations SET status = 'open', armedPrompt = ?
+WHERE requestId = ? AND messageId = ? AND status IN ('pending', 'open')`, promptID, requestID, messageID)
+	return err
+}
+
+func (s *Store) IdentityInboxCounts() (map[string]IdentityInboxSummary, error) {
+	rows, err := s.db.Query(`SELECT slug, COUNT(*), 0 FROM orchestration_identity_inbox WHERE state = 'pending' GROUP BY slug
+UNION ALL
+SELECT slug, 0, failed FROM orchestration_inbox_failures`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[string]IdentityInboxSummary)
+	for rows.Next() {
+		var slug string
+		var pending, failed int
+		if err := rows.Scan(&slug, &pending, &failed); err != nil {
+			return nil, err
+		}
+		summary := counts[slug]
+		summary.Pending += pending
+		summary.Failed += failed
+		counts[slug] = summary
+	}
+	return counts, rows.Err()
+}
+
+// IdentityInboxClaim is one attempt against a pending item. A discard keeps
+// the claim slot until its worker returns, even across re-registration.
+type IdentityInboxClaim struct {
+	Item IdentityInboxItem
+	seq  int64
+}
+
+// Only examine the head of each active identity. In particular a retrying
+// head blocks later work for that identity, not work for another identity.
+const readyInboxHeads = `
+FROM identities AS i
+JOIN orchestration_identity_inbox AS head ON head.seq = (
+	SELECT seq FROM orchestration_identity_inbox WHERE slug = i.slug AND state = 'pending' ORDER BY seq LIMIT 1
+)
+WHERE i.status = 'active' AND NOT EXISTS (
+	SELECT 1 FROM orchestration_identity_inbox WHERE slug = i.slug AND claimed = 1
+)`
+
+func (s *Store) ClaimIdentityInbox(ctx context.Context) (*IdentityInboxClaim, error) {
+	var c IdentityInboxClaim
+	err := s.db.QueryRowContext(ctx, `UPDATE orchestration_identity_inbox SET claimed = 1, attempts = attempts + 1 WHERE seq = (
+	SELECT head.seq `+readyInboxHeads+` AND head.readyAt <= ? ORDER BY head.seq LIMIT 1
+) RETURNING seq, eventId, slug, kind, (
+	SELECT payload FROM orchestration_events WHERE kind = orchestration_identity_inbox.kind AND id = orchestration_identity_inbox.eventId
+), attempts`, s.now().UnixMilli()).Scan(&c.seq, &c.Item.ID, &c.Item.Slug, &c.Item.Kind, &c.Item.Payload, &c.Item.Attempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (s *Store) NextIdentityInboxReadyAt(ctx context.Context) (time.Time, error) {
+	var ms sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MIN(head.readyAt) `+readyInboxHeads).Scan(&ms); err != nil || !ms.Valid {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(ms.Int64), nil
+}
+
+// IdentityInboxClaimed checks whether an attempt is still eligible just
+// before presentation, after any startup or prompt-queue delay.
+func (s *Store) IdentityInboxClaimed(item IdentityInboxItem) (bool, error) {
+	var claimed bool
+	err := s.db.QueryRow(`SELECT EXISTS (
+	SELECT 1 FROM orchestration_identity_inbox AS q JOIN identities AS i ON i.slug = q.slug
+	WHERE q.kind = ? AND q.eventId = ? AND q.slug = ? AND q.attempts = ?
+	  AND q.state = 'pending' AND q.claimed = 1 AND i.status = 'active'
+)`, item.Kind, item.ID, item.Slug, item.Attempts).Scan(&claimed)
+	return claimed, err
+}
+
+// RecoverIdentityInbox releases interrupted workers' slots at startup. A
+// claim with no recorded result does not spend an attempt (at-least-once).
+func (s *Store) RecoverIdentityInbox(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE orchestration_identity_inbox SET claimed = 0, attempts = attempts - (state = 'pending') WHERE claimed = 1`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// FinishIdentityInbox records the outcome or releases a retry. A zero
+// retryAt means the retry limit was reached. Pausing during a retryable
+// attempt holds the item without spending that attempt.
+func (s *Store) FinishIdentityInbox(ctx context.Context, claim *IdentityInboxClaim, deliveryErr error, retry bool, retryAt time.Time) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var state, status string
+	item := claim.Item
+	err = tx.QueryRowContext(ctx, `SELECT q.state, COALESCE(i.status, '')
+FROM orchestration_identity_inbox AS q LEFT JOIN identities AS i ON i.slug = q.slug
+WHERE q.seq = ? AND q.claimed = 1 AND q.attempts = ?`, claim.seq, item.Attempts).Scan(&state, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	now := s.now().UnixMilli()
+	var finishedAt, readyAt sql.NullInt64
+	attempts := item.Attempts
+	outcome := state
+	if state != "discarded" {
+		switch {
+		case deliveryErr == nil:
+			state, outcome = "done", "done"
+			finishedAt = sql.NullInt64{Int64: now, Valid: true}
+		case retry && status == "paused":
+			outcome = "paused"
+			attempts--
+		case retry && !retryAt.IsZero():
+			outcome = "retry"
+			readyAt = sql.NullInt64{Int64: retryAt.UnixMilli(), Valid: true}
+		default:
+			state, outcome = "failed", "failed"
+			finishedAt = sql.NullInt64{Int64: now, Valid: true}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO orchestration_inbox_failures (slug, failed) VALUES (?, 1)
+ON CONFLICT(slug) DO UPDATE SET failed = failed + 1`, item.Slug); err != nil {
+				return "", err
+			}
+			if item.Kind == "message_received" {
+				if _, err := tx.ExecContext(ctx, `UPDATE agent_msg_obligations SET status = 'closed', closedAt = ? WHERE status = 'pending' AND messageId = ?`, now, item.ID); err != nil {
+					return "", err
+				}
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_identity_inbox SET claimed = 0, state = ?, attempts = ?,
+readyAt = COALESCE(?, readyAt), finishedAt = COALESCE(?, finishedAt) WHERE seq = ?`, state, attempts, readyAt, finishedAt, claim.seq); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return outcome, nil
+}
+
+func discardIdentityInbox(tx *sql.Tx, slug string, now int64) (int64, error) {
+	if _, err := tx.Exec(`UPDATE agent_msg_obligations SET status = 'closed', closedAt = ?
+WHERE status = 'pending' AND messageId IN (
+	SELECT eventId FROM orchestration_identity_inbox WHERE slug = ? AND state = 'pending' AND kind = 'message_received'
+)`, now, slug); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`UPDATE orchestration_identity_inbox SET state = 'discarded', finishedAt = ? WHERE slug = ? AND state = 'pending'`, now, slug)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func pruneIdentityInbox(tx *sql.Tx, before int64) error {
+	if _, err := tx.Exec(`DELETE FROM orchestration_identity_inbox WHERE claimed = 0 AND finishedAt < ?`, before); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM orchestration_events
+WHERE createdAt < ? AND NOT EXISTS (
+	SELECT 1 FROM orchestration_identity_inbox WHERE kind = orchestration_events.kind AND eventId = orchestration_events.id
+)`, before)
+	return err
+}
