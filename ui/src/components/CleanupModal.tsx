@@ -57,9 +57,10 @@ function gitSummary(item: CleanupItem): string[] {
   return parts;
 }
 
-// Clean: deleting it loses nothing. A managed worktree with no uncommitted
-// files whose branch is merged into its target (or a registered worktree whose
-// directory is already gone), not in use and not shared with another session.
+// Clean: removing its worktree loses nothing. A managed worktree with no
+// uncommitted files whose branch is merged into its target (or a registered
+// worktree whose directory is already gone), not in use and not shared with
+// another session.
 export function isClean(item: CleanupItem): boolean {
   if (item.inUse || item.cohabitants?.length) return false;
   if (item.missing) return true;
@@ -71,10 +72,11 @@ export function isClean(item: CleanupItem): boolean {
 type BulkSkip = { item: CleanupItem; reason: string };
 type BulkProgress = { done: number; total: number; current: string; skipped: BulkSkip[]; finished: boolean; stopped: boolean };
 
-// Lists idle sessions and stale worktrees on one host and archives (closes,
-// keeping the worktree) or deletes (closes and removes the worktree, keeping
-// its branch) them. Deleting work that exists nowhere else requires a
-// confirmation naming exactly what is lost (docs/orchestration.md, cleanup).
+// Lists idle sessions and stale worktrees on one host. Sessions are archived
+// (closed; transcript kept, resumable), optionally removing their worktree
+// (its branch is kept, so resuming recreates it). Worktrees no session uses are
+// removed. Removing work that exists nowhere else requires a confirmation
+// naming exactly what is lost (docs/orchestration.md, cleanup).
 export function CleanupModal() {
   const setModal = useStore((s) => s.setModal);
   const hosts = useStore((s) => s.hosts);
@@ -90,6 +92,7 @@ export function CleanupModal() {
   const [usage, setUsage] = useState<Record<string, Usage>>({});
   const [confirm, setConfirm] = useState<CleanupItem | null>(null);
   const [onlyClean, setOnlyClean] = useState(false);
+  const [removeWorktrees, setRemoveWorktrees] = useState(true);
   const [bulkConfirm, setBulkConfirm] = useState<CleanupItem[] | null>(null);
   const [bulk, setBulk] = useState<BulkProgress | null>(null);
   const stopBulk = useRef(false);
@@ -156,14 +159,19 @@ export function CleanupModal() {
     }
   };
 
-  const requestDelete = (item: CleanupItem) => {
+  // Whether acting on the item removes its worktree: always for a worktree no
+  // session uses; for a session only when asked and Tandem provisioned it.
+  const removes = (item: CleanupItem) => item.kind === 'worktree' || (removeWorktrees && (item.managed || !!item.missing));
+
+  const cleanUp = (item: CleanupItem) => {
+    if (!removes(item)) { void run(item, 'archive'); return; }
     if (item.git?.lossDigest) { setError(null); setConfirm(item); return; }
     void run(item, 'delete');
   };
 
-  // Deletes clean items one at a time without acceptLoss, so the daemon refuses
-  // any whose worktree gained unsaved work since the listing; those are skipped
-  // and reported, never deleted.
+  // Cleans items one at a time without acceptLoss, so the daemon refuses any
+  // whose worktree gained unsaved work since the listing; those are skipped
+  // and reported, never removed.
   const runBulk = async (targets: CleanupItem[]) => {
     stopBulk.current = false;
     setBulkConfirm(null); setError(null);
@@ -174,10 +182,10 @@ export function CleanupModal() {
       if (stopBulk.current) break;
       setBulk({ done, total: targets.length, current: title(item), skipped: [...skipped], finished: false, stopped: false });
       try {
-        const result = await act('delete', item.kind === 'session' ? { sessionId: item.sessionId } : { path: item.path }, undefined, remote);
+        const result = await act(removes(item) ? 'delete' : 'archive', item.kind === 'session' ? { sessionId: item.sessionId } : { path: item.path }, undefined, remote);
         if (result.error) {
           const lossy = result.error.startsWith('work_at_risk') || result.error.startsWith('loss_changed');
-          skipped.push({ item, reason: lossy ? 'now has unsaved work; not deleted' : result.error });
+          skipped.push({ item, reason: lossy ? 'now has unsaved work; not removed' : result.error });
         }
       } catch (err) {
         skipped.push({ item, reason: err instanceof Error ? err.message : String(err) });
@@ -190,6 +198,8 @@ export function CleanupModal() {
 
   const allItems = report?.items ?? [];
   const cleanItems = allItems.filter(isClean);
+  // Keeping worktrees, a worktree no session uses has nothing to clean up.
+  const bulkTargets = removeWorktrees ? cleanItems : cleanItems.filter((item) => item.kind === 'session');
   const lossyCount = allItems.filter((item) => item.git?.lossDigest).length;
   const items = onlyClean ? cleanItems : allItems;
   const bulkRunning = !!bulk && !bulk.finished;
@@ -204,7 +214,7 @@ export function CleanupModal() {
       if (confirm || bulkConfirm) { e.stopPropagation(); setConfirm(null); setBulkConfirm(null); } else setModal('none');
     }}>
       <div className="automation-header">
-        <div><div className="primary" id="cleanup-title">Clean up sessions &amp; worktrees</div><div className="sub">Archive closes a session and keeps its worktree. Delete also removes the worktree; its branch is always kept.</div></div>
+        <div><div className="primary" id="cleanup-title">Clean up sessions &amp; worktrees</div><div className="sub">Archiving closes a session; its transcript is kept and it can be resumed. Removing a worktree keeps its branch, and resuming recreates the worktree from it.</div></div>
         <button type="button" className="automation-close" disabled={bulkRunning} onClick={() => setModal('none')} aria-label="Close cleanup">×</button>
       </div>
       <div className="cleanup-filters">
@@ -214,7 +224,10 @@ export function CleanupModal() {
         <select aria-label="Idle threshold" value={idleHours} onChange={(e) => setIdleHours(Number(e.target.value))}>
           {IDLE_CHOICES.map((choice) => <option key={choice.hours} value={choice.hours}>{choice.label}</option>)}
         </select>
-        <label className="cleanup-toggle" title="Committed and merged: deleting these loses nothing">
+        <label className="cleanup-toggle" title="Delete each archived session's worktree directory. Its branch is kept; uncommitted files are lost (you are asked to confirm first).">
+          <input type="checkbox" checked={removeWorktrees} onChange={(e) => setRemoveWorktrees(e.target.checked)} /> Remove worktrees
+        </label>
+        <label className="cleanup-toggle" title="Committed and merged: removing these loses nothing">
           <input type="checkbox" checked={onlyClean} onChange={(e) => setOnlyClean(e.target.checked)} /> Only clean ({cleanItems.length})
         </label>
         {report && <span className="cleanup-root" title="Managed worktree root">{report.worktreesDir}</span>}
@@ -222,6 +235,7 @@ export function CleanupModal() {
       {bulk && <BulkStatus bulk={bulk} onStop={() => { stopBulk.current = true; }} onDismiss={() => setBulk(null)} />}
       {bulkConfirm ? <BulkConfirmation
         targets={bulkConfirm}
+        removeWorktrees={removeWorktrees}
         excludedLossy={lossyCount}
         onCancel={() => setBulkConfirm(null)}
         onConfirm={() => void runBulk(bulkConfirm)}
@@ -235,7 +249,10 @@ export function CleanupModal() {
         {!loading && report && items.length === 0 && <div className="empty">{onlyClean && allItems.length > 0 ? 'No clean items: everything listed has unsaved, unmerged, or in-use work.' : 'Nothing is stale on this host.'}</div>}
         {items.map((item) => {
           const working = busy === item.id;
-          const blocked = !!item.inUse || working || bulkRunning;
+          const removing = removes(item);
+          // Without an inspection the loss of removing it is unknown.
+          const uninspected = removing && !!item.error && !item.missing;
+          const blocked = !!item.inUse || working || bulkRunning || uninspected;
           const u = item.path ? usage[item.path] : undefined;
           const details = [age(item.lastActivity, now), ...gitSummary(item)];
           if (u === 'pending') details.push('measuring…');
@@ -258,11 +275,11 @@ export function CleanupModal() {
               {item.error && <div className="adapter-fork-reason cleanup-error">{item.error}</div>}
             </div>
             <div className="adapter-controls">
-              {item.kind === 'session' && <button type="button" disabled={blocked} onClick={() => void run(item, 'archive')}>Archive</button>}
-              {/* A session in an existing (unmanaged) directory can only be archived. */}
-              {(item.managed || item.missing) && <button type="button" className="cleanup-delete" disabled={blocked || (!!item.error && !item.missing)} onClick={() => requestDelete(item)}>
-                {working ? 'Working…' : item.missing ? 'Prune' : 'Delete'}
-              </button>}
+              <button type="button" className={removing ? 'cleanup-delete' : undefined} disabled={blocked}
+                title={uninspected ? 'Its worktree could not be inspected; uncheck Remove worktrees to archive it' : removing && item.kind === 'session' ? 'Archive and remove its worktree' : undefined}
+                onClick={() => cleanUp(item)}>
+                {working ? 'Working…' : item.kind === 'session' ? 'Archive' : item.missing ? 'Prune' : 'Remove'}
+              </button>
             </div>
           </div>;
         })}
@@ -271,8 +288,8 @@ export function CleanupModal() {
       <div className="foot automation-foot">
         <span>{plural(items.length, 'item')}{onlyClean && ` of ${allItems.length}`}{totalBytes > 0 && `, ${size(totalBytes)}${measuring ? '+' : ''} on disk`}</span>
         <span className="cleanup-foot-actions">
-          <button type="button" className="cleanup-delete" disabled={loading || bulkRunning || cleanItems.length === 0 || !!bulkConfirm} onClick={() => { setConfirm(null); setBulk(null); setBulkConfirm(cleanItems); }}>
-            Delete {plural(cleanItems.length, 'clean item')}…
+          <button type="button" className="cleanup-delete" disabled={loading || bulkRunning || bulkTargets.length === 0 || !!bulkConfirm} onClick={() => { setConfirm(null); setBulk(null); setBulkConfirm(bulkTargets); }}>
+            Clean up {plural(bulkTargets.length, 'clean item')}…
           </button>
           <button type="button" disabled={loading || bulkRunning} onClick={() => void refresh()}>{loading ? 'Refreshing…' : 'Refresh'}</button>
         </span>
@@ -281,36 +298,38 @@ export function CleanupModal() {
   </div>;
 }
 
-function BulkConfirmation({ targets, excludedLossy, onCancel, onConfirm }: { targets: CleanupItem[]; excludedLossy: number; onCancel: () => void; onConfirm: () => void }) {
-  return <div className="confirm-body cleanup-confirm" role="alertdialog" aria-label="Delete clean items">
-    <p><strong>Delete {plural(targets.length, 'clean item')}?</strong> Each session is closed and each worktree directory is removed. Branches are kept.</p>
-    <p>Every item has no uncommitted files and its commits are merged into its target branch, so no work should be lost. If any item has gained unsaved work since this list was built, the daemon refuses to delete it and it is reported below as skipped.</p>
+function BulkConfirmation({ targets, removeWorktrees, excludedLossy, onCancel, onConfirm }: { targets: CleanupItem[]; removeWorktrees: boolean; excludedLossy: number; onCancel: () => void; onConfirm: () => void }) {
+  return <div className="confirm-body cleanup-confirm" role="alertdialog" aria-label="Clean up clean items">
+    <p><strong>Clean up {plural(targets.length, 'clean item')}?</strong> {removeWorktrees
+      ? 'Each session is archived and each worktree directory is removed. Branches are kept.'
+      : 'Each session is archived. Worktrees are kept.'}</p>
+    {removeWorktrees && <p>Every item has no uncommitted files and its commits are merged into its target branch, so no work should be lost. If any item has gained unsaved work since this list was built, the daemon refuses to remove it and it is reported below as skipped.</p>}
     {excludedLossy > 0 && <div className="cleanup-loud" role="alert">
-      {plural(excludedLossy, 'item')} with unsaved work {excludedLossy === 1 ? 'is' : 'are'} NOT included. Delete {excludedLossy === 1 ? 'it' : 'them'} one at a time to review what would be lost.
+      {plural(excludedLossy, 'item')} with unsaved work {excludedLossy === 1 ? 'is' : 'are'} NOT included. Clean {excludedLossy === 1 ? 'it' : 'them'} up one at a time to review what would be lost.
     </div>}
-    <section><strong>Will delete</strong><pre>{targets.map((item) => `${title(item)}${item.path ? `  ${item.path}` : ''}`).join('\n')}</pre></section>
+    <section><strong>Will clean up</strong><pre>{targets.map((item) => `${title(item)}${item.path ? `  ${item.path}` : ''}`).join('\n')}</pre></section>
     <div className="foot">
       <button type="button" className="btn" onClick={onCancel}>Cancel</button>
-      <button type="button" className="btn danger" onClick={onConfirm}>Delete {plural(targets.length, 'item')}</button>
+      <button type="button" className="btn danger" onClick={onConfirm}>Clean up {plural(targets.length, 'item')}</button>
     </div>
   </div>;
 }
 
 function BulkStatus({ bulk, onStop, onDismiss }: { bulk: BulkProgress; onStop: () => void; onDismiss: () => void }) {
-  const deleted = bulk.done - bulk.skipped.length;
+  const cleaned = bulk.done - bulk.skipped.length;
   const lossy = bulk.skipped.filter((skip) => skip.reason.includes('unsaved work'));
   return <div className="cleanup-bulk" aria-live="polite">
     <div className="cleanup-bulk-head">
       <span>{bulk.finished
-        ? `${bulk.stopped ? 'Stopped' : 'Done'}: deleted ${deleted} of ${bulk.total}${bulk.skipped.length ? `, ${bulk.skipped.length} skipped` : ''}.`
-        : `Deleting ${bulk.done + 1} of ${bulk.total}: ${bulk.current}`}</span>
+        ? `${bulk.stopped ? 'Stopped' : 'Done'}: cleaned up ${cleaned} of ${bulk.total}${bulk.skipped.length ? `, ${bulk.skipped.length} skipped` : ''}.`
+        : `Cleaning up ${bulk.done + 1} of ${bulk.total}: ${bulk.current}`}</span>
       {bulk.finished
         ? <button type="button" className="btn" onClick={onDismiss}>Dismiss</button>
         : <button type="button" className="btn" onClick={onStop}>Stop</button>}
     </div>
-    <progress max={bulk.total} value={bulk.done} aria-label="Bulk delete progress" />
+    <progress max={bulk.total} value={bulk.done} aria-label="Cleanup progress" />
     {lossy.length > 0 && <div className="cleanup-loud" role="alert">
-      {plural(lossy.length, 'item')} gained unsaved work and {lossy.length === 1 ? 'was' : 'were'} NOT deleted: {lossy.map((skip) => title(skip.item)).join(', ')}. Review {lossy.length === 1 ? 'it' : 'them'} individually.
+      {plural(lossy.length, 'item')} gained unsaved work and {lossy.length === 1 ? 'was' : 'were'} NOT removed: {lossy.map((skip) => title(skip.item)).join(', ')}. Review {lossy.length === 1 ? 'it' : 'them'} individually.
     </div>}
     {bulk.skipped.length > lossy.length && <pre className="cleanup-error">{bulk.skipped.filter((skip) => !lossy.includes(skip)).map((skip) => `${title(skip.item)}: ${skip.reason}`).join('\n')}</pre>}
   </div>;
@@ -320,8 +339,8 @@ function LossConfirmation({ item, working, onCancel, onConfirm }: { item: Cleanu
   const git = item.git!;
   const shownAtRisk = git.atRisk ?? [];
   const lossySubmodules = (git.submodules ?? []).filter((sub) => sub.uncommitted || sub.untracked || sub.localCommits);
-  return <div className="confirm-body cleanup-confirm" role="alertdialog" aria-label={`Delete ${title(item)}`}>
-    <p>Deleting <strong>{title(item)}</strong> removes <code>{item.path}</code>. The branch {git.branch ? <code>{git.branch}</code> : 'it was on'} is kept. Review the unsaved work below:</p>
+  return <div className="confirm-body cleanup-confirm" role="alertdialog" aria-label={`Remove worktree of ${title(item)}`}>
+    <p>{item.kind === 'session' ? <>Archiving <strong>{title(item)}</strong> and removing its worktree</> : <>Removing <strong>{title(item)}</strong></>} deletes <code>{item.path}</code>. The branch {git.branch ? <code>{git.branch}</code> : 'it was on'} is kept{item.kind === 'session' ? ' and resuming recreates the worktree from it, but without' : '. Review'} the unsaved work below:</p>
     {git.uncommitted?.length ? <section><strong>Uncommitted files ({git.uncommitted.length})</strong><pre>{git.uncommitted.join('\n')}</pre></section> : null}
     {git.atRiskCount > 0 && <section>
       <strong>Commits not merged into {shortRef(git.targetRef)} and not on any remote ({git.atRiskCount})</strong>
@@ -331,7 +350,7 @@ function LossConfirmation({ item, working, onCancel, onConfirm }: { item: Cleanu
     {lossySubmodules.length > 0 && <section><strong>Submodule work</strong><pre>{lossySubmodules.map((sub) => [sub.path, sub.uncommitted, sub.untracked, sub.localCommits].filter(Boolean).join('\n')).join('\n\n')}</pre></section>}
     <div className="foot">
       <button type="button" className="btn" disabled={working} onClick={onCancel}>Cancel</button>
-      <button type="button" className="btn danger" disabled={working} onClick={onConfirm}>{working ? 'Deleting…' : 'Delete and lose this work'}</button>
+      <button type="button" className="btn danger" disabled={working} onClick={onConfirm}>{working ? 'Removing…' : 'Remove and lose this work'}</button>
     </div>
   </div>;
 }

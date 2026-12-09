@@ -315,12 +315,15 @@ and worktrees showing:
 - unpushed commits
 - disk usage
 
-Actions are archive and delete. The broker later uses it to *suggest* cleanups.
+Actions are archive (optionally removing the worktree) and remove. The broker later uses
+it to *suggest* cleanups.
 
 **Status: shipped** as the "Clean up sessions & worktrees…" command. Archive closes a
-session and keeps its worktree; delete also removes the worktree and always keeps the
-branch. Commits count as safe when merged into the target branch or present on any
-remote. Deleting uncommitted files, commits that are neither, or submodule work requires a
+session and keeps its transcript, so it can be resumed. A "Remove worktrees" toggle (on by
+default) also removes an archived session's worktree; worktrees no open session uses are
+removed directly. Removal always keeps the branch, and resuming recreates the worktree
+from it. Commits count as safe when merged into the target branch or present on any
+remote. Removing uncommitted files, commits that are neither, or submodule work requires a
 confirmation listing exactly that work. Busy sessions and shared worktrees cannot be
 removed. Protocol: [`ws-protocol.md`](ws-protocol.md).
 

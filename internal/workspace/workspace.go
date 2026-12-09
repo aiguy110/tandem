@@ -564,15 +564,22 @@ func (m *Manager) Teardown(ctx context.Context, ws Workspace, cwd string, force,
 		_, _ = m.git.Run(ctx, ws.Repo, "worktree", "prune")
 		return nil
 	}
-	// A child worktree can outlive the worktree from which it was spawned. In
-	// that case its recorded repository is gone, so Git cannot unregister it.
-	// Never recursively remove an arbitrary path: only a forced close of a
-	// directory under Tandem's managed worktree root may use this fallback.
-	if _, err := os.Stat(ws.Repo); os.IsNotExist(err) {
-		if !force {
-			return &Error{"orphaned_worktree", fmt.Sprintf("repository for %s no longer exists; close with force:true to remove the orphaned worktree", cwd)}
+	// A child worktree can outlive the worktree from which it was spawned, so
+	// its recorded repository may be gone. Its .git link still names the
+	// common repository, which can unregister it normally. Only when that is
+	// unresolvable too may a forced close fall back to removing the directory
+	// of a path under Tandem's managed worktree root (never an arbitrary one).
+	repo := ws.Repo
+	if _, err := os.Stat(repo); os.IsNotExist(err) {
+		common, ok := m.worktreeCommonDir(ctx, cwd)
+		if !ok {
+			if !force {
+				return &Error{"orphaned_worktree", fmt.Sprintf("repository for %s no longer exists; close with force:true to remove the orphaned worktree", cwd)}
+			}
+			return m.removeOrphanedWorktree(cwd)
 		}
-		return m.removeOrphanedWorktree(cwd)
+		slog.Info("recorded worktree repository is gone; removing through the common repository", "worktree", cwd, "recorded_repo", ws.Repo, "common_dir", common)
+		repo = common
 	}
 	if !force {
 		dirty, err := m.IsDirty(ctx, cwd)
@@ -607,14 +614,41 @@ func (m *Manager) Teardown(ctx context.Context, ws Workspace, cwd string, force,
 			return fmt.Errorf("deinitialize submodules before removing worktree: %w", err)
 		}
 	}
-	_, err := m.git.Run(ctx, ws.Repo, args...)
+	_, err := m.git.Run(ctx, repo, args...)
 	if err == nil || !strings.Contains(err.Error(), "working trees containing submodules cannot be moved or removed") {
 		return err
 	}
-	if !deinitSubmodules {
-		return &Error{"submodules_block_worktree_removal", "this worktree contains initialized submodules; review their changes, then confirm deinitializing them before retrying removal"}
+	if deinitSubmodules {
+		return &Error{"submodules_block_worktree_removal", "submodule cleanup was requested but Git still could not remove this worktree"}
 	}
-	return &Error{"submodules_block_worktree_removal", "submodule cleanup was requested but Git still could not remove this worktree"}
+	// Not forced (forcing skips Git's submodule check) and no submodule is
+	// initialized (checked above): Git refuses only because the worktree's
+	// gitdir still holds module repositories of deinitialized submodules. The
+	// checkout was verified clean, so remove it despite those leftovers.
+	slog.Info("forcing removal of clean worktree with only deinitialized submodule repositories", "repo", repo, "worktree", cwd)
+	_, err = m.git.Run(ctx, repo, "worktree", "remove", "--force", cwd)
+	return err
+}
+
+// worktreeCommonDir resolves the common Git directory of the checkout rooted
+// at cwd, or reports false when cwd is not the top of a working Git checkout.
+func (m *Manager) worktreeCommonDir(ctx context.Context, cwd string) (string, bool) {
+	out, err := m.git.Run(ctx, cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+	if err != nil {
+		return "", false
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) != 2 {
+		return "", false
+	}
+	top, err := filepath.EvalSymlinks(cwd)
+	if err != nil || filepath.Clean(lines[0]) != top {
+		return "", false
+	}
+	if _, err := os.Stat(lines[1]); err != nil {
+		return "", false
+	}
+	return lines[1], true
 }
 
 func (m *Manager) removeOrphanedWorktree(cwd string) error {
