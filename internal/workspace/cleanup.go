@@ -45,8 +45,8 @@ type Inspection struct {
 	// LeftoverModules is work in deinitialized submodules' repositories,
 	// which removing the worktree deletes.
 	LeftoverModules []LeftoverModule `json:"leftoverModules,omitempty"`
-	HeadTime    int64                   `json:"headTime,omitempty"`
-	LossDigest  string                  `json:"lossDigest,omitempty"`
+	HeadTime        int64            `json:"headTime,omitempty"`
+	LossDigest      string           `json:"lossDigest,omitempty"`
 }
 
 // HasLoss reports whether removing the checkout would discard work.
