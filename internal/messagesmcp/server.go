@@ -204,19 +204,19 @@ func tool(name, desc string, props map[string]any, required ...string) map[strin
 	return map[string]any{"name": name, "description": desc, "inputSchema": schema}
 }
 
-const toAddr = "Agent reference, e.g. @session:bifrost/api-worker (from messages_directory)"
+const toAddr = "Agent reference, e.g. @session:bifrost/api-worker or @identity:bifrost/release-manager (from messages_directory)"
 
 func toolDeclarations() []any {
 	return []any{
-		tool(ToolDirectory, "List agents you can message, on this host and on federated hosts. Each entry has a ref (e.g. @session:bifrost/api-worker): pass it as `to` to the other tools. It also shows whether you already hold a link (canMessage). Optionally filter with a query.",
+		tool(ToolDirectory, "List Tandem sessions and identities on this host and on federated hosts. Pass an entry's ref (@session: or @identity:) as `to` to the other tools. Each entry shows whether you already hold a link (canMessage). Optionally filter with a query.",
 			map[string]any{"query": str("Case-insensitive text matched against name, purpose, repo, path and host.")}),
-		tool(ToolSend, "Send a message to another agent over a human-granted link. It is delivered into the agent's turn (or queued) and returns immediately; replies arrive later as messages in your conversation, so end your turn normally instead of waiting. A conversation can go back and forth as many times as needed: answer a message by sending one back (pass its threadId), and send follow-ups or status updates whenever you have news. Fails with no_link if you have no link; use messages_request_link.",
+		tool(ToolSend, "Send a message over a human-granted link. An @identity: reference reaches the identity's primary session, starting one if needed; paused identities reject delivery. Pass the threadId when replying or following up. Replies arrive later as messages in your conversation, so end your turn normally instead of waiting. Fails with no_link if you have no link; use messages_request_link.",
 			map[string]any{"to": str(toAddr), "body": str("Message text."), "threadId": str("Continue an existing thread (optional)."),
 				"expectsReply":   map[string]any{"type": "boolean", "description": "You are waiting on an answer: it is tracked and you are told if none arrives in time (optional)."},
 				"timeoutMinutes": map[string]any{"type": "integer", "description": "With expectsReply: stop waiting after this many minutes (default 30, max 1440)."}}, "to", "body"),
-		tool(ToolRequestLink, "Ask a human to let you message another agent. The request appears in that agent's approvals. This call blocks until the human approves or denies (up to 10 minutes) and returns {status: \"approved\"|\"denied\"}; if there is still no decision it returns {status: \"pending\"} and the outcome later arrives as a message (link_approved or link_denied). Once approved, you and that agent can message each other freely with messages_send.",
+		tool(ToolRequestLink, "Ask a human to let you message another agent. The request appears in that session's approvals (the primary for an @identity: target). This call blocks until the human approves or denies (up to 10 minutes) and returns {status: \"approved\"|\"denied\"}; if there is still no decision it returns {status: \"pending\"} and the outcome later arrives as a message (link_approved or link_denied). Once approved, you can message each other with messages_send.",
 			map[string]any{"to": str(toAddr), "reason": str("Why you need to message this agent.")}, "to", "reason"),
-		tool(ToolSetCard, "Set the one-line description of your purpose shown to other agents in the directory.",
+		tool(ToolSetCard, "Set the one-line description of your session's purpose shown to other agents in the directory.",
 			map[string]any{"card": str("One line, about 200 characters at most.")}, "card"),
 	}
 }

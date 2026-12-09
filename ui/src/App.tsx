@@ -13,6 +13,10 @@ import { CommandPalette } from './components/CommandPalette';
 import { AdapterManagerModal } from './components/AdapterManagerModal';
 import { McpServersModal } from './components/McpServersModal';
 import { CleanupModal } from './components/CleanupModal';
+import { NewIdentityModal } from './components/NewIdentityModal';
+import { IdentityFilesModal } from './components/IdentityFilesModal';
+import { IdentityHistoryModal } from './components/IdentityHistoryModal';
+import { IdentityProposalModal } from './components/IdentityProposalModal';
 import { ResumePalette } from './components/ResumePalette';
 import { AutomationModal } from './components/AutomationModal';
 import { FleetView } from './components/FleetView';
@@ -142,6 +146,10 @@ function ModalHost({ modal }: { modal: string }) {
       {rendered === 'adapters' && <AdapterManagerModal />}
       {rendered === 'mcp' && <McpServersModal />}
       {rendered === 'cleanup' && <CleanupModal />}
+      {rendered === 'identity-new' && <NewIdentityModal />}
+      {rendered === 'identity-files' && <IdentityFilesModal />}
+      {rendered === 'identity-history' && <IdentityHistoryModal />}
+      {rendered === 'identity-proposal' && <IdentityProposalModal />}
       {rendered === 'appearance' && <AppearanceModal />}
       {rendered === 'artifacts' && <ArtifactsGallery />}
     </div>

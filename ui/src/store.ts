@@ -41,6 +41,12 @@ import type {
   ClosePreview,
   CleanupDiskUsage,
   CleanupReport,
+  AvailableIdentity,
+  IdentityAction,
+  IdentityCommit,
+  IdentityCreateInput,
+  IdentityProposal,
+  IdentityView,
   ClientMsg,
   GitRefInfo,
   AgentDistributions,
@@ -349,7 +355,25 @@ export interface DraftAttachment {
   error?: string;
 }
 
-export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup';
+export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
+  | 'identity-new' | 'identity-files' | 'identity-history' | 'identity-proposal';
+
+// One host's standing identities as last listed or broadcast by it.
+export interface HostIdentities {
+  identities: IdentityView[];
+  available: AvailableIdentity[];
+  proposals: IdentityProposal[];
+  error?: string;
+}
+
+// What an identity modal acts on: an identity (slug) or a proposal (id), on a host.
+export interface IdentityTarget {
+  hostId: string;
+  slug?: string;
+  proposalId?: string;
+  // The file the files modal opens on.
+  file?: 'identity' | 'memory';
+}
 
 export interface AckResult {
   recoveryId?: string;
@@ -458,6 +482,10 @@ export interface StoreState {
   // each host's kill-switch flag (keyed by host ID; absent = not yet known).
   agentLinks: Record<string, AgentLinksState>;
   messagingPausedByHost: Record<string, boolean>;
+  // Standing identities per host (keyed by host ID): hydrated by
+  // list_identities and replaced wholesale by each host's broadcasts.
+  identitiesByHost: Record<string, HostIdentities>;
+  identityTarget: IdentityTarget | null;
 
   // actions
   boot: () => void;
@@ -580,6 +608,19 @@ export interface StoreState {
   refreshMessagingState: (hostId?: string) => void;
   // Pauses/resumes messaging on every host this Tandem has operate on.
   setMessagingPaused: (paused: boolean) => Promise<AckResult>;
+  // Standing identities (docs/orchestration.md). hostId omitted = this daemon.
+  refreshIdentities: (hostId?: string) => void;
+  openIdentityModal: (modal: 'identity-files' | 'identity-history' | 'identity-proposal', target: IdentityTarget) => void;
+  createIdentity: (input: IdentityCreateInput, hostId?: string) => Promise<AckResult>;
+  registerIdentity: (home: string, hostId?: string) => Promise<AckResult>;
+  actOnIdentity: (slug: string, action: IdentityAction, hostId?: string) => Promise<AckResult>;
+  getIdentityFiles: (slug: string, hostId?: string) => Promise<{ identityMd: string; memoryMd: string }>;
+  updateIdentityFiles: (slug: string, files: { identityMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
+  getIdentityHistory: (slug: string, hostId?: string) => Promise<IdentityCommit[]>;
+  revertIdentity: (slug: string, sha: string, hostId?: string) => Promise<AckResult>;
+  // Asks a rail session to draft an identity from what it has learned.
+  promoteToIdentity: (sessionId: string) => Promise<AckResult>;
+  resolveIdentityProposal: (id: string, approve: boolean, edits: { identityMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
   nav: (dir: 1 | -1) => void;
   // Browser pane control (Phase 5).
   setBrowserSub: (sessionId: string | null) => void;
@@ -720,6 +761,10 @@ const pendingClosePreviews = new Map<string, { resolve: (preview: ClosePreview) 
 const pendingDiffs = new Map<string, { resolve: (diff: WorkspaceDiff) => void; reject: (error: Error) => void }>();
 const pendingCleanupLists = new Map<string, { resolve: (report: CleanupReport) => void; reject: (error: Error) => void }>();
 const pendingCleanupDiskUsage = new Map<string, { resolve: (usage: CleanupDiskUsage) => void; reject: (error: Error) => void }>();
+// list_identities requests in flight, by corrId → host.
+const pendingIdentityLists = new Map<string, string>();
+const pendingIdentityFiles = new Map<string, { resolve: (files: { identityMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
+const pendingIdentityHistory = new Map<string, { resolve: (commits: IdentityCommit[]) => void; reject: (error: Error) => void }>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
 const pendingBrowserPages = new Map<string, { resolve: (pages: BrowserPages) => void; reject: (error: Error) => void }>();
 // list_dirs / batch list_profiles requests in flight, by corrId → host.
@@ -1357,6 +1402,35 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'identities': {
+        const listedHost = msg.corrId ? pendingIdentityLists.get(msg.corrId) : undefined;
+        if (msg.corrId) pendingIdentityLists.delete(msg.corrId);
+        // A broadcast carries no corrId and comes from this daemon.
+        const hostId = listedHost ?? msg.hostId ?? LOCAL_HOST_ID;
+        set((st) => ({
+          identitiesByHost: {
+            ...st.identitiesByHost,
+            [hostId]: { identities: msg.identities ?? [], available: msg.available ?? [], proposals: msg.proposals ?? [] },
+          },
+        }));
+        return;
+      }
+      case 'identity_files': {
+        const pending = pendingIdentityFiles.get(msg.corrId);
+        if (pending) {
+          pendingIdentityFiles.delete(msg.corrId);
+          pending.resolve({ identityMd: msg.identityMd ?? '', memoryMd: msg.memoryMd ?? '' });
+        }
+        return;
+      }
+      case 'identity_history': {
+        const pending = pendingIdentityHistory.get(msg.corrId);
+        if (pending) {
+          pendingIdentityHistory.delete(msg.corrId);
+          pending.resolve(msg.commits ?? []);
+        }
+        return;
+      }
       case 'diff': {
         const pending = msg.corrId ? pendingDiffs.get(msg.corrId) : undefined;
         if (pending && msg.corrId) {
@@ -1419,6 +1493,22 @@ export const useStore = create<StoreState>((set, get, api) => {
           pendingCleanupLists.delete(msg.corrId);
           pendingCleanupDiskUsage.delete(msg.corrId);
           cleanupPending.reject(new Error(msg.error ?? 'cleanup unavailable'));
+          return;
+        }
+        const identityListHost = msg.corrId ? pendingIdentityLists.get(msg.corrId) : undefined;
+        if (msg.corrId && identityListHost !== undefined) {
+          pendingIdentityLists.delete(msg.corrId);
+          const error = msg.error ?? 'identities unavailable';
+          set((st) => ({
+            identitiesByHost: { ...st.identitiesByHost, [identityListHost]: { ...(st.identitiesByHost[identityListHost] ?? { identities: [], available: [], proposals: [] }), error } },
+          }));
+          return;
+        }
+        const identityReadPending = msg.corrId ? (pendingIdentityFiles.get(msg.corrId) ?? pendingIdentityHistory.get(msg.corrId)) : undefined;
+        if (identityReadPending && msg.corrId) {
+          pendingIdentityFiles.delete(msg.corrId);
+          pendingIdentityHistory.delete(msg.corrId);
+          identityReadPending.reject(new Error(msg.error ?? 'identity unavailable'));
           return;
         }
         const metricsPending = msg.corrId ? pendingHostMetrics.get(msg.corrId) : undefined;
@@ -1752,11 +1842,22 @@ export const useStore = create<StoreState>((set, get, api) => {
     client.send(message);
   };
   retryPromptCommand = command => { client.send(command); };
+  // Identity commands answer with a plain ack. A remote host's broadcast does
+  // not reach this browser, so re-list it after a successful change.
+  const sendIdentityCommand = (msg: Extract<ClientMsg, { t: `identity_${string}` }>, hostId?: string) => new Promise<AckResult>((resolve) => {
+    const corrId = nextCorr();
+    pendingAcks.set(corrId, (result) => {
+      if (!result.error && !isLocalHost(hostId)) get().refreshIdentities(hostId);
+      resolve(result);
+    });
+    client.send({ ...msg, ...(isLocalHost(hostId) ? {} : { hostId }), corrId });
+  });
   client = new WsClient({
     onMessage: apply,
     onState: (conn) => {
       if (conn !== 'connected') {
         failInFlightSpawns();
+        pendingIdentityLists.clear();
         linkStaleSince = 0;
         set({ linkHealth: { rttMs: null, stale: false, bufferedBytes: 0 } });
       }
@@ -1801,6 +1902,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       // The kill-switch state is per host and may have changed while offline;
       // remote hosts are re-read as their entries arrive with list_hosts.
       get().refreshMessagingState(LOCAL_HOST_ID);
+      get().refreshIdentities(LOCAL_HOST_ID);
       for (const host of readableHosts(get().hosts)) if (!isLocalHost(host.id)) get().refreshMessagingState(host.id);
       // Warm the spawn palette so pressing C opens it populated.
       get().refreshHostDirs(LOCAL_HOST_ID);
@@ -1872,6 +1974,8 @@ export const useStore = create<StoreState>((set, get, api) => {
     mcpServers: null,
     agentLinks: {},
     messagingPausedByHost: {},
+    identitiesByHost: {},
+    identityTarget: null,
 
     boot: () => {
       const tok = resolveToken();
@@ -2031,7 +2135,10 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (m === 'fleet') get().refreshHosts();
       if (m === 'resume') get().refreshSessions();
       if (m === 'automation') void get().refreshAutomation().catch(() => undefined);
-      set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null });
+      set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: null });
+    },
+    openIdentityModal: (modal, target) => {
+      set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: target });
     },
     openAdapters: (hostId) => {
       get().refreshHosts();
@@ -2600,6 +2707,32 @@ export const useStore = create<StoreState>((set, get, api) => {
       })));
       return results.find((result) => result.error) ?? {};
     },
+    refreshIdentities: (hostId) => {
+      const host = hostId || LOCAL_HOST_ID;
+      const corrId = nextCorr();
+      pendingIdentityLists.set(corrId, host);
+      client.send(isLocalHost(host) ? { t: 'list_identities', corrId } : { t: 'list_identities', hostId: host, corrId });
+    },
+    createIdentity: (input, hostId) => sendIdentityCommand({ t: 'identity_create', ...input }, hostId),
+    registerIdentity: (home, hostId) => sendIdentityCommand({ t: 'identity_register', home }, hostId),
+    actOnIdentity: (slug, action, hostId) => sendIdentityCommand({ t: 'identity_action', slug, action }, hostId),
+    getIdentityFiles: (slug, hostId) => new Promise((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingIdentityFiles.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'identity_files', slug, corrId } : { t: 'identity_files', slug, hostId, corrId });
+    }),
+    updateIdentityFiles: (slug, files, hostId) => sendIdentityCommand({ t: 'identity_update', slug, ...files }, hostId),
+    getIdentityHistory: (slug, hostId) => new Promise((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingIdentityHistory.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'identity_history', slug, corrId } : { t: 'identity_history', slug, hostId, corrId });
+    }),
+    revertIdentity: (slug, sha, hostId) => sendIdentityCommand({ t: 'identity_revert', slug, sha }, hostId),
+    promoteToIdentity: (sessionId) => {
+      const route = routeFor(sessionId);
+      return sendIdentityCommand({ t: 'identity_promote', sessionId: route.sessionId }, route.hostId);
+    },
+    resolveIdentityProposal: (id, approve, edits, hostId) => sendIdentityCommand({ t: 'identity_proposal_resolve', id, approve, ...edits }, hostId),
     // Opt an agent's browser channel in/out (screencast focus rule). Re-subscribe
     // both the previously- and newly-viewing sessions so the daemon starts/stops the
     // screencast accordingly.
@@ -2813,12 +2946,23 @@ export function allTurnNotifications(st: StoreState): { sessionId: string; notif
 export function notificationsSummary(st: StoreState): { total: number; severity: NotifSeverity | null } {
   const severities: NotifSeverity[] = st.systemNotifications.map((n) => n.severity);
   let total = st.systemNotifications.length;
+  let proposals = 0;
+  for (const host of Object.values(st.identitiesByHost)) proposals += host.proposals.length;
+  total += proposals;
+  if (proposals) severities.push('attention');
   for (const id of Object.keys(st.sessions)) {
     const badge = agentBadge({ ...st.sessions[id], manuallyUnread: false });
     total += badge.count;
     if (badge.severity) severities.push(badge.severity);
   }
   return { total, severity: maxSeverity(severities) };
+}
+
+// Identity proposals awaiting review on every host, oldest first.
+export function allIdentityProposals(st: Pick<StoreState, 'identitiesByHost'>): { hostId: string; proposal: IdentityProposal }[] {
+  return Object.entries(st.identitiesByHost)
+    .flatMap(([hostId, entry]) => entry.proposals.map((proposal) => ({ hostId, proposal })))
+    .sort((a, b) => a.proposal.createdAt.localeCompare(b.proposal.createdAt));
 }
 
 // Command routing for a rail agent: its owning host (omitted when local) and

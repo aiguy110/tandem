@@ -172,6 +172,9 @@ var commandLevels = map[string]Level{
 	"get_diff":                  LevelView,
 	"get_messaging_state":       LevelView,
 	"list_agent_links":          LevelView,
+	"list_identities":           LevelView,
+	"identity_files":            LevelView,
+	"identity_history":          LevelView,
 
 	"agent_directory":       LevelMessage,
 	"agent_message_deliver": LevelMessage,
@@ -230,6 +233,14 @@ var commandLevels = map[string]Level{
 	"update_annotation":         LevelOperate,
 	"delete_annotation":         LevelOperate,
 	"clear_annotations":         LevelOperate,
+
+	"identity_create":           LevelAdmin,
+	"identity_register":         LevelAdmin,
+	"identity_action":           LevelAdmin,
+	"identity_update":           LevelAdmin,
+	"identity_revert":           LevelAdmin,
+	"identity_promote":          LevelAdmin,
+	"identity_proposal_resolve": LevelAdmin,
 }
 
 // accessDeniedMarker is part of the error text authorize produces. The

@@ -86,6 +86,7 @@ export function buildCommands(): Command[] {
       },
     },
     { id: 'palette.open', title: 'Command palette', subtitle: 'All commands', run: () => s().setModal('command') },
+    { id: 'identity.new', title: 'New identity…', subtitle: 'Create a standing agent with a charter and memory that persist across sessions', run: () => s().setModal('identity-new') },
     { id: 'nav.goToAgent', title: 'Go to session…', subtitle: 'Jump to an active or past session by name', run: () => s().setModal('resume') },
     { id: 'nav.next', title: 'Next session', subtitle: 'Move down the session rail', run: () => s().nav(1) },
     { id: 'nav.prev', title: 'Previous session', subtitle: 'Move up the session rail', run: () => s().nav(-1) },

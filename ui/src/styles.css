@@ -1358,6 +1358,73 @@ body.dock-resizing .app { transition: none; }
 .cleanup-confirm section { margin-top: 12px; }
 .cleanup-confirm pre { max-height: 22vh; overflow: auto; margin: 6px 0 0; white-space: pre-wrap; }
 .cleanup-confirm .foot { margin-top: 14px; }
+
+/* Standing identities in the sessions rail and their file and review dialogs. */
+.identities-section { border-bottom: 1px solid var(--border); }
+.identities-head {
+  display: flex; align-items: center; gap: 5px; padding: 4px 8px;
+  background: var(--surface-2); border-bottom: 1px solid var(--border);
+}
+.identities-toggle, .identities-icon, .identity-menu-btn {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px;
+  background: transparent; border: 0; border-radius: var(--r-sm); color: var(--text-dim);
+}
+.identities-toggle { flex: 1 1 auto; font: 600 var(--fs-xs) var(--font-mono); text-transform: uppercase; letter-spacing: .04em; }
+.identities-toggle.collapsed .session-host-chevron { transform: rotate(-90deg); }
+.identities-icon, .identity-menu-btn { line-height: 1; font-size: var(--fs-md); }
+.identities-toggle:hover, .identities-icon:hover, .identity-menu-btn:hover { background: var(--surface-3); color: var(--text); }
+.identities-proposals {
+  border: 0; border-radius: 999px; padding: 1px 5px; white-space: nowrap;
+  background: var(--warn-soft); color: var(--warn); font-size: var(--fs-xs);
+}
+.identity-row { position: relative; display: grid; gap: 3px; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+.identity-row:last-child { border-bottom: 0; }
+.identity-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.identity-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); font-weight: 600; }
+.identity-status { padding: 1px 5px; border-radius: 999px; font-size: var(--fs-xs); background: var(--surface-3); color: var(--text-dim); }
+.identity-status-active { background: var(--ok-soft); color: var(--ok); }
+.identity-status-paused { background: var(--warn-soft); color: var(--warn); }
+.identity-menu-btn, .identity-register { flex: none; margin-left: auto; }
+.identity-card, .identity-meta, .identities-empty, .identity-busy, .identity-limit { color: var(--text-faint); font-size: var(--fs-xs); }
+.identity-card, .identity-home { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.identity-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 7px; min-width: 0; }
+.identity-primary { padding: 0; border: 0; background: transparent; color: var(--agent); font-size: inherit; text-decoration: underline; }
+.identity-no-primary { font-style: italic; }
+.identity-over, .identities-error { color: var(--err); }
+.identities-error { overflow-wrap: anywhere; font-size: var(--fs-xs); }
+.identities-body > .identities-error, .identities-body > .identities-empty { padding: 6px 10px; }
+.identities-subhead { padding: 5px 10px; border-top: 1px solid var(--border); color: var(--text-dim); font: 600 var(--fs-xs) var(--font-mono); }
+.identity-register, .identity-tabs button {
+  padding: 3px 6px; border: 1px solid var(--border-strong); border-radius: var(--r-sm);
+  background: var(--surface-2); color: var(--text); font-size: var(--fs-xs);
+}
+.identity-register:disabled, .identity-row button:disabled, .identity-modal button:disabled { opacity: .55; cursor: default; }
+.identity-confirm { display: grid; gap: 6px; padding: 7px; border: 1px solid var(--warn); border-radius: var(--r-sm); font-size: var(--fs-xs); }
+.identity-confirm p { margin: 0; overflow-wrap: anywhere; }
+.identity-confirm-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.identity-modal { display: flex; flex-direction: column; max-height: 84vh; }
+.identity-modal > .automation-header, .identity-modal > .foot { flex: none; }
+.identity-modal .sub { overflow-wrap: anywhere; }
+.identity-form { display: grid; align-content: start; gap: 10px; min-height: 0; overflow: auto; padding: 12px 16px; }
+.identity-form-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; }
+.identity-form label { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--text-dim); font-size: var(--fs-sm); }
+.identity-form input:not([type=checkbox]), .identity-form select, .identity-form textarea {
+  width: 100%; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: var(--r-sm);
+  background: var(--surface-2); color: var(--text); font: var(--fs-sm) var(--font-ui);
+}
+.identity-form textarea { resize: vertical; }
+.identity-form textarea.identity-editor { min-height: 22vh; font-family: var(--font-mono); }
+.identity-form textarea.identity-editor-short { min-height: 12vh; }
+.identity-workspaces { display: flex; flex-wrap: wrap; gap: 4px 10px; max-height: 14vh; overflow: auto; margin: 0; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--text-dim); font-size: var(--fs-sm); }
+.identity-form .identity-check { flex-direction: row; align-items: center; }
+.identity-modal .foot { justify-content: flex-end; }
+.identity-modal .foot span { margin-right: auto; }
+.identity-modal .foot button { flex: none; }
+.identity-tabs { display: flex; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+.identity-tabs button.sel { border-color: var(--agent); color: var(--agent); }
+.identity-commit .adapter-heading { align-items: baseline; color: var(--text-dim); font-size: var(--fs-sm); }
+.identity-commit-subject { min-width: 0; overflow-wrap: anywhere; }
+.identity-commit .identity-confirm { margin-top: 6px; }
 .mcp-state-error { border: 0; background: var(--err-soft); color: var(--err); }
 .mcp-row.mcp-needs_auth { border-left: 2px solid var(--warn); }
 .mcp-error { color: var(--err); }

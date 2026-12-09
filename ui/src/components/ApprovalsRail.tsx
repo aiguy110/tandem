@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { useStore, allApprovals, allBlockedBrowsers, allBrowserInstanceRequests, allSecretRequests, allTakeovers, allTurnNotifications, notificationsSummary } from '../store';
+import { useStore, allApprovals, allBlockedBrowsers, allBrowserInstanceRequests, allIdentityProposals, allSecretRequests, allTakeovers, allTurnNotifications, isLocalHost, notificationsSummary } from '../store';
 import type { BrowserInstanceRequest, NotifSeverity } from '../store';
 import type { BrowserSnapshot } from '../wire';
 import type { SecretRequest } from '../store';
 import { storedToken } from '../ws/client';
 import { PermissionRequestDetails } from './PermissionRequest';
 import { usePresence } from '../transitions';
+import { frontmatterName, hostLabel } from '../identities';
 
 // Green / yellow / red, and the dot + card modifier that render it.
 const SEVERITY_CLASS: Record<NotifSeverity, string> = {
@@ -60,6 +61,9 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
   const actOnSystemNotification = useStore((s) => s.actOnSystemNotification);
   const authorizeMcpServer = useStore((s) => s.authorizeMcpServer);
   const openAdapters = useStore((s) => s.openAdapters);
+  const identityProposals = useStore(allIdentityProposals);
+  const hosts = useStore((s) => s.hosts);
+  const openIdentityModal = useStore((s) => s.openIdentityModal);
 
   const total = summary.total;
   // The panel badge takes the color of its highest-severity item (red > yellow
@@ -146,6 +150,18 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
             </div>
           )}
           {systemActionError?.id === notification.id && <div className="notification-message notification-error">{systemActionError.message}</div>}
+        </div>
+      ))}
+      {identityProposals.map(({ hostId, proposal }) => (
+        <div key={`${hostId}/${proposal.id}`} className="appr notification identity-proposal sev-attention">
+          <div className="who">
+            <span className="dot blocked" /> Identity proposal: {frontmatterName(proposal.identityMd) ?? proposal.slug} from {proposal.proposerName || proposal.proposerSessionId}
+            {!isLocalHost(hostId) && <span className="notification-host-badge">{hostLabel(hosts, hostId)}</span>}
+          </div>
+          <div className="what">{proposal.promote ? 'Promote this session to a standing identity' : 'New standing identity'}</div>
+          <div className="acts">
+            <button className="btn-approve" onClick={() => openIdentityModal('identity-proposal', { hostId, proposalId: proposal.id })}>Review</button>
+          </div>
         </div>
       ))}
       {notifications.map(({ sessionId, notification }) => (

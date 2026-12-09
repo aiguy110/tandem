@@ -762,6 +762,81 @@ export interface CleanupDiskUsage {
   measuredAt: number;
 }
 
+// Standing identities (docs/orchestration.md, "Sessions and identities"). A
+// host lists its registered identities, identity homes on disk that are not
+// registered yet (available), and agent-drafted proposals awaiting review.
+export type IdentityStatus = 'active' | 'paused' | 'archived';
+export type IdentitySessionPolicy = 'per-wake' | 'daily' | 'persistent';
+export type IdentityAction = 'pause' | 'resume' | 'new_session' | 'reset_memory' | 'archive' | 'delete';
+
+export interface IdentityView {
+  slug: string;
+  name: string;
+  card?: string;
+  status: IdentityStatus;
+  home: string;
+  homeRepo: string;
+  ref: string;
+  profile?: string;
+  permissionMode?: string;
+  workspaces: string[];
+  defaultRepo?: string;
+  sessionPolicy: IdentitySessionPolicy;
+  primarySessionId?: string;
+  sessionIds: string[];
+  // RFC3339.
+  lastActivity?: string;
+  linkCount: number;
+  memoryBytes: number;
+  memoryLimit: number;
+  createdAt: string;
+  // identity.md is unreadable or invalid.
+  error?: string;
+}
+
+export interface AvailableIdentity {
+  slug: string;
+  name: string;
+  card?: string;
+  home: string;
+  homeRepo: string;
+  error?: string;
+}
+
+export interface IdentityProposal {
+  id: string;
+  proposerSessionId: string;
+  proposerName: string;
+  promote: boolean;
+  slug: string;
+  // '' = home-base, else a repo's absolute path.
+  home: string;
+  identityMd: string;
+  memoryMd: string;
+  createdAt: string;
+}
+
+export interface IdentityCommit {
+  sha: string;
+  subject: string;
+  at: string;
+}
+
+export interface IdentityCreateInput {
+  slug: string;
+  name: string;
+  card?: string;
+  charter: string;
+  // Repo absolute path; omitted = home-base.
+  home?: string;
+  workspaces?: string[];
+  defaultRepo?: string;
+  profile?: string;
+  permissionMode?: string;
+  sessionPolicy?: IdentitySessionPolicy;
+  memory?: string;
+}
+
 export interface WorkspaceEntry {
   path: string;
   isDir: boolean;
@@ -843,6 +918,16 @@ export type ClientMsg =
   | { t: 'list_cleanup'; idleHours?: number; hostId?: string; corrId?: string }
   | { t: 'cleanup_disk_usage'; path: string; hostId?: string; corrId?: string }
   | { t: 'cleanup_action'; action: 'archive' | 'delete'; sessionId?: string; path?: string; acceptLoss?: string; hostId?: string; corrId?: string }
+  | { t: 'list_identities'; hostId?: string; corrId?: string }
+  | ({ t: 'identity_create'; hostId?: string; corrId?: string } & IdentityCreateInput)
+  | { t: 'identity_register'; home: string; hostId?: string; corrId?: string }
+  | { t: 'identity_action'; slug: string; action: IdentityAction; hostId?: string; corrId?: string }
+  | { t: 'identity_files'; slug: string; hostId?: string; corrId?: string }
+  | { t: 'identity_update'; slug: string; identityMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
+  | { t: 'identity_history'; slug: string; hostId?: string; corrId?: string }
+  | { t: 'identity_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
+  | { t: 'identity_promote'; sessionId: string; hostId?: string; corrId?: string }
+  | { t: 'identity_proposal_resolve'; id: string; approve: boolean; identityMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   | { t: 'merge_back'; sessionId: string; mode: 'merge' | 'pr'; corrId?: string }
   | { t: 'browser_control'; sessionId: string; browserId?: string; action: 'grab' | 'release'; corrId?: string }
   | { t: 'restart_browser'; sessionId: string; browserId?: string; snapshotId?: string; corrId?: string }
@@ -932,7 +1017,7 @@ export type ServerMsg =
   | { t: 'prompt_queue'; sessionId: string; queuedPrompts: QueuedPrompt[] }
   | { t: 'annotations'; sessionId: string; annotations: Annotation[] }
   | { t: 'event'; sessionId: string; seq: number; event: WireEvent }
-  | { t: 'ack'; corrId?: string; sessionId?: string; error?: string; promptId?: string; disposition?: 'started' | 'queued' | 'steered'; position?: number; cleared?: number }
+  | { t: 'ack'; corrId?: string; ok?: boolean; sessionId?: string; error?: string; promptId?: string; disposition?: 'started' | 'queued' | 'steered'; position?: number; cleared?: number }
   | { t: 'spawn_progress'; corrId?: string; phase: string }
   | { t: 'agent_closed'; sessionId: string }
   // A remote host reconnected and dropped these subscriptions; subscribe again.
@@ -958,6 +1043,10 @@ export type ServerMsg =
   | { t: 'diff'; corrId?: string; diff?: WorkspaceDiff; error?: string }
   | { t: 'cleanup_list'; corrId?: string; report?: CleanupReport; error?: string }
   | { t: 'cleanup_disk_usage'; corrId?: string; path?: string; usage?: CleanupDiskUsage; error?: string }
+  // A reply to list_identities (corrId) or a host's own change broadcast (none).
+  | { t: 'identities'; corrId?: string; hostId?: string; identities: IdentityView[]; available: AvailableIdentity[]; proposals: IdentityProposal[] }
+  | { t: 'identity_files'; corrId: string; hostId?: string; slug: string; identityMd: string; memoryMd: string }
+  | { t: 'identity_history'; corrId: string; hostId?: string; slug: string; commits: IdentityCommit[] }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
   // A host's history index changed (sessions imported or purged); an open
   // Resume palette re-lists. A parent relays a child host's with its hostId.

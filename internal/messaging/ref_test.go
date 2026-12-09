@@ -91,8 +91,8 @@ func TestResolveSessionReference(t *testing.T) {
 
 	ok := map[string]Address{
 		"@session:HOSTB/api-worker":   {Host: "hostB", Agent: "bob"},
-		"@SESSION:hostb/API-WORKER":     {Host: "hostB", Agent: "bob"},
-		"session:HOSTB/api-worker":      {Host: "hostB", Agent: "bob"},
+		"@SESSION:hostb/API-WORKER":   {Host: "hostB", Agent: "bob"},
+		"session:HOSTB/api-worker":    {Host: "hostB", Agent: "bob"},
 		"@session:hostB/api-worker":   {Host: "hostB", Agent: "bob"}, // node ID as host
 		"@session:hostB/bob":          {Host: "hostB", Agent: "bob"}, // session ID as agent
 		"@session:hostB/BOB":          {Host: "hostB", Agent: "bob"},

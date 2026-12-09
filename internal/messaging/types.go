@@ -100,8 +100,8 @@ const (
 	ErrInvalid = "invalid_request"
 )
 
-// Address names an agent: the stable federation node ID of its host plus its
-// Tandem session ID. Name is informational.
+// Address names an agent: the stable federation node ID of its host plus a
+// session ID or an "identity:<slug>" endpoint ID. Name is informational.
 type Address struct {
 	Host  string `json:"host"`
 	Agent string `json:"agent"`

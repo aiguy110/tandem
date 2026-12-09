@@ -286,6 +286,58 @@ pruned instead. A delete that would lose work is refused with `work_at_risk` unl
 `loss_changed`, so a confirmation never approves work that appeared after it was shown.
 With a `hostId`, all three are forwarded to that host.
 
+### Standing identities
+
+All identity requests take `corrId` and optional `hostId`. A host-qualified
+request is forwarded to that daemon. The read requests require federation
+`view` access; the mutations require the same access as spawning a session.
+Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
+`{t:'ack', corrId, ok:false, error}`.
+
+| Request `t` | Fields (besides `corrId`, `hostId`) | Result |
+|---|---|---|
+| `list_identities` | — | `identities` roster |
+| `identity_create` | `slug`, `name`, `charter`, optional `card`, `home`, `workspaces`, `defaultRepo`, `profile`, `permissionMode`, `sessionPolicy`, `memory` | Ack |
+| `identity_register` | `home` (absolute directory from `available`) | Ack |
+| `identity_action` | `slug`, `action`: `pause`, `resume`, `new_session`, `reset_memory`, `archive`, or `delete` | Ack |
+| `identity_files` | `slug` | `{t:'identity_files', slug, identityMd, memoryMd}` |
+| `identity_update` | `slug`, `identityMd?`, `memoryMd?` | Ack |
+| `identity_history` | `slug` | `{t:'identity_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |
+| `identity_revert` | `slug`, `sha` | Ack |
+| `identity_promote` | `sessionId` | Ack after prompting the session to draft a proposal |
+| `identity_proposal_resolve` | `id`, `approve`, `identityMd?`, `memoryMd?` | Ack |
+
+An `identities` roster has `identities`, `available`, and `proposals` arrays.
+The daemon also broadcasts the roster without `corrId` when it changes.
+
+```ts
+interface IdentityView {
+  slug: string; name: string; card?: string; status: 'active' | 'paused' | 'archived';
+  home: string; homeRepo: string; ref: string; profile?: string; permissionMode?: string;
+  workspaces: string[]; defaultRepo?: string; sessionPolicy: 'per-wake' | 'daily' | 'persistent';
+  primarySessionId?: string; sessionIds: string[]; lastActivity?: string;
+  linkCount: number; memoryBytes: number; memoryLimit: number; createdAt: string; error?: string;
+}
+interface AvailableIdentity {
+  slug: string; name: string; card?: string; home: string; homeRepo: string; error?: string;
+}
+interface IdentityProposal {
+  id: string; proposerSessionId: string; proposerName: string; promote: boolean;
+  slug: string; home: string; identityMd: string; memoryMd: string; createdAt: string;
+}
+```
+
+Timestamps are RFC 3339. A create or proposal `home` is a repo path; omitted
+or empty selects home-base. A declared `identity.md` appears as available,
+not active, until registered. Archived identities are not in the registered
+roster; re-register their existing home to reactivate them. `new_session`
+waits for the old primary to finish, gives it a bounded memory flush turn,
+and replaces it without removing its worktree. Edits apply to the next
+session; `MEMORY.md` is capped at 12,288 bytes. Revert commits a restoration
+of the home to its state before `sha`, without reverting other repo paths.
+Approving a promotion attaches the proposer session as the identity's
+primary. Only browser operators can approve or deny proposals.
+
 ### `fork_session` (conversation forks and message edits)
 
 `{ t:'fork_session', sessionId, seq?, edit?, blocks? }` starts a new ACP agent on a copy of

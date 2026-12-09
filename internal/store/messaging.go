@@ -253,6 +253,56 @@ func (s *Store) DeleteAgentMsgLink(toSession, fromHost, fromAgent string) (bool,
 	return n > 0, nil
 }
 
+// RevokeAgentMsgEndpoint removes a local endpoint's links (in both directions
+// in this store) and ends conversations and pending deliveries tied to it.
+// It returns the link targets whose views changed.
+func (s *Store) RevokeAgentMsgEndpoint(host, endpoint string, at int64) (map[string]struct{}, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`DELETE FROM agent_msg_links
+WHERE toSession = ? OR (fromHost = ? AND fromAgent = ?) RETURNING toSession`, endpoint, host, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	targets := make(map[string]struct{})
+	for rows.Next() {
+		var target string
+		if err := rows.Scan(&target); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		targets[target] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM agent_msg_link_requests WHERE session = ? OR (peerHost = ? AND peerAgent = ?)`, endpoint, host, endpoint); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE agent_msg_requests SET status = CASE WHEN session = ? THEN 'closed' ELSE 'gone' END, closedAt = ?
+WHERE status = 'open' AND (session = ? OR (toHost = ? AND toAgent = ?))`, endpoint, at, endpoint, host, endpoint); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE agent_msg_obligations SET status = 'closed', closedAt = ?
+WHERE status = 'open' AND (session = ? OR (askerHost = ? AND askerAgent = ?))`, at, endpoint, host, endpoint); err != nil {
+		return nil, err
+	}
+	// Outbox fromSession names the transcript to update, not the endpoint.
+	// Read the sender from the envelope to also catch sends/answers after a rotation.
+	if _, err := tx.Exec(`UPDATE agent_msg_outbox SET status = 'failed', error = 'recipient_gone', updatedAt = ?
+WHERE status = 'pending' AND CASE WHEN json_valid(envelope) THEN json_extract(envelope, '$.from.agent') = ? END`, at, endpoint); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return targets, nil
+}
+
 // AgentMsgInbound records an accepted inbound envelope. It is the dedupe key
 // and the budget ledger (rows with a LinkID count against that link).
 type AgentMsgInbound struct {

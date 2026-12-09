@@ -110,6 +110,9 @@ type Registry struct {
 	// see SetMessaging.
 	messagingMu sync.RWMutex
 	messaging   MessagingHooks
+	// closeHooks run after a session is closed by a user; see OnSessionClosed.
+	// Guarded by messagingMu.
+	closeHooks []func(sessionID string)
 	// restoring holds agents whose startup restore is still in flight, keyed
 	// by session ID. restored is closed once the whole restore pass ends.
 	restoring map[string]restoringAgent
@@ -1249,7 +1252,8 @@ const tandemSessionPreamble = "## Tandem session\n\n" +
 	"agent as `@session:host/name`, e.g. `@session:bifrost/api-worker`) and `messages_request_link` asks a human for access. " +
 	"The `tandem-artifacts` MCP publishes rendered HTML artifacts the user can preview, open, and download, and " +
 	"revises existing ones (`artifact_list`, `artifact_read`, then `artifact_publish` with `artifactId`): " +
-	"call `artifact_docs` before your first `artifact_publish`."
+	"call `artifact_docs` before your first `artifact_publish`. " +
+	"If this is a standing identity session, use `tandem-identities` memory tools (`memory_add`, `memory_patch`, `memory_remove`) to record durable learning."
 
 // firstPrompt prefixes the first real user turn with Tandem-specific guidance,
 // then combines a hand-off transcript with the task the user typed at spawn.
@@ -2946,6 +2950,7 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 		if m := r.messagingHooks(); m != nil {
 			m.SessionClosed(id)
 		}
+		r.runCloseHooks(id)
 		return true, nil
 	}
 	// A worktree can host several agents (a hand-off continues in place), so it
@@ -2979,6 +2984,7 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 	if m := r.messagingHooks(); m != nil {
 		m.SessionClosed(id)
 	}
+	r.runCloseHooks(id)
 	return true, nil
 }
 func (r *Registry) DisposeAll(ctx context.Context) error {

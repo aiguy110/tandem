@@ -99,6 +99,11 @@ func (r *Registry) Fork(ctx context.Context, req ForkRequest) (*session.Session,
 	}
 
 	forked := cloneSpec(spec)
+	if forked.Identity != nil {
+		ident := *forked.Identity
+		ident.Primary = false
+		forked.Identity = &ident
+	}
 	forked.Name, forked.Task, forked.HandoffFrom, forked.HandoffMode = "", "", "", ""
 	name := r.nextName(rec.Name + "-fork")
 	forked.Name = name

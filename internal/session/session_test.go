@@ -800,3 +800,83 @@ func TestHibernateIsNotReportedAsAdapterExit(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+func TestIdentityContextGoesWithFirstPromptAndAfterCompaction(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	log, err := eventlog.New("ident-1", db, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := agentadapter.Spec{Agent: "codex", Identity: &agentadapter.IdentitySpec{Slug: "release", Primary: true, Context: "CHARTER-AND-MEMORY"}}
+	open := func() (*Session, *fakeAdapter) {
+		t.Helper()
+		a := newFake()
+		s, err := New("ident-1", "ident-1", spec, a, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Dispose(context.Background()) })
+		return s, a
+	}
+	carried := func(s *Session, a *fakeAdapter, text string) bool {
+		t.Helper()
+		a.gate <- struct{}{}
+		if _, err := s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: text}}); err != nil {
+			t.Fatal(err)
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for _, p := range a.prompts {
+			if strings.Contains(p, "CHARTER-AND-MEMORY") {
+				a.prompts = nil
+				return true
+			}
+		}
+		a.prompts = nil
+		return false
+	}
+	s, a := open()
+	if !carried(s, a, "first") {
+		t.Fatal("first prompt lacked the identity context")
+	}
+	if carried(s, a, "second") {
+		t.Fatal("identity context was sent twice")
+	}
+	payload, _ := json.Marshal(map[string]any{"kind": "compaction", "id": "c1", "status": "running"})
+	s.append(eventlog.Event{Kind: "compaction", Payload: payload})
+	if carried(s, a, "during compaction") {
+		t.Fatal("an unfinished compaction re-armed the identity context")
+	}
+	payload, _ = json.Marshal(map[string]any{"kind": "compaction", "id": "c1", "status": "done"})
+	s.append(eventlog.Event{Kind: "compaction", Payload: payload})
+	if !carried(s, a, "after compaction") {
+		t.Fatal("prompt after a completed compaction lacked the identity context")
+	}
+	s.Dispose(context.Background())
+
+	restored, ra := open()
+	if carried(restored, ra, "after restore") {
+		t.Fatal("a restored session that already sent the context sent it again")
+	}
+	history, err := log.FullHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range history {
+		if event.Event.Kind == "user_message" && strings.Contains(string(event.Event.Payload), "CHARTER-AND-MEMORY") {
+			t.Fatalf("identity context leaked into the transcript: %s", event.Event.Payload)
+		}
+	}
+
+	spec.Agent = "claude"
+	claude, ca := open()
+	payload, _ = json.Marshal(map[string]any{"kind": "compaction", "id": "c2", "status": "done"})
+	claude.append(eventlog.Event{Kind: "compaction", Payload: payload})
+	if carried(claude, ca, "system prompt agent") {
+		t.Fatal("an agent that takes a system prompt append also got the preamble")
+	}
+}

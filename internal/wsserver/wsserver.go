@@ -28,6 +28,7 @@ import (
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/historyimport"
+	"github.com/aiguy110/tandem/internal/identity"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/registry"
@@ -118,7 +119,8 @@ type Options struct {
 	Federation              Federation
 	// Messaging serves the agent-messaging commands; nil answers them with an
 	// error.
-	Messaging Messaging
+	Messaging  Messaging
+	Identities Identities
 	// MCPAuth serves the MCP server sign-in commands; nil answers them with
 	// an error.
 	MCPAuth MCPAuth
@@ -561,6 +563,13 @@ type clientMessage struct {
 	Listed    *bool                `json:"listed,omitempty"`
 	Paused    *bool                `json:"paused,omitempty"`
 
+	// Identity lifecycle and home files.
+	identity.CreateRequest
+	IdentityMd *string `json:"identityMd,omitempty"`
+	MemoryMd   *string `json:"memoryMd,omitempty"`
+	SHA        string  `json:"sha,omitempty"`
+	Approve    *bool   `json:"approve,omitempty"`
+
 	// ClientTS is the browser's send time (ms since epoch) on corrId-bearing
 	// commands; Diag carries a client_diag report.
 	ClientTS int64       `json:"clientTs,omitempty"`
@@ -685,7 +694,7 @@ func (c *connection) run() {
 			// Answered by the reader itself so the link probe measures the link,
 			// not whatever command happens to be running on this connection.
 			c.handle(m)
-		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent":
+		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent", "identity_action":
 			// Each may take seconds to minutes (download a release, relaunch a
 			// harness, walk a worktree, wait for a parent agent to take a
 			// subagent's result) and nothing later on this connection depends
@@ -1907,6 +1916,10 @@ func (c *connection) handle(m clientMessage) {
 		}
 		c.commandAck(m, sess.ID)
 	case "spawn_agent":
+		if m.Spec.Identity != nil {
+			c.commandError(m, errors.New("identity sessions must be started by the identity service"))
+			return
+		}
 		// The adapter may retain a context derived from spawnCtx, so stop
 		// forwarding reports once the spawn has been acknowledged.
 		var spawnDone atomic.Bool
@@ -2136,6 +2149,10 @@ func (c *connection) handle(m clientMessage) {
 		profiles, recent, _ := c.server.opts.Registry.ListProfiles(m.Project)
 		c.send(withCorr(map[string]any{"t": "profiles", "profiles": profiles, "recent": recent, "project": m.Project}, m.CorrID))
 		c.server.broadcastProfiles("delete_profile")
+	case "list_identities", "identity_files", "identity_history":
+		go c.handleIdentities(m)
+	case "identity_create", "identity_register", "identity_action", "identity_update", "identity_revert", "identity_promote", "identity_proposal_resolve":
+		c.handleIdentities(m)
 	case "list_cleanup":
 		// Inspecting every worktree runs git many times; keep it off the read loop.
 		go c.listCleanup(m)
@@ -2479,6 +2496,9 @@ var asyncForwards = map[string]bool{
 	"list_artifacts":            true,
 	"list_cleanup":              true,
 	"cleanup_disk_usage":        true,
+	"list_identities":           true,
+	"identity_files":            true,
+	"identity_history":          true,
 	"list_artifact_revisions":   true,
 	"get_artifact_revision":     true,
 }
@@ -2574,6 +2594,10 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// routinely takes minutes. A short deadline reports failure for a
 		// restart the child goes on to complete.
 		callTimeout = 10 * time.Minute
+	case "identity_action":
+		if m.Action == "new_session" {
+			callTimeout = 11 * time.Minute
+		}
 	case "subscribe":
 		// The child serves every forwarded subscription on one loopback
 		// socket, one at a time. A resubscribe burst after it restarts queues
@@ -2948,6 +2972,9 @@ func (c *connection) commandAnnotationAck(m clientMessage, sessionID string) {
 }
 func (c *connection) commandError(m clientMessage, err error) {
 	value := map[string]any{"t": "ack", "error": err.Error()}
+	if m.T == "list_identities" || strings.HasPrefix(m.T, "identity_") {
+		value["ok"] = false
+	}
 	if m.SessionID != "" {
 		value["sessionId"] = m.SessionID
 	}

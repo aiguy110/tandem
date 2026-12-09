@@ -39,6 +39,8 @@ import (
 	"github.com/aiguy110/tandem/internal/homebase"
 	"github.com/aiguy110/tandem/internal/hostmetrics"
 	"github.com/aiguy110/tandem/internal/httpserver"
+	"github.com/aiguy110/tandem/internal/identity"
+	"github.com/aiguy110/tandem/internal/identitymcp"
 	"github.com/aiguy110/tandem/internal/languagemodel"
 	"github.com/aiguy110/tandem/internal/mcpauth"
 	"github.com/aiguy110/tandem/internal/messaging"
@@ -440,6 +442,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// Agent messaging reads the registry and federation, and the registry
 	// reports back to it (summaries, session close), so the two are joined
 	// here.
+	identityChanged := make(chan struct{}, 1)
+	scheduleIdentityBroadcast := func() {
+		select {
+		case identityChanged <- struct{}{}:
+		default:
+		}
+	}
 	messagingService, err := messaging.New(messaging.Options{
 		Store: db, Sessions: agents, Federation: federationService, LocalName: federationName, Token: token,
 		OnSummaryChange: func() {
@@ -448,6 +457,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 		},
 		OnLinksChanged: func(sessionID string) {
+			if strings.HasPrefix(sessionID, "identity:") {
+				scheduleIdentityBroadcast()
+			}
 			if h := wsHandler.Load(); h != nil {
 				h.BroadcastAgentLinks(sessionID)
 			}
@@ -462,6 +474,19 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return fmt.Errorf("configure agent messaging: %w", err)
 	}
 	agents.SetMessaging(messagingService)
+	userHome, _ := os.UserHomeDir()
+	identityService := identity.New(identity.Options{
+		Store: db, Sessions: agents, HomeBaseDir: cfg.HomeBaseDir, UserHome: userHome,
+		ProjectRoots: cfg.ProjectRoots, DirScanDepth: cfg.DirScanDepth, Token: token,
+		HostID: messagingService.SelfID, Ref: messagingService.Ref, LinkRevoker: messagingService.RevokeIdentityLinks,
+		OnChange: scheduleIdentityBroadcast,
+		OnSessionClosed: func(sessionID string) {
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastIdentitySessionClosed(sessionID)
+			}
+		},
+	})
+	messagingService.SetIdentities(identityService)
 	artifactRepo, err := artifacts.OpenRepo(filepath.Join(cfg.Home, "artifacts.git"))
 	if err != nil {
 		// Artifacts are optional: the rest of the daemon works without git.
@@ -562,6 +587,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		if strings.HasPrefix(r.URL.Path, artifacts.Path) {
 			artifactService.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, identitymcp.Path) {
+			identityService.ServeHTTP(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, messaging.Path) {
@@ -686,17 +715,28 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slog.Info("ACP fork rebase profile changed", "profile", stored)
 			agentUpdateService.RebaseProfileChanged()
 			return stored, nil
-		}, Federation: federationService, Messaging: messagingService, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
+		}, Federation: federationService, Messaging: messagingService, Identities: identityService, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	wsHandler.Store(handler)
 	defer handler.Close()
 	// Agents restore in the background so the UI is served immediately; a
 	// restoring agent is listed from its durable row and lookups wait for it.
 	// Browser re-attach needs the restored agents, so it follows the restore.
 	adoptedBrowsers := adoptBrowsers(db, driver, stdout)
-	restored, err := agents.StartRestore(ctx, func(string) { handler.BroadcastAgents() })
+	restored, err := agents.StartRestore(ctx, func(string) { scheduleIdentityBroadcast() })
 	if err != nil {
 		return fmt.Errorf("restore agents: %w", err)
 	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-identityChanged:
+				handler.BroadcastIdentities()
+				handler.BroadcastAgents()
+			}
+		}
+	}()
 	agents.StartIdleReaper(ctx, cfg.AgentIdleTimeout)
 	// Link approvals pending at the last shutdown are re-raised against the
 	// restored sessions; timeouts and the outbox resume from the store.

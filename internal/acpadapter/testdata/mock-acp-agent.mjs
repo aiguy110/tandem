@@ -166,6 +166,11 @@ function handle(msg) {
     });
     return;
   }
+  const expectedAppend = process.env.TANDEM_MOCK_EXPECT_SYSTEM_PROMPT;
+  if (expectedAppend !== undefined && ['session/new', 'session/load', 'session/fork'].includes(msg.method) && msg.params?._meta?.systemPrompt?.append !== expectedAppend) {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `expected _meta.systemPrompt.append on ${msg.method}` } });
+    return;
+  }
   if (msg.method === 'session/new') {
     if (process.env.TANDEM_MOCK_EXPECT_MCP === 'true' && msg.params?.mcpServers?.[0]?.name !== 'playwright') {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'expected playwright MCP server on session/new' } });

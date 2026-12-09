@@ -16,6 +16,7 @@ import (
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/controlmcp"
 	"github.com/aiguy110/tandem/internal/daemon"
+	"github.com/aiguy110/tandem/internal/identitymcp"
 	"github.com/aiguy110/tandem/internal/messagesmcp"
 	"github.com/aiguy110/tandem/internal/setup"
 	"github.com/aiguy110/tandem/internal/shellenv"
@@ -49,6 +50,17 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		})
 		if err != nil {
 			fmt.Fprintf(stderr, "run mcp-messages: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	// mcp-identities is the internal stdio bridge for identity proposals and memory.
+	if len(args) == 1 && args[0] == "mcp-identities" {
+		err := identitymcp.Run(context.Background(), os.Stdin, stdout, identitymcp.Config{
+			ControlURL: os.Getenv("TANDEM_CONTROL_URL"), Token: os.Getenv("TANDEM_TOKEN"), SessionID: os.Getenv("TANDEM_AGENT_ID"),
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "run mcp-identities: %v\n", err)
 			return 1
 		}
 		return 0

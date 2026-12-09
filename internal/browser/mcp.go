@@ -57,10 +57,10 @@ type MCPWiring struct {
 }
 
 // BuildMCPServers returns the external Playwright MCP and Tandem's internal
-// control, scripts, messages and artifacts MCP declarations for one agent. A missing Playwright installation is
-// tolerated; tandem-control remains available.
+// control, scripts, messages, artifacts and identities declarations for one
+// agent. A missing Playwright installation is tolerated.
 func BuildMCPServers(w MCPWiring, sessionID, workspaceCWD string) []MCPServer {
-	servers := make([]MCPServer, 0, 3)
+	servers := make([]MCPServer, 0, 6)
 	if w.BrowserEnabled && w.Broker != nil && w.JSRuntime != "" && regularFile(w.PlaywrightCLI) && !w.DirectPlaywright && w.TandemExecutable != "" {
 		servers = append(servers, MCPServer{
 			Name: BrowserMCPName, Command: w.TandemExecutable, Args: []string{"mcp-browser"},
@@ -121,6 +121,14 @@ func BuildMCPServers(w MCPWiring, sessionID, workspaceCWD string) []MCPServer {
 				{Name: "TANDEM_TOKEN", Value: w.Token},
 				{Name: "TANDEM_AGENT_ID", Value: sessionID},
 				{Name: "TANDEM_WORKSPACE_CWD", Value: workspaceCWD},
+			},
+		})
+		servers = append(servers, MCPServer{
+			Name: "tandem-identities", Command: w.TandemExecutable, Args: []string{"mcp-identities"},
+			Env: []MCPEnvVariable{
+				{Name: "TANDEM_CONTROL_URL", Value: w.ControlURL},
+				{Name: "TANDEM_TOKEN", Value: w.Token},
+				{Name: "TANDEM_AGENT_ID", Value: sessionID},
 			},
 		})
 	}

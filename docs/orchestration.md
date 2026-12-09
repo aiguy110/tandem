@@ -1,7 +1,7 @@
 # Proactive orchestration for Tandem
 
-**Status: accepted (2026-12-08), not started.** This supersedes decision D5
-("human-as-conductor") in [`decisions.md`](decisions.md); see D18. D5 deferred a supervisor
+**Status: accepted (2026-12-08); cleanup and identities implemented.** This supersedes
+decision D5 ("human-as-conductor") in [`decisions.md`](decisions.md); see D18. D5 deferred a supervisor
 agent because it "adds magic and failure modes". This design adds one, but only as a client
 of explicit, inspectable substrates: identities, inboxes, triggers, tickets. Those
 substrates are useful without the broker.
@@ -53,14 +53,18 @@ together.
 
 | Part | Lives in | Why |
 |---|---|---|
-| Slug, status, permission level, grants, inbox, timers, standing intents, current session, audit log | daemon SQLite | Runtime state that changes often and is noisy. |
+| Slug, status, grants, inbox, timers, standing intents, current session, audit log | daemon SQLite | Runtime state that changes often and is noisy. |
 | `identity.md` (frontmatter + charter), `MEMORY.md`, `notes/` | **Home directory in git**: `home-base/identities/<slug>/` by default, or `<repo>/.tandem/identities/<slug>/` for a role scoped to one project | Changes can be reviewed and reverted. |
 | Workspaces | The repos it may start sessions in: zero or more, plus a default | The identity works *in* repos but is not one. |
 
 `identity.md` frontmatter is declarative, in the same style as the `@tandem` block on
 scripts ([`scripting-framework.md`](scripting-framework.md)): display name, directory card, launch profile,
-workspaces, default repo, session policy, quiet hours, and wake defaults. Adding the file
-activates nothing. Registration is explicit.
+permission mode, workspaces, default repo, session policy, quiet hours, and wake defaults.
+Adding the file activates nothing. Registration is explicit.
+
+The **permission mode** is the harness permission mode the identity's sessions run with
+(it overrides the launch profile's). It is unrelated to the broker's *observe*, *steer*,
+and *approve* levels below.
 
 ### Working directory
 
@@ -71,11 +75,14 @@ The two arrive separately, so neither depends on the other.
   fixed when the session is spawned, because ACP sets the cwd at `session/new`.
 - The repo is picked from whatever caused the spawn: the ticket's repo, the repo of the
   script that woke the identity, or the message's context. If none applies, the identity's
-  default workspace is used.
-- Tandem injects the charter, the memory snapshot, and any fired standing intents. It
-  uses an appended system prompt where the adapter supports one, and otherwise a preamble
-  on the first turn. Which adapters support the appended system prompt still needs to be
-  checked per adapter.
+  default repo is used, then its first workspace, then its home repo (home-base, or the
+  repo that declares it).
+- Tandem injects the charter and memory snapshot. Claude and omp receive them as an
+  appended system prompt (`_meta.systemPrompt.append` at
+  `session/new`, re-sent on resume; omp through Tandem's fork). Other adapters (codex, pi)
+  get an agent-only preamble on the first turn, re-sent on the first turn after a
+  compaction the adapter reports. A compaction that the adapter does not report can drop
+  the preamble until the next session.
 - Work that spans repos uses worker sessions, one per repo, each spawned in its own worktree.
   A session never changes directory.
 - Skills that should follow an identity everywhere live in the user-global skills
@@ -92,21 +99,32 @@ identity would otherwise diverge on separate branches. Instead, a daemon-run mem
    with the current contents, and the agent must consolidate.
 
 Each session loads a snapshot of the memory once at start, and the snapshot stays fixed
-for the session's lifetime. That keeps the prompt cache stable. Before compaction, or when
-a session rotates, a silent turn is offered the chance to write durable notes through the
-memory tool. Learning loops propose changes only: they are scoped, logged, and approved by
-the user.
+for the session's lifetime. That keeps the prompt cache stable. On rotation,
+the primary gets a turn to save durable notes through the memory tool. A pre-compaction
+flush is not part of the identity rollout. Learning loops propose changes only: they are
+scoped, logged, and approved by the user.
 
 ### Sessions of an identity
 
 An identity has one **primary** session that consumes its inbox: one active worker per
-inbox. It can also have any number of worker sessions. The `session` policy in the
-charter controls rotation:
+inbox. It can also have any number of worker sessions. The primary sends and receives as
+`@identity:`, so links held by or granted to the identity survive rotation; worker sessions
+keep their own `@session:` references.
+
+A message to an identity with no live primary spawns one. Spawns are single-flight per
+identity: messages that arrive while a spawn is in flight wait for that spawn instead of
+starting another, and every sender is still bound by its link's budget. A paused identity
+rejects messages as unavailable until the inbox (step 3) exists.
+
+The `session` policy in the charter controls rotation:
 - `per-wake`: a fresh session for each wake.
 - `daily`: rotate at the first wake each day.
 - `persistent`: rotate only on overflow.
 
-Rotation always runs the memory flush first.
+Rotation first waits until the primary is idle (no running turn, no pending approval,
+nothing queued), then runs the memory flush with a 5-minute cap. A flush that times out or
+fails is recorded in the identity's audit log; the old session is closed anyway, and the
+rotation is never blocked on it. `MEMORY.md` is capped at 12 KiB.
 
 ### Creating and managing identities
 
@@ -114,7 +132,7 @@ Every creation path ends in the same human approval, as with script grants. Agen
 propose; only humans approve.
 
 1. **From scratch.** "New identity" in the spawn palette opens a form: name, charter,
-   home location, workspaces, profile, permission level. The form writes the home files
+   home location, workspaces, profile, permission mode. The form writes the home files
    in a commit and registers the identity.
 2. **Promote a session.** A context-menu action on any session: "Make standing identity…".
    The session drafts its own `identity.md` and `MEMORY.md` from what it has learned. The
@@ -137,8 +155,10 @@ links. Actions:
 - **Edit charter.** Opens the file. The change takes effect at the next session.
 - **Memory history.** Shows the git log of the home directory, with revert.
 - **Reset memory.** Clears memory in a commit, so it can be undone.
-- **Archive.** Stops sessions, revokes the identity's links, disarms its intents, and keeps
-  its files.
+- **Archive.** Stops sessions, revokes links stored on the identity's host, and keeps its
+  files. Remote grants remain with their recipient hosts; see
+  [`agent-messaging.md`](agent-messaging.md). When standing intents are available, archiving
+  also disarms them.
 - **Delete.** Archives, then removes the home directory in a commit.
 
 An identity is owned by one host. Other hosts address it as `@identity:<host>/<slug>`.
@@ -310,8 +330,8 @@ removed. Protocol: [`ws-protocol.md`](ws-protocol.md).
 
 ## Order
 
-1. Stale session and worktree cleanup.
-2. Identities, with references renamed (`@session:`, `@identity:`, `@new-repo-session:`).
+1. Stale session and worktree cleanup — shipped in v0.39.0.
+2. Identities, with references renamed (`@session:`, `@identity:`, `@new-repo-session:`) — shipped in v0.41.0.
 3. Event bus, inboxes, timers, and keyword standing intents. Script wake moves onto the bus.
 4. Tickets, plus the attention queue and briefings.
 5. The broker as an identity, starting at *observe*.
@@ -320,7 +340,7 @@ removed. Protocol: [`ws-protocol.md`](ws-protocol.md).
 
 ## Open questions
 
-- Which adapters support an appended system prompt, for injecting identity context?
+- Which other adapters (beyond Claude and omp) can take an appended system prompt?
 - Ticket ↔ GitHub issue sync: when, and in which direction?
 - Should a semantic intent matcher run locally only, or may it use a hosted model,
   given that event content would leave the host?

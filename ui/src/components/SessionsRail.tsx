@@ -10,6 +10,7 @@ import { addressLabel, addressOf, formatElapsed } from '../messaging';
 import { usesSoftKeyboard } from '../mobile';
 import { dockOrder, dockedBlock, linkGroups, railHost } from '../linkGroups';
 import type { LinkPeer } from '../linkGroups';
+import { IdentitiesSection } from './IdentitiesSection';
 
 // How long after a message is delivered its link still shows the pulse; a row
 // mounted later (host expanded, rail reopened) must not replay an old one.
@@ -50,6 +51,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   const handOffAgent = useStore((s) => s.handOffAgent);
   const forkSession = useStore((s) => s.forkSession);
   const restartHarness = useStore((s) => s.restartHarness);
+  const promoteToIdentity = useStore((s) => s.promoteToIdentity);
 	const openSpawnAtHost = useStore((s) => s.openSpawnAtHost);
 	const openFleetAtHost = useStore((s) => s.openFleetAtHost);
 	const openHostMetrics = useStore((s) => s.openHostMetrics);
@@ -430,6 +432,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
           onDelete={() => void requestDelete(id)}
           onHandOff={() => handOffAgent(id)}
           onFork={() => forkSession(id)}
+          onMakeIdentity={() => promoteToIdentity(id)}
           onRestartHarness={() => restartHarness(id)}
           dragging={draggedBlock.includes(id)}
           dropPosition={dropTarget?.id === id ? (dropTarget.after ? 'after' : 'before') : null}
@@ -481,6 +484,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
           Sessions <span className="count">{rootIds.length}</span>
         </span>
       </div>
+      <IdentitiesSection />
       {pendingSpawns.length > 0 && (
         <section className="session-host-group pending-spawns" aria-label="Starting sessions">
           {pendingSpawns.map((p) => (
@@ -861,6 +865,7 @@ function SessionRow({
   onDelete,
   onHandOff,
   onFork,
+  onMakeIdentity,
   onRestartHarness,
   dragging,
   dropPosition,
@@ -887,6 +892,8 @@ function SessionRow({
   onHandOff: () => void;
   onFork: () => Promise<{ error?: string }>;
   onRestartHarness: () => Promise<{ error?: string }>;
+  // Asks the session to draft a standing identity from what it has learned.
+  onMakeIdentity: () => Promise<{ error?: string }>;
   dragging: boolean;
   dropPosition: 'before' | 'after' | null;
   dismissContextMenuToken: number;
@@ -905,6 +912,7 @@ function SessionRow({
   const [forking, setForking] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
   const [sendingToParent, setSendingToParent] = useState(false);
+  const [promoting, setPromoting] = useState(false);
   const subagentSendToParent = useStore((s) => s.subagentSendToParent);
   const [pendingContextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [pendingDetails, setDetails] = useState<{ x: number; y: number } | null>(null);
@@ -1006,7 +1014,7 @@ function SessionRow({
     // edge. The dimensions intentionally include a little room for borders and
     // the menu's opening animation.
     const width = 190;
-    const height = 230;
+    const height = 260;
     setContextMenu({
       x: Math.max(8, Math.min(origin.x, window.innerWidth - width - 8)),
       y: Math.max(8, Math.min(origin.y, window.innerHeight - height - 8)),
@@ -1280,6 +1288,16 @@ function SessionRow({
             </button>
             <button type="button" role="menuitem" onClick={() => { onHandOff(); setContextMenu(null); }}>
               Hand off…
+            </button>
+            <button type="button" role="menuitem" disabled={promoting} title="Ask this session to draft a standing identity (charter and memory) for your review" onClick={() => {
+              setPromoting(true);
+              setActionError('');
+              void onMakeIdentity().then((result) => {
+                if (result.error) setActionError(result.error);
+                else setContextMenu(null);
+              }).finally(() => setPromoting(false));
+            }}>
+              {promoting ? 'Asking…' : 'Make standing identity…'}
             </button>
             {agent.adapter === 'acp' && agent.asideSupport !== false && (
               <button type="button" role="menuitem" disabled={forking} title="New session with this conversation, sharing the same workspace" onClick={() => {

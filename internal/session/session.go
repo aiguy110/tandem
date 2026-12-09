@@ -49,14 +49,17 @@ type Session struct {
 	// note for an agent an `@new-repo-session:` reference just spawned; the prompt
 	// that mentions it consumes the note.
 	spawnedMentions map[string]string
-	active          int
-	adapterUsers    int
-	controlMode     string
-	adapterEpoch    uint64
-	disposeOnce     sync.Once
-	disposeErr      error
-	disposed        bool
-	done            chan struct{}
+	// identityNoteArmed means the next prompt carries the identity context
+	// as an agent-only preamble (see identity_note.go).
+	identityNoteArmed bool
+	active            int
+	adapterUsers      int
+	controlMode       string
+	adapterEpoch      uint64
+	disposeOnce       sync.Once
+	disposeErr        error
+	disposed          bool
+	done              chan struct{}
 	// lastActivity is when the session last appended an event or started a
 	// turn; the registry hibernates agents that stay idle past a threshold.
 	lastActivity time.Time
@@ -189,6 +192,7 @@ func NewWithStatus(id, name string, spec agentadapter.Spec, adapter agentadapter
 		binder.BindEventSink(s.append)
 	}
 	s.adapterEpoch = 1
+	s.restoreIdentityNote()
 	go s.pump(adapter, 1, nil)
 	s.restoreRateLimit()
 	return s, nil
@@ -451,6 +455,11 @@ func (s *Session) append(ev eventlog.Event) (eventlog.LoggedEvent, error) {
 			case "permission_request":
 				s.status = Blocked
 				s.approvals[wire.ReqID] = agentadapter.Approval{ReqID: wire.ReqID, ToolCallID: wire.ToolCallID, Title: wire.Title, Options: wire.Options}
+			case "compaction":
+				if completedCompaction(wire.Status) && agentadapter.IdentityPreamble(s.Spec) != "" && !s.identityNoteArmed {
+					s.identityNoteArmed = true
+					slog.Info("identity context re-armed after compaction", "session_id", s.ID)
+				}
 			}
 			s.mu.Unlock()
 		}
@@ -713,6 +722,10 @@ func (s *Session) EnqueuePrompt(ctx context.Context, blocks []agentadapter.Promp
 // the transcript when the prompt starts instead of the usual user_message when
 // ev is non-nil. ev receives the prompt's disposition ("queued" or "started").
 func (s *Session) EnqueuePromptWithEvent(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event) (PromptReceipt, error) {
+	return s.enqueuePrompt(ctx, blocks, ev, false)
+}
+
+func (s *Session) enqueuePrompt(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event, idleOnly bool) (PromptReceipt, error) {
 	if s.ControlMode() != "transcript" {
 		return PromptReceipt{}, errors.New("agent session is controlled by the terminal")
 	}
@@ -725,6 +738,10 @@ func (s *Session) EnqueuePromptWithEvent(ctx context.Context, blocks []agentadap
 		done:         make(chan promptResult, 1),
 	}
 	s.promptMu.Lock()
+	if idleOnly && !s.idleForRotationLocked() {
+		s.promptMu.Unlock()
+		return PromptReceipt{}, ErrNotIdleForRotation
+	}
 	if s.handoffSnapshotting {
 		s.promptMu.Unlock()
 		return PromptReceipt{}, errors.New("agent hand-off snapshot is in progress")
@@ -902,6 +919,7 @@ func (s *Session) executePrompt(ctx context.Context, blocks []agentadapter.Promp
 	if override == nil {
 		outbound = s.withSessionMentionNote(outbound)
 	}
+	outbound = s.withIdentityNote(outbound)
 	stopReason, err := adapter.Prompt(ctx, outbound)
 	s.mu.RLock()
 	replaced := epoch != s.adapterEpoch

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -40,6 +41,29 @@ func (s *Service) unwatch(sessionID string) {
 	}
 }
 
+// sessionObligations includes the identity endpoint's open asks for its
+// current primary, as well as asks addressed to the session itself.
+func (s *Service) sessionObligations(sessionID string) ([]store.AgentMsgObligation, error) {
+	obs, err := s.st.OpenAgentMsgObligations(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if ep := s.endpointOf(sessionID); ep != sessionID {
+		more, err := s.st.OpenAgentMsgObligations(ep)
+		if err != nil {
+			return nil, err
+		}
+		if len(obs) == 0 {
+			return more, nil
+		}
+		if len(more) != 0 {
+			obs = append(obs, more...)
+			sort.SliceStable(obs, func(i, j int) bool { return obs[i].CreatedAt < obs[j].CreatedAt })
+		}
+	}
+	return obs, nil
+}
+
 // onTurnEnd implements the reply-reminder rule. When a turn ends with an
 // inbound ask still open the agent gets one reminder prompt; if the turn that
 // reminder starts also ends with the ask open, the host declines on the
@@ -48,7 +72,7 @@ func (s *Service) onTurnEnd(sess *session.Session, end session.TurnEnd) {
 	lock := s.lockFor(sess.ID)
 	lock.Lock()
 	defer lock.Unlock()
-	obs, err := s.st.OpenAgentMsgObligations(sess.ID)
+	obs, err := s.sessionObligations(sess.ID)
 	if err != nil {
 		slog.Error("agent obligation scan failed", "session_id", sess.ID, "error", err)
 		return
@@ -142,7 +166,9 @@ func (s *Service) expireObligations(now time.Time) {
 
 // SessionClosed is called after a user closes a session (not at daemon
 // shutdown). Asks it had not answered are reported to their askers with
-// recipient_gone, and its own pending requests are dropped.
+// recipient_gone, and its own pending requests are dropped. An identity's
+// links, obligations and requests belong to its endpoint, not to an
+// individual primary, and intentionally survive this cleanup.
 func (s *Service) SessionClosed(sessionID string) {
 	log := slog.With("session_id", sessionID)
 	s.unwatch(sessionID)

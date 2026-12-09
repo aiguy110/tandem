@@ -739,6 +739,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
         updatedAt INTEGER NOT NULL
       );`, "federation_host_names table"},
 		{agentMessagingSchema, "agent messaging tables"},
+		{identitySchema, "identity tables"},
 	} {
 		if _, err := db.Exec(migration.sql); err != nil && !isDuplicateColumn(err) {
 			db.Close()
@@ -819,9 +820,14 @@ func (s *Store) UpsertSession(a Session) error {
 	defer tx.Rollback()
 	// A conflicting row keeps its name: callers re-persist records loaded at
 	// restore for spec changes, and must not revert a later rename.
+	// Retain identity membership if a session update began before the user
+	// promoted it. Promotion is the only operation that can attach it.
 	if _, err = tx.Exec(`INSERT INTO sessions (id, name, nameSource, spec, cwd, externalSessionId, status, createdAt, closedAt)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET spec=excluded.spec, cwd=excluded.cwd,
+ON CONFLICT(id) DO UPDATE SET spec=CASE
+  WHEN json_extract(sessions.spec, '$.identity') IS NOT NULL
+  THEN json_set(excluded.spec, '$.identity', json_extract(sessions.spec, '$.identity'))
+  ELSE excluded.spec END, cwd=excluded.cwd,
 externalSessionId=excluded.externalSessionId, status=excluded.status, closedAt=excluded.closedAt`,
 		a.ID, a.Name, a.NameSource, compactSpec.String(), a.CWD, a.ExternalSessionID, a.Status, a.CreatedAt, a.ClosedAt); err != nil {
 		return err
