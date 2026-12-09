@@ -486,6 +486,7 @@ type ClientMsg =
   | { t: 'new_repo_session_targets'; hostId?: string }                         // → { t:'new_repo_session_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@new-repo-session:` reference may name (agent-messaging.md)
   | { t: 'spawn_new_repo_session'; repo: string; profile?: string; name?: string } // spawn for an `@new-repo-session:` reference by slug → { t:'new_repo_session_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
   | { t: 'rename_agent'; sessionId: string; name: string }                // display name only; stable id/worktree unchanged
+  | { t: 'generate_agent_name'; sessionId: string }                     // rename to an auto-title model slug of the latest prompt; acked once applied (may take minutes on a cold local model)
   | { t: 'reorder_session'; sessionId: string; targetSessionId: string; after: boolean } // move within the owning host's rail order; `agents` arrays are sent in that order, new sessions first
   | { t: 'get_spawn_options'; agent: string; profile?: string; acpArgs?: string[]; cwd: string }
   | { t: 'close_agent'; sessionId: string; force?: boolean }             // teardown: keep branch, drop checkout

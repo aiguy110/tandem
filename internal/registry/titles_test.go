@@ -164,6 +164,35 @@ func TestRefreshSuggestionAcceptAndDismiss(t *testing.T) {
 	}
 }
 
+func TestGenerateNameUsesLatestPrompt(t *testing.T) {
+	r, db, f, titler, _ := titled(t, 0, "dark-mode-toggle")
+	s, err := r.Spawn(context.Background(), existing(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.GenerateName(context.Background(), s.ID); err == nil {
+		t.Fatal("generated a name without a prompt")
+	}
+	if err := r.Rename(s.ID, "mine"); err != nil {
+		t.Fatal(err)
+	}
+	promptAndWait(t, f, s, "first topic")
+	promptAndWait(t, f, s, "add a dark mode toggle")
+	name, err := r.GenerateName(context.Background(), s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "dark-mode-toggle" || s.DisplayName() != name {
+		t.Fatalf("name=%q display=%q", name, s.DisplayName())
+	}
+	if got := titler.prompts[len(titler.prompts)-1]; got != "add a dark mode toggle" {
+		t.Fatalf("titled from %q", got)
+	}
+	if rec, err := db.Session(s.ID); err != nil || rec.Name != name || rec.NameSource != store.NameModel {
+		t.Fatalf("persisted %+v err=%v", rec, err)
+	}
+}
+
 func TestHandoffName(t *testing.T) {
 	tests := []struct {
 		name, source, agent, want, wantSource string

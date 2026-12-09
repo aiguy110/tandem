@@ -48,6 +48,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   const reportClientDiag = useStore((s) => s.reportClientDiag);
   const renameAgent = useStore((s) => s.renameAgent);
   const resolveNameSuggestion = useStore((s) => s.resolveNameSuggestion);
+  const generateAgentName = useStore((s) => s.generateAgentName);
   const handOffAgent = useStore((s) => s.handOffAgent);
   const forkSession = useStore((s) => s.forkSession);
   const restartHarness = useStore((s) => s.restartHarness);
@@ -429,6 +430,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
           onMarkUnread={() => markAgentUnread(id)}
           onRename={(name) => renameAgent(id, name)}
           onResolveSuggestion={(accept) => resolveNameSuggestion(id, accept)}
+          onGenerateName={() => generateAgentName(id)}
           onDelete={() => void requestDelete(id)}
           onHandOff={() => handOffAgent(id)}
           onFork={() => forkSession(id)}
@@ -866,6 +868,7 @@ function SessionRow({
   onHandOff,
   onFork,
   onMakeIdentity,
+  onGenerateName,
   onRestartHarness,
   dragging,
   dropPosition,
@@ -894,6 +897,8 @@ function SessionRow({
   onRestartHarness: () => Promise<{ error?: string }>;
   // Asks the session to draft a standing identity from what it has learned.
   onMakeIdentity: () => Promise<{ error?: string }>;
+  // Renames the session to a title generated from its latest prompt.
+  onGenerateName: () => Promise<{ error?: string }>;
   dragging: boolean;
   dropPosition: 'before' | 'after' | null;
   dismissContextMenuToken: number;
@@ -913,6 +918,7 @@ function SessionRow({
   const [unlinking, setUnlinking] = useState(false);
   const [sendingToParent, setSendingToParent] = useState(false);
   const [promoting, setPromoting] = useState(false);
+  const [generatingName, setGeneratingName] = useState(false);
   const subagentSendToParent = useStore((s) => s.subagentSendToParent);
   const [pendingContextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [pendingDetails, setDetails] = useState<{ x: number; y: number } | null>(null);
@@ -1262,7 +1268,7 @@ function SessionRow({
           onClick={(event) => event.stopPropagation()}
         >
           <button type="button" role="menuitem" onClick={() => { onMarkUnread(); setContextMenu(null); }}>
-            Mark as unread
+            <MenuIcon glyph="●" />Mark as unread
           </button>
           {child && agent.subagent?.canSendToParent && (
             <button
@@ -1279,15 +1285,25 @@ function SessionRow({
                 }).finally(() => setSendingToParent(false));
               }}
             >
-              {sendingToParent ? 'Sending to parent…' : 'Send result to parent'}
+              <MenuIcon glyph="↰" />{sendingToParent ? 'Sending to parent…' : 'Send result to parent'}
             </button>
           )}
           {!child && <>
+            <button type="button" role="menuitem" disabled={generatingName} title="Name this session from its latest prompt" onClick={() => {
+              setGeneratingName(true);
+              setActionError('');
+              void onGenerateName().then((result) => {
+                if (result.error) setActionError(result.error);
+                else setContextMenu(null);
+              }).finally(() => setGeneratingName(false));
+            }}>
+              <MenuIcon glyph="✦" />{generatingName ? 'Generating name…' : 'Generate name'}
+            </button>
             <button type="button" role="menuitem" onClick={() => { beginRename(); setContextMenu(null); }}>
-              Edit name
+              <MenuIcon glyph="✎" />Edit name
             </button>
             <button type="button" role="menuitem" onClick={() => { onHandOff(); setContextMenu(null); }}>
-              Hand off…
+              <MenuIcon glyph="⇥" />Hand off…
             </button>
             <button type="button" role="menuitem" disabled={promoting} title="Ask this session to draft a standing identity (charter and memory) for your review" onClick={() => {
               setPromoting(true);
@@ -1297,7 +1313,7 @@ function SessionRow({
                 else setContextMenu(null);
               }).finally(() => setPromoting(false));
             }}>
-              {promoting ? 'Asking…' : 'Make standing identity…'}
+              <MenuIcon glyph="◉" />{promoting ? 'Asking…' : 'Make standing identity…'}
             </button>
             {agent.adapter === 'acp' && agent.asideSupport !== false && (
               <button type="button" role="menuitem" disabled={forking} title="New session with this conversation, sharing the same workspace" onClick={() => {
@@ -1308,7 +1324,7 @@ function SessionRow({
                   else setContextMenu(null);
                 }).finally(() => setForking(false));
               }}>
-                {forking ? 'Forking…' : 'Fork'}
+                <MenuIcon glyph="⑂" />{forking ? 'Forking…' : 'Fork'}
               </button>
             )}
             <button
@@ -1325,7 +1341,7 @@ function SessionRow({
                 }).finally(() => setRestartingHarness(false));
               }}
             >
-              {restartingHarness ? 'Restarting harness…' : agent.build?.outdated ? 'Restart on current build' : 'Restart harness'}
+              <MenuIcon glyph="↻" />{restartingHarness ? 'Restarting harness…' : agent.build?.outdated ? 'Restart on current build' : 'Restart harness'}
             </button>
             {link && (
               <button type="button" role="menuitem" disabled={unlinking} title="Remove every messaging link to and from this session" onClick={() => {
@@ -1336,16 +1352,16 @@ function SessionRow({
                   else setContextMenu(null);
                 }).finally(() => setUnlinking(false));
               }}>
-                {unlinking ? 'Unlinking…' : 'Unlink'}
+                <MenuIcon glyph="⊘" />{unlinking ? 'Unlinking…' : 'Unlink'}
               </button>
             )}
           </>}
           <button type="button" role="menuitem" onClick={() => openDetails(contextMenu)}>
-            View details
+            <MenuIcon glyph="ⓘ" />View details
           </button>
           {!child && (
             <button type="button" className="danger" role="menuitem" onClick={() => { onDelete(); setContextMenu(null); }}>
-              Delete
+              <MenuIcon glyph="🗑" />Delete
             </button>
           )}
         </div>
@@ -1354,6 +1370,12 @@ function SessionRow({
       {actionError && <div className="session-rename-error">{actionError}</div>}
     </div>
   );
+}
+
+// A fixed-width leading glyph, so menu labels align; hidden from the item's
+// accessible name.
+function MenuIcon({ glyph }: { glyph: string }) {
+  return <span className="menu-icon" aria-hidden="true">{glyph}</span>;
 }
 
 type SubagentFold = {

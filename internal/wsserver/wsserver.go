@@ -75,6 +75,7 @@ type Backend interface {
 	ForgetProfile(string, string) error
 	Rename(string, string) error
 	ResolveNameSuggestion(sessionID string, accept bool) error
+	GenerateName(ctx context.Context, sessionID string) (string, error)
 	MarkRead(string, int64) (bool, error)
 	Reorder(string, string, bool) error
 	ListAnnotations(string) ([]store.Annotation, error)
@@ -694,11 +695,12 @@ func (c *connection) run() {
 			// Answered by the reader itself so the link probe measures the link,
 			// not whatever command happens to be running on this connection.
 			c.handle(m)
-		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent", "identity_action":
+		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent", "identity_action", "generate_agent_name":
 			// Each may take seconds to minutes (download a release, relaunch a
 			// harness, walk a worktree, wait for a parent agent to take a
-			// subagent's result) and nothing later on this connection depends
-			// on its completion, so it must not hold up the command queue.
+			// subagent's result, start the local title model) and nothing later
+			// on this connection depends on its completion, so it must not hold
+			// up the command queue.
 			go c.handle(m)
 		default:
 			c.enqueueCommand(m)
@@ -2083,6 +2085,16 @@ func (c *connection) handle(m clientMessage) {
 		}
 		c.server.broadcastAgents()
 		c.commandAck(m, m.SessionID)
+	case "generate_agent_name":
+		if _, ok := c.requireSession(m); !ok {
+			return
+		}
+		if _, err := c.server.opts.Registry.GenerateName(c.ctx, m.SessionID); err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.server.broadcastAgents()
+		c.commandAck(m, m.SessionID)
 	case "mark_session_read":
 		changed, err := c.server.opts.Registry.MarkRead(m.SessionID, m.Seq)
 		if err != nil {
@@ -2588,11 +2600,12 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// download and verify a release, so they get the same budget rather
 		// than reporting a timeout for work the child goes on to finish.
 		callTimeout = 10 * time.Minute
-	case "restart_harness":
+	case "restart_harness", "generate_agent_name":
 		// A restart onto a changed managed distribution may build a fork from
 		// source and install it before the replacement process starts, which
-		// routinely takes minutes. A short deadline reports failure for a
-		// restart the child goes on to complete.
+		// routinely takes minutes; a generated name may first start the local
+		// title model. A short deadline reports failure for work the child
+		// goes on to complete.
 		callTimeout = 10 * time.Minute
 	case "identity_action":
 		if m.Action == "new_session" {

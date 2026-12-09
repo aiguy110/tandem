@@ -213,6 +213,7 @@ var commandLevels = map[string]Level{
 	"reorder_session":           LevelOperate,
 	"rename_agent":              LevelOperate,
 	"resolve_name_suggestion":   LevelOperate,
+	"generate_agent_name":       LevelOperate,
 	"mark_session_read":         LevelView,
 	"set_audio_enabled":         LevelOperate,
 	"set_audio_focus":           LevelOperate,

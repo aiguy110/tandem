@@ -563,6 +563,8 @@ export interface StoreState {
   renameProfile: (id: string, name: string, project?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
   renameAgent: (sessionId: string, name: string) => Promise<AckResult>;
   resolveNameSuggestion: (sessionId: string, accept: boolean) => Promise<AckResult>;
+  // Renames the session to a title generated from its latest prompt.
+  generateAgentName: (sessionId: string) => Promise<AckResult>;
   renameHost: (hostId: string, name: string) => Promise<AckResult>;
   deleteProfile: (id: string, project?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
   // Drops a profile from one repo's recency list; the profile itself survives.
@@ -2507,6 +2509,15 @@ export const useStore = create<StoreState>((set, get, api) => {
           resolve(result);
         });
         client.send({ t: 'resolve_name_suggestion', sessionId, accept, corrId });
+      }),
+    generateAgentName: (sessionId) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, (result) => {
+          if (!result.error) get().refreshAgents();
+          resolve(result);
+        });
+        client.send({ t: 'generate_agent_name', sessionId, corrId });
       }),
     // The daemon broadcasts the renamed host list to every browser.
     renameHost: (hostId, name) =>

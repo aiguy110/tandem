@@ -457,6 +457,7 @@ func (b *testBackend) SubagentSendToParent(_ context.Context, id, text string) (
 }
 func (*testBackend) Rename(string, string) error              { return nil }
 func (*testBackend) ResolveNameSuggestion(string, bool) error { return nil }
+func (*testBackend) GenerateName(context.Context, string) (string, error) { return "", nil }
 func (*testBackend) MarkRead(string, int64) (bool, error)     { return false, nil }
 func (*testBackend) Reorder(string, string, bool) error       { return nil }
 func (b *testBackend) SetMode(ctx context.Context, id, mode string) error {

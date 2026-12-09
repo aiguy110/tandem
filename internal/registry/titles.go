@@ -203,6 +203,81 @@ func (r *Registry) cwd(id string) string {
 	return r.cwds[id]
 }
 
+// GenerateName titles a session on request from its latest prompt and renames
+// it to the result. The name counts as model-chosen, so later refreshes may
+// still suggest replacing it.
+func (r *Registry) GenerateName(ctx context.Context, sessionID string) (string, error) {
+	s := r.Get(sessionID)
+	if s == nil {
+		return "", errors.New("no such agent")
+	}
+	r.titles.mu.Lock()
+	titler, st := r.titles.titler, r.titles.sessions[sessionID]
+	switch {
+	case titler == nil:
+		r.titles.mu.Unlock()
+		return "", errors.New("automatic session titles are disabled (autoTitle in config.yml)")
+	case st == nil:
+		r.titles.mu.Unlock()
+		return "", errors.New("this session cannot be named automatically")
+	case st.pending:
+		r.titles.mu.Unlock()
+		return "", errors.New("a name is already being generated for this session")
+	}
+	st.pending = true
+	r.titles.mu.Unlock()
+	release := func() {
+		r.titles.mu.Lock()
+		st.pending = false
+		r.titles.mu.Unlock()
+	}
+
+	latest, ok, err := s.Log.LatestOfKind("user_message")
+	if err != nil {
+		release()
+		return "", fmt.Errorf("read latest prompt: %w", err)
+	}
+	var msg struct {
+		Text string `json:"text"`
+	}
+	if ok {
+		_ = json.Unmarshal(latest.Event.Payload, &msg)
+	}
+	if strings.TrimSpace(msg.Text) == "" {
+		release()
+		return "", errors.New("this session has no prompt to name it from yet")
+	}
+	project := autotitle.Project(s.Spec.Workspace.Repo, r.cwd(sessionID))
+	ctx, cancel := context.WithTimeout(ctx, titleTimeout)
+	defer cancel()
+	started := time.Now()
+	slog.Info("generating session name", "session_id", sessionID, "prompt_seq", latest.Seq)
+	slug, err := titler.Title(ctx, project, msg.Text)
+	if err != nil {
+		release()
+		slog.Warn("generate session name failed", "session_id", sessionID, "elapsed", time.Since(started), "error", err)
+		return "", err
+	}
+	name := r.uniqueName(sessionID, slug)
+
+	r.titles.mu.Lock()
+	st.pending = false
+	if err := r.store.SetSessionName(sessionID, name, store.NameModel); err != nil {
+		r.titles.mu.Unlock()
+		return "", err
+	}
+	from := s.DisplayName()
+	s.SetDisplayName(name)
+	st.source, st.suggestion = store.NameModel, ""
+	onChanged := r.titles.onChanged
+	r.titles.mu.Unlock()
+	slog.Info("generated session name", "session_id", sessionID, "from", from, "name", name, "elapsed", time.Since(started))
+	if onChanged != nil {
+		onChanged()
+	}
+	return name, nil
+}
+
 // nameInfo returns a live session's name provenance and pending suggestion.
 func (r *Registry) nameInfo(id string) (source, suggestion string) {
 	r.titles.mu.Lock()

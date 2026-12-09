@@ -426,6 +426,11 @@ body.dock-resizing .app { transition: none; }
   display: block; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--r-sm);
   background: transparent; color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left;
 }
+.session-context-menu .menu-icon {
+  display: inline-block; width: 1.25em; margin-right: 6px; text-align: center;
+  color: var(--text-dim); font-variant-emoji: text;
+}
+.session-context-menu button.danger .menu-icon { color: inherit; }
 .session-context-menu button:hover { background: var(--surface-2); }
 .session-context-menu button.danger { color: var(--err); }
 .session-context-menu button.danger:hover { background: var(--err-soft); }
