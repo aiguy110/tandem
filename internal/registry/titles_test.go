@@ -193,6 +193,38 @@ func TestGenerateNameUsesLatestPrompt(t *testing.T) {
 	}
 }
 
+func TestGenerateNameSkipsTextlessPrompts(t *testing.T) {
+	r, _, f, titler, _ := titled(t, 0, "dark-mode-toggle")
+	s, err := r.Spawn(context.Background(), existing(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Rename(s.ID, "mine"); err != nil {
+		t.Fatal(err)
+	}
+	promptAndWait(t, f, s, "add a dark mode toggle")
+	f.mu.Lock()
+	a := f.adapters[s.ID]
+	f.mu.Unlock()
+	go func() { a.gate <- struct{}{} }()
+	quote := []agentadapter.PromptBlock{{Type: "quote", RefSeq: 1, Role: "assistant", Quote: "I can build it.", Comment: "please"}}
+	if _, err := s.Prompt(context.Background(), quote); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); s.ActiveTurn(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("turn did not finish")
+		}
+	}
+	name, err := r.GenerateName(context.Background(), s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "dark-mode-toggle" || titler.prompts[len(titler.prompts)-1] != "add a dark mode toggle" {
+		t.Fatalf("name=%q titled from %q", name, titler.prompts[len(titler.prompts)-1])
+	}
+}
+
 func TestHandoffName(t *testing.T) {
 	tests := []struct {
 		name, source, agent, want, wantSource string
