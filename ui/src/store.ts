@@ -1723,6 +1723,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         });
         if (!msg.partial) fullHistoryRequested.delete(msg.sessionId);
         else if (get().focusedId === msg.sessionId) ensureFullHistory(msg.sessionId);
+        if (get().focusedId === msg.sessionId && userIsLooking()) acknowledgeViewedTurn(msg.sessionId);
         syncAudioFocus();
         return;
       }
@@ -1770,17 +1771,18 @@ export const useStore = create<StoreState>((set, get, api) => {
             }
             next.audioReadyRevision++;
           }
-          // Raise at most one completed-turn notification for each background
-          // agent. Only live events create these browser-local notifications;
-          // snapshot replay never resurrects ones the user has already read.
+          // Only live events create cards, and sub-agents never create them.
           // The focused thread is already visible, so it does not need a card.
-          const severity = turnNotificationSeverity(prevStatus, next.status);
-          if (severity && st.focusedId !== sessionId && seq > a.readSeq) {
-            next.turnNotifications = [{ seq, createdAt: Date.now(), severity }];
-          } else if (severity && st.focusedId === sessionId && userIsLooking()) {
-            // The user watched this turn finish here, so other UIs should not
-            // keep notifying about it.
-            queueMicrotask(() => markSessionRead(sessionId, seq));
+          if (!next.parentId) {
+            const severity = turnNotificationSeverity(prevStatus, next.status);
+            if (severity && st.focusedId !== sessionId && seq > a.readSeq) {
+              next.turnNotifications = [{ seq, createdAt: Date.now(), severity }];
+            } else if (st.focusedId === sessionId && userIsLooking() && (event.kind === 'error'
+              || (event.kind === 'status' && (event.status === 'idle' || event.status === 'error')))) {
+              // A fleet summary can report the new status before its live
+              // event arrives. Still acknowledge the turn on the owning host.
+              queueMicrotask(() => markSessionRead(sessionId, seq));
+            }
           }
           const sessions = { ...st.sessions, [sessionId]: next };
           const order = st.order.includes(sessionId) ? st.order : [sessionId, ...st.order];
@@ -1999,9 +2001,15 @@ export const useStore = create<StoreState>((set, get, api) => {
             client.send({ t: 'list_agents' });
           }
         };
+        const acknowledgeFocusedTurn = () => {
+          const id = get().focusedId;
+          if (id && userIsLooking()) acknowledgeViewedTurn(id);
+        };
         document.addEventListener('visibilitychange', refreshVisibleAgents);
         document.addEventListener('visibilitychange', syncAudioFocus);
+        document.addEventListener('visibilitychange', acknowledgeFocusedTurn);
         window.addEventListener('focus', refreshVisibleAgents);
+        window.addEventListener('focus', acknowledgeFocusedTurn);
         setInterval(refreshVisibleAgents, GIT_REFRESH_INTERVAL_MS);
         // A frozen (screen-off) page's WS can silently die with the client
         // unaware — refreshVisibleAgents above only re-fetches state on a
@@ -2036,15 +2044,12 @@ export const useStore = create<StoreState>((set, get, api) => {
       set((st) => {
         const agent = st.sessions[id];
         const pane = st.panesBySession[id] ?? 'chat';
-        if (!agent || agent.turnNotifications.length === 0 && !agent.manuallyUnread) return { focusedId: id, pane };
-        return { focusedId: id, pane, sessions: { ...st.sessions, [id]: { ...agent, turnNotifications: [], manuallyUnread: false } } };
+        if (!agent?.manuallyUnread) return { focusedId: id, pane };
+        return { focusedId: id, pane, sessions: { ...st.sessions, [id]: { ...agent, manuallyUnread: false } } };
       });
-      const focused = get().sessions[id];
-      if (focused) {
+      if (get().sessions[id]) {
         saveFocusedSession(id);
-        // Only a finished turn is something other UIs may be notifying about;
-        // the readSeq guard keeps this to one send per turn.
-        if (focused.status !== 'working') markSessionRead(id, focused.lastSeq);
+        acknowledgeViewedTurn(id);
       }
       syncAudioFocus();
       if (previous && previous !== id && previousHadPty) subscribeAgent(previous);
@@ -2896,6 +2901,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         return { focusedId: next };
       });
       const next = get().focusedId;
+      if (next) acknowledgeViewedTurn(next);
       if (previous && previous !== next && previousHadPty) subscribeAgent(previous);
       if (next && wantsPty(next)) replayPtyFor(next);
       syncAudioFocus();
@@ -3026,11 +3032,20 @@ function userIsLooking(): boolean {
   return typeof document === 'undefined' || (document.visibilityState === 'visible' && document.hasFocus());
 }
 
+function acknowledgeViewedTurn(sessionId: string): void {
+  const agent = useStore.getState().sessions[sessionId];
+  if (!agent) return;
+  // A queued turn can already be running when an earlier turn's card is
+  // opened. Send that card's marker without marking the new turn read.
+  const seq = agent.status === 'working' ? agent.turnNotifications[0]?.seq : agent.lastSeq;
+  if (seq != null) markSessionRead(sessionId, seq);
+}
+
 // Publishes "seen through seq" to the daemon, which relays it in agent
 // summaries to every other UI and federation parent. Skips no-op sends.
 function markSessionRead(sessionId: string, seq: number): void {
   const agent = useStore.getState().sessions[sessionId];
-  if (!agent || seq < 1 || seq <= agent.readSeq) return;
+  if (!agent || agent.parentId || seq < 1 || seq <= agent.readSeq) return;
   useStore.setState((st) => {
     const a = st.sessions[sessionId];
     if (!a || seq <= a.readSeq) return st;
@@ -3044,7 +3059,9 @@ function mergeSummary(prev: SessionView | undefined, s: SessionSummary): Session
   const readSeq = Math.max(base.readSeq, s.readSeq ?? 0);
   // A turn acknowledged in another UI (another browser, or a federation
   // child/parent) is no longer unread here either.
-  const turnNotifications = readSeq > base.readSeq ? base.turnNotifications.filter((n) => n.seq > readSeq) : base.turnNotifications;
+  const turnNotifications = s.parentId
+    ? []
+    : readSeq > base.readSeq ? base.turnNotifications.filter((n) => n.seq > readSeq) : base.turnNotifications;
   return { ...base, name: s.name, agent: s.agent, hostId: s.hostId, hostName: s.hostName, profile: s.profile, workspace: s.workspace, status: s.status, controlMode: s.controlMode, adapter: s.adapter, canHandoff: s.canHandoff, waitingOn: s.waitingOn ?? [], openAsks: s.openAsks ?? 0, unlisted: s.unlisted, linkedFrom: s.linkedFrom, parentId: s.parentId, subagent: s.subagent, build: s.build, readSeq, turnNotifications };
 }
 
