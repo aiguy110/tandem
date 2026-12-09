@@ -414,7 +414,8 @@ func (s *Service) HandleAction(ctx context.Context, id, action string) (string, 
 		locked, err := s.opts.Install(ctx, s.opts.Config, agent, u.LatestVersion, s.opts.Log)
 		if err != nil {
 			slog.Error("ACP adapter update failed", "agent", agent, "from_version", u.CurrentVersion, "to_version", u.LatestVersion, "error", err)
-			s.opts.Center.Upsert(notifications.Notification{ID: id, Severity: "failure", Title: agent + " ACP update failed", Message: err.Error(), Actions: []notifications.Action{{ID: "install", Label: "Retry", Primary: true}}})
+			s.opts.Center.Upsert(notifications.Notification{ID: id, Severity: "failure", Title: agent + " ACP update failed", Message: err.Error(),
+				Actions: []notifications.Action{{ID: "install", Label: "Retry", Primary: true}, {ID: "dismiss", Label: "Later"}}})
 			return "", err
 		}
 		s.mu.Lock()
