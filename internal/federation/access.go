@@ -193,6 +193,7 @@ var commandLevels = map[string]Level{
 	"enter_terminal":            LevelOperate,
 	"leave_terminal":            LevelOperate,
 	"shell_open":                LevelOperate,
+	"auth_terminal":             LevelOperate,
 	"shell_input":               LevelOperate,
 	"shell_resize":              LevelOperate,
 	"shell_close":               LevelOperate,

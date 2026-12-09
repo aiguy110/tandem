@@ -184,7 +184,9 @@ export type SessionEvent =
   | { kind: 'terminal_output'; termId: string; chunk: string; truncated: boolean }
   | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: { optionId: string; name: string }[] }
   | { kind: 'status'; status: SessionStatus }
-  | { kind: 'error'; message: string }
+  // authRequired: the agent rejected the prompt for missing credentials;
+  // authMethods lists its terminal sign-in methods (auth_terminal).
+  | { kind: 'error'; message: string; authRequired?: boolean; authMethods?: AuthMethod[] }
   // An HTTP MCP server was withheld from this session because it needs a
   // sign-in Tandem does not hold yet (docs/mcp-auth.md).
   | { kind: 'mcp_auth_required'; server: string; serverKey: string }
@@ -989,6 +991,8 @@ export type ClientMsg =
   | { t: 'enter_terminal'; sessionId: string; interrupt?: boolean; corrId?: string }
   | { t: 'leave_terminal'; sessionId: string; corrId?: string }
   | { t: 'shell_open'; sessionId: string; cols: number; rows: number; corrId?: string }
+  // Run the agent's terminal sign-in method in the Terminal tab (ACP auth).
+  | { t: 'auth_terminal'; sessionId: string; methodId: string; cols: number; rows: number; corrId?: string }
   | { t: 'shell_input'; sessionId: string; bytesB64: string; corrId?: string }
   | { t: 'shell_resize'; sessionId: string; cols: number; rows: number; corrId?: string }
   | { t: 'shell_close'; sessionId: string; corrId?: string }

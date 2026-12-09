@@ -492,9 +492,11 @@ type clientMessage struct {
 	IncludeQueue bool `json:"includeQueue,omitempty"`
 	// IdleHours (list_cleanup) is how long an open session must be idle to be
 	// listed; AcceptLoss (cleanup_action) is the loss digest the user confirmed.
-	IdleHours         float64                   `json:"idleHours,omitempty"`
-	AcceptLoss        string                    `json:"acceptLoss,omitempty"`
-	OptionID          string                    `json:"optionId"`
+	IdleHours  float64 `json:"idleHours,omitempty"`
+	AcceptLoss string  `json:"acceptLoss,omitempty"`
+	OptionID   string  `json:"optionId"`
+	// MethodID names an ACP terminal sign-in method (auth_terminal).
+	MethodID          string                    `json:"methodId,omitempty"`
 	ModeID            string                    `json:"modeId"`
 	ConfigID          string                    `json:"configId"`
 	Value             any                       `json:"value"`
@@ -2618,7 +2620,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// download and verify a release, so they get the same budget rather
 		// than reporting a timeout for work the child goes on to finish.
 		callTimeout = 10 * time.Minute
-	case "restart_harness", "generate_agent_name":
+	case "restart_harness", "generate_agent_name", "auth_terminal":
 		// A restart onto a changed managed distribution may build a fork from
 		// source and install it before the replacement process starts, which
 		// routinely takes minutes; a generated name may first start the local
