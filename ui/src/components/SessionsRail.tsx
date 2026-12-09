@@ -253,7 +253,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
       const previewMs = Math.round(performance.now() - startedAt);
       // A shared worktree always warrants the dialog: the user needs to be told
       // the checkout is staying behind, and who is still in it.
-      if (!preview.notGitRepo && !preview.uncommitted && !preview.unmerged && !preview.cohabitants?.length) {
+      if (!preview.notGitRepo && !preview.uncommitted && !preview.unmerged && !preview.cohabitants?.length && !preview.leftoverModules?.length) {
         captureRemovalTops(id);
         const result = await closeAgent(id, false, true);
         const totalMs = Math.round(performance.now() - startedAt);
@@ -603,6 +603,15 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
                       {submodule.uncommitted && <><p>Uncommitted changes will be discarded if you deinitialize this submodule.</p><pre>{submodule.uncommitted}</pre></>}
                       {submodule.untracked && <><p>Untracked files will be discarded if you deinitialize this submodule.</p><pre>{submodule.untracked}</pre></>}
                       {submodule.localCommits && <><p>Local-only commits should be pushed or saved on a named branch before deletion.</p><pre>{submodule.localCommits}</pre></>}
+                      {submodule.stashes && <><p>Stashes are deleted with the worktree.</p><pre>{submodule.stashes}</pre></>}
+                    </section>
+                  ))}
+                  {confirmation.preview.leftoverModules?.map((mod) => (
+                    <section key={`leftover:${mod.name}`}>
+                      <strong>Deinitialized submodule: {mod.name}</strong>
+                      <p>No longer checked out, but its repository inside this worktree still holds commits on no remote or stashes. Deleting the worktree deletes them.</p>
+                      {mod.localCommits && <pre>{mod.localCommits}</pre>}
+                      {mod.stashes && <pre>{mod.stashes}</pre>}
                     </section>
                   ))}
                   {deinitSubmodules && (

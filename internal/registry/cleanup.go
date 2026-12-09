@@ -384,9 +384,12 @@ func lossSummary(in *workspace.Inspection) string {
 		parts = append(parts, fmt.Sprintf("%d commit(s) neither merged nor pushed", in.AtRiskCount))
 	}
 	for _, s := range in.Submodules {
-		if s.Uncommitted != "" || s.Untracked != "" || s.LocalCommits != "" {
+		if s.HasWork() {
 			parts = append(parts, "unsaved work in submodule "+s.Path)
 		}
+	}
+	for _, l := range in.LeftoverModules {
+		parts = append(parts, "commits on no remote or stashes in deinitialized submodule "+l.Name)
 	}
 	return "removing this worktree would lose " + strings.Join(parts, ", ") + "; confirm the listed loss to proceed"
 }

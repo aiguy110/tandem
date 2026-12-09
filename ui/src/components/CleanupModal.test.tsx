@@ -67,6 +67,19 @@ it('archives a session removing its worktree unless asked to keep it', async () 
   await waitFor(() => expect(action).toHaveBeenCalledWith('archive', { sessionId: 'b' }, undefined, undefined));
 });
 
+it('keeping worktrees, bulk archives every idle session, including ones with unsaved work', async () => {
+  const lossySession: CleanupItem = { ...lossy, id: 'session:l', kind: 'session', sessionId: 'l', name: 'lossy-one' };
+  const { action } = mount([lossySession, busySession, clean('c1')]);
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Remove worktrees/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Archive 1 session…' }));
+  expect(screen.queryByText(/NOT included/)).toBeNull();
+  expect(screen.queryByText(/\/wt\/repo/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Archive 1 session' }));
+  expect(await screen.findByText('Done: archived 1 of 1.')).toBeTruthy();
+  expect(action).toHaveBeenCalledTimes(1);
+  expect(action).toHaveBeenCalledWith('archive', { sessionId: 'l' }, undefined, undefined);
+});
+
 const clean = (name: string): CleanupItem => ({
   id: `worktree:/wt/repo/${name}`, kind: 'worktree', path: `/wt/repo/${name}`, repo: '/repo', managed: true,
   git: { branch: `tandem/${name}`, targetRef: 'master', merged: true, unpushedCount: 0, atRiskCount: 0 },
