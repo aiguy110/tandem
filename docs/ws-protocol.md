@@ -309,6 +309,8 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 
 An `identities` roster has `identities`, `available`, and `proposals` arrays.
 The daemon also broadcasts the roster without `corrId` when it changes.
+`inboxPending` counts accepted messages not yet processed, including in-flight work;
+`inboxFailed` counts messages that could not be processed. An omitted count is zero.
 
 ```ts
 interface IdentityView {
@@ -317,6 +319,7 @@ interface IdentityView {
   workspaces: string[]; defaultRepo?: string; sessionPolicy: 'per-wake' | 'daily' | 'persistent';
   primarySessionId?: string; sessionIds: string[]; lastActivity?: string;
   linkCount: number; memoryBytes: number; memoryLimit: number; createdAt: string; error?: string;
+  inboxPending?: number; inboxFailed?: number;
 }
 interface AvailableIdentity {
   slug: string; name: string; card?: string; home: string; homeRepo: string; error?: string;

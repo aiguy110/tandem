@@ -14,11 +14,11 @@ const CONFIRM: Partial<Record<IdentityAction, { label: string; text: (identity: 
   },
   archive: {
     label: 'Archive',
-    text: (identity) => `Archive ${identity.name}? Its live sessions are closed (worktrees are kept), its messaging links are revoked, and its files stay on disk. Registering its home again restores it.`,
+    text: (identity) => `Archive ${identity.name}? Its live sessions close (worktrees are kept), its unfinished inbox messages are discarded, and its links on this host are revoked. Its files stay on disk so it can be registered again.`,
   },
   delete: {
     label: 'Delete',
-    text: (identity) => `Delete ${identity.name}? Its sessions are closed, its links revoked, and its home directory ${identity.home} is removed in a commit (recoverable from git history), then it is forgotten.`,
+    text: (identity) => `Delete ${identity.name}? Its sessions close, its unfinished inbox messages are discarded, its links on this host are revoked, and its home directory ${identity.home} is removed in a commit (recoverable from git history).`,
   },
 };
 
@@ -167,6 +167,8 @@ function IdentityRow({ hostId, identity, showHost }: { hostId: string; identity:
         : <span className="identity-no-primary">{identity.primarySessionId ? identity.primarySessionId : 'no live session'}</span>}
       <span>{relativeTime(identity.lastActivity)}</span>
       <span title="Messaging links">{identity.linkCount} {identity.linkCount === 1 ? 'link' : 'links'}</span>
+      {!!identity.inboxPending && <span title="Inbox messages not yet processed">{identity.inboxPending} queued</span>}
+      {!!identity.inboxFailed && <span className="identity-over" title="Inbox messages that could not be processed">{identity.inboxFailed} failed</span>}
       <span className={overLimit ? 'identity-over' : undefined} title={`MEMORY.md: ${identity.memoryBytes} of ${identity.memoryLimit} bytes`}>{formatBytes(identity.memoryBytes)}/{formatBytes(identity.memoryLimit)}</span>
     </div>
     {identity.error && <div className="identities-error">{identity.error}</div>}

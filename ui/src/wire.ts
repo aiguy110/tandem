@@ -787,6 +787,8 @@ export interface IdentityView {
   // RFC3339.
   lastActivity?: string;
   linkCount: number;
+  inboxPending?: number;
+  inboxFailed?: number;
   memoryBytes: number;
   memoryLimit: number;
   createdAt: string;

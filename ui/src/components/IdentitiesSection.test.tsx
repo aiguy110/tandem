@@ -44,13 +44,15 @@ it('lists identities and available homes, routes actions to their owner, and sho
   render(<IdentitiesSection />);
   const list = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'list_identities');
   expect(list).toEqual({ t: 'list_identities', hostId: owner, corrId: expect.any(String) });
-  act(() => __testApplyServerMsg({ t: 'identities', corrId: list?.corrId, identities: [identity], available: [], proposals: [] }));
+  act(() => __testApplyServerMsg({ t: 'identities', corrId: list?.corrId, identities: [{ ...identity, inboxPending: 3, inboxFailed: 1 }], available: [], proposals: [] }));
   const section = within(screen.getByRole('region', { name: 'Identities' }));
   expect(section.getByText('Local Release')).toBeTruthy();
   expect(section.getByText('Release Captain')).toBeTruthy();
   expect(section.getAllByText('active')).toHaveLength(2);
   expect(section.getAllByText('2 links')).toHaveLength(2);
   expect(section.getAllByText('512 B/12 KB')).toHaveLength(2);
+  expect(section.getByText('3 queued')).toBeTruthy();
+  expect(section.getByText('1 failed')).toBeTruthy();
   expect(section.getByText('1 proposal')).toBeTruthy();
   expect(section.getByText('Available')).toBeTruthy();
   expect(section.getByText('Issue Triage')).toBeTruthy();

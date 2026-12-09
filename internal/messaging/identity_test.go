@@ -3,6 +3,7 @@ package messaging
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -10,7 +11,9 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/inbox"
 	"github.com/aiguy110/tandem/internal/session"
+	"github.com/aiguy110/tandem/internal/store"
 )
 
 const (
@@ -21,14 +24,26 @@ const (
 
 type fakeIdentities struct {
 	mu       sync.Mutex
+	host     *testHost
 	sessions *testSessions
 	endpoint IdentityEndpoint
 	start    func() *session.Session // invoked when WakePrimary finds no live primary
 }
 
 func setupIdentity(h *testHost) *fakeIdentities {
-	ids := &fakeIdentities{sessions: h.sessions, endpoint: IdentityEndpoint{
-		Slug: identityTestSlug, Name: "Release Manager", Card: "Coordinates releases", Status: "active",
+	h.t.Helper()
+	row, err := h.db.Identity(identityTestSlug)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if row == nil {
+		row = &store.Identity{Slug: identityTestSlug, Home: "/work/identity", Status: "active"}
+		if err := h.db.UpsertIdentity(*row); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	ids := &fakeIdentities{host: h, sessions: h.sessions, endpoint: IdentityEndpoint{
+		Slug: row.Slug, Name: "Release Manager", Card: "Coordinates releases", Status: row.Status,
 	}}
 	h.svc.SetIdentities(ids)
 	return ids
@@ -79,12 +94,39 @@ func (f *fakeIdentities) status(status string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.endpoint.Status = status
+	if err := f.host.db.SetIdentityStatus(f.endpoint.Slug, status); err != nil {
+		f.host.t.Fatal(err)
+	}
 }
 
 func (f *fakeIdentities) onStart(start func() *session.Session) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.start = start
+}
+
+func startMessageInbox(h *testHost) (*inbox.Service, func()) {
+	h.t.Helper()
+	runner := inbox.New(inbox.Options{Store: h.db, Consume: h.svc.ConsumeIdentityMessage})
+	h.svc.SetInboxWake(runner.Wake)
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := func() {
+		cancel()
+		runner.Wait()
+	}
+	h.t.Cleanup(stop)
+	if err := runner.Start(ctx); err != nil {
+		h.t.Fatal(err)
+	}
+	return runner, stop
+}
+
+func waitIdentityInboxEmpty(h *testHost) {
+	h.t.Helper()
+	eventually(h.t, "identity inbox to finish all turns", func() bool {
+		counts, err := h.db.IdentityInboxCounts()
+		return err == nil && counts[identityTestSlug].Pending == 0 && counts[identityTestSlug].Failed == 0
+	})
 }
 
 func TestIdentityReference(t *testing.T) {
@@ -104,16 +146,15 @@ func TestIdentityDeliveryKeepsLinkAndBudgetAcrossRotation(t *testing.T) {
 	h := newTestHost(t, "local", hostOpts{})
 	sender, _ := h.addSession("sender", "Sender")
 	ids := setupIdentity(h)
-	starts := 0
-	var firstAdapter *fakeAdapter
+	started := make(chan *fakeAdapter, 1)
 	ids.onStart(func() *session.Session {
-		starts++
+		// The inbox, rather than Send, wakes a primary after admission.
 		p, a := h.addSession("primary-one", "First primary")
-		firstAdapter = a
+		started <- a
 		return p
 	})
-	if _, err := h.svc.Send(ctx, sender.ID, identityTestRef, "unlinked message", ""); rejectionCode(err) != ErrNoLink || starts != 0 {
-		t.Fatalf("unlinked message: starts = %d, err = %v", starts, err)
+	if _, err := h.svc.Send(ctx, sender.ID, identityTestRef, "unlinked message", ""); rejectionCode(err) != ErrNoLink {
+		t.Fatalf("unlinked message: %v", err)
 	}
 	from := h.addr(sender.ID)
 	if err := h.svc.SetLink(identityTestID, LinkInput{From: from, BudgetPerHour: 2}); err != nil {
@@ -124,8 +165,15 @@ func TestIdentityDeliveryKeepsLinkAndBudgetAcrossRotation(t *testing.T) {
 		t.Fatalf("idle identity directory entries = %+v, err = %v", entries, err)
 	}
 	res, err := h.svc.Send(ctx, sender.ID, identityTestRef, "hello first primary", "")
-	if err != nil || res.Ref != identityTestRef || starts != 1 {
-		t.Fatalf("first delivery = %+v, starts = %d, err = %v", res, starts, err)
+	if err != nil || res.Ref != identityTestRef || res.Status != StatusQueued || h.sessions.Get("primary-one") != nil {
+		t.Fatalf("first admission = %+v, err = %v", res, err)
+	}
+	startMessageInbox(h)
+	var firstAdapter *fakeAdapter
+	select {
+	case firstAdapter = <-started:
+	case <-time.After(time.Second):
+		t.Fatal("inbox did not wake the primary")
 	}
 	eventually(t, "first primary to receive its message", func() bool {
 		return strings.Contains(strings.Join(firstAdapter.promptTexts(), "\n"), "hello first primary")
@@ -134,6 +182,8 @@ func TestIdentityDeliveryKeepsLinkAndBudgetAcrossRotation(t *testing.T) {
 	if err != nil || len(first.Links) != 1 || first.Links[0].To != identityTestID || first.Links[0].UsedLastHour != 1 {
 		t.Fatalf("first primary's link view = %+v, err = %v", first, err)
 	}
+	firstAdapter.release()
+	waitIdentityInboxEmpty(h)
 
 	h.closeSession("primary-one")
 	p2, a2 := h.addSession("primary-two", "Second primary")
@@ -144,6 +194,8 @@ func TestIdentityDeliveryKeepsLinkAndBudgetAcrossRotation(t *testing.T) {
 	eventually(t, "replacement primary to receive its message", func() bool {
 		return strings.Contains(strings.Join(a2.promptTexts(), "\n"), "hello replacement")
 	})
+	a2.release()
+	waitIdentityInboxEmpty(h)
 	second, err := h.svc.Links(p2.ID)
 	if err != nil || len(second.Links) != 1 || second.Links[0].ID != first.Links[0].ID || second.Links[0].UsedLastHour != 2 {
 		t.Fatalf("replacement's link view = %+v, err = %v", second, err)
@@ -153,64 +205,42 @@ func TestIdentityDeliveryKeepsLinkAndBudgetAcrossRotation(t *testing.T) {
 	}
 }
 
-type observedIdentityWakes struct {
-	*fakeIdentities
-	waking chan struct{}
-}
-
-func (f observedIdentityWakes) WakePrimary(ctx context.Context, slug string) (*session.Session, error) {
-	f.waking <- struct{}{}
-	return f.fakeIdentities.WakePrimary(ctx, slug)
-}
-
-func TestConcurrentIdentityDeliveriesRespectLinkBudgetDuringWake(t *testing.T) {
+func TestConcurrentIdentityAdmissionsShareLinkBudgetAndDedupe(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHost(t, "local", hostOpts{})
 	sender, _ := h.addSession("sender", "Sender")
-	primary, _ := h.addSession("primary", "Primary")
-	ids := setupIdentity(h)
-	release := make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(release) })
-	starts := 0
-	ids.onStart(func() *session.Session {
-		starts++
-		<-release
-		return primary
-	})
-	waking := make(chan struct{}, 2)
-	h.svc.SetIdentities(observedIdentityWakes{fakeIdentities: ids, waking: waking})
+	setupIdentity(h)
 	from := h.addr(sender.ID)
-	if err := h.svc.SetLink(identityTestID, LinkInput{From: from, BudgetPerHour: 1}); err != nil {
+	if err := h.svc.SetLink(identityTestID, LinkInput{From: from, BudgetPerHour: 2}); err != nil {
 		t.Fatal(err)
 	}
 
-	results := make(chan Result, 2)
-	var deliveries sync.WaitGroup
-	defer func() {
-		unblock()
-		deliveries.Wait()
-	}()
-	for _, id := range []string{"first", "second"} {
-		deliveries.Add(1)
-		go func() {
-			defer deliveries.Done()
-			results <- h.svc.Deliver(ctx, "", Envelope{
-				ID: id, Kind: KindSend, From: from, To: Address{Host: h.id, Agent: identityTestID}, Body: id,
-			})
-		}()
-		select {
-		case <-waking:
-		case <-time.After(time.Second):
-			t.Fatal("concurrent message was prevented from joining the wake")
+	race := func(first, second string) (Result, Result) {
+		results := make(chan Result, 2)
+		start := make(chan struct{})
+		for _, id := range []string{first, second} {
+			go func() {
+				<-start
+				results <- h.svc.Deliver(ctx, "", Envelope{
+					ID: id, Kind: KindSend, From: from, To: Address{Host: h.id, Agent: identityTestID}, Body: id,
+				})
+			}()
 		}
+		close(start)
+		return <-results, <-results
 	}
-	unblock()
-	r1, r2 := <-results, <-results
-	if !r1.OK() {
-		r1, r2 = r2, r1
+	if a, b := race("same", "same"); a.Status != StatusQueued || b.Status != StatusQueued {
+		t.Fatalf("duplicate deliveries did not both return queued: %+v, %+v", a, b)
 	}
-	if !r1.OK() || r2.Error != ErrBudgetExceeded || starts != 1 {
-		t.Fatalf("expected one accepted delivery during one wake: got %+v, %+v, starts=%d", r1, r2, starts)
+	a, b := race("first", "second")
+	if !a.OK() {
+		a, b = b, a
+	}
+	if a.Status != StatusQueued || b.Error != ErrBudgetExceeded {
+		t.Fatalf("only one distinct delivery should fit the remaining budget: %+v, %+v", a, b)
+	}
+	if counts, err := h.db.IdentityInboxCounts(); err != nil || counts[identityTestSlug] != (store.IdentityInboxSummary{Pending: 2}) {
+		t.Fatalf("inbox after concurrent admissions: counts=%+v, err=%v", counts, err)
 	}
 }
 
@@ -238,8 +268,8 @@ func TestFederatedIdentityLinkApprovalUsesStableEndpoint(t *testing.T) {
 	if err != nil || len(view.Links) != 1 || !view.Links[0].From.Same(Address{Host: to.id, Agent: identityTestID}) {
 		t.Fatalf("approved reciprocal link = %+v, err = %v", view.Links, err)
 	}
-	if _, err := from.svc.Send(ctx, sender.ID, identityTestRef, "hello over the approved link", ""); err != nil {
-		t.Fatal(err)
+	if res, err := from.svc.Send(ctx, sender.ID, identityTestRef, "hello over the approved link", ""); err != nil || res.Status != StatusQueued {
+		t.Fatalf("send over the approved link = %+v, err = %v", res, err)
 	}
 	if err := to.svc.DeleteLink(primary.ID, from.addr(sender.ID)); err != nil {
 		t.Fatal(err)
@@ -249,11 +279,11 @@ func TestFederatedIdentityLinkApprovalUsesStableEndpoint(t *testing.T) {
 	}
 }
 
-func TestPausedAndUnknownIdentityRejectDelivery(t *testing.T) {
+func TestPausedIdentityAcceptsUntilResumedAndArchivedRejects(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHost(t, "local", hostOpts{})
 	sender, _ := h.addSession("sender", "Sender")
-	primary, _ := h.addSession("primary", "Primary")
+	primary, adapter := h.addSession("primary", "Primary")
 	ids := setupIdentity(h)
 	ids.primary(primary)
 	h.link(h.addr(sender.ID), primary.ID)
@@ -262,16 +292,81 @@ func TestPausedAndUnknownIdentityRejectDelivery(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Status != "paused" {
 		t.Fatalf("paused identity directory entries = %+v, err = %v", entries, err)
 	}
-	_, err = h.svc.Send(ctx, sender.ID, identityTestRef, "do not deliver this", "")
-	var rejected *Rejection
-	if !errors.As(err, &rejected) || rejected.Code != ErrRecipientUnavailable || rejected.Message != "identity is paused" {
-		t.Fatalf("paused send: %v", err)
+	runner, _ := startMessageInbox(h)
+	res, err := h.svc.Send(ctx, sender.ID, identityTestRef, "deliver this after resume", "")
+	if err != nil || res.Status != StatusQueued {
+		t.Fatalf("paused send = %+v, err = %v", res, err)
 	}
+	if counts, err := h.db.IdentityInboxCounts(); err != nil || counts[identityTestSlug] != (store.IdentityInboxSummary{Pending: 1}) || len(adapter.promptTexts()) != 0 {
+		t.Fatalf("paused inbox: counts=%+v, prompts=%v, err=%v", counts, adapter.promptTexts(), err)
+	}
+	ids.status("active")
+	runner.Wake()
+	eventually(t, "resumed inbox prompt", func() bool {
+		return strings.Contains(strings.Join(adapter.promptTexts(), "\n"), "deliver this after resume")
+	})
+	adapter.release()
+	waitIdentityInboxEmpty(h)
 	ids.status("archived")
 	// The raw endpoint bypasses directory resolution; the receiver must
 	// still reject it, even if a stale caller knows the former endpoint ID.
 	if _, err := h.svc.Send(ctx, sender.ID, "local~"+identityTestID, "not registered", ""); rejectionCode(err) != ErrRecipientGone {
 		t.Fatalf("archived send: %v", err)
+	}
+	if _, err := h.svc.Send(ctx, sender.ID, "local~identity:unknown", "never registered", ""); rejectionCode(err) != ErrRecipientGone {
+		t.Fatalf("unknown identity send: %v", err)
+	}
+}
+
+func TestIdentityInboxReplaysInterruptedTurnAndDedupeSurvivesRestart(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "identity.db")
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	h := newTestHost(t, "local", hostOpts{db: db})
+	ids := setupIdentity(h)
+	first, firstAdapter := h.addSession("first-primary", "First primary")
+	ids.primary(first)
+	from := Address{Host: h.id, Agent: "sender"}
+	h.link(from, identityTestID)
+	env := Envelope{ID: "persisted", Kind: KindSend, From: from, To: Address{Host: h.id, Agent: identityTestID}, Body: "after restart"}
+	if ack := h.svc.Deliver(ctx, "", env); ack.Status != StatusQueued {
+		t.Fatalf("initial acknowledgement: %+v", ack)
+	}
+	_, stop := startMessageInbox(h)
+	eventually(t, "first delivery before daemon interruption", func() bool {
+		return strings.Contains(strings.Join(firstAdapter.promptTexts(), "\n"), "after restart")
+	})
+	stop()
+	eventually(t, "old prompt to stop", first.IdleForRotation)
+	h.closeSession(first.ID)
+	h.svc.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	h = newTestHost(t, "local", hostOpts{db: reopened})
+	ids = setupIdentity(h)
+	primary, adapter := h.addSession("new-primary", "New primary")
+	ids.primary(primary)
+	if ack := h.svc.Deliver(ctx, "", env); ack.Status != StatusQueued {
+		t.Fatalf("repeat acknowledgement after restart: %+v", ack)
+	}
+	startMessageInbox(h)
+	eventually(t, "persisted envelope to reach the restored identity", func() bool {
+		return strings.Contains(strings.Join(adapter.promptTexts(), "\n"), "after restart")
+	})
+	adapter.release()
+	waitIdentityInboxEmpty(h)
+	if prompts := adapter.promptTexts(); len(prompts) != 1 {
+		t.Fatalf("duplicate replayed prompt: %v", prompts)
 	}
 }
 
@@ -301,8 +396,15 @@ func TestIdentityRequestsAndObligationsSurvivePrimaryClose(t *testing.T) {
 	h.closeSession(p1.ID)
 	p2, a2 := h.addSession("primary-two", "Second primary")
 	ids.primary(p2)
-	if waiting, asks := h.svc.SummaryState(p2.ID); len(waiting) != 1 || waiting[0].RequestID != outgoing.RequestID || asks != 1 {
-		t.Fatalf("replacement waitingOn = %+v, openAsks = %d", waiting, asks)
+	if waiting, asks := h.svc.SummaryState(p2.ID); len(waiting) != 1 || waiting[0].RequestID != outgoing.RequestID || asks != 0 {
+		t.Fatalf("replacement before executing queued ask: waitingOn = %+v, openAsks = %d", waiting, asks)
+	}
+	startMessageInbox(h)
+	eventually(t, "queued ask to reach the replacement", func() bool {
+		return strings.Contains(strings.Join(a2.promptTexts(), "\n"), "question for the identity")
+	})
+	if ob, err := h.db.AgentMsgObligation(incoming.RequestID); err != nil || ob == nil || ob.Status != "open" || ob.ArmedPrompt == "" {
+		t.Fatalf("replacement turn did not arm the queued ask: %+v, err = %v", ob, err)
 	}
 	if res, err := h.svc.Send(ctx, p2.ID, "@session:local/asker", "answer from the replacement", ""); err != nil || res.RequestID != incoming.RequestID {
 		t.Fatalf("replacement replying to old ask = %+v, err = %v", res, err)
@@ -310,12 +412,21 @@ func TestIdentityRequestsAndObligationsSurvivePrimaryClose(t *testing.T) {
 	eventually(t, "asker to receive a reply from the replacement", func() bool {
 		return strings.Contains(strings.Join(askerAdapter.promptTexts(), "\n"), "answer from the replacement")
 	})
-	if res, err := h.svc.Send(ctx, answerer.ID, identityTestRef, "answer for the replacement", ""); err != nil || res.RequestID != outgoing.RequestID {
+	if res, err := h.svc.Send(ctx, answerer.ID, identityTestRef, "answer for the replacement", ""); err != nil || res.RequestID != outgoing.RequestID || res.Status != StatusQueued {
 		t.Fatalf("answer to old primary's ask = %+v, err = %v", res, err)
 	}
+	if waiting, _ := h.svc.SummaryState(p2.ID); len(waiting) != 0 {
+		t.Fatalf("reply must close the request at admission, before its turn: %+v", waiting)
+	}
+	if prompts := p2.QueuedPrompts(); len(prompts) != 0 {
+		t.Fatalf("next inbox message queued in the session before the current turn ended: %+v", prompts)
+	}
+	a2.release()
 	eventually(t, "replacement to receive a reply to the old primary's ask", func() bool {
 		return strings.Contains(strings.Join(a2.promptTexts(), "\n"), "answer for the replacement")
 	})
+	a2.release()
+	waitIdentityInboxEmpty(h)
 	if waiting, asks := h.svc.SummaryState(p2.ID); len(waiting) != 0 || asks != 0 {
 		t.Fatalf("replacement after the replies: waitingOn = %+v, openAsks = %d", waiting, asks)
 	}

@@ -109,6 +109,8 @@ type Service struct {
 	idsMu sync.RWMutex
 	ids   Identities
 
+	inboxWake func()
+
 	lastOutbox atomic.Int64
 	lastPrune  atomic.Int64
 }

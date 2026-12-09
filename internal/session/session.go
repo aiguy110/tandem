@@ -152,9 +152,11 @@ type QueuedPrompt struct {
 
 type queuedPrompt struct {
 	QueuedPrompt
-	ctx   context.Context
-	done  chan promptResult
-	aside bool
+	ctx         context.Context
+	done        chan struct{}
+	result      promptResult
+	aside       bool
+	beforeStart func(promptID string) error
 	// event, when set, is the transcript event recorded when this prompt
 	// starts instead of the ordinary user_message (see EnqueuePromptWithEvent).
 	event *eventlog.Event
@@ -165,6 +167,11 @@ type promptResult struct {
 	err        error
 }
 
+func (p *queuedPrompt) complete(stopReason string, err error) {
+	p.result = promptResult{stopReason: stopReason, err: err}
+	close(p.done)
+}
+
 var errAdapterReplaced = errors.New("agent adapter replaced during prompt")
 
 // PromptReceipt describes whether an accepted prompt started immediately or
@@ -173,7 +180,18 @@ type PromptReceipt struct {
 	ID          string
 	Disposition string
 	Position    int
-	done        <-chan promptResult
+	prompt      *queuedPrompt
+}
+
+// Wait waits for the prompt and its turn-end callbacks to finish. Canceling
+// this wait does not change the context the prompt was enqueued with.
+func (r PromptReceipt) Wait(ctx context.Context) (string, error) {
+	select {
+	case <-r.prompt.done:
+		return r.prompt.result.stopReason, r.prompt.result.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 func New(id, name string, spec agentadapter.Spec, adapter agentadapter.Adapter, log *eventlog.Log) (*Session, error) {
@@ -576,12 +594,7 @@ func (s *Session) Prompt(ctx context.Context, blocks []agentadapter.PromptBlock)
 	if err != nil {
 		return "", err
 	}
-	select {
-	case result := <-receipt.done:
-		return result.stopReason, result.err
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
+	return receipt.Wait(ctx)
 }
 
 // Steer injects a user message into the active adapter turn without entering
@@ -662,8 +675,7 @@ func (s *Session) SteerWithQueue(ctx context.Context, leading []agentadapter.Pro
 			kept = append(kept, prompt)
 			continue
 		}
-		prompt.done <- promptResult{err: errors.New("prompt steered into the current turn")}
-		close(prompt.done)
+		prompt.complete("", errors.New("prompt steered into the current turn"))
 		s.emitPromptQueueEvent("prompt_removed", prompt.QueuedPrompt, 0)
 	}
 	s.promptQueue = kept
@@ -722,10 +734,18 @@ func (s *Session) EnqueuePrompt(ctx context.Context, blocks []agentadapter.Promp
 // the transcript when the prompt starts instead of the usual user_message when
 // ev is non-nil. ev receives the prompt's disposition ("queued" or "started").
 func (s *Session) EnqueuePromptWithEvent(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event) (PromptReceipt, error) {
-	return s.enqueuePrompt(ctx, blocks, ev, false)
+	return s.enqueuePrompt(ctx, blocks, ev, nil, false)
 }
 
-func (s *Session) enqueuePrompt(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event, idleOnly bool) (PromptReceipt, error) {
+// EnqueuePromptWithStart is EnqueuePromptWithEvent with a pre-turn hook. The
+// hook receives the prompt's queue ID and runs without session locks, just
+// before the prompt is executed. If the hook rejects it, no turn is started
+// and Wait returns the hook's error.
+func (s *Session) EnqueuePromptWithStart(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event, beforeStart func(promptID string) error) (PromptReceipt, error) {
+	return s.enqueuePrompt(ctx, blocks, ev, beforeStart, false)
+}
+
+func (s *Session) enqueuePrompt(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event, beforeStart func(string) error, idleOnly bool) (PromptReceipt, error) {
 	if s.ControlMode() != "transcript" {
 		return PromptReceipt{}, errors.New("agent session is controlled by the terminal")
 	}
@@ -735,7 +755,8 @@ func (s *Session) enqueuePrompt(ctx context.Context, blocks []agentadapter.Promp
 	prompt := &queuedPrompt{
 		QueuedPrompt: QueuedPrompt{ID: newPromptID(), Blocks: append([]agentadapter.PromptBlock(nil), blocks...), QueuedAt: time.Now().UTC()},
 		ctx:          ctx,
-		done:         make(chan promptResult, 1),
+		done:         make(chan struct{}),
+		beforeStart:  beforeStart,
 	}
 	s.promptMu.Lock()
 	if idleOnly && !s.idleForRotationLocked() {
@@ -769,7 +790,7 @@ func (s *Session) enqueuePrompt(ctx context.Context, blocks []agentadapter.Promp
 		go s.runPromptQueue()
 	}
 	slog.Info("agent prompt accepted", "session_id", s.ID, "prompt_id", prompt.ID, "disposition", disposition, "position", position, "blocks", len(blocks))
-	return PromptReceipt{ID: prompt.ID, Disposition: disposition, Position: position, done: prompt.done}, nil
+	return PromptReceipt{ID: prompt.ID, Disposition: disposition, Position: position, prompt: prompt}, nil
 }
 
 // EnqueueAside serializes an ACP session/fork question with ordinary turns.
@@ -788,7 +809,7 @@ func (s *Session) EnqueueAside(ctx context.Context, text string) (PromptReceipt,
 	}
 	prompt := &queuedPrompt{
 		QueuedPrompt: QueuedPrompt{ID: newPromptID(), Blocks: []agentadapter.PromptBlock{{Type: "text", Text: text}}, QueuedAt: time.Now().UTC()},
-		ctx:          ctx, done: make(chan promptResult, 1), aside: true,
+		ctx:          ctx, done: make(chan struct{}), aside: true,
 	}
 	s.promptMu.Lock()
 	if s.handoffSnapshotting {
@@ -808,7 +829,7 @@ func (s *Session) EnqueueAside(ctx context.Context, text string) (PromptReceipt,
 		go s.runPromptQueue()
 	}
 	slog.Info("agent aside accepted", "session_id", s.ID, "aside_id", prompt.ID, "disposition", disposition, "position", position)
-	return PromptReceipt{ID: prompt.ID, Disposition: disposition, Position: position, done: prompt.done}, nil
+	return PromptReceipt{ID: prompt.ID, Disposition: disposition, Position: position, prompt: prompt}, nil
 }
 
 func (s *Session) runPromptQueue() {
@@ -818,33 +839,40 @@ func (s *Session) runPromptQueue() {
 		s.promptMu.Unlock()
 		var stopReason string
 		var err error
-		if prompt.aside {
-			stopReason, err = s.executeAside(prompt.ctx, prompt.ID, prompt.Blocks)
+		if prompt.beforeStart != nil {
+			err = prompt.beforeStart(prompt.ID)
+		}
+		if err != nil {
+			s.emitPromptQueueEvent("prompt_removed", prompt.QueuedPrompt, 0)
 		} else {
-			s.emitPromptQueueEvent("prompt_started", prompt.QueuedPrompt, 0)
-			stopReason, err = s.executePrompt(prompt.ctx, prompt.Blocks, prompt.event)
+			if prompt.aside {
+				stopReason, err = s.executeAside(prompt.ctx, prompt.ID, prompt.Blocks)
+			} else {
+				s.emitPromptQueueEvent("prompt_started", prompt.QueuedPrompt, 0)
+				stopReason, err = s.executePrompt(prompt.ctx, prompt.Blocks, prompt.event)
+			}
+			if err != nil && !errors.Is(err, errAdapterReplaced) {
+				payload, _ := json.Marshal(map[string]any{"kind": "error", "message": err.Error(), "promptId": prompt.ID})
+				s.emit(eventlog.Event{Kind: "error", Payload: payload})
+				s.detectRateLimit(err.Error())
+			}
+			if !prompt.aside {
+				s.notifyTurnEnd(TurnEnd{PromptID: prompt.ID, StopReason: stopReason, Err: err})
+			}
 		}
-		if err != nil && !errors.Is(err, errAdapterReplaced) {
-			payload, _ := json.Marshal(map[string]any{"kind": "error", "message": err.Error(), "promptId": prompt.ID})
-			s.emit(eventlog.Event{Kind: "error", Payload: payload})
-			s.detectRateLimit(err.Error())
-		}
-		if !prompt.aside {
-			s.notifyTurnEnd(TurnEnd{PromptID: prompt.ID, StopReason: stopReason, Err: err})
-		}
-		prompt.done <- promptResult{stopReason: stopReason, err: err}
-		close(prompt.done)
 
 		s.promptMu.Lock()
 		if len(s.promptQueue) == 0 {
 			s.promptCurrent = nil
 			s.promptRunning = false
 			s.promptMu.Unlock()
+			prompt.complete(stopReason, err)
 			return
 		}
 		s.promptCurrent = s.promptQueue[0]
 		s.promptQueue = s.promptQueue[1:]
 		s.promptMu.Unlock()
+		prompt.complete(stopReason, err)
 	}
 }
 
@@ -966,8 +994,7 @@ func (s *Session) RemoveQueuedPrompt(id string) bool {
 			continue
 		}
 		s.promptQueue = append(s.promptQueue[:i], s.promptQueue[i+1:]...)
-		prompt.done <- promptResult{err: errors.New("prompt removed from queue")}
-		close(prompt.done)
+		prompt.complete("", errors.New("prompt removed from queue"))
 		s.emitPromptQueueEvent("prompt_removed", prompt.QueuedPrompt, 0)
 		return true
 	}
@@ -981,8 +1008,7 @@ func (s *Session) ClearPromptQueue() int {
 	prompts := s.promptQueue
 	s.promptQueue = nil
 	for _, prompt := range prompts {
-		prompt.done <- promptResult{err: errors.New("prompt queue cleared")}
-		close(prompt.done)
+		prompt.complete("", errors.New("prompt queue cleared"))
 		s.emitPromptQueueEvent("prompt_removed", prompt.QueuedPrompt, 0)
 	}
 	return len(prompts)

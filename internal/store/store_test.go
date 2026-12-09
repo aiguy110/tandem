@@ -72,7 +72,7 @@ func TestFreshSchemaPragmasAndAgentLifecycle(t *testing.T) {
 		tables = append(tables, name)
 	}
 	rows.Close()
-	if want := []string{"agent_msg_inbound", "agent_msg_link_requests", "agent_msg_links", "agent_msg_meta", "agent_msg_obligations", "agent_msg_outbox", "agent_msg_requests", "agent_msg_settings", "agent_msg_threads", "annotations", "assets", "audio_position", "automation_jobs", "automation_runs", "automation_tool_calls", "automation_wakeups", "browser_sessions", "browser_snapshots", "events", "federation_adoptions", "federation_host_names", "federation_identity", "federation_master", "federation_slaves", "history_entries", "history_entries_fts", "history_import_runs", "history_import_state", "history_sessions", "host_metrics", "identities", "identity_audit", "identity_proposals", "message_audio", "profile_recent", "profiles", "prompt_requests", "repository_tool_grants", "session_assets", "session_audio_settings", "sessions"}; !reflect.DeepEqual(tables, want) {
+	if want := []string{"agent_msg_inbound", "agent_msg_link_requests", "agent_msg_links", "agent_msg_meta", "agent_msg_obligations", "agent_msg_outbox", "agent_msg_requests", "agent_msg_settings", "agent_msg_threads", "annotations", "assets", "audio_position", "automation_jobs", "automation_runs", "automation_tool_calls", "automation_wakeups", "browser_sessions", "browser_snapshots", "events", "federation_adoptions", "federation_host_names", "federation_identity", "federation_master", "federation_slaves", "history_entries", "history_entries_fts", "history_import_runs", "history_import_state", "history_sessions", "host_metrics", "identities", "identity_audit", "identity_proposals", "message_audio", "orchestration_events", "orchestration_identity_inbox", "orchestration_inbox_failures", "profile_recent", "profiles", "prompt_requests", "repository_tool_grants", "session_assets", "session_audio_settings", "sessions"}; !reflect.DeepEqual(tables, want) {
 		t.Fatalf("tables=%v want %v", tables, want)
 	}
 
@@ -182,12 +182,12 @@ func TestFreshSchemaMatchesNodeContract(t *testing.T) {
 		}
 		got = append(got, r)
 	}
-	// Audio cache tables are Go-daemon-owned rather than part of the historical
-	// Node schema contract captured by this fixture.
+	// Go-daemon-owned tables are not part of the historical Node schema
+	// contract captured by this fixture.
 	keep := func(rows []schemaRow) []schemaRow {
 		out := make([]schemaRow, 0, len(rows))
 		for _, row := range rows {
-			if row.TableName == "prompt_requests" || row.TableName == "session_audio_settings" || row.TableName == "message_audio" || row.TableName == "audio_position" || row.TableName == "federation_identity" || row.TableName == "federation_adoptions" || row.TableName == "federation_host_names" || row.TableName == "federation_master" || row.TableName == "federation_slaves" || strings.HasPrefix(row.TableName, "agent_msg_") || row.TableName == "identities" || strings.HasPrefix(row.TableName, "identity_") {
+			if row.TableName == "prompt_requests" || row.TableName == "session_audio_settings" || row.TableName == "message_audio" || row.TableName == "audio_position" || row.TableName == "federation_identity" || row.TableName == "federation_adoptions" || row.TableName == "federation_host_names" || row.TableName == "federation_master" || row.TableName == "federation_slaves" || strings.HasPrefix(row.TableName, "agent_msg_") || row.TableName == "identities" || strings.HasPrefix(row.TableName, "identity_") || strings.HasPrefix(row.TableName, "orchestration_") {
 				continue
 			}
 			out = append(out, row)

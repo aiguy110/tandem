@@ -31,6 +31,8 @@ type View struct {
 	SessionIDs       []string `json:"sessionIds"`
 	LastActivity     string   `json:"lastActivity,omitempty"`
 	LinkCount        int      `json:"linkCount"`
+	InboxPending     int      `json:"inboxPending,omitempty"`
+	InboxFailed      int      `json:"inboxFailed,omitempty"`
 	MemoryBytes      int      `json:"memoryBytes"`
 	MemoryLimit      int      `json:"memoryLimit"`
 	CreatedAt        string   `json:"createdAt"`
@@ -121,6 +123,10 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 	if err != nil {
 		return Roster{}, err
 	}
+	inboxes, err := s.opts.Store.IdentityInboxCounts()
+	if err != nil {
+		return Roster{}, err
+	}
 	existing := make(map[string]string, len(rows))
 	type activity struct {
 		ids  []string
@@ -162,6 +168,8 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 		h := s.recordedHome(row)
 		v := View{Slug: row.Slug, Name: row.Slug, Status: row.Status, Home: h.dir, HomeRepo: h.repo, SessionPolicy: persistent, MemoryLimit: MemoryLimit, CreatedAt: formatTime(row.CreatedAt), Workspaces: []string{}, SessionIDs: []string{}}
 		v.LastActivity = formatTime(row.UpdatedAt)
+		inbox := inboxes[row.Slug]
+		v.InboxPending, v.InboxFailed = inbox.Pending, inbox.Failed
 		m, bytes, err := s.identityMetadata(h)
 		v.MemoryBytes = bytes
 		if err != nil {

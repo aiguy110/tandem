@@ -740,6 +740,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
       );`, "federation_host_names table"},
 		{agentMessagingSchema, "agent messaging tables"},
 		{identitySchema, "identity tables"},
+		{orchestrationInboxSchema, "orchestration inbox tables"},
 	} {
 		if _, err := db.Exec(migration.sql); err != nil && !isDuplicateColumn(err) {
 			db.Close()

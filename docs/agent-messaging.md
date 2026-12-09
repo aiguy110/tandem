@@ -144,18 +144,24 @@ After authenticating the sender, the recipient host checks for a duplicate envel
 pause, the recipient, and its link or reply/system rule. A linked delivery must pass
 the link's pause, hop and hourly budget checks.
 
-A delivery to an identity with no live primary starts one after those checks. Starts
-are single-flight per identity: messages arriving during a start wait for the same
-primary, and every linked delivery still counts against its link's budget. A paused
-identity rejects delivery with `recipient_unavailable` (`identity is paused`); messages
-are not queued for it. An unknown or archived identity is `recipient_gone`.
+Ordinary `send`, `ask`, `reply`, and `decline` envelopes to `@identity:` are recorded
+in the recipient host's durable inbox before it returns `queued`. A paused identity
+keeps accepting authorized messages, but does not run them until it resumes. An
+unknown or archived identity is `recipient_gone`; archiving discards its pending
+inbox entries, even if the slug is later registered again.
 
-Then:
+The inbox presents each message as a new turn to the current primary, starting
+one when needed. It processes messages in order and waits for each turn to finish
+before presenting the next. Identities run independently. A `queued` result
+means durable acceptance, not that the agent has seen the message. After a
+daemon interruption an unfinished turn may be replayed. Entries that cannot
+be delivered after retries are shown as failed in the identity roster.
 
-- `delivery=steer`, a turn is active, and the session supports steering → **steer**.
-- otherwise → **enqueue** as a prompt (starts a turn when idle, queues behind the
-  active turn when busy).
-- session in terminal control mode → rejected `recipient_unavailable`.
+Direct session delivery and system notices (including link outcomes) do not use
+the inbox. Link outcomes can still go straight to a tool waiting on an approval.
+For direct delivery with `delivery=steer`, an active turn and session support,
+the message steers; otherwise it queues as a prompt. Direct delivery to a session
+in terminal control mode is rejected with `recipient_unavailable`.
 
 The prompt text given to the agent:
 
@@ -194,11 +200,14 @@ reciprocal links.
 - Any message from the asked agent (send, ask, reply or decline) closes all the asker's
   open requests to it; any message the asked agent sends to the asker closes all its
   obligations to it. The conversation itself never closes: either side keeps sending.
-- The recipient host records an open **obligation** per inbound ask. When the
-  recipient's turn ends with an obligation still open, it enqueues one
-  `reply_reminder` prompt suggesting a status update. Nothing more happens if that turn
-  also ends unanswered: the obligation stays open so the agent can still answer, and
-  lapses silently after 24 hours (`MaxAskTimeoutSec`).
+- The recipient host records an **obligation** per inbound ask. An identity inbox
+  ask is armed for its actual delivery turn, not while it is waiting in the inbox.
+  When the recipient's turn ends with an obligation still open, it enqueues one
+  `reply_reminder` prompt suggesting a status update. Nothing more happens if
+  that turn also ends unanswered: the obligation stays open so the agent can
+  still answer, and lapses silently after 24 hours (`MaxAskTimeoutSec`). Inbox
+  waiting does not extend the asker's deadline. An ask may still be shown after
+  its deadline, but a late answer needs the ordinary link.
 - The legacy `messages_reply`/`messages_decline` operations are still served for agents
   whose tool list predates this. A rejected reply or decline closes the obligation only
   when the asker can never be answered (e.g. `unknown_request`, `recipient_gone`).
