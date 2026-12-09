@@ -29,6 +29,9 @@ type ServiceOptions struct {
 	Home        string
 	Center      *notifications.Center
 	Agents      AgentSpawner
+	// SetupAgent is the agent definition id the configuration-review
+	// session runs on; empty uses the catalog's default agent.
+	SetupAgent  string
 	Restart     func()
 	Log         io.Writer
 	Interval    time.Duration
@@ -223,7 +226,7 @@ func (s *Service) spawnSetupAgent(ctx context.Context) (string, error) {
 		guide = "https://github.com/aiguy110/tandem/blob/" + latest + "/docs/setup-agent.md"
 	}
 	prompt := fmt.Sprintf(`Help the user update this Tandem installation's configuration for the newly installed release. Read the release-specific guide at %s and inspect the config.yml in your current directory. Explain changes before making them and preserve unrelated agent and harness settings. When the configuration is complete, run "tandem setup --complete" so Tandem can offer the restart.`, guide)
-	sess, err := s.opts.Agents.Spawn(ctx, agentadapter.Spec{Adapter: "acp", Workspace: workspace.Workspace{Kind: workspace.KindExisting, CWD: s.opts.Home}, Name: "setup-update", Task: prompt})
+	sess, err := s.opts.Agents.Spawn(ctx, agentadapter.Spec{Adapter: "acp", Agent: s.opts.SetupAgent, Workspace: workspace.Workspace{Kind: workspace.KindExisting, CWD: s.opts.Home}, Name: "setup-update", Task: prompt})
 	if err != nil {
 		return "", err
 	}

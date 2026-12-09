@@ -46,7 +46,7 @@ func TestDefaultsAndEnvironment(t *testing.T) {
 	if c.Host != "0.0.0.0" || c.Port != 8123 || c.DirScanDepth != 3 || c.UIDir != "/ui" {
 		t.Fatalf("environment not applied: %+v", c)
 	}
-	if c.ACP.Default != "claude" || len(c.Agents) != 5 || c.Agents["claude"].Name != "Claude" ||
+	if c.ACP.Default != "claude" || c.SetupAgent != "omp" || len(c.Agents) != 5 || c.Agents["claude"].Name != "Claude" ||
 		c.Agents["opencode"].Name != "OpenCode" || c.Agents["omp"].Name != "Oh My Pi" {
 		t.Fatalf("shipped catalog not loaded: %+v", c.Agents)
 	}
@@ -240,7 +240,7 @@ func TestLegacyVoiceCleanupSettingsMigrateToSharedLanguageModel(t *testing.T) {
 func TestOverlayExpansionProfilesAndPartialAgentMerge(t *testing.T) {
 	o := options(t, map[string]string{"TANDEM_BUN_CMD": "/fixtures/bin/bun"})
 	config := `
-defaults: {agent: custom, harness: custom-fast}
+defaults: {agent: custom, harness: custom-fast, setupAgent: claude}
 agents:
   claude:
     name: Renamed Claude
@@ -269,8 +269,8 @@ harnesses:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.ACP.Default != "custom" || c.DefaultHarness != "custom-fast" {
-		t.Fatalf("defaults = %q/%q", c.ACP.Default, c.DefaultHarness)
+	if c.ACP.Default != "custom" || c.DefaultHarness != "custom-fast" || c.SetupAgent != "claude" {
+		t.Fatalf("defaults = %q/%q/%q", c.ACP.Default, c.DefaultHarness, c.SetupAgent)
 	}
 	if c.Agents["claude"].ACP == nil || c.Agents["claude"].Terminal == nil || c.Agents["claude"].Name != "Renamed Claude" {
 		t.Fatalf("partial overlay did not inherit: %+v", c.Agents["claude"])
@@ -305,6 +305,7 @@ func TestInvalidConfiguration(t *testing.T) {
 		{"bad history enabled", "agents:\n  broken:\n    terminal: {command: x}\n    history: {parser: /tmp/x.ts, enabled: yes-please}\n", "history.enabled must be a boolean"},
 		{"unknown harness agent", "harnesses:\n  bad: {agent: missing}\n", "harnesses.bad references unknown agent: missing"},
 		{"unknown default harness", "defaults: {harness: absent}\n", "defaults.harness references unknown harness: absent"},
+		{"unknown setup agent", "defaults: {setupAgent: absent}\n", "defaults.setupAgent references unknown agent: absent"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

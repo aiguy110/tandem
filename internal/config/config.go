@@ -151,6 +151,9 @@ type Config struct {
 	Agents         map[string]Agent        `json:"agents"`
 	Harnesses      map[string]Harness      `json:"harnesses"`
 	DefaultHarness string                  `json:"defaultHarness,omitempty"`
+	// SetupAgent is the agent definition spawned by the update notification to
+	// migrate config.yml for a new release (defaults.setupAgent).
+	SetupAgent string `json:"setupAgent"`
 	// ACPForkRebaseProfile is the agent profile spawned to rebase a tracked ACP
 	// server fork. Empty disables the one-click rebase offer.
 	ACPForkRebaseProfile string        `json:"acpForkRebaseProfile,omitempty"`
@@ -753,7 +756,7 @@ func LoadWithOptions(o Options) (Config, error) {
 		ParentProxy:  strings.TrimSpace(value(env, "TANDEM_PARENT_PROXY", value(env, "TANDEM_MASTER_PROXY", settings.Federation.Parent.Proxy))),
 		ProjectRoots: roots, DirScanDepth: depth,
 		ACP:       ACPConfig{Default: cat.defaultAgent, Agents: acpAgents, Override: override},
-		ResumeCLI: resume, Agents: cat.agents, Harnesses: cat.harnesses, DefaultHarness: cat.defaultHarness,
+		ResumeCLI: resume, Agents: cat.agents, Harnesses: cat.harnesses, DefaultHarness: cat.defaultHarness, SetupAgent: cat.setupAgent,
 		ACPForkRebaseProfile: strings.TrimSpace(value(env, ACPForkRebaseProfileEnv, settings.ACPForkRebaseProfile)),
 		Browser:              BrowserConfig{Driver: driver, UserDataRoot: filepath.Join(home, "browser-profiles"), SnapshotRoot: filepath.Join(home, "browser-snapshots"), ChromiumExecutable: env["TANDEM_CHROMIUM_EXECUTABLE"], SteelBaseURL: value(env, "STEEL_BASE_URL", settings.SteelBaseURL), SteelAPIKey: value(env, "STEEL_API_KEY", settings.SteelAPIKey), SteelSessionOptions: steelOptions, MCPEnabled: env["TANDEM_BROWSER_MCP"] != "off", JSRuntime: bun.Command, PlaywrightMCPCLI: filepath.Join(o.RuntimeRoot, "node_modules", "@playwright", "mcp", "cli.js")},
 		Bun:                  bun,
@@ -938,6 +941,7 @@ type catalog struct {
 	agents                       map[string]Agent
 	harnesses                    map[string]Harness
 	defaultAgent, defaultHarness string
+	setupAgent                   string
 }
 
 func loadCatalog(o Options, home, bunCmd string) (catalog, error) {
@@ -1034,7 +1038,14 @@ func loadCatalog(o Options, home, bunCmd string) (catalog, error) {
 			return catalog{}, fmt.Errorf("defaults.harness references unknown harness: %s", defaultHarness)
 		}
 	}
-	return catalog{agents, harnesses, defaultAgent, defaultHarness}, nil
+	setupAgent := defaultValue(user.Defaults, shipped.Defaults, "setupAgent")
+	if setupAgent == "" {
+		setupAgent = defaultAgent
+	}
+	if _, ok := agents[setupAgent]; !ok {
+		return catalog{}, fmt.Errorf("defaults.setupAgent references unknown agent: %s", setupAgent)
+	}
+	return catalog{agents, harnesses, defaultAgent, defaultHarness, setupAgent}, nil
 }
 
 func parseFile(data []byte, name string) (fileConfig, error) {

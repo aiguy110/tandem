@@ -2,6 +2,9 @@ version: 1
 
 defaults:
   agent: claude
+  # Agent the "Start setup agent" update notification spawns to migrate this
+  # file for a new release. Falls back to defaults.agent when unset.
+  setupAgent: omp
 
 agents:
   claude:

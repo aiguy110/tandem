@@ -566,7 +566,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	updateService := updater.NewService(updater.ServiceOptions{
 		Updater: updater.Options{CurrentVersion: buildinfo.Version, Log: stdout},
-		Home:    cfg.Home, Center: notificationCenter, Agents: agents, Log: stdout,
+		Home:    cfg.Home, Center: notificationCenter, Agents: agents, SetupAgent: cfg.SetupAgent, Log: stdout,
 		Restart: func() { deferred.Request() },
 	})
 	// A fork rebase is offered as an agent spawn rather than performed by the
