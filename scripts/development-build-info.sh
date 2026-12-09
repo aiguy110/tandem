@@ -3,7 +3,8 @@
 
 tandem_development_version() {
   local tag commit
-  tag="$(git describe --tags --abbrev=0)"
+  # Only release tags version a build; other tags (experiment markers) are skipped.
+  tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*')"
   if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "latest tag must be a vX.Y.Z release tag (got $tag)" >&2
     return 1
