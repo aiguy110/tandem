@@ -27,12 +27,12 @@ func (r *Registry) SpawnProfileSeeded(ctx context.Context, profileRef, repo, tas
 	return r.spawnProfile(ctx, profileRef, repo, task, browserKind, browserRef, "")
 }
 
-// SpawnRepoAgent starts a fresh worktree agent in repo for an `@repo-agent:`
+// SpawnNewRepoSession starts a fresh worktree agent in repo for an `@new-repo-session:`
 // prompt reference, with no task. profileID "" applies what the spawn palette
 // would preselect: the repository's most recently used profile, else a plain
 // spawn of the default harness (the returned profile is then nil). A non-empty
 // name must not belong to an existing agent.
-func (r *Registry) SpawnRepoAgent(ctx context.Context, repo, profileID, name string) (*session.Session, *store.Profile, error) {
+func (r *Registry) SpawnNewRepoSession(ctx context.Context, repo, profileID, name string) (*session.Session, *store.Profile, error) {
 	if name != "" && r.nameTaken(name) {
 		return nil, nil, fmt.Errorf("an agent named %q already exists", name)
 	}

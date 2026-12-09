@@ -4,10 +4,10 @@ import { subagentActive, subagentPeer, useStore } from '../../store';
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, ImageAssetRef, PromptBlock, QueuedPrompt, RepoAgentTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, ImageAssetRef, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
-import { addressRef, agentHostLabel, agentRef, findAgentByAddress, hostRefLabel } from '../../messaging';
-import { parseRepoAgentQuery, profileSettings, REPO_AGENT_PREFIX } from '../../repoAgent';
+import { addressRef, agentHostLabel, sessionRef, findAgentByAddress, hostRefLabel } from '../../messaging';
+import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
 import { renderMarkdown } from '../../markdown';
 import { fuzzyFilter, fuzzyFilterFields } from '../../fuzzy';
 import { usesSoftKeyboard } from '../../mobile';
@@ -1528,7 +1528,7 @@ function AgentMessageCard({ item, enterClass, onOpenPeer }: { item: Extract<Item
   const { envelope, direction } = item;
   const peer = direction === 'in' ? envelope.from : envelope.to;
   const peerSession = findAgentByAddress(sessions, hosts, peer);
-  const peerRef = peerSession ? agentRef(peerSession, hosts) : addressRef(hosts, peer);
+  const peerRef = peerSession ? sessionRef(peerSession, hosts) : addressRef(hosts, peer);
   const kind = envelope.kind === 'system' && envelope.system?.event ? `system · ${envelope.system.event}` : envelope.kind;
   return (
     <section
@@ -2243,29 +2243,29 @@ export function findFileToken(text: string, caret: number): CompletionToken | nu
   return { start: i - 1, end: caret, query: text.slice(i, caret) };
 }
 
-// An agent mention is `@agent:<host>/<agent>`; the token is whatever has been
-// typed after `@agent:` so far. Its characters exclude ':' so it never
+// An agent mention is `@session:<host>/<agent>`; the token is whatever has been
+// typed after `@session:` so far. Its characters exclude ':' so it never
 // overlaps a file token.
-export function findAgentToken(text: string, caret: number): CompletionToken | null {
+export function findSessionToken(text: string, caret: number): CompletionToken | null {
   if (caret <= 0 || caret > text.length) return null;
   let i = caret;
   while (i > 0 && /[A-Za-z0-9._/-]/.test(text[i - 1])) i--;
-  const start = i - AGENT_MENTION_PREFIX.length;
-  if (start < 0 || text.slice(start, i) !== AGENT_MENTION_PREFIX || !isMentionBoundary(text, start)) return null;
+  const start = i - SESSION_MENTION_PREFIX.length;
+  if (start < 0 || text.slice(start, i) !== SESSION_MENTION_PREFIX || !isMentionBoundary(text, start)) return null;
   return { start, end: caret, query: text.slice(i, caret) };
 }
 
-const AGENT_MENTION_PREFIX = '@agent:';
+const SESSION_MENTION_PREFIX = '@session:';
 
-// A repo-agent reference is `@repo-agent:<host>/<repo>[:<profile>][/<name>]`;
+// A new-repo-session reference is `@new-repo-session:<host>/<repo>[:<profile>][/<name>]`;
 // the token is whatever has been typed after the prefix so far.
-export function findRepoAgentToken(text: string, caret: number): CompletionToken | null {
+export function findNewRepoSessionToken(text: string, caret: number): CompletionToken | null {
   if (caret <= 0 || caret > text.length) return null;
   let i = caret;
   while (i > 0 && /[A-Za-z0-9._/:-]/.test(text[i - 1])) i--;
   // The scan crosses the prefix's own ':'; find the prefix inside it.
   const run = text.slice(i, caret);
-  const prefix = REPO_AGENT_PREFIX.slice(1);
+  const prefix = NEW_REPO_SESSION_PREFIX.slice(1);
   if (!run.startsWith(prefix) || i === 0 || text[i - 1] !== '@' || !isMentionBoundary(text, i - 1)) return null;
   return { start: i - 1, end: caret, query: run.slice(prefix.length) };
 }
@@ -2278,13 +2278,13 @@ function fileCompletionRequest(query: string): { dir: string; filter: string } |
     : { dir: query.slice(0, slash) || '.', filter: query.slice(slash + 1) };
 }
 
-type MentionSegment = string | { token: string; aside: boolean; agent: boolean; repoAgent: boolean };
+type MentionSegment = string | { token: string; aside: boolean; agent: boolean; newRepoSession: boolean };
 
 // Splits text into plain runs and the kinds of composer tokens: known slash
 // commands, agent mentions and workspace file mentions.
 function mentionSegments(text: string, names: Set<string>, asideSupport: boolean | null = false): MentionSegment[] {
   const parts: MentionSegment[] = [];
-  const pattern = /\/[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*|@(?:repo-agent:(?:[A-Za-z0-9._/:-]*[A-Za-z0-9_/-])?|agent:(?:[A-Za-z0-9._/-]*[A-Za-z0-9_/-])?|"[^"\n]*"|[A-Za-z0-9_./~-]+)/g;
+  const pattern = /\/[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*|@(?:new-repo-session:(?:[A-Za-z0-9._/:-]*[A-Za-z0-9_/-])?|session:(?:[A-Za-z0-9._/-]*[A-Za-z0-9_/-])?|"[^"\n]*"|[A-Za-z0-9_./~-]+)/g;
   let previous = 0;
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const start = match.index;
@@ -2298,12 +2298,12 @@ function mentionSegments(text: string, names: Set<string>, asideSupport: boolean
       && text.slice(0, start).trim() === ''
       && /^\/btw$/i.test(token)
       && (start + token.length === text.length || /\s/.test(text[start + token.length]));
-    const isRepoAgentMention = token.startsWith(REPO_AGENT_PREFIX);
-    const isAgentMention = token.startsWith(AGENT_MENTION_PREFIX);
+    const isNewRepoSessionMention = token.startsWith(NEW_REPO_SESSION_PREFIX);
+    const isSessionMention = token.startsWith(SESSION_MENTION_PREFIX);
     const isFileMention = token[0] === '@';
     if (!isMentionBoundary(text, start) || (!isKnownCommand && !isAside && !isFileMention)) continue;
     if (start > previous) parts.push(text.slice(previous, start));
-    parts.push({ token, aside: isAside, agent: isAgentMention, repoAgent: isRepoAgentMention });
+    parts.push({ token, aside: isAside, agent: isSessionMention, newRepoSession: isNewRepoSessionMention });
     previous = start + token.length;
   }
   if (previous < text.length) parts.push(text.slice(previous));
@@ -2321,7 +2321,7 @@ function SkillText({ text, commands, asideSupport = false }: { text: string; com
       return part;
     }
     offset += part.token.length;
-    return <span className={part.aside ? 'aside-mention' : part.repoAgent ? 'mention-repo-agent' : part.agent ? 'mention-agent' : 'skill-mention'} key={start}>{part.token}</span>;
+    return <span className={part.aside ? 'aside-mention' : part.newRepoSession ? 'mention-new-repo-session' : part.agent ? 'mention-agent' : 'skill-mention'} key={start}>{part.token}</span>;
   });
   return <>{parts}</>;
 }
@@ -2345,7 +2345,7 @@ function renderUserMarkdown(text: string, commands: SlashCommand[]): string {
     node.replaceWith(...parts.map((part) => {
       if (typeof part === 'string') return part;
       const span = document.createElement('span');
-      span.className = part.repoAgent ? 'mention-repo-agent' : part.agent ? 'mention-agent' : 'skill-mention';
+      span.className = part.newRepoSession ? 'mention-new-repo-session' : part.agent ? 'mention-agent' : 'skill-mention';
       span.textContent = part.token;
       return span;
     }));
@@ -2524,8 +2524,8 @@ const LARGE_PASTE_CHARS = 2048;
 const attachmentUploads = new Map<string, AbortController>();
 const attachmentUploadKey = (sessionId: string, localId: string) => `${sessionId}\0${localId}`;
 
-// Completion for a text field's `/command`, `@file`, `@agent:` and
-// `@repo-agent:` tokens. The prompt composer and annotation comments share it;
+// Completion for a text field's `/command`, `@file`, `@session:` and
+// `@new-repo-session:` tokens. The prompt composer and annotation comments share it;
 // comments omit `commands`, since a slash command only runs from the prompt.
 function useMentionCompletion({ sessionId, text, setText, inputRef, commands, popupClassName = 'slash-popup' }: {
   sessionId: string;
@@ -2536,7 +2536,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
   popupClassName?: string;
 }) {
   const listWorkspaceEntries = useStore((s) => s.listWorkspaceEntries);
-  const listRepoAgentTargets = useStore((s) => s.listRepoAgentTargets);
+  const listNewRepoSessionTargets = useStore((s) => s.listNewRepoSessionTargets);
   const [caret, setCaret] = useState(0);
   const [sel, setSel] = useState(0);
   const [dismissed, setDismissed] = useState(false);
@@ -2550,12 +2550,12 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
   const fileMatches = useMemo(() => (fileRequest && fileEntriesDir === fileRequest.dir
     ? fuzzyFilter(fileRequest.filter, fileEntries, (entry) => entry.path).slice(0, 8)
     : []), [fileEntries, fileEntriesDir, fileRequest]);
-  const agentToken = useMemo(() => findAgentToken(text, caret), [text, caret]);
-  const repoAgentToken = useMemo(() => findRepoAgentToken(text, caret), [text, caret]);
-  // `@`, `@a`, `@ag`, `@r`… also offers the agent: and repo-agent: prefixes,
+  const agentToken = useMemo(() => findSessionToken(text, caret), [text, caret]);
+  const newRepoSessionToken = useMemo(() => findNewRepoSessionToken(text, caret), [text, caret]);
+  // `@`, `@a`, `@ag`, `@r`… also offers the session: and new-repo-session: prefixes,
   // so both are discoverable from the file picker.
-  const agentHint = !!file && !agentToken && AGENT_MENTION_PREFIX.slice(1).startsWith(file.query);
-  const repoAgentHint = !!file && REPO_AGENT_PREFIX.slice(1).startsWith(file.query);
+  const agentHint = !!file && !agentToken && SESSION_MENTION_PREFIX.slice(1).startsWith(file.query);
+  const newRepoSessionHint = !!file && NEW_REPO_SESSION_PREFIX.slice(1).startsWith(file.query);
   // Read straight from the store (like the peer-card navigation) so the
   // field does not re-render on every other agent's events.
   const agentCandidates = useMemo(() => {
@@ -2563,7 +2563,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     const { sessions, hosts } = useStore.getState();
     return Object.values(sessions)
       .filter((candidate) => candidate.id !== sessionId && !candidate.unlisted)
-      .map((candidate) => ({ session: candidate, ref: agentRef(candidate, hosts), host: agentHostLabel(candidate, hosts) }));
+      .map((candidate) => ({ session: candidate, ref: sessionRef(candidate, hosts), host: agentHostLabel(candidate, hosts) }));
   }, [agentToken, agentHint, sessionId]);
   const agentMatches = useMemo(() => (agentToken
     ? fuzzyFilterFields(agentToken.query, agentCandidates, (c) => [
@@ -2573,65 +2573,65 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
       [c.session.workspace.repo, 1],
     ]).slice(0, 8)
     : []), [agentToken, agentCandidates]);
-  const repoAgentQuery = useMemo(() => (repoAgentToken ? parseRepoAgentQuery(repoAgentToken.query) : null), [repoAgentToken]);
+  const newRepoSessionQuery = useMemo(() => (newRepoSessionToken ? parseNewRepoSessionQuery(newRepoSessionToken.query) : null), [newRepoSessionToken]);
   // Hosts a reference may spawn on: reachable, with admin access (absent
   // access is a daemon predating access control: full access).
-  const repoAgentHosts = useMemo(() => {
-    if (!repoAgentToken) return [];
+  const newRepoSessionHosts = useMemo(() => {
+    if (!newRepoSessionToken) return [];
     const { hosts } = useStore.getState();
     return hosts
       .filter((host) => host.local || (host.status === 'connected' && (!host.access || host.access === 'admin')))
       .map((host) => ({ host, label: hostRefLabel(hosts, host) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repoAgentToken?.start]);
-  const repoAgentHost = repoAgentQuery?.repo !== undefined
-    ? repoAgentHosts.find((candidate) => candidate.label.toLowerCase() === repoAgentQuery.host.toLowerCase())
+  }, [newRepoSessionToken?.start]);
+  const newRepoSessionHost = newRepoSessionQuery?.repo !== undefined
+    ? newRepoSessionHosts.find((candidate) => candidate.label.toLowerCase() === newRepoSessionQuery.host.toLowerCase())
     : undefined;
-  const repoAgentHostRoute = repoAgentHost ? (repoAgentHost.host.local ? '' : repoAgentHost.host.id) : undefined;
-  const [repoTargets, setRepoTargets] = useState<{ host: string; targets: RepoAgentTargets } | null>(null);
+  const newRepoSessionHostRoute = newRepoSessionHost ? (newRepoSessionHost.host.local ? '' : newRepoSessionHost.host.id) : undefined;
+  const [repoTargets, setRepoTargets] = useState<{ host: string; targets: NewRepoSessionTargets } | null>(null);
   useEffect(() => {
-    if (repoAgentHostRoute === undefined || repoTargets?.host === repoAgentHostRoute) return;
+    if (newRepoSessionHostRoute === undefined || repoTargets?.host === newRepoSessionHostRoute) return;
     let current = true;
-    void listRepoAgentTargets(repoAgentHostRoute || undefined).then(
-      (targets) => { if (current) setRepoTargets({ host: repoAgentHostRoute, targets }); },
+    void listNewRepoSessionTargets(newRepoSessionHostRoute || undefined).then(
+      (targets) => { if (current) setRepoTargets({ host: newRepoSessionHostRoute, targets }); },
       () => { /* the reference still resolves on send; it just has no completion */ },
     );
     return () => { current = false; };
-  }, [repoAgentHostRoute, repoTargets?.host, listRepoAgentTargets]);
-  const repoAgentMatches = useMemo(() => {
-    if (!repoAgentToken || !repoAgentQuery) return [];
-    const prefix = `${REPO_AGENT_PREFIX}${repoAgentQuery.host}/`;
-    if (repoAgentQuery.repo === undefined) {
-      return fuzzyFilter(repoAgentQuery.host, repoAgentHosts, (c) => c.label).slice(0, 8)
-        .map((c) => ({ kind: 'repo-agent' as const, key: `host:${c.host.id}`, insertion: `${REPO_AGENT_PREFIX}${c.label}/`, name: c.label, hint: c.host.local ? 'this host' : '', desc: 'host to spawn on' }));
+  }, [newRepoSessionHostRoute, repoTargets?.host, listNewRepoSessionTargets]);
+  const newRepoSessionMatches = useMemo(() => {
+    if (!newRepoSessionToken || !newRepoSessionQuery) return [];
+    const prefix = `${NEW_REPO_SESSION_PREFIX}${newRepoSessionQuery.host}/`;
+    if (newRepoSessionQuery.repo === undefined) {
+      return fuzzyFilter(newRepoSessionQuery.host, newRepoSessionHosts, (c) => c.label).slice(0, 8)
+        .map((c) => ({ kind: 'new-repo-session' as const, key: `host:${c.host.id}`, insertion: `${NEW_REPO_SESSION_PREFIX}${c.label}/`, name: c.label, hint: c.host.local ? 'this host' : '', desc: 'host to spawn on' }));
     }
-    const targets = repoTargets && repoTargets.host === repoAgentHostRoute ? repoTargets.targets : null;
-    if (!targets || repoAgentQuery.name !== undefined) return [];
-    if (repoAgentQuery.profile === undefined) {
-      return fuzzyFilter(repoAgentQuery.repo, targets.repos, (repo) => repo.slug).slice(0, 8)
-        .map((repo) => ({ kind: 'repo-agent' as const, key: `repo:${repo.path}`, insertion: `${prefix}${repo.slug}:`, name: repo.slug, hint: '', desc: repo.path }));
+    const targets = repoTargets && repoTargets.host === newRepoSessionHostRoute ? repoTargets.targets : null;
+    if (!targets || newRepoSessionQuery.name !== undefined) return [];
+    if (newRepoSessionQuery.profile === undefined) {
+      return fuzzyFilter(newRepoSessionQuery.repo, targets.repos, (repo) => repo.slug).slice(0, 8)
+        .map((repo) => ({ kind: 'new-repo-session' as const, key: `repo:${repo.path}`, insertion: `${prefix}${repo.slug}:`, name: repo.slug, hint: '', desc: repo.path }));
     }
-    const repo = targets.repos.find((candidate) => candidate.slug === repoAgentQuery.repo);
+    const repo = targets.repos.find((candidate) => candidate.slug === newRepoSessionQuery.repo);
     if (!repo) return [];
     const recent = targets.recentByProject[repo.path] ?? [];
     const rank = (id: string) => { const i = recent.indexOf(id); return i < 0 ? recent.length : i; };
     const ordered = [...targets.profiles].sort((a, b) => rank(a.profile.id) - rank(b.profile.id));
-    const profiles = fuzzyFilterFields(repoAgentQuery.profile, ordered, (p) => [[p.slug, 3], [p.profile.name, 2]])
-      .map((p) => ({ kind: 'repo-agent' as const, key: `profile:${p.profile.id}`, insertion: `${prefix}${repo.slug}:${p.slug} `, name: p.slug, hint: recent.includes(p.profile.id) ? 'recent' : '', desc: [p.profile.name !== p.slug ? p.profile.name : '', profileSettings(p.profile)].filter(Boolean).join(' · ') }));
+    const profiles = fuzzyFilterFields(newRepoSessionQuery.profile, ordered, (p) => [[p.slug, 3], [p.profile.name, 2]])
+      .map((p) => ({ kind: 'new-repo-session' as const, key: `profile:${p.profile.id}`, insertion: `${prefix}${repo.slug}:${p.slug} `, name: p.slug, hint: recent.includes(p.profile.id) ? 'recent' : '', desc: [p.profile.name !== p.slug ? p.profile.name : '', profileSettings(p.profile)].filter(Boolean).join(' · ') }));
     const fallback = recent.length > 0 ? 'most recent profile for this repo' : 'default agent settings';
     return [
-      ...(repoAgentQuery.profile === '' ? [{ kind: 'repo-agent' as const, key: 'profile:', insertion: `${prefix}${repo.slug} `, name: '(no profile)', hint: '', desc: fallback }] : []),
+      ...(newRepoSessionQuery.profile === '' ? [{ kind: 'new-repo-session' as const, key: 'profile:', insertion: `${prefix}${repo.slug} `, name: '(no profile)', hint: '', desc: fallback }] : []),
       ...profiles,
     ].slice(0, 8);
-  }, [repoAgentToken, repoAgentQuery, repoAgentHosts, repoTargets, repoAgentHostRoute]);
+  }, [newRepoSessionToken, newRepoSessionQuery, newRepoSessionHosts, repoTargets, newRepoSessionHostRoute]);
   const mentionHints = [
-    ...(agentHint && agentCandidates.length > 0 ? [{ kind: 'agent-hint' as const, prefix: AGENT_MENTION_PREFIX, desc: 'mention another agent' }] : []),
-    ...(repoAgentHint ? [{ kind: 'agent-hint' as const, prefix: REPO_AGENT_PREFIX, desc: 'spawn a new agent in a repo and mention it' }] : []),
+    ...(agentHint && agentCandidates.length > 0 ? [{ kind: 'agent-hint' as const, prefix: SESSION_MENTION_PREFIX, desc: 'mention another agent' }] : []),
+    ...(newRepoSessionHint ? [{ kind: 'agent-hint' as const, prefix: NEW_REPO_SESSION_PREFIX, desc: 'spawn a new agent in a repo and mention it' }] : []),
   ];
   const completionMatches = slash
     ? commandMatches.map((command) => ({ kind: 'command' as const, command }))
-    : repoAgentToken
-      ? repoAgentMatches
+    : newRepoSessionToken
+      ? newRepoSessionMatches
       : agentToken
         ? agentMatches.map((candidate) => ({ kind: 'agent' as const, candidate }))
         : file
@@ -2670,7 +2670,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     setSel(0);
     setDismissed(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slash?.start, slash?.query, file?.start, file?.query, agentToken?.start, agentToken?.query, repoAgentToken?.start, repoAgentToken?.query]);
+  }, [slash?.start, slash?.query, file?.start, file?.query, agentToken?.start, agentToken?.query, newRepoSessionToken?.start, newRepoSessionToken?.query]);
 
   const updateCaret = (el: HTMLTextAreaElement) => setCaret(el.selectionStart ?? 0);
 
@@ -2708,7 +2708,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     }
     // An agent reference, or a bare mention prefix (keeping the popup open on
     // the next completion stage).
-    const token = repoAgentToken ?? agentToken ?? file;
+    const token = newRepoSessionToken ?? agentToken ?? file;
     if (!token) return;
     replaceToken(token, completion.kind === 'agent' ? `${completion.candidate.ref} ` : completion.kind === 'agent-hint' ? completion.prefix : completion.insertion);
   };
@@ -2744,7 +2744,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     <div className={popupClassName}>
       {completionMatches.map((completion, i) => (
         <div
-          key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? completion.prefix : completion.kind === 'repo-agent' ? completion.key : completion.entry.path}
+          key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? completion.prefix : completion.kind === 'new-repo-session' ? completion.key : completion.entry.path}
           className={`slash-row${i === sel ? ' sel' : ''}`}
           onMouseEnter={() => setSel(i)}
           onMouseDown={(e) => {
@@ -2763,7 +2763,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
           </> : completion.kind === 'agent-hint' ? <>
             <span className="name">{completion.prefix.slice(1)}</span>
             <span className="desc">{completion.desc}</span>
-          </> : completion.kind === 'repo-agent' ? <>
+          </> : completion.kind === 'new-repo-session' ? <>
             <span className="name">{completion.name}</span>
             {completion.hint && <span className="hint">{completion.hint}</span>}
             {completion.desc && <span className="desc" title={completion.desc}>{completion.desc}</span>}

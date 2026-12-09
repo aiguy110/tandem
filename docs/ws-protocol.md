@@ -428,8 +428,8 @@ type ClientMsg =
   | { t: 'set_mode'; sessionId: string; modeId: string }                 // ACP session/set_mode
   | { t: 'set_config_option'; sessionId: string; configId: string; value: string | boolean }
   | { t: 'spawn_agent'; spec: SpawnSpec }                               // see spawn-and-workspaces.md
-  | { t: 'repo_agent_targets'; hostId?: string }                         // → { t:'repo_agent_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@repo-agent:` reference may name (agent-messaging.md)
-  | { t: 'spawn_repo_agent'; repo: string; profile?: string; name?: string } // spawn for an `@repo-agent:` reference by slug → { t:'repo_agent_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
+  | { t: 'new_repo_session_targets'; hostId?: string }                         // → { t:'new_repo_session_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@new-repo-session:` reference may name (agent-messaging.md)
+  | { t: 'spawn_new_repo_session'; repo: string; profile?: string; name?: string } // spawn for an `@new-repo-session:` reference by slug → { t:'new_repo_session_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
   | { t: 'rename_agent'; sessionId: string; name: string }                // display name only; stable id/worktree unchanged
   | { t: 'reorder_session'; sessionId: string; targetSessionId: string; after: boolean } // move within the owning host's rail order; `agents` arrays are sent in that order, new sessions first
   | { t: 'get_spawn_options'; agent: string; profile?: string; acpArgs?: string[]; cwd: string }
@@ -667,12 +667,12 @@ it causes. `SessionSummary` gains `waitingOn?: { requestId, to: Address, since, 
 and `openAsks?: number`; both are omitted when empty. It also gains `unlisted?: true`, present
 only when the agent is hidden from the messaging directory (`set_agent_listed` with
 `listed: false`); toggling it re-broadcasts agent summaries, so UIs can offer only
-directory-listed agents as `@agent:<host>/<agent>` references. `linkedFrom?: { from: Address,
+directory-listed agents as `@session:<host>/<agent>` references. `linkedFrom?: { from: Address,
 paused?: true }[]` lists the links granted to the session (each sender allowed to message it);
 any link change re-broadcasts agent summaries, and federation relays them, so the UI can draw
 link groups across hosts.
 
-A directory entry's `ref` is the canonical agent reference `@agent:<host>/<agent>` as the
+A directory entry's `ref` is the canonical agent reference `@session:<host>/<agent>` as the
 answering host names things. Host names are viewer-relative, so a browser composing a
 reference for an agent should format it itself from the host list it displays (see
 [agent-messaging.md](agent-messaging.md#address-and-agent-reference)); the daemon resolves

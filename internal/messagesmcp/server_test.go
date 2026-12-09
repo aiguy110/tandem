@@ -97,7 +97,7 @@ func TestToolCallPostsToDaemonWithSessionAndToken(t *testing.T) {
 	}
 }
 
-func TestToolSchemasDescribeAgentReferences(t *testing.T) {
+func TestToolSchemasDescribeSessionReferences(t *testing.T) {
 	for _, tl := range toolDeclarations() {
 		tool := tl.(map[string]any)
 		props := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)
@@ -105,7 +105,7 @@ func TestToolSchemasDescribeAgentReferences(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if d := to["description"].(string); !strings.Contains(d, "@agent:bifrost/api-worker") {
+		if d := to["description"].(string); !strings.Contains(d, "@session:bifrost/api-worker") {
 			t.Errorf("%s: to description = %q", tool["name"], d)
 		}
 	}

@@ -47,11 +47,11 @@ func (c *connection) handlePromptRequest(m clientMessage) {
 		blocks = []agentadapter.PromptBlock{{Type: "text", Text: m.Text}}
 	}
 	var err error
-	var spawned []spawnedRepoAgent
+	var spawned []spawnedNewRepoSession
 	if m.T != "aside" {
-		// Spawn `@repo-agent:` references before the prompt is recorded, so
+		// Spawn `@new-repo-session:` references before the prompt is recorded, so
 		// the transcript shows the agents they became.
-		blocks, spawned, err = c.server.resolveRepoAgents(sess, m.FederationOrigin, blocks)
+		blocks, spawned, err = c.server.resolveNewRepoSessions(sess, m.FederationOrigin, blocks)
 		if err == nil && m.Blocks != nil {
 			m.Blocks = blocks
 		}
@@ -77,9 +77,9 @@ func (c *connection) handlePromptRequest(m clientMessage) {
 		reply["disposition"] = "steered"
 	}
 	if err != nil && len(spawned) > 0 {
-		slog.Warn("prompt with @repo-agent: references failed; closing the agents it spawned", "session_id", sess.ID, "spawned", len(spawned), "error", err)
-		if msgr, ok := c.server.opts.Messaging.(repoAgentMessaging); ok {
-			c.server.closeRepoAgents(msgr, spawned)
+		slog.Warn("prompt with @new-repo-session: references failed; closing the agents it spawned", "session_id", sess.ID, "spawned", len(spawned), "error", err)
+		if msgr, ok := c.server.opts.Messaging.(newRepoSessionMessaging); ok {
+			c.server.closeNewRepoSessions(msgr, spawned)
 		}
 	}
 	if err != nil {

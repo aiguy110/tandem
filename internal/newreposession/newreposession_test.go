@@ -1,4 +1,4 @@
-package repoagent
+package newreposession
 
 import (
 	"reflect"
@@ -8,11 +8,11 @@ import (
 )
 
 func TestParse(t *testing.T) {
-	text := "ask @repo-agent:bifrost/tandem:fast-claude/reviewer. then (@repo-agent:local/oss.tandem) and x@repo-agent:h/r, @repo-agent:h/ and `@repo-agent:<host>/<repo>`"
+	text := "ask @new-repo-session:bifrost/tandem:fast-claude/reviewer. then (@new-repo-session:local/oss.tandem) and x@new-repo-session:h/r, @new-repo-session:h/ and `@new-repo-session:<host>/<repo>`"
 	got := Parse(text)
 	want := []Token{
-		{Raw: "@repo-agent:bifrost/tandem:fast-claude/reviewer", Host: "bifrost", Repo: "tandem", Profile: "fast-claude", Name: "reviewer"},
-		{Raw: "@repo-agent:local/oss.tandem", Host: "local", Repo: "oss.tandem"},
+		{Raw: "@new-repo-session:bifrost/tandem:fast-claude/reviewer", Host: "bifrost", Repo: "tandem", Profile: "fast-claude", Name: "reviewer"},
+		{Raw: "@new-repo-session:local/oss.tandem", Host: "local", Repo: "oss.tandem"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("Parse = %+v", got)
@@ -27,7 +27,7 @@ func TestParse(t *testing.T) {
 			t.Fatalf("token %d = %+v, want %+v", i, g, want[i])
 		}
 	}
-	if Contains("no reference @repo-agent: here") || !Contains("@repo-agent:h/r") {
+	if Contains("no reference @new-repo-session: here") || !Contains("@new-repo-session:h/r") {
 		t.Fatal("Contains")
 	}
 }

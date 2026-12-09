@@ -1,15 +1,15 @@
-// Package repoagent parses `@repo-agent:` prompt references and computes the
+// Package newreposession parses `@new-repo-session:` prompt references and computes the
 // repository and profile slugs they name (docs/agent-messaging.md, "Spawning
 // agents from a prompt").
 //
 // A reference has the form
 //
-//	@repo-agent:<host>/<repo>[:<profile>][/<name>]
+//	@new-repo-session:<host>/<repo>[:<profile>][/<name>]
 //
-// <host> is the same host label an `@agent:` reference uses. <repo> and
+// <host> is the same host label an `@session:` reference uses. <repo> and
 // <profile> are slugs computed by RepoSlugs and ProfileSlugs on the host that
 // spawns the agent; <name> is the new agent's name.
-package repoagent
+package newreposession
 
 import (
 	"path/filepath"
@@ -20,12 +20,12 @@ import (
 	"github.com/aiguy110/tandem/internal/store"
 )
 
-// Prefix starts every repo-agent reference.
-const Prefix = "@repo-agent:"
+// Prefix starts every new-repo-session reference.
+const Prefix = "@new-repo-session:"
 
 // tokenPattern matches a complete reference. A reference starts a word: it is
 // at the start of the text or follows whitespace or an opening bracket/quote.
-var tokenPattern = regexp.MustCompile(`(^|[\s(\["'])(@repo-agent:([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)(?::([A-Za-z0-9][A-Za-z0-9-]*))?(?:/([A-Za-z0-9][A-Za-z0-9._-]*))?)`)
+var tokenPattern = regexp.MustCompile(`(^|[\s(\["'])(@new-repo-session:([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)(?::([A-Za-z0-9][A-Za-z0-9-]*))?(?:/([A-Za-z0-9][A-Za-z0-9._-]*))?)`)
 
 // Token is one reference found in prompt text. Start and End are byte offsets
 // of Raw in the text.

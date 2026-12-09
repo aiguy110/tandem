@@ -214,7 +214,7 @@ func (s *Service) fetchDirectory(ctx context.Context, hostID, hostName string, r
 
 // resolve turns an agent-supplied recipient string into an Address.
 //
-// The canonical form is "@agent:<host>/<agent>" (see Ref; the "@" is optional
+// The canonical form is "@session:<host>/<agent>" (see Ref; the "@" is optional
 // and matching is case-insensitive): <host> is a reachable host's display name
 // or node ID, <agent> an agent's display name or session ID on that host. The
 // older "<host>~<agent>", "@name", "name" and "name@<host-id-or-name>" forms
@@ -224,7 +224,7 @@ func (s *Service) resolve(ctx context.Context, sess *session.Session, to string)
 	if to == "" {
 		return Address{}, &Rejection{Code: ErrInvalid, Message: "to is required"}
 	}
-	if hostSel, agentSel, ok := parseRef(to); ok {
+	if kind, hostSel, agentSel, ok := parseRef(to); ok && kind == refSession {
 		return s.resolveRef(ctx, sess, to, hostSel, agentSel)
 	}
 	if addr, ok := ParseAddress(to); ok {
@@ -233,7 +233,7 @@ func (s *Service) resolve(ctx context.Context, sess *session.Session, to string)
 	name, hostSel, _ := strings.Cut(strings.TrimPrefix(to, "@"), "@")
 	name, hostSel = strings.TrimSpace(name), strings.TrimSpace(hostSel)
 	if name == "" {
-		return Address{}, &Rejection{Code: ErrInvalid, Message: "to must be an agent reference like @agent:<host>/<agent> (see messages_directory)"}
+		return Address{}, &Rejection{Code: ErrInvalid, Message: "to must be an agent reference like @session:<host>/<agent> (see messages_directory)"}
 	}
 	entries, err := s.Directory(ctx, sess.ID, "")
 	if err != nil {
@@ -258,10 +258,10 @@ func (s *Service) resolve(ctx context.Context, sess *session.Session, to string)
 	return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is ambiguous; use one of: %s", to, candidateRefs(s.hostNames(), matches))}
 }
 
-// resolveRef resolves "@agent:<host>/<agent>".
+// resolveRef resolves "@session:<host>/<agent>".
 func (s *Service) resolveRef(ctx context.Context, sess *session.Session, raw, hostSel, agentSel string) (Address, error) {
 	if hostSel == "" || agentSel == "" {
-		return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is not an agent reference; use @agent:<host>/<agent> from messages_directory", raw)}
+		return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is not an agent reference; use @session:<host>/<agent> from messages_directory", raw)}
 	}
 	names := s.hostNames()
 	hostID, err := matchHost(names, hostSel)

@@ -230,7 +230,7 @@ type WaitingOn struct {
 
 // DirectoryEntry is one agent in the directory.
 type DirectoryEntry struct {
-	// Ref is the canonical agent reference "@agent:<host>/<agent>" as the
+	// Ref is the canonical agent reference "@session:<host>/<agent>" as the
 	// host that built the list names things (Service.Ref); agents pass it as
 	// the `to` of the other messaging tools.
 	Ref     string  `json:"ref"`

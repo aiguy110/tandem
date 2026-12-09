@@ -45,8 +45,8 @@ type Session struct {
 	nextListener     uint64
 	turnEndListeners map[uint64]func(TurnEnd)
 	mentionListeners map[uint64]func([]string)
-	// spawnedMentions holds, by lowercased `@agent:` reference, the agent-only
-	// note for an agent an `@repo-agent:` reference just spawned; the prompt
+	// spawnedMentions holds, by lowercased `@session:` reference, the agent-only
+	// note for an agent an `@new-repo-session:` reference just spawned; the prompt
 	// that mentions it consumes the note.
 	spawnedMentions map[string]string
 	active          int
@@ -669,7 +669,7 @@ func (s *Session) steerLocked(ctx context.Context, blocks []agentadapter.PromptB
 	if ev == nil {
 		// Only text the user typed; a relayed agent message carries its own
 		// reply instructions.
-		outbound = s.withAgentMentionNote(outbound)
+		outbound = s.withSessionMentionNote(outbound)
 	}
 	record := func() {
 		if ev != nil {
@@ -900,7 +900,7 @@ func (s *Session) executePrompt(ctx context.Context, blocks []agentadapter.Promp
 	slog.Info("agent prompt started", "session_id", s.ID, "adapter_epoch", epoch, "blocks", len(blocks))
 	outbound := flattenQuoteBlocks(blocks)
 	if override == nil {
-		outbound = s.withAgentMentionNote(outbound)
+		outbound = s.withSessionMentionNote(outbound)
 	}
 	stopReason, err := adapter.Prompt(ctx, outbound)
 	s.mu.RLock()

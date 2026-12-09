@@ -204,11 +204,11 @@ func tool(name, desc string, props map[string]any, required ...string) map[strin
 	return map[string]any{"name": name, "description": desc, "inputSchema": schema}
 }
 
-const toAddr = "Agent reference, e.g. @agent:bifrost/api-worker (from messages_directory)"
+const toAddr = "Agent reference, e.g. @session:bifrost/api-worker (from messages_directory)"
 
 func toolDeclarations() []any {
 	return []any{
-		tool(ToolDirectory, "List agents you can message, on this host and on federated hosts. Each entry has a ref (e.g. @agent:bifrost/api-worker): pass it as `to` to the other tools. It also shows whether you already hold a link (canMessage). Optionally filter with a query.",
+		tool(ToolDirectory, "List agents you can message, on this host and on federated hosts. Each entry has a ref (e.g. @session:bifrost/api-worker): pass it as `to` to the other tools. It also shows whether you already hold a link (canMessage). Optionally filter with a query.",
 			map[string]any{"query": str("Case-insensitive text matched against name, purpose, repo, path and host.")}),
 		tool(ToolSend, "Send a message to another agent over a human-granted link. It is delivered into the agent's turn (or queued) and returns immediately; replies arrive later as messages in your conversation, so end your turn normally instead of waiting. A conversation can go back and forth as many times as needed: answer a message by sending one back (pass its threadId), and send follow-ups or status updates whenever you have news. Fails with no_link if you have no link; use messages_request_link.",
 			map[string]any{"to": str(toAddr), "body": str("Message text."), "threadId": str("Continue an existing thread (optional)."),

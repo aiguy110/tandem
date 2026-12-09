@@ -26,7 +26,7 @@ func (s *Service) Watch(sess *session.Session) {
 		prev.unsub()
 	}
 	unsubTurn := sess.OnTurnEnd(func(end session.TurnEnd) { s.onTurnEnd(sess, end) })
-	unsubMention := sess.OnAgentMention(func(refs []string) { s.linkMentioned(sess, refs) })
+	unsubMention := sess.OnSessionMention(func(refs []string) { s.linkMentioned(sess, refs) })
 	unsub := func() { unsubTurn(); unsubMention() }
 	s.watched[sess.ID] = watchedSession{sess: sess, unsub: unsub}
 }

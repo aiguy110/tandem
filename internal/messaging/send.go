@@ -132,12 +132,12 @@ func (s *Service) openObligationFrom(sessionID string, peer Address) *store.Agen
 
 // openObligationNamed returns the oldest open ask whose asker the recipient
 // string to names, matched against the obligation itself rather than the
-// federation view: "<host>~<agent>" or "@agent:<host>/<agent>", where <host>
+// federation view: "<host>~<agent>" or "@session:<host>/<agent>", where <host>
 // is the asker's node ID or this host's display name for it and <agent> its
 // session ID or name. Nil when none matches.
 func (s *Service) openObligationNamed(sessionID, to string) *store.AgentMsgObligation {
-	hostSel, agentSel, ok := parseRef(to)
-	if !ok {
+	kind, hostSel, agentSel, ok := parseRef(to)
+	if !ok || kind != refSession {
 		addr, ok := ParseAddress(to)
 		if !ok {
 			return nil

@@ -666,7 +666,7 @@ func TestSteerWithQueueDrainsUserPromptsIntoCurrentTurn(t *testing.T) {
 	}
 }
 
-func TestAgentMentionAddsAgentOnlyMessagingNote(t *testing.T) {
+func TestSessionMentionAddsAgentOnlyMessagingNote(t *testing.T) {
 	s, a, _ := testSession(t)
 	run := func(text string) {
 		t.Helper()
@@ -684,7 +684,7 @@ func TestAgentMentionAddsAgentOnlyMessagingNote(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	run("ask @agent:bifrost/api-worker when it is done")
+	run("ask @session:bifrost/api-worker when it is done")
 	if len(a.prompts) != 2 || !strings.Contains(a.prompts[1], "tandem-messages") {
 		t.Fatalf("adapter prompts=%+v", a.prompts)
 	}
@@ -703,26 +703,26 @@ func TestAgentMentionAddsAgentOnlyMessagingNote(t *testing.T) {
 	}
 }
 
-func TestAgentMentionRefs(t *testing.T) {
-	got := AgentMentionRefs("ask @agent:bifrost/api-worker. Then @agent:local-id/sess_1, and @agent:BIFROST/api-worker again; @agent:x/")
-	want := []string{"@agent:bifrost/api-worker", "@agent:local-id/sess_1"}
+func TestSessionMentionRefs(t *testing.T) {
+	got := SessionMentionRefs("ask @session:bifrost/api-worker. Then @session:local-id/sess_1, and @session:BIFROST/api-worker again; @session:x/")
+	want := []string{"@session:bifrost/api-worker", "@session:local-id/sess_1"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("refs = %q", got)
 	}
 }
 
-func TestAgentMentionNotifiesListeners(t *testing.T) {
+func TestSessionMentionNotifiesListeners(t *testing.T) {
 	s, a, _ := testSession(t)
 	got := make(chan []string, 1)
-	unsub := s.OnAgentMention(func(refs []string) { got <- refs })
+	unsub := s.OnSessionMention(func(refs []string) { got <- refs })
 	defer unsub()
 	a.gate <- struct{}{}
-	if _, err := s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: "ping @agent:h/bob"}}); err != nil {
+	if _, err := s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: "ping @session:h/bob"}}); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case refs := <-got:
-		if len(refs) != 1 || refs[0] != "@agent:h/bob" {
+		if len(refs) != 1 || refs[0] != "@session:h/bob" {
 			t.Fatalf("refs = %q", refs)
 		}
 	case <-time.After(time.Second):

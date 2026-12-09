@@ -8,7 +8,7 @@ import (
 )
 
 // RefPrefix starts every canonical agent reference.
-const RefPrefix = "@agent:"
+const RefPrefix = "@session:"
 
 // refToken is what a host display name or an agent display name must look like
 // to be used verbatim in a reference; anything else falls back to the stable ID.
@@ -65,7 +65,7 @@ func refFor(t hostNameTable, a Address) string {
 	return RefPrefix + cleanLabel(host) + "/" + cleanLabel(agent)
 }
 
-// Ref is the canonical reference to an agent: "@agent:<host>/<agent>".
+// Ref is the canonical reference to an agent: "@session:<host>/<agent>".
 //
 // <host> is the display name this host uses for the agent's host (the name the
 // browser host list shows, including operator renames; the local host's own
@@ -76,16 +76,32 @@ func refFor(t hostNameTable, a Address) string {
 // tool and prompt is rendered by the host the agent runs on.
 func (s *Service) Ref(a Address) string { return refFor(s.hostNames(), a) }
 
-// parseRef parses "@agent:<host>/<agent>" (the leading "@" optional,
-// case-insensitive prefix). ok is false when raw is not in that form.
-func parseRef(raw string) (host, agent string, ok bool) {
-	raw = strings.TrimSpace(raw)
-	rest := strings.TrimPrefix(raw, "@")
-	if len(rest) < len("agent:") || !strings.EqualFold(rest[:len("agent:")], "agent:") {
-		return "", "", false
+// refKind is the kind of a canonical reference, named by its prefix.
+type refKind int
+
+const (
+	refSession refKind = iota + 1 // "@session:<host>/<session>"
+)
+
+// refKinds maps each reference prefix (without "@") to its kind.
+var refKinds = []struct {
+	prefix string
+	kind   refKind
+}{
+	{"session:", refSession},
+}
+
+// parseRef parses "@<kind>:<host>/<name>" (the leading "@" optional,
+// case-insensitive prefix). ok is false when raw is not a known reference.
+func parseRef(raw string) (kind refKind, host, name string, ok bool) {
+	rest := strings.TrimPrefix(strings.TrimSpace(raw), "@")
+	for _, k := range refKinds {
+		if len(rest) >= len(k.prefix) && strings.EqualFold(rest[:len(k.prefix)], k.prefix) {
+			host, name, _ = strings.Cut(rest[len(k.prefix):], "/")
+			return k.kind, strings.TrimSpace(host), strings.TrimSpace(name), true
+		}
 	}
-	host, agent, _ = strings.Cut(rest[len("agent:"):], "/")
-	return strings.TrimSpace(host), strings.TrimSpace(agent), true
+	return 0, "", "", false
 }
 
 // matchHost finds the node ID a reference's <host> names: an exact (case-
@@ -109,7 +125,7 @@ func matchHost(t hostNameTable, sel string) (string, error) {
 	case 1:
 		return ids[0], nil
 	}
-	return "", &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("host name %q is ambiguous; use @agent:<host-id>/<agent> with one of these host IDs: %s", sel, strings.Join(ids, ", "))}
+	return "", &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("host name %q is ambiguous; use @session:<host-id>/<agent> with one of these host IDs: %s", sel, strings.Join(ids, ", "))}
 }
 
 // candidateRefs lists references for entries a caller must choose between.

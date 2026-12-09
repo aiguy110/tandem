@@ -391,7 +391,7 @@ export interface SessionSummary {
   // it has not answered yet.
   waitingOn?: AgentWaitingOn[];
   openAsks?: number;
-  // Hidden from other agents' directories (and from @agent: completion).
+  // Hidden from other agents' directories (and from @session: completion).
   unlisted?: boolean;
   // Messaging links granted to this session: each sender that may message it,
   // and whether the human paused that link. Drives the rail's link groups.
@@ -643,9 +643,9 @@ export interface Profile {
   lastUsedAt: number;
 }
 
-// What an `@repo-agent:` reference may name on one host, with the slugs the
+// What an `@new-repo-session:` reference may name on one host, with the slugs the
 // daemon resolves (docs/agent-messaging.md).
-export interface RepoAgentTargets {
+export interface NewRepoSessionTargets {
   repos: { slug: string; path: string; name: string }[];
   profiles: { slug: string; profile: Profile }[];
   recentByProject: Record<string, string[]>;
@@ -825,7 +825,7 @@ export type ClientMsg =
   | { t: 'list_snapshots'; hostId?: string; corrId?: string }
   | { t: 'delete_snapshot'; id: string; corrId?: string }
   | { t: 'list_profiles'; project?: string; all?: boolean; hostId?: string; corrId?: string }
-  | { t: 'repo_agent_targets'; hostId?: string; corrId?: string }
+  | { t: 'new_repo_session_targets'; hostId?: string; corrId?: string }
   | { t: 'rename_profile'; id: string; name: string; project?: string; corrId?: string }
   | { t: 'forget_profile'; id: string; project: string; hostId?: string; corrId?: string }
   | { t: 'rename_agent'; sessionId: string; name: string; corrId?: string }
@@ -953,7 +953,7 @@ export type ServerMsg =
   | { t: 'spawn_options'; corrId?: string; options?: SpawnOptions; error?: string; hostId?: string }
   | { t: 'snapshots'; corrId?: string; snapshots?: BrowserSnapshot[]; captured?: BrowserSnapshot; error?: string; hostId?: string }
   | { t: 'profiles'; corrId?: string; profiles?: Profile[]; recent?: string[]; recentByProject?: Record<string, string[]>; project?: string; error?: string; hostId?: string }
-  | ({ t: 'repo_agent_targets'; corrId?: string; error?: string; hostId?: string } & Partial<RepoAgentTargets>)
+  | ({ t: 'new_repo_session_targets'; corrId?: string; error?: string; hostId?: string } & Partial<NewRepoSessionTargets>)
   | { t: 'close_preview'; corrId?: string; preview?: ClosePreview; error?: string }
   | { t: 'diff'; corrId?: string; diff?: WorkspaceDiff; error?: string }
   | { t: 'cleanup_list'; corrId?: string; report?: CleanupReport; error?: string }

@@ -249,7 +249,7 @@ func TestSiblingsMessageThroughRealFederation(t *testing.T) {
 		t.Fatalf("directory ref = %q", ref)
 	}
 	aliceSess := alpha.sessions.Get("alice")
-	for _, to := range []string{ref, "@agent:" + beta.fed.SelfID() + "/bob", strings.ToUpper(ref), "bob", "bob@" + beta.fed.SelfID(), beta.addr("bob").String()} {
+	for _, to := range []string{ref, "@session:" + beta.fed.SelfID() + "/bob", strings.ToUpper(ref), "bob", "bob@" + beta.fed.SelfID(), beta.addr("bob").String()} {
 		got, err := alpha.svc.resolve(ctx, aliceSess, to)
 		if err != nil || got.Host != beta.fed.SelfID() || got.Agent != "bob" {
 			t.Fatalf("resolve(%q) = %+v, %v", to, got, err)

@@ -92,7 +92,7 @@ func startMock(t *testing.T, mutate func(*AdapterConfig)) *Adapter {
 	return a
 }
 
-// A spawn's context ends when the spawning request returns (`@repo-agent:`
+// A spawn's context ends when the spawning request returns (`@new-repo-session:`
 // cancels its timeout context right after the spawn); the agent must outlive it.
 func TestAdapterOutlivesStartContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -86,13 +86,13 @@ type clientDiag struct {
 // worth recording: when one feels stuck, comparing the browser's send time with
 // this log line separates a late send from a late daemon.
 var commandsLoggedOnReceipt = map[string]bool{
-	"spawn_agent":       true,
-	"spawn_repo_agent":  true,
-	"close_agent":       true,
-	"get_close_preview": true,
-	"get_spawn_options": true,
-	"fork_session":      true,
-	"resume_session":    true,
+	"spawn_agent":            true,
+	"spawn_new_repo_session": true,
+	"close_agent":            true,
+	"get_close_preview":      true,
+	"get_spawn_options":      true,
+	"fork_session":           true,
+	"resume_session":         true,
 }
 
 // clientSkewMS is receipt time minus the browser's send stamp. It folds in any
