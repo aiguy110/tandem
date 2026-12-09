@@ -83,6 +83,10 @@ type Backend interface {
 	SetAudioFocus(string, string, bool) error
 	SetAudioPosition(string, int64, int64) (int64, error)
 	AudioPosition(string) (*store.AudioPosition, error)
+	// Stale session and worktree cleanup (docs/orchestration.md).
+	CleanupList(context.Context, time.Duration) (*registry.CleanupReport, error)
+	CleanupDiskUsage(context.Context, string) (registry.DiskUsage, error)
+	CleanupApply(context.Context, registry.CleanupAction) error
 }
 
 type Options struct {
@@ -480,7 +484,11 @@ type clientMessage struct {
 	RequestID       string                     `json:"requestId,omitempty"`
 	PromptID        string                     `json:"promptId"`
 	// IncludeQueue on steer appends the session's queued prompts.
-	IncludeQueue      bool                      `json:"includeQueue,omitempty"`
+	IncludeQueue bool `json:"includeQueue,omitempty"`
+	// IdleHours (list_cleanup) is how long an open session must be idle to be
+	// listed; AcceptLoss (cleanup_action) is the loss digest the user confirmed.
+	IdleHours         float64                   `json:"idleHours,omitempty"`
+	AcceptLoss        string                    `json:"acceptLoss,omitempty"`
 	OptionID          string                    `json:"optionId"`
 	ModeID            string                    `json:"modeId"`
 	ConfigID          string                    `json:"configId"`
@@ -2119,6 +2127,13 @@ func (c *connection) handle(m clientMessage) {
 		profiles, recent, _ := c.server.opts.Registry.ListProfiles(m.Project)
 		c.send(withCorr(map[string]any{"t": "profiles", "profiles": profiles, "recent": recent, "project": m.Project}, m.CorrID))
 		c.server.broadcastProfiles("delete_profile")
+	case "list_cleanup":
+		// Inspecting every worktree runs git many times; keep it off the read loop.
+		go c.listCleanup(m)
+	case "cleanup_disk_usage":
+		go c.cleanupDiskUsage(m)
+	case "cleanup_action":
+		c.cleanupAction(m)
 	case "get_close_preview":
 		preview, err := c.server.opts.Registry.ClosePreview(context.Background(), m.SessionID)
 		if err != nil {
@@ -2453,6 +2468,8 @@ var asyncForwards = map[string]bool{
 	"list_system_notifications": true,
 	"list_host_metrics":         true,
 	"list_artifacts":            true,
+	"list_cleanup":              true,
+	"cleanup_disk_usage":        true,
 	"list_artifact_revisions":   true,
 	"get_artifact_revision":     true,
 }

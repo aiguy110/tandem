@@ -143,6 +143,14 @@ func (s *Session) detectRateLimitAt(message string, now time.Time) {
 	}
 }
 
+// RateLimitAutoContinuePending reports whether an enabled auto-continue is
+// scheduled to prompt this session when its rate limit resets.
+func (s *Session) RateLimitAutoContinuePending() bool {
+	s.rateLimitMu.Lock()
+	defer s.rateLimitMu.Unlock()
+	return s.rateLimit.Enabled && s.rateLimit.State == "pending"
+}
+
 // SetRateLimitAutoContinue changes daemon-owned state for the latest pending
 // widget. Enabling schedules the continuation (and optional queued message);
 // disabling cancels its timer and discards that message.

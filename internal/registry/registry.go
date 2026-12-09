@@ -96,6 +96,8 @@ type Registry struct {
 	counter   int
 	handoffs  map[string]*sync.Mutex
 	read      readMarkers
+	// cleanupDisk caches worktree disk-usage measurements for the cleanup list.
+	cleanupDisk diskUsageCache
 	// ranks is the daemon-owned sessions-rail order of live sessions (lower
 	// first). Every browser, and every federation parent viewing this host,
 	// renders Summaries in this order.

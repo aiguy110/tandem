@@ -1190,6 +1190,36 @@ func (s *Store) LiveSessions() ([]Session, error) {
 	return s.sessions("SELECT id, name, spec, cwd, externalSessionId, status, createdAt, closedAt FROM sessions WHERE closedAt IS NULL ORDER BY createdAt")
 }
 
+// activityEventKinds are the event kinds that mean someone (user or agent)
+// did something in a session. Bookkeeping kinds such as status, usage, and
+// session_config are re-emitted on restore and would make every session look
+// fresh after a daemon restart.
+const activityEventKinds = `'user_message','prompt_started','prompt_queued','agent_message','message_chunk','thought_chunk','tool_call','tool_call_update','terminal_output','permission_request','plan','compaction','aside_event','handoff_received','error'`
+
+// LastActivity returns, per session id, the timestamp (ms) of its latest
+// activity event. Sessions without one are omitted. Each lookup walks the
+// session's events backwards on the primary key, so it stays cheap on a large
+// event log.
+func (s *Store) LastActivity(ids []string) (map[string]int64, error) {
+	stmt, err := s.db.Prepare(`SELECT ts FROM events WHERE sessionId = ? AND kind IN (` + activityEventKinds + `) ORDER BY seq DESC LIMIT 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	out := make(map[string]int64, len(ids))
+	for _, id := range ids {
+		var ts int64
+		switch err := stmt.QueryRow(id).Scan(&ts); {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return nil, err
+		default:
+			out[id] = ts
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) AllSessions() ([]Session, error) {
 	return s.sessions("SELECT id, name, spec, cwd, externalSessionId, status, createdAt, closedAt FROM sessions ORDER BY COALESCE(closedAt, createdAt) DESC")
 }

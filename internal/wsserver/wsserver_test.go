@@ -496,6 +496,13 @@ func (b *testBackend) SetAudioPosition(sessionID string, seq, positionMs int64) 
 	b.audioPositions[sessionID] = store.AudioPosition{SessionID: sessionID, Seq: seq, PositionMs: positionMs, UpdatedAt: updatedAt}
 	return updatedAt, nil
 }
+func (b *testBackend) CleanupList(context.Context, time.Duration) (*registry.CleanupReport, error) {
+	return &registry.CleanupReport{}, nil
+}
+func (b *testBackend) CleanupDiskUsage(context.Context, string) (registry.DiskUsage, error) {
+	return registry.DiskUsage{}, nil
+}
+func (b *testBackend) CleanupApply(context.Context, registry.CleanupAction) error { return nil }
 func (b *testBackend) AudioPosition(sessionID string) (*store.AudioPosition, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
