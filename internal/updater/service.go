@@ -25,10 +25,10 @@ type AgentSpawner interface {
 }
 
 type ServiceOptions struct {
-	Updater     Options
-	Home        string
-	Center      *notifications.Center
-	Agents      AgentSpawner
+	Updater Options
+	Home    string
+	Center  *notifications.Center
+	Agents  AgentSpawner
 	// SetupAgent is the agent definition id the configuration-review
 	// session runs on; empty uses the catalog's default agent.
 	SetupAgent  string
