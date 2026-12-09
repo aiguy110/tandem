@@ -697,6 +697,7 @@ func TestRemoteSubscriptionDoesNotBlockLocalWakeup(t *testing.T) {
 	_, backend, _, _, url := setupWSOptions(t, 64, nil, func(o *Options) { o.Federation = f })
 	backend.Get("a").Spec.Harness = "claude"
 	backend.Get("a").PushEvent(eventlog.Event{Kind: "message_chunk", Payload: json.RawMessage(`{"kind":"message_chunk","text":"Usage limit reached; try again in 2 hours"}`)})
+	backend.Get("a").PushEvent(eventlog.Event{Kind: "error", Payload: json.RawMessage(`{"kind":"error","message":"Internal error"}`)})
 	c := dial(t, url)
 	send(t, c, map[string]any{"t": "subscribe", "hostId": "offline", "sessionId": "remote", "corrId": "remote-sub"})
 	send(t, c, map[string]any{"t": "set_rate_limit_auto_continue", "sessionId": "a", "enabled": true, "message": "First line.\nSecond line.", "corrId": "wake"})
