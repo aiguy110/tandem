@@ -203,9 +203,10 @@ func (r *Registry) cwd(id string) string {
 	return r.cwds[id]
 }
 
-// GenerateName titles a session on request from its latest prompt and renames
-// it to the result. The name counts as model-chosen, so later refreshes may
-// still suggest replacing it.
+// GenerateName titles a session on request from its newest prompt with text
+// and renames it to the result. Text-less prompts (quote replies, images) are
+// skipped. The name counts as model-chosen, so later refreshes may still
+// suggest replacing it.
 func (r *Registry) GenerateName(ctx context.Context, sessionID string) (string, error) {
 	s := r.Get(sessionID)
 	if s == nil {
@@ -232,18 +233,22 @@ func (r *Registry) GenerateName(ctx context.Context, sessionID string) (string, 
 		r.titles.mu.Unlock()
 	}
 
-	latest, ok, err := s.Log.LatestOfKind("user_message")
+	prompts, err := r.store.EventsOfKinds(sessionID, "user_message")
 	if err != nil {
 		release()
-		return "", fmt.Errorf("read latest prompt: %w", err)
+		return "", fmt.Errorf("read prompts: %w", err)
 	}
-	var msg struct {
-		Text string `json:"text"`
+	var prompt string
+	var promptSeq int64
+	for i := len(prompts) - 1; i >= 0 && prompt == ""; i-- {
+		var msg struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal([]byte(prompts[i].Payload), &msg) == nil && strings.TrimSpace(msg.Text) != "" {
+			prompt, promptSeq = msg.Text, prompts[i].Seq
+		}
 	}
-	if ok {
-		_ = json.Unmarshal(latest.Event.Payload, &msg)
-	}
-	if strings.TrimSpace(msg.Text) == "" {
+	if prompt == "" {
 		release()
 		return "", errors.New("this session has no prompt to name it from yet")
 	}
@@ -251,8 +256,8 @@ func (r *Registry) GenerateName(ctx context.Context, sessionID string) (string, 
 	ctx, cancel := context.WithTimeout(ctx, titleTimeout)
 	defer cancel()
 	started := time.Now()
-	slog.Info("generating session name", "session_id", sessionID, "prompt_seq", latest.Seq)
-	slug, err := titler.Title(ctx, project, msg.Text)
+	slog.Info("generating session name", "session_id", sessionID, "prompt_seq", promptSeq, "prompts", len(prompts))
+	slug, err := titler.Title(ctx, project, prompt)
 	if err != nil {
 		release()
 		slog.Warn("generate session name failed", "session_id", sessionID, "elapsed", time.Since(started), "error", err)
