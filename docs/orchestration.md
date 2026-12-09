@@ -1,0 +1,319 @@
+# Proactive orchestration for Tandem
+
+**Status: accepted (2026-12-08), not started.** This supersedes decision D5
+("human-as-conductor") in [`decisions.md`](decisions.md); see D18. D5 deferred a supervisor
+agent because it "adds magic and failure modes". This design adds one, but only as a client
+of explicit, inspectable substrates: identities, inboxes, triggers, tickets. Those
+substrates are useful without the broker.
+
+The goal is for Tandem to help organize the user's work, not just display it. That covers
+coding sessions and non-code work alike: life admin, research, property analysis.
+
+## Prior art
+
+| System | What we take | What we avoid |
+|---|---|---|
+| OpenClaw ([docs](https://docs.openclaw.ai/concepts/architecture)) | Durable input that is saved before it is acknowledged. Queue modes for a message that arrives while a turn is running (steer, followup, collect, interrupt). A `NO_REPLY` token so a run with nothing to say stays quiet. Standing intents. A memory flush before compaction. | A public skill marketplace, which became a supply-chain problem. One DM session shared by everyone by default. Letting the model pick the outbound channel. Delegation that is only a prompt instruction. |
+| Hermes Agent ([docs](https://hermesagent.com/docs/)) | Memory snapshots that stay fixed for a session, with a cap on their size. Kanban circuit breakers. Pre-flight checks on cron jobs. | A background learner that writes skills and memory without a scope, a metering, or a disclosure. One endless chat used as the session. |
+| OpenAI dots ([intro](https://openai.com/index/introducing-dots/)) | A persistent identity that owns memory, schedule, channels, and an activity log. An approval checker that runs outside the agent's sandbox. Proactive research limited to read-only tools. | — |
+| Claude Tag ([intro](https://www.anthropic.com/news/introducing-claude-tag)) | Separate identities whose memory is scoped to them. Spend limits. An audit log of who requested what. | — |
+| Anthropic, [Building always-on agents](https://claude.com/resources/articles/building-always-on-agents) | Five primitives: inbox, timers, memory, permissions, outbox. Start quiet and earn the user's attention. | — |
+
+All of these products are hub-and-spoke, and none ships direct peer-to-peer coordination
+between agents. Tandem's human-granted links ([`agent-messaging.md`](agent-messaging.md)) already support both
+shapes. The broker uses hub-and-spoke on top of them.
+
+## Sessions and identities
+
+A **session** is a conversation in a harness. It is short-lived by design: it can be
+compacted, handed off, or replaced.
+
+An **identity** is a long-lived role that owns a scope, a memory, permissions, an inbox,
+timers, standing intents, and an audit trail. It starts sessions to do its work. Every
+product above treats contexts as disposable and keeps continuity in what the identity
+owns. The persona (name, avatar) is optional decoration.
+
+Identities are opt-in. An ordinary spawned session stays exactly what it is today.
+
+### References
+
+| Reference | Names | Replaces |
+|---|---|---|
+| `@session:<host>/<session>` | A specific session. Links to it die with the session. | `@agent:` |
+| `@identity:<host>/<slug>` | An identity. Links to it survive new sessions and handoffs. | — |
+| `@new-repo-session:<host>/<repo>[:<profile>][/<name>]` | Spawns a fresh worktree session, then is rewritten to its `@session:` reference. | `@repo-agent:` |
+
+The scope of a link follows the endpoint it names. An identity can hold a link to a
+session. For example, the broker supervising a one-off worker holds a link that dies
+with the worker. The renames are a clean cutover with no aliases. The resolver,
+`Service.Ref`, the `repo_agent_*` WS messages, tool descriptions, and the docs all move
+together.
+
+### What an identity is made of
+
+| Part | Lives in | Why |
+|---|---|---|
+| Slug, status, permission level, grants, inbox, timers, standing intents, current session, audit log | daemon SQLite | Runtime state that changes often and is noisy. |
+| `identity.md` (frontmatter + charter), `MEMORY.md`, `notes/` | **Home directory in git**: `home-base/identities/<slug>/` by default, or `<repo>/.tandem/identities/<slug>/` for a role scoped to one project | Changes can be reviewed and reverted. |
+| Workspaces | The repos it may start sessions in: zero or more, plus a default | The identity works *in* repos but is not one. |
+
+`identity.md` frontmatter is declarative, in the same style as the `@tandem` block on
+scripts ([`scripting-framework.md`](scripting-framework.md)): display name, directory card, launch profile,
+workspaces, default repo, session policy, quiet hours, and wake defaults. Adding the file
+activates nothing. Registration is explicit.
+
+### Working directory
+
+**The identity's own context comes from Tandem. The repo's context comes from the cwd.**
+The two arrive separately, so neither depends on the other.
+
+- One session works in one repo, and its cwd is a worktree of that repo. The repo is
+  fixed when the session is spawned, because ACP sets the cwd at `session/new`.
+- The repo is picked from whatever caused the spawn: the ticket's repo, the repo of the
+  script that woke the identity, or the message's context. If none applies, the identity's
+  default workspace is used.
+- Tandem injects the charter, the memory snapshot, and any fired standing intents. It
+  uses an appended system prompt where the adapter supports one, and otherwise a preamble
+  on the first turn. Which adapters support the appended system prompt still needs to be
+  checked per adapter.
+- Work that spans repos uses worker sessions, one per repo, each spawned in its own worktree.
+  A session never changes directory.
+- Skills that should follow an identity everywhere live in the user-global skills
+  directory, not in a repo the session isn't running in.
+
+### Memory
+
+A session never edits memory files in its worktree. Two concurrent sessions of one
+identity would otherwise diverge on separate branches. Instead, a daemon-run memory tool
+(`memory_add`, `memory_patch`, `memory_remove`) does the work:
+1. It serializes writes to the home repo's main checkout.
+2. It commits each change, with the session and the reason.
+3. It enforces a size cap. Hermes-style: a write that exceeds the cap is rejected along
+   with the current contents, and the agent must consolidate.
+
+Each session loads a snapshot of the memory once at start, and the snapshot stays fixed
+for the session's lifetime. That keeps the prompt cache stable. Before compaction, or when
+a session rotates, a silent turn is offered the chance to write durable notes through the
+memory tool. Learning loops propose changes only: they are scoped, logged, and approved by
+the user.
+
+### Sessions of an identity
+
+An identity has one **primary** session that consumes its inbox: one active worker per
+inbox. It can also have any number of worker sessions. The `session` policy in the
+charter controls rotation:
+- `per-wake`: a fresh session for each wake.
+- `daily`: rotate at the first wake each day.
+- `persistent`: rotate only on overflow.
+
+Rotation always runs the memory flush first.
+
+### Creating and managing identities
+
+Every creation path ends in the same human approval, as with script grants. Agents can
+propose; only humans approve.
+
+1. **From scratch.** "New identity" in the spawn palette opens a form: name, charter,
+   home location, workspaces, profile, permission level. The form writes the home files
+   in a commit and registers the identity.
+2. **Promote a session.** A context-menu action on any session: "Make standing identity…".
+   The session drafts its own `identity.md` and `MEMORY.md` from what it has learned. The
+   user edits the draft and approves it, and the session becomes the identity's first
+   primary session. This is expected to be the common path, because roles are usually
+   discovered while working rather than designed in advance.
+3. **Agent proposal.** An `identities_propose` MCP tool. The broker, or any agent, submits
+   a draft that appears in the approvals rail. Approval registers the identity.
+   The proposer cannot approve it.
+4. **Declared in a repo.** `<repo>/.tandem/identities/<slug>/identity.md` is discovered and
+   shown as "available", but stays inactive until the user registers it.
+
+The **Identities panel** is a rail section separate from sessions. Its roster shows each
+identity's status, primary session, last activity, inbox depth, armed intents, timers, and
+links. Actions:
+
+- **Pause / resume.** While paused, wakes are suppressed, the inbox keeps collecting, and
+  timers hold.
+- **New session.** Rotates now, with a flush.
+- **Edit charter.** Opens the file. The change takes effect at the next session.
+- **Memory history.** Shows the git log of the home directory, with revert.
+- **Reset memory.** Clears memory in a commit, so it can be undone.
+- **Archive.** Stops sessions, revokes the identity's links, disarms its intents, and keeps
+  its files.
+- **Delete.** Archives, then removes the home directory in a commit.
+
+An identity is owned by one host. Other hosts address it as `@identity:<host>/<slug>`.
+
+**Migration example.** The `mil-visa-2027` skill is already an identity in all but name:
+its scope is the visa case, `STATUS.md` is its memory, and its dates are timers. It is a
+good first case to convert.
+
+## Inbox, events, and triggers
+
+The daemon publishes events onto one bus:
+- a session goes idle or reaches `requires_action`
+- a turn ends
+- a message is received
+- a script reports
+- a ticket changes
+- a timer fires
+- an inbound webhook arrives
+- CI/PR status changes, via scripts
+
+**Triggers** route events either to an identity's inbox or to a direct action:
+- wake or prompt a session
+- run a script
+- notify the user
+
+Script `wakeAgent` becomes one trigger action. `wake.agentProfile` may name an identity.
+Delivery is durable before it is acknowledged, and is deduplicated by event ID.
+
+**Loop guards.** Debouncing and coalescing, plus per-trigger fire budgets that reuse the
+link budget concept. A trigger that keeps firing escalates to the user instead of looping.
+
+**Timers** are stored separately from user-defined schedules. They are follow-ups an
+identity sets for itself ("check the embassy portal Friday").
+
+**Inbound webhooks** stay off by default. When enabled, they use a dedicated token, an
+idempotency key, and an allowlist of identities. They are reached over Tailscale or
+federation, not an open port, because the daemon binds to localhost.
+
+**Quiet by default.** An identity's run that ends in `NO_REPLY`, or in a structured
+"no change" result, produces nothing user-visible.
+
+### Standing intents
+
+An event-conditioned reminder, modeled on
+[OpenClaw](https://docs.openclaw.ai/concepts/standing-intents):
+
+- **Owner and creation.** Owned by an identity. Created through an `intent` tool by an
+  authenticated owner, either the user or the identity acting for the user.
+- **Match.** Event kind, field predicates, scope, and keyword groups. A group matches when
+  all of its terms appear as whole tokens. Matching makes **no model call**.
+- **Lifecycle.**
+  `pending → armed → fired (cooldown) → armed … → done | expired | cancelled`. Defaults
+  are a 24 h cooldown, 3 fires, and a 90-day expiry. Cancellation is explicit only, never
+  inferred from conversation.
+- **Actions.** `inject` (the default) adds a bounded hidden note to the identity's next
+  turn. `wake` (opt-in) puts an event in the identity's inbox. Remembering something is
+  kept separate from acting on it.
+
+The first version uses keywords only.
+
+**Semantic matching (later).** Add a non-generative "System One" judgment model as a
+second stage behind the keyword and scope prefilter: P(event satisfies intent) for each
+candidate, with a threshold. Keep the fire budgets, and store the probability with each
+fire so the threshold can be tuned. Jev (TypeSafe AI) is hosted only, so event content
+would leave the host. Open-weight options were researched on 2026-12-08; rankings move
+weekly, and every score below is self-reported or from aggregators:
+
+- Elephant-1 9B (MIT, abstain option) and GLiDE 9B (revenue-capped license). Both
+  are rated at or above Jev. At Q4 they need about 6 GB (GLiDE 9B Q4_K_M GGUF is
+  5.84 GB), but neither has a confirmed quantized path that still produces calibrated
+  probabilities. Stock llama.cpp serves GLiDE as a text generator, and the probability
+  head needs custom code. Elephant-1 only has an MLX 4-bit build.
+- Liquid d1-3B, for a CPU/edge tier. It has the best published small-model score, and
+  it is the only candidate confirmed to serve calibrated probabilities from an official
+  GGUF (`llama-server` exposes `/v1/systemone`), at about 2–3 GB. The license is not
+  fully open.
+- Encoder-sized ONNX models (Laya, Anarkali). These are usable only after fine-tuning on
+  labelled Tandem events.
+
+Run any candidate against labelled real events and record its decisions without acting on
+them, before it is allowed to gate a wake. The same model could also rank the attention
+queue.
+
+## Tickets
+
+A ticket is an **open commitment**, not a dev task. Its columns:
+
+| Column | Meaning |
+|---|---|
+| Inbox | Captured, not yet triaged. |
+| Next | Ready, unowned. |
+| Doing | Owned now by the user, a session, or an identity. |
+| Waiting | Blocked, with a typed reason: *on user*, *on external party*, or *until date*. |
+| Done | — |
+
+- **Attachments** are typed links: session, identity, artifact, URL, file, script run, PR.
+- **Boards** are filtered views over one model (by area: Tandem, property, family), not
+  separate workflows. Software-development steps (review, CI gate) are an optional
+  template, along with Hermes-style circuit breakers that escalate repeated blocks back to
+  Inbox.
+- **Storage.** Tickets are stored by the daemon and exposed to agents over MCP, so
+  sessions update their own tickets.
+- **Feeds.** "Waiting on user" feeds the attention queue. "Waiting until date" feeds timers
+  and the calendar.
+- **Calendar.** Time-boxing on a calendar is for the user's attention (review blocks,
+  decisions), not for agents. Sync with the user's real calendar rather than building a
+  standalone one.
+
+## Attention queue and briefings
+
+There is one ranked "needs you" list: pending approvals, tickets waiting on the user,
+identity escalations, and fired intents marked for the user. A morning briefing and an
+end-of-day digest summarize the list, what moved, and what is scheduled. Routing
+preferences, borrowed from dots ("progress here, decisions there"), pick the channel for
+each kind of item.
+
+## Broker
+
+The broker is an identity whose home is home-base and whose workspaces are all repos.
+No special repo is needed.
+
+- **Managed agents.** "Managed by broker" is a context-menu toggle on a session or
+  identity. It grants a link bundle carrying a permission level:
+  - *observe*: read state and summaries
+  - *steer*: prompt, stop, spawn
+  - *approve*: answer permission requests. Off by default; the broker sends those requests
+    to the user.
+- **Shape and UI.** The broker talks to each managed agent one-to-one, and managed agents
+  do not see each other. The UI is a broker panel listing managed agents, their level, and
+  the broker's last action, plus a managed badge in the agent rail. It is not a group
+  channel, even though the link machinery is reused.
+- **Input.** The broker reads short state summaries, not transcripts: ticket, status, a
+  one-line summary of the last turn, and the blocker. Summaries come from Tandem's
+  shared language-model endpoint (`tandem setup`), so they work for every harness.
+- **Audit.** Every broker action is recorded with its reason and can be undone where
+  possible.
+- **Quota.** Tandem already detects per-session rate limits and can auto-continue a
+  session after the reset (`internal/session/rate_limit.go`). The broker lifts this to the
+  account level: when one session hits the limit, it holds new starts for that account
+  until the reset, and can queue tickets to start at the reset.
+
+## Stale session and worktree cleanup
+
+This is independent of the broker and should ship first. It is a list of idle sessions
+and worktrees showing:
+- last activity
+- whether the branch is merged
+- unpushed commits
+- disk usage
+
+Actions are archive and delete. The broker later uses it to *suggest* cleanups.
+
+## Channels and voice (later)
+
+- **Channels.** The user becomes an addressable endpoint on the same message envelope
+  ("human endpoints such as Telegram" in [`agent-messaging.md`](agent-messaging.md)). Replies route back by fixed
+  rules; the model does not choose the channel. Unknown senders go through a pairing flow.
+- **Voice.** A full-duplex voice model sits *in front of* the broker as a receptionist,
+  not *as* the broker. Its tools: read the board, dictate a ticket, relay to the broker,
+  read out and answer pending approvals. Realtime models trade reasoning depth for
+  latency.
+
+## Order
+
+1. Stale session and worktree cleanup.
+2. Identities, with references renamed (`@session:`, `@identity:`, `@new-repo-session:`).
+3. Event bus, inboxes, timers, and keyword standing intents. Script wake moves onto the bus.
+4. Tickets, plus the attention queue and briefings.
+5. The broker as an identity, starting at *observe*.
+6. Channels.
+7. Voice. Cost per ticket and semantic intent matching follow when there is data.
+
+## Open questions
+
+- Which adapters support an appended system prompt, for injecting identity context?
+- Ticket ↔ GitHub issue sync: when, and in which direction?
+- Should a semantic intent matcher run locally only, or may it use a hosted model,
+  given that event content would leave the host?

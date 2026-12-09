@@ -120,6 +120,7 @@ The daemon serves the built UI (`ui/dist`) via `TANDEM_UI_DIR`; there is no sepa
 
 - `docs/architecture.md` — full architecture and subsystems
 - `docs/decisions.md` — design decisions and rationale
+- `docs/orchestration.md` — proactive orchestration design (identities, triggers, tickets, broker; accepted, not started)
 - `docs/agent-adapter.md` — the `AgentAdapter` interface + ACP/pty implementations
 - `docs/ws-protocol.md` — browser ↔ daemon WebSocket protocol
 - `docs/ui.md` — UI structure and state model
