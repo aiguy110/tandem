@@ -1358,6 +1358,14 @@ body.dock-resizing .app { transition: none; }
 .cleanup-confirm section { margin-top: 12px; }
 .cleanup-confirm pre { max-height: 22vh; overflow: auto; margin: 6px 0 0; white-space: pre-wrap; }
 .cleanup-confirm .foot { margin-top: 14px; }
+.cleanup-toggle { display: flex; align-items: center; gap: 4px; color: var(--text-dim); font-size: var(--fs-xs); white-space: nowrap; }
+.cleanup-foot-actions { display: flex; gap: 8px; }
+.cleanup-foot-actions .cleanup-delete:not(:disabled):hover { border-color: var(--err); color: var(--err); }
+.cleanup-bulk { padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.cleanup-bulk-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); }
+.cleanup-bulk progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent); }
+.cleanup-bulk pre { margin: 6px 0 0; white-space: pre-wrap; font-size: var(--fs-xs); }
+.cleanup-loud { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--err); border-radius: var(--r-sm); background: var(--warn-soft); color: var(--err); font-weight: 600; }
 
 /* Standing identities in the sessions rail and their file and review dialogs. */
 .identities-section { border-bottom: 1px solid var(--border); }

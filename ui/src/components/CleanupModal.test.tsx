@@ -57,3 +57,31 @@ it('disables archive and delete for an item in use', async () => {
   expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByText('a turn is running')).toBeTruthy();
 });
+
+const clean = (name: string): CleanupItem => ({
+  id: `worktree:/wt/repo/${name}`, kind: 'worktree', path: `/wt/repo/${name}`, repo: '/repo', managed: true,
+  git: { branch: `tandem/${name}`, targetRef: 'master', merged: true, unpushedCount: 0, atRiskCount: 0 },
+});
+
+it('filters to clean items and bulk deletes only those, never accepting loss', async () => {
+  const { action } = mount([lossy, busySession, clean('c1'), clean('c2')]);
+  fireEvent.click(await screen.findByRole('checkbox'));
+  expect(screen.queryByText('busy-one')).toBeNull();
+  expect(screen.getByText('c1')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Delete 2 clean items…' }));
+  expect(screen.getByText(/1 item with unsaved work is NOT included/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Delete 2 items' }));
+  expect(await screen.findByText('Done: deleted 2 of 2.')).toBeTruthy();
+  expect(action).toHaveBeenCalledTimes(2);
+  expect(action).toHaveBeenCalledWith('delete', { path: '/wt/repo/c1' }, undefined, undefined);
+  expect(action).toHaveBeenCalledWith('delete', { path: '/wt/repo/c2' }, undefined, undefined);
+});
+
+it('loudly reports clean items that gained unsaved work and were not deleted', async () => {
+  const action = vi.fn(async (_a: string, target: { path?: string }) => target.path === '/wt/repo/c2' ? { error: 'work_at_risk: 1 file' } : {});
+  mount([clean('c1'), clean('c2')], action);
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete 2 clean items…' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Delete 2 items' }));
+  expect(await screen.findByText(/1 item gained unsaved work and was NOT deleted: c2/)).toBeTruthy();
+  expect(screen.getByText('Done: deleted 1 of 2, 1 skipped.')).toBeTruthy();
+});
