@@ -38,14 +38,19 @@ function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+// refs/heads/master → master, refs/remotes/origin/main → origin/main.
+function shortRef(ref: string | undefined): string {
+  return ref?.replace(/^refs\/(heads|remotes)\//, '') || 'the target branch';
+}
+
 function gitSummary(item: CleanupItem): string[] {
   const git = item.git;
   if (!git) return [];
   const parts: string[] = [];
   if (git.branch) parts.push(git.branch);
-  if (git.targetMissing) parts.push(`${git.targetRef || 'target branch'} missing`);
-  else if (git.merged) parts.push(`merged into ${git.targetRef}`);
-  else if (git.ahead) parts.push(`${plural(git.ahead, 'commit')} ahead of ${git.targetRef}`);
+  if (git.targetMissing) parts.push(`${shortRef(git.targetRef)} missing`);
+  else if (git.merged) parts.push(`merged into ${shortRef(git.targetRef)}`);
+  else if (git.ahead) parts.push(`${plural(git.ahead, 'commit')} ahead of ${shortRef(git.targetRef)}`);
   if (git.unpushedCount > 0) parts.push(`${git.unpushedCount} unpushed`);
   if (git.atRiskCount > 0) parts.push(`${git.atRiskCount} neither merged nor pushed`);
   if (git.uncommitted?.length) parts.push(`${plural(git.uncommitted.length, 'uncommitted file')}`);
@@ -217,10 +222,10 @@ function LossConfirmation({ item, working, onCancel, onConfirm }: { item: Cleanu
   const shownAtRisk = git.atRisk ?? [];
   const lossySubmodules = (git.submodules ?? []).filter((sub) => sub.uncommitted || sub.untracked || sub.localCommits);
   return <div className="confirm-body cleanup-confirm" role="alertdialog" aria-label={`Delete ${title(item)}`}>
-    <p>Deleting <strong>{title(item)}</strong> removes <code>{item.path}</code>. The branch {git.branch ? <code>{git.branch}</code> : 'it was on'} is kept, but this is not recoverable:</p>
+    <p>Deleting <strong>{title(item)}</strong> removes <code>{item.path}</code>. The branch {git.branch ? <code>{git.branch}</code> : 'it was on'} is kept. Review the unsaved work below:</p>
     {git.uncommitted?.length ? <section><strong>Uncommitted files ({git.uncommitted.length})</strong><pre>{git.uncommitted.join('\n')}</pre></section> : null}
     {git.atRiskCount > 0 && <section>
-      <strong>Commits not merged into {git.targetRef || 'the target'} and not on any remote ({git.atRiskCount})</strong>
+      <strong>Commits not merged into {shortRef(git.targetRef)} and not on any remote ({git.atRiskCount})</strong>
       <pre>{shownAtRisk.join('\n')}{git.atRiskCount > shownAtRisk.length ? `\n… and ${git.atRiskCount - shownAtRisk.length} more` : ''}</pre>
       <div className="adapter-installed">They stay reachable from the kept branch until it is deleted.</div>
     </section>}
