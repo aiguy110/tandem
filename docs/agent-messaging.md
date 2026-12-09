@@ -28,6 +28,10 @@ session, so links do not follow a handoff.
 
 ### Address and agent reference
 
+> Planned: [`orchestration.md`](orchestration.md) proposes renaming references to
+> `@session:`, `@identity:`, and `@new-repo-session:`. Not implemented; `@agent:` and
+> `@repo-agent:` below are the current syntax.
+
 Users and agents name agents with one canonical reference, `@agent:<host>/<agent>`, e.g.
 `@agent:bifrost/api-worker`. It is the `to` of every messaging tool, the `ref` of every
 directory entry, the `from` of every message an agent receives, and how notices and tool
