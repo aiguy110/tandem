@@ -162,6 +162,7 @@ type Config struct {
 	Bun              BunConfig           `json:"bun"`
 	LanguageModel    LanguageModelConfig `json:"languageModel"`
 	Voice            VoiceConfig         `json:"voice"`
+	AutoTitle        AutoTitleConfig     `json:"autoTitle"`
 	// FederationAccess is the host-to-host access policy for commands this
 	// daemon executes for other federated hosts; see docs/federation.md.
 	FederationAccess []FederationAccessRule `json:"federationAccess,omitempty"`
@@ -224,6 +225,25 @@ type VoiceConfig struct {
 	TTSFormat    string `json:"ttsFormat"`
 }
 
+// AutoTitle backends.
+const (
+	// AutoTitleLocal runs Tandem's bundled session-title model in a Bun
+	// sidecar on this host's CPU.
+	AutoTitleLocal = "local"
+	// AutoTitleLanguageModel asks the shared languageModel endpoint.
+	AutoTitleLanguageModel = "languageModel"
+)
+
+// AutoTitleConfig configures replacing placeholder session names with a short
+// slug generated from the session's first prompt.
+type AutoTitleConfig struct {
+	Enabled bool   `json:"enabled"`
+	Backend string `json:"backend"`
+	// RefreshAfterPrompts, when positive, re-titles a model-named session
+	// every that many prompts and offers a differing title as a suggestion.
+	RefreshAfterPrompts int `json:"refreshAfterPrompts"`
+}
+
 // BunConfig is the resolved Bun runtime Tandem uses to launch ACP servers, the
 // Playwright MCP, history importers and automation scripts, and to install
 // their packages. When Managed is true Tandem downloads and owns a pinned Bun
@@ -278,6 +298,7 @@ type Settings struct {
 	LegacyNode    NodeSettings          `yaml:"node,omitempty"`
 	LanguageModel LanguageModelSettings `yaml:"languageModel,omitempty"`
 	Voice         VoiceSettings         `yaml:"voice,omitempty"`
+	AutoTitle     AutoTitleSettings     `yaml:"autoTitle,omitempty"`
 	Federation    FederationSettings    `yaml:"federation,omitempty"`
 }
 
@@ -321,6 +342,13 @@ type LanguageModelSettings struct {
 	Endpoint string `yaml:"endpoint,omitempty"`
 	APIKey   string `yaml:"apiKey,omitempty"`
 	Model    string `yaml:"model,omitempty"`
+}
+
+type AutoTitleSettings struct {
+	// Enabled defaults to true.
+	Enabled             *bool  `yaml:"enabled,omitempty"`
+	Backend             string `yaml:"backend,omitempty"`
+	RefreshAfterPrompts int    `yaml:"refreshAfterPrompts,omitempty"`
 }
 
 type VoiceSettings struct {
@@ -732,6 +760,7 @@ func LoadWithOptions(o Options) (Config, error) {
 		AgentIdleTimeout:     idleTimeout,
 		LanguageModel:        resolveLanguageModel(env, settings.LanguageModel, settings.Voice),
 		Voice:                resolveVoice(env, settings.Voice),
+		AutoTitle:            resolveAutoTitle(env, settings.AutoTitle),
 		FederationAccess:     settings.Federation.Access,
 		FederationChildren:   settings.Federation.Children,
 		FederationJoinToken:  strings.TrimSpace(value(env, "TANDEM_JOIN_TOKEN", settings.Federation.JoinToken)),
@@ -775,6 +804,25 @@ func resolveVoice(env map[string]string, s VoiceSettings) VoiceConfig {
 		TTSVoice:     value(env, "TANDEM_VOICE_TTS_VOICE", voice),
 		TTSFormat:    value(env, "TANDEM_VOICE_TTS_FORMAT", format),
 	}
+}
+
+// resolveAutoTitle applies TANDEM_AUTO_TITLE: off disables titling, on enables
+// it, and a backend name (local, languageModel) enables it with that backend.
+func resolveAutoTitle(env map[string]string, s AutoTitleSettings) AutoTitleConfig {
+	out := AutoTitleConfig{Enabled: s.Enabled == nil || *s.Enabled, Backend: s.Backend, RefreshAfterPrompts: max(s.RefreshAfterPrompts, 0)}
+	switch raw := strings.TrimSpace(env["TANDEM_AUTO_TITLE"]); {
+	case raw == "":
+	case strings.EqualFold(raw, "off") || raw == "0" || strings.EqualFold(raw, "false"):
+		out.Enabled = false
+	case strings.EqualFold(raw, "on") || raw == "1" || strings.EqualFold(raw, "true"):
+		out.Enabled = true
+	default:
+		out.Enabled, out.Backend = true, raw
+	}
+	if out.Backend == "" {
+		out.Backend = AutoTitleLocal
+	}
+	return out
 }
 
 func firstValue(env map[string]string, envPrimary, envLegacy, setting, legacy string) string {

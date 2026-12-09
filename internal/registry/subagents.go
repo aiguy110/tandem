@@ -437,7 +437,7 @@ func (r *Registry) hostSubagent(parentID, existingID string, u agentadapter.Suba
 		return nil, "", err
 	}
 	external := u.ExternalID
-	rec := store.Session{ID: name, Name: name, Spec: raw, CWD: cwd, ExternalSessionID: &external, Status: "idle", CreatedAt: time.Now().UnixMilli()}
+	rec := store.Session{ID: name, Name: name, NameSource: store.NameFixed, Spec: raw, CWD: cwd, ExternalSessionID: &external, Status: "idle", CreatedAt: time.Now().UnixMilli()}
 	if err := r.store.UpsertSession(rec); err != nil {
 		r.releaseKnown(name)
 		return nil, "", err

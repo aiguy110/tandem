@@ -92,6 +92,11 @@ type handoffSnapshot struct {
 	Mode            string
 	SourceWasActive bool
 	Delegations     handoff.DelegationSummary
+	// SourceName, SourceNameSource and SourceAgent name the destination
+	// after its source (see handoffName).
+	SourceName       string
+	SourceNameSource string
+	SourceAgent      string
 }
 
 // prepareHandoff establishes the write boundary before rendering a source.
@@ -103,11 +108,11 @@ func (r *Registry) prepareHandoff(ctx context.Context, sourceID, mode string) (h
 	lock.Lock()
 	defer lock.Unlock()
 
-	rec, _, err := r.sourceAgent(sourceID)
+	rec, srcSpec, err := r.sourceAgent(sourceID)
 	if err != nil {
 		return handoffSnapshot{}, err
 	}
-	snapshot := handoffSnapshot{SourceSessionID: sourceID, Mode: string(handoff.ParseMode(mode))}
+	snapshot := handoffSnapshot{SourceSessionID: sourceID, Mode: string(handoff.ParseMode(mode)), SourceName: rec.Name, SourceNameSource: rec.NameSource, SourceAgent: srcSpec.Agent}
 	live := r.Get(sourceID)
 	if live != nil {
 		var release func()

@@ -9,5 +9,8 @@
     },
     "strict": true,
     "target": "ES2022"
-  }
+  },
+  // slugger/ is a Bun-only sidecar (Bun globals; transformers.js ships d.ts that
+  // do not typecheck under NodeNext).
+  "exclude": ["node_modules", "slugger"]
 }

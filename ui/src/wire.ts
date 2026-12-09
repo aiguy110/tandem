@@ -829,6 +829,8 @@ export type ClientMsg =
   | { t: 'rename_profile'; id: string; name: string; project?: string; corrId?: string }
   | { t: 'forget_profile'; id: string; project: string; hostId?: string; corrId?: string }
   | { t: 'rename_agent'; sessionId: string; name: string; corrId?: string }
+  // Accepts (renames to) or dismisses an agent's pending auto-title suggestion.
+  | { t: 'resolve_name_suggestion'; sessionId: string; accept: boolean; corrId?: string }
   // Acknowledges completed turns through seq on every UI (and federation parent).
   | { t: 'mark_session_read'; sessionId: string; seq: number; corrId?: string }
   // Sets this daemon's display name for a host; "" restores the reported name.

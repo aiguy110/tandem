@@ -28,6 +28,7 @@ import (
 	"github.com/aiguy110/tandem/internal/artifacts"
 	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/automation"
+	"github.com/aiguy110/tandem/internal/autotitle"
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/buildinfo"
 	"github.com/aiguy110/tandem/internal/bunruntime"
@@ -268,6 +269,17 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	if err != nil {
 		return err
+	}
+	if titler := autoTitler(cfg, stdout); titler != nil {
+		if closer, ok := titler.Backend.(interface{ Close() }); ok {
+			defer closer.Close()
+		}
+		agents.SetTitler(titler, cfg.AutoTitle.RefreshAfterPrompts, func() {
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastAgents()
+			}
+		})
+		slog.Info("auto title enabled", "backend", cfg.AutoTitle.Backend, "refresh_after_prompts", cfg.AutoTitle.RefreshAfterPrompts)
 	}
 	boot.phase("registry_init")
 	browserInstances := browser.NewInstanceRequests(browser.InstanceRequestOptions{
@@ -1607,4 +1619,26 @@ func warnLowInotifyLimit(path string) {
 	slog.Warn("inotify instance limit is low; agents may fail to watch files with EMFILE",
 		"max_user_instances", limit, "recommended", minInotifyInstances,
 		"fix", "echo 'fs.inotify.max_user_instances = 1024' | sudo tee /etc/sysctl.d/60-tandem-inotify.conf && sudo sysctl --system")
+}
+
+// autoTitler builds the configured session-title backend, or nil when auto
+// titles are off or misconfigured (a bad backend must not stop the daemon).
+func autoTitler(cfg config.Config, log io.Writer) *autotitle.Service {
+	if !cfg.AutoTitle.Enabled {
+		return nil
+	}
+	switch cfg.AutoTitle.Backend {
+	case config.AutoTitleLocal:
+		return &autotitle.Service{Backend: autotitle.NewLocal(cfg, log)}
+	case config.AutoTitleLanguageModel:
+		model, err := languagemodel.New(cfg.LanguageModel)
+		if err != nil {
+			slog.Warn("auto title disabled: language model unavailable", "error", err)
+			return nil
+		}
+		return &autotitle.Service{Backend: model}
+	default:
+		slog.Warn("auto title disabled: unknown backend", "backend", cfg.AutoTitle.Backend)
+		return nil
+	}
 }

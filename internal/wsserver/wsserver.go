@@ -73,6 +73,7 @@ type Backend interface {
 	DeleteProfile(string) error
 	ForgetProfile(string, string) error
 	Rename(string, string) error
+	ResolveNameSuggestion(sessionID string, accept bool) error
 	MarkRead(string, int64) (bool, error)
 	Reorder(string, string, bool) error
 	ListAnnotations(string) ([]store.Annotation, error)
@@ -468,6 +469,7 @@ func tokenMatches(got, want string) bool {
 type clientMessage struct {
 	T               string                     `json:"t"`
 	SessionID       string                     `json:"sessionId"`
+	Accept          bool                       `json:"accept,omitempty"`
 	TargetSessionID string                     `json:"targetSessionId,omitempty"`
 	After           bool                       `json:"after,omitempty"`
 	Channels        []string                   `json:"channels"`
@@ -2056,6 +2058,13 @@ func (c *connection) handle(m clientMessage) {
 		c.commandAck(m, m.SessionID)
 	case "rename_agent":
 		if err := c.server.opts.Registry.Rename(m.SessionID, m.Name); err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.server.broadcastAgents()
+		c.commandAck(m, m.SessionID)
+	case "resolve_name_suggestion":
+		if err := c.server.opts.Registry.ResolveNameSuggestion(m.SessionID, m.Accept); err != nil {
 			c.commandError(m, err)
 			return
 		}
