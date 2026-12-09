@@ -35,7 +35,24 @@ type rateLimitState struct {
 
 type limitParser func(string, time.Time) (time.Time, bool)
 
-const rateLimitTextWindow = 8 * 1024
+// harnessLimits splits a harness's parsers by where they may look.
+// Transcript parsers run on every streamed assistant chunk, so they must only
+// match the harness's own distinctive limit banner (an absolute reset time in
+// a fixed phrasing). Generic keyword-plus-duration parsing would fire on any
+// agent prose that merely discusses limits, so it only runs once a turn has
+// failed, over the error and the tail of that turn's assistant text.
+type harnessLimits struct {
+	transcript []limitParser
+	failure    []limitParser
+}
+
+const (
+	rateLimitTextWindow = 8 * 1024
+	// rateLimitFailureTail bounds how much of a failed turn's assistant text is
+	// read with the failure parsers: the limit explanation is the last thing a
+	// harness streams before failing, not something earlier in the turn.
+	rateLimitFailureTail = 1024
+)
 
 var (
 	claudeReset   = regexp.MustCompile(`(?i)(?:session limit |usage limit )?resets?\s+(?:at\s+)?([0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm))\s*\(([^)]+)\)`)
@@ -43,12 +60,12 @@ var (
 	durationReset = regexp.MustCompile(`(?i)(?:resets?|try again)\s+(?:in|after)\s+([0-9]+)\s*(seconds?|minutes?|hours?)`)
 )
 
-var harnessLimitParsers = map[string][]limitParser{
-	"claude": {parseClaudeLimit, parseDurationLimit},
-	"codex":  {parseCodexLimit, parseDurationLimit},
-	"gemini": {parseDurationLimit},
-	"pi":     {parseDurationLimit},
-	"omp":    {parseDurationLimit},
+var harnessLimitParsers = map[string]harnessLimits{
+	"claude": {transcript: []limitParser{parseClaudeLimit}, failure: []limitParser{parseClaudeLimit, parseDurationLimit}},
+	"codex":  {transcript: []limitParser{parseCodexLimit}, failure: []limitParser{parseCodexLimit, parseDurationLimit}},
+	"gemini": {failure: []limitParser{parseDurationLimit}},
+	"pi":     {failure: []limitParser{parseDurationLimit}},
+	"omp":    {failure: []limitParser{parseDurationLimit}},
 }
 
 func (s *Session) observeRateLimitEvent(ev eventlog.Event) {
@@ -99,7 +116,21 @@ func (s *Session) observeRateLimitEventAt(ev eventlog.Event, observedAt time.Tim
 		}
 		text := s.rateLimitText
 		s.rateLimitMu.Unlock()
-		s.detectRateLimitAt(text, observedAt)
+		s.detectRateLimitAt(text, observedAt, false)
+	case "error":
+		var payload struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(ev.Payload, &payload) != nil {
+			return
+		}
+		s.rateLimitMu.Lock()
+		tail := s.rateLimitText
+		if len(tail) > rateLimitFailureTail {
+			tail = tail[len(tail)-rateLimitFailureTail:]
+		}
+		s.rateLimitMu.Unlock()
+		s.detectRateLimitAt(strings.TrimSpace(payload.Message+"\n"+tail), observedAt, true)
 	default:
 		if attribution.ParentID != "" {
 			s.rateLimitMu.Lock()
@@ -109,18 +140,18 @@ func (s *Session) observeRateLimitEventAt(ev eventlog.Event, observedAt time.Tim
 	}
 }
 
-func (s *Session) detectRateLimit(message string) {
-	s.detectRateLimitAt(message, time.Now())
-}
-
-func (s *Session) detectRateLimitAt(message string, now time.Time) {
+func (s *Session) detectRateLimitAt(message string, now time.Time, failed bool) {
 	harness := strings.ToLower(strings.TrimSpace(s.Spec.Harness))
-	parsers := harnessLimitParsers[harness]
-	if len(parsers) == 0 {
+	limits, ok := harnessLimitParsers[harness]
+	if !ok {
 		harness = strings.ToLower(strings.TrimSpace(s.Spec.Agent))
-		parsers = harnessLimitParsers[harness]
+		limits = harnessLimitParsers[harness]
 	}
-	if len(parsers) == 0 {
+	parsers := limits.transcript
+	if failed {
+		parsers = limits.failure
+	}
+	if message == "" || len(parsers) == 0 {
 		return
 	}
 	for _, parse := range parsers {

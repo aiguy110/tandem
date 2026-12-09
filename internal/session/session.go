@@ -852,9 +852,10 @@ func (s *Session) runPromptQueue() {
 				stopReason, err = s.executePrompt(prompt.ctx, prompt.Blocks, prompt.event)
 			}
 			if err != nil && !errors.Is(err, errAdapterReplaced) {
+				// The error event is observed by the rate-limit detector in append,
+				// together with the tail of this turn's assistant text.
 				payload, _ := json.Marshal(map[string]any{"kind": "error", "message": err.Error(), "promptId": prompt.ID})
 				s.emit(eventlog.Event{Kind: "error", Payload: payload})
-				s.detectRateLimit(err.Error())
 			}
 			if !prompt.aside {
 				s.notifyTurnEnd(TurnEnd{PromptID: prompt.ID, StopReason: stopReason, Err: err})
