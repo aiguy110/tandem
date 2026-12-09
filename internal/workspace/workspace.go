@@ -309,10 +309,10 @@ type ClosePreview struct {
 	// LeftoverModules holds work in repositories of deinitialized submodules,
 	// deleted along with the worktree.
 	LeftoverModules []LeftoverModule `json:"leftoverModules,omitempty"`
-	TargetRef   string                  `json:"targetRef,omitempty"`
-	Ahead       *int                    `json:"ahead,omitempty"`
-	Behind      *int                    `json:"behind,omitempty"`
-	NotGitRepo  bool                    `json:"notGitRepo,omitempty"`
+	TargetRef       string           `json:"targetRef,omitempty"`
+	Ahead           *int             `json:"ahead,omitempty"`
+	Behind          *int             `json:"behind,omitempty"`
+	NotGitRepo      bool             `json:"notGitRepo,omitempty"`
 	// Cohabitants names other open agents working in the same directory. While
 	// any remain, closing this agent leaves the checkout in place.
 	Cohabitants []string `json:"cohabitants,omitempty"`
