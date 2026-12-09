@@ -1,0 +1,233 @@
+import { useEffect, useRef, useState } from 'react';
+import { LOCAL_HOST_ID, isLocalHost, useStore } from '../store';
+import type { CleanupDiskUsage, CleanupItem, CleanupReport } from '../wire';
+
+const IDLE_CHOICES: { hours: number; label: string }[] = [
+  { hours: 1, label: 'idle 1 hour' },
+  { hours: 24, label: 'idle 1 day' },
+  { hours: 72, label: 'idle 3 days' },
+  { hours: 168, label: 'idle 1 week' },
+];
+// Disk walks are slow on large worktrees and the daemon allows two at once.
+const DISK_USAGE_CONCURRENCY = 2;
+
+type Usage = CleanupDiskUsage | 'pending' | 'error';
+
+function age(ms: number | undefined, now: number): string {
+  if (!ms) return 'no recorded activity';
+  const seconds = Math.max(0, Math.floor((now - ms) / 1000));
+  if (seconds < 3_600) return `active ${Math.max(1, Math.floor(seconds / 60))}m ago`;
+  if (seconds < 86_400) return `active ${Math.floor(seconds / 3_600)}h ago`;
+  return `active ${Math.floor(seconds / 86_400)}d ago`;
+}
+
+function size(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
+}
+
+function title(item: CleanupItem): string {
+  if (item.kind === 'session') return item.name || item.sessionId || item.id;
+  return item.path?.split('/').filter(Boolean).pop() ?? item.id;
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+function gitSummary(item: CleanupItem): string[] {
+  const git = item.git;
+  if (!git) return [];
+  const parts: string[] = [];
+  if (git.branch) parts.push(git.branch);
+  if (git.targetMissing) parts.push(`${git.targetRef || 'target branch'} missing`);
+  else if (git.merged) parts.push(`merged into ${git.targetRef}`);
+  else if (git.ahead) parts.push(`${plural(git.ahead, 'commit')} ahead of ${git.targetRef}`);
+  if (git.unpushedCount > 0) parts.push(`${git.unpushedCount} unpushed`);
+  if (git.atRiskCount > 0) parts.push(`${git.atRiskCount} neither merged nor pushed`);
+  if (git.uncommitted?.length) parts.push(`${plural(git.uncommitted.length, 'uncommitted file')}`);
+  return parts;
+}
+
+// Lists idle sessions and stale worktrees on one host and archives (closes,
+// keeping the worktree) or deletes (closes and removes the worktree, keeping
+// its branch) them. Deleting work that exists nowhere else requires a
+// confirmation naming exactly what is lost (docs/orchestration.md, cleanup).
+export function CleanupModal() {
+  const setModal = useStore((s) => s.setModal);
+  const hosts = useStore((s) => s.hosts);
+  const list = useStore((s) => s.listCleanup);
+  const diskUsage = useStore((s) => s.cleanupDiskUsage);
+  const act = useStore((s) => s.cleanupAction);
+  const [hostId, setHostId] = useState(LOCAL_HOST_ID);
+  const [idleHours, setIdleHours] = useState(24);
+  const [report, setReport] = useState<CleanupReport | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [usage, setUsage] = useState<Record<string, Usage>>({});
+  const [confirm, setConfirm] = useState<CleanupItem | null>(null);
+  // Responses to a superseded listing (host or threshold changed) are dropped.
+  const generation = useRef(0);
+  const reachable = hosts.filter((host) => host.local || host.status === 'connected');
+  const remote = isLocalHost(hostId) ? undefined : hostId;
+
+  const refresh = async () => {
+    const gen = ++generation.current;
+    setLoading(true); setError(null); setConfirm(null);
+    try {
+      const next = await list(idleHours, remote);
+      if (gen !== generation.current) return;
+      setReport(next);
+      measure(gen, next);
+    } catch (err) {
+      if (gen === generation.current) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (gen === generation.current) setLoading(false);
+    }
+  };
+
+  const measure = (gen: number, next: CleanupReport) => {
+    const paths = [...new Set(next.items.filter((item) => item.path && !item.missing && item.managed).map((item) => item.path!))];
+    setUsage((prev) => {
+      const seeded: Record<string, Usage> = {};
+      for (const path of paths) seeded[path] = prev[path] && prev[path] !== 'error' ? prev[path] : 'pending';
+      return seeded;
+    });
+    const queue = [...paths];
+    const worker = async () => {
+      for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+        let result: Usage;
+        try { result = await diskUsage(path, remote); } catch { result = 'error'; }
+        if (gen !== generation.current) return;
+        const measured = result;
+        setUsage((prev) => ({ ...prev, [path]: measured }));
+      }
+    };
+    for (let i = 0; i < DISK_USAGE_CONCURRENCY; i++) void worker();
+  };
+
+  useEffect(() => { void refresh(); }, [hostId, idleHours]);
+  useEffect(() => () => { generation.current++; }, []);
+
+  const run = async (item: CleanupItem, action: 'archive' | 'delete', acceptLoss?: string) => {
+    setBusy(item.id); setError(null);
+    try {
+      const result = await act(action, item.kind === 'session' ? { sessionId: item.sessionId } : { path: item.path }, acceptLoss, remote);
+      if (result.error) {
+        const stale = result.error.startsWith('loss_changed') || result.error.startsWith('work_at_risk');
+        // The list no longer matches the worktree; show what is at risk now.
+        if (stale) await refresh();
+        setError(stale
+          ? 'The work at risk changed since this list was built. Review it again before deleting.'
+          : result.error);
+        return;
+      }
+      setConfirm(null);
+      await refresh();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const requestDelete = (item: CleanupItem) => {
+    if (item.git?.lossDigest) { setError(null); setConfirm(item); return; }
+    void run(item, 'delete');
+  };
+
+  const items = report?.items ?? [];
+  const totalBytes = Object.values(usage).reduce((sum, u) => sum + (typeof u === 'object' ? u.bytes : 0), 0);
+  const measuring = Object.values(usage).some((u) => u === 'pending');
+  const now = report?.generatedAt ?? Date.now();
+
+  return <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && setModal('none')}>
+    <div className="modal adapter-modal cleanup-modal" role="dialog" aria-modal="true" aria-labelledby="cleanup-title" onKeyDown={(e) => {
+      if (e.key !== 'Escape') return;
+      if (confirm) { e.stopPropagation(); setConfirm(null); } else setModal('none');
+    }}>
+      <div className="automation-header">
+        <div><div className="primary" id="cleanup-title">Clean up sessions &amp; worktrees</div><div className="sub">Archive closes a session and keeps its worktree. Delete also removes the worktree; its branch is always kept.</div></div>
+        <button type="button" className="automation-close" onClick={() => setModal('none')} aria-label="Close cleanup">×</button>
+      </div>
+      <div className="cleanup-filters">
+        {reachable.length > 1 && <select aria-label="Host" value={hostId} onChange={(e) => setHostId(e.target.value)}>
+          {reachable.map((host) => <option key={host.id} value={host.id}>{host.name || host.hostname || host.id}</option>)}
+        </select>}
+        <select aria-label="Idle threshold" value={idleHours} onChange={(e) => setIdleHours(Number(e.target.value))}>
+          {IDLE_CHOICES.map((choice) => <option key={choice.hours} value={choice.hours}>{choice.label}</option>)}
+        </select>
+        {report && <span className="cleanup-root" title="Managed worktree root">{report.worktreesDir}</span>}
+      </div>
+      {confirm ? <LossConfirmation
+        item={confirm}
+        working={busy === confirm.id}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => void run(confirm, 'delete', confirm.git?.lossDigest)}
+      /> : <div className="rows adapter-rows">
+        {loading && report === null && <div className="empty">Inspecting sessions and worktrees…</div>}
+        {!loading && report && items.length === 0 && <div className="empty">Nothing is stale on this host.</div>}
+        {items.map((item) => {
+          const working = busy === item.id;
+          const blocked = !!item.inUse || working;
+          const u = item.path ? usage[item.path] : undefined;
+          const details = [age(item.lastActivity, now), ...gitSummary(item)];
+          if (u === 'pending') details.push('measuring…');
+          else if (u && u !== 'error') details.push(size(u.bytes));
+          return <div className={`adapter-row cleanup-row${item.git?.lossDigest ? ' has-loss' : ''}`} key={item.id}>
+            <div className="adapter-main">
+              <div className="adapter-heading">
+                <span className="primary cleanup-name">{title(item)}</span>
+                <span className="cleanup-badge">{item.kind === 'session' ? (item.agent || 'session') : 'worktree'}</span>
+                {item.status && <span className="cleanup-badge">{item.status}</span>}
+                {item.missing && <span className="cleanup-badge cleanup-warn">directory missing</span>}
+                {item.git?.lossDigest && <span className="cleanup-badge cleanup-warn">unsaved work</span>}
+                {item.inUse && <span className="cleanup-badge cleanup-busy" title={item.inUse}>in use</span>}
+              </div>
+              {item.path && <div className="automation-path">{item.path}</div>}
+              <div className="adapter-installed">{details.join(' · ')}</div>
+              {item.sessions?.length ? <div className="adapter-installed">Last used by {item.sessions.join(', ')}</div> : null}
+              {item.cohabitants?.length ? <div className="adapter-installed">Shared with {item.cohabitants.join(', ')}</div> : null}
+              {item.inUse && <div className="adapter-fork-reason">{item.inUse}</div>}
+              {item.error && <div className="adapter-fork-reason cleanup-error">{item.error}</div>}
+            </div>
+            <div className="adapter-controls">
+              {item.kind === 'session' && <button type="button" disabled={blocked} onClick={() => void run(item, 'archive')}>Archive</button>}
+              {/* A session in an existing (unmanaged) directory can only be archived. */}
+              {(item.managed || item.missing) && <button type="button" className="cleanup-delete" disabled={blocked || (!!item.error && !item.missing)} onClick={() => requestDelete(item)}>
+                {working ? 'Working…' : item.missing ? 'Prune' : 'Delete'}
+              </button>}
+            </div>
+          </div>;
+        })}
+      </div>}
+      {error && <div className="modal-err">{error}</div>}
+      <div className="foot automation-foot">
+        <span>{plural(items.length, 'item')}{totalBytes > 0 && `, ${size(totalBytes)}${measuring ? '+' : ''} on disk`}</span>
+        <button type="button" disabled={loading} onClick={() => void refresh()}>{loading ? 'Refreshing…' : 'Refresh'}</button>
+      </div>
+    </div>
+  </div>;
+}
+
+function LossConfirmation({ item, working, onCancel, onConfirm }: { item: CleanupItem; working: boolean; onCancel: () => void; onConfirm: () => void }) {
+  const git = item.git!;
+  const shownAtRisk = git.atRisk ?? [];
+  const lossySubmodules = (git.submodules ?? []).filter((sub) => sub.uncommitted || sub.untracked || sub.localCommits);
+  return <div className="confirm-body cleanup-confirm" role="alertdialog" aria-label={`Delete ${title(item)}`}>
+    <p>Deleting <strong>{title(item)}</strong> removes <code>{item.path}</code>. The branch {git.branch ? <code>{git.branch}</code> : 'it was on'} is kept, but this is not recoverable:</p>
+    {git.uncommitted?.length ? <section><strong>Uncommitted files ({git.uncommitted.length})</strong><pre>{git.uncommitted.join('\n')}</pre></section> : null}
+    {git.atRiskCount > 0 && <section>
+      <strong>Commits not merged into {git.targetRef || 'the target'} and not on any remote ({git.atRiskCount})</strong>
+      <pre>{shownAtRisk.join('\n')}{git.atRiskCount > shownAtRisk.length ? `\n… and ${git.atRiskCount - shownAtRisk.length} more` : ''}</pre>
+      <div className="adapter-installed">They stay reachable from the kept branch until it is deleted.</div>
+    </section>}
+    {lossySubmodules.length > 0 && <section><strong>Submodule work</strong><pre>{lossySubmodules.map((sub) => [sub.path, sub.uncommitted, sub.untracked, sub.localCommits].filter(Boolean).join('\n')).join('\n\n')}</pre></section>}
+    <div className="foot">
+      <button type="button" className="btn" disabled={working} onClick={onCancel}>Cancel</button>
+      <button type="button" className="btn danger" disabled={working} onClick={onConfirm}>{working ? 'Deleting…' : 'Delete and lose this work'}</button>
+    </div>
+  </div>;
+}

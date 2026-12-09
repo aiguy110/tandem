@@ -1343,6 +1343,21 @@ body.dock-resizing .app { transition: none; }
 .mcp-state { padding: 1px 6px; border-radius: 999px; font-size: calc(10px * var(--ui-scale)); text-transform: uppercase; letter-spacing: .04em; border: 1px dashed var(--border-strong); color: var(--text-faint); }
 .mcp-state-authorized, .mcp-state-open, .mcp-state-static { border: 0; background: var(--ok-soft); color: var(--ok); }
 .mcp-state-needs_auth { border: 0; background: var(--warn-soft); color: var(--warn); }
+/* Stale session and worktree cleanup (CleanupModal). */
+.cleanup-filters { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.cleanup-filters select { padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font-size: var(--fs-xs); }
+.cleanup-root { margin-left: auto; overflow: hidden; color: var(--text-faint); font-family: var(--font-mono); font-size: var(--fs-xs); text-overflow: ellipsis; white-space: nowrap; }
+.cleanup-name { text-transform: none !important; overflow-wrap: anywhere; }
+.cleanup-badge { padding: 1px 6px; border-radius: 999px; border: 1px dashed var(--border-strong); color: var(--text-faint); font-size: calc(10px * var(--ui-scale)); text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+.cleanup-warn { border: 0; background: var(--warn-soft); color: var(--warn); }
+.cleanup-busy { border: 0; background: var(--agent-soft); color: var(--agent); }
+.cleanup-row.has-loss { border-left: 2px solid var(--warn); }
+.cleanup-error { color: var(--err); }
+.adapter-controls .cleanup-delete:not(:disabled):hover { border-color: var(--err); color: var(--err); }
+.cleanup-confirm { max-height: 62vh; overflow: auto; padding: 14px 16px; }
+.cleanup-confirm section { margin-top: 12px; }
+.cleanup-confirm pre { max-height: 22vh; overflow: auto; margin: 6px 0 0; white-space: pre-wrap; }
+.cleanup-confirm .foot { margin-top: 14px; }
 .mcp-state-error { border: 0; background: var(--err-soft); color: var(--err); }
 .mcp-row.mcp-needs_auth { border-left: 2px solid var(--warn); }
 .mcp-error { color: var(--err); }

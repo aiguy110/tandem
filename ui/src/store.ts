@@ -39,6 +39,8 @@ import type {
   BrowserSnapshot,
   Channel,
   ClosePreview,
+  CleanupDiskUsage,
+  CleanupReport,
   ClientMsg,
   GitRefInfo,
   AgentDistributions,
@@ -343,7 +345,7 @@ export interface DraftAttachment {
   error?: string;
 }
 
-export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts';
+export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup';
 
 export interface AckResult {
   recoveryId?: string;
@@ -555,6 +557,11 @@ export interface StoreState {
   getClosePreview: (sessionId: string) => Promise<ClosePreview>;
   getDiff: (sessionId: string) => Promise<WorkspaceDiff>;
   closeAgent: (sessionId: string, force?: boolean, deleteWorktree?: boolean, deinitSubmodules?: boolean) => Promise<AckResult>;
+  // Stale sessions and worktrees on one host (docs/orchestration.md, cleanup).
+  listCleanup: (idleHours: number, hostId?: string) => Promise<CleanupReport>;
+  cleanupDiskUsage: (path: string, hostId?: string) => Promise<CleanupDiskUsage>;
+  // acceptLoss must be the item's current git.lossDigest when deleting would lose work.
+  cleanupAction: (action: 'archive' | 'delete', target: { sessionId?: string; path?: string }, acceptLoss?: string, hostId?: string) => Promise<AckResult>;
   // Sends a latency observation to the daemon log (rate limited).
   reportClientDiag: (diag: ClientDiag) => void;
   send: (m: ClientMsg) => void;
@@ -706,6 +713,8 @@ const pendingGitRefs = new Map<string, { resolve: (refs: GitRefInfo[]) => void; 
 const pendingWorkspaceEntries = new Map<string, { resolve: (entries: WorkspaceEntry[]) => void; reject: (error: Error) => void }>();
 const pendingClosePreviews = new Map<string, { resolve: (preview: ClosePreview) => void; reject: (error: Error) => void }>();
 const pendingDiffs = new Map<string, { resolve: (diff: WorkspaceDiff) => void; reject: (error: Error) => void }>();
+const pendingCleanupLists = new Map<string, { resolve: (report: CleanupReport) => void; reject: (error: Error) => void }>();
+const pendingCleanupDiskUsage = new Map<string, { resolve: (usage: CleanupDiskUsage) => void; reject: (error: Error) => void }>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
 const pendingBrowserPages = new Map<string, { resolve: (pages: BrowserPages) => void; reject: (error: Error) => void }>();
 // list_dirs / batch list_profiles requests in flight, by corrId → host.
@@ -1325,6 +1334,24 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'cleanup_list': {
+        const pending = msg.corrId ? pendingCleanupLists.get(msg.corrId) : undefined;
+        if (pending && msg.corrId) {
+          pendingCleanupLists.delete(msg.corrId);
+          if (msg.error || !msg.report) pending.reject(new Error(msg.error || 'cleanup list unavailable'));
+          else pending.resolve(msg.report);
+        }
+        return;
+      }
+      case 'cleanup_disk_usage': {
+        const pending = msg.corrId ? pendingCleanupDiskUsage.get(msg.corrId) : undefined;
+        if (pending && msg.corrId) {
+          pendingCleanupDiskUsage.delete(msg.corrId);
+          if (msg.error || !msg.usage) pending.reject(new Error(msg.error || 'disk usage unavailable'));
+          else pending.resolve(msg.usage);
+        }
+        return;
+      }
       case 'diff': {
         const pending = msg.corrId ? pendingDiffs.get(msg.corrId) : undefined;
         if (pending && msg.corrId) {
@@ -1379,6 +1406,14 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (pagesPending && msg.corrId) {
           pendingBrowserPages.delete(msg.corrId);
           pagesPending.reject(new Error(msg.error ?? 'browser tabs unavailable'));
+          return;
+        }
+        // An older host answers unknown cleanup requests with an error ack.
+        const cleanupPending = msg.corrId ? (pendingCleanupLists.get(msg.corrId) ?? pendingCleanupDiskUsage.get(msg.corrId)) : undefined;
+        if (cleanupPending && msg.corrId) {
+          pendingCleanupLists.delete(msg.corrId);
+          pendingCleanupDiskUsage.delete(msg.corrId);
+          cleanupPending.reject(new Error(msg.error ?? 'cleanup unavailable'));
           return;
         }
         const metricsPending = msg.corrId ? pendingHostMetrics.get(msg.corrId) : undefined;
@@ -2488,6 +2523,22 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAcks.set(corrId, resolve);
         client.send({ t: 'close_agent', sessionId, force, deleteWorktree, deinitSubmodules, corrId });
       }),
+    listCleanup: (idleHours, hostId) => new Promise<CleanupReport>((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingCleanupLists.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'list_cleanup', idleHours, corrId } : { t: 'list_cleanup', idleHours, hostId, corrId });
+    }),
+    cleanupDiskUsage: (path, hostId) => new Promise<CleanupDiskUsage>((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingCleanupDiskUsage.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'cleanup_disk_usage', path, corrId } : { t: 'cleanup_disk_usage', path, hostId, corrId });
+    }),
+    cleanupAction: (action, target, acceptLoss, hostId) => new Promise<AckResult>((resolve) => {
+      const corrId = nextCorr();
+      pendingAcks.set(corrId, resolve);
+      const msg = { t: 'cleanup_action' as const, action, ...target, ...(acceptLoss ? { acceptLoss } : {}), corrId };
+      client.send(isLocalHost(hostId) ? msg : { ...msg, hostId });
+    }),
     reportClientDiag: sendClientDiag,
     send: (m) => client.send(m),
     fetchAgentLinks: (sessionId) => {

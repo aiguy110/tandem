@@ -255,7 +255,36 @@ parent session"). See `docs/subagents.md`.
 WorkspaceManager errors are conventionally prefixed `"<code>: <detail>"` so a client can
 `error.split(':')[0]` to branch on the reason. Codes in use: `no_such_dir`, `dirty_worktree`, `worktree_exists`,
 `ref_not_found`, `invalid_branch`, `branch_exists`, `branch_missing`, and
-`branch_checked_out`.
+`branch_checked_out`. Cleanup adds `work_at_risk`, `loss_changed`, `in_use`,
+`unmanaged_worktree`, and `unknown_worktree`.
+
+### `list_cleanup` / `cleanup_disk_usage` / `cleanup_action` (stale session and worktree cleanup)
+
+`{ t:'list_cleanup', idleHours? }` (default 24) replies `{ t:'cleanup_list', report }` or
+`{ t:'cleanup_list', error }`. `report.items` lists, oldest activity first:
+- `kind:'session'`: open, top-level sessions whose last activity event (prompts, agent
+  output, tool calls; not status or config re-emitted on restore) is older than the threshold.
+- `kind:'worktree'`: registered git worktrees of repositories some session used, under the
+  managed worktree root, that no open session occupies. `sessions` names the closed sessions
+  that last used one; `missing` marks a registered worktree whose directory is gone.
+
+Each item carries `lastActivity`, `managed`, and, for an existing directory, `git`: `branch`,
+`targetRef`, `ahead`/`behind`, `merged`, `unpushed`/`unpushedCount` (commits on no remote),
+`atRisk`/`atRiskCount` (neither merged into `targetRef` nor on any remote), `uncommitted`
+(porcelain lines), `submodules`, and `lossDigest`, set only when deletion would lose work.
+`inUse` explains why an item cannot be acted on now: a running turn, a pending approval,
+queued prompts, a scheduled rate-limit auto-continue, or a running subagent. `cohabitants` names other open
+sessions in the same directory. Disk usage is not part of the listing; the UI requests it
+per path with `{ t:'cleanup_disk_usage', path }` → `{ t:'cleanup_disk_usage', path, usage:{bytes,files,measuredAt} }`
+(cached ten minutes; at most two walks run at once).
+
+`{ t:'cleanup_action', action:'archive'|'delete', sessionId? | path?, acceptLoss? }` acks.
+`archive` closes a session and keeps its worktree. `delete` closes the session (when given
+one) and removes its managed worktree, always keeping the branch; a missing worktree is
+pruned instead. A delete that would lose work is refused with `work_at_risk` unless
+`acceptLoss` equals the item's current `lossDigest`; a stale digest is refused with
+`loss_changed`, so a confirmation never approves work that appeared after it was shown.
+With a `hostId`, all three are forwarded to that host.
 
 ### `fork_session` (conversation forks and message edits)
 

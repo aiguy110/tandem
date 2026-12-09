@@ -12,6 +12,7 @@ import { SpawnPalette } from './components/SpawnPalette';
 import { CommandPalette } from './components/CommandPalette';
 import { AdapterManagerModal } from './components/AdapterManagerModal';
 import { McpServersModal } from './components/McpServersModal';
+import { CleanupModal } from './components/CleanupModal';
 import { ResumePalette } from './components/ResumePalette';
 import { AutomationModal } from './components/AutomationModal';
 import { FleetView } from './components/FleetView';
@@ -140,6 +141,7 @@ function ModalHost({ modal }: { modal: string }) {
       {rendered === 'host-metrics' && <HostMetricsModal />}
       {rendered === 'adapters' && <AdapterManagerModal />}
       {rendered === 'mcp' && <McpServersModal />}
+      {rendered === 'cleanup' && <CleanupModal />}
       {rendered === 'appearance' && <AppearanceModal />}
       {rendered === 'artifacts' && <ArtifactsGallery />}
     </div>

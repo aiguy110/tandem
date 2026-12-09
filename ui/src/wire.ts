@@ -706,6 +706,62 @@ export interface WorkspaceDiff {
   targetRef?: string;
 }
 
+// Git state of a worktree as the cleanup view sees it. A commit is "at risk"
+// when it is neither merged into targetRef nor on any remote; deleting the
+// worktree keeps its branch, so only uncommitted files and submodule work are
+// unrecoverable, but at-risk commits are still listed for confirmation.
+export interface CleanupInspection {
+  branch?: string;
+  targetRef?: string;
+  targetMissing?: boolean;
+  ahead?: number;
+  behind?: number;
+  merged: boolean;
+  unpushed?: string[];
+  unpushedCount: number;
+  atRisk?: string[];
+  atRiskCount: number;
+  uncommitted?: string[];
+  submodules?: NonNullable<ClosePreview['submodules']>;
+  headTime?: number;
+  // Set when deleting would lose work; a delete must echo it as acceptLoss.
+  lossDigest?: string;
+}
+
+export interface CleanupItem {
+  id: string;
+  kind: 'session' | 'worktree';
+  sessionId?: string;
+  name?: string;
+  agent?: string;
+  status?: string;
+  // Closed sessions that last used this worktree (worktree items).
+  sessions?: string[];
+  path?: string;
+  repo?: string;
+  managed: boolean;
+  missing?: boolean;
+  lastActivity?: number;
+  git?: CleanupInspection;
+  // Why the item cannot be archived or deleted right now.
+  inUse?: string;
+  cohabitants?: string[];
+  error?: string;
+}
+
+export interface CleanupReport {
+  generatedAt: number;
+  idleAfterMs: number;
+  worktreesDir: string;
+  items: CleanupItem[];
+}
+
+export interface CleanupDiskUsage {
+  bytes: number;
+  files: number;
+  measuredAt: number;
+}
+
 export interface WorkspaceEntry {
   path: string;
   isDir: boolean;
@@ -782,6 +838,9 @@ export type ClientMsg =
   | { t: 'get_close_preview'; sessionId: string; corrId?: string }
   | { t: 'get_diff'; sessionId: string; corrId?: string }
   | { t: 'close_agent'; sessionId: string; force?: boolean; deleteWorktree?: boolean; deinitSubmodules?: boolean; corrId?: string }
+  | { t: 'list_cleanup'; idleHours?: number; hostId?: string; corrId?: string }
+  | { t: 'cleanup_disk_usage'; path: string; hostId?: string; corrId?: string }
+  | { t: 'cleanup_action'; action: 'archive' | 'delete'; sessionId?: string; path?: string; acceptLoss?: string; hostId?: string; corrId?: string }
   | { t: 'merge_back'; sessionId: string; mode: 'merge' | 'pr'; corrId?: string }
   | { t: 'browser_control'; sessionId: string; browserId?: string; action: 'grab' | 'release'; corrId?: string }
   | { t: 'restart_browser'; sessionId: string; browserId?: string; snapshotId?: string; corrId?: string }
@@ -895,6 +954,8 @@ export type ServerMsg =
   | ({ t: 'repo_agent_targets'; corrId?: string; error?: string; hostId?: string } & Partial<RepoAgentTargets>)
   | { t: 'close_preview'; corrId?: string; preview?: ClosePreview; error?: string }
   | { t: 'diff'; corrId?: string; diff?: WorkspaceDiff; error?: string }
+  | { t: 'cleanup_list'; corrId?: string; report?: CleanupReport; error?: string }
+  | { t: 'cleanup_disk_usage'; corrId?: string; path?: string; usage?: CleanupDiskUsage; error?: string }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
   // A host's history index changed (sessions imported or purged); an open
   // Resume palette re-lists. A parent relays a child host's with its hostId.

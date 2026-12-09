@@ -291,6 +291,13 @@ and worktrees showing:
 
 Actions are archive and delete. The broker later uses it to *suggest* cleanups.
 
+**Status: shipped** as the "Clean up sessions & worktrees…" command. Archive closes a
+session and keeps its worktree; delete also removes the worktree and always keeps the
+branch. Commits count as safe when merged into the target branch or present on any
+remote. Deleting uncommitted files, commits that are neither, or submodule work requires a
+confirmation listing exactly that work. Busy sessions and shared worktrees cannot be
+removed. Protocol: [`ws-protocol.md`](ws-protocol.md).
+
 ## Channels and voice (later)
 
 - **Channels.** The user becomes an addressable endpoint on the same message envelope

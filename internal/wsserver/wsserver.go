@@ -2570,6 +2570,10 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// socket, one at a time. A resubscribe burst after it restarts queues
 		// behind replays slowed by agent restore, well past 30s in practice.
 		callTimeout = 3 * time.Minute
+	case "list_cleanup", "cleanup_disk_usage", "cleanup_action":
+		// Inspecting every worktree, walking a large one for its size, or
+		// removing it can each outlast the default; the child bounds them itself.
+		callTimeout = 3 * time.Minute
 	}
 	callCtx, cancel := context.WithTimeout(federation.WithOrigin(context.Background(), origin), callTimeout)
 	defer cancel()
