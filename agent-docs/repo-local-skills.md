@@ -13,5 +13,6 @@ Preserve an existing bridge or Pi settings file; merge its configuration rather
 than overwriting it. A skill directory may include optional `agents/`,
 `scripts/`, `references/`, and `assets/` alongside `SKILL.md`.
 
-For Tandem's generated home-base implementation, see
-[`internal/homebase`](../internal/homebase/homebase.go).
+Repo-local skills are for a specific repository. User-global skills live in
+`~/.agents/skills` (read natively by Codex, Pi, and omp; by Claude Code via
+`~/.claude/skills`); Tandem's home base does not hold skills.

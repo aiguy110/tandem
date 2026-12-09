@@ -1,7 +1,6 @@
 package homebase
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"os"
@@ -30,7 +29,7 @@ func TestEnsureScaffoldsRepo(t *testing.T) {
 		t.Fatalf("AGENTS.md missing: %v", err)
 	}
 	text := string(agents)
-	for _, want := range []string{genBegin, genEnd, "Tandem home base", ".tandem/scripts", "Self-evolving skills", "Codex requires a current build", "project is trusted", authoredStarter} {
+	for _, want := range []string{genBegin, genEnd, "Tandem home base", ".tandem/scripts", "## Skills", "~/.agents/skills", "~/.claude/skills", "a human approves any new MCP grant", authoredStarter} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("AGENTS.md missing %q", want)
 		}
@@ -45,56 +44,32 @@ func TestEnsureScaffoldsRepo(t *testing.T) {
 		t.Fatalf("CLAUDE.md symlink = %q, want AGENTS.md", target)
 	}
 
+	if _, err := os.Stat(filepath.Join(cfg.HomeBaseDir, ".tandem", "scripts", "README.md")); err != nil {
+		t.Fatalf(".tandem/scripts/README.md missing: %v", err)
+	}
+	// Skills are user-global (~/.agents/skills); the home base must not hold
+	// a skills tree or per-harness bridges to one.
 	for _, rel := range []string{
-		filepath.Join("skills", "README.md"),
-		filepath.Join(".tandem", "scripts", "README.md"),
+		"skills",
+		filepath.Join(".claude", "skills"),
+		filepath.Join(".codex", "skills"),
 		"opencode.json",
 		filepath.Join(".pi", "settings.json"),
 	} {
-		if _, err := os.Stat(filepath.Join(cfg.HomeBaseDir, rel)); err != nil {
-			t.Fatalf("%s missing: %v", rel, err)
-		}
-	}
-	for _, rel := range []string{filepath.Join(".claude", "skills"), filepath.Join(".codex", "skills")} {
-		target, err := os.Readlink(filepath.Join(cfg.HomeBaseDir, rel))
-		if err != nil {
-			t.Fatalf("%s is not a symlink: %v", rel, err)
-		}
-		if target != "../skills" {
-			t.Fatalf("%s symlink = %q, want ../skills", rel, target)
-		}
-	}
-	for rel, want := range map[string]string{
-		"opencode.json":                       "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"skills\": { \"paths\": [\"./skills\"] }\n}\n",
-		filepath.Join(".pi", "settings.json"): "{ \"skills\": [\"../skills\"] }\n",
-	} {
-		got, err := os.ReadFile(filepath.Join(cfg.HomeBaseDir, rel))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != want {
-			t.Fatalf("%s = %q, want %q", rel, got, want)
+		if _, err := os.Lstat(filepath.Join(cfg.HomeBaseDir, rel)); !os.IsNotExist(err) {
+			t.Fatalf("%s should not be scaffolded (err=%v)", rel, err)
 		}
 	}
 
 	if _, err := os.Stat(filepath.Join(cfg.HomeBaseDir, ".git")); err != nil {
 		t.Fatalf("expected a git repo: %v", err)
 	}
-	gitFiles, err := exec.Command("git", "-C", cfg.HomeBaseDir, "ls-files", "-s").Output()
+	gitFiles, err := exec.Command("git", "-C", cfg.HomeBaseDir, "ls-files").Output()
 	if err != nil {
-		t.Fatalf("git ls-files -s: %v", err)
+		t.Fatalf("git ls-files: %v", err)
 	}
-	for _, rel := range []string{".claude/skills", ".codex/skills"} {
-		found := false
-		for _, line := range strings.Split(string(gitFiles), "\n") {
-			if strings.HasPrefix(line, "120000 ") && strings.HasSuffix(line, "\t"+rel) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("git index does not contain symlink %s (mode 120000):\n%s", rel, gitFiles)
-		}
+	if !strings.Contains(string(gitFiles), "AGENTS.md") {
+		t.Fatalf("initial commit missing AGENTS.md:\n%s", gitFiles)
 	}
 }
 
@@ -105,46 +80,53 @@ func TestEnsureIsIdempotentAndPreservesAuthored(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate a human/agent editing the authored region and a skill file.
+	// Simulate a human/agent editing the authored region, plus skill files and
+	// bridges left over from an older Tandem that scaffolded them.
 	agentsPath := filepath.Join(cfg.HomeBaseDir, "AGENTS.md")
 	orig, _ := os.ReadFile(agentsPath)
 	authored := string(orig) + "\n\n## My custom section\nhand-written\n"
 	if err := os.WriteFile(agentsPath, []byte(authored), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	skillPath := filepath.Join(cfg.HomeBaseDir, "skills", "my-skill.md")
-	if err := os.WriteFile(skillPath, []byte("mine"), 0o644); err != nil {
-		t.Fatal(err)
+	legacy := map[string]string{
+		filepath.Join("skills", "README.md"):   "old readme",
+		filepath.Join("skills", "my-skill.md"): "mine",
+		"opencode.json":                        "{\"custom\": true}\n",
+		filepath.Join(".pi", "settings.json"):  "{\"custom\": true}\n",
 	}
-	for rel, body := range map[string]string{
-		"opencode.json":                       "{\"custom\": true}\n",
-		filepath.Join(".pi", "settings.json"): "{\"custom\": true}\n",
-	} {
-		if err := os.WriteFile(filepath.Join(cfg.HomeBaseDir, rel), []byte(body), 0o644); err != nil {
+	for rel, body := range legacy {
+		path := filepath.Join(cfg.HomeBaseDir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	claudeSkills := filepath.Join(cfg.HomeBaseDir, ".claude", "skills")
+	if err := os.MkdirAll(filepath.Dir(claudeSkills), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../skills", claudeSkills); err != nil {
+		t.Fatal(err)
+	}
 
-	// A second Ensure (e.g. next daemon boot) must not clobber authored content.
-	var out bytes.Buffer
-	if err := Ensure(ctx, cfg, &out); err != nil {
+	// A second Ensure (e.g. next daemon boot) must not clobber authored content
+	// or delete files an older version created.
+	if err := Ensure(ctx, cfg, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(agentsPath)
 	if !strings.Contains(string(after), "## My custom section") {
 		t.Fatalf("authored section was clobbered")
 	}
-	if b, _ := os.ReadFile(skillPath); string(b) != "mine" {
-		t.Fatalf("authored skill file was overwritten")
+	for rel, body := range legacy {
+		if b, err := os.ReadFile(filepath.Join(cfg.HomeBaseDir, rel)); err != nil || string(b) != body {
+			t.Fatalf("existing %s was changed: %q (%v)", rel, b, err)
+		}
 	}
-	for _, rel := range []string{"opencode.json", filepath.Join(".pi", "settings.json")} {
-		b, err := os.ReadFile(filepath.Join(cfg.HomeBaseDir, rel))
-		if err != nil || !strings.Contains(string(b), "custom") {
-			t.Fatalf("custom %s was overwritten: %q (%v)", rel, b, err)
-		}
-		if !strings.Contains(out.String(), rel+" already exists; leaving it unchanged") {
-			t.Fatalf("expected warning about custom %s, got %q", rel, out.String())
-		}
+	if target, err := os.Readlink(claudeSkills); err != nil || target != "../skills" {
+		t.Fatalf("existing .claude/skills symlink was changed: %q (%v)", target, err)
 	}
 }
 
