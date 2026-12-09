@@ -90,6 +90,9 @@ type Session struct {
 	shellCancel  context.CancelFunc
 	shellDone    chan struct{}
 	shellRunning bool
+	// authMethods caches the agent's terminal sign-in methods from its last
+	// auth_required failure, so the sign-in action works after hibernation.
+	authMethods []agentadapter.TerminalAuthMethod
 
 	// lastUsage caches the most recent context-usage report so its "updated"
 	// timestamp only advances when the agent actually reported different
@@ -854,8 +857,15 @@ func (s *Session) runPromptQueue() {
 			if err != nil && !errors.Is(err, errAdapterReplaced) {
 				// The error event is observed by the rate-limit detector in append,
 				// together with the tail of this turn's assistant text.
-				payload, _ := json.Marshal(map[string]any{"kind": "error", "message": err.Error(), "promptId": prompt.ID})
-				s.emit(eventlog.Event{Kind: "error", Payload: payload})
+				payload := map[string]any{"kind": "error", "message": err.Error(), "promptId": prompt.ID}
+				var authErr *agentadapter.AuthRequiredError
+				if errors.As(err, &authErr) {
+					s.rememberAuthMethods(authErr.Methods)
+					payload["authRequired"] = true
+					payload["authMethods"] = authMethodSummaries(authErr.Methods)
+				}
+				encoded, _ := json.Marshal(payload)
+				s.emit(eventlog.Event{Kind: "error", Payload: encoded})
 			}
 			if !prompt.aside {
 				s.notifyTurnEnd(TurnEnd{PromptID: prompt.ID, StopReason: stopReason, Err: err})

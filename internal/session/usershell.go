@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	proc "github.com/aiguy110/tandem/internal/process"
 )
@@ -32,6 +34,87 @@ func (s *Session) OpenUserShell(cwd string, cols, rows uint16) error {
 		}
 		return nil
 	}
+	return s.startShellLocked(proc.Spec{Argv: []string{defaultUserShell()}, Dir: cwd, Env: withTerm(os.Environ())}, cols, rows, "")
+}
+
+// OpenAuthTerminal runs the agent's terminal sign-in method methodID in the
+// Terminal tab, replacing any running user shell: ACP `terminal` auth methods
+// are interactive (OAuth prompts, pasted codes). When the command succeeds the
+// agent is hibernated, so the next prompt relaunches it with the new
+// credentials.
+func (s *Session) OpenAuthTerminal(ctx context.Context, cwd, methodID string, cols, rows uint16) error {
+	method, err := s.authMethod(ctx, methodID)
+	if err != nil {
+		return err
+	}
+	s.CloseUserShell()
+	s.shellMu.Lock()
+	defer s.shellMu.Unlock()
+	if s.shellRunning && s.shell != nil {
+		// A shell_open raced in after CloseUserShell.
+		return errors.New("terminal is busy; close it and retry sign-in")
+	}
+	slog.Info("starting agent sign-in terminal", "session_id", s.ID, "agent", s.Spec.Agent, "method", method.ID, "command", method.Argv[0])
+	return s.startShellLocked(proc.Spec{Argv: method.Argv, Dir: cwd, Env: withTerm(method.Env)}, cols, rows, method.ID)
+}
+
+// authMethod finds methodID among the cached sign-in methods, falling back to
+// the live (or woken) adapter's, e.g. after a daemon restart.
+func (s *Session) authMethod(ctx context.Context, methodID string) (agentadapter.TerminalAuthMethod, error) {
+	s.shellMu.Lock()
+	methods := s.authMethods
+	s.shellMu.Unlock()
+	if !hasAuthMethod(methods, methodID) {
+		if err := s.ensureAwake(ctx); err != nil {
+			return agentadapter.TerminalAuthMethod{}, err
+		}
+		s.mu.RLock()
+		auth, ok := s.adapter.(agentadapter.TerminalAuthenticator)
+		s.mu.RUnlock()
+		if ok {
+			methods = auth.TerminalAuthMethods()
+			s.rememberAuthMethods(methods)
+		}
+	}
+	for _, m := range methods {
+		if m.ID == methodID {
+			return m, nil
+		}
+	}
+	return agentadapter.TerminalAuthMethod{}, fmt.Errorf("the agent does not offer sign-in method %q", methodID)
+}
+
+func hasAuthMethod(methods []agentadapter.TerminalAuthMethod, id string) bool {
+	for _, m := range methods {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Session) rememberAuthMethods(methods []agentadapter.TerminalAuthMethod) {
+	if len(methods) == 0 {
+		return
+	}
+	s.shellMu.Lock()
+	s.authMethods = methods
+	s.shellMu.Unlock()
+}
+
+// authMethodSummaries is the client-visible part of the sign-in methods; the
+// command and environment stay in the daemon.
+func authMethodSummaries(methods []agentadapter.TerminalAuthMethod) []map[string]string {
+	out := make([]map[string]string, 0, len(methods))
+	for _, m := range methods {
+		out = append(out, map[string]string{"id": m.ID, "name": m.Name, "description": m.Description})
+	}
+	return out
+}
+
+// startShellLocked spawns spec in the Terminal tab's pty. authMethod is the
+// sign-in method it runs, if any. The caller holds shellMu.
+func (s *Session) startShellLocked(spec proc.Spec, cols, rows uint16, authMethod string) error {
 	if cols == 0 {
 		cols = 100
 	}
@@ -39,11 +122,7 @@ func (s *Session) OpenUserShell(cwd string, cols, rows uint16) error {
 		rows = 30
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	pty, err := proc.StartPTY(ctx, proc.Spec{
-		Argv: []string{defaultUserShell()},
-		Dir:  cwd,
-		Env:  userShellEnv(),
-	}, proc.Size{Rows: rows, Cols: cols}, proc.Options{ShutdownTimeout: userShellShutdownTimeout})
+	pty, err := proc.StartPTY(ctx, spec, proc.Size{Rows: rows, Cols: cols}, proc.Options{ShutdownTimeout: userShellShutdownTimeout})
 	if err != nil {
 		cancel()
 		return fmt.Errorf("user shell: spawn: %w", err)
@@ -53,14 +132,14 @@ func (s *Session) OpenUserShell(cwd string, cols, rows uint16) error {
 	s.shellCancel = cancel
 	s.shellDone = done
 	s.shellRunning = true
-	go s.pumpUserShell(pty, cancel, done)
+	go s.pumpUserShell(pty, cancel, done, authMethod)
 	return nil
 }
 
 // pumpUserShell copies shell output into shell_pty events and, on exit, records
 // a shell_exit event so the pane can offer a restart. Bytes are forwarded
 // verbatim (no UTF-8 decoding) so control sequences survive intact.
-func (s *Session) pumpUserShell(pty *proc.PTY, cancel context.CancelFunc, done chan struct{}) {
+func (s *Session) pumpUserShell(pty *proc.PTY, cancel context.CancelFunc, done chan struct{}, authMethod string) {
 	defer close(done)
 	buf := make([]byte, 32*1024)
 	var readErr error
@@ -90,7 +169,25 @@ func (s *Session) pumpUserShell(pty *proc.PTY, cancel context.CancelFunc, done c
 	}
 	s.shellMu.Unlock()
 
-	s.emit(eventlog.ShellExit(userShellExitMessage(exit, waitErr, readErr)))
+	message := userShellExitMessage(exit, waitErr, readErr)
+	if authMethod != "" {
+		succeeded := readErr == nil && waitErr == nil && exit.Signal == "" && exit.Code == 0
+		slog.Info("agent sign-in terminal exited", "session_id", s.ID, "method", authMethod, "code", exit.Code, "signal", exit.Signal, "succeeded", succeeded)
+		if succeeded {
+			message = "sign-in finished; your next prompt restarts the agent with the new credentials"
+			// Hibernate refuses while a turn runs; the stale process then
+			// keeps its old credentials until the user restarts the harness.
+			if s.Dormant() {
+				// Already stopped; the next prompt launches a fresh process.
+			} else if ok, err := s.Hibernate(context.Background()); err != nil || !ok {
+				slog.Warn("could not stop agent after sign-in", "session_id", s.ID, "hibernated", ok, "error", err)
+				message = "sign-in finished; restart the harness so the agent picks up the new credentials"
+			}
+		} else {
+			message = "sign-in " + message
+		}
+	}
+	s.emit(eventlog.ShellExit(message))
 }
 
 // UserShellInput writes bytes to the running shell.
@@ -178,13 +275,13 @@ func defaultUserShell() string {
 	return "/bin/sh"
 }
 
-// userShellEnv supplies the terminal identity interactive shells use to load
+// withTerm copies env, supplying the terminal identity interactive programs use to load
 // cursor movement and erase capabilities from terminfo. systemd user services
 // commonly have no TERM, and zsh then erases a character by printing only a
 // space: its line editor updates correctly, but a remote terminal cannot move
 // its cursor back because no cursor-left capability was negotiated.
-func userShellEnv() []string {
-	env := os.Environ()
+func withTerm(env []string) []string {
+	env = append([]string{}, env...)
 	for i, entry := range env {
 		key, value, ok := strings.Cut(entry, "=")
 		if !ok || key != "TERM" {

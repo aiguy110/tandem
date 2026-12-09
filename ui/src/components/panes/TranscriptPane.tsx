@@ -4,7 +4,7 @@ import { subagentActive, subagentPeer, useStore } from '../../store';
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, ImageAssetRef, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, AuthMethod, ImageAssetRef, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressRef, agentHostLabel, sessionRef, findAgentByAddress, hostRefLabel } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
@@ -41,7 +41,7 @@ type Item =
   | (PlanEvent & { key: string })
   | { kind: 'terminal'; key: string; termId: string; text: string; truncated: boolean }
   | { kind: 'permission'; key: string; reqId: string; title: string; options: { optionId: string; name: string }[] }
-  | { kind: 'error'; key: string; message: string }
+  | { kind: 'error'; key: string; message: string; authMethods?: AuthMethod[] }
   | { kind: 'mcp-auth'; key: string; server: string; serverKey: string }
   | { kind: 'agent-message'; key: string; id: string; direction: 'in' | 'out'; envelope: AgentEnvelope; status: string; error?: string }
   | { kind: 'session-message'; key: string; direction: 'in' | 'out'; peer: string; text: string }
@@ -49,6 +49,41 @@ type Item =
   | { kind: 'rate-limit'; key: string; id: string; harness: string; resetAt: number; enabled: boolean; state: 'pending' | 'sent' | 'failed' | 'superseded'; queuedMessage?: string; error?: string }
   | { kind: 'aside'; key: string; id: string; question: string; answer: string; thought: string; complete: boolean; error?: string };
 
+
+// An agent refused a prompt for missing credentials (ACP auth_required): each
+// of its terminal sign-in methods runs in the Terminal tab, and the next prompt
+// relaunches the agent with the new credentials.
+function AgentSignInNotice({ sessionId, message, methods }: { sessionId: string; message: string; methods: AuthMethod[] }) {
+  const signIn = useStore((s) => s.signIn);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="mcp-auth-banner">
+      <span>
+        The agent needs you to sign in: {message}
+        {methods.length === 0 && <> Run its login command in the Terminal tab, then send your prompt again.</>}
+        {error && <> {error}</>}
+      </span>
+      {methods.map((m) => (
+        <button
+          key={m.id}
+          type="button"
+          title={m.description}
+          disabled={busy !== null}
+          onClick={() => {
+            setBusy(m.id);
+            setError(null);
+            void signIn(sessionId, m.id)
+              .then((r) => setError(r.error ?? null))
+              .finally(() => setBusy(null));
+          }}
+        >
+          {busy === m.id ? 'Starting…' : m.name}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 // A session started while an HTTP MCP server awaited sign-in has none of its
 // tools. Say so where the user is looking, with Tandem's own Authorize action
@@ -263,7 +298,7 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
         items.push({ kind: 'permission', key: `perm${ev.reqId}`, reqId: ev.reqId, title: ev.title, options: ev.options });
         break;
       case 'error':
-        items.push({ kind: 'error', key: `err${seq}`, message: ev.message });
+        items.push({ kind: 'error', key: `err${seq}`, message: ev.message, authMethods: ev.authRequired ? ev.authMethods ?? [] : undefined });
         break;
       case 'mcp_auth_required':
         // Every harness (re)start repeats the notice while the server is
@@ -1494,6 +1529,7 @@ function Row({
         </div>
       );
     case 'error':
+      if (item.authMethods) return <AgentSignInNotice sessionId={sessionId} message={item.message} methods={item.authMethods} />;
       return <div className="err-banner">⛔ {item.message}</div>;
     case 'mcp-auth':
       return <McpAuthNotice server={item.server} serverKey={item.serverKey} />;

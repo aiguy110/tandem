@@ -695,7 +695,7 @@ func (c *connection) run() {
 			// Answered by the reader itself so the link probe measures the link,
 			// not whatever command happens to be running on this connection.
 			c.handle(m)
-		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent", "identity_action", "generate_agent_name":
+		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent", "identity_action", "generate_agent_name", "auth_terminal":
 			// Each may take seconds to minutes (download a release, relaunch a
 			// harness, walk a worktree, wait for a parent agent to take a
 			// subagent's result, start the local title model) and nothing later
@@ -1748,6 +1748,24 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		if err := backend.OpenUserShell(m.SessionID, uint16(m.Cols), uint16(m.Rows)); err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.commandAck(m, m.SessionID)
+	case "auth_terminal":
+		backend, ok := c.server.opts.Registry.(interface {
+			OpenAuthTerminal(context.Context, string, string, uint16, uint16) error
+		})
+		if !ok {
+			c.commandError(m, errors.New("agent sign-in is unsupported"))
+			return
+		}
+		if m.MethodID == "" || m.Cols < 0 || m.Cols > 65535 || m.Rows < 0 || m.Rows > 65535 {
+			c.commandError(m, errors.New("auth_terminal needs methodId and a valid terminal size"))
+			return
+		}
+		// May wake a hibernated agent to learn its sign-in methods.
+		if err := backend.OpenAuthTerminal(context.Background(), m.SessionID, m.MethodID, uint16(m.Cols), uint16(m.Rows)); err != nil {
 			c.commandError(m, err)
 			return
 		}

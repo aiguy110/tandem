@@ -151,6 +151,13 @@ export interface Annotation {
   updatedAt: number;
 }
 
+// An agent's terminal sign-in method (ACP `authMethods`, type "terminal").
+export interface AuthMethod {
+  id: string;
+  name: string;
+  description?: string;
+}
+
 export type SessionEvent =
   | { kind: 'user_message'; text?: string; blocks?: PromptBlock[] }
   // parentId (when present) is the toolCallId of the tool call that spawned the

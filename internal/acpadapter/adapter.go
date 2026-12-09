@@ -222,6 +222,9 @@ type Adapter struct {
 	subagentSendToParent bool
 	// rootHandoff tracks a send_to_parent request that can open a root turn.
 	rootHandoff *rootHandoff
+	// authMethods are the `terminal` sign-in methods advertised at initialize,
+	// resolved to runnable commands (see auth.go).
+	authMethods []agentadapter.TerminalAuthMethod
 	fatal       error
 	closeOnce   sync.Once
 	// parentPath is cfg.ParentToolCallIDPath pre-split on "." (nil when unset),
@@ -291,6 +294,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 				SubagentSendToParent bool `json:"subagentSendToParent"`
 			} `json:"omp"`
 		} `json:"_meta"`
+		AuthMethods []json.RawMessage `json:"authMethods"`
 	}
 	progress.Report(ctx, "Waiting for ACP adapter to initialize…")
 	if err := tr.Call(ctx, "initialize", map[string]any{
@@ -308,6 +312,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	a.mu.Lock()
 	a.caps = Capabilities{Structured: true, LoadSession: init.AgentCapabilities.LoadSession, ForkSession: init.AgentCapabilities.SessionCapabilities.Fork != nil, Image: init.AgentCapabilities.PromptCapabilities.Image, Steering: init.Meta.Steering.Supported}
 	a.subagentSendToParent = cfg.Subagents != nil && init.Meta.Omp.SubagentSendToParent
+	a.authMethods = a.terminalAuthMethods(init.AuthMethods)
 	a.mu.Unlock()
 	if a.subagentSendToParent {
 		slog.Info("acp agent can send subagent results to their parent", "session", cfg.SessionID)
@@ -332,7 +337,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	}
 	if err != nil {
 		a.Close()
-		return nil, err
+		return nil, a.authRequired(err)
 	}
 	a.emitConfigIfPresent()
 	a.emit(map[string]any{"kind": "status", "status": "idle"})
@@ -351,6 +356,9 @@ func (a *Adapter) clientCapabilities() map[string]any {
 	// bridges fall back to a synthetic "Compact conversation" tool call that
 	// cannot carry the retained summary.
 	caps["session"] = map[string]any{"compaction": map[string]any{}}
+	// Opt in to terminal auth methods: on auth_required Tandem runs the
+	// method's command in the session's Terminal tab.
+	caps["auth"] = map[string]any{"terminal": true}
 	// Opt in to the (unstable) Subagent Sessions RFD only when this adapter
 	// can host the child sessions; omp checks `subagents != null`.
 	if a.cfg.Subagents != nil {
@@ -659,7 +667,7 @@ func (a *Adapter) promptSession(ctx context.Context, sessionID string, blocks []
 		StopReason string `json:"stopReason"`
 	}
 	if err := a.tr.Call(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": wire}, &response); err != nil {
-		return "", fmt.Errorf("acp session/prompt: %w", err)
+		return "", a.authRequired(fmt.Errorf("acp session/prompt: %w", err))
 	}
 	if response.StopReason == "" {
 		return "end_turn", nil

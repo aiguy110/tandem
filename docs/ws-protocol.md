@@ -208,6 +208,13 @@ shell shown in the Terminal tab. `shell_open` lazily starts `$SHELL` in the agen
 and only resizes when it is already running. Output and exit are durable `shell_pty` and
 `shell_exit` events, separate from the agent CLI's `raw_pty` stream.
 
+`auth_terminal` runs one of the agent's ACP terminal sign-in methods in that same Terminal
+tab, replacing any running shell. The client sends only the `methodId` from an
+`authRequired` error event; the daemon resolves the command itself (the agent's launch
+command plus the method's `args` and `env`), so a client never supplies argv or env. When
+the command exits 0 the agent process is stopped, and the next prompt relaunches it with
+the new credentials.
+
 ### `spawn_agent` / `close_agent` (Phase 2: real workspaces)
 
 `spawn_agent`'s `workspace.kind:'worktree'` provisions a real `git worktree` (by default a
@@ -520,6 +527,7 @@ type ClientMsg =
   | { t: 'enter_terminal'; sessionId: string; interrupt?: boolean }
   | { t: 'leave_terminal'; sessionId: string }
   | { t: 'shell_open'; sessionId: string; cols: number; rows: number }
+  | { t: 'auth_terminal'; sessionId: string; methodId: string; cols: number; rows: number }
   | { t: 'shell_input'; sessionId: string; bytesB64: string }
   | { t: 'shell_resize'; sessionId: string; cols: number; rows: number }
   | { t: 'shell_close'; sessionId: string }
@@ -596,6 +604,8 @@ type ServerMsg =
 //   { kind:'raw_pty', dataB64: string }   // agent CLI / native PTY agent
 //   { kind:'shell_pty', dataB64: string } // independent user worktree shell
 //   { kind:'shell_exit', message: string }
+//   { kind:'error', message: string, authRequired?: true,                 // ACP auth_required (-32000)
+//     authMethods?: { id: string, name: string, description?: string }[] } // terminal sign-in methods
 //   { kind:'handoff_received', sourceSessionId: string, cutoffSeq: number,
 //     mode: 'full'|'brief', rendererVersion: number, sourceWasActive: boolean,
 //     delegations: { completed: number, failed: number, running: number, unresolved: number } }

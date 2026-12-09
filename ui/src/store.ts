@@ -538,6 +538,8 @@ export interface StoreState {
   // User escape-hatch shell (Terminal tab).
   openShell: (sessionId: string, cols: number, rows: number) => Promise<AckResult>;
   restartShell: (sessionId: string, cols: number, rows: number) => Promise<AckResult>;
+  // Runs the agent's terminal sign-in method in the Terminal tab, then shows it.
+  signIn: (sessionId: string, methodId: string) => Promise<AckResult>;
   spawn: (spec: SpawnSpec) => Promise<AckResult>;
   actOnSystemNotification: (notificationId: string, action: string) => Promise<AckResult>;
   listAgentDistributions: (hostId?: string) => Promise<AgentDistributions>;
@@ -2319,6 +2321,25 @@ export const useStore = create<StoreState>((set, get, api) => {
         client.send({ t: 'shell_open', sessionId, cols, rows, corrId });
       });
     },
+    signIn: (sessionId, methodId) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        // The sign-in replaces the Terminal tab's shell. Clear its scrollback
+        // and exit state now: the sign-in's first output (often a URL to open)
+        // may stream before the ack.
+        shellHub.reset(sessionId);
+        set((st) => {
+          const a = st.sessions[sessionId];
+          if (!a) return st;
+          return { sessions: { ...st.sessions, [sessionId]: { ...a, shellExited: false, shellExitMessage: null } } };
+        });
+        pendingAcks.set(corrId, (result) => {
+          if (!result.error && get().focusedId === sessionId) get().setPane('shell');
+          resolve(result);
+        });
+        // The Terminal tab resizes the pty to its fitted size on mount.
+        client.send({ t: 'auth_terminal', sessionId, methodId, cols: 100, rows: 30, corrId });
+      }),
     spawn: (spec) =>
       new Promise<AckResult>((resolve) => {
         const corrId = nextCorr();

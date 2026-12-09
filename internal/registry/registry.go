@@ -921,6 +921,19 @@ func (r *Registry) OpenUserShell(id string, cols, rows uint16) error {
 	return s.OpenUserShell(cwd, cols, rows)
 }
 
+// OpenAuthTerminal runs the agent's terminal sign-in method in the session's
+// Terminal tab (ACP auth methods; see session.OpenAuthTerminal).
+func (r *Registry) OpenAuthTerminal(ctx context.Context, id, methodID string, cols, rows uint16) error {
+	r.awaitRestore(id)
+	r.mu.RLock()
+	s, cwd := r.sessions[id], r.cwds[id]
+	r.mu.RUnlock()
+	if s == nil {
+		return fmt.Errorf("no such agent: %s", id)
+	}
+	return s.OpenAuthTerminal(ctx, cwd, methodID, cols, rows)
+}
+
 func (r *Registry) ClosePreview(ctx context.Context, id string) (*workspace.ClosePreview, error) {
 	r.awaitRestore(id)
 	r.mu.RLock()
