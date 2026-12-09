@@ -42,6 +42,9 @@ type Inspection struct {
 	AtRiskCount int                     `json:"atRiskCount"`
 	Uncommitted []string                `json:"uncommitted,omitempty"`
 	Submodules  []SubmoduleClosePreview `json:"submodules,omitempty"`
+	// LeftoverModules is work in deinitialized submodules' repositories,
+	// which removing the worktree deletes.
+	LeftoverModules []LeftoverModule `json:"leftoverModules,omitempty"`
 	HeadTime    int64                   `json:"headTime,omitempty"`
 	LossDigest  string                  `json:"lossDigest,omitempty"`
 }
@@ -64,6 +67,9 @@ func (m *Manager) Inspect(ctx context.Context, cwd string, ws Workspace) (*Inspe
 		}
 	}
 	if in.Submodules, err = m.submoduleClosePreview(ctx, cwd); err != nil {
+		return nil, err
+	}
+	if in.LeftoverModules, err = m.leftoverModules(ctx, cwd); err != nil {
 		return nil, err
 	}
 	in.TargetRef, err = m.targetRef(ctx, ws)
@@ -120,10 +126,13 @@ func lossDigest(in *Inspection) string {
 		}
 	}
 	for _, s := range in.Submodules {
-		if s.Uncommitted == "" && s.Untracked == "" && s.LocalCommits == "" {
+		if !s.HasWork() {
 			continue
 		}
-		b.WriteString("s " + s.Path + "\n" + s.Uncommitted + "\n" + s.Untracked + "\n" + s.LocalCommits + "\n")
+		b.WriteString("s " + s.Path + "\n" + s.Uncommitted + "\n" + s.Untracked + "\n" + s.LocalCommits + "\n" + s.Stashes + "\n")
+	}
+	for _, l := range in.LeftoverModules {
+		b.WriteString("m " + l.Name + "\n" + l.LocalCommits + "\n" + l.Stashes + "\n")
 	}
 	if b.Len() == 0 {
 		return ""

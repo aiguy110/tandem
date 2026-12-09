@@ -690,15 +690,24 @@ export interface ClosePreview {
     uncommitted?: string;
     untracked?: string;
     localCommits?: string;
+    stashes?: string;
     head?: string;
     branch?: string;
     upstream?: string;
     ahead?: number;
     behind?: number;
   }[];
+  // Work (commits on no remote, stashes) in repositories of deinitialized
+  // submodules that removing the worktree deletes.
+  leftoverModules?: LeftoverModule[];
   // Other open agents working in the same directory. While any remain, closing
   // this agent leaves the worktree in place.
   cohabitants?: string[];
+}
+export interface LeftoverModule {
+  name: string;
+  localCommits?: string;
+  stashes?: string;
 }
 export interface WorkspaceDiff {
   uncommitted: string;
@@ -723,6 +732,7 @@ export interface CleanupInspection {
   atRiskCount: number;
   uncommitted?: string[];
   submodules?: NonNullable<ClosePreview['submodules']>;
+  leftoverModules?: LeftoverModule[];
   headTime?: number;
   // Set when deleting would lose work; a delete must echo it as acceptLoss.
   lossDigest?: string;
