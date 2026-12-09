@@ -55,3 +55,8 @@ var RuntimePiMCPBridge []byte
 
 //go:embed runtime/pi/tandem-pi
 var RuntimePiWrapper []byte
+
+// RuntimeSluggerServer is the session-title model sidecar autotitle runs on Bun.
+//
+//go:embed runtime/slugger/server.ts
+var RuntimeSluggerServer []byte

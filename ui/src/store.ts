@@ -206,6 +206,10 @@ export interface PendingSpawn {
 export interface SessionView {
   id: string;
   name: string;
+  // How the name was chosen: "" generated, "fixed", "model" (auto title), "user".
+  nameSource?: string;
+  // A fresh auto title offered in place of a drifted model-chosen name.
+  nameSuggestion?: string;
   agent?: string;
   hostId?: string;
   hostName?: string;
@@ -528,6 +532,7 @@ export interface StoreState {
   listRepoAgentTargets: (hostId?: string) => Promise<RepoAgentTargets>;
   renameProfile: (id: string, name: string, project?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
   renameAgent: (sessionId: string, name: string) => Promise<AckResult>;
+  resolveNameSuggestion: (sessionId: string, accept: boolean) => Promise<AckResult>;
   renameHost: (hostId: string, name: string) => Promise<AckResult>;
   deleteProfile: (id: string, project?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
   // Drops a profile from one repo's recency list; the profile itself survives.
@@ -2346,6 +2351,15 @@ export const useStore = create<StoreState>((set, get, api) => {
           resolve(result);
         });
         client.send({ t: 'rename_agent', sessionId, name, corrId });
+      }),
+    resolveNameSuggestion: (sessionId, accept) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, (result) => {
+          if (!result.error) get().refreshAgents();
+          resolve(result);
+        });
+        client.send({ t: 'resolve_name_suggestion', sessionId, accept, corrId });
       }),
     // The daemon broadcasts the renamed host list to every browser.
     renameHost: (hostId, name) =>

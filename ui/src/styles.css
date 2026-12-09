@@ -1709,3 +1709,8 @@ body.dock-resizing .app { transition: none; }
 .artifact-tile .artifact-preview { border-top: 0; border-bottom: 1px solid var(--border); }
 .artifact-tile-text { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; font-size: var(--fs-sm); }
 .artifact-tile-meta { color: var(--text-faint); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-row .name > .name-text.auto-named { font-style: italic; }
+.session-name-suggestion { display: flex; align-items: center; gap: 4px; margin-top: 2px; font: var(--fs-xs) var(--font-mono); color: var(--text-dim); min-width: 0; }
+.session-name-suggestion-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-name-suggestion button { flex: none; padding: 0 5px; border: 1px solid var(--border); border-radius: var(--r-sm); background: transparent; color: var(--text-dim); font: inherit; cursor: pointer; }
+.session-name-suggestion button:hover { color: var(--text); border-color: var(--border-strong); }

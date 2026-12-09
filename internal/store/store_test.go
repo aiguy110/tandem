@@ -92,7 +92,8 @@ func TestFreshSchemaPragmasAndAgentLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Name != "new" || got.CreatedAt != a1.CreatedAt || got.ExternalSessionID == nil {
+	// Names change only through SetSessionName; a re-upsert keeps the stored one.
+	if got.Name != "old" || got.Status != "blocked" || got.CreatedAt != a1.CreatedAt || got.ExternalSessionID == nil {
 		t.Fatalf("unexpected upsert result: %#v", got)
 	}
 	bySession, err := s.SessionByExternalSessionID("session-shared")

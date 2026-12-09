@@ -46,6 +46,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   const closeAgent = useStore((s) => s.closeAgent);
   const reportClientDiag = useStore((s) => s.reportClientDiag);
   const renameAgent = useStore((s) => s.renameAgent);
+  const resolveNameSuggestion = useStore((s) => s.resolveNameSuggestion);
   const handOffAgent = useStore((s) => s.handOffAgent);
   const forkSession = useStore((s) => s.forkSession);
   const restartHarness = useStore((s) => s.restartHarness);
@@ -425,6 +426,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
           onClick={() => focus(id)}
           onMarkUnread={() => markAgentUnread(id)}
           onRename={(name) => renameAgent(id, name)}
+          onResolveSuggestion={(accept) => resolveNameSuggestion(id, accept)}
           onDelete={() => void requestDelete(id)}
           onHandOff={() => handOffAgent(id)}
           onFork={() => forkSession(id)}
@@ -855,6 +857,7 @@ function SessionRow({
   onClick,
   onMarkUnread,
   onRename,
+  onResolveSuggestion,
   onDelete,
   onHandOff,
   onFork,
@@ -879,6 +882,7 @@ function SessionRow({
   onClick: () => void;
   onMarkUnread: () => void;
   onRename: (name: string) => Promise<{ error?: string }>;
+  onResolveSuggestion: (accept: boolean) => Promise<{ error?: string }>;
   onDelete: () => void;
   onHandOff: () => void;
   onFork: () => Promise<{ error?: string }>;
@@ -932,6 +936,10 @@ function SessionRow({
         unknown: 'git status unavailable',
       }[ws.gitState]
     : undefined;
+  const resolveSuggestion = async (accept: boolean) => {
+    const result = await onResolveSuggestion(accept);
+    setRenameError(result.error ?? '');
+  };
   const commitRename = async () => {
     const next = name.trim();
     if (!next) {
@@ -1114,7 +1122,10 @@ function SessionRow({
               }}
             />
           ) : (
-            <span className="name-text" title={displayName}>
+            <span
+              className={`name-text${!child && agent.nameSource === 'model' ? ' auto-named' : ''}`}
+              title={!child && agent.nameSource === 'model' ? `${displayName} — auto-named from the prompt; rename to keep a name of your own` : displayName}
+            >
               {agent.status === 'blocked' && '⚠ '}
               {agent.status === 'error' && '⛔ '}
               {displayName}
@@ -1203,6 +1214,19 @@ function SessionRow({
         </div>
         {agent.waitingOn?.length > 0 && <WaitingOnLine waiting={agent.waitingOn} />}
         {renameError && <div className="session-rename-error">{renameError}</div>}
+        {!child && agent.nameSuggestion && (
+          <div className="session-name-suggestion" onClick={(e) => e.stopPropagation()}>
+            <span className="session-name-suggestion-text" title={`Topic drifted; rename to "${agent.nameSuggestion}"?`}>
+              → {agent.nameSuggestion}
+            </span>
+            <button type="button" title="Rename to the suggestion" aria-label="Accept name suggestion" onClick={() => void resolveSuggestion(true)}>
+              ✓
+            </button>
+            <button type="button" title="Keep the current name" aria-label="Dismiss name suggestion" onClick={() => void resolveSuggestion(false)}>
+              ✕
+            </button>
+          </div>
+        )}
         {child && agent.subagent ? (
           <div className="ws" title={agent.subagent.description}>
             <span className={`subagent-state ${subagentTone(agent.subagent)}`}>{subagentTone(agent.subagent)}</span>

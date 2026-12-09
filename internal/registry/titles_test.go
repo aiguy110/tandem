@@ -1,0 +1,181 @@
+package registry
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/session"
+	"github.com/aiguy110/tandem/internal/store"
+)
+
+// fakeTitler returns titles in order, repeating the last.
+type fakeTitler struct {
+	mu      sync.Mutex
+	titles  []string
+	prompts []string
+}
+
+func (f *fakeTitler) Title(_ context.Context, _, prompt string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prompts = append(f.prompts, prompt)
+	title := f.titles[0]
+	if len(f.titles) > 1 {
+		f.titles = f.titles[1:]
+	}
+	return title, nil
+}
+
+func (f *fakeTitler) calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.prompts)
+}
+
+// titled wires titler into a fresh registry and returns a channel signalled
+// on every name or suggestion change.
+func titled(t *testing.T, refreshAfter int, titles ...string) (*Registry, *store.Store, *fakeFactory, *fakeTitler, chan struct{}) {
+	t.Helper()
+	f := &fakeFactory{}
+	r, db, _ := setup(t, f)
+	titler := &fakeTitler{titles: titles}
+	changed := make(chan struct{}, 8)
+	r.SetTitler(titler, refreshAfter, func() { changed <- struct{}{} })
+	return r, db, f, titler, changed
+}
+
+func promptAndWait(t *testing.T, f *fakeFactory, s *session.Session, text string) {
+	t.Helper()
+	f.mu.Lock()
+	a := f.adapters[s.ID]
+	f.mu.Unlock()
+	go func() { a.gate <- struct{}{} }()
+	if _, err := s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: text}}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); s.ActiveTurn(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("turn did not finish")
+		}
+	}
+}
+
+func waitChanged(t *testing.T, changed chan struct{}) {
+	t.Helper()
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no title change")
+	}
+}
+
+func titleSummary(t *testing.T, r *Registry, id string) Summary {
+	t.Helper()
+	for _, s := range r.Summaries(context.Background()) {
+		if s.ID == id {
+			return s
+		}
+	}
+	t.Fatalf("no summary for %s", id)
+	return Summary{}
+}
+
+func TestFirstPromptRetitlesGeneratedNameOnce(t *testing.T) {
+	r, db, f, titler, changed := titled(t, 0, "dark-mode-toggle", "other-topic")
+	s, err := r.Spawn(context.Background(), existing(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	promptAndWait(t, f, s, "add a dark mode toggle")
+	waitChanged(t, changed)
+	if got := s.DisplayName(); got != "dark-mode-toggle" {
+		t.Fatalf("display name = %q", got)
+	}
+	if sum := titleSummary(t, r, s.ID); sum.Name != "dark-mode-toggle" || sum.NameSource != store.NameModel {
+		t.Fatalf("summary name=%q source=%q", sum.Name, sum.NameSource)
+	}
+	if rec, err := db.Session(s.ID); err != nil || rec.Name != "dark-mode-toggle" || rec.NameSource != store.NameModel {
+		t.Fatalf("persisted %+v err=%v", rec, err)
+	}
+	promptAndWait(t, f, s, "now something else")
+	time.Sleep(50 * time.Millisecond)
+	if titler.calls() != 1 || s.DisplayName() != "dark-mode-toggle" {
+		t.Fatalf("retitled after the first prompt: calls=%d name=%q", titler.calls(), s.DisplayName())
+	}
+}
+
+func TestAutoTitleLeavesChosenNamesAlone(t *testing.T) {
+	r, _, f, titler, _ := titled(t, 1, "dark-mode-toggle")
+	spec := existing(t.TempDir())
+	spec.Name = "named"
+	named, err := r.Spawn(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := r.Spawn(context.Background(), existing(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Rename(renamed.ID, "mine"); err != nil {
+		t.Fatal(err)
+	}
+	promptAndWait(t, f, named, "add a dark mode toggle")
+	promptAndWait(t, f, renamed, "add a dark mode toggle")
+	time.Sleep(50 * time.Millisecond)
+	if titler.calls() != 0 || named.DisplayName() != "named" || renamed.DisplayName() != "mine" {
+		t.Fatalf("calls=%d names %q %q", titler.calls(), named.DisplayName(), renamed.DisplayName())
+	}
+}
+
+func TestRefreshSuggestionAcceptAndDismiss(t *testing.T) {
+	for _, accept := range []bool{true, false} {
+		r, db, f, _, changed := titled(t, 2, "dark-mode-toggle", "billing-export")
+		s, err := r.Spawn(context.Background(), existing(t.TempDir()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		promptAndWait(t, f, s, "add a dark mode toggle")
+		waitChanged(t, changed)
+		promptAndWait(t, f, s, "export billing data as csv")
+		waitChanged(t, changed)
+		if sum := titleSummary(t, r, s.ID); sum.Name != "dark-mode-toggle" || sum.NameSuggestion != "billing-export" {
+			t.Fatalf("summary name=%q suggestion=%q", sum.Name, sum.NameSuggestion)
+		}
+		if err := r.ResolveNameSuggestion(s.ID, accept); err != nil {
+			t.Fatal(err)
+		}
+		want := "dark-mode-toggle"
+		if accept {
+			want = "billing-export"
+		}
+		sum := titleSummary(t, r, s.ID)
+		if sum.Name != want || sum.NameSource != store.NameUser || sum.NameSuggestion != "" {
+			t.Fatalf("accept=%v summary %+v", accept, sum)
+		}
+		if rec, err := db.Session(s.ID); err != nil || rec.Name != want || rec.NameSource != store.NameUser {
+			t.Fatalf("persisted %+v err=%v", rec, err)
+		}
+		if err := r.ResolveNameSuggestion(s.ID, accept); err == nil {
+			t.Fatal("resolved a suggestion twice")
+		}
+	}
+}
+
+func TestHandoffName(t *testing.T) {
+	tests := []struct {
+		name, source, agent, want, wantSource string
+	}{
+		{"bohr-827", store.NameGenerated, "claude", "", store.NameGenerated},
+		{"auth-fix-claude", store.NameModel, "claude", "auth-fix-codex", store.NameModel},
+		{"auth-fix", store.NameUser, "claude", "auth-fix-codex", store.NameFixed},
+	}
+	for _, tt := range tests {
+		got, source := handoffName(handoffSnapshot{SourceName: tt.name, SourceNameSource: tt.source, SourceAgent: tt.agent}, "codex")
+		if got != tt.want || source != tt.wantSource {
+			t.Errorf("handoffName(%q, %q) = %q, %q; want %q, %q", tt.name, tt.source, got, source, tt.want, tt.wantSource)
+		}
+	}
+}

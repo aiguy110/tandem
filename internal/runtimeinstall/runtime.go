@@ -51,6 +51,14 @@ var agentPins = map[string]pin{
 // agent's ACP package when browser MCP tools are enabled.
 var playwrightPin = pin{spec: "@playwright/mcp@^0.0.78", dist: filepath.Join("node_modules", "@playwright", "mcp", "cli.js")}
 
+// transformersPin is the transformers.js runtime the session-title sidecar
+// (runtime/slugger/server.ts) loads its ONNX model with. Exact: the sidecar's
+// output was validated against this version.
+var transformersPin = pin{spec: "@huggingface/transformers@4.3.2", dist: filepath.Join("node_modules", "@huggingface", "transformers", "package.json")}
+
+// SluggerScript is the sidecar entry point relative to RuntimeRoot.
+var SluggerScript = filepath.Join("slugger", "server.ts")
+
 // installMu serializes all installs into the shared RuntimeRoot node_modules;
 // concurrent installs into the same node_modules can corrupt it.
 var installMu installLock
@@ -930,35 +938,70 @@ var agentSupportFiles = []struct {
 // partially written file.
 func StageAgentSupport(cfg config.Config) error {
 	for _, f := range agentSupportFiles {
-		path := filepath.Join(cfg.RuntimeRoot, f.rel)
-		if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, f.contents) {
-			if info, err := os.Stat(path); err == nil && info.Mode().Perm() == f.mode {
-				continue
-			}
+		if err := stageFile(filepath.Join(cfg.RuntimeRoot, f.rel), f.contents, f.mode); err != nil {
+			return fmt.Errorf("stage agent support %s: %w", f.rel, err)
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return fmt.Errorf("stage agent support: %w", err)
-		}
-		tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
-		if err != nil {
-			return fmt.Errorf("stage agent support: %w", err)
-		}
-		_, werr := tmp.Write(f.contents)
-		cerr := tmp.Close()
-		if werr == nil {
-			werr = cerr
-		}
-		if werr == nil {
-			werr = os.Chmod(tmp.Name(), f.mode)
-		}
-		if werr == nil {
-			werr = os.Rename(tmp.Name(), path)
-		}
-		if werr != nil {
-			os.Remove(tmp.Name())
-			return fmt.Errorf("stage agent support %s: %w", f.rel, werr)
-		}
-		slog.Info("staged agent support file", "path", path)
 	}
 	return nil
+}
+
+// stageFile writes contents to path atomically unless it already holds them
+// with mode.
+func stageFile(path string, contents []byte, mode os.FileMode) error {
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, contents) {
+		if info, err := os.Stat(path); err == nil && info.Mode().Perm() == mode {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(contents)
+	cerr := tmp.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp.Name(), mode)
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), path)
+	}
+	if werr != nil {
+		os.Remove(tmp.Name())
+		return werr
+	}
+	slog.Info("staged runtime file", "path", path)
+	return nil
+}
+
+// EnsureSlugger provisions Bun, transformers.js and the embedded session-title
+// sidecar script, returning the bun executable and the script's path.
+func EnsureSlugger(ctx context.Context, cfg config.Config, log io.Writer) (bun, script string, err error) {
+	installMu.Lock()
+	defer installMu.Unlock()
+	bun, err = resolveBun(ctx, cfg, log)
+	if err != nil {
+		return "", "", err
+	}
+	if err := ensureRuntimeRoot(cfg.RuntimeRoot); err != nil {
+		return "", "", err
+	}
+	if !distExists(cfg.RuntimeRoot, transformersPin.dist) {
+		if err := install(ctx, cfg, bun, transformersPin.spec, log); err != nil {
+			return "", "", err
+		}
+		if !distExists(cfg.RuntimeRoot, transformersPin.dist) {
+			return "", "", fmt.Errorf("provision transformers.js: install completed without required module")
+		}
+	}
+	script = filepath.Join(cfg.RuntimeRoot, SluggerScript)
+	if err := stageFile(script, tandem.RuntimeSluggerServer, 0o644); err != nil {
+		return "", "", fmt.Errorf("stage slugger: %w", err)
+	}
+	return bun, script, nil
 }

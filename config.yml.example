@@ -224,6 +224,10 @@ harnesses: {}
 #     endpoint: https://api.openai.com/v1/chat/completions
 #     apiKey: ""               # optional for local services; stored owner-only
 #     model: gpt-5.6-luna
+#   autoTitle:                 # rename sessions from their first prompt
+#     enabled: true            # TANDEM_AUTO_TITLE=off disables
+#     backend: local           # local (bundled ~205 MB model, CPU) | languageModel
+#     refreshAfterPrompts: 0   # >0: every N prompts, suggest a new title if the topic drifted
 #   voice:
 #     enabled: true
 #     instructions: "Rewrite the assistant response as clear, natural speech..."

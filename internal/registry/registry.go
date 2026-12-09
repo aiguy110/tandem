@@ -135,6 +135,8 @@ type Registry struct {
 	subagents          map[string]*subagentChild
 	subIndex           subagentIndex
 	onSubagentsChanged func()
+	// titles is the auto-title state (titles.go).
+	titles titles
 }
 
 type restoringAgent struct {
@@ -210,6 +212,10 @@ type Summary struct {
 	// Build compares the managed ACP build this session is pinned to with the
 	// one a new session would get; nil for launches Tandem does not manage.
 	Build *SummaryBuild `json:"build,omitempty"`
+	// NameSource is how the name was chosen (store.Name*); NameSuggestion is a
+	// fresh auto title offered in place of a drifted model-chosen name.
+	NameSource     string `json:"nameSource,omitempty"`
+	NameSuggestion string `json:"nameSuggestion,omitempty"`
 }
 
 // SummaryBuild is a session's managed ACP build against the current one.
@@ -651,11 +657,13 @@ func (r *Registry) Summaries(ctx context.Context) []Summary {
 	for _, item := range items {
 		s := item.s
 		summary := r.summary(s.ID, s.DisplayName(), s.Spec, item.cwd, states[s.ID], s.Status(), len(s.PendingApprovals()), s.ControlMode())
+		summary.NameSource, summary.NameSuggestion = r.nameInfo(s.ID)
 		summary.Build = r.buildSummary(s.ID, s.Spec, s.Distribution(), currents)
 		out = append(out, summary)
 	}
 	for _, pending := range restoring {
 		summary := r.summary(pending.rec.ID, pending.rec.Name, pending.spec, pending.rec.CWD, states[pending.rec.ID], session.Status(pending.rec.Status), 0, "transcript")
+		summary.NameSource = pending.rec.NameSource
 		var pinned *agentadapter.Distribution
 		if pending.spec.ResolvedLaunch != nil {
 			pinned = pending.spec.ResolvedLaunch.Distribution
@@ -1019,10 +1027,17 @@ func (r *Registry) Rename(sessionID, name string) error {
 	if s == nil {
 		return errors.New("no such agent")
 	}
-	if err := r.store.SetSessionName(sessionID, name); err != nil {
+	// Under titles.mu so an in-flight auto title cannot land after this.
+	r.titles.mu.Lock()
+	defer r.titles.mu.Unlock()
+	if err := r.store.SetSessionName(sessionID, name, store.NameUser); err != nil {
 		return err
 	}
 	s.SetDisplayName(name)
+	if st := r.titles.sessions[sessionID]; st != nil {
+		st.source, st.suggestion = store.NameUser, ""
+	}
+	slog.Info("agent renamed", "session_id", sessionID, "name", name)
 	return nil
 }
 
@@ -1113,6 +1128,12 @@ func (r *Registry) Spawn(ctx context.Context, spec agentadapter.Spec) (*session.
 			return nil, err
 		}
 	}
+	nameSource := store.NameGenerated
+	if spec.Name != "" {
+		nameSource = store.NameFixed
+	} else if handoff.SourceSessionID != "" {
+		spec.Name, nameSource = handoffName(handoff, spec.Agent)
+	}
 	name := r.nextName(spec.Name)
 	id := name
 	progress.Report(ctx, "Preparing workspace…")
@@ -1137,7 +1158,7 @@ func (r *Registry) Spawn(ctx context.Context, spec agentadapter.Spec) (*session.
 		r.releaseKnown(id)
 		return nil, err
 	}
-	rec := store.Session{ID: id, Name: name, Spec: raw, CWD: provisioned.CWD, Status: "idle", CreatedAt: time.Now().UnixMilli()}
+	rec := store.Session{ID: id, Name: name, NameSource: nameSource, Spec: raw, CWD: provisioned.CWD, Status: "idle", CreatedAt: time.Now().UnixMilli()}
 	if err = r.store.UpsertSession(rec); err != nil {
 		r.rollback(ctx, spec.Workspace, provisioned)
 		r.releaseKnown(id)
@@ -1338,6 +1359,9 @@ func (r *Registry) register(ctx context.Context, rec store.Session, s *session.S
 		if s.Spec.Adapter == "acp" {
 			s.SetWaker(r.waker(rec.ID))
 		}
+	}
+	if s.Spec.Subagent == nil {
+		r.trackTitle(rec, s)
 	}
 	if r.onSession != nil {
 		r.onSession(s)

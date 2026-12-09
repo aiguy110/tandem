@@ -541,9 +541,26 @@ type StoredEvent struct {
 	TS      int64
 }
 
+// Session name sources (sessions.nameSource) record who chose a session's
+// name, so automatic titling never overwrites a name a person picked.
+const (
+	// NameGenerated is a placeholder `word-N` name; the auto-titler may
+	// replace it after the session's first prompt.
+	NameGenerated = ""
+	// NameFixed is a name derived or supplied at spawn (forks, hand-offs,
+	// subagents, automation, explicit spawn names); never auto-titled.
+	NameFixed = "fixed"
+	// NameModel is a name the auto-titler assigned; it may be refreshed
+	// (as a suggestion) but stays replaceable until a person confirms it.
+	NameModel = "model"
+	// NameUser is a name a person chose or confirmed.
+	NameUser = "user"
+)
+
 type Session struct {
 	ID                string
 	Name              string
+	NameSource        string
 	Spec              json.RawMessage
 	CWD               string
 	ExternalSessionID *string
@@ -652,6 +669,7 @@ func Open(path string) (*Store, error) {
 		sql, name string
 	}{
 		{"ALTER TABLE sessions ADD COLUMN railRank INTEGER", "sessions.railRank"},
+		{"ALTER TABLE sessions ADD COLUMN nameSource TEXT NOT NULL DEFAULT ''", "sessions.nameSource"},
 		{"ALTER TABLE history_sessions ADD COLUMN importerId TEXT NOT NULL DEFAULT ''", "history_sessions.importerId"},
 		{"ALTER TABLE history_sessions ADD COLUMN importerVersion INTEGER NOT NULL DEFAULT 0", "history_sessions.importerVersion"},
 		{"ALTER TABLE history_sessions ADD COLUMN missingSince INTEGER", "history_sessions.missingSince"},
@@ -799,11 +817,16 @@ func (s *Store) UpsertSession(a Session) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(`INSERT INTO sessions (id, name, spec, cwd, externalSessionId, status, createdAt, closedAt)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET name=excluded.name, spec=excluded.spec, cwd=excluded.cwd,
+	// A conflicting row keeps its name: callers re-persist records loaded at
+	// restore for spec changes, and must not revert a later rename.
+	if _, err = tx.Exec(`INSERT INTO sessions (id, name, nameSource, spec, cwd, externalSessionId, status, createdAt, closedAt)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET spec=excluded.spec, cwd=excluded.cwd,
 externalSessionId=excluded.externalSessionId, status=excluded.status, closedAt=excluded.closedAt`,
-		a.ID, a.Name, compactSpec.String(), a.CWD, a.ExternalSessionID, a.Status, a.CreatedAt, a.ClosedAt); err != nil {
+		a.ID, a.Name, a.NameSource, compactSpec.String(), a.CWD, a.ExternalSessionID, a.Status, a.CreatedAt, a.ClosedAt); err != nil {
+		return err
+	}
+	if err := tx.QueryRow("SELECT name FROM sessions WHERE id = ?", a.ID).Scan(&a.Name); err != nil {
 		return err
 	}
 	if err := upsertTandemHistorySession(tx, a, s.now().UnixMilli()); err != nil {
@@ -817,27 +840,47 @@ func (s *Store) SetStatus(id, status string) error {
 	return err
 }
 
-func (s *Store) SetSessionName(id, name string) error {
+// SetSessionName records name as chosen by source (a store.Name* constant).
+func (s *Store) SetSessionName(id, name, source string) error {
+	_, err := s.setSessionName(id, name, source, false)
+	return err
+}
+
+// SetAutoSessionName records a model-chosen name unless a person has named
+// the session (or it holds a fixed name) since the titler read it. It reports
+// whether the name was applied.
+func (s *Store) SetAutoSessionName(id, name string) (bool, error) {
+	return s.setSessionName(id, name, NameModel, true)
+}
+
+func (s *Store) setSessionName(id, name, source string, onlyReplaceable bool) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec("UPDATE sessions SET name = ? WHERE id = ?", name, id)
+	query := "UPDATE sessions SET name = ?, nameSource = ? WHERE id = ?"
+	if onlyReplaceable {
+		query += " AND nameSource IN ('', 'model')"
+	}
+	result, err := tx.Exec(query, name, source, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if changed == 0 {
-		return errors.New("no such agent")
+		if onlyReplaceable {
+			return false, nil
+		}
+		return false, errors.New("no such agent")
 	}
 	if _, err := tx.Exec("UPDATE history_sessions SET title = ? WHERE source = 'tandem' AND sessionId = ?", name, id); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	return true, tx.Commit()
 }
 
 // SessionRailRanks returns the persisted sessions-rail position of every live
@@ -1178,20 +1221,22 @@ func boolToInt(b bool) int {
 	return 0
 }
 
+const sessionColumns = "id, name, nameSource, spec, cwd, externalSessionId, status, createdAt, closedAt"
+
 func (s *Store) Session(id string) (*Session, error) {
-	return scanSession(s.db.QueryRow("SELECT id, name, spec, cwd, externalSessionId, status, createdAt, closedAt FROM sessions WHERE id = ?", id))
+	return scanSession(s.db.QueryRow("SELECT "+sessionColumns+" FROM sessions WHERE id = ?", id))
 }
 
 func (s *Store) SessionByExternalSessionID(sessionID string) (*Session, error) {
-	return scanSession(s.db.QueryRow("SELECT id, name, spec, cwd, externalSessionId, status, createdAt, closedAt FROM sessions WHERE externalSessionId = ? ORDER BY createdAt DESC LIMIT 1", sessionID))
+	return scanSession(s.db.QueryRow("SELECT "+sessionColumns+" FROM sessions WHERE externalSessionId = ? ORDER BY createdAt DESC LIMIT 1", sessionID))
 }
 
 func (s *Store) LiveSessions() ([]Session, error) {
-	return s.sessions("SELECT id, name, spec, cwd, externalSessionId, status, createdAt, closedAt FROM sessions WHERE closedAt IS NULL ORDER BY createdAt")
+	return s.sessions("SELECT " + sessionColumns + " FROM sessions WHERE closedAt IS NULL ORDER BY createdAt")
 }
 
 func (s *Store) AllSessions() ([]Session, error) {
-	return s.sessions("SELECT id, name, spec, cwd, externalSessionId, status, createdAt, closedAt FROM sessions ORDER BY COALESCE(closedAt, createdAt) DESC")
+	return s.sessions("SELECT " + sessionColumns + " FROM sessions ORDER BY COALESCE(closedAt, createdAt) DESC")
 }
 
 func (s *Store) sessions(query string) ([]Session, error) {
@@ -1220,7 +1265,7 @@ func scanSession(row scanner) (*Session, error) {
 	var spec string
 	var session sql.NullString
 	var closed sql.NullInt64
-	if err := row.Scan(&a.ID, &a.Name, &spec, &a.CWD, &session, &a.Status, &a.CreatedAt, &closed); err != nil {
+	if err := row.Scan(&a.ID, &a.Name, &a.NameSource, &spec, &a.CWD, &session, &a.Status, &a.CreatedAt, &closed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
