@@ -188,3 +188,67 @@ which survive compaction. No fork patch is needed. The work:
 First check what else 2.x changes for Tandem's Codex handling; 2.0 changed the tool-call
 contract. See also openai/codex#19045: after a cold resume with *changed* instructions,
 the first turn can still use the old text.
+
+## Identities and orchestration: loose ends from declared wake (v0.46.0)
+
+**Status: deferred (2026-12-10).** Cut from the declared-wake, `request_attention`, and
+Schedules-tab work so it could ship. Each item is small and independent.
+
+### A proposal revised while its review modal is open is silently discarded
+
+**What.** `IdentityProposalModal` copies the draft into local state when it opens, and
+Approve always sends that copy as `identityMd`/`memoryMd`. A revision the agent makes
+with `identities_propose {proposalId}` while the modal is open updates the rail card,
+but not the open editor, and approval overwrites the revision. The user approves what
+they saw, but neither side learns that the revision was lost.
+
+**Cost.** Give proposals a revision counter (or compare `updatedAt`). The modal shows
+"the agent revised this draft" with *Load revision* when the store copy changes under it.
+`identity_proposal_resolve` carries the revision it was based on, and the daemon rejects
+a stale one unless the user chose to keep their own edits.
+
+### Attention cards do not survive a daemon restart
+
+**What.** `request_attention` cards live in the in-memory notification center
+(`internal/attention`, `notifications.New()` in the daemon), so a restart or redeploy
+drops them. The agent has already moved on, so nobody re-raises the request.
+
+**Cost.** Persist open cards (session id, title, message, created) in SQLite. Restore
+them at startup for sessions that are still open, and delete them on dismiss, prompt, or
+session close. This is likely folded into the attention queue below rather than built on
+its own.
+
+### Attention queue and briefings need a design pass
+
+**What.** `docs/orchestration.md`, "Attention queue and briefings", describes one ranked
+"needs you" list plus morning and end-of-day digests. It is step 4 of the roadmap. The
+user wants to brainstorm its shape (what is ranked, how items expire, which channel each
+kind of item uses, whether `request_attention` becomes one item type in it) before any
+of it is built.
+
+**Cost.** A design session first. The building blocks exist: the notification center,
+approvals, escalated triggers, and attention cards.
+
+### `quietHours` is parsed but not enforced
+
+**What.** `identity.md` accepts `quietHours` (`Manifest.QuietHours`, a free-form string),
+but nothing reads it. Schedules, triggers, and inbox wakes fire at any hour.
+
+**Cost.** Define the format (for example `22:00-07:00` plus an optional timezone) and
+validate it at parse time like `wake:`. Decide what a wake during quiet hours does:
+defer to the end of the window (as paused schedules already hold), or queue to the inbox
+without starting a turn. Escalations and `request_attention` probably stay exempt.
+
+### Automation UI does not show approvals or wake links
+
+**What.** The Automation modal and the orchestration Schedules tab show each scheduled
+script's schedule, next run, wake target, last outcome, and recent runs. They do not show
+pending tool-grant approvals behind `awaiting_approval` skips, or which session a wake
+spawned (`automation_wakeups`), so "why is this script suppressed" still means reading
+the database. This is the remainder of Phase 4 in
+[`scripting-framework.md`](scripting-framework.md).
+
+**Cost.** Add wakeups (and the linked session's status) to the `list_automation` reply.
+Render an *Open session* link on runs that woke an agent, and a *Review grant* action on
+`awaiting_approval` runs. Optionally broadcast automation changes the way the
+orchestration snapshot is broadcast, so the tab updates live.

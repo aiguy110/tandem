@@ -405,7 +405,8 @@ unambiguous durable state.
 - Suppress later ticks while a linked wake/recovery agent is nonterminal.
 - Add job/run/approval/wakeup visibility to the UI. (Jobs and runs are visible: the Automation modal and the
   orchestration Schedules tab show each job's schedule, next run, wake target, last
-  outcome, and recent runs. Approvals and wakeup links are not yet.)
+  outcome, and recent runs. Approvals and wakeup links are not yet; see
+  [`backlog.md`](backlog.md).)
 
 Exit criteria: registered schedules survive restart, unregistered frontmatter
 never executes, changes require sync, and every eligible or skipped tick is
