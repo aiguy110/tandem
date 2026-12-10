@@ -166,3 +166,25 @@ remains the boundary and Tandem keeps its own log. This item is the larger step 
   forks, compaction, and subagents all need to be checked before committing to it. This
   entry has not verified any of them.
 - Federation, history import, and full-text search all read Tandem's current schema.
+
+## Codex identity context as an appended system prompt
+
+**What.** Give Codex identity sessions their charter and memory snapshot as an appended
+system prompt, as Claude and omp already receive them. Codex today gets a note with its
+first turn instead, which a compaction the bridge doesn't report can drop.
+
+**Status: deferred (2026-12-09).** The user mostly runs omp.
+
+**Cost.** codex-acp 2.3 and later accept an append-mode ACP top-level `systemPrompt`
+(not `_meta.systemPrompt`) and map it onto Codex's per-thread `developerInstructions`,
+which survive compaction. No fork patch is needed. The work:
+- Raise the `@agentclientprotocol/codex-acp` pin from `^1.8.0` to 2.x in
+  `internal/runtimeinstall/runtime.go`, `runtime/package.json` and the lockfile.
+- Send `systemPrompt: {mode: "append", content: [{type: "text", text}]}` for Codex on
+  `session/new`, `session/load` and `session/fork`. Send it only when initialize
+  advertises `systemPrompt`.
+- Add `codex` to `acceptsSystemPromptAppend` (`internal/agentadapter/adapter.go`).
+
+First check what else 2.x changes for Tandem's Codex handling; 2.0 changed the tool-call
+contract. See also openai/codex#19045: after a cold resume with *changed* instructions,
+the first turn can still use the old text.
