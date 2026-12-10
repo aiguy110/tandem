@@ -2,11 +2,13 @@ package registry
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -104,6 +106,25 @@ func TestFirstPromptRetitlesGeneratedNameOnce(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if titler.calls() != 1 || s.DisplayName() != "dark-mode-toggle" {
 		t.Fatalf("retitled after the first prompt: calls=%d name=%q", titler.calls(), s.DisplayName())
+	}
+}
+
+func TestInboundAgentMessageTitlesGeneratedName(t *testing.T) {
+	r, _, _, titler, changed := titled(t, 0, "acl-duplicate-check")
+	s, err := r.Spawn(context.Background(), existing(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.PushEvent(eventlog.Event{Kind: "agent_message", Payload: json.RawMessage(`{"kind":"agent_message","direction":"out","envelope":{"body":"sent elsewhere"}}`)})
+	s.PushEvent(eventlog.Event{Kind: "agent_message", Payload: json.RawMessage(`{"kind":"agent_message","direction":"in","envelope":{"body":"check how IOS handles duplicate ACEs"}}`)})
+	waitChanged(t, changed)
+	if got := s.DisplayName(); got != "acl-duplicate-check" {
+		t.Fatalf("display name = %q", got)
+	}
+	titler.mu.Lock()
+	defer titler.mu.Unlock()
+	if len(titler.prompts) != 1 || titler.prompts[0] != "check how IOS handles duplicate ACEs" {
+		t.Fatalf("prompts = %q", titler.prompts)
 	}
 }
 

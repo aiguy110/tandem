@@ -68,11 +68,15 @@ func (r *Registry) trackTitle(rec store.Session, s *session.Session) {
 	if st.source == store.NameGenerated {
 		// A session restored with history keeps its name: its first prompt
 		// predates this daemon.
-		_, had, err := s.Log.LatestOfKind("user_message")
-		if err != nil {
-			slog.Warn("auto title could not read session history", "session_id", rec.ID, "error", err)
+		had := false
+		for _, kind := range []string{"user_message", "agent_message"} {
+			_, found, err := s.Log.LatestOfKind(kind)
+			if err != nil {
+				slog.Warn("auto title could not read session history", "session_id", rec.ID, "kind", kind, "error", err)
+			}
+			had = had || found || err != nil
 		}
-		st.prompted = had || err != nil
+		st.prompted = had
 	}
 	r.titles.mu.Lock()
 	if r.titles.sessions == nil {
@@ -81,13 +85,39 @@ func (r *Registry) trackTitle(rec store.Session, s *session.Session) {
 	r.titles.sessions[rec.ID] = st
 	r.titles.mu.Unlock()
 	s.OnEvent(func(le eventlog.LoggedEvent) {
-		if le.Event.Kind == "user_message" {
-			r.onUserMessage(s, le.Event.Payload)
+		if text, ok := promptOf(le.Event.Kind, le.Event.Payload); ok {
+			r.onPrompt(s, text)
 		}
 	})
 }
 
-func (r *Registry) onUserMessage(s *session.Session, payload json.RawMessage) {
+// promptOf reports whether an event of kind is a prompt to the agent and
+// returns its text: a user message, or an agent message delivered to this
+// session (its body).
+func promptOf(kind string, payload []byte) (string, bool) {
+	switch kind {
+	case "user_message":
+		var msg struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(payload, &msg)
+		return msg.Text, true
+	case "agent_message":
+		var msg struct {
+			Direction string `json:"direction"`
+			Envelope  struct {
+				Body string `json:"body"`
+			} `json:"envelope"`
+		}
+		if json.Unmarshal(payload, &msg) != nil || msg.Direction != "in" {
+			return "", false
+		}
+		return msg.Envelope.Body, true
+	}
+	return "", false
+}
+
+func (r *Registry) onPrompt(s *session.Session, text string) {
 	r.titles.mu.Lock()
 	defer r.titles.mu.Unlock()
 	st := r.titles.sessions[s.ID]
@@ -104,14 +134,11 @@ func (r *Registry) onUserMessage(s *session.Session, payload json.RawMessage) {
 	if !(first && st.source == store.NameGenerated) && !refresh {
 		return
 	}
-	var msg struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(payload, &msg); err != nil || strings.TrimSpace(msg.Text) == "" {
+	if strings.TrimSpace(text) == "" {
 		return
 	}
 	st.pending = true
-	go r.runTitle(s, msg.Text, refresh)
+	go r.runTitle(s, text, refresh)
 }
 
 // runTitle asks the titler for a slug and applies it as the session's name
@@ -233,7 +260,7 @@ func (r *Registry) GenerateName(ctx context.Context, sessionID string) (string, 
 		r.titles.mu.Unlock()
 	}
 
-	prompts, err := r.store.EventsOfKinds(sessionID, "user_message")
+	prompts, err := r.store.EventsOfKinds(sessionID, "user_message", "agent_message")
 	if err != nil {
 		release()
 		return "", fmt.Errorf("read prompts: %w", err)
@@ -241,11 +268,8 @@ func (r *Registry) GenerateName(ctx context.Context, sessionID string) (string, 
 	var prompt string
 	var promptSeq int64
 	for i := len(prompts) - 1; i >= 0 && prompt == ""; i-- {
-		var msg struct {
-			Text string `json:"text"`
-		}
-		if json.Unmarshal([]byte(prompts[i].Payload), &msg) == nil && strings.TrimSpace(msg.Text) != "" {
-			prompt, promptSeq = msg.Text, prompts[i].Seq
+		if text, ok := promptOf(prompts[i].Kind, []byte(prompts[i].Payload)); ok && strings.TrimSpace(text) != "" {
+			prompt, promptSeq = text, prompts[i].Seq
 		}
 	}
 	if prompt == "" {
