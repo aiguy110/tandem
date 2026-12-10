@@ -25,6 +25,7 @@ import (
 	"github.com/aiguy110/tandem/internal/artifacts"
 	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/browser"
+	"github.com/aiguy110/tandem/internal/cron"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/historyimport"
@@ -1392,6 +1393,14 @@ func withCorr(base map[string]any, raw json.RawMessage) map[string]any {
 	return base
 }
 
+// automationJobView is a registered job plus when the scheduler next runs it.
+type automationJobView struct {
+	store.AutomationJob
+	// NextAt (unix ms) is the next cron occurrence; 0 while paused or when the
+	// expression no longer parses.
+	NextAt int64 `json:"nextAt,omitempty"`
+}
+
 func (c *connection) sendAutomation(repositoryID string, corrID json.RawMessage) {
 	if c.server.opts.Automation == nil {
 		c.send(withCorr(map[string]any{"t": "automation", "error": "automation unavailable"}, corrID))
@@ -1407,13 +1416,24 @@ func (c *connection) sendAutomation(repositoryID string, corrID json.RawMessage)
 		c.send(withCorr(map[string]any{"t": "automation", "error": err.Error()}, corrID))
 		return
 	}
-	if jobs == nil {
-		jobs = []store.AutomationJob{}
-	}
 	if runs == nil {
 		runs = []store.AutomationRun{}
 	}
-	c.send(withCorr(map[string]any{"t": "automation", "jobs": jobs, "runs": runs}, corrID))
+	now := time.Now()
+	views := make([]automationJobView, 0, len(jobs))
+	for _, job := range jobs {
+		view := automationJobView{AutomationJob: job}
+		if job.Enabled {
+			next, err := cron.Next(job.Cron, job.Timezone, now)
+			if err != nil {
+				slog.Warn("automation job schedule does not parse", "job_id", job.ID, "cron", job.Cron, "timezone", job.Timezone, "error", err)
+			} else {
+				view.NextAt = next.UnixMilli()
+			}
+		}
+		views = append(views, view)
+	}
+	c.send(withCorr(map[string]any{"t": "automation", "jobs": views, "runs": runs}, corrID))
 }
 
 // spawnOptions answers get_spawn_options. It runs off the read loop, so its

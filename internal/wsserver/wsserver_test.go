@@ -752,11 +752,17 @@ func TestAutomationListAndEnableToggle(t *testing.T) {
 	if got["t"] != "automation" || got["corrId"] != "auto-1" || len(got["jobs"].([]any)) != 1 {
 		t.Fatalf("automation=%#v", got)
 	}
+	if next, _ := got["jobs"].([]any)[0].(map[string]any)["nextAt"].(float64); next <= float64(time.Now().UnixMilli()) {
+		t.Fatalf("enabled job nextAt=%v, want a future run", next)
+	}
 	send(t, c, map[string]any{"t": "set_automation_enabled", "id": "job-1", "enabled": false, "corrId": "auto-2"})
 	got = recv(t, c)
 	jobs := got["jobs"].([]any)
 	if len(jobs) != 1 || jobs[0].(map[string]any)["enabled"] != false {
 		t.Fatalf("toggled=%#v", got)
+	}
+	if _, ok := jobs[0].(map[string]any)["nextAt"]; ok {
+		t.Fatalf("paused job has nextAt: %#v", jobs[0])
 	}
 }
 

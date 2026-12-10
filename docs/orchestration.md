@@ -89,7 +89,9 @@ wake:
   file deletes it. It can be paused in the UI, but not deleted there.
 - **Schedules** put a `timer_fired` item ("your identity.md wake schedule … is due") in the
   inbox. Runs missed while the daemon was down collapse into one fire. A paused identity's
-  schedules hold. `timer_list` shows them next to one-off timers. Archive clears both
+  schedules hold. `timer_list` shows them next to one-off timers, and the UI lists them
+  (with scheduled scripts and what each wakes) on the Schedules tab of "Triggers,
+  schedules, timers & intents". Archive clears both
   schedules and declared triggers.
 - Invalid `wake:` (unknown field, bad cron, duplicate name, invalid trigger) rejects the
   proposal or save.

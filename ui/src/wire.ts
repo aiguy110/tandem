@@ -615,6 +615,8 @@ export interface AutomationJob {
   manifestHash: string;
   enabled: boolean;
   createdAt: number;
+  // Unix ms of the next scheduled run; absent while paused.
+  nextAt?: number;
   updatedAt: number;
 }
 
@@ -920,6 +922,18 @@ export interface TimerView {
   createdAt: string;
 }
 
+// A schedule declared in an identity's identity.md wake block.
+export interface ScheduleView {
+  identity: string;
+  name: string;
+  cron: string;
+  timezone?: string;
+  note: string;
+  // RFC3339.
+  nextAt: string;
+  lastAt?: string;
+}
+
 export interface IntentView {
   id: string;
   identity: string;
@@ -1156,7 +1170,7 @@ export type ServerMsg =
   // A reply to list_identities (corrId) or a host's own change broadcast (none).
   | { t: 'identities'; corrId?: string; hostId?: string; identities: IdentityView[]; available: AvailableIdentity[]; proposals: IdentityProposal[] }
   // A reply to list_orchestration (corrId) or the daemon's change broadcast (none).
-  | { t: 'orchestration'; corrId?: string; triggers: TriggerView[]; timers: TimerView[]; intents: IntentView[] }
+  | { t: 'orchestration'; corrId?: string; triggers: TriggerView[]; timers: TimerView[]; intents: IntentView[]; schedules?: ScheduleView[] }
   | { t: 'identity_files'; corrId: string; hostId?: string; slug: string; identityMd: string; memoryMd: string }
   | { t: 'identity_history'; corrId: string; hostId?: string; slug: string; commits: IdentityCommit[] }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }

@@ -196,7 +196,7 @@ function IdentityRow({ hostId, identity, showHost }: { hostId: string; identity:
       <button type="button" role="menuitem" onClick={() => openModal('identity-files', 'identity')}>Edit charter</button>
       <button type="button" role="menuitem" onClick={() => openModal('identity-files', 'memory')}>Edit memory</button>
       <button type="button" role="menuitem" onClick={() => openModal('identity-history')}>Memory history</button>
-      {!remote && <button type="button" role="menuitem" onClick={() => { setMenu(null); openOrchestration({ tab: 'timers', identity: identity.slug }); }}>Timers & intents…</button>}
+      {!remote && <button type="button" role="menuitem" onClick={() => { setMenu(null); openOrchestration({ tab: 'schedules', identity: identity.slug }); }}>Schedules, timers & intents…</button>}
       <button type="button" role="menuitem" className="danger" onClick={() => choose('reset_memory')}>Reset memory…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('archive')}>Archive…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('delete')}>Delete…</button>

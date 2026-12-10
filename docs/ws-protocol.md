@@ -348,7 +348,7 @@ of the home to its state before `sha`, without reverting other repo paths.
 Approving a promotion attaches the proposer session as the identity's
 primary. Only browser operators can approve or deny proposals.
 
-### Orchestration: triggers, timers, and standing intents
+### Orchestration: triggers, schedules, timers, and standing intents
 
 The event bus, triggers, identity timers, and standing intents
 ([`orchestration.md`](orchestration.md), "Step 3 design") are local to their host
@@ -358,17 +358,19 @@ host relays them. Mutations acknowledge with `{t:'ack', corrId}`. Errors return
 
 | Request `t` | Fields (besides `corrId`) | Result |
 |---|---|---|
-| `list_orchestration` | — | `{t:'orchestration', corrId, triggers, timers, intents}` |
+| `list_orchestration` | — | `{t:'orchestration', corrId, triggers, timers, intents, schedules}` |
 | `trigger_resolve` | `id`, `approve`, optional `spec` (the user's edit of a proposed trigger, which replaces it) | Ack. Denying deletes the proposal. |
 | `trigger_action` | `id`, `action`: `pause`, `resume`, or `delete` | Ack. Resuming resets the hourly budget. |
 | `timer_cancel` | `id` | Ack |
 | `intent_cancel` | `id` | Ack |
 
-After every change the daemon broadcasts `{t:'orchestration', triggers, timers, intents}`
+After every change the daemon broadcasts `{t:'orchestration', triggers, timers, intents, schedules}`
 without a `corrId`. The broadcast is coalesced like the identities roster. A client
 requests the first snapshot with `list_orchestration` on connect. The lists hold every
-trigger, armed timers plus timers that fired or were cancelled in the last 7 days, and
-armed or cooling-down intents plus intents that finished in the last 7 days.
+trigger, armed timers plus timers that fired or were cancelled in the last 7 days,
+armed or cooling-down intents plus intents that finished in the last 7 days, and every
+schedule an identity declares in its `identity.md` wake block (read-only here; edited in
+the file).
 
 ```ts
 type OrchMatch = {
@@ -392,12 +394,19 @@ type TriggerView = TriggerSpec & {
   firesLastHour: number; pendingCount: number;
 };
 type TimerView = { id: string; identity: string; note: string; fireAt: string; status: 'armed' | 'fired' | 'cancelled'; createdAt: string };
+type ScheduleView = { identity: string; name: string; cron: string; timezone?: string; note: string; nextAt: string; lastAt?: string };
 type IntentView = {
   id: string; identity: string; description: string; match: OrchMatch; action: 'inject' | 'wake';
   status: 'armed' | 'fired' | 'done' | 'expired' | 'cancelled';
   fires: number; maxFires: number; cooldownSec: number; lastFiredAt?: string; expiresAt: string; createdAt: string;
 };
 ```
+
+Scheduled scripts are not part of this snapshot. `list_automation` returns them as
+`{t:'automation', corrId, jobs, runs}`. Each job carries `nextAt` (unix ms of the next
+cron occurrence, absent while paused) and its wake target `defaultAgentProfile` (an
+agent profile, or `identity:<slug>`); `runs` holds the 100 most recent runs. The
+orchestration modal's Schedules tab lists both kinds.
 
 Validation: a trigger `name` and a `notify` title are at most 80 characters, prompts at
 most 4,000. `prompt_session` needs a non-empty prompt, `run_script` an absolute repo.
