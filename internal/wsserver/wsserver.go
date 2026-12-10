@@ -122,6 +122,9 @@ type Options struct {
 	// error.
 	Messaging  Messaging
 	Identities Identities
+	// Orchestration serves triggers, timers and intents; nil answers those
+	// commands with an error.
+	Orchestration Orchestration
 	// MCPAuth serves the MCP server sign-in commands; nil answers them with
 	// an error.
 	MCPAuth MCPAuth
@@ -572,6 +575,9 @@ type clientMessage struct {
 	MemoryMd   *string `json:"memoryMd,omitempty"`
 	SHA        string  `json:"sha,omitempty"`
 	Approve    *bool   `json:"approve,omitempty"`
+	// TriggerSpec is trigger_resolve's "spec" (the user's edit), which
+	// shares its key with spawn_agent's Spec; see UnmarshalJSON.
+	TriggerSpec json.RawMessage `json:"-"`
 
 	// ClientTS is the browser's send time (ms since epoch) on corrId-bearing
 	// commands; Diag carries a client_diag report.
@@ -598,6 +604,15 @@ func (m *clientMessage) UnmarshalJSON(data []byte) error {
 	}
 	if m.SessionID == "" {
 		m.SessionID = decoded.LegacySessionID
+	}
+	if m.T == "trigger_resolve" {
+		var raw struct {
+			Spec json.RawMessage `json:"spec"`
+		}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		m.TriggerSpec = raw.Spec
 	}
 	return nil
 }
@@ -2185,6 +2200,8 @@ func (c *connection) handle(m clientMessage) {
 		go c.handleIdentities(m)
 	case "identity_create", "identity_register", "identity_action", "identity_update", "identity_revert", "identity_promote", "identity_proposal_resolve":
 		c.handleIdentities(m)
+	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel":
+		c.handleOrchestration(m)
 	case "list_cleanup":
 		// Inspecting every worktree runs git many times; keep it off the read loop.
 		go c.listCleanup(m)

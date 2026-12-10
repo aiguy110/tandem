@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useStore, allApprovals, allBlockedBrowsers, allBrowserInstanceRequests, allIdentityProposals, allSecretRequests, allTakeovers, allTurnNotifications, isLocalHost, notificationsSummary } from '../store';
+import { useStore, allApprovals, allBlockedBrowsers, allBrowserInstanceRequests, allIdentityProposals, allSecretRequests, allTakeovers, allTurnNotifications, isLocalHost, notificationsSummary, NOTIFICATION_UI_PREFIX, proposedTriggers } from '../store';
 import type { BrowserInstanceRequest, NotifSeverity } from '../store';
 import type { BrowserSnapshot } from '../wire';
 import type { SecretRequest } from '../store';
@@ -7,6 +7,7 @@ import { storedToken } from '../ws/client';
 import { PermissionRequestDetails } from './PermissionRequest';
 import { usePresence } from '../transitions';
 import { frontmatterName, hostLabel } from '../identities';
+import { triggerSummary } from '../orchestration';
 
 // Green / yellow / red, and the dot + card modifier that render it.
 const SEVERITY_CLASS: Record<NotifSeverity, string> = {
@@ -28,8 +29,6 @@ const SEVERITY_LABEL: Record<NotifSeverity, string> = {
 
 // System notifications raised by the daemon's MCP sign-in service.
 const MCP_AUTH_PREFIX = 'mcp-auth:';
-// Actions the browser handles itself rather than sending to the daemon.
-const OPEN_ADAPTERS_ACTION = 'ui:open-adapters';
 
 // Right rail — the conductor's inbox for completed turns, approvals, and browser
 // requests across every agent. Clicking a completed-turn card marks it read.
@@ -60,10 +59,12 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
   const summary = useStore(notificationsSummary);
   const actOnSystemNotification = useStore((s) => s.actOnSystemNotification);
   const authorizeMcpServer = useStore((s) => s.authorizeMcpServer);
-  const openAdapters = useStore((s) => s.openAdapters);
+  const runNotificationUiAction = useStore((s) => s.runNotificationUiAction);
   const identityProposals = useStore(allIdentityProposals);
   const hosts = useStore((s) => s.hosts);
   const openIdentityModal = useStore((s) => s.openIdentityModal);
+  const triggerProposals = useStore(proposedTriggers);
+  const openTriggerProposal = useStore((s) => s.openTriggerProposal);
 
   const total = summary.total;
   // The panel badge takes the color of its highest-severity item (red > yellow
@@ -106,7 +107,7 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
             {notification.hostId && <span className="notification-host-badge">{notification.hostName || notification.hostId}</span>}
           </div>
           <div className="what">{notification.title}</div>
-          {notification.message && <div className="notification-message">{notification.message}</div>}
+          {notification.message && <div className="notification-message" title={notification.message}>{notification.message}</div>}
           {!!notification.actions?.length && (
             <div className="acts">
               {notification.actions.map((action) => {
@@ -116,18 +117,21 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
                 // daemon, which this browser may not reach.
                 const mcpAuthorize = action.id === 'authorize' && notification.id.startsWith(MCP_AUTH_PREFIX);
                 const remoteMcpAuthorize = mcpAuthorize && !!notification.hostId;
+                // Focus buttons (ui:focus-session:<id>, ui:open-identity:<slug>,
+                // ui:open-triggers, ui:open-adapters) run in the browser and are
+                // never sent to the daemon.
+                const uiAction = action.id.startsWith(NOTIFICATION_UI_PREFIX);
                 return (
                   <button
                     key={action.id}
-                    className={action.primary ? 'btn-approve' : 'btn-deny'}
+                    className={action.primary ? 'btn-approve' : uiAction ? 'btn-focus' : 'btn-deny'}
                     disabled={pendingSystemAction === `${notification.id}:${action.id}` || remoteMcpAuthorize}
                     title={remoteMcpAuthorize ? `Authorize from ${notification.hostName || notification.hostId}'s own Tandem UI` : undefined}
                     onClick={() => {
-                      if (action.id === OPEN_ADAPTERS_ACTION) {
-                        // Scoped to the host that raised it: that daemon owns
-                        // the profile setting and the fork being rebased.
+                      if (uiAction) {
                         setSystemActionError(null);
-                        openAdapters(notification.hostId);
+                        const result = runNotificationUiAction(action.id, notification.hostId);
+                        if (result.error) setSystemActionError({ id: notification.id, message: result.error });
                         return;
                       }
                       const key = `${notification.id}:${action.id}`;
@@ -161,6 +165,17 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
           <div className="what">{proposal.promote ? 'Promote this session to a standing identity' : 'New standing identity'}</div>
           <div className="acts">
             <button className="btn-approve" onClick={() => openIdentityModal('identity-proposal', { hostId, proposalId: proposal.id })}>Review</button>
+          </div>
+        </div>
+      ))}
+      {triggerProposals.map((trigger) => (
+        <div key={`trigger/${trigger.id}`} className="appr notification trigger-proposal sev-attention">
+          <div className="who">
+            <span className="dot blocked" /> Trigger proposal: {trigger.name} from {trigger.proposerName || trigger.proposerSessionId || trigger.owner}
+          </div>
+          <div className="notification-message" title={trigger.reason}>{triggerSummary(trigger, trigger.owner)}</div>
+          <div className="acts">
+            <button className="btn-approve" onClick={() => openTriggerProposal(trigger.id)}>Review</button>
           </div>
         </div>
       ))}
@@ -269,7 +284,7 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
       {browserRequests.map(({ sessionId, request }) => (
         <BrowserRequestCard key={request.requestId} sessionId={sessionId} request={request} agentName={agents[sessionId]?.name ?? sessionId} />
       ))}
-      {items.length === 0 && takeovers.length === 0 && blockedBrowsers.length === 0 && secretRequests.length === 0 && browserRequests.length === 0 && notifications.length === 0 && systemNotifications.length === 0 ? (
+      {items.length === 0 && takeovers.length === 0 && blockedBrowsers.length === 0 && secretRequests.length === 0 && browserRequests.length === 0 && notifications.length === 0 && systemNotifications.length === 0 && identityProposals.length === 0 && triggerProposals.length === 0 ? (
         <div className="empty">No notifications. Completed session turns and requests for attention appear here.</div>
       ) : (
         items.map(({ sessionId, approval }) => {

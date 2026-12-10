@@ -63,3 +63,27 @@ func TestToolCallPostsToIdentityOpWithSessionAndToken(t *testing.T) {
 		t.Fatalf("rejected result = %+v", res)
 	}
 }
+
+func TestOrchestrationToolsRouteToTheirOperations(t *testing.T) {
+	seen := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.URL.Path
+		_, _ = io.WriteString(w, `{"id":"tmr-1"}`)
+	}))
+	defer srv.Close()
+	replies := runMCP(t, Config{ControlURL: srv.URL, Token: "tok", SessionID: "sess-1"},
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"timer_set","arguments":{"in":"2d","note":"check"}}}`)
+	if path := <-seen; path != "/internal/identities/timer_set" {
+		t.Fatalf("path = %s", path)
+	}
+	names := map[string]bool{}
+	for _, tool := range replies[1]["result"].(map[string]any)["tools"].([]any) {
+		names[tool.(map[string]any)["name"].(string)] = true
+	}
+	for _, name := range []string{ToolTriggersPropose, ToolTriggersList, ToolTimerSet, ToolTimerList, ToolTimerCancel, ToolIntentCreate, ToolIntentList, ToolIntentCancel} {
+		if !names[name] {
+			t.Fatalf("tools/list lacks %s: %v", name, names)
+		}
+	}
+}

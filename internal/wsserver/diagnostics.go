@@ -103,6 +103,10 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"identity_revert":           true,
 	"identity_promote":          true,
 	"identity_proposal_resolve": true,
+	"trigger_resolve":           true,
+	"trigger_action":            true,
+	"timer_cancel":              true,
+	"intent_cancel":             true,
 }
 
 // clientSkewMS is receipt time minus the browser's send stamp. It folds in any

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -38,7 +39,29 @@ type Service struct {
 	CaptureBrowser func(context.Context, string) (kind, ref string, cleanup func(), err error)
 	Now            func() time.Time
 	Token          string
+	// Reported receives every finished run (orchestration's
+	// script_reported). A wake profile written as identity:<slug> is
+	// delivered through it to that identity's inbox instead of spawning a
+	// profile session.
+	Reported func(context.Context, ScriptReport) error
 }
+
+// ScriptReport describes a finished run for the orchestration bus.
+type ScriptReport struct {
+	RunID   string
+	Repo    string
+	Script  string
+	Outcome string
+	// Wake is the effective wake profile, "" when the run woke nothing.
+	Wake string
+	// Context is the report() context JSON.
+	Context string
+	// Handoff is the wake prompt plus run metadata, for an identity wake.
+	Handoff string
+}
+
+// identityWakePrefix marks a wake profile that names a standing identity.
+const identityWakePrefix = "identity:"
 
 type RunRequest struct {
 	SessionID    string   `json:"agentId"`
@@ -307,7 +330,7 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 			tools, err = s.Tools(ctx, runID, repo.Root, names, run.BrowserSnapshotID)
 		}
 		if err != nil {
-			return s.failRun(run, "runner_failed", err)
+			return s.failRun(ctx, repo, run, "runner_failed", err)
 		}
 		defer tools.Close()
 	}
@@ -320,7 +343,7 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 		process, err = runner.Run(ctx, repo.Root, scriptPath, args)
 	}
 	if err != nil {
-		return s.failRun(run, "runner_failed", err)
+		return s.failRun(ctx, repo, run, "runner_failed", err)
 	}
 	completed := s.now().UnixMilli()
 	exitCode := process.ExitCode
@@ -342,7 +365,7 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	} else if process.Report != nil && process.Report.WakeAgent {
 		profile = process.Report.EffectiveAgentProfile(manifest)
 		if profile == "" {
-			return s.failRun(run, "runner_failed", errors.New("wakeAgent requested without an agent profile"))
+			return s.failRun(ctx, repo, run, "runner_failed", errors.New("wakeAgent requested without an agent profile"))
 		}
 		run.Outcome, reason = "succeeded_wake_requested", "report"
 	} else {
@@ -353,6 +376,16 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 		return InvocationResult{}, err
 	}
 	result.Status = run.Outcome
+	if strings.HasPrefix(profile, identityWakePrefix) {
+		// The identity's primary takes the run from its inbox; a browser
+		// clone is not handed over.
+		if err := s.wakeIdentity(ctx, repo, run, manifest, profile, reason, process.Report); err != nil {
+			return result, err
+		}
+		result.AgentProfile = profile
+		return result, nil
+	}
+	defer s.report(ctx, repo, run, profile, process.Report, "")
 	if profile != "" {
 		var browserKind, browserRef string
 		cleanup := func() {}
@@ -401,19 +434,70 @@ func (s *Service) auditToolHandler(runID string, allowed []string, tools ToolSes
 	}
 }
 
-func (s *Service) wake(ctx context.Context, repo repository, run storepkg.AutomationRun, manifest Manifest, profile, reason string, report *Report, browserKind, browserRef string) (string, error) {
-	contextValue := json.RawMessage(`{}`)
+// handoff is the prompt a woken agent receives: the wake prompt plus the run's
+// metadata.
+func handoff(repo repository, run storepkg.AutomationRun, manifest Manifest, reason string, report *Report) (prompt string, contextValue json.RawMessage, task string) {
+	contextValue = json.RawMessage(`{}`)
 	if report != nil && len(report.Context) > 0 {
 		contextValue = report.Context
 	}
-	prompt := ""
 	if manifest.Wake != nil {
 		prompt = manifest.Wake.Prompt
 	}
 	metadata, _ := json.MarshalIndent(map[string]any{"reason": reason, "runId": run.ID, "repository": repo.Root,
 		"scriptPath": run.ScriptPath, "exitCode": run.ExitCode, "stdout": run.Stdout, "stderr": run.Stderr,
 		"context": json.RawMessage(contextValue)}, "", "  ")
-	task := strings.TrimSpace(prompt) + "\n\nAutomation handoff:\n```json\n" + string(metadata) + "\n```"
+	task = strings.TrimSpace(prompt) + "\n\nAutomation handoff:\n```json\n" + string(metadata) + "\n```"
+	return prompt, contextValue, task
+}
+
+// report publishes a finished run; failures are logged, never returned.
+func (s *Service) report(ctx context.Context, repo repository, run storepkg.AutomationRun, wake string, report *Report, task string) {
+	if s.Reported == nil {
+		return
+	}
+	r := ScriptReport{RunID: run.ID, Repo: repo.Root, Script: run.ScriptPath, Outcome: run.Outcome, Wake: wake, Handoff: task}
+	if report != nil {
+		r.Context = string(report.Context)
+	}
+	if err := s.Reported(context.WithoutCancel(ctx), r); err != nil {
+		slog.Warn("automation run report not published", "run_id", run.ID, "script", run.ScriptPath, "error", err)
+	}
+}
+
+// wakeIdentity queues the run in a standing identity's inbox instead of
+// spawning a session, and records the wakeup as queued or failed.
+func (s *Service) wakeIdentity(ctx context.Context, repo repository, run storepkg.AutomationRun, manifest Manifest, profile, reason string, report *Report) error {
+	prompt, contextValue, task := handoff(repo, run, manifest, reason, report)
+	wakeup := storepkg.AutomationWakeup{RunID: run.ID, JobID: run.JobID, AgentProfile: profile, Prompt: prompt,
+		Reason: reason, Context: contextValue, Status: "queuing", CreatedAt: s.now().UnixMilli()}
+	if err := s.Store.SaveAutomationWakeup(wakeup); err != nil {
+		return err
+	}
+	err := errors.New("identity wake is unavailable")
+	if s.Reported != nil {
+		r := ScriptReport{RunID: run.ID, Repo: repo.Root, Script: run.ScriptPath, Outcome: run.Outcome, Wake: profile, Handoff: task}
+		if report != nil {
+			r.Context = string(report.Context)
+		}
+		err = s.Reported(ctx, r)
+	}
+	wakeup.Status = "queued"
+	if err != nil {
+		wakeup.Status = "failed"
+		err = fmt.Errorf("wake %s: %w", profile, err)
+	}
+	completed := s.now().UnixMilli()
+	wakeup.CompletedAt = &completed
+	slog.Info("automation run woke an identity", "run_id", run.ID, "script", run.ScriptPath, "profile", profile, "status", wakeup.Status)
+	if saveErr := s.Store.SaveAutomationWakeup(wakeup); saveErr != nil && err == nil {
+		err = saveErr
+	}
+	return err
+}
+
+func (s *Service) wake(ctx context.Context, repo repository, run storepkg.AutomationRun, manifest Manifest, profile, reason string, report *Report, browserKind, browserRef string) (string, error) {
+	prompt, contextValue, task := handoff(repo, run, manifest, reason, report)
 	wakeup := storepkg.AutomationWakeup{RunID: run.ID, JobID: run.JobID, AgentProfile: profile, Prompt: prompt,
 		Reason: reason, Context: contextValue, Status: "spawning", CreatedAt: s.now().UnixMilli()}
 	if err := s.Store.SaveAutomationWakeup(wakeup); err != nil {
@@ -432,12 +516,41 @@ func (s *Service) wake(ctx context.Context, repo repository, run storepkg.Automa
 	return agent.ID, nil
 }
 
-func (s *Service) failRun(run storepkg.AutomationRun, outcome string, cause error) (InvocationResult, error) {
+func (s *Service) failRun(ctx context.Context, repo repository, run storepkg.AutomationRun, outcome string, cause error) (InvocationResult, error) {
 	completed := s.now().UnixMilli()
 	message := cause.Error()
 	run.CompletedAt, run.Outcome, run.Error = &completed, outcome, &message
 	_ = s.Store.SaveAutomationRun(run)
+	s.report(ctx, repo, run, "", nil, "")
 	return InvocationResult{RunID: run.ID, Status: outcome}, cause
+}
+
+// RunTriggered runs a repository script for an orchestration trigger. No
+// session is present to approve missing repository tool grants, so a script
+// that needs one is refused until it has been approved from a session.
+func (s *Service) RunTriggered(ctx context.Context, repoPath, scriptPath string, args []string) (InvocationResult, error) {
+	if s.Store == nil {
+		return InvocationResult{}, errors.New("automation service is unavailable")
+	}
+	repo, err := resolveRepository(ctx, repoPath)
+	if err != nil {
+		return InvocationResult{}, err
+	}
+	script, err := LoadScript(repo.Root, scriptPath)
+	if err != nil {
+		return InvocationResult{}, err
+	}
+	for _, tool := range script.Manifest.Tools {
+		granted, err := s.Store.RepositoryHasToolGrant(repo.ID, tool.Name)
+		if err != nil {
+			return InvocationResult{}, err
+		}
+		if !granted {
+			return InvocationResult{Status: "rejected"}, fmt.Errorf("%s needs the repository MCP grant for %s; run it once from a session to approve it", script.Path, tool.Name)
+		}
+	}
+	slog.Info("automation run started by trigger", "repo", repo.Root, "script", script.Path)
+	return s.execute(ctx, repo, script.Path, script.Source, script.Manifest, args, "trigger", nil, nil)
 }
 
 func (s *Service) registerJob(repo repository, script Script) (storepkg.AutomationJob, error) {

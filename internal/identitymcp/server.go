@@ -1,5 +1,6 @@
 // Package identitymcp implements the internal MCP bridge (tandem-identities)
-// that lets ACP agents propose identities and edit their identity's memory.
+// that lets ACP agents propose identities and triggers, edit their identity's
+// memory, and set their identity's timers and standing intents.
 // It is a thin stdio JSON-RPC server: each tool call is POSTed to the daemon's
 // /internal/identities/<op> with the agent's session ID, and the daemon
 // decides whether the session may do it.
@@ -24,6 +25,15 @@ const (
 	ToolMemoryAdd    = "memory_add"
 	ToolMemoryPatch  = "memory_patch"
 	ToolMemoryRemove = "memory_remove"
+
+	ToolTriggersPropose = "triggers_propose"
+	ToolTriggersList    = "triggers_list"
+	ToolTimerSet        = "timer_set"
+	ToolTimerList       = "timer_list"
+	ToolTimerCancel     = "timer_cancel"
+	ToolIntentCreate    = "intent_create"
+	ToolIntentList      = "intent_list"
+	ToolIntentCancel    = "intent_cancel"
 )
 
 // Path is the daemon route prefix the tools call.
@@ -32,6 +42,9 @@ const Path = "/internal/identities/"
 // endpoints maps a tool to its daemon operation.
 var endpoints = map[string]string{
 	ToolPropose: "propose", ToolMemoryAdd: "memory_add", ToolMemoryPatch: "memory_patch", ToolMemoryRemove: "memory_remove",
+	ToolTriggersPropose: ToolTriggersPropose, ToolTriggersList: ToolTriggersList,
+	ToolTimerSet: ToolTimerSet, ToolTimerList: ToolTimerList, ToolTimerCancel: ToolTimerCancel,
+	ToolIntentCreate: ToolIntentCreate, ToolIntentList: ToolIntentList, ToolIntentCancel: ToolIntentCancel,
 }
 
 // Config identifies the calling agent and the daemon to call.
@@ -201,6 +214,14 @@ func tool(name, desc string, props map[string]any, required ...string) map[strin
 
 const reason = "Why this belongs in memory (recorded in the commit and audit log)."
 
+const matchDesc = "Which events match, with no model call: {kind, fields?, scope?, keywords?}. kind is one of session_idle, session_requires_action, turn_ended (fields sessionId, sessionName, repo, identity, plus title / stopReason), message_received (fields to, from, messageKind, threadId; keywords match the body only for messages your identity received), script_reported (fields repo, script, outcome, wake), timer_fired (fields identity, timerId). fields are exact string equality. scope is own (default for identity sessions: events about your identity or its sessions), any, session:<id>, identity:<slug> or repo:<absolute path>. keywords is an OR of groups, each group an AND of case-insensitive whole-word terms, e.g. [[\"embassy\",\"appointment\"],[\"visa\"]]."
+
+func object(desc string) map[string]any { return map[string]any{"type": "object", "description": desc} }
+
+func integer(desc string) map[string]any {
+	return map[string]any{"type": "integer", "description": desc}
+}
+
 func toolDeclarations() []any {
 	return []any{
 		tool(ToolPropose, "Propose a standing Tandem identity: a long-lived role with a charter and memory that starts sessions to do its work. The draft waits for a human to review, edit, and approve it; this call returns at once with {proposalId, status: \"pending\"}. identityMd is the identity.md file: YAML frontmatter between leading `---` lines (name, card, profile, permissionMode, workspaces, defaultRepo, session: per-wake|daily|persistent) followed by the markdown charter.",
@@ -217,6 +238,35 @@ func toolDeclarations() []any {
 			map[string]any{"old": str("Exact existing text to replace; must occur exactly once."), "new": str("Replacement text."), "reason": str(reason)}, "old", "new", "reason"),
 		tool(ToolMemoryRemove, "Remove text from your identity's MEMORY.md. `text` must match exactly once. Only available to sessions of an identity.",
 			map[string]any{"text": str("Exact existing text to remove; must occur exactly once."), "reason": str(reason)}, "text", "reason"),
+		tool(ToolTriggersPropose, "Propose a trigger: when matching events happen, Tandem acts without anyone asking. The proposal waits for the user to review, edit, and approve it; this call returns at once with {triggerId, status: \"proposed\"} and nothing fires until approved. Matches inside the debounce window coalesce into one fire listing up to 20 events; a trigger that exceeds maxPerHour stops and escalates to the user. A trigger proposed by an identity session belongs to that identity and may only wake that identity.",
+			map[string]any{
+				"name":        str("Short name shown to the user (at most 80 characters)."),
+				"match":       object(matchDesc),
+				"action":      object("What to do on a fire: {type: \"wake_identity\", slug, prompt?} adds an item to the identity's inbox; {type: \"prompt_session\", sessionId, prompt} queues a prompt on a live session; {type: \"run_script\", repo, script, args?} runs a repository automation script with its own approvals; {type: \"notify\", title, message?} posts a short notification card (title at most 80 characters)."),
+				"debounceSec": integer("Trailing debounce window in seconds, 0 to 3600 (default 30)."),
+				"maxPerHour":  integer("Fire budget per hour, 1 to 60 (default 6)."),
+				"reason":      str("Why this trigger helps; shown to the user with the proposal."),
+			}, "name", "match", "action", "reason"),
+		tool(ToolTriggersList, "List the triggers owned by your identity (or, outside an identity, the user's), with status, fire counts and pending matches.", map[string]any{}),
+		tool(ToolTimerSet, "Set a timer on your identity: at the time, a timer_fired item with your note arrives in your identity's inbox and wakes it (even in a later session). Fires between 1 minute and 1 year from now; at most 50 armed timers. Only available to sessions of an identity.",
+			map[string]any{
+				"at":   str("When to fire, RFC 3339 (e.g. 2026-12-11T09:00:00-05:00). Give at or in."),
+				"in":   str("Delay from now, e.g. 90m, 36h or 2d. Give at or in."),
+				"note": str("What to do when it fires (at most 500 characters)."),
+			}, "note"),
+		tool(ToolTimerList, "List your identity's armed timers and those that fired or were cancelled in the last 7 days. Only available to sessions of an identity.", map[string]any{}),
+		tool(ToolTimerCancel, "Cancel one of your identity's armed timers. Only available to sessions of an identity.", map[string]any{"id": str("Timer id from timer_set or timer_list.")}, "id"),
+		tool(ToolIntentCreate, "Create a standing intent: an event-conditioned reminder for your identity. When a matching event happens, inject (default) adds a short hidden note to your identity's next prompt; wake puts an intent_fired item in its inbox. After a fire it cools down, and it ends after maxFires fires or when it expires. Only the user or your identity can cancel it. Only available to sessions of an identity.",
+			map[string]any{
+				"description": str("What to remember and why (at most 300 characters); it is the note's text."),
+				"match":       object(matchDesc),
+				"action":      str("inject (default) or wake."),
+				"cooldown":    str("Quiet period after each fire, e.g. 24h (default) or 2d."),
+				"maxFires":    integer("Fires before the intent is done, 1 to 100 (default 3)."),
+				"expiresIn":   str("Lifetime, e.g. 30d (default 90d, at most 365d)."),
+			}, "description", "match"),
+		tool(ToolIntentList, "List your identity's live standing intents and those that finished in the last 7 days. Only available to sessions of an identity.", map[string]any{}),
+		tool(ToolIntentCancel, "Cancel one of your identity's standing intents. Only available to sessions of an identity.", map[string]any{"id": str("Intent id from intent_create or intent_list.")}, "id"),
 	}
 }
 

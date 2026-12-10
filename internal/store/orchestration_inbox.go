@@ -64,27 +64,17 @@ func (s *Store) AdmitIdentityMessage(item IdentityInboxItem, inbound AgentMsgInb
 		return false, err
 	}
 	defer tx.Rollback()
-	var status string
-	err = tx.QueryRow(`SELECT status FROM identities WHERE slug = ?`, item.Slug).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) || status == "archived" {
-		return false, ErrIdentityInboxGone
-	}
-	if err != nil {
+	if err := identityInboxOpen(tx, item.Slug); err != nil {
 		return false, err
 	}
 	now := s.now().UnixMilli()
 	if inserted, err := addAgentMsgInbound(tx, inbound, now); err != nil || !inserted {
 		return false, err
 	}
-	res, err := tx.Exec(`INSERT INTO orchestration_events (kind, id, payload, createdAt) VALUES (?, ?, ?, ?)
-ON CONFLICT(kind, id) DO NOTHING`, item.Kind, item.ID, item.Payload, now)
-	if err != nil {
+	if inserted, err := insertOrchestrationEvent(tx, item.Kind, item.ID, item.Payload, now); err != nil || !inserted {
 		return false, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return false, err
-	}
-	if _, err := tx.Exec(`INSERT INTO orchestration_identity_inbox (kind, eventId, slug, readyAt) VALUES (?, ?, ?, ?)`, item.Kind, item.ID, item.Slug, now); err != nil {
+	if err := insertIdentityInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
 		return false, err
 	}
 	if obligation != nil {
@@ -114,6 +104,56 @@ WHERE status = 'open' AND session = ? AND toHost = ? AND toAgent = ?`, now, inbo
 		return false, err
 	}
 	return true, nil
+}
+
+// AdmitIdentityEvent journals a non-message event and queues it in one
+// identity's inbox. Publishing the same (kind, id) twice is a no-op.
+func (s *Store) AdmitIdentityEvent(item IdentityInboxItem) (inserted bool, err error) {
+	if item.Kind == "message_received" || item.Kind == "" || item.ID == "" {
+		return false, errors.New("identity events need a non-message kind and an id")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := identityInboxOpen(tx, item.Slug); err != nil {
+		return false, err
+	}
+	now := s.now().UnixMilli()
+	if inserted, err := insertOrchestrationEvent(tx, item.Kind, item.ID, item.Payload, now); err != nil || !inserted {
+		return false, err
+	}
+	if err := insertIdentityInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// identityInboxOpen reports ErrIdentityInboxGone for a missing or archived
+// identity. Paused identities keep collecting work.
+func identityInboxOpen(tx *sql.Tx, slug string) error {
+	var status string
+	err := tx.QueryRow(`SELECT status FROM identities WHERE slug = ?`, slug).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) || status == "archived" {
+		return ErrIdentityInboxGone
+	}
+	return err
+}
+
+func insertOrchestrationEvent(tx *sql.Tx, kind, id, payload string, now int64) (bool, error) {
+	res, err := tx.Exec(`INSERT INTO orchestration_events (kind, id, payload, createdAt) VALUES (?, ?, ?, ?)
+ON CONFLICT(kind, id) DO NOTHING`, kind, id, payload, now)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func insertIdentityInboxRow(tx *sql.Tx, kind, id, slug string, now int64) error {
+	_, err := tx.Exec(`INSERT INTO orchestration_identity_inbox (kind, eventId, slug, readyAt) VALUES (?, ?, ?, ?)`, kind, id, slug, now)
+	return err
 }
 
 // ArmIdentityInboxAsk associates an admitted ask with the turn that received
@@ -288,9 +328,11 @@ func pruneIdentityInbox(tx *sql.Tx, before int64) error {
 	if _, err := tx.Exec(`DELETE FROM orchestration_identity_inbox WHERE claimed = 0 AND finishedAt < ?`, before); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM orchestration_events
+	if _, err := tx.Exec(`DELETE FROM orchestration_events
 WHERE createdAt < ? AND NOT EXISTS (
 	SELECT 1 FROM orchestration_identity_inbox WHERE kind = orchestration_events.kind AND eventId = orchestration_events.id
-)`, before)
-	return err
+)`, before); err != nil {
+		return err
+	}
+	return pruneOrchestration(tx, before)
 }

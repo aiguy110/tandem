@@ -2,11 +2,13 @@ package automation
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	storepkg "github.com/aiguy110/tandem/internal/store"
@@ -128,5 +130,69 @@ func TestResolveRepositorySharesIdentityAcrossWorktree(t *testing.T) {
 	}
 	if mainID.ID != worktreeID.ID {
 		t.Fatalf("main=%q worktree=%q", mainID.ID, worktreeID.ID)
+	}
+}
+
+func TestIdentityWakeQueuesReportInsteadOfSpawning(t *testing.T) {
+	service, repo := testAutomationService(t)
+	var reports []ScriptReport
+	service.Reported = func(_ context.Context, r ScriptReport) error {
+		reports = append(reports, r)
+		if r.Wake == "identity:gone" {
+			return errors.New("identity is missing or archived")
+		}
+		return nil
+	}
+	wake := func(profile string) (InvocationResult, error) {
+		return service.execute(context.Background(), repo, "<evaluate>", []byte(`
+import { report } from "tandem:runtime";
+report({wakeAgent: true, agentProfile: "`+profile+`", context: {slots: 2}});
+	`), Manifest{Name: "wake", Wake: &WakeSpec{AgentProfile: "triage", Prompt: "Book a slot."}}, nil, "evaluate", nil, nil)
+	}
+	result, err := wake("identity:visa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AgentProfile != "identity:visa" || result.WokenAgentID != "" || result.Status != "succeeded_wake_requested" {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(reports) != 1 || reports[0].Wake != "identity:visa" || reports[0].RunID != result.RunID || reports[0].Repo != repo.Root ||
+		!strings.Contains(reports[0].Handoff, "Book a slot.") || !strings.Contains(reports[0].Handoff, `"slots": 2`) || !strings.Contains(reports[0].Context, `"slots":2`) {
+		t.Fatalf("reports = %+v", reports)
+	}
+	if wakeup, err := service.Store.AutomationWakeup(result.RunID); err != nil || wakeup == nil || wakeup.Status != "queued" || wakeup.SessionID != nil {
+		t.Fatalf("wakeup = %+v err=%v", wakeup, err)
+	}
+
+	failed, err := wake("identity:gone")
+	if err == nil {
+		t.Fatal("a wake to a missing identity succeeded")
+	}
+	if wakeup, _ := service.Store.AutomationWakeup(failed.RunID); wakeup == nil || wakeup.Status != "failed" {
+		t.Fatalf("failed wakeup = %+v", wakeup)
+	}
+
+	reports = nil
+	quiet, err := service.execute(context.Background(), repo, "<evaluate>", []byte(`console.log("nothing");`), Manifest{Name: "quiet"}, nil, "evaluate", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Wake != "" || reports[0].Outcome != "succeeded_quiet" || reports[0].RunID != quiet.RunID {
+		t.Fatalf("quiet run reports = %+v", reports)
+	}
+}
+
+func TestRunTriggeredRefusesUngrantedTools(t *testing.T) {
+	service, repo := testAutomationService(t)
+	dir := filepath.Join(repo.Root, ".tandem", "scripts")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "/**\n * @tandem\n * name: needs-tools\n * tools:\n *   - name: tandem-playwright.browser_navigate\n *     reason: look\n */\nconsole.log('hi');\n"
+	if err := os.WriteFile(filepath.Join(dir, "check.ts"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RunTriggered(context.Background(), repo.Root, ".tandem/scripts/check.ts", nil); err == nil || !strings.Contains(err.Error(), "run it once from a session") {
+		t.Fatalf("err = %v", err)
 	}
 }

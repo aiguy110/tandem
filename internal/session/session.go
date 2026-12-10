@@ -68,6 +68,11 @@ type Session struct {
 	// the registry repins the session; Spec itself is never rewritten.
 	distribution *agentadapter.Distribution
 
+	// quiet follows the running turn's final reply; promptNotes supplies
+	// agent-only notes for each prompt (see quiet.go). Guarded by mu.
+	quiet       quietTurn
+	promptNotes PromptNoteSource
+
 	// waker relaunches the agent after it has been left dormant (see
 	// dormant.go); nil for sessions that cannot hibernate. wakeMu serializes
 	// waking against hibernating.
@@ -465,8 +470,8 @@ func (s *Session) append(ev eventlog.Event) (eventlog.LoggedEvent, error) {
 	s.observeRateLimitEvent(ev)
 	if ev.Kind != "raw_pty" {
 		var wire struct {
-			Kind, Status, ReqID, ToolCallID, Title string
-			Options                                []agentadapter.ApprovalOption
+			Kind, Status, ReqID, ToolCallID, Title, Text, ParentID string
+			Options                                                []agentadapter.ApprovalOption
 		}
 		if json.Unmarshal(ev.Payload, &wire) == nil {
 			s.mu.Lock()
@@ -482,6 +487,7 @@ func (s *Session) append(ev eventlog.Event) (eventlog.LoggedEvent, error) {
 					slog.Info("identity context re-armed after compaction", "session_id", s.ID)
 				}
 			}
+			ev = s.observeQuietLocked(ev, wire.Kind, wire.Status, wire.Text, wire.ParentID)
 			s.mu.Unlock()
 		}
 	}
@@ -842,6 +848,9 @@ func (s *Session) runPromptQueue() {
 		s.promptMu.Unlock()
 		var stopReason string
 		var err error
+		if !prompt.aside {
+			s.beginQuietTurn(prompt.ID)
+		}
 		if prompt.beforeStart != nil {
 			err = prompt.beforeStart(prompt.ID)
 		}
@@ -958,6 +967,7 @@ func (s *Session) executePrompt(ctx context.Context, blocks []agentadapter.Promp
 	if override == nil {
 		outbound = s.withSessionMentionNote(outbound)
 	}
+	outbound = s.withPromptNotes(outbound)
 	outbound = s.withIdentityNote(outbound)
 	stopReason, err := adapter.Prompt(ctx, outbound)
 	s.mu.RLock()
