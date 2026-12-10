@@ -692,6 +692,9 @@ func TestDirtyWorktreeRefusesClose(t *testing.T) {
 	if !ok || err != nil {
 		t.Fatalf("forced close ok=%v err=%v", ok, err)
 	}
+	if preview, err := r.ClosePreview(context.Background(), s.ID); preview != nil || err != nil {
+		t.Fatalf("closed session preview=%+v err=%v", preview, err)
+	}
 	refs, err = r.ListGitRefs(context.Background(), repo)
 	if err != nil {
 		t.Fatal(err)

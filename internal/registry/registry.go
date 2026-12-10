@@ -937,15 +937,38 @@ func (r *Registry) OpenAuthTerminal(ctx context.Context, id, methodID string, co
 	return s.OpenAuthTerminal(ctx, cwd, methodID, cols, rows)
 }
 
+// ClosePreview reports what closing an agent would discard. It returns nil
+// when no open session (live or durable) remains under id: closing it is a
+// no-op.
 func (r *Registry) ClosePreview(ctx context.Context, id string) (*workspace.ClosePreview, error) {
 	r.awaitRestore(id)
 	r.mu.RLock()
 	s, cwd := r.sessions[id], r.cwds[id]
 	r.mu.RUnlock()
-	if s == nil {
-		return nil, nil
+	var ws workspace.Workspace
+	if s != nil {
+		ws = s.Spec.Workspace
+	} else {
+		// A durable row whose ACP child could not be restored is still
+		// closable (see Close), and its worktree still deserves a preview.
+		rec, err := r.store.Session(id)
+		if err != nil {
+			return nil, err
+		}
+		if rec == nil || rec.ClosedAt != nil {
+			return nil, nil
+		}
+		var spec agentadapter.Spec
+		if err := json.Unmarshal(rec.Spec, &spec); err != nil {
+			return nil, fmt.Errorf("decode orphaned agent workspace: %w", err)
+		}
+		ws, cwd = spec.Workspace, rec.CWD
+		if _, err := os.Stat(cwd); errors.Is(err, os.ErrNotExist) {
+			slog.Info("close preview for orphaned session with missing workspace", "session_id", id, "cwd", cwd)
+			return &workspace.ClosePreview{Kind: ws.Kind}, nil
+		}
 	}
-	preview, err := r.workspace.ClosePreview(ctx, cwd, s.Spec.Workspace)
+	preview, err := r.workspace.ClosePreview(ctx, cwd, ws)
 	if err != nil {
 		return nil, err
 	}

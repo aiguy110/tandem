@@ -350,6 +350,10 @@ func (h *Handler) broadcastFederationEvent(hostID string, payload json.RawMessag
 		}
 		h.syncHostNotifications()
 		h.broadcastHosts()
+		// Sessions on hosts reached through a relay arrive only inside its
+		// topology, so a topology change can be the sole signal that one of
+		// their sessions opened or closed.
+		h.broadcastAgents()
 		return
 	}
 	if envelope["t"] == "agents" {
@@ -2225,8 +2229,10 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		if preview == nil {
-			c.send(withCorr(map[string]any{"t": "close_preview", "error": "no such agent"}, m.CorrID))
-			return
+			// Already closed (e.g. a stale list on another client or relay):
+			// nothing is at risk, so let the close go through as a no-op.
+			slog.Info("close preview for session that is already gone", "session_id", m.SessionID)
+			preview = &workspace.ClosePreview{}
 		}
 		c.send(withCorr(map[string]any{"t": "close_preview", "preview": preview}, m.CorrID))
 	case "get_diff":
@@ -2250,9 +2256,9 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		if !closed {
-			slog.Warn("close agent found no session", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree)
-			c.commandError(m, errors.New("no such agent"))
-			return
+			// Deleting a session that is already gone is the outcome the user
+			// asked for. Re-announce the close so any stale view drops it.
+			slog.Info("close agent found no open session; treating as already closed", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree)
 		}
 		slog.Info("agent closed", "session_id", m.SessionID, "force", m.Force, "delete_worktree", deleteWorktree, "subagents", len(children))
 		c.server.broadcastClosed(m.SessionID)

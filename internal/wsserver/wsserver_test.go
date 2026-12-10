@@ -998,6 +998,40 @@ func TestFederationRoutesNamespacesAndRelaysRemoteProtocol(t *testing.T) {
 	}
 }
 
+// Sessions on a host reached through a relay live only in the relay's
+// topology; a topology change must refresh browsers' agent lists, or a
+// session closed there lingers and fails every later action.
+func TestRoutedHostTopologyChangeRefreshesAgents(t *testing.T) {
+	db, backend, _, _, _ := setupWS(t, 0)
+	routed := federation.Host{ID: "route@relay,leaf", Name: "leaf", Status: "connected", Snapshot: json.RawMessage(`{"t":"agents","agents":[{"id":"gone","name":"Gone","adapter":"acp","status":"blocked"}]}`)}
+	fed := &testFederation{hosts: []federation.Host{routed}}
+	handler := New(Options{Token: "secret", Registry: backend, Automation: db, Federation: fed})
+	t.Cleanup(handler.Close)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	c := dial(t, "ws"+strings.TrimPrefix(server.URL, "http"))
+	send(t, c, map[string]any{"t": "list_agents", "corrId": "agents"})
+	recv(t, c)
+
+	routed.Snapshot = json.RawMessage(`{"t":"agents","agents":[]}`)
+	fed.mu.Lock()
+	fed.hosts = []federation.Host{routed}
+	subscriber := fed.subscriber
+	fed.mu.Unlock()
+	subscriber("relay", json.RawMessage(`{"t":"federation_hosts_changed"}`))
+	for {
+		got := recv(t, c)
+		if got["t"] != "agents" {
+			continue
+		}
+		agents, _ := json.Marshal(got["agents"])
+		if strings.Contains(string(agents), "gone") {
+			t.Fatalf("closed routed session still listed: %s", agents)
+		}
+		break
+	}
+}
+
 func TestFederationWebSocketUpgradeUsesFallbackRouter(t *testing.T) {
 	_, backend, _, _, _ := setupWS(t, 0)
 	called := make(chan struct{}, 1)
@@ -1586,6 +1620,26 @@ func TestCloseBroadcastsSubscribersAndErrorsAreStructured(t *testing.T) {
 	for _, c := range []*websocket.Conn{one, two} {
 		if got := recv(t, c); got["t"] != "agent_closed" || got["agentId"] != "a" {
 			t.Fatalf("closed %#v", got)
+		}
+	}
+}
+
+// A stale list (another client, or a relay's cached topology) can offer to
+// delete a session the host already closed; that delete must succeed.
+func TestDeletingAlreadyClosedSessionSucceeds(t *testing.T) {
+	_, _, _, _, url := setupWS(t, 0)
+	c := dial(t, url)
+	for _, corr := range []string{"first", "again"} {
+		send(t, c, map[string]any{"t": "close_agent", "agentId": "a", "corrId": corr})
+		for {
+			got := recv(t, c)
+			if got["corrId"] != corr {
+				continue
+			}
+			if got["t"] != "ack" || got["error"] != nil {
+				t.Fatalf("close %s %#v", corr, got)
+			}
+			break
 		}
 	}
 }
