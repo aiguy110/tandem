@@ -349,7 +349,16 @@ removed. Protocol: [`ws-protocol.md`](ws-protocol.md).
 
 ## Open questions
 
-- Which other adapters (beyond Claude and omp) can take an appended system prompt?
-- Ticket ↔ GitHub issue sync: when, and in which direction?
-- Should a semantic intent matcher run locally only, or may it use a hosted model,
-  given that event content would leave the host?
+- **Codex system prompt.** Codex is the only other harness that matters. codex-acp 2.3+
+  accepts an append-mode prompt through the ACP top-level `systemPrompt` field (not
+  `_meta.systemPrompt`) and maps it onto Codex's per-thread `developerInstructions`,
+  which survive compaction. Tandem pins `^1.8.0`, which predates this, so the change is
+  an upgrade to 2.x rather than a fork. Not yet checked: what else changes for Tandem's
+  codex handling in 2.x.
+
+## Settled
+
+- **Ticket sync (2026-12-09).** Work tracking is in Jira, not GitHub issues. The first
+  version has no sync in either direction; a Jira bridge via `twg` may follow.
+- **Intent matching (2026-12-09).** The first version uses keyword matching only. A
+  semantic matcher, and whether it may use a hosted model, is deferred.
