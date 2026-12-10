@@ -239,6 +239,29 @@ func TestDuplicateEnvelopeIsNotRedelivered(t *testing.T) {
 	}
 }
 
+func TestAcceptedMessagesAreObservedOnce(t *testing.T) {
+	h := newTestHost(t, "hostA", hostOpts{})
+	h.addSession("alice", "alice")
+	h.addSession("bob", "bob")
+	h.link(h.addr("alice"), "bob")
+	var observed []Envelope
+	var local []bool
+	h.svc.SetMessageObserver(func(env Envelope, fromLocal bool) {
+		observed = append(observed, env)
+		local = append(local, fromLocal)
+	})
+	env := Envelope{ID: "msg_obs", ThreadID: "thr_1", Kind: KindSend, From: h.addr("alice"), To: h.addr("bob"), Body: "hello", SentAt: "now"}
+	h.svc.Deliver(context.Background(), "", env)
+	h.svc.Deliver(context.Background(), "", env)
+	unlinked := Envelope{ID: "msg_rej", ThreadID: "thr_2", Kind: KindSend, From: h.addr("bob"), To: h.addr("alice"), Body: "no link", SentAt: "now"}
+	if res := h.svc.Deliver(context.Background(), "", unlinked); res.OK() {
+		t.Fatalf("unlinked delivery accepted: %+v", res)
+	}
+	if len(observed) != 1 || observed[0].ID != "msg_obs" || observed[0].Body != "hello" || !local[0] {
+		t.Fatalf("observed = %+v local = %v", observed, local)
+	}
+}
+
 func TestSenderHostMustMatchOrigin(t *testing.T) {
 	h := newTestHost(t, "hostA", hostOpts{})
 	h.addSession("bob", "bob")

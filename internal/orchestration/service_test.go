@@ -1,0 +1,436 @@
+package orchestration
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/store"
+)
+
+func TestTriggerDebounceCoalescesAndSurvivesRestart(t *testing.T) {
+	h := newHarness(t)
+	h.identity("visa", "active")
+	id := h.trigger(OwnerUser, TriggerSpec{Name: "turns", Match: Match{Kind: KindTurnEnded},
+		Action: TriggerAction{Type: ActionWakeIdentity, Slug: "visa", Prompt: "Check the portal."}})
+	for _, prompt := range []string{"p1", "p2", "p3"} {
+		h.publish(turnEnded("s1", prompt, ""))
+		h.clock.Advance(10 * time.Second)
+	}
+	// The window trails the last match (at +20s) by the 30s debounce.
+	h.svc.tick()
+	h.claim("")
+	if stats, _ := h.db.OrchestrationTriggerStats(0); stats[id].Pending != 3 {
+		t.Fatalf("pending = %+v, want 3 coalesced matches", stats[id])
+	}
+	// Pending fires are durable: a restarted service fires the window.
+	h.svc = h.newService()
+	h.clock.Advance(20 * time.Second)
+	h.svc.tick()
+	claim := h.claim(InboxTriggerFired)
+	var fired Fired
+	if err := json.Unmarshal([]byte(claim.Item.Payload), &fired); err != nil {
+		t.Fatal(err)
+	}
+	if claim.Item.Slug != "visa" || claim.Item.ID != id+":1" || fired.Total != 3 || len(fired.Summaries) != 3 || fired.Prompt != "Check the portal." || len(fired.Chain) != 1 || fired.Chain[0] != id {
+		t.Fatalf("fire item = %+v payload = %+v", claim.Item, fired)
+	}
+	text, chain, err := inboxPrompt(claim.Item)
+	if err != nil || !strings.Contains(text, `trigger "turns" matched 3 event(s)`) || !strings.HasSuffix(text, "Reply NO_REPLY if nothing needs doing.") || len(chain) != 1 {
+		t.Fatalf("prompt = %q chain=%v err=%v", text, chain, err)
+	}
+	if row := h.triggerRow(id); row.Fires != 1 || row.LastFiredAt != h.clock.Now().UnixMilli() {
+		t.Fatalf("trigger row = %+v", row)
+	}
+}
+
+func TestTriggerBudgetEscalatesAndResumeResets(t *testing.T) {
+	h := newHarness(t)
+	zero, one := 0, 1
+	id := h.trigger(OwnerUser, TriggerSpec{Name: "noisy", Match: Match{Kind: KindTurnEnded}, DebounceSec: &zero, MaxPerHour: &one,
+		Action: TriggerAction{Type: ActionNotify, Title: "A turn ended"}})
+	h.publish(turnEnded("s1", "p1", ""))
+	h.svc.tick()
+	card, ok := h.notification(NotifyPrefix + id + ":1")
+	if !ok || card.Title != "A turn ended" || len(card.Actions) == 0 || card.Actions[0].ID != "ui:focus-session:s1" {
+		t.Fatalf("notify card = %+v ok=%v", card, ok)
+	}
+	h.publish(turnEnded("s1", "p2", ""))
+	h.svc.tick()
+	if row := h.triggerRow(id); row.Status != TriggerEscalated || row.Fires != 1 {
+		t.Fatalf("trigger after budget = %+v", row)
+	}
+	if _, ok := h.notification(NotifyPrefix + id + ":2"); ok {
+		t.Fatal("a fire past the budget was sent")
+	}
+	escalation, ok := h.notification(EscalatedPrefix + id)
+	if !ok || len([]rune(escalation.Title)) > cardTitleLimit {
+		t.Fatalf("escalation card = %+v ok=%v", escalation, ok)
+	}
+	// An escalated trigger collects nothing.
+	h.publish(turnEnded("s1", "p3", ""))
+	if stats, _ := h.db.OrchestrationTriggerStats(0); stats[id].Pending != 0 {
+		t.Fatalf("escalated trigger collected %+v", stats[id])
+	}
+	// The escalation is re-raised after a restart.
+	h.center.Remove(EscalatedPrefix + id)
+	h.svc = h.newService()
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := h.svc.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	h.svc.Wait()
+	if _, ok := h.notification(EscalatedPrefix + id); !ok {
+		t.Fatal("escalation card not re-raised at startup")
+	}
+	if _, err := h.svc.HandleNotificationAction(context.Background(), EscalatedPrefix+id, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.notification(EscalatedPrefix + id); ok || h.triggerRow(id).Status != TriggerActive {
+		t.Fatalf("resume left card=%v status=%s", ok, h.triggerRow(id).Status)
+	}
+	h.publish(turnEnded("s1", "p4", ""))
+	h.svc.tick()
+	if _, ok := h.notification(NotifyPrefix + id + ":2"); !ok {
+		t.Fatal("resumed trigger did not fire with a fresh budget")
+	}
+}
+
+func TestCausationGuard(t *testing.T) {
+	h := newHarness(t)
+	zero := 0
+	id := h.trigger(OwnerUser, TriggerSpec{Name: "loop", Match: Match{Kind: KindTurnEnded}, DebounceSec: &zero, Action: TriggerAction{Type: ActionNotify, Title: "loop"}})
+	own := turnEnded("s1", "p1", "")
+	own.Chain = []string{id}
+	if r := h.publish(own); r.Inserted {
+		t.Fatal("a trigger matched an event its own fire caused")
+	}
+	long := turnEnded("s1", "p2", "")
+	long.Chain = []string{"a", "b", "c", "d"}
+	if r := h.publish(long); r.Inserted {
+		t.Fatal("an event with a chain longer than 3 was journaled")
+	}
+	other := turnEnded("s1", "p3", "")
+	other.Chain = []string{"trg-other"}
+	if r := h.publish(other); !r.Inserted {
+		t.Fatal("an event caused by another trigger did not match")
+	}
+	fire, err := h.db.FireOrchestrationTrigger(id, h.clock.Now().UnixMilli(), 20, 0, nil)
+	if err != nil || fire == nil {
+		t.Fatalf("fire = %+v err=%v", fire, err)
+	}
+	if chain := fireChain(fire); len(chain) != 2 || chain[0] != "trg-other" || chain[1] != id {
+		t.Fatalf("fire chain = %v", chain)
+	}
+
+	// A chained prompt's turn end and trailing idle inherit its chain.
+	h.svc.startChain("s1", "p9", []string{id})
+	if chain := h.svc.turnChain("s1", "p9"); len(chain) != 1 || chain[0] != id {
+		t.Fatalf("turn chain = %v", chain)
+	}
+	if chain := h.svc.currentChain("s1"); len(chain) != 1 {
+		t.Fatalf("idle within grace lost its chain: %v", chain)
+	}
+	h.clock.Advance(sessionChainGrace + time.Second)
+	if chain := h.svc.currentChain("s1"); chain != nil {
+		t.Fatalf("chain outlived its grace: %v", chain)
+	}
+}
+
+func TestTimersFireOverdueAtStartupAndHoldWhilePaused(t *testing.T) {
+	h := newHarness(t)
+	h.identity("visa", "active")
+	h.identity("taxes", "paused")
+	past := h.clock.Now().Add(-time.Hour).UnixMilli()
+	for _, timer := range []store.OrchTimer{{ID: "tmr-visa", Slug: "visa", Note: "check the embassy portal", FireAt: past}, {ID: "tmr-taxes", Slug: "taxes", Note: "file", FireAt: past}} {
+		if err := h.db.AddOrchestrationTimer(timer, maxArmedTimers); err != nil {
+			t.Fatal(err)
+		}
+	}
+	intent := h.intent("visa", IntentInject, Match{Kind: KindTimerFired}, 3, time.Hour, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); h.svc.Wait() }()
+	if err := h.svc.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the overdue timer to fire", func() bool {
+		timers, err := h.db.OrchestrationTimers("visa", 0)
+		return err == nil && len(timers) == 1 && timers[0].Status == "fired"
+	})
+	claim := h.claim(KindTimerFired)
+	if claim.Item.ID != "tmr-visa" || claim.Item.Slug != "visa" {
+		t.Fatalf("timer item = %+v", claim.Item)
+	}
+	if text, _, err := inboxPrompt(claim.Item); err != nil || !strings.Contains(text, "check the embassy portal") {
+		t.Fatalf("timer prompt = %q err=%v", text, err)
+	}
+	if h.intentRow(intent).Fires != 1 {
+		t.Fatal("the timer_fired event was not published to intents")
+	}
+	if timers, _ := h.db.OrchestrationTimers("taxes", 0); len(timers) != 1 || timers[0].Status != "armed" {
+		t.Fatalf("a paused identity's timer fired: %+v", timers)
+	}
+}
+
+func TestIntentLifecycle(t *testing.T) {
+	h := newHarness(t)
+	h.identity("visa", "active")
+	idle := func(n string) Event {
+		return Event{Kind: KindSessionIdle, ID: "s1:" + n, Fields: map[string]string{"sessionId": "s1", "identity": "visa"}, Text: "worker", Scope: Scope{SessionID: "s1", Identity: "visa"}}
+	}
+	id := h.intent("visa", IntentInject, Match{Kind: KindSessionIdle}, 2, time.Hour, 90*24*time.Hour)
+	h.publish(idle("1"))
+	if in := h.intentRow(id); in.Status != "fired" || in.Fires != 1 {
+		t.Fatalf("after first match: %+v", in)
+	}
+	h.publish(idle("2"))
+	if in := h.intentRow(id); in.Fires != 1 {
+		t.Fatalf("fired during its cooldown: %+v", in)
+	}
+	h.clock.Advance(time.Hour)
+	h.svc.tick()
+	if in := h.intentRow(id); in.Status != "armed" {
+		t.Fatalf("not re-armed after the cooldown: %+v", in)
+	}
+	h.publish(idle("3"))
+	if in := h.intentRow(id); in.Status != "done" || in.Fires != 2 {
+		t.Fatalf("after maxFires: %+v", in)
+	}
+	h.clock.Advance(2 * time.Hour)
+	h.publish(idle("4"))
+	if in := h.intentRow(id); in.Fires != 2 {
+		t.Fatalf("a done intent fired: %+v", in)
+	}
+	notes, err := h.db.TakeOrchestrationNotes("visa")
+	if err != nil || len(notes) != 2 || notes[0].IntentID != id || !strings.Contains(notes[0].Text, "matched: session") {
+		t.Fatalf("notes = %+v err=%v", notes, err)
+	}
+
+	expiring := h.intent("visa", IntentInject, Match{Kind: KindSessionIdle}, 3, time.Hour, time.Minute)
+	h.clock.Advance(2 * time.Minute)
+	h.svc.tick()
+	if in := h.intentRow(expiring); in.Status != "expired" {
+		t.Fatalf("not expired: %+v", in)
+	}
+
+	cancelled := h.intent("visa", IntentInject, Match{Kind: KindSessionIdle}, 3, time.Hour, time.Hour)
+	if err := h.svc.CancelIntent(context.Background(), cancelled); err != nil {
+		t.Fatal(err)
+	}
+	h.publish(idle("5"))
+	if in := h.intentRow(cancelled); in.Status != "cancelled" || in.Fires != 0 {
+		t.Fatalf("cancelled intent: %+v", in)
+	}
+
+	wake := h.intent("visa", IntentWake, Match{Kind: KindSessionIdle}, 3, time.Hour, time.Hour)
+	h.publish(idle("6"))
+	claim := h.claim(InboxIntentFired)
+	if claim.Item.ID != wake+":1" || claim.Item.Slug != "visa" {
+		t.Fatalf("wake item = %+v", claim.Item)
+	}
+}
+
+func TestInjectedNotesRideTheNextPromptOnce(t *testing.T) {
+	h := newHarness(t)
+	h.identity("visa", "active")
+	sess, adapter := h.session("primary", "visa")
+	h.svc.Watch(sess)
+	h.intent("visa", IntentInject, Match{Kind: KindMessageReceived, Keywords: [][]string{{"embassy"}}}, 3, time.Hour, time.Hour)
+	h.publish(Event{Kind: KindMessageReceived, ID: "env-1", Fields: map[string]string{"messageKind": "send", "from": "@session:home/w", "to": "@identity:home/visa"},
+		Text: "The embassy wrote back.", PrivateText: true, Scope: Scope{Identity: "visa"}})
+	for _, text := range []string{"first", "second"} {
+		if _, err := sess.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: text}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prompts := adapter.promptTexts()
+	if len(prompts) != 2 || !strings.Contains(prompts[0], "The embassy wrote back.") || !strings.HasSuffix(prompts[0], "first") || strings.Contains(prompts[1], "Standing intent") {
+		t.Fatalf("adapter prompts = %q", prompts)
+	}
+	history, err := sess.Log.FullHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notesEvents := 0
+	for _, ev := range history {
+		if ev.Event.Kind == "user_message" && strings.Contains(string(ev.Event.Payload), "Standing intent") {
+			t.Fatalf("note leaked into the transcript: %s", ev.Event.Payload)
+		}
+		if ev.Event.Kind == "intent_notes" {
+			notesEvents++
+		}
+	}
+	if notesEvents != 1 {
+		t.Fatalf("intent_notes events = %d", notesEvents)
+	}
+}
+
+func TestInboxItemPromptsPrimaryAndNoReplyIsQuiet(t *testing.T) {
+	h := newHarness(t)
+	h.identity("visa", "active")
+	sess, adapter := h.session("primary", "visa")
+	h.svc.Watch(sess)
+	run := func(id, reply string) {
+		t.Helper()
+		adapter.setReply(reply)
+		payload, _ := json.Marshal(Event{Kind: KindTimerFired, ID: id, Text: "check the portal", Scope: Scope{Identity: "visa"}})
+		if ok, err := h.db.AdmitIdentityEvent(store.IdentityInboxItem{Kind: KindTimerFired, ID: id, Slug: "visa", Payload: string(payload)}); err != nil || !ok {
+			t.Fatalf("admit: %v %v", ok, err)
+		}
+		claim := h.claim(KindTimerFired)
+		if retry, err := h.svc.ConsumeInboxItem(context.Background(), claim.Item); retry || err != nil {
+			t.Fatalf("consume: retry=%v err=%v", retry, err)
+		}
+		h.finish(claim)
+	}
+	quietIdle := func() (quiet, total int) {
+		history, err := sess.Log.FullHistory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range history {
+			var p struct {
+				Kind, Status string
+				Quiet        bool
+			}
+			if json.Unmarshal(ev.Event.Payload, &p) == nil && p.Kind == "status" && p.Status == "idle" {
+				total++
+				if p.Quiet {
+					quiet++
+				}
+			}
+		}
+		return quiet, total
+	}
+	run("tmr-1", "NO_REPLY")
+	eventually(t, "the quiet idle status", func() bool { q, _ := quietIdle(); return q == 1 })
+	if prompts := adapter.promptTexts(); len(prompts) != 1 || !strings.Contains(prompts[0], "timer_fired") || !strings.Contains(prompts[0], "check the portal") {
+		t.Fatalf("prompt = %q", prompts)
+	}
+	run("tmr-2", "Renewed the appointment.")
+	eventually(t, "the second idle status", func() bool { _, n := quietIdle(); return n == 2 })
+	if q, _ := quietIdle(); q != 1 {
+		t.Fatal("a turn with a real reply was marked quiet")
+	}
+	history, _ := sess.Log.FullHistory()
+	marked := false
+	for _, ev := range history {
+		if ev.Event.Kind == "user_message" && strings.Contains(string(ev.Event.Payload), `"orchestration":{"eventId":"tmr-1","source":"timer_fired"}`) {
+			marked = true
+		}
+	}
+	if !marked {
+		t.Fatal("the inbox prompt's transcript entry lacks its orchestration marker")
+	}
+	// The turn's events reach the bus: a turn_ended for each prompt.
+	h.svc.drain()
+	zero := 0
+	id := h.trigger(OwnerUser, TriggerSpec{Name: "after", Match: Match{Kind: KindTurnEnded, Scope: "identity:visa"}, DebounceSec: &zero, Action: TriggerAction{Type: ActionNotify, Title: "done"}})
+	run("tmr-3", "NO_REPLY")
+	eventually(t, "turn_ended to match", func() bool {
+		h.svc.drain()
+		stats, _ := h.db.OrchestrationTriggerStats(0)
+		return stats[id].Pending == 1
+	})
+}
+
+func TestPublishScriptReportWakesIdentity(t *testing.T) {
+	h := newHarness(t)
+	h.identity("visa", "active")
+	h.identity("gone", "archived")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); h.svc.Wait() }()
+	if err := h.svc.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.PublishScriptReport(ctx, ScriptReport{RunID: "run-1", Repo: "/repos/visa", Script: "check.ts", Outcome: "succeeded_wake_requested", Wake: "identity:visa", Handoff: "Look at the slots.\n\nAutomation handoff: {}"}); err != nil {
+		t.Fatal(err)
+	}
+	claim := h.claim(KindScriptReported)
+	text, _, err := inboxPrompt(claim.Item)
+	if claim.Item.ID != "run-1" || err != nil || !strings.Contains(text, "Look at the slots.") || !strings.Contains(text, "script check.ts in visa reported succeeded_wake_requested") {
+		t.Fatalf("item=%+v prompt=%q err=%v", claim.Item, text, err)
+	}
+	for _, wake := range []string{"identity:gone", "identity:nobody"} {
+		if err := h.svc.PublishScriptReport(ctx, ScriptReport{RunID: "run-" + wake, Script: "check.ts", Wake: wake}); !errors.Is(err, ErrIdentityUnavailable) {
+			t.Fatalf("wake %s: err = %v", wake, err)
+		}
+	}
+}
+
+func TestToolsEnforceOwnership(t *testing.T) {
+	h := newHarness(t)
+	h.identity("visa", "active")
+	h.session("primary", "visa")
+	h.session("plain", "")
+	call := func(op string, req toolRequest) (any, error) { return h.svc.tool(op, req) }
+	if _, err := call("timer_set", toolRequest{SessionID: "plain", In: "2h", Note: "x"}); err == nil || !strings.Contains(err.Error(), "only available to sessions of a standing identity") {
+		t.Fatalf("plain session set a timer: %v", err)
+	}
+	for _, bad := range []toolRequest{{In: "30s", Note: "x"}, {In: "400d", Note: "x"}, {In: "2h"}, {At: "tomorrow", Note: "x"}} {
+		bad.SessionID = "primary"
+		if _, err := call("timer_set", bad); err == nil {
+			t.Fatalf("timer_set accepted %+v", bad)
+		}
+	}
+	view, err := call("timer_set", toolRequest{SessionID: "primary", In: "2d", Note: "check the portal"})
+	if err != nil || view.(TimerView).Identity != "visa" {
+		t.Fatalf("timer_set = %+v err=%v", view, err)
+	}
+	other := json.RawMessage(`{"type":"wake_identity","slug":"taxes"}`)
+	match := json.RawMessage(`{"kind":"turn_ended"}`)
+	if _, err := call("triggers_propose", toolRequest{SessionID: "primary", Name: "x", Match: match, Action: other}); err == nil {
+		t.Fatal("an identity proposed waking another identity")
+	}
+	if _, err := call("triggers_propose", toolRequest{SessionID: "plain", Name: "x", Match: match, Action: other, Reason: "help"}); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := call("triggers_list", toolRequest{SessionID: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	triggers := listed.(map[string]any)["triggers"].([]TriggerView)
+	if len(triggers) != 1 || triggers[0].Owner != OwnerUser || triggers[0].Status != TriggerProposed || triggers[0].ProposerSessionID != "plain" || triggers[0].Match.Scope != ScopeAny {
+		t.Fatalf("triggers = %+v", triggers)
+	}
+	intent, err := call("intent_create", toolRequest{SessionID: "primary", Description: "embassy news", Match: json.RawMessage(`{"kind":"message_received","keywords":[["embassy"]]}`), Action: json.RawMessage(`"wake"`), Cooldown: "2d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iv := intent.(IntentView); iv.Action != IntentWake || iv.CooldownSec != 2*86400 || iv.MaxFires != defaultMaxFires || iv.Match.Scope != ScopeOwn {
+		t.Fatalf("intent = %+v", iv)
+	}
+	if _, err := call("intent_cancel", toolRequest{SessionID: "plain", ID: intent.(IntentView).ID}); err == nil {
+		t.Fatal("a non-identity session cancelled an intent")
+	}
+	if _, err := call("intent_cancel", toolRequest{SessionID: "primary", ID: intent.(IntentView).ID}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveTriggerApprovesEditedSpec(t *testing.T) {
+	h := newHarness(t)
+	h.identity("visa", "active")
+	h.session("primary", "visa")
+	out, err := h.svc.tool("triggers_propose", toolRequest{SessionID: "primary", Name: "self", Match: json.RawMessage(`{"kind":"turn_ended"}`), Action: json.RawMessage(`{"type":"wake_identity","slug":"visa"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := out.(map[string]any)["triggerId"].(string)
+	edited := TriggerSpec{Name: "retargeted", Match: Match{Kind: KindTurnEnded}, Action: TriggerAction{Type: ActionWakeIdentity, Slug: "taxes"}}
+	if err := h.svc.ResolveTrigger(context.Background(), id, true, &edited); err != nil {
+		t.Fatal(err)
+	}
+	row := h.triggerRow(id)
+	if row.Status != TriggerActive || row.Name != "retargeted" || !strings.Contains(row.Spec, `"slug":"taxes"`) || row.Owner != "visa" {
+		t.Fatalf("approved trigger = %+v", row)
+	}
+	if err := h.svc.ResolveTrigger(context.Background(), id, false, nil); err == nil {
+		t.Fatal("resolved an already approved trigger")
+	}
+}

@@ -183,7 +183,9 @@ export type SessionEvent =
   | { kind: 'plan'; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[]; phases?: { name: string; tasks: { content: string; status: 'pending' | 'in_progress' | 'completed' | 'abandoned' }[] }[] }
   | { kind: 'terminal_output'; termId: string; chunk: string; truncated: boolean }
   | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: { optionId: string; name: string }[] }
-  | { kind: 'status'; status: SessionStatus }
+  // quiet: an inbox-driven turn that replied exactly NO_REPLY; it raises no
+  // completed-turn notification or unread marker (docs/orchestration.md).
+  | { kind: 'status'; status: SessionStatus; quiet?: boolean }
   // authRequired: the agent rejected the prompt for missing credentials;
   // authMethods lists its terminal sign-in methods (auth_terminal).
   | { kind: 'error'; message: string; authRequired?: boolean; authMethods?: AuthMethod[] }
@@ -858,6 +860,81 @@ export interface IdentityCreateInput {
   memory?: string;
 }
 
+// Proactive orchestration (docs/orchestration.md, "Step 3 design"). Local host only.
+export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired';
+
+export interface OrchMatch {
+  kind: OrchEventKind;
+  // Exact equality; all must hold.
+  fields?: Record<string, string>;
+  // 'own' | 'any' | 'session:<id>' | 'identity:<slug>' | 'repo:<abs>'.
+  scope?: string;
+  // OR of AND-groups of whole tokens, case-insensitive.
+  keywords?: string[][];
+}
+
+export type TriggerAction =
+  | { type: 'wake_identity'; slug: string; prompt?: string }
+  | { type: 'prompt_session'; sessionId: string; prompt: string }
+  | { type: 'run_script'; repo: string; script: string; args?: string[] }
+  | { type: 'notify'; title: string; message?: string };
+
+export interface TriggerSpec {
+  name: string;
+  match: OrchMatch;
+  action: TriggerAction;
+  debounceSec?: number;
+  maxPerHour?: number;
+}
+
+export type TriggerStatus = 'proposed' | 'active' | 'paused' | 'escalated';
+
+export interface TriggerView extends TriggerSpec {
+  id: string;
+  // Identity slug or 'user'.
+  owner: string;
+  status: TriggerStatus;
+  // Effective values.
+  debounceSec: number;
+  maxPerHour: number;
+  reason?: string;
+  proposerSessionId?: string;
+  proposerName?: string;
+  // RFC3339.
+  createdAt: string;
+  lastFiredAt?: string;
+  firesLastHour: number;
+  pendingCount: number;
+}
+
+export interface TimerView {
+  id: string;
+  identity: string;
+  note: string;
+  // RFC3339.
+  fireAt: string;
+  status: 'armed' | 'fired' | 'cancelled';
+  createdAt: string;
+}
+
+export interface IntentView {
+  id: string;
+  identity: string;
+  description: string;
+  match: OrchMatch;
+  action: 'inject' | 'wake';
+  status: 'armed' | 'fired' | 'done' | 'expired' | 'cancelled';
+  fires: number;
+  maxFires: number;
+  cooldownSec: number;
+  // RFC3339.
+  lastFiredAt?: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export type TriggerActionVerb = 'pause' | 'resume' | 'delete';
+
 export interface WorkspaceEntry {
   path: string;
   isDir: boolean;
@@ -950,6 +1027,12 @@ export type ClientMsg =
   | { t: 'identity_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
   | { t: 'identity_promote'; sessionId: string; hostId?: string; corrId?: string }
   | { t: 'identity_proposal_resolve'; id: string; approve: boolean; identityMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
+  | { t: 'list_orchestration'; corrId?: string }
+  // spec replaces the proposed spec when approving (the user's edit).
+  | { t: 'trigger_resolve'; id: string; approve: boolean; spec?: TriggerSpec; corrId?: string }
+  | { t: 'trigger_action'; id: string; action: TriggerActionVerb; corrId?: string }
+  | { t: 'timer_cancel'; id: string; corrId?: string }
+  | { t: 'intent_cancel'; id: string; corrId?: string }
   | { t: 'merge_back'; sessionId: string; mode: 'merge' | 'pr'; corrId?: string }
   | { t: 'browser_control'; sessionId: string; browserId?: string; action: 'grab' | 'release'; corrId?: string }
   | { t: 'restart_browser'; sessionId: string; browserId?: string; snapshotId?: string; corrId?: string }
@@ -1069,6 +1152,8 @@ export type ServerMsg =
   | { t: 'cleanup_disk_usage'; corrId?: string; path?: string; usage?: CleanupDiskUsage; error?: string }
   // A reply to list_identities (corrId) or a host's own change broadcast (none).
   | { t: 'identities'; corrId?: string; hostId?: string; identities: IdentityView[]; available: AvailableIdentity[]; proposals: IdentityProposal[] }
+  // A reply to list_orchestration (corrId) or the daemon's change broadcast (none).
+  | { t: 'orchestration'; corrId?: string; triggers: TriggerView[]; timers: TimerView[]; intents: IntentView[] }
   | { t: 'identity_files'; corrId: string; hostId?: string; slug: string; identityMd: string; memoryMd: string }
   | { t: 'identity_history'; corrId: string; hostId?: string; slug: string; commits: IdentityCommit[] }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }

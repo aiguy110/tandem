@@ -17,6 +17,8 @@ import { NewIdentityModal } from './components/NewIdentityModal';
 import { IdentityFilesModal } from './components/IdentityFilesModal';
 import { IdentityHistoryModal } from './components/IdentityHistoryModal';
 import { IdentityProposalModal } from './components/IdentityProposalModal';
+import { OrchestrationModal } from './components/OrchestrationModal';
+import { TriggerProposalModal } from './components/TriggerProposalModal';
 import { ResumePalette } from './components/ResumePalette';
 import { AutomationModal } from './components/AutomationModal';
 import { FleetView } from './components/FleetView';
@@ -150,6 +152,8 @@ function ModalHost({ modal }: { modal: string }) {
       {rendered === 'identity-files' && <IdentityFilesModal />}
       {rendered === 'identity-history' && <IdentityHistoryModal />}
       {rendered === 'identity-proposal' && <IdentityProposalModal />}
+      {rendered === 'orchestration' && <OrchestrationModal />}
+      {rendered === 'trigger-proposal' && <TriggerProposalModal />}
       {rendered === 'appearance' && <AppearanceModal />}
       {rendered === 'artifacts' && <ArtifactsGallery />}
     </div>

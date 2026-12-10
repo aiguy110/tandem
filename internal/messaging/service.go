@@ -110,6 +110,9 @@ type Service struct {
 	ids   Identities
 
 	inboxWake func()
+	// accepted observes every ordinary message this host accepted (see
+	// SetMessageObserver).
+	accepted func(env Envelope, fromLocal bool)
 
 	lastOutbox atomic.Int64
 	lastPrune  atomic.Int64

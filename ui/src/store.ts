@@ -47,6 +47,11 @@ import type {
   IdentityCreateInput,
   IdentityProposal,
   IdentityView,
+  IntentView,
+  TimerView,
+  TriggerActionVerb,
+  TriggerSpec,
+  TriggerView,
   ClientMsg,
   GitRefInfo,
   AgentDistributions,
@@ -356,7 +361,23 @@ export interface DraftAttachment {
 }
 
 export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
-  | 'identity-new' | 'identity-files' | 'identity-history' | 'identity-proposal';
+  | 'identity-new' | 'identity-files' | 'identity-history' | 'identity-proposal' | 'orchestration' | 'trigger-proposal';
+
+// This daemon's triggers, timers, and standing intents (docs/orchestration.md,
+// "Step 3 design"), as last listed or broadcast. Local host only.
+export interface OrchestrationState {
+  triggers: TriggerView[];
+  timers: TimerView[];
+  intents: IntentView[];
+}
+
+export type OrchestrationTab = 'triggers' | 'timers' | 'intents';
+
+// What the orchestration modal shows: a tab, optionally filtered to one identity.
+export interface OrchestrationView {
+  tab: OrchestrationTab;
+  identity?: string;
+}
 
 // One host's standing identities as last listed or broadcast by it.
 export interface HostIdentities {
@@ -486,6 +507,13 @@ export interface StoreState {
   // list_identities and replaced wholesale by each host's broadcasts.
   identitiesByHost: Record<string, HostIdentities>;
   identityTarget: IdentityTarget | null;
+  // null until the first list_orchestration reply or broadcast.
+  orchestration: OrchestrationState | null;
+  // Why the last list_orchestration failed (e.g. an older daemon).
+  orchestrationError: string | null;
+  orchestrationView: OrchestrationView | null;
+  // The proposed trigger the review modal shows.
+  triggerProposalId: string | null;
 
   // actions
   boot: () => void;
@@ -625,6 +653,18 @@ export interface StoreState {
   // Asks a rail session to draft an identity from what it has learned.
   promoteToIdentity: (sessionId: string) => Promise<AckResult>;
   resolveIdentityProposal: (id: string, approve: boolean, edits: { identityMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
+  // Proactive orchestration (docs/orchestration.md, "Step 3 design"); this daemon only.
+  refreshOrchestration: () => void;
+  openOrchestration: (view?: Partial<OrchestrationView>) => void;
+  openTriggerProposal: (id: string) => void;
+  // spec replaces the proposed spec when approving.
+  resolveTrigger: (id: string, approve: boolean, spec?: TriggerSpec) => Promise<AckResult>;
+  actOnTrigger: (id: string, action: TriggerActionVerb) => Promise<AckResult>;
+  cancelTimer: (id: string) => Promise<AckResult>;
+  cancelIntent: (id: string) => Promise<AckResult>;
+  // Runs a notification action the browser handles itself (`ui:` ids); never
+  // sent to the daemon. hostId is the host that raised the notification.
+  runNotificationUiAction: (action: string, hostId?: string) => AckResult;
   nav: (dir: 1 | -1) => void;
   // Browser pane control (Phase 5).
   setBrowserSub: (sessionId: string | null) => void;
@@ -769,6 +809,8 @@ const pendingCleanupDiskUsage = new Map<string, { resolve: (usage: CleanupDiskUs
 const pendingIdentityLists = new Map<string, string>();
 const pendingIdentityFiles = new Map<string, { resolve: (files: { identityMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
 const pendingIdentityHistory = new Map<string, { resolve: (commits: IdentityCommit[]) => void; reject: (error: Error) => void }>();
+// list_orchestration requests in flight.
+const pendingOrchestrationLists = new Set<string>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
 const pendingBrowserPages = new Map<string, { resolve: (pages: BrowserPages) => void; reject: (error: Error) => void }>();
 // list_dirs / batch list_profiles requests in flight, by corrId → host.
@@ -1419,6 +1461,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         }));
         return;
       }
+      case 'orchestration': {
+        if (msg.corrId) pendingOrchestrationLists.delete(msg.corrId);
+        set({ orchestration: { triggers: msg.triggers ?? [], timers: msg.timers ?? [], intents: msg.intents ?? [] }, orchestrationError: null });
+        return;
+      }
       case 'identity_files': {
         const pending = pendingIdentityFiles.get(msg.corrId);
         if (pending) {
@@ -1506,6 +1553,12 @@ export const useStore = create<StoreState>((set, get, api) => {
           set((st) => ({
             identitiesByHost: { ...st.identitiesByHost, [identityListHost]: { ...(st.identitiesByHost[identityListHost] ?? { identities: [], available: [], proposals: [] }), error } },
           }));
+          return;
+        }
+        if (msg.corrId && pendingOrchestrationLists.has(msg.corrId)) {
+          pendingOrchestrationLists.delete(msg.corrId);
+          console.warn('list_orchestration failed', { error: msg.error });
+          set({ orchestrationError: msg.error ?? 'orchestration unavailable' });
           return;
         }
         const identityReadPending = msg.corrId ? (pendingIdentityFiles.get(msg.corrId) ?? pendingIdentityHistory.get(msg.corrId)) : undefined;
@@ -1778,7 +1831,10 @@ export const useStore = create<StoreState>((set, get, api) => {
           // Only live events create cards, and sub-agents never create them.
           // The focused thread is already visible, so it does not need a card.
           if (!next.parentId) {
-            const severity = turnNotificationSeverity(prevStatus, next.status);
+            // A quiet turn (an inbox-driven turn that replied NO_REPLY) raises
+            // no completed-turn card or unread marker.
+            const quiet = event.kind === 'status' && event.quiet === true;
+            const severity = quiet ? null : turnNotificationSeverity(prevStatus, next.status);
             if (severity && st.focusedId !== sessionId && seq > a.readSeq) {
               next.turnNotifications = [{ seq, createdAt: Date.now(), severity }];
             } else if (st.focusedId === sessionId && userIsLooking() && (event.kind === 'error'
@@ -1848,6 +1904,16 @@ export const useStore = create<StoreState>((set, get, api) => {
     client.send(message);
   };
   retryPromptCommand = command => { client.send(command); };
+  // Orchestration commands answer with a plain ack; the daemon broadcasts the
+  // changed lists to every client.
+  const sendOrchestrationCommand = (msg: Extract<ClientMsg, { t: 'trigger_resolve' | 'trigger_action' | 'timer_cancel' | 'intent_cancel' }>) => new Promise<AckResult>((resolve) => {
+    const corrId = nextCorr();
+    pendingAcks.set(corrId, (result) => {
+      if (result.error) console.warn('Orchestration command failed', { command: msg.t, id: msg.id, error: result.error });
+      resolve(result);
+    });
+    client.send({ ...msg, corrId });
+  });
   // Identity commands answer with a plain ack. A remote host's broadcast does
   // not reach this browser, so re-list it after a successful change.
   const sendIdentityCommand = (msg: Extract<ClientMsg, { t: `identity_${string}` }>, hostId?: string) => new Promise<AckResult>((resolve) => {
@@ -1864,6 +1930,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (conn !== 'connected') {
         failInFlightSpawns();
         pendingIdentityLists.clear();
+        pendingOrchestrationLists.clear();
         linkStaleSince = 0;
         set({ linkHealth: { rttMs: null, stale: false, bufferedBytes: 0 } });
       }
@@ -1909,6 +1976,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       // remote hosts are re-read as their entries arrive with list_hosts.
       get().refreshMessagingState(LOCAL_HOST_ID);
       get().refreshIdentities(LOCAL_HOST_ID);
+      get().refreshOrchestration();
       for (const host of readableHosts(get().hosts)) if (!isLocalHost(host.id)) get().refreshMessagingState(host.id);
       // Warm the spawn palette so pressing C opens it populated.
       get().refreshHostDirs(LOCAL_HOST_ID);
@@ -1982,6 +2050,10 @@ export const useStore = create<StoreState>((set, get, api) => {
     messagingPausedByHost: {},
     identitiesByHost: {},
     identityTarget: null,
+    orchestration: null,
+    orchestrationError: null,
+    orchestrationView: null,
+    triggerProposalId: null,
 
     boot: () => {
       const tok = resolveToken();
@@ -2144,10 +2216,17 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (m === 'fleet') get().refreshHosts();
       if (m === 'resume') get().refreshSessions();
       if (m === 'automation') void get().refreshAutomation().catch(() => undefined);
-      set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: null });
+      set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: null, orchestrationView: null, triggerProposalId: null });
     },
     openIdentityModal: (modal, target) => {
-      set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: target });
+      set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: target, orchestrationView: null, triggerProposalId: null });
+    },
+    openOrchestration: (view) => {
+      get().refreshOrchestration();
+      set({ modal: 'orchestration', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: null, triggerProposalId: null, orchestrationView: { tab: view?.tab ?? 'triggers', ...(view?.identity ? { identity: view.identity } : {}) } });
+    },
+    openTriggerProposal: (id) => {
+      set({ modal: 'trigger-proposal', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: null, orchestrationView: null, triggerProposalId: id });
     },
     openAdapters: (hostId) => {
       get().refreshHosts();
@@ -2770,6 +2849,41 @@ export const useStore = create<StoreState>((set, get, api) => {
       return sendIdentityCommand({ t: 'identity_promote', sessionId: route.sessionId }, route.hostId);
     },
     resolveIdentityProposal: (id, approve, edits, hostId) => sendIdentityCommand({ t: 'identity_proposal_resolve', id, approve, ...edits }, hostId),
+    refreshOrchestration: () => {
+      const corrId = nextCorr();
+      pendingOrchestrationLists.add(corrId);
+      client.send({ t: 'list_orchestration', corrId });
+    },
+    resolveTrigger: (id, approve, spec) => sendOrchestrationCommand({ t: 'trigger_resolve', id, approve, ...(approve && spec ? { spec } : {}) }),
+    actOnTrigger: (id, action) => sendOrchestrationCommand({ t: 'trigger_action', id, action }),
+    cancelTimer: (id) => sendOrchestrationCommand({ t: 'timer_cancel', id }),
+    cancelIntent: (id) => sendOrchestrationCommand({ t: 'intent_cancel', id }),
+    runNotificationUiAction: (action, hostId) => {
+      if (action === OPEN_ADAPTERS_ACTION) {
+        // Scoped to the host that raised it: that daemon owns the profile
+        // setting and the fork being rebased.
+        get().openAdapters(hostId);
+        return {};
+      }
+      if (action === OPEN_TRIGGERS_ACTION) {
+        get().openOrchestration({ tab: 'triggers' });
+        return {};
+      }
+      if (action.startsWith(OPEN_IDENTITY_PREFIX)) {
+        get().openOrchestration({ tab: 'triggers', identity: action.slice(OPEN_IDENTITY_PREFIX.length) });
+        return {};
+      }
+      if (action.startsWith(FOCUS_SESSION_PREFIX)) {
+        const sessionId = action.slice(FOCUS_SESSION_PREFIX.length);
+        const session = notificationSession(get().sessions, hostId, sessionId);
+        if (!session) return { error: 'That session is no longer open.' };
+        get().focus(session.id);
+        get().setPane('chat');
+        return {};
+      }
+      console.warn('Unsupported notification action', { action });
+      return { error: `Unsupported action ${action}` };
+    },
     // Opt an agent's browser channel in/out (screencast focus rule). Re-subscribe
     // both the previously- and newly-viewing sessions so the daemon starts/stops the
     // screencast accordingly.
@@ -2986,6 +3100,7 @@ export function notificationsSummary(st: StoreState): { total: number; severity:
   let total = st.systemNotifications.length;
   let proposals = 0;
   for (const host of Object.values(st.identitiesByHost)) proposals += host.proposals.length;
+  proposals += st.orchestration?.triggers.filter((trigger) => trigger.status === 'proposed').length ?? 0;
   total += proposals;
   if (proposals) severities.push('attention');
   for (const id of Object.keys(st.sessions)) {
@@ -2994,6 +3109,30 @@ export function notificationsSummary(st: StoreState): { total: number; severity:
     if (badge.severity) severities.push(badge.severity);
   }
   return { total, severity: maxSeverity(severities) };
+}
+
+// Agent-proposed triggers awaiting review on this daemon, oldest first.
+export function proposedTriggers(st: Pick<StoreState, 'orchestration'>): TriggerView[] {
+  return (st.orchestration?.triggers ?? [])
+    .filter((trigger) => trigger.status === 'proposed')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+// Browser-handled notification action ids (docs/orchestration.md, "Notification cards").
+export const NOTIFICATION_UI_PREFIX = 'ui:';
+const OPEN_ADAPTERS_ACTION = 'ui:open-adapters';
+const OPEN_TRIGGERS_ACTION = 'ui:open-triggers';
+const OPEN_IDENTITY_PREFIX = 'ui:open-identity:';
+const FOCUS_SESSION_PREFIX = 'ui:focus-session:';
+
+// The rail session for a session ID named by a host's notification.
+function notificationSession(sessions: Record<string, SessionView>, hostId: string | undefined, sessionId: string): SessionView | undefined {
+  if (isLocalHost(hostId)) return sessions[sessionId];
+  return sessions[`fed~${hostId}~${sessionId}`]
+    ?? Object.values(sessions).find((session) => {
+      const route = sessionRoute(session);
+      return route.sessionId === sessionId && route.hostId === hostId;
+    });
 }
 
 // Identity proposals awaiting review on every host, oldest first.

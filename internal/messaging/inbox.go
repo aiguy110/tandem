@@ -19,6 +19,14 @@ const messageReceived = "message_received"
 // starting services or accepting deliveries.
 func (s *Service) SetInboxWake(wake func()) { s.inboxWake = wake }
 
+// SetMessageObserver wires an observer for every non-system message this host
+// accepts for a local session or identity (orchestration's message_received).
+// fromLocal reports that the sender is on this host. The observer must not
+// block. Wire it before starting services or accepting deliveries.
+func (s *Service) SetMessageObserver(observe func(env Envelope, fromLocal bool)) {
+	s.accepted = observe
+}
+
 func (s *Service) admitIdentityMessage(env Envelope, slug string, log *slog.Logger) Result {
 	res, inserted := s.recordIdentityMessage(env, slug, log)
 	if inserted {

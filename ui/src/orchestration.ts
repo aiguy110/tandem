@@ -1,0 +1,100 @@
+// Plain-language rendering of triggers, timers, and standing intents
+// (docs/orchestration.md, "Step 3 design").
+
+import type { OrchEventKind, OrchMatch, TriggerAction, TriggerSpec } from './wire';
+
+const KIND_LABEL: Record<OrchEventKind, string> = {
+  session_idle: 'a session goes idle',
+  session_requires_action: 'a session needs input',
+  turn_ended: 'a turn ends',
+  message_received: 'a message arrives',
+  script_reported: 'a script reports',
+  timer_fired: 'a timer fires',
+};
+
+// The scope a match applies to; an omitted scope defaults to 'own' for an
+// identity owner and 'any' for the user.
+export function scopeLabel(scope: string | undefined, owner: string): string {
+  const effective = scope || (owner === 'user' ? 'any' : 'own');
+  if (effective === 'own') return owner === 'user' ? 'any' : `own: ${owner}`;
+  if (effective === 'any') return 'any';
+  const colon = effective.indexOf(':');
+  if (colon < 0) return effective;
+  return `${effective.slice(0, colon)} ${effective.slice(colon + 1)}`;
+}
+
+function keywordsLabel(keywords: string[][] | undefined): string {
+  const groups = (keywords ?? []).filter((group) => group.length > 0);
+  if (!groups.length) return '';
+  return ` mentioning ${groups.map((group) => `"${group.join(' ')}"`).join(' or ')}`;
+}
+
+export function matchSummary(match: OrchMatch, owner: string): string {
+  const kind = KIND_LABEL[match.kind] ?? match.kind;
+  return `${kind} (${scopeLabel(match.scope, owner)})${keywordsLabel(match.keywords)}`;
+}
+
+export function actionSummary(action: TriggerAction): string {
+  switch (action.type) {
+    case 'wake_identity': return `wake ${action.slug}`;
+    case 'prompt_session': return `prompt session ${action.sessionId}`;
+    case 'run_script': return `run ${action.script}${action.repo ? ` in ${action.repo.split('/').filter(Boolean).pop() ?? action.repo}` : ''}`;
+    case 'notify': return `notify "${action.title}"`;
+    default: {
+      // A newer daemon's action type this UI does not know yet.
+      const unknown: { type?: unknown } = action;
+      return typeof unknown.type === 'string' ? unknown.type : 'unknown action';
+    }
+  }
+}
+
+// One line: "When <kind> (<scope>) → <action>".
+export function triggerSummary(spec: Pick<TriggerSpec, 'match' | 'action'>, owner: string): string {
+  return `When ${matchSummary(spec.match, owner)} → ${actionSummary(spec.action)}`;
+}
+
+// "in 5m" / "5m ago" / "just now"; '' for a missing or invalid time.
+export function relativeFromNow(at: string | undefined, now = Date.now()): string {
+  const ms = at ? Date.parse(at) : NaN;
+  if (!Number.isFinite(ms)) return '';
+  const delta = Math.round((ms - now) / 1000);
+  const seconds = Math.abs(delta);
+  if (seconds < 60) return 'just now';
+  const span = seconds < 3_600 ? `${Math.floor(seconds / 60)}m`
+    : seconds < 86_400 ? `${Math.floor(seconds / 3_600)}h`
+      : `${Math.floor(seconds / 86_400)}d`;
+  return delta > 0 ? `in ${span}` : `${span} ago`;
+}
+
+export function absoluteTime(at: string | undefined): string {
+  const ms = at ? Date.parse(at) : NaN;
+  if (!Number.isFinite(ms)) return '';
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ms));
+}
+
+// The editable part of a trigger, in the order a reviewer reads it.
+export function editableSpec(trigger: TriggerSpec): TriggerSpec {
+  return {
+    name: trigger.name,
+    match: trigger.match,
+    action: trigger.action,
+    ...(trigger.debounceSec !== undefined ? { debounceSec: trigger.debounceSec } : {}),
+    ...(trigger.maxPerHour !== undefined ? { maxPerHour: trigger.maxPerHour } : {}),
+  };
+}
+
+// Parses a reviewer-edited spec, or explains why it is not a trigger spec.
+export function parseTriggerSpec(text: string): { spec: TriggerSpec } | { error: string } {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (err) {
+    return { error: `Invalid JSON: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: 'The spec must be a JSON object.' };
+  const spec = value as Partial<TriggerSpec>;
+  if (typeof spec.name !== 'string' || !spec.name.trim()) return { error: 'The spec needs a name.' };
+  if (!spec.match || typeof spec.match !== 'object' || typeof spec.match.kind !== 'string') return { error: 'The spec needs match.kind.' };
+  if (!spec.action || typeof spec.action !== 'object' || typeof spec.action.type !== 'string') return { error: 'The spec needs action.type.' };
+  return { spec: spec as TriggerSpec };
+}

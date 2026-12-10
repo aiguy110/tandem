@@ -337,6 +337,123 @@ removed. Protocol: [`ws-protocol.md`](ws-protocol.md).
   read out and answer pending approvals. Realtime models trade reasoning depth for
   latency.
 
+## Step 3 design
+
+Decided 2026-12-09. The first cut covers the bus, four producers (session idle and
+`requires_action`, turn end, message received, script report), triggers, timers, keyword
+standing intents, and script wake moving onto the bus. Inbound webhooks and the CI/PR and
+ticket-change producers come with step 4.
+
+### Events
+
+An event is `{kind, id, at, fields, text, scope}`. `fields` holds flat string values that
+predicates match exactly. `text` is what keywords match. Event IDs are deterministic, so
+publishing the same event twice is a no-op.
+
+| Kind | ID | Fields | Keyword text |
+|---|---|---|---|
+| `session_idle` | `<session>:<log seq>` | `sessionId`, `sessionName`, `repo`, `identity` | session name |
+| `session_requires_action` | `<session>:<reqId>` | same, plus `title` | session name, request title |
+| `turn_ended` | `<session>:<promptId>` | same, plus `stopReason` | session name, stop reason |
+| `message_received` | envelope ID | `to`, `from`, `messageKind`, `threadId` | message body (see scope) |
+| `script_reported` | run ID | `repo`, `script`, `outcome`, `wake` | script name, report context (first 4 KiB) |
+| `timer_fired` | timer ID | `identity`, `timerId` | timer note |
+
+An event is journaled in `orchestration_events` only when some trigger or intent matches
+it, and its deliveries are written in the same transaction. An event nothing matches is
+not stored.
+
+### Matching
+
+Triggers and intents share one matcher, and no model call is involved:
+
+```yaml
+kind: turn_ended                 # one kind, required
+fields: { stopReason: end_turn } # exact equality; all must hold
+scope: own                       # own | any | session:<id> | identity:<slug> | repo:<abs path>
+keywords: [[embassy, appointment], [visa]]  # OR of groups; a group is an AND of whole tokens, case-insensitive
+```
+
+For an identity owner, `own` means events about the identity itself or its sessions.
+Message bodies count as keyword text only when the owner is the recipient or the user.
+
+**Causation guard.** When a trigger or intent starts a turn, the events that turn
+produces carry the chain of triggers and intents that led to it. A trigger never matches
+an event whose chain contains itself, and an event with a chain longer than 3 is dropped.
+Budgets are the backstop when the chain is lost, for example after a restart.
+
+### Triggers
+
+A trigger is `{id, owner, name, match, action, debounceSec, maxPerHour, status}`. The owner
+is an identity slug or `user`.
+
+- **Actions:**
+  - `wake_identity {slug, prompt}`: adds a `trigger_fired` inbox item.
+  - `prompt_session {sessionId, prompt}`: queues a prompt on a live session; skipped if
+    the session is gone.
+  - `run_script {repo, script, args}`: runs through automation, with the script's own
+    approval checks.
+  - `notify {title, message}`: posts a notification card.
+- **Proposal.** Agents propose triggers with the `triggers_propose` tool, which returns
+  at once with status `proposed`. The proposal appears in the notifications rail. The user
+  can review it, edit the spec, and approve or deny it. Statuses are
+  `proposed → active ⇄ paused`, plus `escalated`. Denied proposals are deleted. Nothing
+  fires until a human approves.
+- **Debounce.** Uses a trailing window, 30 s by default. Matches inside the window
+  coalesce into one fire that lists up to 20 event summaries and a total count. Pending
+  fires are durable.
+- **Budget.** 6 fires an hour by default. A fire past the budget is not sent: the trigger
+  becomes `escalated`, and the user gets a card with *Review triggers* and *Resume*.
+
+### Notification cards
+
+Cards stay short: a title of at most 80 characters and at most two sentences, about 200
+characters. Anything longer stays at its source. Each card has buttons that focus the
+relevant UI: the source session, the identity, or the triggers list. They are handled in
+the browser, the same way as *Open adapters*.
+
+### Timers
+
+Identities set timers on themselves with `timer_set {at | in, note}`, and manage them
+with `timer_list` and `timer_cancel`. These tools are available only to the identity's
+sessions.
+
+- **Limits.** At most 50 armed timers per identity. A timer fires between 1 minute and
+  1 year from now.
+- **Firing.** A timer publishes `timer_fired` and always puts a `timer_fired` item in its
+  owner's inbox. Fires due while the daemon was down happen at startup.
+
+### Standing intents
+
+Identities create intents with `intent_create {description, match, action, cooldown?,
+maxFires?, expiresIn?}`, and manage them with `intent_list` and `intent_cancel`. The user
+can cancel any intent from the UI.
+
+- **Lifecycle.** An intent is created `armed`:
+  `armed → fired (cooldown) → armed … → done | expired | cancelled`. Defaults are a 24 h
+  cooldown, 3 fires, and a 90-day expiry.
+- **`inject`** queues a note of at most 500 characters. The identity's primary receives it
+  with its next prompt, whatever that prompt is, as an agent-only note like the identity
+  preamble. At most 10 notes are kept per identity; when a new one would exceed that, the
+  oldest is dropped.
+- **`wake`** adds an `intent_fired` inbox item.
+
+### Inbox and quiet runs
+
+The identity inbox now carries `message_received`, `trigger_fired`, `intent_fired`,
+`timer_fired`, and `script_reported` items. A non-message item becomes one prompt to the
+primary. The prompt is a short header naming the kind and the source, then the event
+summaries, then "Reply NO_REPLY if nothing needs doing." If the turn's final reply is
+exactly `NO_REPLY`, the turn is marked quiet: it raises no completed-turn notification
+or unread marker.
+
+### Script wake
+
+Every finished automation run publishes `script_reported`. A wake profile written as
+`identity:<slug>` (`@tandem wake.agentProfile`, or `agentProfile` in `report()`) puts a
+`script_reported` item in that identity's inbox instead of spawning a profile session.
+Any other value keeps today's spawn.
+
 ## Order
 
 1. Stale session and worktree cleanup — shipped in v0.39.0.
@@ -347,9 +464,13 @@ removed. Protocol: [`ws-protocol.md`](ws-protocol.md).
 6. Channels.
 7. Voice. Cost per ticket and semantic intent matching follow when there is data.
 
-## Open questions
+## Settled
 
-- Which other adapters (beyond Claude and omp) can take an appended system prompt?
-- Ticket ↔ GitHub issue sync: when, and in which direction?
-- Should a semantic intent matcher run locally only, or may it use a hosted model,
-  given that event content would leave the host?
+- **Ticket sync (2026-12-09).** Work tracking is in Jira, not GitHub issues. The first
+  version has no sync in either direction; a Jira bridge via `twg` may follow.
+- **Intent matching (2026-12-09).** The first version uses keyword matching only. A
+  semantic matcher, and whether it may use a hosted model, is deferred.
+- **Codex system prompt (2026-12-09).** Codex is the only other harness that matters.
+  codex-acp 2.3+ accepts an append-mode prompt, so the fix is an upgrade rather than a
+  fork. It is deferred because the user mostly runs omp; see
+  [`backlog.md`](backlog.md#codex-identity-context-as-an-appended-system-prompt).

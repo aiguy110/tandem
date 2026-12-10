@@ -1,0 +1,269 @@
+package orchestration
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/store"
+)
+
+// TriggerView is a trigger as the browser and agents see it.
+type TriggerView struct {
+	ID                string        `json:"id"`
+	Owner             string        `json:"owner"`
+	Name              string        `json:"name"`
+	Match             Match         `json:"match"`
+	Action            TriggerAction `json:"action"`
+	DebounceSec       int           `json:"debounceSec"`
+	MaxPerHour        int           `json:"maxPerHour"`
+	Status            string        `json:"status"`
+	Reason            string        `json:"reason,omitempty"`
+	ProposerSessionID string        `json:"proposerSessionId,omitempty"`
+	ProposerName      string        `json:"proposerName,omitempty"`
+	CreatedAt         string        `json:"createdAt"`
+	LastFiredAt       string        `json:"lastFiredAt,omitempty"`
+	FiresLastHour     int           `json:"firesLastHour"`
+	PendingCount      int           `json:"pendingCount"`
+}
+
+type TimerView struct {
+	ID        string `json:"id"`
+	Identity  string `json:"identity"`
+	Note      string `json:"note"`
+	FireAt    string `json:"fireAt"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"createdAt"`
+}
+
+type IntentView struct {
+	ID          string `json:"id"`
+	Identity    string `json:"identity"`
+	Description string `json:"description"`
+	Match       Match  `json:"match"`
+	Action      string `json:"action"`
+	Status      string `json:"status"`
+	Fires       int    `json:"fires"`
+	MaxFires    int    `json:"maxFires"`
+	CooldownSec int    `json:"cooldownSec"`
+	LastFiredAt string `json:"lastFiredAt,omitempty"`
+	ExpiresAt   string `json:"expiresAt"`
+	CreatedAt   string `json:"createdAt"`
+}
+
+// Snapshot is the orchestration state the browser lists: every trigger,
+// armed timers and intents, and those that finished in the last 7 days.
+type Snapshot struct {
+	Triggers []TriggerView `json:"triggers"`
+	Timers   []TimerView   `json:"timers"`
+	Intents  []IntentView  `json:"intents"`
+}
+
+func formatTime(ms int64) string {
+	if ms == 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
+}
+
+func (s *Service) Snapshot(context.Context) (Snapshot, error) {
+	triggers, err := s.triggerViews("")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	timers, err := s.timerViews("")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	intents, err := s.intentViews("")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return Snapshot{Triggers: triggers, Timers: timers, Intents: intents}, nil
+}
+
+// triggerViews lists every trigger, or those of one owner.
+func (s *Service) triggerViews(owner string) ([]TriggerView, error) {
+	rows, err := s.opts.Store.OrchestrationTriggers()
+	if err != nil {
+		return nil, err
+	}
+	stats, err := s.opts.Store.OrchestrationTriggerStats(s.now().Add(-time.Hour).UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
+	out := make([]TriggerView, 0, len(rows))
+	for _, t := range rows {
+		if owner != "" && t.Owner != owner {
+			continue
+		}
+		var spec TriggerSpec
+		if err := json.Unmarshal([]byte(t.Spec), &spec); err != nil {
+			slog.Error("stored trigger spec unreadable", "trigger_id", t.ID, "error", err)
+		}
+		view := TriggerView{ID: t.ID, Owner: t.Owner, Name: t.Name, Match: spec.Match, Action: spec.Action, DebounceSec: t.DebounceSec, MaxPerHour: t.MaxPerHour,
+			Status: t.Status, Reason: t.Reason, ProposerSessionID: t.ProposerSession, CreatedAt: formatTime(t.CreatedAt), LastFiredAt: formatTime(t.LastFiredAt),
+			FiresLastHour: stats[t.ID].Fires, PendingCount: stats[t.ID].Pending}
+		if id := t.ProposerSession; id != "" {
+			name, ok := names[id]
+			if !ok {
+				name = id
+				if rec, err := s.opts.Store.Session(id); err == nil && rec != nil && rec.Name != "" {
+					name = rec.Name
+				}
+				names[id] = name
+			}
+			view.ProposerName = name
+		}
+		out = append(out, view)
+	}
+	return out, nil
+}
+
+func (s *Service) timerViews(slug string) ([]TimerView, error) {
+	rows, err := s.opts.Store.OrchestrationTimers(slug, s.now().Add(-listHistory).UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TimerView, 0, len(rows))
+	for _, t := range rows {
+		out = append(out, timerView(t))
+	}
+	return out, nil
+}
+
+func timerView(t store.OrchTimer) TimerView {
+	return TimerView{ID: t.ID, Identity: t.Slug, Note: t.Note, FireAt: formatTime(t.FireAt), Status: t.Status, CreatedAt: formatTime(t.CreatedAt)}
+}
+
+func (s *Service) intentViews(slug string) ([]IntentView, error) {
+	rows, err := s.opts.Store.OrchestrationIntents(slug, s.now().Add(-listHistory).UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]IntentView, 0, len(rows))
+	for _, in := range rows {
+		out = append(out, intentView(in))
+	}
+	return out, nil
+}
+
+func intentView(in store.OrchIntent) IntentView {
+	var match Match
+	if err := json.Unmarshal([]byte(in.Match), &match); err != nil {
+		slog.Error("stored intent match unreadable", "intent_id", in.ID, "error", err)
+	}
+	return IntentView{ID: in.ID, Identity: in.Slug, Description: in.Description, Match: match, Action: in.Action, Status: in.Status,
+		Fires: in.Fires, MaxFires: in.MaxFires, CooldownSec: in.CooldownSec, LastFiredAt: formatTime(in.LastFiredAt),
+		ExpiresAt: formatTime(in.ExpiresAt), CreatedAt: formatTime(in.CreatedAt)}
+}
+
+// ResolveTrigger approves or denies a proposed trigger. spec, when set, is
+// the user's edit and replaces the proposal; the user may retarget it.
+func (s *Service) ResolveTrigger(_ context.Context, id string, approve bool, spec *TriggerSpec) error {
+	t, err := s.opts.Store.OrchestrationTrigger(id)
+	if err != nil {
+		return err
+	}
+	if t == nil || t.Status != TriggerProposed {
+		return errors.New("no pending trigger proposal with that id")
+	}
+	log := slog.With("trigger_id", id, "trigger", t.Name, "owner", t.Owner)
+	if !approve {
+		if ok, err := s.opts.Store.DeleteOrchestrationTrigger(id, true); err != nil || !ok {
+			return firstErr(err, "the trigger proposal was already resolved")
+		}
+		log.Info("trigger proposal denied")
+		s.changed()
+		return nil
+	}
+	final := TriggerSpec{}
+	if spec != nil {
+		final = *spec
+	} else if err := json.Unmarshal([]byte(t.Spec), &final); err != nil {
+		return err
+	}
+	final, err = final.normalize(t.Owner, true)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(final)
+	if err != nil {
+		return err
+	}
+	ok, err := s.opts.Store.ApproveOrchestrationTrigger(id, final.Name, string(data), *final.DebounceSec, *final.MaxPerHour)
+	if err != nil || !ok {
+		return firstErr(err, "the trigger proposal was already resolved")
+	}
+	log.Info("trigger proposal approved", "edited", spec != nil, "action", final.Action.Type, "event_kind", final.Match.Kind)
+	s.changed()
+	return nil
+}
+
+// TriggerAction pauses, resumes or deletes a trigger. Resuming resets the
+// hourly budget.
+func (s *Service) TriggerAction(_ context.Context, id, action string) error {
+	var ok bool
+	var err error
+	switch action {
+	case "pause":
+		ok, err = s.opts.Store.SetOrchestrationTriggerStatus(id, TriggerPaused, []string{TriggerActive, TriggerEscalated}, false)
+	case actionResume:
+		ok, err = s.opts.Store.SetOrchestrationTriggerStatus(id, TriggerActive, []string{TriggerPaused, TriggerEscalated}, true)
+	case "delete":
+		ok, err = s.opts.Store.DeleteOrchestrationTrigger(id, false)
+	default:
+		return errors.New("trigger action must be pause, resume or delete")
+	}
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("no trigger with that id can be " + map[string]string{"pause": "paused", actionResume: "resumed", "delete": "deleted"}[action])
+	}
+	s.removeCard(EscalatedPrefix + id)
+	slog.Info("trigger changed by user", "trigger_id", id, "action", action)
+	s.changed()
+	s.wake()
+	return nil
+}
+
+// CancelTimer cancels any armed timer (the user's command).
+func (s *Service) CancelTimer(_ context.Context, id string) error {
+	return s.cancelTimer(id, "", "user")
+}
+
+func (s *Service) cancelTimer(id, slug, actor string) error {
+	ok, err := s.opts.Store.CancelOrchestrationTimer(id, slug, s.now().UnixMilli())
+	if err != nil || !ok {
+		return firstErr(err, "no armed timer with that id")
+	}
+	slog.Info("timer cancelled", "timer_id", id, "actor", actor)
+	s.changed()
+	return nil
+}
+
+// CancelIntent cancels any armed or cooling-down intent (the user's command).
+func (s *Service) CancelIntent(_ context.Context, id string) error {
+	return s.cancelIntent(id, "", "user")
+}
+
+func (s *Service) cancelIntent(id, slug, actor string) error {
+	ok, err := s.opts.Store.CancelOrchestrationIntent(id, slug, s.now().UnixMilli())
+	if err != nil || !ok {
+		return firstErr(err, "no live intent with that id")
+	}
+	slog.Info("intent cancelled", "intent_id", id, "actor", actor)
+	s.changed()
+	return nil
+}
+
+func firstErr(err error, otherwise string) error {
+	if err != nil {
+		return err
+	}
+	return errors.New(otherwise)
+}

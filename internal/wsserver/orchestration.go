@@ -1,0 +1,91 @@
+package wsserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/orchestration"
+)
+
+// Orchestration serves the triggers, timers and intents browser commands
+// (docs/ws-protocol.md, "Orchestration"). Local host only.
+type Orchestration interface {
+	Snapshot(context.Context) (orchestration.Snapshot, error)
+	ResolveTrigger(ctx context.Context, id string, approve bool, spec *orchestration.TriggerSpec) error
+	TriggerAction(ctx context.Context, id, action string) error
+	CancelTimer(ctx context.Context, id string) error
+	CancelIntent(ctx context.Context, id string) error
+}
+
+func (c *connection) handleOrchestration(m clientMessage) {
+	svc := c.server.opts.Orchestration
+	if svc == nil {
+		c.commandError(m, errors.New("orchestration is unavailable"))
+		return
+	}
+	if m.FederationOrigin != "" {
+		// v1 is local only: another host may not change this host's triggers.
+		c.commandError(m, errors.New("orchestration is only available on its own host"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var err error
+	switch m.T {
+	case "list_orchestration":
+		var snapshot orchestration.Snapshot
+		if snapshot, err = svc.Snapshot(ctx); err == nil {
+			c.send(withCorr(orchestrationEnvelope(snapshot), m.CorrID))
+			return
+		}
+	case "trigger_resolve":
+		if m.Approve == nil {
+			err = errors.New("approve is required")
+			break
+		}
+		var spec *orchestration.TriggerSpec
+		if len(m.TriggerSpec) > 0 && string(m.TriggerSpec) != "null" {
+			spec = &orchestration.TriggerSpec{}
+			if json.Unmarshal(m.TriggerSpec, spec) != nil {
+				err = errors.New("spec must be a trigger spec {name, match, action, debounceSec?, maxPerHour?}")
+				break
+			}
+		}
+		err = svc.ResolveTrigger(ctx, m.ID, *m.Approve, spec)
+	case "trigger_action":
+		err = svc.TriggerAction(ctx, m.ID, m.Action)
+	case "timer_cancel":
+		err = svc.CancelTimer(ctx, m.ID)
+	case "intent_cancel":
+		err = svc.CancelIntent(ctx, m.ID)
+	}
+	if err != nil {
+		slog.Warn("orchestration browser command failed", "connection_id", c.id, "type", m.T, "id", m.ID, "action", m.Action, "error", err)
+		c.commandError(m, err)
+		return
+	}
+	c.commandAck(m, "")
+}
+
+func orchestrationEnvelope(s orchestration.Snapshot) map[string]any {
+	return map[string]any{"t": "orchestration", "triggers": s.Triggers, "timers": s.Timers, "intents": s.Intents}
+}
+
+// BroadcastOrchestration sends the current triggers, timers and intents to
+// every browser after a change.
+func (h *Handler) BroadcastOrchestration() {
+	if h.opts.Orchestration == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	snapshot, err := h.opts.Orchestration.Snapshot(ctx)
+	if err != nil {
+		slog.Warn("orchestration broadcast failed", "error", err)
+		return
+	}
+	h.broadcast(orchestrationEnvelope(snapshot), nil)
+}

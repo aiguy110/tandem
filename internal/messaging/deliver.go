@@ -68,6 +68,9 @@ func (s *Service) Deliver(ctx context.Context, origin string, env Envelope) Resu
 	res := s.accept(ctx, env, log)
 	if res.OK() {
 		log.Info("agent message accepted", "status", res.Status)
+		if env.Kind != KindSystem && s.accepted != nil {
+			s.accepted(env, env.From.Host == self)
+		}
 	} else {
 		log.Warn("agent message rejected", "code", res.Error, "detail", res.Message)
 	}

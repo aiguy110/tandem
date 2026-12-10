@@ -113,6 +113,9 @@ type Registry struct {
 	// closeHooks run after a session is closed by a user; see OnSessionClosed.
 	// Guarded by messagingMu.
 	closeHooks []func(sessionID string)
+	// startHooks run for every session as it starts or is restored; see
+	// OnSessionStarted. Guarded by messagingMu.
+	startHooks []func(*session.Session)
 	// restoring holds agents whose startup restore is still in flight, keyed
 	// by session ID. restored is closed once the whole restore pass ends.
 	restoring map[string]restoringAgent
@@ -1388,6 +1391,7 @@ func (r *Registry) register(ctx context.Context, rec store.Session, s *session.S
 	if m := r.messagingHooks(); m != nil {
 		m.Watch(s)
 	}
+	r.runStartHooks(s)
 	return nil
 }
 

@@ -46,6 +46,7 @@ import (
 	"github.com/aiguy110/tandem/internal/mcpauth"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/secretbroker"
@@ -374,6 +375,16 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 		}()
 	}
+	// Orchestration is built after messaging and identities; runs that finish
+	// before then are reported once it exists.
+	var orchRef atomic.Pointer[orchestration.Service]
+	automationService.Reported = func(reportCtx context.Context, r automation.ScriptReport) error {
+		orch := orchRef.Load()
+		if orch == nil {
+			return errors.New("orchestration is not running yet")
+		}
+		return orch.PublishScriptReport(reportCtx, orchestration.ScriptReport{RunID: r.RunID, Repo: r.Repo, Script: r.Script, Outcome: r.Outcome, Wake: r.Wake, Context: r.Context, Handoff: r.Handoff})
+	}
 	automationScheduler := &automation.Scheduler{Service: automationService}
 	automationScheduler.Start(ctx)
 	var historyLifecycle *historyimport.Lifecycle
@@ -476,6 +487,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}
 	agents.SetMessaging(messagingService)
 	var restored <-chan struct{}
+	var orchService *orchestration.Service
 	identityInbox := inbox.New(inbox.Options{
 		Store: db,
 		Consume: func(ctx context.Context, item store.IdentityInboxItem) (bool, error) {
@@ -483,8 +495,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			case <-ctx.Done():
 				return true, ctx.Err()
 			case <-restored:
-				return messagingService.ConsumeIdentityMessage(ctx, item)
 			}
+			switch {
+			case item.Kind == "message_received":
+				return messagingService.ConsumeIdentityMessage(ctx, item)
+			case orchestration.HandlesInboxKind(item.Kind):
+				return orchService.ConsumeInboxItem(ctx, item)
+			}
+			return false, fmt.Errorf("unknown identity inbox item kind %q", item.Kind)
 		},
 		OnChange: scheduleIdentityBroadcast,
 	})
@@ -508,6 +526,35 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		},
 	})
 	messagingService.SetIdentities(identityService)
+	orchestrationChanged := make(chan struct{}, 1)
+	orchService = orchestration.New(orchestration.Options{
+		Store: db, Sessions: agents, Identities: identityService, Notifications: notificationCenter, Token: token,
+		RunScript: func(runCtx context.Context, repo, script string, args []string) error {
+			_, runErr := automationService.RunTriggered(runCtx, repo, script, args)
+			return runErr
+		},
+		InboxWake: func() {
+			scheduleIdentityBroadcast()
+			identityInbox.Wake()
+		},
+		OnChange: func() {
+			select {
+			case orchestrationChanged <- struct{}{}:
+			default:
+			}
+		},
+	})
+	orchRef.Store(orchService)
+	messagingService.SetMessageObserver(func(env messaging.Envelope, fromLocal bool) {
+		fromSession := ""
+		if fromLocal && !strings.HasPrefix(env.From.Agent, "identity:") {
+			fromSession = env.From.Agent
+		}
+		orchService.PublishMessage(orchestration.Message{ID: env.ID, To: messagingService.Ref(env.To), From: messagingService.Ref(env.From),
+			ToAgent: env.To.Agent, FromSession: fromSession, Kind: env.Kind, ThreadID: env.ThreadID, Body: env.Body})
+	})
+	// Every session, restored ones included, feeds the bus.
+	agents.OnSessionStarted(orchService.Watch)
 	artifactRepo, err := artifacts.OpenRepo(filepath.Join(cfg.Home, "artifacts.git"))
 	if err != nil {
 		// Artifacts are optional: the rest of the daemon works without git.
@@ -614,6 +661,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			artifactService.ServeHTTP(w, r)
 			return
 		}
+		if orchestration.HandlesPath(r.URL.Path) {
+			orchService.ServeHTTP(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, identitymcp.Path) {
 			identityService.ServeHTTP(w, r)
 			return
@@ -702,6 +753,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		if strings.HasPrefix(id, mcpauth.NotificationPrefix) {
 			return mcpAuth.HandleAction(actionCtx, id, action)
 		}
+		if orchestration.IsNotification(id) {
+			return orchService.HandleNotificationAction(actionCtx, id, action)
+		}
 		return updateService.HandleAction(actionCtx, id, action)
 	}
 	handler := wsserver.New(wsserver.Options{PromptRequests: db, Token: token, Registry: agents, Fallback: fallback, Browser: broker, DismissTakeover: func(sessionID, reqID string) error {
@@ -740,7 +794,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slog.Info("ACP fork rebase profile changed", "profile", stored)
 			agentUpdateService.RebaseProfileChanged()
 			return stored, nil
-		}, Federation: federationService, Messaging: messagingService, Identities: identityService, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
+		}, Federation: federationService, Messaging: messagingService, Identities: identityService, Orchestration: orchService, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	wsHandler.Store(handler)
 	defer handler.Close()
 	// Agents restore in the background so the UI is served immediately; a
@@ -759,6 +813,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			case <-identityChanged:
 				handler.BroadcastIdentities()
 				handler.BroadcastAgents()
+			case <-orchestrationChanged:
+				handler.BroadcastOrchestration()
 			}
 		}
 	}()
@@ -774,6 +830,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}()
 	if err := identityInbox.Start(inboxCtx); err != nil {
 		return fmt.Errorf("start identity inbox: %w", err)
+	}
+	orchCtx, stopOrchestration := context.WithCancel(ctx)
+	defer func() {
+		stopOrchestration()
+		orchService.Wait()
+	}()
+	if err := orchService.Start(orchCtx); err != nil {
+		return fmt.Errorf("start orchestration: %w", err)
 	}
 	takeoverReconcile.events = db.EventsOfKinds
 	takeoverReconcile.live = func(id, reqID string) bool {

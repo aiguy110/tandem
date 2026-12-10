@@ -741,6 +741,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{agentMessagingSchema, "agent messaging tables"},
 		{identitySchema, "identity tables"},
 		{orchestrationInboxSchema, "orchestration inbox tables"},
+		{orchestrationSchema, "orchestration trigger, timer and intent tables"},
 	} {
 		if _, err := db.Exec(migration.sql); err != nil && !isDuplicateColumn(err) {
 			db.Close()

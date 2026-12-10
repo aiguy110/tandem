@@ -97,6 +97,7 @@ function IdentityRow({ hostId, identity, showHost }: { hostId: string; identity:
   const focus = useStore((s) => s.focus);
   const act = useStore((s) => s.actOnIdentity);
   const openIdentityModal = useStore((s) => s.openIdentityModal);
+  const openOrchestration = useStore((s) => s.openOrchestration);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [confirm, setConfirm] = useState<IdentityAction | null>(null);
   const [busy, setBusy] = useState(false);
@@ -195,6 +196,7 @@ function IdentityRow({ hostId, identity, showHost }: { hostId: string; identity:
       <button type="button" role="menuitem" onClick={() => openModal('identity-files', 'identity')}>Edit charter</button>
       <button type="button" role="menuitem" onClick={() => openModal('identity-files', 'memory')}>Edit memory</button>
       <button type="button" role="menuitem" onClick={() => openModal('identity-history')}>Memory history</button>
+      {!remote && <button type="button" role="menuitem" onClick={() => { setMenu(null); openOrchestration({ tab: 'timers', identity: identity.slug }); }}>Timers & intents…</button>}
       <button type="button" role="menuitem" className="danger" onClick={() => choose('reset_memory')}>Reset memory…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('archive')}>Archive…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('delete')}>Delete…</button>

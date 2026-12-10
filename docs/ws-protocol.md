@@ -348,6 +348,89 @@ of the home to its state before `sha`, without reverting other repo paths.
 Approving a promotion attaches the proposer session as the identity's
 primary. Only browser operators can approve or deny proposals.
 
+### Orchestration: triggers, timers, and standing intents
+
+The event bus, triggers, identity timers, and standing intents
+([`orchestration.md`](orchestration.md), "Step 3 design") are local to their host
+in v1. These requests take no `hostId`, and the daemon refuses them when another
+host relays them. Mutations acknowledge with `{t:'ack', corrId}`. Errors return
+`{t:'ack', corrId, error}`.
+
+| Request `t` | Fields (besides `corrId`) | Result |
+|---|---|---|
+| `list_orchestration` | — | `{t:'orchestration', corrId, triggers, timers, intents}` |
+| `trigger_resolve` | `id`, `approve`, optional `spec` (the user's edit of a proposed trigger, which replaces it) | Ack. Denying deletes the proposal. |
+| `trigger_action` | `id`, `action`: `pause`, `resume`, or `delete` | Ack. Resuming resets the hourly budget. |
+| `timer_cancel` | `id` | Ack |
+| `intent_cancel` | `id` | Ack |
+
+After every change the daemon broadcasts `{t:'orchestration', triggers, timers, intents}`
+without a `corrId`. The broadcast is coalesced like the identities roster. A client
+requests the first snapshot with `list_orchestration` on connect. The lists hold every
+trigger, armed timers plus timers that fired or were cancelled in the last 7 days, and
+armed or cooling-down intents plus intents that finished in the last 7 days.
+
+```ts
+type OrchMatch = {
+  kind: 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired';
+  fields?: Record<string, string>;  // exact equality
+  scope?: string;                   // own | any | session:<id> | identity:<slug> | repo:<abs>; stored with its default filled in
+  keywords?: string[][];            // OR of AND-groups of whole-token terms, lowercased
+};
+type TriggerAction =
+  | { type: 'wake_identity'; slug: string; prompt?: string }
+  | { type: 'prompt_session'; sessionId: string; prompt: string }
+  | { type: 'run_script'; repo: string; script: string; args?: string[] }
+  | { type: 'notify'; title: string; message?: string };
+type TriggerSpec = { name: string; match: OrchMatch; action: TriggerAction; debounceSec?: number; maxPerHour?: number };
+type TriggerView = TriggerSpec & {
+  id: string; owner: string;                // identity slug or 'user'
+  status: 'proposed' | 'active' | 'paused' | 'escalated';
+  debounceSec: number; maxPerHour: number;  // effective values
+  reason?: string; proposerSessionId?: string; proposerName?: string;
+  createdAt: string; lastFiredAt?: string;
+  firesLastHour: number; pendingCount: number;
+};
+type TimerView = { id: string; identity: string; note: string; fireAt: string; status: 'armed' | 'fired' | 'cancelled'; createdAt: string };
+type IntentView = {
+  id: string; identity: string; description: string; match: OrchMatch; action: 'inject' | 'wake';
+  status: 'armed' | 'fired' | 'done' | 'expired' | 'cancelled';
+  fires: number; maxFires: number; cooldownSec: number; lastFiredAt?: string; expiresAt: string; createdAt: string;
+};
+```
+
+Validation: a trigger `name` and a `notify` title are at most 80 characters, prompts at
+most 4,000. `prompt_session` needs a non-empty prompt, `run_script` an absolute repo.
+`debounceSec` is 0–3600 (default 30) and `maxPerHour` is 1–60 (default 6). An identity's
+own proposal may only `wake_identity` itself. A user's edit at approval may retarget it.
+
+Orchestration posts its notification cards on the `system_notifications` channel:
+
+- `orch-notify:<triggerId>:<n>` comes from a `notify` action. Its buttons are
+  `ui:focus-session:<sessionId>` (when the matched events concern a session),
+  `ui:open-triggers`, and `dismiss`.
+- `orch-escalated:<triggerId>` appears when a trigger spent its hourly budget. Its buttons
+  are `ui:open-triggers`, `resume`, `ui:open-identity:<slug>` (for identity-owned
+  triggers), and `dismiss`. It is raised again at startup while the trigger stays
+  escalated.
+
+`ui:*` action ids are handled in the browser and never sent. The daemon handles `dismiss`
+and `resume` through `system_notification_action`. Card titles are at most 80
+characters, and messages are at most two sentences and 200 characters.
+
+Transcript events produced by orchestration:
+
+- A prompt that orchestration queues (a non-message identity inbox item, or a trigger's
+  `prompt_session`) is recorded as a `user_message` with an extra
+  `orchestration: {source, eventId?, id?, name?}` marker. `source` is the inbox item kind
+  (`trigger_fired`, `intent_fired`, `timer_fired`, `script_reported`) or `trigger`.
+- `{kind:'intent_notes', count, intentIds}` records that injected intent notes went out,
+  agent-only, with the next prompt. The note text is not in the transcript.
+- **Quiet turns.** When an inbox-driven turn's final assistant reply is exactly
+  `NO_REPLY`, the turn's closing status event is
+  `{kind:'status', status:'idle', quiet:true, promptId}`. Clients raise no
+  completed-turn notification and no unread marker for it.
+
 ### `fork_session` (conversation forks and message edits)
 
 `{ t:'fork_session', sessionId, seq?, edit?, blocks? }` starts a new ACP agent on a copy of
