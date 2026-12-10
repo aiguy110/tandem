@@ -27,6 +27,8 @@ type TriggerView struct {
 	LastFiredAt       string        `json:"lastFiredAt,omitempty"`
 	FiresLastHour     int           `json:"firesLastHour"`
 	PendingCount      int           `json:"pendingCount"`
+	// Declared marks a trigger written in its identity's identity.md.
+	Declared bool `json:"declared,omitempty"`
 }
 
 type TimerView struct {
@@ -54,11 +56,13 @@ type IntentView struct {
 }
 
 // Snapshot is the orchestration state the browser lists: every trigger,
-// armed timers and intents, and those that finished in the last 7 days.
+// armed timers and intents, and those that finished in the last 7 days,
+// and the schedules identities declare.
 type Snapshot struct {
-	Triggers []TriggerView `json:"triggers"`
-	Timers   []TimerView   `json:"timers"`
-	Intents  []IntentView  `json:"intents"`
+	Triggers  []TriggerView  `json:"triggers"`
+	Timers    []TimerView    `json:"timers"`
+	Intents   []IntentView   `json:"intents"`
+	Schedules []ScheduleView `json:"schedules"`
 }
 
 func formatTime(ms int64) string {
@@ -81,7 +85,11 @@ func (s *Service) Snapshot(context.Context) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return Snapshot{Triggers: triggers, Timers: timers, Intents: intents}, nil
+	schedules, err := s.scheduleViews("")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return Snapshot{Triggers: triggers, Timers: timers, Intents: intents, Schedules: schedules}, nil
 }
 
 // triggerViews lists every trigger, or those of one owner.
@@ -106,7 +114,7 @@ func (s *Service) triggerViews(owner string) ([]TriggerView, error) {
 		}
 		view := TriggerView{ID: t.ID, Owner: t.Owner, Name: t.Name, Match: spec.Match, Action: spec.Action, DebounceSec: t.DebounceSec, MaxPerHour: t.MaxPerHour,
 			Status: t.Status, Reason: t.Reason, ProposerSessionID: t.ProposerSession, CreatedAt: formatTime(t.CreatedAt), LastFiredAt: formatTime(t.LastFiredAt),
-			FiresLastHour: stats[t.ID].Fires, PendingCount: stats[t.ID].Pending}
+			FiresLastHour: stats[t.ID].Fires, PendingCount: stats[t.ID].Pending, Declared: t.Declared}
 		if id := t.ProposerSession; id != "" {
 			name, ok := names[id]
 			if !ok {
@@ -214,6 +222,9 @@ func (s *Service) TriggerAction(_ context.Context, id, action string) error {
 	case actionResume:
 		ok, err = s.opts.Store.SetOrchestrationTriggerStatus(id, TriggerActive, []string{TriggerPaused, TriggerEscalated}, true)
 	case "delete":
+		if t, err := s.opts.Store.OrchestrationTrigger(id); err == nil && t != nil && t.Declared {
+			return errDeclared
+		}
 		ok, err = s.opts.Store.DeleteOrchestrationTrigger(id, false)
 	default:
 		return errors.New("trigger action must be pause, resume or delete")

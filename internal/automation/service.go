@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/cron"
 	"github.com/aiguy110/tandem/internal/registry"
 	storepkg "github.com/aiguy110/tandem/internal/store"
 )
@@ -557,7 +558,7 @@ func (s *Service) registerJob(repo repository, script Script) (storepkg.Automati
 	if script.Manifest.Schedule == nil {
 		return storepkg.AutomationJob{}, errors.New("script has no schedule to register")
 	}
-	if _, err := nextOccurrence(script.Manifest.Schedule.Cron, script.Manifest.Schedule.Timezone, s.now()); err != nil {
+	if _, err := cron.Next(script.Manifest.Schedule.Cron, script.Manifest.Schedule.Timezone, s.now()); err != nil {
 		return storepkg.AutomationJob{}, err
 	}
 	manifestJSON := MarshalRegisteredSpec(script.Manifest)

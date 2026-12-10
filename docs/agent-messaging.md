@@ -348,6 +348,24 @@ transcript still gets the inbound `agent_message` event (status `delivered`). Th
 the daemon's HTTP handler (no write timeout applies); a cancelled call stops waiting, and an
 outcome claimed just as it was cancelled is delivered as a system message instead.
 
+## Asking the human for attention (`request_attention`)
+
+An agent blocked on something only the user can do or decide (an expired AWS SSO
+token, a decision that is theirs, a physical action) calls `request_attention(title,
+message?)` on the `tandem-control` MCP server, which every ACP agent gets whether or not
+browser tools are enabled. It posts `{sessionId, title, message}` to the daemon's
+`POST /internal/attention` (bearer-token authed) and returns at once; the agent should
+carry on with independent work or end its turn rather than wait. It is not for routine
+progress, end-of-turn summaries, or questions the agent can answer itself.
+
+The daemon raises one notification card per session, id `attention:<sessionId>`,
+severity `attention`, with *Open session* (`ui:focus-session:<sessionId>`) and *Dismiss*.
+Titles are cut to 80 characters and messages to two sentences and 200 characters. A
+second call replaces the card. The card clears when the user dismisses it, sends that
+session a prompt, steer, or aside from the UI (directly or through a federation parent),
+or closes the session. Agent messages and orchestration prompts do not clear it. Cards
+live in the daemon's in-memory notification center, so a daemon restart drops them.
+
 ## Browser protocol
 
 Commands (client → daemon; all accept `hostId` for routing like other commands):

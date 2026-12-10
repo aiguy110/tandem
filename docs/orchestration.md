@@ -59,8 +59,40 @@ together.
 
 `identity.md` frontmatter is declarative, in the same style as the `@tandem` block on
 scripts ([`scripting-framework.md`](scripting-framework.md)): display name, directory card, launch profile,
-permission mode, workspaces, default repo, session policy, quiet hours, and wake defaults.
-Adding the file activates nothing. Registration is explicit.
+permission mode, workspaces, default repo, session policy, quiet hours (parsed, not yet
+enforced), and the `wake:` block below. Adding the file activates nothing. Registration
+is explicit.
+
+### Declared wake
+
+`wake:` lists what wakes the identity, so the schedule and triggers are reviewed with the
+charter instead of proposed one by one:
+
+```yaml
+wake:
+  schedules:
+    - name: morning-sweep          # slug-style, unique
+      cron: "0 9 * * 1-5"          # or "every 2h"; at least 5 minutes apart
+      timezone: America/New_York   # optional, defaults to the daemon's local time
+      note: Sweep NAC migration blockers and update MEMORY.md.
+  triggers:
+    - name: cloudnac-blocked       # a trigger spec without owner/id/status
+      match: {kind: session_requires_action, scope: "repo:/home/me/Projects/cloudnac"}
+      # action omitted: wake_identity on this identity
+```
+
+- **Goes live on a human path only:** approving a proposal, creating or registering an
+  identity, saving `identity.md` from the UI, or reverting it. The daemon never activates
+  a `wake:` block it merely finds on disk, so an agent that edits the file cannot arm it.
+- **Reconciled by name.** Each save replaces the declared set. A declared trigger keeps its
+  id (`decl-<slug>-<hash>`), status, and fire history across saves; removing it from the
+  file deletes it. It can be paused in the UI, but not deleted there.
+- **Schedules** put a `timer_fired` item ("your identity.md wake schedule … is due") in the
+  inbox. Runs missed while the daemon was down collapse into one fire. A paused identity's
+  schedules hold. `timer_list` shows them next to one-off timers. Archive clears both
+  schedules and declared triggers.
+- Invalid `wake:` (unknown field, bad cron, duplicate name, invalid trigger) rejects the
+  proposal or save.
 
 The **permission mode** is the harness permission mode the identity's sessions run with
 (it overrides the launch profile's). It is unrelated to the broker's *observe*, *steer*,
@@ -161,7 +193,10 @@ propose; only humans approve.
    and stays resumable.
 3. **Agent proposal.** An `identities_propose` MCP tool. The broker, or any agent, submits
    a draft that appears in the approvals rail. Approval registers the identity.
-   The proposer cannot approve it.
+   The proposer cannot approve it. To change a pending draft, the proposer calls the tool
+   again with `proposalId`; the card updates in place. Only the session that proposed it
+   can revise it, and only while it is pending. The user asks the agent for changes
+   instead of editing long markdown in the approval card.
 4. **Declared in a repo.** `<repo>/.tandem/identities/<slug>/identity.md` is discovered and
    shown as "available", but stays inactive until the user registers it.
 
@@ -474,6 +509,12 @@ Every finished automation run publishes `script_reported`. A wake profile writte
 `identity:<slug>` (`@tandem wake.agentProfile`, or `agentProfile` in `report()`) puts a
 `script_reported` item in that identity's inbox instead of spawning a profile session.
 Any other value keeps today's spawn.
+
+**Polling external systems.** Tandem has no Jira, GitHub, or mail producer. Poll with a
+scheduled script that shells out to the CLI the user already authenticates (`twg`, `gh`),
+compares against the state it saved last run, and calls `report({ wakeAgent: false })`
+when nothing changed. Only a change wakes `identity:<slug>`, with the diff as `context`.
+The tandem skill (`~/.agents/skills/tandem`) has a worked example.
 
 ## Order
 

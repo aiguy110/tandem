@@ -74,7 +74,13 @@ func (s *Service) update(ctx context.Context, path string, identityMd, memoryMd 
 	if err := h.write(ctx, action, "user", "", identityMd, memoryMd); err != nil {
 		return err
 	}
-	return s.audit(h.slug, "user", action, "")
+	if err := s.audit(h.slug, "user", action, ""); err != nil {
+		return err
+	}
+	if identityMd == nil {
+		return nil
+	}
+	return s.applyWake(h.slug, *identityMd)
 }
 
 func (s *Service) History(ctx context.Context, slug string) ([]Commit, error) {
@@ -108,7 +114,14 @@ func (s *Service) Revert(ctx context.Context, slug, sha string) error {
 	if err := h.revert(ctx, sha); err != nil {
 		return err
 	}
-	return s.audit(slug, "user", "revert", sha)
+	if err := s.audit(slug, "user", "revert", sha); err != nil {
+		return err
+	}
+	f, err := h.files()
+	if err != nil {
+		return err
+	}
+	return s.applyWake(slug, f.IdentityMd)
 }
 
 type MemoryResult struct {

@@ -153,6 +153,10 @@ type Options struct {
 	// parent reaching a federated host) revision content; nil answers them
 	// with an error.
 	Artifacts Artifacts
+	// OnUserPrompt runs after a prompt, steer, or aside the user sent from a
+	// browser (directly or through a federation parent) reaches a session.
+	// Agent messages and orchestration prompts do not come through here.
+	OnUserPrompt func(sessionID string)
 }
 
 // Artifacts is this host's artifact revision store (internal/artifacts).

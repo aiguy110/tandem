@@ -273,6 +273,23 @@ func scanIdentityProposal(row interface{ Scan(...any) error }) (IdentityProposal
 	return p, err
 }
 
+// ReviseIdentityProposal replaces the drafts of a pending proposal, keeping
+// its ID and creation time. Only its proposer may revise it; it reports
+// false when the proposal is no longer pending or belongs to another session.
+func (s *Store) ReviseIdentityProposal(p IdentityProposal) (bool, error) {
+	promote := 0
+	if p.Promote {
+		promote = 1
+	}
+	res, err := s.db.Exec(`UPDATE identity_proposals SET promote = ?, slug = ?, home = ?, identityMd = ?, memoryMd = ?
+WHERE id = ? AND proposerSession = ? AND status = 'pending'`, promote, p.Slug, p.Home, p.IdentityMd, p.MemoryMd, p.ID, p.ProposerSession)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // AddIdentityProposal stores a new proposal.
 func (s *Store) AddIdentityProposal(p IdentityProposal) error {
 	if p.ID == "" || p.Slug == "" || p.Status == "" {

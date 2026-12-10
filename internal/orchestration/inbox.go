@@ -129,7 +129,11 @@ func inboxPrompt(item store.IdentityInboxItem) (string, []string, error) {
 			return "", nil, err
 		}
 		if item.Kind == KindTimerFired {
-			fmt.Fprintf(&b, "[Tandem timer_fired — a timer you set is due.]\nNote: %s\n", ev.Text)
+			if name, ok := strings.CutPrefix(ev.Fields["timerId"], schedulePrefix); ok {
+				fmt.Fprintf(&b, "[Tandem timer_fired — your identity.md wake schedule %s is due.]\nNote: %s\n", quote(name), ev.Text)
+			} else {
+				fmt.Fprintf(&b, "[Tandem timer_fired — a timer you set is due.]\nNote: %s\n", ev.Text)
+			}
 		} else {
 			fmt.Fprintf(&b, "[Tandem script_reported — %s]\n", ev.summary(item.Slug))
 			if ev.Detail != "" {

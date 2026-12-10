@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS orchestration_intent_notes (
         createdAt INTEGER NOT NULL
       );
 CREATE INDEX IF NOT EXISTS orchestration_intent_notes_slug ON orchestration_intent_notes(slug, seq);
+CREATE TABLE IF NOT EXISTS orchestration_schedules (
+        slug     TEXT NOT NULL,
+        name     TEXT NOT NULL,
+        cron     TEXT NOT NULL,
+        timezone TEXT NOT NULL DEFAULT '',
+        note     TEXT NOT NULL,
+        nextAt   INTEGER NOT NULL,
+        lastAt   INTEGER,
+        PRIMARY KEY (slug, name)
+      );
 `
 
 // ErrOrchestrationLimit reports that an identity already has the maximum
@@ -98,13 +108,16 @@ type OrchTrigger struct {
 	CreatedAt       int64
 	LastFiredAt     int64
 	Fires           int
+	// Declared marks a trigger written in its identity's identity.md; the
+	// identity's wake reconciliation owns it.
+	Declared bool
 }
 
-const orchTriggerColumns = `id, owner, name, spec, debounceSec, maxPerHour, status, reason, proposerSession, createdAt, COALESCE(lastFiredAt, 0), fires`
+const orchTriggerColumns = `id, owner, name, spec, debounceSec, maxPerHour, status, reason, proposerSession, createdAt, COALESCE(lastFiredAt, 0), fires, declared`
 
 func scanOrchTrigger(row scanner) (*OrchTrigger, error) {
 	var t OrchTrigger
-	if err := row.Scan(&t.ID, &t.Owner, &t.Name, &t.Spec, &t.DebounceSec, &t.MaxPerHour, &t.Status, &t.Reason, &t.ProposerSession, &t.CreatedAt, &t.LastFiredAt, &t.Fires); err != nil {
+	if err := row.Scan(&t.ID, &t.Owner, &t.Name, &t.Spec, &t.DebounceSec, &t.MaxPerHour, &t.Status, &t.Reason, &t.ProposerSession, &t.CreatedAt, &t.LastFiredAt, &t.Fires, &t.Declared); err != nil {
 		return nil, err
 	}
 	return &t, nil
@@ -767,6 +780,120 @@ func (s *Store) TakeOrchestrationNotes(slug string) ([]OrchNote, error) {
 		out[i] = n.note
 	}
 	return out, nil
+}
+
+// OrchSchedule is a recurring wake declared in an identity's identity.md.
+// NextAt is the next due time (Unix ms); LastAt the last fire, or 0.
+type OrchSchedule struct {
+	Slug     string
+	Name     string
+	Cron     string
+	Timezone string
+	Note     string
+	NextAt   int64
+	LastAt   int64
+}
+
+const orchScheduleColumns = `slug, name, cron, timezone, note, nextAt, COALESCE(lastAt, 0)`
+
+func scanOrchSchedules(rows *sql.Rows, err error) ([]OrchSchedule, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OrchSchedule
+	for rows.Next() {
+		var sc OrchSchedule
+		if err := rows.Scan(&sc.Slug, &sc.Name, &sc.Cron, &sc.Timezone, &sc.Note, &sc.NextAt, &sc.LastAt); err != nil {
+			return nil, err
+		}
+		out = append(out, sc)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceDeclaredWake makes an identity's declared triggers and schedules
+// exactly the given ones, in one transaction. Triggers are keyed by ID: an
+// existing one keeps its status and fire history and takes the new spec; a
+// new one starts active. Schedules are keyed by name: one whose cron and
+// timezone are unchanged keeps its NextAt. Declared triggers and schedules
+// not listed are removed. Triggers the identity proposed are left alone.
+func (s *Store) ReplaceDeclaredWake(slug string, triggers []OrchTrigger, schedules []OrchSchedule) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := s.now().UnixMilli()
+	keepTriggers := make([]any, 0, len(triggers)+1)
+	keepTriggers = append(keepTriggers, slug)
+	for _, t := range triggers {
+		if _, err := tx.Exec(`INSERT INTO orchestration_triggers (id, owner, name, spec, debounceSec, maxPerHour, status, reason, proposerSession, createdAt, declared)
+VALUES (?, ?, ?, ?, ?, ?, 'active', ?, '', ?, 1)
+ON CONFLICT(id) DO UPDATE SET name = excluded.name, spec = excluded.spec, debounceSec = excluded.debounceSec, maxPerHour = excluded.maxPerHour, reason = excluded.reason`,
+			t.ID, slug, t.Name, t.Spec, t.DebounceSec, t.MaxPerHour, t.Reason, now); err != nil {
+			return err
+		}
+		keepTriggers = append(keepTriggers, t.ID)
+	}
+	query := `DELETE FROM orchestration_triggers WHERE owner = ? AND declared = 1`
+	if len(triggers) > 0 {
+		query += ` AND id NOT IN (?` + strings.Repeat(", ?", len(triggers)-1) + `)`
+	}
+	if _, err := tx.Exec(query, keepTriggers...); err != nil {
+		return err
+	}
+	keepSchedules := make([]any, 0, len(schedules)+1)
+	keepSchedules = append(keepSchedules, slug)
+	for _, sc := range schedules {
+		if _, err := tx.Exec(`INSERT INTO orchestration_schedules (slug, name, cron, timezone, note, nextAt) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(slug, name) DO UPDATE SET note = excluded.note,
+	nextAt = CASE WHEN cron = excluded.cron AND timezone = excluded.timezone THEN nextAt ELSE excluded.nextAt END,
+	cron = excluded.cron, timezone = excluded.timezone`, slug, sc.Name, sc.Cron, sc.Timezone, sc.Note, sc.NextAt); err != nil {
+			return err
+		}
+		keepSchedules = append(keepSchedules, sc.Name)
+	}
+	query = `DELETE FROM orchestration_schedules WHERE slug = ?`
+	if len(schedules) > 0 {
+		query += ` AND name NOT IN (?` + strings.Repeat(", ?", len(schedules)-1) + `)`
+	}
+	if _, err := tx.Exec(query, keepSchedules...); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// OrchestrationSchedules lists declared schedules soonest first; slug ""
+// lists every identity's.
+func (s *Store) OrchestrationSchedules(slug string) ([]OrchSchedule, error) {
+	return scanOrchSchedules(s.db.Query(`SELECT `+orchScheduleColumns+` FROM orchestration_schedules
+WHERE ? = '' OR slug = ? ORDER BY nextAt, slug, name`, slug, slug))
+}
+
+// DueOrchestrationSchedules returns schedules due at now whose identity is
+// active; a paused identity's schedules hold.
+func (s *Store) DueOrchestrationSchedules(now int64) ([]OrchSchedule, error) {
+	return scanOrchSchedules(s.db.Query(`SELECT `+orchScheduleColumns+` FROM orchestration_schedules AS sc
+WHERE nextAt <= ? AND EXISTS (SELECT 1 FROM identities WHERE slug = sc.slug AND status = 'active')
+ORDER BY nextAt, slug, name`, now))
+}
+
+// NextOrchestrationScheduleAt is when the next schedule of an active
+// identity is due, or 0.
+func (s *Store) NextOrchestrationScheduleAt() (int64, error) {
+	var at sql.NullInt64
+	err := s.db.QueryRow(`SELECT MIN(nextAt) FROM orchestration_schedules AS sc
+WHERE EXISTS (SELECT 1 FROM identities WHERE slug = sc.slug AND status = 'active')`).Scan(&at)
+	return at.Int64, err
+}
+
+// AdvanceOrchestrationSchedule records a fire of the schedule that was due
+// at due and moves it to next. It reports false when the schedule changed or
+// was removed meanwhile.
+func (s *Store) AdvanceOrchestrationSchedule(slug, name string, due, firedAt, next int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE orchestration_schedules SET nextAt = ?, lastAt = ? WHERE slug = ? AND name = ? AND nextAt = ?`, next, firedAt, slug, name, due)
+	return affected(res, err)
 }
 
 // pruneOrchestration drops fire history, finished timers and intents older

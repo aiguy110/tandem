@@ -102,6 +102,7 @@ function TriggerRow({ trigger }: { trigger: TriggerView }) {
         <span className="primary">{trigger.name}</span>
         <span className={`automation-state orch-state-${trigger.status}`}>{trigger.status}</span>
         <span className="orch-owner">{trigger.owner}</span>
+        {trigger.declared && <span className="orch-owner" title="Declared in identity.md; remove it there to delete it">identity.md</span>}
       </div>
       <div className="orch-summary">{triggerSummary(trigger, trigger.owner)}</div>
       <div className="automation-details">
@@ -115,7 +116,7 @@ function TriggerRow({ trigger }: { trigger: TriggerView }) {
       {trigger.status === 'proposed' && <button type="button" className="automation-toggle" onClick={() => openTriggerProposal(trigger.id)}>Review</button>}
       {trigger.status === 'active' && <button type="button" className="automation-toggle" disabled={busy !== null} onClick={() => run('pause', () => act(trigger.id, 'pause'))}>{busy === 'pause' ? '…' : 'Pause'}</button>}
       {(trigger.status === 'paused' || trigger.status === 'escalated') && <button type="button" className="automation-toggle" disabled={busy !== null} onClick={() => run('resume', () => act(trigger.id, 'resume'))}>{busy === 'resume' ? '…' : 'Resume'}</button>}
-      {trigger.status !== 'proposed' && (confirmDelete
+      {trigger.status !== 'proposed' && !trigger.declared && (confirmDelete
         ? <button type="button" className="automation-toggle danger" disabled={busy !== null} onClick={() => run('delete', () => act(trigger.id, 'delete'))}>{busy === 'delete' ? '…' : 'Confirm delete'}</button>
         : <button type="button" className="automation-toggle" onClick={() => setConfirmDelete(true)}>Delete</button>)}
     </div>

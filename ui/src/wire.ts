@@ -900,6 +900,9 @@ export interface TriggerView extends TriggerSpec {
   reason?: string;
   proposerSessionId?: string;
   proposerName?: string;
+  // Declared in the owner identity's identity.md wake block: pause only;
+  // removing it from the file deletes it.
+  declared?: boolean;
   // RFC3339.
   createdAt: string;
   lastFiredAt?: string;

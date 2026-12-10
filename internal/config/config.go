@@ -132,6 +132,10 @@ type Config struct {
 	TokenPath      string `json:"tokenPath"`
 	WorktreesDir   string `json:"worktreesDir"`
 	HomeBaseDir    string `json:"homeBaseDir"`
+	// AgentSkillsDir is the user-global skills directory bundled skills are
+	// linked into (~/.agents/skills; TANDEM_AGENT_SKILLS_DIR overrides, "off"
+	// disables). Empty means do not link.
+	AgentSkillsDir string `json:"agentSkillsDir,omitempty"`
 	TandemRoot     string `json:"tandemRoot,omitempty"`
 	AssetsDir      string `json:"assetsDir"`
 	Host           string `json:"host"`
@@ -652,6 +656,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.ManagedRuntime = managedRuntime
+	cfg.AgentSkillsDir = value(environ(), "TANDEM_AGENT_SKILLS_DIR", filepath.Join(home, ".agents", "skills"))
+	if cfg.AgentSkillsDir == "off" {
+		cfg.AgentSkillsDir = ""
+	}
 	return cfg, nil
 }
 

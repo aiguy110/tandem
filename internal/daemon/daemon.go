@@ -24,9 +24,11 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/agentskills"
 	"github.com/aiguy110/tandem/internal/agentupdates"
 	"github.com/aiguy110/tandem/internal/artifacts"
 	"github.com/aiguy110/tandem/internal/assets"
+	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/automation"
 	"github.com/aiguy110/tandem/internal/autotitle"
 	"github.com/aiguy110/tandem/internal/browser"
@@ -97,6 +99,11 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// must serve even if this hits a snag.
 	if err := homebase.Ensure(ctx, cfg, stdout); err != nil {
 		fmt.Fprintf(stdout, "tandem: home base setup warning: %v\n", err)
+	}
+	// Bundled agent skills: rewritten per release, linked into
+	// ~/.agents/skills only when that path is free. Non-fatal.
+	if err := agentskills.Install(cfg.Home, cfg.AgentSkillsDir); err != nil {
+		slog.Warn("agent skill install incomplete", "error", err)
 	}
 	boot.phase("home_base")
 	db, err := store.Open(cfg.DBPath)
@@ -524,6 +531,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				h.BroadcastIdentitySessionClosed(sessionID)
 			}
 		},
+		ApplyWake: func(slug string, w orchestration.Wake) error { return orchService.ApplyWake(slug, w) },
 	})
 	messagingService.SetIdentities(identityService)
 	orchestrationChanged := make(chan struct{}, 1)
@@ -555,6 +563,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	// Every session, restored ones included, feeds the bus.
 	agents.OnSessionStarted(orchService.Watch)
+	attentionService := attention.New(attention.Options{Token: token, Center: notificationCenter,
+		SessionExists: func(id string) bool { return agents.Get(id) != nil }})
+	agents.OnSessionClosed(attentionService.SessionClosed)
 	artifactRepo, err := artifacts.OpenRepo(filepath.Join(cfg.Home, "artifacts.git"))
 	if err != nil {
 		// Artifacts are optional: the rest of the daemon works without git.
@@ -661,6 +672,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			artifactService.ServeHTTP(w, r)
 			return
 		}
+		if r.URL.Path == attention.Path {
+			attentionService.ServeHTTP(w, r)
+			return
+		}
 		if orchestration.HandlesPath(r.URL.Path) {
 			orchService.ServeHTTP(w, r)
 			return
@@ -753,6 +768,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		if strings.HasPrefix(id, mcpauth.NotificationPrefix) {
 			return mcpAuth.HandleAction(actionCtx, id, action)
 		}
+		if attention.IsNotification(id) {
+			return attentionService.HandleAction(actionCtx, id, action)
+		}
 		if orchestration.IsNotification(id) {
 			return orchService.HandleNotificationAction(actionCtx, id, action)
 		}
@@ -771,7 +789,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}, ResolveBrowserInstance: func(resolveCtx context.Context, sessionID, requestID string, granted bool, savedProfileID string, always bool) error {
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
-	}, History: historyLifecycle, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction, AgentDistributions: agentUpdateService.Catalog, InstallAgentDistribution: agentUpdateService.InstallVersion,
+	}, History: historyLifecycle, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction, OnUserPrompt: attentionService.UserPrompted, AgentDistributions: agentUpdateService.Catalog, InstallAgentDistribution: agentUpdateService.InstallVersion,
 		ACPForkRebaseProfile: rebaseProfile,
 		SetACPForkRebaseProfile: func(ref string) (string, error) {
 			ref = strings.TrimSpace(ref)

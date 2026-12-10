@@ -14,6 +14,7 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
@@ -47,6 +48,10 @@ type Options struct {
 	LinkRevoker     func(slug string) error
 	OnChange        func()
 	OnSessionClosed func(sessionID string)
+	// ApplyWake makes an identity's declared wake policy live. It runs only
+	// after a human approves or saves identity.md (and with an empty policy
+	// on archive), never on files read from disk at startup.
+	ApplyWake func(slug string, w orchestration.Wake) error
 }
 
 type Service struct {
@@ -208,10 +213,11 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) error {
 	err = s.opts.Store.UpsertIdentity(store.Identity{Slug: h.slug, Home: h.dir, Status: active},
 		store.IdentityAudit{Slug: h.slug, Actor: "user", Action: "create"},
 		store.IdentityAudit{Slug: h.slug, Actor: "user", Action: "register", Detail: h.dir})
-	if err == nil {
-		slog.Info("identity created and registered", "identity", h.slug, "home", h.dir)
+	if err != nil {
+		return err
 	}
-	return err
+	slog.Info("identity created and registered", "identity", h.slug, "home", h.dir)
+	return s.applyWake(h.slug, manifest)
 }
 
 func (s *Service) writeDraft(ctx context.Context, h home, identityMd, memoryMd, actor, reason string) error {
@@ -278,10 +284,11 @@ func (s *Service) Register(ctx context.Context, path string) error {
 	}
 	err = s.opts.Store.UpsertIdentity(store.Identity{Slug: h.slug, Home: h.dir, Status: active},
 		store.IdentityAudit{Slug: h.slug, Actor: "user", Action: "register", Detail: h.dir})
-	if err == nil {
-		slog.Info("identity registered", "identity", h.slug, "home", h.dir)
+	if err != nil {
+		return err
 	}
-	return err
+	slog.Info("identity registered", "identity", h.slug, "home", h.dir)
+	return s.applyWake(h.slug, f.IdentityMd)
 }
 
 func (s *Service) Action(ctx context.Context, slug, action string) error {
@@ -366,7 +373,29 @@ func (s *Service) archive(ctx context.Context, row *store.Identity) error {
 			return fmt.Errorf("revoke identity links: %w", err)
 		}
 	}
+	if s.opts.ApplyWake != nil {
+		if err := s.opts.ApplyWake(row.Slug, orchestration.Wake{}); err != nil {
+			return fmt.Errorf("remove identity wake policy: %w", err)
+		}
+	}
 	return s.opts.Store.SetIdentityPrimary(row.Slug, "")
+}
+
+// applyWake makes the wake policy declared in identityMd live. The file is
+// already saved, so a failure here leaves the old policy in force.
+func (s *Service) applyWake(slug, identityMd string) error {
+	if s.opts.ApplyWake == nil {
+		return nil
+	}
+	m, err := Parse(slug, identityMd)
+	if err == nil {
+		err = s.opts.ApplyWake(slug, m.WakeSpec)
+	}
+	if err != nil {
+		slog.Error("identity wake policy not applied", "identity", slug, "error", err)
+		return fmt.Errorf("identity.md was saved, but its wake policy was not applied: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) close(ctx context.Context, id string) error {

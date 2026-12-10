@@ -173,6 +173,11 @@ func renderGenerated(cfg config.Config) string {
 	b.WriteString("there as you learn something reusable about operating Tandem or the user's ")
 	b.WriteString("environment, and commit them in that repo so a bad change can be reviewed and ")
 	b.WriteString("reverted.\n\n")
+	b.WriteString("Tandem installs and updates its own `tandem` skill (identities, wake schedules ")
+	b.WriteString("and triggers, polling scripts, messaging, asking the user for attention) at ")
+	fmt.Fprintf(&b, "`%s`, linked as `~/.agents/skills/tandem`. Read it before ", filepath.Join(cfg.Home, "skills", "tandem"))
+	b.WriteString("proposing an identity, a trigger, or a scheduled script. Don't edit it: the ")
+	b.WriteString("daemon rewrites it on upgrade.\n\n")
 
 	b.WriteString("**Invariant:** a skill or script may *propose* new capabilities, but a human ")
 	b.WriteString("approves any new MCP grant — agents can request grants, never self-approve.\n")

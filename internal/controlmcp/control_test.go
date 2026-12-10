@@ -165,3 +165,55 @@ func TestTakeoverReportsDismissal(t *testing.T) {
 		t.Fatal("dismissed takeover did not finish")
 	}
 }
+
+func TestRequestAttentionListedAndPostsSessionCard(t *testing.T) {
+	type posted struct {
+		path, auth string
+		body       map[string]string
+	}
+	posts := make(chan posted, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := posted{path: r.URL.Path, auth: r.Header.Get("Authorization")}
+		_ = json.NewDecoder(r.Body).Decode(&p.body)
+		posts <- p
+		_, _ = io.WriteString(w, `{"notificationId":"attention:api-58"}`)
+	}))
+	defer server.Close()
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"request_attention","arguments":{"title":"AWS SSO expired","message":"Run aws sso login."}}}` + "\n")
+	var out strings.Builder
+	// Browser tools are off: request_attention is listed regardless.
+	if err := Run(context.Background(), in, &out, Config{ControlURL: server.URL, Token: "secret", SessionID: "api-58"}); err != nil {
+		t.Fatal(err)
+	}
+	listed, called := false, ""
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var resp struct {
+			ID     int `json:"id"`
+			Result struct {
+				Tools   []struct{ Name string } `json:"tools"`
+				Content []struct{ Text string } `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(line), &resp); err != nil {
+			t.Fatalf("bad response %q: %v", line, err)
+		}
+		for _, tool := range resp.Result.Tools {
+			listed = listed || tool.Name == AttentionTool
+		}
+		if resp.ID == 2 && len(resp.Result.Content) == 1 {
+			called = resp.Result.Content[0].Text
+		}
+	}
+	if !listed {
+		t.Fatal("tools/list does not include request_attention")
+	}
+	if !strings.Contains(called, "notified") {
+		t.Fatalf("tool result = %q", called)
+	}
+	got := <-posts
+	if got.path != "/internal/attention" || got.auth != "Bearer secret" ||
+		got.body["sessionId"] != "api-58" || got.body["title"] != "AWS SSO expired" || got.body["message"] != "Run aws sso login." {
+		t.Fatalf("daemon got %+v", got)
+	}
+}

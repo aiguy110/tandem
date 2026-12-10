@@ -418,6 +418,11 @@ Orchestration posts its notification cards on the `system_notifications` channel
 and `resume` through `system_notification_action`. Card titles are at most 80
 characters, and messages are at most two sentences and 200 characters.
 
+An agent's `request_attention` call (see [agent messaging](agent-messaging.md#asking-the-human-for-attention-request_attention))
+posts `attention:<sessionId>`, one card per session, with buttons
+`ui:focus-session:<sessionId>` and `dismiss`. It clears on the user's next prompt to that
+session or when the session closes.
+
 Transcript events produced by orchestration:
 
 - A prompt that orchestration queues (a non-message identity inbox item, or a trigger's
