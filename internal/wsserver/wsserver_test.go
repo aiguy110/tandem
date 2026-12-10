@@ -786,11 +786,16 @@ func TestSystemNotificationsSnapshotBroadcastAndAction(t *testing.T) {
 	if got = recv(t, c); got["t"] != "system_notifications" || got["notifications"].([]any)[0].(map[string]any)["title"] != "Ready" {
 		t.Fatalf("broadcast = %#v", got)
 	}
-	send(t, c, map[string]any{"t": "system_notification_action", "notificationId": "update", "action": "restart", "corrId": "act"})
+	send(t, c, map[string]any{"t": "system_notification_action", "notificationId": "update", "action": "configure", "corrId": "act"})
+	// An action that spawned a session must refresh every client's agent list
+	// (and with it a federation parent's snapshot) before acknowledging.
+	if got = recv(t, c); got["t"] != "agents" {
+		t.Fatalf("expected agents broadcast before ack, got %#v", got)
+	}
 	if got = recv(t, c); got["t"] != "ack" || got["agentId"] != "a" || got["corrId"] != "act" {
 		t.Fatalf("action ack = %#v", got)
 	}
-	if actedID != "update" || actedAction != "restart" {
+	if actedID != "update" || actedAction != "configure" {
 		t.Fatalf("action = %q %q", actedID, actedAction)
 	}
 }
