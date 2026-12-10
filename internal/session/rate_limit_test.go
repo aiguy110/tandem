@@ -286,3 +286,56 @@ func TestCodexRateLimitDetectedFromAssistantChunks(t *testing.T) {
 		t.Fatalf("payload=%s", latest.Event.Payload)
 	}
 }
+
+// detectRateLimit checks text as a failed turn's error message.
+func (s *Session) detectRateLimit(message string) {
+	s.detectRateLimitAt(message, time.Now(), true)
+}
+
+func appendEvent(t *testing.T, s *Session, kind string, fields map[string]any) {
+	t.Helper()
+	fields["kind"] = kind
+	payload, _ := json.Marshal(fields)
+	if _, err := s.append(eventlog.Event{Kind: kind, Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDurationLimitInAssistantProseIsIgnored(t *testing.T) {
+	s, _, _ := testSession(t)
+	s.Spec.Agent = "omp"
+	// An agent explaining the detector streams its trigger phrase in pieces;
+	// a turn that ends normally must never produce a limit widget.
+	for _, text := range []string{
+		`The parser requires "limit"/"quota" plus a duration like "res`,
+		`ets in 5 minutes" before it fires.`,
+		` Quota limit reached; try again in 2 hours.`,
+	} {
+		appendEvent(t, s, "message_chunk", map[string]any{"text": text})
+	}
+	if _, ok, err := s.Log.LatestOfKind("rate_limit"); err != nil || ok {
+		t.Fatalf("assistant prose detected as rate limit: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestDurationLimitDetectedOnceWhenTurnFails(t *testing.T) {
+	s, _, _ := testSession(t)
+	s.Spec.Agent = "omp"
+	for _, text := range []string{"Quota limit reached; ", "try again in 2 hours."} {
+		appendEvent(t, s, "message_chunk", map[string]any{"text": text})
+	}
+	appendEvent(t, s, "error", map[string]any{"message": "Internal error"})
+	replay, err := s.Log.ReplaySince(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := 0
+	for _, logged := range replay.Events {
+		if logged.Event.Kind == "rate_limit" {
+			limits++
+		}
+	}
+	if limits != 1 {
+		t.Fatalf("rate_limit events=%d, want 1", limits)
+	}
+}

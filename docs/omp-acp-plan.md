@@ -457,6 +457,13 @@ Changes:
   - Never call `authenticate` with a method the agent didn't list.
 - **Verify:** an omp install with no credentials surfaces the sign-in action,
   and completing it in the terminal lets the next prompt succeed.
+- **Status:** implemented for prompts. A prompt rejected with `-32000` records
+  the agent's `terminal` methods on its error event; the transcript offers one
+  button per method, which runs it in the session's Terminal tab
+  (`auth_terminal`, docs/ws-protocol.md). A successful sign-in stops the agent,
+  so the next prompt relaunches it with the new credentials. Not yet surfaced:
+  `session/new` failing with auth_required at spawn returns the typed error
+  but the spawn UI shows it as a plain failure.
 
 ### 3.10 omp extension methods
 

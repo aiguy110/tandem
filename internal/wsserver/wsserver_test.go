@@ -455,9 +455,11 @@ func (b *testBackend) SubagentSendToParent(_ context.Context, id, text string) (
 	}
 	return "turn", nil
 }
-func (*testBackend) Rename(string, string) error          { return nil }
-func (*testBackend) MarkRead(string, int64) (bool, error) { return false, nil }
-func (*testBackend) Reorder(string, string, bool) error   { return nil }
+func (*testBackend) Rename(string, string) error                          { return nil }
+func (*testBackend) ResolveNameSuggestion(string, bool) error             { return nil }
+func (*testBackend) GenerateName(context.Context, string) (string, error) { return "", nil }
+func (*testBackend) MarkRead(string, int64) (bool, error)                 { return false, nil }
+func (*testBackend) Reorder(string, string, bool) error                   { return nil }
 func (b *testBackend) SetMode(ctx context.Context, id, mode string) error {
 	s := b.Get(id)
 	if s == nil {
@@ -496,6 +498,13 @@ func (b *testBackend) SetAudioPosition(sessionID string, seq, positionMs int64) 
 	b.audioPositions[sessionID] = store.AudioPosition{SessionID: sessionID, Seq: seq, PositionMs: positionMs, UpdatedAt: updatedAt}
 	return updatedAt, nil
 }
+func (b *testBackend) CleanupList(context.Context, time.Duration) (*registry.CleanupReport, error) {
+	return &registry.CleanupReport{}, nil
+}
+func (b *testBackend) CleanupDiskUsage(context.Context, string) (registry.DiskUsage, error) {
+	return registry.DiskUsage{}, nil
+}
+func (b *testBackend) CleanupApply(context.Context, registry.CleanupAction) error { return nil }
 func (b *testBackend) AudioPosition(sessionID string) (*store.AudioPosition, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -689,6 +698,7 @@ func TestRemoteSubscriptionDoesNotBlockLocalWakeup(t *testing.T) {
 	_, backend, _, _, url := setupWSOptions(t, 64, nil, func(o *Options) { o.Federation = f })
 	backend.Get("a").Spec.Harness = "claude"
 	backend.Get("a").PushEvent(eventlog.Event{Kind: "message_chunk", Payload: json.RawMessage(`{"kind":"message_chunk","text":"Usage limit reached; try again in 2 hours"}`)})
+	backend.Get("a").PushEvent(eventlog.Event{Kind: "error", Payload: json.RawMessage(`{"kind":"error","message":"Internal error"}`)})
 	c := dial(t, url)
 	send(t, c, map[string]any{"t": "subscribe", "hostId": "offline", "sessionId": "remote", "corrId": "remote-sub"})
 	send(t, c, map[string]any{"t": "set_rate_limit_auto_continue", "sessionId": "a", "enabled": true, "message": "First line.\nSecond line.", "corrId": "wake"})

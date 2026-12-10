@@ -104,6 +104,12 @@ type Service struct {
 	waiting  map[string][]WaitingOn
 	asks     map[string]int
 	unlisted map[string]bool
+	linked   map[string][]LinkPeer
+
+	idsMu sync.RWMutex
+	ids   Identities
+
+	inboxWake func()
 
 	lastOutbox atomic.Int64
 	lastPrune  atomic.Int64
@@ -289,8 +295,13 @@ func newID(prefix string) string {
 	return prefix + hex.EncodeToString(b[:])
 }
 
-// addressOf is the Address of a local session.
+// addressOf is the Address a local session sends as: its identity's endpoint
+// when it is the live primary of one (so links held by the identity, and
+// answers to its asks, outlive the session), else the session itself.
 func (s *Service) addressOf(sess *session.Session) Address {
+	if slug, ok := s.identityOfPrimary(sess.ID); ok {
+		return s.identityAddress(slug)
+	}
 	return Address{Host: s.selfID(), Agent: sess.ID, Name: sess.DisplayName()}
 }
 
@@ -329,11 +340,19 @@ func (s *Service) SetPaused(paused bool) error {
 }
 
 // SummaryState returns a session's open outbound asks and the number of
-// inbound asks it has not answered.
+// inbound asks it has not answered, including its identity's when it is a
+// live primary.
 func (s *Service) SummaryState(sessionID string) ([]WaitingOn, int) {
+	ids := s.endpointIDs(sessionID)
 	s.sumMu.RLock()
 	defer s.sumMu.RUnlock()
-	return append([]WaitingOn(nil), s.waiting[sessionID]...), s.asks[sessionID]
+	var waiting []WaitingOn
+	asks := 0
+	for _, id := range ids {
+		waiting = append(waiting, s.waiting[id]...)
+		asks += s.asks[id]
+	}
+	return waiting, asks
 }
 
 // Unlisted reports whether an agent is hidden from the messaging directory
@@ -343,6 +362,20 @@ func (s *Service) Unlisted(sessionID string) bool {
 	s.sumMu.RLock()
 	defer s.sumMu.RUnlock()
 	return s.unlisted[sessionID]
+}
+
+// LinkedFrom returns the senders linked to a session (its inbound links, and
+// its identity's when it is a live primary). Agent summaries carry them so
+// browsers can draw link groups.
+func (s *Service) LinkedFrom(sessionID string) []LinkPeer {
+	ids := s.endpointIDs(sessionID)
+	s.sumMu.RLock()
+	defer s.sumMu.RUnlock()
+	var out []LinkPeer
+	for _, id := range ids {
+		out = append(out, s.linked[id]...)
+	}
+	return out
 }
 
 // refreshSummary rebuilds the in-memory summary state from the store.
@@ -376,8 +409,16 @@ func (s *Service) refreshSummary() error {
 			unlisted[id] = true
 		}
 	}
+	links, err := s.st.AllAgentMsgLinks()
+	if err != nil {
+		return fmt.Errorf("messaging: load links: %w", err)
+	}
+	linked := map[string][]LinkPeer{}
+	for _, l := range links {
+		linked[l.ToSession] = append(linked[l.ToSession], LinkPeer{From: Address{Host: l.FromHost, Agent: l.FromAgent, Name: l.FromName}, Paused: l.Paused})
+	}
 	s.sumMu.Lock()
-	s.waiting, s.asks, s.unlisted = waiting, asks, unlisted
+	s.waiting, s.asks, s.unlisted, s.linked = waiting, asks, unlisted, linked
 	s.sumMu.Unlock()
 	return nil
 }
@@ -393,8 +434,21 @@ func (s *Service) summaryChanged() {
 	}
 }
 
+// linksChanged tells browsers that a session's links, listing or card
+// changed: subscribers get its full link view, and every browser gets fresh
+// summaries, whose linkedFrom draws link groups on the rail.
 func (s *Service) linksChanged(sessionID string) {
+	s.notifyLinksChanged(sessionID)
+	s.summaryChanged()
+}
+
+func (s *Service) notifyLinksChanged(sessionID string) {
 	if s.opts.OnLinksChanged != nil {
 		s.opts.OnLinksChanged(sessionID)
+		if slug, ok := identitySlug(sessionID); ok {
+			if e, ok := s.identityEndpoint(slug); ok && e.PrimarySession != "" {
+				s.opts.OnLinksChanged(e.PrimarySession)
+			}
+		}
 	}
 }

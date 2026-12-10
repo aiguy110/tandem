@@ -31,6 +31,7 @@ export function buildCommands(): Command[] {
     { id: 'fleet.open', title: 'Fleet View', subtitle: 'See Tandem nodes and their child → parent links', run: () => s().setModal('fleet') },
     { id: 'adapters.manage', title: 'Manage ACP adapters…', subtitle: 'Update or roll back managed ACP bridge versions', run: () => s().setModal('adapters') },
     { id: 'mcp.manage', title: 'Manage MCP servers…', subtitle: 'Sign in to remote MCP servers that require OAuth', run: () => s().setModal('mcp') },
+    { id: 'cleanup.open', title: 'Clean up sessions & worktrees…', subtitle: 'Archive idle sessions and delete stale worktrees, with a guard on unsaved work', run: () => s().setModal('cleanup') },
     {
       id: 'agent.spawn.sibling',
       title: 'Spawn sibling session',
@@ -85,6 +86,7 @@ export function buildCommands(): Command[] {
       },
     },
     { id: 'palette.open', title: 'Command palette', subtitle: 'All commands', run: () => s().setModal('command') },
+    { id: 'identity.new', title: 'New identity…', subtitle: 'Create a standing agent with a charter and memory that persist across sessions', run: () => s().setModal('identity-new') },
     { id: 'nav.goToAgent', title: 'Go to session…', subtitle: 'Jump to an active or past session by name', run: () => s().setModal('resume') },
     { id: 'nav.next', title: 'Next session', subtitle: 'Move down the session rail', run: () => s().nav(1) },
     { id: 'nav.prev', title: 'Previous session', subtitle: 'Move up the session rail', run: () => s().nav(-1) },

@@ -57,27 +57,21 @@ func (s *Service) Send(ctx context.Context, sessionID, to, body, threadID string
 		var rej *Rejection
 		if err == nil || !errors.As(err, &rej) || rej.Code != ErrUnknownRequest {
 			if err == nil {
-				s.closeObligationsFrom(sess.ID, dest)
+				s.closeObligationsFrom(ob.Session, dest)
 			}
 			return res, err
 		}
 		// The asker stopped waiting (timed out); deliver it as a plain message.
 		slog.Info("agent answer to a closed ask; sending as a message instead", "session_id", sess.ID, "request_id", ob.RequestID)
 	}
-	hop := 0
-	if threadID == "" {
-		threadID = newID("thr_")
-	} else if known, ok, terr := s.st.AgentMsgThreadHop(sess.ID, threadID); terr != nil {
-		slog.Warn("agent thread hop lookup failed", "session_id", sess.ID, "thread_id", threadID, "error", terr)
-	} else if ok {
-		hop = known + 1
-	}
-	env := Envelope{ThreadID: threadID, Kind: KindSend, To: dest, Body: body, Hop: hop}
+	threadID, hop := s.nextThread(sess.ID, threadID)
+	from := s.addressOf(sess)
+	env := Envelope{ThreadID: threadID, Kind: KindSend, From: from, To: dest, Body: body, Hop: hop}
 	res, err := s.sendFrom(ctx, sess, env)
 	if err != nil {
 		return SendResult{}, err
 	}
-	s.closeObligationsFrom(sess.ID, dest)
+	s.closeObligationsFrom(from.Agent, dest)
 	return SendResult{Ref: s.Ref(dest), ID: res.ID, ThreadID: threadID, Status: res.Status}, nil
 }
 
@@ -117,7 +111,7 @@ func (s *Service) SendMessage(ctx context.Context, sessionID, to, body, threadID
 // openObligationFrom returns the oldest ask peer has open with a local
 // session, or nil.
 func (s *Service) openObligationFrom(sessionID string, peer Address) *store.AgentMsgObligation {
-	obs, err := s.st.OpenAgentMsgObligations(sessionID)
+	obs, err := s.sessionObligations(sessionID)
 	if err != nil {
 		slog.Warn("agent obligation lookup failed", "session_id", sessionID, "error", err)
 		return nil
@@ -132,11 +126,9 @@ func (s *Service) openObligationFrom(sessionID string, peer Address) *store.Agen
 
 // openObligationNamed returns the oldest open ask whose asker the recipient
 // string to names, matched against the obligation itself rather than the
-// federation view: "<host>~<agent>" or "@agent:<host>/<agent>", where <host>
-// is the asker's node ID or this host's display name for it and <agent> its
-// session ID or name. Nil when none matches.
+// federation view. Nil when none matches.
 func (s *Service) openObligationNamed(sessionID, to string) *store.AgentMsgObligation {
-	hostSel, agentSel, ok := parseRef(to)
+	kind, hostSel, agentSel, ok := parseRef(to)
 	if !ok {
 		addr, ok := ParseAddress(to)
 		if !ok {
@@ -147,35 +139,42 @@ func (s *Service) openObligationNamed(sessionID, to string) *store.AgentMsgOblig
 	if hostSel == "" || agentSel == "" {
 		return nil
 	}
-	obs, err := s.st.OpenAgentMsgObligations(sessionID)
+	obs, err := s.sessionObligations(sessionID)
 	if err != nil {
 		slog.Warn("agent obligation lookup failed", "session_id", sessionID, "error", err)
 		return nil
 	}
 	names := s.hostNames()
 	for _, ob := range obs {
-		hostOK := strings.EqualFold(ob.AskerHost, hostSel) || (names[ob.AskerHost] != "" && strings.EqualFold(names[ob.AskerHost], hostSel))
-		agentOK := strings.EqualFold(ob.AskerAgent, agentSel) || (ob.AskerName != "" && strings.EqualFold(ob.AskerName, agentSel))
-		if hostOK && agentOK {
+		if !strings.EqualFold(ob.AskerHost, hostSel) && !strings.EqualFold(names[ob.AskerHost], hostSel) {
+			continue
+		}
+		agent, name := ob.AskerAgent, ob.AskerName
+		if ok {
+			slug, isIdentity := identitySlug(agent)
+			if isIdentity != (kind == refIdentity) {
+				continue
+			}
+			if isIdentity {
+				agent, name = slug, ""
+			}
+		}
+		if strings.EqualFold(agent, agentSel) || (name != "" && strings.EqualFold(name, agentSel)) {
 			return &ob
 		}
 	}
 	return nil
 }
 
-// closeObligationsFrom closes every ask peer has open with a local session:
-// any message to the asker answers it (the asker's host likewise stops
-// waiting on any message from this agent).
+// closeObligationsFrom closes every ask peer has open with the sending
+// endpoint: the asker's host stops waiting on any message from this address.
 func (s *Service) closeObligationsFrom(sessionID string, peer Address) {
-	obs, err := s.st.OpenAgentMsgObligations(sessionID)
+	closed, err := s.st.CloseAgentMsgObligationsFrom(sessionID, peer.Host, peer.Agent, ms(s.now()))
 	if err != nil {
-		slog.Warn("agent obligation lookup failed", "session_id", sessionID, "error", err)
-		return
-	}
-	for _, ob := range obs {
-		if ob.AskerHost == peer.Host && ob.AskerAgent == peer.Agent {
-			s.closeObligation(ob.RequestID)
-		}
+		slog.Warn("agent peer obligations could not be closed", "session_id", sessionID, "peer", peer.String(), "error", err)
+	} else if closed {
+		slog.Info("agent peer obligations closed", "session_id", sessionID, "peer", peer.String())
+		s.summaryChanged()
 	}
 }
 
@@ -203,21 +202,30 @@ func (s *Service) AskInThread(ctx context.Context, sessionID, to, body, threadID
 	if timeoutSec > MaxAskTimeoutSec {
 		timeoutSec = MaxAskTimeoutSec
 	}
-	hop := 0
-	if threadID == "" {
-		threadID = newID("thr_")
-	} else if known, ok, terr := s.st.AgentMsgThreadHop(sess.ID, threadID); terr != nil {
-		slog.Warn("agent thread hop lookup failed", "session_id", sess.ID, "thread_id", threadID, "error", terr)
-	} else if ok {
-		hop = known + 1
-	}
-	env := Envelope{ThreadID: threadID, Kind: KindAsk, RequestID: newID("req_"), To: dest, Body: body, Hop: hop, TimeoutSec: timeoutSec}
+	threadID, hop := s.nextThread(sess.ID, threadID)
+	from := s.addressOf(sess)
+	env := Envelope{ThreadID: threadID, Kind: KindAsk, RequestID: newID("req_"), From: from, To: dest, Body: body, Hop: hop, TimeoutSec: timeoutSec}
 	res, err := s.sendFrom(ctx, sess, env)
 	if err != nil {
 		return SendResult{}, err
 	}
-	s.closeObligationsFrom(sess.ID, dest)
+	s.closeObligationsFrom(from.Agent, dest)
 	return SendResult{Ref: s.Ref(dest), ID: res.ID, ThreadID: env.ThreadID, RequestID: env.RequestID, Status: res.Status}, nil
+}
+
+func (s *Service) nextThread(sessionID, threadID string) (string, int) {
+	if threadID == "" {
+		return newID("thr_"), 0
+	}
+	hop := 0
+	for _, id := range s.endpointIDs(sessionID) {
+		if known, ok, err := s.st.AgentMsgThreadHop(id, threadID); err != nil {
+			slog.Warn("agent thread hop lookup failed", "endpoint", id, "thread_id", threadID, "error", err)
+		} else if ok {
+			hop = max(hop, known+1)
+		}
+	}
+	return threadID, hop
 }
 
 // Reply answers an inbound ask.
@@ -239,12 +247,12 @@ func (s *Service) answer(ctx context.Context, sessionID, requestID, kind, body s
 	if err != nil {
 		return SendResult{}, &Rejection{Code: ErrHostUnreachable, Message: "request lookup failed"}
 	}
-	if ob == nil || ob.Session != sess.ID || ob.Status != "open" {
+	if ob == nil || ob.Status != "open" || (ob.Session != sess.ID && ob.Session != s.endpointOf(sess.ID)) {
 		return SendResult{}, &Rejection{Code: ErrUnknownRequest, Message: "you have no open request " + requestID + " to answer"}
 	}
 	env := Envelope{
 		ThreadID: ob.ThreadID, Kind: kind, RequestID: requestID, Hop: ob.Hop + 1, Body: body,
-		To: Address{Host: ob.AskerHost, Agent: ob.AskerAgent, Name: ob.AskerName},
+		From: s.addressFor(sess, ob.Session), To: Address{Host: ob.AskerHost, Agent: ob.AskerAgent, Name: ob.AskerName},
 	}
 	res, err := s.sendFrom(ctx, sess, env)
 	if err != nil {
@@ -287,12 +295,11 @@ func (s *Service) closeObligation(requestID string) {
 	}
 }
 
-// sendFrom completes env (id, sender, timestamp), sends it, records the
+// sendFrom completes env (id, timestamp), sends it, records the
 // sender's transcript event, and registers the open request for an ask. A
 // rejection is returned as a *Rejection error.
 func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envelope) (Result, error) {
 	env.ID = newID("msg_")
-	env.From = s.addressOf(sess)
 	env.SentAt = s.now().UTC().Format(time.RFC3339)
 	log := slog.With("envelope_id", env.ID, "kind", env.Kind, "from", env.From.String(), "to", env.To.String(), "body_bytes", len(env.Body), "request_id", env.RequestID)
 	reject := func(code, msg string) (Result, error) {
@@ -312,7 +319,7 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 	if len(env.Body) > MaxBodyBytes {
 		return reject(ErrInvalid, fmt.Sprintf("body exceeds %d bytes", MaxBodyBytes))
 	}
-	if env.To.Same(env.From) {
+	if env.To.Same(env.From) || (env.To.Host == env.From.Host && env.To.Agent == sess.ID) {
 		return reject(ErrInvalid, "an agent cannot message itself")
 	}
 	if (env.Kind == KindSend || env.Kind == KindAsk) && env.To.Host == "" {
@@ -321,7 +328,7 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 	if env.Kind == KindAsk {
 		now := s.now()
 		req := store.AgentMsgRequest{
-			RequestID: env.RequestID, Session: sess.ID, ToHost: env.To.Host, ToAgent: env.To.Agent, ToName: env.To.Name,
+			RequestID: env.RequestID, Session: env.From.Agent, ToHost: env.To.Host, ToAgent: env.To.Agent, ToName: env.To.Name,
 			ThreadID: env.ThreadID, MessageID: env.ID, Status: "open", TimeoutSec: env.TimeoutSec,
 			CreatedAt: ms(now), Deadline: ms(now.Add(time.Duration(env.TimeoutSec) * time.Second)),
 		}
@@ -333,7 +340,7 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 		// An answer may only ever come by pull; start looking for it.
 		s.kickPull(false)
 	}
-	if err := s.st.NoteAgentMsgThreadHop(sess.ID, env.ThreadID, env.Hop); err != nil {
+	if err := s.st.NoteAgentMsgThreadHop(env.From.Agent, env.ThreadID, env.Hop); err != nil {
 		log.Warn("agent thread hop record failed", "error", err)
 	}
 	res := s.dispatch(ctx, env, sess.ID)
@@ -616,5 +623,5 @@ func (s *Service) failOutbox(row store.AgentMsgOutbox, env Envelope, reason, cod
 		return
 	}
 	body := fmt.Sprintf("Your %s message %s to %s could not be delivered: %s.", env.Kind, env.ID, s.Ref(env.To), reason)
-	s.deliverSystem(row.FromSession, EventUndeliverable, body, env.RequestID, env.ThreadID, s.systemAddress())
+	s.deliverSystem(env.From.Agent, EventUndeliverable, body, env.RequestID, env.ThreadID, s.systemAddress())
 }

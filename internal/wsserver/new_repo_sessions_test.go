@@ -16,15 +16,15 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// repoAgentBackend adds the registry's repo-agent spawn to the test backend.
-type repoAgentBackend struct {
+// newRepoSessionBackend adds the registry's new-repo-session spawn to the test backend.
+type newRepoSessionBackend struct {
 	*testBackend
 	db     *store.Store
 	mu     sync.Mutex
 	spawns []string // "<repo> <profileID> <name>"
 }
 
-func (b *repoAgentBackend) SpawnRepoAgent(_ context.Context, repo, profileID, name string) (*session.Session, *store.Profile, error) {
+func (b *newRepoSessionBackend) SpawnNewRepoSession(_ context.Context, repo, profileID, name string) (*session.Session, *store.Profile, error) {
 	b.mu.Lock()
 	b.spawns = append(b.spawns, repo+" "+profileID+" "+name)
 	b.mu.Unlock()
@@ -48,10 +48,10 @@ func (b *repoAgentBackend) SpawnRepoAgent(_ context.Context, repo, profileID, na
 	return s, &store.Profile{ID: profileID, Name: "one"}, nil
 }
 
-func setupRepoAgentWS(t *testing.T) (*repoAgentBackend, *testAdapter, *store.Store, *websocket.Conn) {
+func setupNewRepoSessionWS(t *testing.T) (*newRepoSessionBackend, *testAdapter, *store.Store, *websocket.Conn) {
 	t.Helper()
 	db, backend, adapter, _, _ := setupWS(t, 0)
-	rb := &repoAgentBackend{testBackend: backend, db: db}
+	rb := &newRepoSessionBackend{testBackend: backend, db: db}
 	svc, err := messaging.New(messaging.Options{
 		Store: db, Sessions: messagingSessions{backend}, SelfID: "hostA", LocalName: "A",
 		OnLinksChanged: func(string) {}, OnStateChanged: func() {}, OnSummaryChange: func() {},
@@ -76,9 +76,9 @@ func promptAck(t *testing.T, c *websocket.Conn, text string) map[string]any {
 	}
 }
 
-func TestRepoAgentReferenceSpawnsLinksAndRewritesPrompt(t *testing.T) {
-	rb, adapter, db, c := setupRepoAgentWS(t)
-	ack := promptAck(t, c, "Ask @repo-agent:hostA/repo:one/helper and @repo-agent:A/repo to review.")
+func TestNewRepoSessionReferenceSpawnsLinksAndRewritesPrompt(t *testing.T) {
+	rb, adapter, db, c := setupNewRepoSessionWS(t)
+	ack := promptAck(t, c, "Ask @new-repo-session:hostA/repo:one/helper and @new-repo-session:A/repo to review.")
 	if ack["error"] != nil {
 		t.Fatalf("prompt ack = %#v", ack)
 	}
@@ -101,11 +101,11 @@ func TestRepoAgentReferenceSpawnsLinksAndRewritesPrompt(t *testing.T) {
 			break
 		}
 	}
-	if !strings.HasPrefix(sent, "Ask @agent:hostA/helper and @agent:hostA/worker to review.") {
+	if !strings.HasPrefix(sent, "Ask @session:hostA/helper and @session:hostA/worker to review.") {
 		t.Fatalf("agent received %q", sent)
 	}
-	if !strings.Contains(sent, "`@agent:hostA/helper` was just spawned for you in `repo (/repo)` with profile one") ||
-		!strings.Contains(sent, "`@agent:hostA/worker` was just spawned for you in `repo (/repo)` with the default agent settings") {
+	if !strings.Contains(sent, "`@session:hostA/helper` was just spawned for you in `repo (/repo)` with profile one") ||
+		!strings.Contains(sent, "`@session:hostA/worker` was just spawned for you in `repo (/repo)` with the default agent settings") {
 		t.Fatalf("agent note missing spawn details: %q", sent)
 	}
 	for _, pair := range [][3]string{{"hostA", "helper", "a"}, {"hostA", "a", "helper"}, {"hostA", "a", "worker"}} {
@@ -115,9 +115,45 @@ func TestRepoAgentReferenceSpawnsLinksAndRewritesPrompt(t *testing.T) {
 	}
 }
 
-func TestRepoAgentFailureClosesSpawnedAgentsAndRejectsPrompt(t *testing.T) {
-	rb, adapter, _, c := setupRepoAgentWS(t)
-	ack := promptAck(t, c, "@repo-agent:hostA/repo/helper then @repo-agent:hostA/repo:nope/other")
+func TestNewRepoSessionReferenceInAnnotationCommentIsResolved(t *testing.T) {
+	rb, adapter, _, c := setupNewRepoSessionWS(t)
+	send(t, c, map[string]any{"t": "prompt", "sessionId": "a", "corrId": "p", "blocks": []map[string]any{
+		{"type": "quote", "refSeq": 1, "role": "agent", "quote": "the diff", "comment": "have @new-repo-session:hostA/repo/helper review this"},
+	}})
+	for {
+		got := recv(t, c)
+		if got["corrId"] != "p" {
+			continue
+		}
+		if got["error"] != nil {
+			t.Fatalf("prompt ack = %#v", got)
+		}
+		break
+	}
+	if rb.Get("helper") == nil {
+		t.Fatal("annotation comment reference did not spawn an agent")
+	}
+	var sent string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && sent == ""; time.Sleep(10 * time.Millisecond) {
+		adapter.mu.Lock()
+		if len(adapter.prompts) > 0 {
+			for _, b := range adapter.prompts[0] {
+				sent += b.Text
+			}
+		}
+		adapter.mu.Unlock()
+	}
+	if !strings.Contains(sent, "have @session:hostA/helper review this") || strings.Contains(sent, "@new-repo-session:") {
+		t.Fatalf("agent received %q", sent)
+	}
+	if !strings.Contains(sent, "`@session:hostA/helper` was just spawned for you") {
+		t.Fatalf("agent note missing spawn details: %q", sent)
+	}
+}
+
+func TestNewRepoSessionFailureClosesSpawnedAgentsAndRejectsPrompt(t *testing.T) {
+	rb, adapter, _, c := setupNewRepoSessionWS(t)
+	ack := promptAck(t, c, "@new-repo-session:hostA/repo/helper then @new-repo-session:hostA/repo:nope/other")
 	msg, _ := ack["error"].(string)
 	if !strings.Contains(msg, `unknown profile "nope"`) || !strings.Contains(msg, "- one: one") {
 		t.Fatalf("prompt ack = %#v", ack)

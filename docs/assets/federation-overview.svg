@@ -148,7 +148,7 @@
   <!-- lane headers -->
   <rect x="50" y="712" width="170" height="44" rx="8" class="agent"/>
   <text x="135" y="732" text-anchor="middle" class="b">Agent A</text>
-  <text x="135" y="748" text-anchor="middle" class="mono">@agent:desktop/planner</text>
+  <text x="135" y="748" text-anchor="middle" class="mono">@session:desktop/planner</text>
 
   <rect x="330" y="712" width="150" height="44" rx="8" class="host"/>
   <text x="405" y="732" text-anchor="middle" class="b">desktop daemon</text>
@@ -164,7 +164,7 @@
 
   <rect x="1080" y="712" width="170" height="44" rx="8" class="agent"/>
   <text x="1165" y="732" text-anchor="middle" class="b">Agent B</text>
-  <text x="1165" y="748" text-anchor="middle" class="mono">@agent:gpu-box/trainer</text>
+  <text x="1165" y="748" text-anchor="middle" class="mono">@session:gpu-box/trainer</text>
 
   <line x1="135" y1="756" x2="135" y2="1180" class="life"/>
   <line x1="405" y1="756" x2="405" y2="1180" class="life"/>

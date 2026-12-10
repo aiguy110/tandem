@@ -278,6 +278,34 @@ Git-workspace mode, and either can be taken without the other.
 - **Sibling spawn:** the ordinary command starts from the integration target; the dependent
   sibling command starts from the focused agent's commits while retaining the same target.
 
+## Automatic session titles
+
+A session spawned without a name gets a generated placeholder (`bohr-827`). When its first
+prompt arrives the daemon asks a title model for a 2–4 word kebab-case slug
+(`dark-mode-toggle`) and renames the session; the rail shows such model-chosen names in
+italics. Only generated names are replaced: a name given at spawn, a rename, or a
+subagent name is never touched; a fork keeps its source's name; and a restored session
+that already had prompts keeps its name. Renaming a session makes the name yours for good.
+
+Hand-offs inherit the source's name with the agent swapped (`auth-fix-claude` →
+`auth-fix-codex`); a source still under a generated name leaves the destination to be
+titled from the hand-off prompt.
+
+With `autoTitle.refreshAfterPrompts: N` (default `0`, off), a model-named session is
+re-titled every N prompts; when the new title differs from the current one it is offered
+as a suggestion under the row (✓ renames, ✕ keeps the current name).
+
+Backends (`autoTitle.backend`):
+
+- `local` (default): a fine-tuned LFM2.5-230M model run by a Bun sidecar
+  (`runtime/slugger`, transformers.js on CPU). The ~205 MB model downloads once from the
+  `slug-model-v1` GitHub release into `$TANDEM_HOME/models` on the first title; a title then
+  takes ~0.3 s. The sidecar uses ~1 GB while loaded and exits after 10 minutes idle.
+- `languageModel`: the shared `languageModel` Chat Completions endpoint.
+
+`autoTitle.enabled: false` or `TANDEM_AUTO_TITLE=off` disables titling; the env var also
+accepts `on` or a backend name.
+
 ## Persistence & restore
 
 Agents are **durable declarations**, not ephemeral processes. The daemon persists each live
@@ -303,12 +331,26 @@ Tandem's compatible range. Selecting the newest version updates the adapter;
 selecting any older compatible version installs or rolls back to that exact
 version. Operations acknowledge immediately in the UI while npm work continues.
 
-Installing an update changes the preferred version for new sessions only.
-Every new session persists its exact npm package, version, integrity value,
-and install path in `ResolvedLaunch`; existing and restored sessions therefore
-continue using the version with which they were created. Previous versions are
-retained for durable sessions and version-specific rollback. Custom agent commands
-remain operator-managed and are not queried or changed.
+Installing an update (or re-pinning a tracked fork) changes the build new
+sessions get. Every session persists its exact package, version, integrity
+value, and install path in `ResolvedLaunch`, and its running harness never
+changes underneath it. A session moves onto the current build only when its
+harness starts at a turn boundary:
+
+- **Restart harness** (session context menu, or the details panel) re-resolves
+  the build, interrupting any running turn first.
+- After a daemon restart, a session that was idle when the daemon stopped moves
+  when its harness first starts again. One that was mid-turn (working, or
+  blocked on an approval) keeps its pinned build. If the current build fails to
+  start the session, it falls back to the pinned one.
+
+An open session whose pinned build differs from the current one shows an "old
+build" badge in its header (clicking it restarts the harness onto the current
+build); the rail does not flag it. Its details panel shows both versions and the
+restart action. The check reads only `config.yml` and the lockfile; it never builds,
+installs, or queries npm. Previous versions are retained for durable sessions
+and version-specific rollback. Custom agent commands remain operator-managed and
+are not queried or changed.
 
 The preferred resolutions live in
 `$TANDEM_HOME/runtime/agents.lock.json`. Install and lockfile replacement are

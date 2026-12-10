@@ -161,7 +161,7 @@ var commandLevels = map[string]Level{
 	"get_spawn_options":         LevelView,
 	"list_snapshots":            LevelView,
 	"list_profiles":             LevelView,
-	"repo_agent_targets":        LevelView,
+	"new_repo_session_targets":  LevelView,
 	"render_message_audio":      LevelView,
 	"get_asset":                 LevelView,
 	"list_artifacts":            LevelView,
@@ -172,6 +172,9 @@ var commandLevels = map[string]Level{
 	"get_diff":                  LevelView,
 	"get_messaging_state":       LevelView,
 	"list_agent_links":          LevelView,
+	"list_identities":           LevelView,
+	"identity_files":            LevelView,
+	"identity_history":          LevelView,
 
 	"agent_directory":       LevelMessage,
 	"agent_message_deliver": LevelMessage,
@@ -190,6 +193,7 @@ var commandLevels = map[string]Level{
 	"enter_terminal":            LevelOperate,
 	"leave_terminal":            LevelOperate,
 	"shell_open":                LevelOperate,
+	"auth_terminal":             LevelOperate,
 	"shell_input":               LevelOperate,
 	"shell_resize":              LevelOperate,
 	"shell_close":               LevelOperate,
@@ -209,6 +213,8 @@ var commandLevels = map[string]Level{
 	"capture_snapshot":          LevelOperate,
 	"reorder_session":           LevelOperate,
 	"rename_agent":              LevelOperate,
+	"resolve_name_suggestion":   LevelOperate,
+	"generate_agent_name":       LevelOperate,
 	"mark_session_read":         LevelView,
 	"set_audio_enabled":         LevelOperate,
 	"set_audio_focus":           LevelOperate,
@@ -229,6 +235,14 @@ var commandLevels = map[string]Level{
 	"update_annotation":         LevelOperate,
 	"delete_annotation":         LevelOperate,
 	"clear_annotations":         LevelOperate,
+
+	"identity_create":           LevelAdmin,
+	"identity_register":         LevelAdmin,
+	"identity_action":           LevelAdmin,
+	"identity_update":           LevelAdmin,
+	"identity_revert":           LevelAdmin,
+	"identity_promote":          LevelAdmin,
+	"identity_proposal_resolve": LevelAdmin,
 }
 
 // accessDeniedMarker is part of the error text authorize produces. The

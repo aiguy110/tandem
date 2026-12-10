@@ -99,6 +99,11 @@ func (r *Registry) Fork(ctx context.Context, req ForkRequest) (*session.Session,
 	}
 
 	forked := cloneSpec(spec)
+	if forked.Identity != nil {
+		ident := *forked.Identity
+		ident.Primary = false
+		forked.Identity = &ident
+	}
 	forked.Name, forked.Task, forked.HandoffFrom, forked.HandoffMode = "", "", "", ""
 	name := r.nextName(rec.Name + "-fork")
 	forked.Name = name
@@ -109,7 +114,11 @@ func (r *Registry) Fork(ctx context.Context, req ForkRequest) (*session.Session,
 	}
 	// The fork joins the source's checkout and inherits its workspace
 	// descriptor, the same way a spawn into an occupied worktree does.
-	newRec := store.Session{ID: name, Name: name, Spec: raw, CWD: rec.CWD, Status: "idle", CreatedAt: time.Now().UnixMilli()}
+	nameSource := store.NameFixed
+	if rec.NameSource == store.NameModel {
+		nameSource = store.NameModel
+	}
+	newRec := store.Session{ID: name, Name: name, NameSource: nameSource, Spec: raw, CWD: rec.CWD, Status: "idle", CreatedAt: time.Now().UnixMilli()}
 	fail := func(err error) (*session.Session, error) {
 		_ = r.store.DeleteSession(name)
 		r.releaseKnown(name)

@@ -27,8 +27,9 @@ func (s *Service) invalidateDirectory() {
 	s.dirMu.Unlock()
 }
 
-// LocalDirectory lists this host's open, listed agents. canMessage reports
-// whether requester (when given) holds a non-paused link to each.
+// LocalDirectory lists this host's open, listed agents and its active or
+// paused identities. canMessage reports whether requester (when given) holds
+// a non-paused link to each.
 func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEntry {
 	self := s.selfID()
 	settings, err := s.st.AllAgentMsgSettings()
@@ -36,15 +37,46 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 		slog.Warn("agent directory settings lookup failed", "error", err)
 		settings = nil
 	}
+	var idents []IdentityEndpoint
+	if ids := s.identities(); ids != nil {
+		idents = ids.ListIdentities()
+	}
+	// Retain only the live sessions needed by identity listings.
+	var primaries map[string]*session.Session
+	var ownPrimary string
+	if len(idents) != 0 {
+		primaries = make(map[string]*session.Session, len(idents))
+		for _, e := range idents {
+			if e.PrimarySession != "" {
+				primaries[e.PrimarySession] = nil
+				if requester != nil && requester.Host == self && requester.Agent == IdentityEndpointID(e.Slug) {
+					ownPrimary = e.PrimarySession
+				}
+			}
+		}
+	}
+	isRequester := func(agent string) bool {
+		return requester != nil && requester.Host == self && requester.Agent == agent
+	}
+	canMessage := func(to string) bool {
+		if requester == nil {
+			return false
+		}
+		link, err := s.st.AgentMsgLink(requester.Host, requester.Agent, to)
+		return err == nil && link != nil && !link.Paused
+	}
 	entries := []DirectoryEntry{}
 	names := s.hostNames()
 	for _, sess := range s.opts.Sessions.List() {
+		if _, ok := primaries[sess.ID]; ok {
+			primaries[sess.ID] = sess
+		}
 		cfg, hasCfg := settings[sess.ID]
 		// Subagent sessions cannot be prompted yet, so they take no messages.
 		if (hasCfg && !cfg.Listed) || sess.Spec.Subagent != nil {
 			continue
 		}
-		if requester != nil && requester.Host == self && requester.Agent == sess.ID {
+		if isRequester(sess.ID) || sess.ID == ownPrimary {
 			continue
 		}
 		name := sess.DisplayName()
@@ -57,12 +89,31 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 			Ref: refFor(names, addr), Address: addr, HostName: s.opts.LocalName,
 			Agent: sess.Spec.Agent, Repo: repoOf(sess), CWD: s.opts.Sessions.CWD(sess.ID), Card: card, Status: string(sess.Status()),
 		}
-		if requester != nil {
-			if link, err := s.st.AgentMsgLink(requester.Host, requester.Agent, sess.ID); err == nil && link != nil && !link.Paused {
-				entry.CanMessage = true
-			}
+		if matchesQuery(entry, query) {
+			entry.CanMessage = canMessage(sess.ID)
+			entries = append(entries, entry)
+		}
+	}
+	for _, e := range idents {
+		if e.Status != "active" && e.Status != "paused" {
+			continue
+		}
+		ep := IdentityEndpointID(e.Slug)
+		if isRequester(ep) {
+			continue
+		}
+		addr := Address{Host: self, Agent: ep, Name: firstNonEmpty(e.Name, e.Slug)}
+		entry := DirectoryEntry{
+			Ref: refFor(names, addr), Address: addr, HostName: s.opts.LocalName,
+			Card: e.Card, Status: "idle",
+		}
+		if e.Status == "paused" {
+			entry.Status = "paused"
+		} else if p := primaries[e.PrimarySession]; p != nil {
+			entry.Agent, entry.Repo, entry.CWD, entry.Status = p.Spec.Agent, repoOf(p), s.opts.Sessions.CWD(p.ID), string(p.Status())
 		}
 		if matchesQuery(entry, query) {
+			entry.CanMessage = canMessage(ep)
 			entries = append(entries, entry)
 		}
 	}
@@ -214,18 +265,19 @@ func (s *Service) fetchDirectory(ctx context.Context, hostID, hostName string, r
 
 // resolve turns an agent-supplied recipient string into an Address.
 //
-// The canonical form is "@agent:<host>/<agent>" (see Ref; the "@" is optional
-// and matching is case-insensitive): <host> is a reachable host's display name
-// or node ID, <agent> an agent's display name or session ID on that host. The
-// older "<host>~<agent>", "@name", "name" and "name@<host-id-or-name>" forms
-// are still accepted.
+// The canonical forms are "@session:<host>/<agent>" and
+// "@identity:<host>/<slug>" (see Ref; the "@" is optional and matching is
+// case-insensitive): <host> is a reachable host's display name or node ID,
+// <agent> an agent's display name or session ID on that host, <slug> an
+// identity's slug. The older "<host>~<agent>", "@name",
+// "name" and "name@<host-id-or-name>" forms are still accepted.
 func (s *Service) resolve(ctx context.Context, sess *session.Session, to string) (Address, error) {
 	to = strings.TrimSpace(to)
 	if to == "" {
 		return Address{}, &Rejection{Code: ErrInvalid, Message: "to is required"}
 	}
-	if hostSel, agentSel, ok := parseRef(to); ok {
-		return s.resolveRef(ctx, sess, to, hostSel, agentSel)
+	if kind, hostSel, agentSel, ok := parseRef(to); ok {
+		return s.resolveRef(ctx, sess, kind, to, hostSel, agentSel)
 	}
 	if addr, ok := ParseAddress(to); ok {
 		return addr, nil
@@ -233,7 +285,7 @@ func (s *Service) resolve(ctx context.Context, sess *session.Session, to string)
 	name, hostSel, _ := strings.Cut(strings.TrimPrefix(to, "@"), "@")
 	name, hostSel = strings.TrimSpace(name), strings.TrimSpace(hostSel)
 	if name == "" {
-		return Address{}, &Rejection{Code: ErrInvalid, Message: "to must be an agent reference like @agent:<host>/<agent> (see messages_directory)"}
+		return Address{}, &Rejection{Code: ErrInvalid, Message: "to must be an agent reference like @session:<host>/<agent> (see messages_directory)"}
 	}
 	entries, err := s.Directory(ctx, sess.ID, "")
 	if err != nil {
@@ -258,10 +310,12 @@ func (s *Service) resolve(ctx context.Context, sess *session.Session, to string)
 	return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is ambiguous; use one of: %s", to, candidateRefs(s.hostNames(), matches))}
 }
 
-// resolveRef resolves "@agent:<host>/<agent>".
-func (s *Service) resolveRef(ctx context.Context, sess *session.Session, raw, hostSel, agentSel string) (Address, error) {
+// resolveRef resolves "@session:<host>/<agent>" or "@identity:<host>/<slug>"
+// against the directory: a session reference names only sessions, an
+// identity reference only identities.
+func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind refKind, raw, hostSel, agentSel string) (Address, error) {
 	if hostSel == "" || agentSel == "" {
-		return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is not an agent reference; use @agent:<host>/<agent> from messages_directory", raw)}
+		return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is not an agent reference; use @session:<host>/<agent> or @identity:<host>/<slug> from messages_directory", raw)}
 	}
 	names := s.hostNames()
 	hostID, err := matchHost(names, hostSel)
@@ -275,14 +329,18 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, raw, ho
 	if err != nil {
 		return Address{}, err
 	}
+	wantID := agentSel
+	if kind == refIdentity {
+		wantID = identityAgentPrefix + agentSel
+	}
 	var byID, byName []DirectoryEntry
 	for _, e := range entries {
-		if e.Address.Host != hostID {
+		if _, isIdentity := identitySlug(e.Address.Agent); e.Address.Host != hostID || isIdentity != (kind == refIdentity) {
 			continue
 		}
-		if strings.EqualFold(e.Address.Agent, agentSel) {
+		if strings.EqualFold(e.Address.Agent, wantID) {
 			byID = append(byID, e)
-		} else if strings.EqualFold(e.Address.Name, agentSel) {
+		} else if kind == refSession && strings.EqualFold(e.Address.Name, agentSel) {
 			byName = append(byName, e)
 		}
 	}
@@ -292,6 +350,9 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, raw, ho
 	}
 	switch len(matches) {
 	case 0:
+		if kind == refIdentity {
+			return Address{}, &Rejection{Code: ErrRecipientGone, Message: fmt.Sprintf("no listed identity %q on host %q; use messages_directory to find identities", agentSel, hostSel)}
+		}
 		return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("no listed agent %q on host %q; use messages_directory to find agents", agentSel, hostSel)}
 	case 1:
 		return matches[0].Address, nil

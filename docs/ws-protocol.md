@@ -208,6 +208,13 @@ shell shown in the Terminal tab. `shell_open` lazily starts `$SHELL` in the agen
 and only resizes when it is already running. Output and exit are durable `shell_pty` and
 `shell_exit` events, separate from the agent CLI's `raw_pty` stream.
 
+`auth_terminal` runs one of the agent's ACP terminal sign-in methods in that same Terminal
+tab, replacing any running shell. The client sends only the `methodId` from an
+`authRequired` error event; the daemon resolves the command itself (the agent's launch
+command plus the method's `args` and `env`), so a client never supplies argv or env. When
+the command exits 0 the agent process is stopped, and the next prompt relaunches it with
+the new credentials.
+
 ### `spawn_agent` / `close_agent` (Phase 2: real workspaces)
 
 `spawn_agent`'s `workspace.kind:'worktree'` provisions a real `git worktree` (by default a
@@ -255,7 +262,91 @@ parent session"). See `docs/subagents.md`.
 WorkspaceManager errors are conventionally prefixed `"<code>: <detail>"` so a client can
 `error.split(':')[0]` to branch on the reason. Codes in use: `no_such_dir`, `dirty_worktree`, `worktree_exists`,
 `ref_not_found`, `invalid_branch`, `branch_exists`, `branch_missing`, and
-`branch_checked_out`.
+`branch_checked_out`. Cleanup adds `work_at_risk`, `loss_changed`, `in_use`,
+`unmanaged_worktree`, and `unknown_worktree`.
+
+### `list_cleanup` / `cleanup_disk_usage` / `cleanup_action` (stale session and worktree cleanup)
+
+`{ t:'list_cleanup', idleHours? }` (default 24) replies `{ t:'cleanup_list', report }` or
+`{ t:'cleanup_list', error }`. `report.items` lists, oldest activity first:
+- `kind:'session'`: open, top-level sessions whose last activity event (prompts, agent
+  output, tool calls; not status or config re-emitted on restore) is older than the threshold.
+- `kind:'worktree'`: registered git worktrees of repositories some session used, under the
+  managed worktree root, that no open session occupies. `sessions` names the closed sessions
+  that last used one; `missing` marks a registered worktree whose directory is gone.
+
+Each item carries `lastActivity`, `managed`, and, for an existing directory, `git`: `branch`,
+`targetRef`, `ahead`/`behind`, `merged`, `unpushed`/`unpushedCount` (commits on no remote),
+`atRisk`/`atRiskCount` (neither merged into `targetRef` nor on any remote), `uncommitted`
+(porcelain lines), `submodules`, and `lossDigest`, set only when deletion would lose work.
+`inUse` explains why an item cannot be acted on now: a running turn, a pending approval,
+queued prompts, a scheduled rate-limit auto-continue, or a running subagent. `cohabitants` names other open
+sessions in the same directory. Disk usage is not part of the listing; the UI requests it
+per path with `{ t:'cleanup_disk_usage', path }` → `{ t:'cleanup_disk_usage', path, usage:{bytes,files,measuredAt} }`
+(cached ten minutes; at most two walks run at once).
+
+`{ t:'cleanup_action', action:'archive'|'delete', sessionId? | path?, acceptLoss? }` acks.
+`archive` closes a session and keeps its worktree. `delete` closes the session (when given
+one) and removes its managed worktree, always keeping the branch; a missing worktree is
+pruned instead. A delete that would lose work is refused with `work_at_risk` unless
+`acceptLoss` equals the item's current `lossDigest`; a stale digest is refused with
+`loss_changed`, so a confirmation never approves work that appeared after it was shown.
+With a `hostId`, all three are forwarded to that host.
+
+### Standing identities
+
+All identity requests take `corrId` and optional `hostId`. A host-qualified
+request is forwarded to that daemon. The read requests require federation
+`view` access; the mutations require the same access as spawning a session.
+Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
+`{t:'ack', corrId, ok:false, error}`.
+
+| Request `t` | Fields (besides `corrId`, `hostId`) | Result |
+|---|---|---|
+| `list_identities` | — | `identities` roster |
+| `identity_create` | `slug`, `name`, `charter`, optional `card`, `home`, `workspaces`, `defaultRepo`, `profile`, `permissionMode`, `sessionPolicy`, `memory` | Ack |
+| `identity_register` | `home` (absolute directory from `available`) | Ack |
+| `identity_action` | `slug`, `action`: `pause`, `resume`, `new_session`, `reset_memory`, `archive`, or `delete` | Ack |
+| `identity_files` | `slug` | `{t:'identity_files', slug, identityMd, memoryMd}` |
+| `identity_update` | `slug`, `identityMd?`, `memoryMd?` | Ack |
+| `identity_history` | `slug` | `{t:'identity_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |
+| `identity_revert` | `slug`, `sha` | Ack |
+| `identity_promote` | `sessionId` | Ack after prompting the session to draft a proposal |
+| `identity_proposal_resolve` | `id`, `approve`, `identityMd?`, `memoryMd?` | Ack |
+
+An `identities` roster has `identities`, `available`, and `proposals` arrays.
+The daemon also broadcasts the roster without `corrId` when it changes.
+`inboxPending` counts accepted messages not yet processed, including in-flight work;
+`inboxFailed` counts messages that could not be processed. An omitted count is zero.
+
+```ts
+interface IdentityView {
+  slug: string; name: string; card?: string; status: 'active' | 'paused' | 'archived';
+  home: string; homeRepo: string; ref: string; profile?: string; permissionMode?: string;
+  workspaces: string[]; defaultRepo?: string; sessionPolicy: 'per-wake' | 'daily' | 'persistent';
+  primarySessionId?: string; sessionIds: string[]; lastActivity?: string;
+  linkCount: number; memoryBytes: number; memoryLimit: number; createdAt: string; error?: string;
+  inboxPending?: number; inboxFailed?: number;
+}
+interface AvailableIdentity {
+  slug: string; name: string; card?: string; home: string; homeRepo: string; error?: string;
+}
+interface IdentityProposal {
+  id: string; proposerSessionId: string; proposerName: string; promote: boolean;
+  slug: string; home: string; identityMd: string; memoryMd: string; createdAt: string;
+}
+```
+
+Timestamps are RFC 3339. A create or proposal `home` is a repo path; omitted
+or empty selects home-base. A declared `identity.md` appears as available,
+not active, until registered. Archived identities are not in the registered
+roster; re-register their existing home to reactivate them. `new_session`
+waits for the old primary to finish, gives it a bounded memory flush turn,
+and replaces it without removing its worktree. Edits apply to the next
+session; `MEMORY.md` is capped at 12,288 bytes. Revert commits a restoration
+of the home to its state before `sha`, without reverting other repo paths.
+Approving a promotion attaches the proposer session as the identity's
+primary. Only browser operators can approve or deny proposals.
 
 ### `fork_session` (conversation forks and message edits)
 
@@ -324,6 +415,17 @@ interface SessionSummary {
     canCancel: boolean;           // accepts interrupt on this child
     canSendToParent: boolean;     // accepts subagent_send_to_parent (omp)
   };
+  // Managed ACP builds only (absent for custom launches and subagents): the version the
+  // session is pinned to against the one a new session would get. Read from config.yml and
+  // the lockfile, never npm. `restart_harness` moves an outdated session onto `current`;
+  // `updatesOnWake` means it will move by itself when its harness next starts.
+  build?: {
+    pinned: string;               // "unpinned" for a managed launch that predates pinning
+    current?: string;             // omitted when unknowable without querying npm
+    currentInstalled?: boolean;   // false: moving onto current builds/installs it first
+    outdated?: boolean;
+    updatesOnWake?: boolean;
+  };
 }
 ```
 
@@ -388,9 +490,10 @@ type ClientMsg =
   | { t: 'set_mode'; sessionId: string; modeId: string }                 // ACP session/set_mode
   | { t: 'set_config_option'; sessionId: string; configId: string; value: string | boolean }
   | { t: 'spawn_agent'; spec: SpawnSpec }                               // see spawn-and-workspaces.md
-  | { t: 'repo_agent_targets'; hostId?: string }                         // → { t:'repo_agent_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@repo-agent:` reference may name (agent-messaging.md)
-  | { t: 'spawn_repo_agent'; repo: string; profile?: string; name?: string } // spawn for an `@repo-agent:` reference by slug → { t:'repo_agent_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
+  | { t: 'new_repo_session_targets'; hostId?: string }                         // → { t:'new_repo_session_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@new-repo-session:` reference may name (agent-messaging.md)
+  | { t: 'spawn_new_repo_session'; repo: string; profile?: string; name?: string } // spawn for an `@new-repo-session:` reference by slug → { t:'new_repo_session_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
   | { t: 'rename_agent'; sessionId: string; name: string }                // display name only; stable id/worktree unchanged
+  | { t: 'generate_agent_name'; sessionId: string }                     // rename to an auto-title model slug of the latest prompt; acked once applied (may take minutes on a cold local model)
   | { t: 'reorder_session'; sessionId: string; targetSessionId: string; after: boolean } // move within the owning host's rail order; `agents` arrays are sent in that order, new sessions first
   | { t: 'get_spawn_options'; agent: string; profile?: string; acpArgs?: string[]; cwd: string }
   | { t: 'close_agent'; sessionId: string; force?: boolean }             // teardown: keep branch, drop checkout
@@ -424,6 +527,7 @@ type ClientMsg =
   | { t: 'enter_terminal'; sessionId: string; interrupt?: boolean }
   | { t: 'leave_terminal'; sessionId: string }
   | { t: 'shell_open'; sessionId: string; cols: number; rows: number }
+  | { t: 'auth_terminal'; sessionId: string; methodId: string; cols: number; rows: number }
   | { t: 'shell_input'; sessionId: string; bytesB64: string }
   | { t: 'shell_resize'; sessionId: string; cols: number; rows: number }
   | { t: 'shell_close'; sessionId: string }
@@ -500,6 +604,8 @@ type ServerMsg =
 //   { kind:'raw_pty', dataB64: string }   // agent CLI / native PTY agent
 //   { kind:'shell_pty', dataB64: string } // independent user worktree shell
 //   { kind:'shell_exit', message: string }
+//   { kind:'error', message: string, authRequired?: true,                 // ACP auth_required (-32000)
+//     authMethods?: { id: string, name: string, description?: string }[] } // terminal sign-in methods
 //   { kind:'handoff_received', sourceSessionId: string, cutoffSeq: number,
 //     mode: 'full'|'brief', rendererVersion: number, sourceWasActive: boolean,
 //     delegations: { completed: number, failed: number, running: number, unresolved: number } }
@@ -627,9 +733,12 @@ it causes. `SessionSummary` gains `waitingOn?: { requestId, to: Address, since, 
 and `openAsks?: number`; both are omitted when empty. It also gains `unlisted?: true`, present
 only when the agent is hidden from the messaging directory (`set_agent_listed` with
 `listed: false`); toggling it re-broadcasts agent summaries, so UIs can offer only
-directory-listed agents as `@agent:<host>/<agent>` references.
+directory-listed agents as `@session:<host>/<agent>` references. `linkedFrom?: { from: Address,
+paused?: true }[]` lists the links granted to the session (each sender allowed to message it);
+any link change re-broadcasts agent summaries, and federation relays them, so the UI can draw
+link groups across hosts.
 
-A directory entry's `ref` is the canonical agent reference `@agent:<host>/<agent>` as the
+A directory entry's `ref` is the canonical agent reference `@session:<host>/<agent>` as the
 answering host names things. Host names are viewer-relative, so a browser composing a
 reference for an agent should format it itself from the host list it displays (see
 [agent-messaging.md](agent-messaging.md#address-and-agent-reference)); the daemon resolves

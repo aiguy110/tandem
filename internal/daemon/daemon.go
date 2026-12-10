@@ -28,6 +28,7 @@ import (
 	"github.com/aiguy110/tandem/internal/artifacts"
 	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/automation"
+	"github.com/aiguy110/tandem/internal/autotitle"
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/buildinfo"
 	"github.com/aiguy110/tandem/internal/bunruntime"
@@ -38,6 +39,9 @@ import (
 	"github.com/aiguy110/tandem/internal/homebase"
 	"github.com/aiguy110/tandem/internal/hostmetrics"
 	"github.com/aiguy110/tandem/internal/httpserver"
+	"github.com/aiguy110/tandem/internal/identity"
+	"github.com/aiguy110/tandem/internal/identitymcp"
+	"github.com/aiguy110/tandem/internal/inbox"
 	"github.com/aiguy110/tandem/internal/languagemodel"
 	"github.com/aiguy110/tandem/internal/mcpauth"
 	"github.com/aiguy110/tandem/internal/messaging"
@@ -269,6 +273,17 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return err
 	}
+	if titler := autoTitler(cfg, stdout); titler != nil {
+		if closer, ok := titler.Backend.(interface{ Close() }); ok {
+			defer closer.Close()
+		}
+		agents.SetTitler(titler, cfg.AutoTitle.RefreshAfterPrompts, func() {
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastAgents()
+			}
+		})
+		slog.Info("auto title enabled", "backend", cfg.AutoTitle.Backend, "refresh_after_prompts", cfg.AutoTitle.RefreshAfterPrompts)
+	}
 	boot.phase("registry_init")
 	browserInstances := browser.NewInstanceRequests(browser.InstanceRequestOptions{
 		Token: token, Service: agents,
@@ -428,6 +443,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// Agent messaging reads the registry and federation, and the registry
 	// reports back to it (summaries, session close), so the two are joined
 	// here.
+	identityChanged := make(chan struct{}, 1)
+	scheduleIdentityBroadcast := func() {
+		select {
+		case identityChanged <- struct{}{}:
+		default:
+		}
+	}
 	messagingService, err := messaging.New(messaging.Options{
 		Store: db, Sessions: agents, Federation: federationService, LocalName: federationName, Token: token,
 		OnSummaryChange: func() {
@@ -436,6 +458,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 		},
 		OnLinksChanged: func(sessionID string) {
+			if strings.HasPrefix(sessionID, "identity:") {
+				scheduleIdentityBroadcast()
+			}
 			if h := wsHandler.Load(); h != nil {
 				h.BroadcastAgentLinks(sessionID)
 			}
@@ -450,6 +475,39 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return fmt.Errorf("configure agent messaging: %w", err)
 	}
 	agents.SetMessaging(messagingService)
+	var restored <-chan struct{}
+	identityInbox := inbox.New(inbox.Options{
+		Store: db,
+		Consume: func(ctx context.Context, item store.IdentityInboxItem) (bool, error) {
+			select {
+			case <-ctx.Done():
+				return true, ctx.Err()
+			case <-restored:
+				return messagingService.ConsumeIdentityMessage(ctx, item)
+			}
+		},
+		OnChange: scheduleIdentityBroadcast,
+	})
+	messagingService.SetInboxWake(func() {
+		scheduleIdentityBroadcast()
+		identityInbox.Wake()
+	})
+	userHome, _ := os.UserHomeDir()
+	identityService := identity.New(identity.Options{
+		Store: db, Sessions: agents, HomeBaseDir: cfg.HomeBaseDir, UserHome: userHome,
+		ProjectRoots: cfg.ProjectRoots, DirScanDepth: cfg.DirScanDepth, Token: token,
+		HostID: messagingService.SelfID, Ref: messagingService.Ref, LinkRevoker: messagingService.RevokeIdentityLinks,
+		OnChange: func() {
+			scheduleIdentityBroadcast()
+			identityInbox.Wake()
+		},
+		OnSessionClosed: func(sessionID string) {
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastIdentitySessionClosed(sessionID)
+			}
+		},
+	})
+	messagingService.SetIdentities(identityService)
 	artifactRepo, err := artifacts.OpenRepo(filepath.Join(cfg.Home, "artifacts.git"))
 	if err != nil {
 		// Artifacts are optional: the rest of the daemon works without git.
@@ -508,8 +566,12 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	updateService := updater.NewService(updater.ServiceOptions{
 		Updater: updater.Options{CurrentVersion: buildinfo.Version, Log: stdout},
-		Home:    cfg.Home, Center: notificationCenter, Agents: agents, Log: stdout,
+		Home:    cfg.Home, Center: notificationCenter, Agents: agents, SetupAgent: cfg.SetupAgent, Log: stdout,
 		Restart: func() { deferred.Request() },
+		SessionOpen: func(id string) bool {
+			rec, err := db.Session(id)
+			return err == nil && rec != nil && rec.ClosedAt == nil
+		},
 	})
 	// A fork rebase is offered as an agent spawn rather than performed by the
 	// daemon: deciding between rebasing the fork and retiring it because the
@@ -537,7 +599,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return session.ID, nil
 	}
 	agentUpdateService := agentupdates.NewService(agentupdates.Options{Config: cfg, Center: notificationCenter, Log: stdout, SpawnRebase: spawnRebase, RebaseProfile: rebaseProfile,
-		RebaseStatePath: filepath.Join(cfg.Home, "acp-fork-rebases.json"),
+		ApplyDefaultForks: runtimeinstall.EnsureDefaultForks,
+		RebaseStatePath:   filepath.Join(cfg.Home, "acp-fork-rebases.json"),
 		SessionOpen: func(id string) bool {
 			rec, err := db.Session(id)
 			return err == nil && rec != nil && rec.ClosedAt == nil
@@ -549,6 +612,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		if strings.HasPrefix(r.URL.Path, artifacts.Path) {
 			artifactService.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, identitymcp.Path) {
+			identityService.ServeHTTP(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, messaging.Path) {
@@ -673,22 +740,41 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slog.Info("ACP fork rebase profile changed", "profile", stored)
 			agentUpdateService.RebaseProfileChanged()
 			return stored, nil
-		}, Federation: federationService, Messaging: messagingService, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
+		}, Federation: federationService, Messaging: messagingService, Identities: identityService, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	wsHandler.Store(handler)
 	defer handler.Close()
 	// Agents restore in the background so the UI is served immediately; a
 	// restoring agent is listed from its durable row and lookups wait for it.
 	// Browser re-attach needs the restored agents, so it follows the restore.
 	adoptedBrowsers := adoptBrowsers(db, driver, stdout)
-	restored, err := agents.StartRestore(ctx, func(string) { handler.BroadcastAgents() })
+	restored, err = agents.StartRestore(ctx, func(string) { scheduleIdentityBroadcast() })
 	if err != nil {
 		return fmt.Errorf("restore agents: %w", err)
 	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-identityChanged:
+				handler.BroadcastIdentities()
+				handler.BroadcastAgents()
+			}
+		}
+	}()
 	agents.StartIdleReaper(ctx, cfg.AgentIdleTimeout)
 	// Link approvals pending at the last shutdown are re-raised against the
 	// restored sessions; timeouts and the outbox resume from the store.
 	messagingService.Start(ctx)
 	defer messagingService.Close()
+	inboxCtx, stopInbox := context.WithCancel(ctx)
+	defer func() {
+		stopInbox()
+		identityInbox.Wait()
+	}()
+	if err := identityInbox.Start(inboxCtx); err != nil {
+		return fmt.Errorf("start identity inbox: %w", err)
+	}
 	takeoverReconcile.events = db.EventsOfKinds
 	takeoverReconcile.live = func(id, reqID string) bool {
 		// A takeover blocks its tool call, which blocks the turn. Once the turn
@@ -1606,4 +1692,26 @@ func warnLowInotifyLimit(path string) {
 	slog.Warn("inotify instance limit is low; agents may fail to watch files with EMFILE",
 		"max_user_instances", limit, "recommended", minInotifyInstances,
 		"fix", "echo 'fs.inotify.max_user_instances = 1024' | sudo tee /etc/sysctl.d/60-tandem-inotify.conf && sudo sysctl --system")
+}
+
+// autoTitler builds the configured session-title backend, or nil when auto
+// titles are off or misconfigured (a bad backend must not stop the daemon).
+func autoTitler(cfg config.Config, log io.Writer) *autotitle.Service {
+	if !cfg.AutoTitle.Enabled {
+		return nil
+	}
+	switch cfg.AutoTitle.Backend {
+	case config.AutoTitleLocal:
+		return &autotitle.Service{Backend: autotitle.NewLocal(cfg, log)}
+	case config.AutoTitleLanguageModel:
+		model, err := languagemodel.New(cfg.LanguageModel)
+		if err != nil {
+			slog.Warn("auto title disabled: language model unavailable", "error", err)
+			return nil
+		}
+		return &autotitle.Service{Backend: model}
+	default:
+		slog.Warn("auto title disabled: unknown backend", "backend", cfg.AutoTitle.Backend)
+		return nil
+	}
 }

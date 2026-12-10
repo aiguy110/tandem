@@ -32,7 +32,7 @@ func TestLocalAskReplyRoundTrip(t *testing.T) {
 	}
 	eventually(t, "bob to receive the ask", func() bool { return len(bobAd.promptTexts()) == 1 })
 	prompt := bobAd.promptTexts()[0]
-	for _, want := range []string{`kind="ask"`, `request-id="` + res.RequestID + `"`, `from="@agent:hostA/alice"`, `from-address="hostA~alice"`, "what is 6x7?", "untrusted", "messages_send"} {
+	for _, want := range []string{`kind="ask"`, `request-id="` + res.RequestID + `"`, `from="@session:hostA/alice"`, `from-address="hostA~alice"`, "what is 6x7?", "untrusted", "messages_send"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
@@ -640,7 +640,7 @@ func TestCrossHostAskReplyAndSameHostBypassesFederation(t *testing.T) {
 // federation) can't be resolved by reference, but messages_send to it still
 // answers its open ask, by ID-style address and by the canonical reference.
 func TestAnswerToAskerOnUnlistedHost(t *testing.T) {
-	for _, to := range []string{"hostA~alice", "@agent:hostA/alice"} {
+	for _, to := range []string{"hostA~alice", "@session:hostA/alice"} {
 		t.Run(to, func(t *testing.T) {
 			net := newNet()
 			a := newTestHost(t, "hostA", hostOpts{net: net})
@@ -655,7 +655,7 @@ func TestAnswerToAskerOnUnlistedHost(t *testing.T) {
 				t.Fatal(err)
 			}
 			eventually(t, "bob to receive", func() bool { return len(bobAd.promptTexts()) == 1 })
-			if _, err := b.svc.resolve(ctx, b.svc.opts.Sessions.Get("bob"), "@agent:hostA/alice"); err == nil {
+			if _, err := b.svc.resolve(ctx, b.svc.opts.Sessions.Get("bob"), "@session:hostA/alice"); err == nil {
 				t.Fatal("hostA should not be resolvable from hostB")
 			}
 			res, err := b.svc.SendMessage(ctx, "bob", to, "answer", ask.ThreadID, true, 0)
@@ -732,7 +732,7 @@ func TestLinkRequestApprovalAndDenial(t *testing.T) {
 		approval = pending[0].ReqID
 		return true
 	})
-	if got := bob.PendingApprovals(); len(got) != 1 || !strings.Contains(got[0].Title, "@agent:HOSTA/alice") || !strings.Contains(got[0].Title, "need to coordinate migrations") {
+	if got := bob.PendingApprovals(); len(got) != 1 || !strings.Contains(got[0].Title, "@session:HOSTA/alice") || !strings.Contains(got[0].Title, "need to coordinate migrations") {
 		t.Fatalf("approvals = %+v", got)
 	}
 	// Until approved, messaging is still denied.
@@ -891,7 +891,7 @@ func TestDirectoryListingCardsAndNameResolution(t *testing.T) {
 
 	// A bare name shared by two agents is ambiguous and lists candidates.
 	_, err = a.svc.Send(ctx, "alice", "worker", "hi", "")
-	if rejectionCode(err) != ErrInvalid || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "@agent:hostA/worker") || !strings.Contains(err.Error(), "@agent:HOSTB/worker") {
+	if rejectionCode(err) != ErrInvalid || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "@session:hostA/worker") || !strings.Contains(err.Error(), "@session:HOSTB/worker") {
 		t.Fatalf("ambiguous: %v", err)
 	}
 	// name@host picks one; the host may be given by ID or display name.
@@ -963,11 +963,17 @@ func TestLinksCRUDAndBroadcast(t *testing.T) {
 	if len(h.linkChanges) != 2 {
 		t.Fatalf("OnLinksChanged calls = %v", h.linkChanges)
 	}
+	if peers := h.svc.LinkedFrom("bob"); len(peers) != 1 || !peers[0].From.Same(from) || !peers[0].Paused {
+		t.Fatalf("LinkedFrom = %+v", peers)
+	}
 	if err := h.svc.DeleteLink("bob", from); err != nil {
 		t.Fatal(err)
 	}
 	if view, _ := h.svc.Links("bob"); len(view.Links) != 0 {
 		t.Fatalf("links after delete = %+v", view)
+	}
+	if peers := h.svc.LinkedFrom("bob"); len(peers) != 0 {
+		t.Fatalf("LinkedFrom after delete = %+v", peers)
 	}
 	if _, err := h.svc.Links("nobody"); err == nil {
 		t.Fatal("links for an unknown session")

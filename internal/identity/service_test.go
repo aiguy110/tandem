@@ -1,0 +1,569 @@
+package identity
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/registry"
+	"github.com/aiguy110/tandem/internal/session"
+	"github.com/aiguy110/tandem/internal/store"
+)
+
+func TestManifestRoundTrip(t *testing.T) {
+	raw := "---\nname: Release lead\ncard: Ships safely\nprofile: release\npermissionMode: ask\nworkspaces: [~/src/x, /external/y]\ndefaultRepo: ~/src/x\nsession: daily\nquietHours: '22:00-06:00'\nwake: {messages: true}\n---\n\n# Charter\n\nUse the release checklist.\n"
+	m, err := Parse("release", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.QuietHours != "22:00-06:00" || m.PermissionMode != "ask" || m.Wake["messages"] != true || m.Charter != "\n# Charter\n\nUse the release checklist.\n" {
+		t.Fatalf("manifest = %#v", m)
+	}
+	text, err := Render(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := Parse("release", text)
+	if err != nil || !reflect.DeepEqual(m, again) {
+		t.Fatalf("round trip = %#v, %v", again, err)
+	}
+	for _, bad := range []string{"---\nunknownField: typo\n---\n", "---\nsession: weekly\n---\n", "name: no frontmatter\n"} {
+		if _, err := Parse("release", bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	defaults, err := Parse("release", "---\n---\nCharter")
+	if err != nil || defaults.Name != "release" || defaults.Session != persistent {
+		t.Fatalf("defaults = %#v %v", defaults, err)
+	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := git(t.Context(), dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSuffix(out, "\n")
+}
+
+func tempRepo(t *testing.T, path string) string {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, path, "init", "--quiet")
+	runGit(t, path, "config", "core.hooksPath", filepath.Join(path, ".git", "hooks"))
+	runGit(t, path, "config", "commit.gpgsign", "false")
+	write(t, filepath.Join(path, "README.md"), "outside\n")
+	runGit(t, path, "add", "README.md")
+	runGit(t, path, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "initial")
+	canon, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return canon
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type fakeSessions struct {
+	mu              sync.Mutex
+	live            map[string]*session.Session
+	db              *store.Store
+	count           int
+	hook            func(string)
+	spawn           func(context.Context, registry.IdentitySpawn) error
+	get             func(string)
+	adapter         func() *testAdapter
+	deletedWorktree bool
+}
+
+func (f *fakeSessions) OnSessionClosed(cb func(string)) { f.hook = cb }
+
+func (f *fakeSessions) Get(id string) *session.Session {
+	f.mu.Lock()
+	s, seen := f.live[id], f.get
+	f.mu.Unlock()
+	if seen != nil {
+		seen(id)
+	}
+	return s
+}
+
+func (f *fakeSessions) List() []*session.Session {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]*session.Session, 0, len(f.live))
+	for _, s := range f.live {
+		out = append(out, s)
+	}
+	return out
+}
+
+func (f *fakeSessions) SessionIdentity(id string) *agentadapter.IdentitySpec {
+	row, err := f.db.Session(id)
+	if row == nil || err != nil {
+		return nil
+	}
+	var spec agentadapter.Spec
+	if json.Unmarshal(row.Spec, &spec) != nil {
+		return nil
+	}
+	return spec.Identity
+}
+
+func (f *fakeSessions) SpawnIdentity(ctx context.Context, req registry.IdentitySpawn) (*session.Session, error) {
+	if f.spawn != nil {
+		if err := f.spawn(ctx, req); err != nil {
+			return nil, err
+		}
+	}
+	f.mu.Lock()
+	f.count++
+	id := fmt.Sprintf("%s-%d", req.Identity.Slug, f.count)
+	f.mu.Unlock()
+	return f.open(id, agentadapter.Spec{Agent: "claude", Identity: &req.Identity}, f.adapter())
+}
+
+func (f *fakeSessions) open(id string, spec agentadapter.Spec, a *testAdapter) (*session.Session, error) {
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.db.UpsertSession(store.Session{ID: id, Name: id, Spec: raw, Status: "idle", CreatedAt: time.Now().UnixMilli()}); err != nil {
+		return nil, err
+	}
+	log, err := eventlog.New(id, f.db, 8)
+	if err != nil {
+		return nil, err
+	}
+	s, err := session.New(id, id, spec, a, log)
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	f.live[id] = s
+	f.mu.Unlock()
+	return s, nil
+}
+
+func (f *fakeSessions) Close(ctx context.Context, id string, _ bool, deleteWorktree bool, _ bool) (bool, error) {
+	f.mu.Lock()
+	s := f.live[id]
+	delete(f.live, id)
+	f.deletedWorktree = f.deletedWorktree || deleteWorktree
+	f.mu.Unlock()
+	if s == nil {
+		return false, nil
+	}
+	if err := s.Dispose(ctx); err != nil {
+		return false, err
+	}
+	if err := f.db.CloseSession(id); err != nil {
+		return false, err
+	}
+	f.hook(id)
+	return true, nil
+}
+
+type testAdapter struct {
+	events chan eventlog.Event
+	done   chan struct{}
+	prompt func(context.Context, string) (string, error)
+}
+
+func newAdapter() *testAdapter {
+	return &testAdapter{events: make(chan eventlog.Event), done: make(chan struct{})}
+}
+func (a *testAdapter) Capabilities() agentadapter.Capabilities {
+	return agentadapter.Capabilities{Structured: true}
+}
+func (a *testAdapter) Events() <-chan eventlog.Event { return a.events }
+func (a *testAdapter) Done() <-chan struct{}         { return a.done }
+func (a *testAdapter) Prompt(ctx context.Context, b []agentadapter.PromptBlock) (string, error) {
+	if a.prompt != nil {
+		return a.prompt(ctx, b[len(b)-1].Text)
+	}
+	return "end_turn", nil
+}
+func (a *testAdapter) RespondPermission(string, string) error { return nil }
+func (a *testAdapter) Interrupt() error                       { return nil }
+func (a *testAdapter) SendInput([]byte) error                 { return nil }
+func (a *testAdapter) Resize(uint16, uint16) error            { return nil }
+func (a *testAdapter) ExternalSessionID() string              { return "fake" }
+func (a *testAdapter) PID() int                               { return 0 }
+func (a *testAdapter) Close(context.Context) error            { close(a.done); return nil }
+
+func testService(t *testing.T) (*Service, *fakeSessions) {
+	t.Helper()
+	root := t.TempDir()
+	repo := tempRepo(t, filepath.Join(root, "home-base"))
+	db, err := store.Open(filepath.Join(root, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := &fakeSessions{db: db, live: make(map[string]*session.Session), adapter: newAdapter}
+	t.Cleanup(func() {
+		for _, agent := range fs.List() {
+			_ = agent.Dispose(context.Background())
+		}
+		_ = db.Close()
+	})
+	return New(Options{Store: db, Sessions: fs, HomeBaseDir: repo, UserHome: root, ProjectRoots: []string{root}, DirScanDepth: 2}), fs
+}
+
+func createRelease(t *testing.T, s *Service, policy, memory string) {
+	t.Helper()
+	if err := s.Create(t.Context(), CreateRequest{Slug: "release", Name: "Release lead", Charter: "Ship safely.", Memory: memory, SessionPolicy: policy}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIdentityMemoryCommitsOnlyItsOwnFilesAndReverts(t *testing.T) {
+	svc, _ := testService(t)
+	repo := svc.opts.HomeBaseDir
+	unrelated := filepath.Join(repo, "README.md")
+	write(t, unrelated, "staged outside change\n")
+	runGit(t, repo, "add", "README.md")
+	write(t, unrelated, "unstaged outside change\n")
+	createRelease(t, svc, persistent, "original fact\n")
+	agent, err := svc.WakePrimary(t.Context(), "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(agent.Spec.Identity.Context, "original fact") {
+		t.Fatalf("missing original snapshot: %s", agent.Spec.Identity.Context)
+	}
+	change := func(op, text, replacement string) {
+		t.Helper()
+		if _, err := svc.memory(t.Context(), agent.ID, op, text, replacement, "durable reason"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change("memory_add", "second fact", "")
+	change("memory_patch", "second fact", "revised fact")
+	change("memory_remove", "original fact\n\n", "")
+	before, err := svc.Files(t.Context(), "release")
+	if err != nil || before.MemoryMd != "revised fact\n" {
+		t.Fatalf("memory = %q, %v", before.MemoryMd, err)
+	}
+	if strings.Contains(agent.Spec.Identity.Context, "revised fact") {
+		t.Fatal("live session's snapshot changed")
+	}
+	if _, err := svc.memory(t.Context(), agent.ID, "memory_add", strings.Repeat("z", MemoryLimit), "", "oversize"); err == nil || !strings.Contains(err.Error(), before.MemoryMd) || !strings.Contains(err.Error(), "memory_patch or memory_remove") {
+		t.Fatalf("cap error = %v", err)
+	}
+	if subj := runGit(t, repo, "log", "-1", "--format=%s%n%b"); !strings.Contains(subj, "Session: "+agent.ID+"\nReason: durable reason") {
+		t.Fatalf("commit message = %q", subj)
+	}
+	history, err := svc.History(t.Context(), "release")
+	if err != nil || len(history) != 4 {
+		t.Fatalf("history = %v, %v", history, err)
+	}
+	if err := svc.Revert(t.Context(), "release", history[0].SHA); err != nil {
+		t.Fatal(err)
+	}
+	files, err := svc.Files(t.Context(), "release")
+	if err != nil || files.MemoryMd != "original fact\n\nrevised fact\n" {
+		t.Fatalf("reverted memory = %q, %v", files.MemoryMd, err)
+	}
+	if staged := runGit(t, repo, "diff", "--cached", "--name-only"); staged != "README.md" {
+		t.Fatalf("staged files = %q", staged)
+	}
+	if dirty := runGit(t, repo, "diff", "--name-only"); dirty != "README.md" {
+		t.Fatalf("dirty files = %q", dirty)
+	}
+	if committed := runGit(t, repo, "show", "HEAD:README.md"); committed != "outside" {
+		t.Fatalf("committed outside file = %q", committed)
+	}
+	if err := svc.Action(t.Context(), "release", "reset_memory"); err != nil {
+		t.Fatal(err)
+	}
+	files, err = svc.Files(t.Context(), "release")
+	if err != nil || files.MemoryMd != "" {
+		t.Fatalf("reset = %q, %v", files.MemoryMd, err)
+	}
+}
+
+func TestDiscoveryAndRegistrationAreSeparate(t *testing.T) {
+	svc, _ := testService(t)
+	project := tempRepo(t, filepath.Join(svc.opts.UserHome, "project"))
+	decl := makeHome(project, "release", false)
+	if err := os.MkdirAll(decl.dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(decl.dir, identityFile), "---\nname: Release lead\ncard: Ships safely\n---\nCharter\n")
+	list, err := svc.List(t.Context())
+	if err != nil || len(list.Identities) != 0 || len(list.Available) != 1 || list.Available[0].Home != decl.dir || list.Available[0].Name != "Release lead" {
+		t.Fatalf("discovery = %+v, %v", list, err)
+	}
+	if _, err := svc.WakePrimary(t.Context(), "release"); !errors.Is(err, messaging.ErrIdentityUnknown) {
+		t.Fatalf("unregistered wake = %v", err)
+	}
+	if err := svc.Register(t.Context(), decl.dir); err != nil {
+		t.Fatal(err)
+	}
+	list, err = svc.List(t.Context())
+	if err != nil || len(list.Available) != 0 || len(list.Identities) != 1 || list.Identities[0].Card != "Ships safely" {
+		t.Fatalf("registered roster = %+v, %v", list, err)
+	}
+	if err := svc.Action(t.Context(), "release", "pause"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.WakePrimary(t.Context(), "release"); !errors.Is(err, messaging.ErrIdentityPaused) {
+		t.Fatalf("paused wake = %v", err)
+	}
+	if err := svc.Action(t.Context(), "release", "archive"); err != nil {
+		t.Fatal(err)
+	}
+	if ids := svc.ListIdentities(); len(ids) != 0 {
+		t.Fatalf("archived identities visible: %v", ids)
+	}
+	if err := svc.Register(t.Context(), decl.dir); err != nil {
+		t.Fatal(err)
+	}
+	if ids := svc.ListIdentities(); len(ids) != 1 || ids[0].Status != active {
+		t.Fatalf("re-registered identities: %v", ids)
+	}
+}
+
+func TestCreateAndDeleteCanRetryAfterCommitFailure(t *testing.T) {
+	svc, sessions := testService(t)
+	repo := svc.opts.HomeBaseDir
+	hook := filepath.Join(repo, ".git", "hooks", "pre-commit")
+	req := CreateRequest{Slug: "release", Charter: "Release it."}
+	write(t, hook, "#!/bin/sh\nexit 1\n")
+	if err := svc.Create(t.Context(), req); err == nil {
+		t.Fatal("hook did not reject create")
+	}
+	if state := runGit(t, repo, "status", "--porcelain"); state != "" {
+		t.Fatalf("failed create left changes: %q", state)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Create(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	agent, err := svc.WakePrimary(t.Context(), "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, hook, "#!/bin/sh\nexit 1\n")
+	if err := svc.Action(t.Context(), "release", "delete"); err == nil {
+		t.Fatal("hook did not reject delete")
+	}
+	if row, err := svc.opts.Store.Identity("release"); err != nil || row == nil || row.Status != archived {
+		t.Fatalf("failed delete registration = %+v, %v", row, err)
+	}
+	if sessions.Get(agent.ID) != nil || sessions.deletedWorktree {
+		t.Fatal("archive must close the primary, keeping its worktree")
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Action(t.Context(), "release", "delete"); err != nil {
+		t.Fatal(err)
+	}
+	if state := runGit(t, repo, "status", "--porcelain"); state != "" {
+		t.Fatalf("retried delete left changes: %q", state)
+	}
+	if paths := runGit(t, repo, "ls-tree", "-r", "--name-only", "HEAD", "--", "identities/release"); paths != "" {
+		t.Fatalf("files still committed: %q", paths)
+	}
+	if row, err := svc.opts.Store.Identity("release"); err != nil || row != nil {
+		t.Fatalf("deleted registration = %+v, %v", row, err)
+	}
+}
+
+func TestApprovePromoteAttachesSessionAndUsesEditedDraft(t *testing.T) {
+	svc, fs := testService(t)
+	proposer, err := fs.open("proposer", agentadapter.Spec{Agent: "claude"}, newAdapter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ProposalRequest{Slug: "release", IdentityMd: "---\nname: Draft\n---\nDraft charter", MemoryMd: "draft memory", Promote: true}
+	p, err := svc.Propose(t.Context(), proposer.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.memory(t.Context(), proposer.ID, "memory_add", "fact", "", "reason"); err == nil || err.Error() != "not an identity session" {
+		t.Fatalf("unapproved memory: %v", err)
+	}
+	charter := "---\nname: Release lead\n---\nApproved charter"
+	memory := "Approved memory\n"
+	if err := svc.Resolve(t.Context(), p.ProposalID, true, &charter, &memory); err != nil {
+		t.Fatal(err)
+	}
+	ident := fs.SessionIdentity(proposer.ID)
+	if ident == nil || !ident.Primary || ident.Context != "" || ident.Slug != "release" {
+		t.Fatalf("stored promotion spec = %+v", ident)
+	}
+	if got, err := svc.WakePrimary(t.Context(), "release"); err != nil || got != proposer {
+		t.Fatalf("wake of promoted session = %v, %v", got, err)
+	}
+	if f, err := svc.Files(t.Context(), "release"); err != nil || f.IdentityMd != charter || f.MemoryMd != memory {
+		t.Fatalf("files after approve = %+v, %v", f, err)
+	}
+	if _, err := svc.memory(t.Context(), proposer.ID, "memory_patch", "Approved", "Updated", "reason"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Close(t.Context(), proposer.ID, true, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if row, err := svc.opts.Store.Identity("release"); err != nil || row.PrimarySession != "" {
+		t.Fatalf("closed primary = %+v, %v", row, err)
+	}
+}
+
+func take[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for identity operation")
+		var zero T
+		return zero
+	}
+}
+
+func TestRotateWaitsForIdleThenAuditsFlushFailure(t *testing.T) {
+	svc, fs := testService(t)
+	createRelease(t, svc, persistent, "durable\n")
+	started := make(chan string, 2)
+	endBusy := make(chan struct{})
+	endFlush := make(chan struct{})
+	oldAdapter := newAdapter()
+	oldAdapter.prompt = func(ctx context.Context, text string) (string, error) {
+		started <- text
+		if text == flushPrompt {
+			select {
+			case <-endFlush:
+				return "", errors.New("flush harness failed")
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		select {
+		case <-endBusy:
+			return "end_turn", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	fs.adapter = func() *testAdapter { return oldAdapter }
+	old, err := svc.WakePrimary(t.Context(), "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.adapter = newAdapter
+	if _, err := old.EnqueuePrompt(t.Context(), []agentadapter.PromptBlock{{Type: "text", Text: "user turn"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := take(t, started); got != "user turn" {
+		t.Fatalf("first prompt = %q", got)
+	}
+	reachedOld := make(chan struct{}, 1)
+	fs.get = func(id string) {
+		if id == old.ID {
+			select {
+			case reachedOld <- struct{}{}:
+			default:
+			}
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- svc.Action(t.Context(), "release", "new_session") }()
+	take(t, reachedOld)
+	select {
+	case got := <-started:
+		t.Fatalf("flush started during user turn: %s", got)
+	default:
+	}
+	close(endBusy)
+	if got := take(t, started); got != flushPrompt {
+		t.Fatalf("flush prompt = %q", got)
+	}
+	row, err := svc.opts.Store.Identity("release")
+	if err != nil || row.PrimarySession != old.ID {
+		t.Fatalf("primary replaced during flush: %+v, %v", row, err)
+	}
+	close(endFlush)
+	if err := take(t, done); err != nil {
+		t.Fatal(err)
+	}
+	row, err = svc.opts.Store.Identity("release")
+	if err != nil || row.PrimarySession == old.ID || fs.Get(row.PrimarySession) == nil || fs.Get(old.ID) != nil {
+		t.Fatalf("replacement = %+v, %v", row, err)
+	}
+	audit, err := svc.opts.Store.IdentityAuditLog("release", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(audit) < 2 || audit[0].Action != "rotate" || audit[1].Action != "flush_failed" || audit[1].Actor != old.ID || !strings.Contains(audit[1].Detail, "flush harness failed") {
+		t.Fatalf("audit = %+v", audit)
+	}
+}
+
+type waitObserved struct {
+	context.Context
+	arrived chan struct{}
+}
+
+func (w waitObserved) Done() <-chan struct{} { close(w.arrived); return w.Context.Done() }
+
+func TestConcurrentWakesShareTheSameSpawn(t *testing.T) {
+	svc, fs := testService(t)
+	createRelease(t, svc, perWake, "")
+	spawning := make(chan struct{}, 2)
+	release := make(chan struct{})
+	fs.spawn = func(ctx context.Context, req registry.IdentitySpawn) error {
+		spawning <- struct{}{}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	type result struct {
+		s   *session.Session
+		err error
+	}
+	wake := func(ctx context.Context, out chan<- result) {
+		agent, err := svc.WakePrimary(ctx, "release")
+		out <- result{agent, err}
+	}
+	first, second := make(chan result, 1), make(chan result, 1)
+	go wake(t.Context(), first)
+	take(t, spawning)
+	arrived := make(chan struct{})
+	go wake(waitObserved{t.Context(), arrived}, second)
+	take(t, arrived)
+	close(release)
+	a, b := take(t, first), take(t, second)
+	if a.err != nil || b.err != nil || a.s == nil || a.s != b.s {
+		t.Fatalf("wakes = %+v, %+v", a, b)
+	}
+	if len(spawning) != 0 {
+		t.Fatal("concurrent wake started another spawn")
+	}
+}

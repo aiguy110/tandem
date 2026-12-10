@@ -1,22 +1,22 @@
-// `@repo-agent:<host>/<repo>[:<profile>][/<name>]` prompt references
+// `@new-repo-session:<host>/<repo>[:<profile>][/<name>]` prompt references
 // (docs/agent-messaging.md, "Spawning agents from a prompt"). The daemon
 // computes repository and profile slugs; the UI only completes them.
 
 import type { Profile } from './wire';
 
-export const REPO_AGENT_PREFIX = '@repo-agent:';
+export const NEW_REPO_SESSION_PREFIX = '@new-repo-session:';
 
 // The part of a reference typed so far, split at its separators. `profile`
 // is undefined until a ':' follows the repository, and `name` until a
 // second '/' does.
-export interface RepoAgentQuery {
+export interface NewRepoSessionQuery {
   host: string;
   repo?: string;
   profile?: string;
   name?: string;
 }
 
-export function parseRepoAgentQuery(query: string): RepoAgentQuery {
+export function parseNewRepoSessionQuery(query: string): NewRepoSessionQuery {
   const slash = query.indexOf('/');
   if (slash < 0) return { host: query };
   const host = query.slice(0, slash);

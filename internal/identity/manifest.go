@@ -1,0 +1,107 @@
+package identity
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	MemoryLimit = 12288
+	persistent  = "persistent"
+	daily       = "daily"
+	perWake     = "per-wake"
+)
+
+var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+
+func validateSlug(slug string) error {
+	if !slugPattern.MatchString(slug) {
+		return errors.New("identity slug must start with a lowercase letter or digit and contain at most 48 lowercase letters, digits, or hyphens")
+	}
+	return nil
+}
+
+type Manifest struct {
+	Name           string         `yaml:"name,omitempty"`
+	Card           string         `yaml:"card,omitempty"`
+	Profile        string         `yaml:"profile,omitempty"`
+	PermissionMode string         `yaml:"permissionMode,omitempty"`
+	Workspaces     []string       `yaml:"workspaces,omitempty"`
+	DefaultRepo    string         `yaml:"defaultRepo,omitempty"`
+	Session        string         `yaml:"session,omitempty"`
+	QuietHours     string         `yaml:"quietHours,omitempty"`
+	Wake           map[string]any `yaml:"wake,omitempty"`
+	Charter        string         `yaml:"-"`
+}
+
+func Parse(slug, text string) (Manifest, error) {
+	var m Manifest
+	line, rest, _ := strings.Cut(text, "\n")
+	if strings.TrimSuffix(line, "\r") != "---" {
+		return m, errors.New("identity.md must start with YAML frontmatter delimited by --- lines")
+	}
+	end := 0
+	for remaining := rest; ; {
+		line, next, more := strings.Cut(remaining, "\n")
+		if strings.TrimSuffix(line, "\r") == "---" {
+			m.Charter = next
+			break
+		}
+		if !more {
+			return m, errors.New("identity.md frontmatter is missing its closing --- line")
+		}
+		end += len(line) + 1
+		remaining = next
+	}
+	d := yaml.NewDecoder(strings.NewReader(rest[:end]))
+	d.KnownFields(true)
+	if err := d.Decode(&m); err != nil && !errors.Is(err, io.EOF) {
+		return m, fmt.Errorf("identity.md frontmatter: %w", err)
+	}
+	if m.Name == "" {
+		m.Name = slug
+	}
+	if m.Session == "" {
+		m.Session = persistent
+	}
+	switch m.Session {
+	case persistent, daily, perWake:
+	default:
+		return m, fmt.Errorf("unknown identity session policy %q", m.Session)
+	}
+	if strings.ContainsAny(m.Card, "\r\n") {
+		return m, errors.New("identity card must be one line")
+	}
+	return m, nil
+}
+
+func Render(m Manifest) (string, error) {
+	frontmatter, err := yaml.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	return "---\n" + string(frontmatter) + "---\n" + m.Charter, nil
+}
+
+func expandHome(path, home string) string {
+	if path == "~" {
+		return home
+	}
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		return filepath.Join(home, rest)
+	}
+	return path
+}
+
+func checkMemory(current, next string) error {
+	if len(next) <= MemoryLimit {
+		return nil
+	}
+	return fmt.Errorf("MEMORY.md would be %d bytes (limit %d). Consolidate with memory_patch or memory_remove first. Current MEMORY.md:\n\n%s", len(next), MemoryLimit, current)
+}

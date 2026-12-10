@@ -13,14 +13,16 @@ import { browserHub } from './terminal/browserHub';
 import { frontendVersion } from './version';
 import { loadAppearance, saveAppearance, type Appearance } from './appearance';
 import { loadSpawnCache, saveSpawnCache, type DirsStatus, type HostProfiles } from './spawnCache';
-import { controllableHosts, readableHosts, sessionRoute } from './messaging';
+import { controllableHosts, findAgentByAddress, readableHosts, sessionRoute } from './messaging';
 import type {
   SessionStatus,
   SessionSummary,
   SubagentInfo,
+  SessionBuild,
   AgentAddress,
   AgentCatalog,
   AgentLink,
+  AgentLinkPeer,
   AgentLinkInput,
   AgentWaitingOn,
   Annotation,
@@ -37,6 +39,14 @@ import type {
   BrowserSnapshot,
   Channel,
   ClosePreview,
+  CleanupDiskUsage,
+  CleanupReport,
+  AvailableIdentity,
+  IdentityAction,
+  IdentityCommit,
+  IdentityCreateInput,
+  IdentityProposal,
+  IdentityView,
   ClientMsg,
   GitRefInfo,
   AgentDistributions,
@@ -46,7 +56,7 @@ import type {
   GalleryArtifact,
   ArtifactRevisionInfo,
   Profile,
-  RepoAgentTargets,
+  NewRepoSessionTargets,
   RepoInfo,
   ResumableSession,
   ResumeCatalog,
@@ -160,6 +170,16 @@ function turnNotificationSeverity(prev: SessionStatus, next: SessionStatus): Not
   return null;
 }
 
+// Why a session's build is outdated and how it moves onto the current one.
+export function buildExplanation(build: SessionBuild): string {
+  const current = build.current || 'the current build';
+  const move = build.updatesOnWake
+    ? `It moves to ${current} by itself when its harness next starts; restart the harness to move now.`
+    : `Restart the harness to move it to ${current} (this interrupts a running turn).`;
+  const install = build.currentInstalled ? '' : ' That build is not installed yet, so moving to it builds or installs it first.';
+  return `Running ${build.pinned}; new sessions get ${current}. ${move}${install}`;
+}
+
 // Aggregate notification state for one agent's tab badge: the count of items
 // living under it (unread turns + pending approvals + browser takeovers) and
 // the highest severity among them, so the badge can be colored red > yellow >
@@ -194,6 +214,10 @@ export interface PendingSpawn {
 export interface SessionView {
   id: string;
   name: string;
+  // How the name was chosen: "" generated, "fixed", "model" (auto title), "user".
+  nameSource?: string;
+  // A fresh auto title offered in place of a drifted model-chosen name.
+  nameSuggestion?: string;
   agent?: string;
   hostId?: string;
   hostName?: string;
@@ -267,10 +291,13 @@ export interface SessionView {
   waitingOn: AgentWaitingOn[];
   openAsks: number;
   unlisted?: boolean;
+  linkedFrom?: AgentLinkPeer[];
   // Subagent child sessions: the immediate parent's session ID and the
   // child's ACP state. Children render nested under the parent in the rail.
   parentId?: string;
   subagent?: SubagentInfo;
+  // Managed ACP build pinned vs current (daemon summary); absent when unmanaged.
+  build?: SessionBuild;
   // The agent's slash-command menu (ACP available_commands_update), for the
   // fuzzy-find popup in PromptBar. Empty for pty sessions / until first reported.
   commands: SlashCommand[];
@@ -328,7 +355,25 @@ export interface DraftAttachment {
   error?: string;
 }
 
-export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts';
+export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
+  | 'identity-new' | 'identity-files' | 'identity-history' | 'identity-proposal';
+
+// One host's standing identities as last listed or broadcast by it.
+export interface HostIdentities {
+  identities: IdentityView[];
+  available: AvailableIdentity[];
+  proposals: IdentityProposal[];
+  error?: string;
+}
+
+// What an identity modal acts on: an identity (slug) or a proposal (id), on a host.
+export interface IdentityTarget {
+  hostId: string;
+  slug?: string;
+  proposalId?: string;
+  // The file the files modal opens on.
+  file?: 'identity' | 'memory';
+}
 
 export interface AckResult {
   recoveryId?: string;
@@ -423,6 +468,10 @@ export interface StoreState {
   // default (expanded only while the parent or one of its subagents is
   // focused). Persisted in localStorage like the rail's collapsed hosts.
   subagentFolds: Record<string, boolean>;
+  // Recently delivered agent messages between rail sessions, newest last, so
+  // the rail can pulse the link they travelled. Browser-local and live-only:
+  // replayed history never pulses.
+  linkPulses: LinkPulse[];
   approvalsRailCollapsed: boolean;
   // Daemon-owned operational notifications, including self-update actions.
   systemNotifications: SystemNotification[];
@@ -433,6 +482,10 @@ export interface StoreState {
   // each host's kill-switch flag (keyed by host ID; absent = not yet known).
   agentLinks: Record<string, AgentLinksState>;
   messagingPausedByHost: Record<string, boolean>;
+  // Standing identities per host (keyed by host ID): hydrated by
+  // list_identities and replaced wholesale by each host's broadcasts.
+  identitiesByHost: Record<string, HostIdentities>;
+  identityTarget: IdentityTarget | null;
 
   // actions
   boot: () => void;
@@ -485,6 +538,8 @@ export interface StoreState {
   // User escape-hatch shell (Terminal tab).
   openShell: (sessionId: string, cols: number, rows: number) => Promise<AckResult>;
   restartShell: (sessionId: string, cols: number, rows: number) => Promise<AckResult>;
+  // Runs the agent's terminal sign-in method in the Terminal tab, then shows it.
+  signIn: (sessionId: string, methodId: string) => Promise<AckResult>;
   spawn: (spec: SpawnSpec) => Promise<AckResult>;
   actOnSystemNotification: (notificationId: string, action: string) => Promise<AckResult>;
   listAgentDistributions: (hostId?: string) => Promise<AgentDistributions>;
@@ -505,10 +560,13 @@ export interface StoreState {
   listSnapshots: (hostId?: string) => Promise<BrowserSnapshot[]>;
   deleteSnapshot: (id: string) => Promise<BrowserSnapshot[]>;
   listProfiles: (project?: string, hostId?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
-  // What `@repo-agent:` references may name on a host (hostId omitted: this daemon).
-  listRepoAgentTargets: (hostId?: string) => Promise<RepoAgentTargets>;
+  // What `@new-repo-session:` references may name on a host (hostId omitted: this daemon).
+  listNewRepoSessionTargets: (hostId?: string) => Promise<NewRepoSessionTargets>;
   renameProfile: (id: string, name: string, project?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
   renameAgent: (sessionId: string, name: string) => Promise<AckResult>;
+  resolveNameSuggestion: (sessionId: string, accept: boolean) => Promise<AckResult>;
+  // Renames the session to a title generated from its latest prompt.
+  generateAgentName: (sessionId: string) => Promise<AckResult>;
   renameHost: (hostId: string, name: string) => Promise<AckResult>;
   deleteProfile: (id: string, project?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
   // Drops a profile from one repo's recency list; the profile itself survives.
@@ -536,6 +594,11 @@ export interface StoreState {
   getClosePreview: (sessionId: string) => Promise<ClosePreview>;
   getDiff: (sessionId: string) => Promise<WorkspaceDiff>;
   closeAgent: (sessionId: string, force?: boolean, deleteWorktree?: boolean, deinitSubmodules?: boolean) => Promise<AckResult>;
+  // Stale sessions and worktrees on one host (docs/orchestration.md, cleanup).
+  listCleanup: (idleHours: number, hostId?: string) => Promise<CleanupReport>;
+  cleanupDiskUsage: (path: string, hostId?: string) => Promise<CleanupDiskUsage>;
+  // acceptLoss must be the item's current git.lossDigest when deleting would lose work.
+  cleanupAction: (action: 'archive' | 'delete', target: { sessionId?: string; path?: string }, acceptLoss?: string, hostId?: string) => Promise<AckResult>;
   // Sends a latency observation to the daemon log (rate limited).
   reportClientDiag: (diag: ClientDiag) => void;
   send: (m: ClientMsg) => void;
@@ -549,6 +612,19 @@ export interface StoreState {
   refreshMessagingState: (hostId?: string) => void;
   // Pauses/resumes messaging on every host this Tandem has operate on.
   setMessagingPaused: (paused: boolean) => Promise<AckResult>;
+  // Standing identities (docs/orchestration.md). hostId omitted = this daemon.
+  refreshIdentities: (hostId?: string) => void;
+  openIdentityModal: (modal: 'identity-files' | 'identity-history' | 'identity-proposal', target: IdentityTarget) => void;
+  createIdentity: (input: IdentityCreateInput, hostId?: string) => Promise<AckResult>;
+  registerIdentity: (home: string, hostId?: string) => Promise<AckResult>;
+  actOnIdentity: (slug: string, action: IdentityAction, hostId?: string) => Promise<AckResult>;
+  getIdentityFiles: (slug: string, hostId?: string) => Promise<{ identityMd: string; memoryMd: string }>;
+  updateIdentityFiles: (slug: string, files: { identityMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
+  getIdentityHistory: (slug: string, hostId?: string) => Promise<IdentityCommit[]>;
+  revertIdentity: (slug: string, sha: string, hostId?: string) => Promise<AckResult>;
+  // Asks a rail session to draft an identity from what it has learned.
+  promoteToIdentity: (sessionId: string) => Promise<AckResult>;
+  resolveIdentityProposal: (id: string, approve: boolean, edits: { identityMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
   nav: (dir: 1 | -1) => void;
   // Browser pane control (Phase 5).
   setBrowserSub: (sessionId: string | null) => void;
@@ -669,11 +745,30 @@ function applyPendingReorders(order: string[]): void {
   pendingReorders = pendingReorders.filter((move) => move.expiresAt > now && !reorderSatisfied(order, move));
   for (const move of pendingReorders) moveInOrder(order, move.id, move.targetId, move.after);
 }
+export interface LinkPulse { from: string; to: string; at: number }
+const MAX_LINK_PULSES = 20;
+// An inbound message counts as live only when it was sent moments ago; older
+// ones are history replayed on (re)subscribe.
+const LINK_PULSE_LIVE_MS = 10_000;
+function linkPulse(st: Pick<StoreState, 'sessions' | 'hosts'>, to: string, event: WireEvent): LinkPulse | null {
+  if (event.kind !== 'agent_message' || event.direction !== 'in') return null;
+  const now = Date.now();
+  if (!(now - Date.parse(event.envelope.sentAt) < LINK_PULSE_LIVE_MS)) return null;
+  const from = findAgentByAddress(st.sessions, st.hosts, event.envelope.from);
+  return from ? { from: from.id, to, at: now } : null;
+}
+
 const pendingSpawnOptions = new Map<string, { resolve: (options: SpawnOptions) => void; reject: (error: Error) => void }>();
 const pendingGitRefs = new Map<string, { resolve: (refs: GitRefInfo[]) => void; reject: (error: Error) => void }>();
 const pendingWorkspaceEntries = new Map<string, { resolve: (entries: WorkspaceEntry[]) => void; reject: (error: Error) => void }>();
 const pendingClosePreviews = new Map<string, { resolve: (preview: ClosePreview) => void; reject: (error: Error) => void }>();
 const pendingDiffs = new Map<string, { resolve: (diff: WorkspaceDiff) => void; reject: (error: Error) => void }>();
+const pendingCleanupLists = new Map<string, { resolve: (report: CleanupReport) => void; reject: (error: Error) => void }>();
+const pendingCleanupDiskUsage = new Map<string, { resolve: (usage: CleanupDiskUsage) => void; reject: (error: Error) => void }>();
+// list_identities requests in flight, by corrId → host.
+const pendingIdentityLists = new Map<string, string>();
+const pendingIdentityFiles = new Map<string, { resolve: (files: { identityMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
+const pendingIdentityHistory = new Map<string, { resolve: (commits: IdentityCommit[]) => void; reject: (error: Error) => void }>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
 const pendingBrowserPages = new Map<string, { resolve: (pages: BrowserPages) => void; reject: (error: Error) => void }>();
 // list_dirs / batch list_profiles requests in flight, by corrId → host.
@@ -684,7 +779,7 @@ const pendingAllProfiles = new Map<string, string>();
 const DIRS_REFRESH_GIVE_UP_MS = 60_000;
 const dirsRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProfiles = new Map<string, { resolve: (r: { profiles: Profile[]; recent: string[] }) => void; reject: (error: Error) => void }>();
-const pendingRepoAgentTargets = new Map<string, { resolve: (targets: RepoAgentTargets) => void; reject: (error: Error) => void }>();
+const pendingNewRepoSessionTargets = new Map<string, { resolve: (targets: NewRepoSessionTargets) => void; reject: (error: Error) => void }>();
 const pendingSessionSearches = new Map<string, { resolve: (results: SessionSearchResult[]) => void; reject: (error: Error) => void }>();
 const pendingAutomation = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
 const pendingAgentDistributions = new Map<string, { resolve: (result: AgentDistributions) => void; reject: (error: Error) => void }>();
@@ -1195,11 +1290,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
-      case 'repo_agent_targets': {
-        const pending = msg.corrId ? pendingRepoAgentTargets.get(msg.corrId) : undefined;
+      case 'new_repo_session_targets': {
+        const pending = msg.corrId ? pendingNewRepoSessionTargets.get(msg.corrId) : undefined;
         if (!pending || !msg.corrId) return;
-        pendingRepoAgentTargets.delete(msg.corrId);
-        if (msg.error || !msg.repos || !msg.profiles) pending.reject(new Error(msg.error ?? 'repo-agent targets unavailable'));
+        pendingNewRepoSessionTargets.delete(msg.corrId);
+        if (msg.error || !msg.repos || !msg.profiles) pending.reject(new Error(msg.error ?? 'new-repo-session targets unavailable'));
         else pending.resolve({ repos: msg.repos, profiles: msg.profiles, recentByProject: msg.recentByProject ?? {} });
         return;
       }
@@ -1293,6 +1388,53 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'cleanup_list': {
+        const pending = msg.corrId ? pendingCleanupLists.get(msg.corrId) : undefined;
+        if (pending && msg.corrId) {
+          pendingCleanupLists.delete(msg.corrId);
+          if (msg.error || !msg.report) pending.reject(new Error(msg.error || 'cleanup list unavailable'));
+          else pending.resolve(msg.report);
+        }
+        return;
+      }
+      case 'cleanup_disk_usage': {
+        const pending = msg.corrId ? pendingCleanupDiskUsage.get(msg.corrId) : undefined;
+        if (pending && msg.corrId) {
+          pendingCleanupDiskUsage.delete(msg.corrId);
+          if (msg.error || !msg.usage) pending.reject(new Error(msg.error || 'disk usage unavailable'));
+          else pending.resolve(msg.usage);
+        }
+        return;
+      }
+      case 'identities': {
+        const listedHost = msg.corrId ? pendingIdentityLists.get(msg.corrId) : undefined;
+        if (msg.corrId) pendingIdentityLists.delete(msg.corrId);
+        // A broadcast carries no corrId and comes from this daemon.
+        const hostId = listedHost ?? msg.hostId ?? LOCAL_HOST_ID;
+        set((st) => ({
+          identitiesByHost: {
+            ...st.identitiesByHost,
+            [hostId]: { identities: msg.identities ?? [], available: msg.available ?? [], proposals: msg.proposals ?? [] },
+          },
+        }));
+        return;
+      }
+      case 'identity_files': {
+        const pending = pendingIdentityFiles.get(msg.corrId);
+        if (pending) {
+          pendingIdentityFiles.delete(msg.corrId);
+          pending.resolve({ identityMd: msg.identityMd ?? '', memoryMd: msg.memoryMd ?? '' });
+        }
+        return;
+      }
+      case 'identity_history': {
+        const pending = pendingIdentityHistory.get(msg.corrId);
+        if (pending) {
+          pendingIdentityHistory.delete(msg.corrId);
+          pending.resolve(msg.commits ?? []);
+        }
+        return;
+      }
       case 'diff': {
         const pending = msg.corrId ? pendingDiffs.get(msg.corrId) : undefined;
         if (pending && msg.corrId) {
@@ -1347,6 +1489,30 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (pagesPending && msg.corrId) {
           pendingBrowserPages.delete(msg.corrId);
           pagesPending.reject(new Error(msg.error ?? 'browser tabs unavailable'));
+          return;
+        }
+        // An older host answers unknown cleanup requests with an error ack.
+        const cleanupPending = msg.corrId ? (pendingCleanupLists.get(msg.corrId) ?? pendingCleanupDiskUsage.get(msg.corrId)) : undefined;
+        if (cleanupPending && msg.corrId) {
+          pendingCleanupLists.delete(msg.corrId);
+          pendingCleanupDiskUsage.delete(msg.corrId);
+          cleanupPending.reject(new Error(msg.error ?? 'cleanup unavailable'));
+          return;
+        }
+        const identityListHost = msg.corrId ? pendingIdentityLists.get(msg.corrId) : undefined;
+        if (msg.corrId && identityListHost !== undefined) {
+          pendingIdentityLists.delete(msg.corrId);
+          const error = msg.error ?? 'identities unavailable';
+          set((st) => ({
+            identitiesByHost: { ...st.identitiesByHost, [identityListHost]: { ...(st.identitiesByHost[identityListHost] ?? { identities: [], available: [], proposals: [] }), error } },
+          }));
+          return;
+        }
+        const identityReadPending = msg.corrId ? (pendingIdentityFiles.get(msg.corrId) ?? pendingIdentityHistory.get(msg.corrId)) : undefined;
+        if (identityReadPending && msg.corrId) {
+          pendingIdentityFiles.delete(msg.corrId);
+          pendingIdentityHistory.delete(msg.corrId);
+          identityReadPending.reject(new Error(msg.error ?? 'identity unavailable'));
           return;
         }
         const metricsPending = msg.corrId ? pendingHostMetrics.get(msg.corrId) : undefined;
@@ -1561,6 +1727,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         });
         if (!msg.partial) fullHistoryRequested.delete(msg.sessionId);
         else if (get().focusedId === msg.sessionId) ensureFullHistory(msg.sessionId);
+        if (get().focusedId === msg.sessionId && userIsLooking()) acknowledgeViewedTurn(msg.sessionId);
         syncAudioFocus();
         return;
       }
@@ -1608,21 +1775,23 @@ export const useStore = create<StoreState>((set, get, api) => {
             }
             next.audioReadyRevision++;
           }
-          // Raise at most one completed-turn notification for each background
-          // agent. Only live events create these browser-local notifications;
-          // snapshot replay never resurrects ones the user has already read.
+          // Only live events create cards, and sub-agents never create them.
           // The focused thread is already visible, so it does not need a card.
-          const severity = turnNotificationSeverity(prevStatus, next.status);
-          if (severity && st.focusedId !== sessionId && seq > a.readSeq) {
-            next.turnNotifications = [{ seq, createdAt: Date.now(), severity }];
-          } else if (severity && st.focusedId === sessionId && userIsLooking()) {
-            // The user watched this turn finish here, so other UIs should not
-            // keep notifying about it.
-            queueMicrotask(() => markSessionRead(sessionId, seq));
+          if (!next.parentId) {
+            const severity = turnNotificationSeverity(prevStatus, next.status);
+            if (severity && st.focusedId !== sessionId && seq > a.readSeq) {
+              next.turnNotifications = [{ seq, createdAt: Date.now(), severity }];
+            } else if (st.focusedId === sessionId && userIsLooking() && (event.kind === 'error'
+              || (event.kind === 'status' && (event.status === 'idle' || event.status === 'error')))) {
+              // A fleet summary can report the new status before its live
+              // event arrives. Still acknowledge the turn on the owning host.
+              queueMicrotask(() => markSessionRead(sessionId, seq));
+            }
           }
           const sessions = { ...st.sessions, [sessionId]: next };
           const order = st.order.includes(sessionId) ? st.order : [sessionId, ...st.order];
-          return { sessions, order };
+          const pulse = linkPulse(st, sessionId, event);
+          return pulse ? { sessions, order, linkPulses: [...st.linkPulses.slice(-(MAX_LINK_PULSES - 1)), pulse] } : { sessions, order };
         });
         return;
       }
@@ -1679,11 +1848,22 @@ export const useStore = create<StoreState>((set, get, api) => {
     client.send(message);
   };
   retryPromptCommand = command => { client.send(command); };
+  // Identity commands answer with a plain ack. A remote host's broadcast does
+  // not reach this browser, so re-list it after a successful change.
+  const sendIdentityCommand = (msg: Extract<ClientMsg, { t: `identity_${string}` }>, hostId?: string) => new Promise<AckResult>((resolve) => {
+    const corrId = nextCorr();
+    pendingAcks.set(corrId, (result) => {
+      if (!result.error && !isLocalHost(hostId)) get().refreshIdentities(hostId);
+      resolve(result);
+    });
+    client.send({ ...msg, ...(isLocalHost(hostId) ? {} : { hostId }), corrId });
+  });
   client = new WsClient({
     onMessage: apply,
     onState: (conn) => {
       if (conn !== 'connected') {
         failInFlightSpawns();
+        pendingIdentityLists.clear();
         linkStaleSince = 0;
         set({ linkHealth: { rttMs: null, stale: false, bufferedBytes: 0 } });
       }
@@ -1728,6 +1908,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       // The kill-switch state is per host and may have changed while offline;
       // remote hosts are re-read as their entries arrive with list_hosts.
       get().refreshMessagingState(LOCAL_HOST_ID);
+      get().refreshIdentities(LOCAL_HOST_ID);
       for (const host of readableHosts(get().hosts)) if (!isLocalHost(host.id)) get().refreshMessagingState(host.id);
       // Warm the spawn palette so pressing C opens it populated.
       get().refreshHostDirs(LOCAL_HOST_ID);
@@ -1793,11 +1974,14 @@ export const useStore = create<StoreState>((set, get, api) => {
     browserSubAgent: null,
 	sessionsRailCollapsed: isNarrowViewport(),
     subagentFolds: loadSubagentFolds(),
+    linkPulses: [],
     approvalsRailCollapsed: isNarrowViewport(),
     systemNotifications: [],
     mcpServers: null,
     agentLinks: {},
     messagingPausedByHost: {},
+    identitiesByHost: {},
+    identityTarget: null,
 
     boot: () => {
       const tok = resolveToken();
@@ -1821,9 +2005,15 @@ export const useStore = create<StoreState>((set, get, api) => {
             client.send({ t: 'list_agents' });
           }
         };
+        const acknowledgeFocusedTurn = () => {
+          const id = get().focusedId;
+          if (id && userIsLooking()) acknowledgeViewedTurn(id);
+        };
         document.addEventListener('visibilitychange', refreshVisibleAgents);
         document.addEventListener('visibilitychange', syncAudioFocus);
+        document.addEventListener('visibilitychange', acknowledgeFocusedTurn);
         window.addEventListener('focus', refreshVisibleAgents);
+        window.addEventListener('focus', acknowledgeFocusedTurn);
         setInterval(refreshVisibleAgents, GIT_REFRESH_INTERVAL_MS);
         // A frozen (screen-off) page's WS can silently die with the client
         // unaware — refreshVisibleAgents above only re-fetches state on a
@@ -1858,15 +2048,12 @@ export const useStore = create<StoreState>((set, get, api) => {
       set((st) => {
         const agent = st.sessions[id];
         const pane = st.panesBySession[id] ?? 'chat';
-        if (!agent || agent.turnNotifications.length === 0 && !agent.manuallyUnread) return { focusedId: id, pane };
-        return { focusedId: id, pane, sessions: { ...st.sessions, [id]: { ...agent, turnNotifications: [], manuallyUnread: false } } };
+        if (!agent?.manuallyUnread) return { focusedId: id, pane };
+        return { focusedId: id, pane, sessions: { ...st.sessions, [id]: { ...agent, manuallyUnread: false } } };
       });
-      const focused = get().sessions[id];
-      if (focused) {
+      if (get().sessions[id]) {
         saveFocusedSession(id);
-        // Only a finished turn is something other UIs may be notifying about;
-        // the readSeq guard keeps this to one send per turn.
-        if (focused.status !== 'working') markSessionRead(id, focused.lastSeq);
+        acknowledgeViewedTurn(id);
       }
       syncAudioFocus();
       if (previous && previous !== id && previousHadPty) subscribeAgent(previous);
@@ -1957,7 +2144,10 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (m === 'fleet') get().refreshHosts();
       if (m === 'resume') get().refreshSessions();
       if (m === 'automation') void get().refreshAutomation().catch(() => undefined);
-      set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null });
+      set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: null });
+    },
+    openIdentityModal: (modal, target) => {
+      set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: target });
     },
     openAdapters: (hostId) => {
       get().refreshHosts();
@@ -2131,6 +2321,25 @@ export const useStore = create<StoreState>((set, get, api) => {
         client.send({ t: 'shell_open', sessionId, cols, rows, corrId });
       });
     },
+    signIn: (sessionId, methodId) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        // The sign-in replaces the Terminal tab's shell. Clear its scrollback
+        // and exit state now: the sign-in's first output (often a URL to open)
+        // may stream before the ack.
+        shellHub.reset(sessionId);
+        set((st) => {
+          const a = st.sessions[sessionId];
+          if (!a) return st;
+          return { sessions: { ...st.sessions, [sessionId]: { ...a, shellExited: false, shellExitMessage: null } } };
+        });
+        pendingAcks.set(corrId, (result) => {
+          if (!result.error && get().focusedId === sessionId) get().setPane('shell');
+          resolve(result);
+        });
+        // The Terminal tab resizes the pty to its fitted size on mount.
+        client.send({ t: 'auth_terminal', sessionId, methodId, cols: 100, rows: 30, corrId });
+      }),
     spawn: (spec) =>
       new Promise<AckResult>((resolve) => {
         const corrId = nextCorr();
@@ -2292,11 +2501,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingProfiles.set(corrId, { resolve, reject });
         client.send(isLocalHost(hostId) ? { t: 'list_profiles', project, corrId } : { t: 'list_profiles', project, hostId, corrId });
       }),
-    listRepoAgentTargets: (hostId) =>
-      new Promise<RepoAgentTargets>((resolve, reject) => {
+    listNewRepoSessionTargets: (hostId) =>
+      new Promise<NewRepoSessionTargets>((resolve, reject) => {
         const corrId = nextCorr();
-        pendingRepoAgentTargets.set(corrId, { resolve, reject });
-        client.send(isLocalHost(hostId) ? { t: 'repo_agent_targets', corrId } : { t: 'repo_agent_targets', hostId, corrId });
+        pendingNewRepoSessionTargets.set(corrId, { resolve, reject });
+        client.send(isLocalHost(hostId) ? { t: 'new_repo_session_targets', corrId } : { t: 'new_repo_session_targets', hostId, corrId });
       }),
     renameProfile: (id, name, project) =>
       new Promise<{ profiles: Profile[]; recent: string[] }>((resolve, reject) => {
@@ -2312,6 +2521,24 @@ export const useStore = create<StoreState>((set, get, api) => {
           resolve(result);
         });
         client.send({ t: 'rename_agent', sessionId, name, corrId });
+      }),
+    resolveNameSuggestion: (sessionId, accept) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, (result) => {
+          if (!result.error) get().refreshAgents();
+          resolve(result);
+        });
+        client.send({ t: 'resolve_name_suggestion', sessionId, accept, corrId });
+      }),
+    generateAgentName: (sessionId) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, (result) => {
+          if (!result.error) get().refreshAgents();
+          resolve(result);
+        });
+        client.send({ t: 'generate_agent_name', sessionId, corrId });
       }),
     // The daemon broadcasts the renamed host list to every browser.
     renameHost: (hostId, name) =>
@@ -2454,6 +2681,22 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAcks.set(corrId, resolve);
         client.send({ t: 'close_agent', sessionId, force, deleteWorktree, deinitSubmodules, corrId });
       }),
+    listCleanup: (idleHours, hostId) => new Promise<CleanupReport>((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingCleanupLists.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'list_cleanup', idleHours, corrId } : { t: 'list_cleanup', idleHours, hostId, corrId });
+    }),
+    cleanupDiskUsage: (path, hostId) => new Promise<CleanupDiskUsage>((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingCleanupDiskUsage.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'cleanup_disk_usage', path, corrId } : { t: 'cleanup_disk_usage', path, hostId, corrId });
+    }),
+    cleanupAction: (action, target, acceptLoss, hostId) => new Promise<AckResult>((resolve) => {
+      const corrId = nextCorr();
+      pendingAcks.set(corrId, resolve);
+      const msg = { t: 'cleanup_action' as const, action, ...target, ...(acceptLoss ? { acceptLoss } : {}), corrId };
+      client.send(isLocalHost(hostId) ? msg : { ...msg, hostId });
+    }),
     reportClientDiag: sendClientDiag,
     send: (m) => client.send(m),
     fetchAgentLinks: (sessionId) => {
@@ -2501,6 +2744,32 @@ export const useStore = create<StoreState>((set, get, api) => {
       })));
       return results.find((result) => result.error) ?? {};
     },
+    refreshIdentities: (hostId) => {
+      const host = hostId || LOCAL_HOST_ID;
+      const corrId = nextCorr();
+      pendingIdentityLists.set(corrId, host);
+      client.send(isLocalHost(host) ? { t: 'list_identities', corrId } : { t: 'list_identities', hostId: host, corrId });
+    },
+    createIdentity: (input, hostId) => sendIdentityCommand({ t: 'identity_create', ...input }, hostId),
+    registerIdentity: (home, hostId) => sendIdentityCommand({ t: 'identity_register', home }, hostId),
+    actOnIdentity: (slug, action, hostId) => sendIdentityCommand({ t: 'identity_action', slug, action }, hostId),
+    getIdentityFiles: (slug, hostId) => new Promise((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingIdentityFiles.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'identity_files', slug, corrId } : { t: 'identity_files', slug, hostId, corrId });
+    }),
+    updateIdentityFiles: (slug, files, hostId) => sendIdentityCommand({ t: 'identity_update', slug, ...files }, hostId),
+    getIdentityHistory: (slug, hostId) => new Promise((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingIdentityHistory.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'identity_history', slug, corrId } : { t: 'identity_history', slug, hostId, corrId });
+    }),
+    revertIdentity: (slug, sha, hostId) => sendIdentityCommand({ t: 'identity_revert', slug, sha }, hostId),
+    promoteToIdentity: (sessionId) => {
+      const route = routeFor(sessionId);
+      return sendIdentityCommand({ t: 'identity_promote', sessionId: route.sessionId }, route.hostId);
+    },
+    resolveIdentityProposal: (id, approve, edits, hostId) => sendIdentityCommand({ t: 'identity_proposal_resolve', id, approve, ...edits }, hostId),
     // Opt an agent's browser channel in/out (screencast focus rule). Re-subscribe
     // both the previously- and newly-viewing sessions so the daemon starts/stops the
     // screencast accordingly.
@@ -2664,6 +2933,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         return { focusedId: next };
       });
       const next = get().focusedId;
+      if (next) acknowledgeViewedTurn(next);
       if (previous && previous !== next && previousHadPty) subscribeAgent(previous);
       if (next && wantsPty(next)) replayPtyFor(next);
       syncAudioFocus();
@@ -2714,12 +2984,23 @@ export function allTurnNotifications(st: StoreState): { sessionId: string; notif
 export function notificationsSummary(st: StoreState): { total: number; severity: NotifSeverity | null } {
   const severities: NotifSeverity[] = st.systemNotifications.map((n) => n.severity);
   let total = st.systemNotifications.length;
+  let proposals = 0;
+  for (const host of Object.values(st.identitiesByHost)) proposals += host.proposals.length;
+  total += proposals;
+  if (proposals) severities.push('attention');
   for (const id of Object.keys(st.sessions)) {
     const badge = agentBadge({ ...st.sessions[id], manuallyUnread: false });
     total += badge.count;
     if (badge.severity) severities.push(badge.severity);
   }
   return { total, severity: maxSeverity(severities) };
+}
+
+// Identity proposals awaiting review on every host, oldest first.
+export function allIdentityProposals(st: Pick<StoreState, 'identitiesByHost'>): { hostId: string; proposal: IdentityProposal }[] {
+  return Object.entries(st.identitiesByHost)
+    .flatMap(([hostId, entry]) => entry.proposals.map((proposal) => ({ hostId, proposal })))
+    .sort((a, b) => a.proposal.createdAt.localeCompare(b.proposal.createdAt));
 }
 
 // Command routing for a rail agent: its owning host (omitted when local) and
@@ -2783,11 +3064,20 @@ function userIsLooking(): boolean {
   return typeof document === 'undefined' || (document.visibilityState === 'visible' && document.hasFocus());
 }
 
+function acknowledgeViewedTurn(sessionId: string): void {
+  const agent = useStore.getState().sessions[sessionId];
+  if (!agent) return;
+  // A queued turn can already be running when an earlier turn's card is
+  // opened. Send that card's marker without marking the new turn read.
+  const seq = agent.status === 'working' ? agent.turnNotifications[0]?.seq : agent.lastSeq;
+  if (seq != null) markSessionRead(sessionId, seq);
+}
+
 // Publishes "seen through seq" to the daemon, which relays it in agent
 // summaries to every other UI and federation parent. Skips no-op sends.
 function markSessionRead(sessionId: string, seq: number): void {
   const agent = useStore.getState().sessions[sessionId];
-  if (!agent || seq < 1 || seq <= agent.readSeq) return;
+  if (!agent || agent.parentId || seq < 1 || seq <= agent.readSeq) return;
   useStore.setState((st) => {
     const a = st.sessions[sessionId];
     if (!a || seq <= a.readSeq) return st;
@@ -2801,8 +3091,10 @@ function mergeSummary(prev: SessionView | undefined, s: SessionSummary): Session
   const readSeq = Math.max(base.readSeq, s.readSeq ?? 0);
   // A turn acknowledged in another UI (another browser, or a federation
   // child/parent) is no longer unread here either.
-  const turnNotifications = readSeq > base.readSeq ? base.turnNotifications.filter((n) => n.seq > readSeq) : base.turnNotifications;
-  return { ...base, name: s.name, agent: s.agent, hostId: s.hostId, hostName: s.hostName, profile: s.profile, workspace: s.workspace, status: s.status, controlMode: s.controlMode, adapter: s.adapter, canHandoff: s.canHandoff, waitingOn: s.waitingOn ?? [], openAsks: s.openAsks ?? 0, unlisted: s.unlisted, parentId: s.parentId, subagent: s.subagent, readSeq, turnNotifications };
+  const turnNotifications = s.parentId
+    ? []
+    : readSeq > base.readSeq ? base.turnNotifications.filter((n) => n.seq > readSeq) : base.turnNotifications;
+  return { ...base, name: s.name, agent: s.agent, hostId: s.hostId, hostName: s.hostName, profile: s.profile, workspace: s.workspace, status: s.status, controlMode: s.controlMode, adapter: s.adapter, canHandoff: s.canHandoff, waitingOn: s.waitingOn ?? [], openAsks: s.openAsks ?? 0, unlisted: s.unlisted, linkedFrom: s.linkedFrom, parentId: s.parentId, subagent: s.subagent, build: s.build, readSeq, turnNotifications };
 }
 
 // Fold status/permission side effects of an event into the view (mirrors the

@@ -86,13 +86,23 @@ type clientDiag struct {
 // worth recording: when one feels stuck, comparing the browser's send time with
 // this log line separates a late send from a late daemon.
 var commandsLoggedOnReceipt = map[string]bool{
-	"spawn_agent":       true,
-	"spawn_repo_agent":  true,
-	"close_agent":       true,
-	"get_close_preview": true,
-	"get_spawn_options": true,
-	"fork_session":      true,
-	"resume_session":    true,
+	"spawn_agent":               true,
+	"spawn_new_repo_session":    true,
+	"close_agent":               true,
+	"get_close_preview":         true,
+	"get_spawn_options":         true,
+	"fork_session":              true,
+	"resume_session":            true,
+	"list_identities":           true,
+	"identity_create":           true,
+	"identity_register":         true,
+	"identity_action":           true,
+	"identity_files":            true,
+	"identity_update":           true,
+	"identity_history":          true,
+	"identity_revert":           true,
+	"identity_promote":          true,
+	"identity_proposal_resolve": true,
 }
 
 // clientSkewMS is receipt time minus the browser's send stamp. It folds in any
@@ -109,7 +119,11 @@ func (c *connection) logCommandReceived(m clientMessage) {
 	if !commandsLoggedOnReceipt[m.T] {
 		return
 	}
-	slog.Info("websocket command received", "connection_id", c.id, "type", m.T, "session_id", m.SessionID, "corr_id", rawCorr(m.CorrID), "client_sent_skew_ms", clientSkewMS(m))
+	args := []any{"connection_id", c.id, "type", m.T, "session_id", m.SessionID, "corr_id", rawCorr(m.CorrID), "client_sent_skew_ms", clientSkewMS(m)}
+	if m.Slug != "" {
+		args = append(args, "identity", m.Slug, "action", m.Action)
+	}
+	slog.Info("websocket command received", args...)
 }
 
 func (c *connection) logClientDiag(m clientMessage) {

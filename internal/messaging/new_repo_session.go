@@ -10,12 +10,12 @@ import (
 	"github.com/aiguy110/tandem/internal/session"
 )
 
-// The exports below let the prompt path spawn an agent for an `@repo-agent:`
+// The exports below let the prompt path spawn an agent for an `@new-repo-session:`
 // reference (docs/agent-messaging.md) with the same host resolution and
-// linking an `@agent:` mention gets.
+// linking an `@session:` mention gets.
 
 // MatchHost resolves a reference's <host> label to a node ID exactly as an
-// `@agent:` reference's host is resolved; local reports that it is this host.
+// `@session:` reference's host is resolved; local reports that it is this host.
 func (s *Service) MatchHost(sel string) (nodeID string, local bool, err error) {
 	nodeID, err = matchHost(s.hostNames(), sel)
 	if err != nil && s.opts.LocalName != "" && strings.EqualFold(sel, s.opts.LocalName) {
@@ -45,9 +45,9 @@ func (s *Service) CallHost(ctx context.Context, nodeID string, payload map[strin
 	return s.opts.Federation.Call(ctx, h.ID, data)
 }
 
-// AgentRef is the canonical `@agent:` reference to agent sessionID (display
+// SessionRef is the canonical `@session:` reference to agent sessionID (display
 // name name) on the host with node ID host.
-func (s *Service) AgentRef(host, sessionID, name string) string {
+func (s *Service) SessionRef(host, sessionID, name string) string {
 	return s.Ref(Address{Host: host, Agent: sessionID, Name: name})
 }
 
@@ -58,9 +58,9 @@ func (s *Service) LinkSpawned(ctx context.Context, sess *session.Session, host, 
 	dest := Address{Host: host, Agent: sessionID, Name: name}
 	log := slog.With("session_id", sess.ID, "spawned", dest.String())
 	if s.Paused() {
-		log.Info("repo-agent link skipped: messaging paused")
+		log.Info("new-repo-session link skipped: messaging paused")
 		return
 	}
 	s.linkMention(ctx, sess, s.addressOf(sess), dest, log)
-	log.Info("repo-agent linked to the prompted agent")
+	log.Info("new-repo-session linked to the prompted agent")
 }

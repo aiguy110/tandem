@@ -58,6 +58,7 @@ For Go changes, run the relevant package tests or `go test ./...`.
 | `TANDEM_SHELL_ENV` | `on` | `off` skips importing the login shell's environment at daemon startup; `force` imports even when started from a terminal |
 | `TANDEM_SHELL_ENV_TIMEOUT` | `10s` | How long the login shell may take to report its environment |
 | `TANDEM_AGENT_IDLE_TIMEOUT` | `30m` | Stop an idle ACP agent's harness process after this long (relaunched on next prompt); `off` disables |
+| `TANDEM_AUTO_TITLE` | `on` (`local`) | Automatic session titles: `off` disables; `local` or `languageModel` picks the backend |
 
 Agent launches are declared by the shipped `config.yml.example`, overlaid by optional
 `$TANDEM_HOME/config.yml` definitions and reusable profiles. Claude, Codex, and Pi are
@@ -120,6 +121,7 @@ The daemon serves the built UI (`ui/dist`) via `TANDEM_UI_DIR`; there is no sepa
 
 - `docs/architecture.md` — full architecture and subsystems
 - `docs/decisions.md` — design decisions and rationale
+- `docs/orchestration.md` — proactive orchestration design (identities, triggers, tickets, broker; accepted, not started)
 - `docs/agent-adapter.md` — the `AgentAdapter` interface + ACP/pty implementations
 - `docs/ws-protocol.md` — browser ↔ daemon WebSocket protocol
 - `docs/ui.md` — UI structure and state model

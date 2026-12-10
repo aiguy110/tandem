@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,14 +27,32 @@ func (s *Service) linkView(l store.AgentMsgLink) Link {
 	}
 }
 
-// Links returns a session's inbound links, listing and card.
+// Links returns a local endpoint's inbound links, listing and card. A
+// primary's inspector shows both stable identity links and session links.
 func (s *Service) Links(sessionID string) (LinksView, error) {
-	if s.opts.Sessions.Get(sessionID) == nil {
-		return LinksView{}, fmt.Errorf("no such agent: %s", sessionID)
-	}
-	links, err := s.st.AgentMsgLinks(sessionID)
+	endpoint, err := s.linkScope(sessionID)
 	if err != nil {
 		return LinksView{}, err
+	}
+	links, err := s.st.AgentMsgLinks(endpoint)
+	if err != nil {
+		return LinksView{}, err
+	}
+	if endpoint != sessionID {
+		sessionLinks, err := s.st.AgentMsgLinks(sessionID)
+		if err != nil {
+			return LinksView{}, err
+		}
+		links = append(links, sessionLinks...)
+		slices.SortFunc(links, func(a, b store.AgentMsgLink) int {
+			if a.CreatedAt < b.CreatedAt {
+				return -1
+			}
+			if a.CreatedAt > b.CreatedAt {
+				return 1
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
 	}
 	cfg, err := s.st.AgentMsgSettings(sessionID)
 	if err != nil {
@@ -48,14 +67,14 @@ func (s *Service) Links(sessionID string) (LinksView, error) {
 
 // SetLink creates or edits the link granting in.From access to a local agent.
 func (s *Service) SetLink(sessionID string, in LinkInput) error {
-	sess := s.opts.Sessions.Get(sessionID)
-	if sess == nil {
-		return fmt.Errorf("no such agent: %s", sessionID)
+	endpoint, err := s.linkScope(sessionID)
+	if err != nil {
+		return err
 	}
 	if in.From.Host == "" || in.From.Agent == "" {
 		return errors.New("link sender needs a host and an agent")
 	}
-	if in.From.Host == s.selfID() && in.From.Agent == sessionID {
+	if in.From.Host == s.selfID() && (in.From.Agent == endpoint || in.From.Agent == sessionID || s.endpointOf(in.From.Agent) == endpoint) {
 		return errors.New("an agent cannot be linked to itself")
 	}
 	switch in.Delivery {
@@ -74,32 +93,57 @@ func (s *Service) SetLink(sessionID string, in LinkInput) error {
 	if in.MaxHops == 0 {
 		in.MaxHops = DefaultMaxHops
 	}
+	if endpoint != sessionID {
+		// An inspector editing an existing session-only grant must edit
+		// that row rather than silently leave it active and create a new one.
+		link, err := s.st.AgentMsgLink(in.From.Host, in.From.Agent, endpoint)
+		if err != nil {
+			return err
+		}
+		if link == nil {
+			legacy, err := s.st.AgentMsgLink(in.From.Host, in.From.Agent, sessionID)
+			if err != nil {
+				return err
+			}
+			if legacy != nil {
+				endpoint = sessionID
+			}
+		}
+	}
 	stored, err := s.st.UpsertAgentMsgLink(store.AgentMsgLink{
-		ID: newID("lnk_"), FromHost: in.From.Host, FromAgent: in.From.Agent, FromName: in.From.Name, ToSession: sessionID,
+		ID: newID("lnk_"), FromHost: in.From.Host, FromAgent: in.From.Agent, FromName: in.From.Name, ToSession: endpoint,
 		Delivery: in.Delivery, BudgetPerHour: in.BudgetPerHour, MaxHops: in.MaxHops, Paused: in.Paused, Source: SourceUser,
 	})
 	if err != nil {
 		return err
 	}
-	slog.Info("agent link set", "link_id", stored.ID, "from", in.From.String(), "to_session", sessionID, "delivery", stored.Delivery,
+	slog.Info("agent link set", "link_id", stored.ID, "from", in.From.String(), "to_session", endpoint, "delivery", stored.Delivery,
 		"budget_per_hour", stored.BudgetPerHour, "max_hops", stored.MaxHops, "paused", stored.Paused)
 	s.invalidateDirectory()
-	s.linksChanged(sessionID)
+	s.linksChanged(endpoint)
 	return nil
 }
 
 // DeleteLink removes a link.
 func (s *Service) DeleteLink(sessionID string, from Address) error {
-	if s.opts.Sessions.Get(sessionID) == nil {
-		return fmt.Errorf("no such agent: %s", sessionID)
-	}
-	deleted, err := s.st.DeleteAgentMsgLink(sessionID, from.Host, from.Agent)
+	endpoint, err := s.linkScope(sessionID)
 	if err != nil {
 		return err
 	}
-	slog.Info("agent link deleted", "from", from.String(), "to_session", sessionID, "existed", deleted)
+	deleted, err := s.st.DeleteAgentMsgLink(endpoint, from.Host, from.Agent)
+	if err != nil {
+		return err
+	}
+	if endpoint != sessionID {
+		legacy, err := s.st.DeleteAgentMsgLink(sessionID, from.Host, from.Agent)
+		if err != nil {
+			return err
+		}
+		deleted = deleted || legacy
+	}
+	slog.Info("agent link deleted", "from", from.String(), "to_session", endpoint, "existed", deleted)
 	s.invalidateDirectory()
-	s.linksChanged(sessionID)
+	s.linksChanged(endpoint)
 	return nil
 }
 
@@ -114,8 +158,6 @@ func (s *Service) SetListed(sessionID string, listed bool) error {
 	slog.Info("agent directory listing set", "session_id", sessionID, "listed", listed)
 	s.invalidateDirectory()
 	s.linksChanged(sessionID)
-	// Summaries carry "unlisted" so browsers offer only listed agents.
-	s.summaryChanged()
 	return nil
 }
 
@@ -223,7 +265,7 @@ func (s *Service) RequestLinkWait(ctx context.Context, sessionID, to, reason str
 			if o.approved {
 				event = EventLinkApproved
 			}
-			s.deliverSystem(sessionID, event, o.env.Body, "", o.env.ThreadID, o.env.From)
+			s.deliverSystem(o.env.To.Agent, event, o.env.Body, "", o.env.ThreadID, o.env.From)
 		default:
 			log.Info("agent link request caller went away before a decision", "error", ctx.Err())
 		}
@@ -255,14 +297,14 @@ func (s *Service) requestLink(ctx context.Context, sessionID, to, reason string,
 		return LinkRequestResult{}, err
 	}
 	from := s.addressOf(sess)
-	if dest.Same(from) {
+	if dest.Same(from) || (dest.Host == from.Host && dest.Agent == sess.ID) {
 		return LinkRequestResult{}, &Rejection{Code: ErrInvalid, Message: "an agent cannot link to itself"}
 	}
 	if s.Paused() {
 		return LinkRequestResult{}, &Rejection{Code: ErrMessagingPaused, Message: "agent messaging is paused on this host"}
 	}
 	log := slog.With("session_id", sess.ID, "to", dest.String())
-	req := store.AgentMsgLinkRequest{ID: newID("lrq_"), Role: "out", Session: sess.ID, PeerHost: dest.Host, PeerAgent: dest.Agent, PeerName: dest.Name, Reason: reason, CreatedAt: ms(s.now())}
+	req := store.AgentMsgLinkRequest{ID: newID("lrq_"), Role: "out", Session: from.Agent, PeerHost: dest.Host, PeerAgent: dest.Agent, PeerName: dest.Name, Reason: reason, CreatedAt: ms(s.now())}
 	added, err := s.st.AddAgentMsgLinkRequest(req)
 	if err != nil {
 		return LinkRequestResult{}, &Rejection{Code: ErrHostUnreachable, Message: "could not record the link request"}
@@ -271,7 +313,7 @@ func (s *Service) requestLink(ctx context.Context, sessionID, to, reason string,
 		log.Info("agent link request already pending")
 		if w != nil {
 			// Wait on the request that is already out.
-			if existing, err := s.st.AgentMsgLinkRequestFor("out", sess.ID, dest.Host, dest.Agent); err == nil && existing != nil {
+			if existing, err := s.st.AgentMsgLinkRequestFor("out", from.Agent, dest.Host, dest.Agent); err == nil && existing != nil {
 				w.id = existing.ID
 				s.addLinkWaiter(w)
 			}
@@ -360,18 +402,37 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 	if s.Paused() {
 		return fail(ErrMessagingPaused, "agent messaging is paused on this host")
 	}
-	sess := s.opts.Sessions.Get(to.Agent)
-	if sess == nil {
-		return fail(ErrRecipientGone, "no open agent "+to.Agent)
+	slug, isIdentity := identitySlug(to.Agent)
+	var sess *session.Session
+	if isIdentity {
+		e, code, msg := s.identityGate(slug)
+		if code != "" {
+			return fail(code, msg)
+		}
+		to.Name = firstNonEmpty(e.Name, slug)
+		if e.PrimarySession != "" {
+			sess = s.opts.Sessions.Get(e.PrimarySession)
+		}
+	} else {
+		sess = s.opts.Sessions.Get(to.Agent)
+		if sess == nil {
+			return fail(ErrRecipientGone, "no open agent "+to.Agent)
+		}
+		to.Name = sess.DisplayName()
 	}
 	reason = truncate(strings.TrimSpace(reason), maxReasonLen)
-	if link, err := s.st.AgentMsgLink(from.Host, from.Agent, sess.ID); err == nil && link != nil && !link.Paused {
+	if link, err := s.st.AgentMsgLink(from.Host, from.Agent, to.Agent); err == nil && link != nil && !link.Paused {
 		// Already linked: just confirm.
 		log.Info("agent link request for an existing link; confirming")
-		s.answerLinkRequest(sess, from, true, "You already have a link to this agent.")
+		s.dispatchAsync(s.linkOutcomeEnvelope(to, from, true, ""), "")
 		return LinkRequestResult{Status: StatusPending}
 	}
-	pending, err := s.st.AgentMsgLinkRequestsForSession("in", sess.ID)
+	// A request for permission is not a delivery and must not let an
+	// unlinked caller start an identity's primary.
+	if sess == nil {
+		return fail(ErrRecipientUnavailable, "the identity has no open primary session to approve a link request")
+	}
+	pending, err := s.st.AgentMsgLinkRequestsForSession("in", to.Agent)
 	if err != nil {
 		return fail(ErrHostUnreachable, "could not read pending link requests")
 	}
@@ -384,7 +445,7 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 	if len(pending) >= maxPendingLinkReqs {
 		return fail(ErrBudgetExceeded, "too many link requests are awaiting approval for this agent")
 	}
-	row := store.AgentMsgLinkRequest{ID: newID("lrq_"), Role: "in", Session: sess.ID, PeerHost: from.Host, PeerAgent: from.Agent, PeerName: from.Name, Reason: reason, CreatedAt: ms(s.now())}
+	row := store.AgentMsgLinkRequest{ID: newID("lrq_"), Role: "in", Session: to.Agent, PeerHost: from.Host, PeerAgent: from.Agent, PeerName: from.Name, Reason: reason, CreatedAt: ms(s.now())}
 	if _, err := s.st.AddAgentMsgLinkRequest(row); err != nil {
 		return fail(ErrHostUnreachable, "could not record the link request")
 	}
@@ -411,7 +472,7 @@ func (s *Service) resumeLinkApprovals() {
 		go func() {
 			defer s.bg.Done()
 			// Get waits for a session that is still restoring.
-			sess := s.opts.Sessions.Get(row.Session)
+			sess := s.liveSessionFor(row.Session)
 			if sess == nil {
 				if claimed, _ := s.st.DeleteAgentMsgLinkRequest(row.ID); claimed {
 					s.dispatchAsync(s.linkOutcomeEnvelope(Address{Host: s.selfID(), Agent: row.Session}, Address{Host: row.PeerHost, Agent: row.PeerAgent, Name: row.PeerName}, false, "The agent you asked is no longer open."), "")
@@ -461,25 +522,22 @@ func (s *Service) resolveLinkRequest(sess *session.Session, row store.AgentMsgLi
 		return
 	}
 	peer := Address{Host: row.PeerHost, Agent: row.PeerAgent, Name: row.PeerName}
+	from := s.addressFor(sess, row.Session)
 	if approved {
 		stored, err := s.st.UpsertAgentMsgLink(store.AgentMsgLink{
-			ID: newID("lnk_"), FromHost: peer.Host, FromAgent: peer.Agent, FromName: peer.Name, ToSession: sess.ID,
+			ID: newID("lnk_"), FromHost: peer.Host, FromAgent: peer.Agent, FromName: peer.Name, ToSession: row.Session,
 			Delivery: DeliverySteer, BudgetPerHour: DefaultBudgetPerHour, MaxHops: DefaultMaxHops, Source: SourceApproval,
 		})
 		if err != nil {
 			slog.Error("agent link creation failed after approval", "link_request_id", row.ID, "error", err)
-			s.answerLinkRequest(sess, peer, false, "The link could not be created.")
+			s.dispatchAsync(s.linkOutcomeEnvelope(from, peer, false, "The link could not be created."), "")
 			return
 		}
-		slog.Info("agent link approved", "link_id", stored.ID, "from", peer.String(), "to_session", sess.ID)
+		slog.Info("agent link approved", "link_id", stored.ID, "from", peer.String(), "to_session", row.Session)
 		s.invalidateDirectory()
-		s.linksChanged(sess.ID)
+		s.linksChanged(row.Session)
 	}
-	s.answerLinkRequest(sess, peer, approved, note)
-}
-
-func (s *Service) answerLinkRequest(sess *session.Session, peer Address, approved bool, note string) {
-	s.dispatchAsync(s.linkOutcomeEnvelope(s.addressOf(sess), peer, approved, note), "")
+	s.dispatchAsync(s.linkOutcomeEnvelope(from, peer, approved, note), "")
 }
 
 func (s *Service) linkOutcomeEnvelope(from, to Address, approved bool, note string) Envelope {

@@ -151,6 +151,9 @@ type Config struct {
 	Agents         map[string]Agent        `json:"agents"`
 	Harnesses      map[string]Harness      `json:"harnesses"`
 	DefaultHarness string                  `json:"defaultHarness,omitempty"`
+	// SetupAgent is the agent definition spawned by the update notification to
+	// migrate config.yml for a new release (defaults.setupAgent).
+	SetupAgent string `json:"setupAgent"`
 	// ACPForkRebaseProfile is the agent profile spawned to rebase a tracked ACP
 	// server fork. Empty disables the one-click rebase offer.
 	ACPForkRebaseProfile string        `json:"acpForkRebaseProfile,omitempty"`
@@ -162,6 +165,7 @@ type Config struct {
 	Bun              BunConfig           `json:"bun"`
 	LanguageModel    LanguageModelConfig `json:"languageModel"`
 	Voice            VoiceConfig         `json:"voice"`
+	AutoTitle        AutoTitleConfig     `json:"autoTitle"`
 	// FederationAccess is the host-to-host access policy for commands this
 	// daemon executes for other federated hosts; see docs/federation.md.
 	FederationAccess []FederationAccessRule `json:"federationAccess,omitempty"`
@@ -224,6 +228,25 @@ type VoiceConfig struct {
 	TTSFormat    string `json:"ttsFormat"`
 }
 
+// AutoTitle backends.
+const (
+	// AutoTitleLocal runs Tandem's bundled session-title model in a Bun
+	// sidecar on this host's CPU.
+	AutoTitleLocal = "local"
+	// AutoTitleLanguageModel asks the shared languageModel endpoint.
+	AutoTitleLanguageModel = "languageModel"
+)
+
+// AutoTitleConfig configures replacing placeholder session names with a short
+// slug generated from the session's first prompt.
+type AutoTitleConfig struct {
+	Enabled bool   `json:"enabled"`
+	Backend string `json:"backend"`
+	// RefreshAfterPrompts, when positive, re-titles a model-named session
+	// every that many prompts and offers a differing title as a suggestion.
+	RefreshAfterPrompts int `json:"refreshAfterPrompts"`
+}
+
 // BunConfig is the resolved Bun runtime Tandem uses to launch ACP servers, the
 // Playwright MCP, history importers and automation scripts, and to install
 // their packages. When Managed is true Tandem downloads and owns a pinned Bun
@@ -278,6 +301,7 @@ type Settings struct {
 	LegacyNode    NodeSettings          `yaml:"node,omitempty"`
 	LanguageModel LanguageModelSettings `yaml:"languageModel,omitempty"`
 	Voice         VoiceSettings         `yaml:"voice,omitempty"`
+	AutoTitle     AutoTitleSettings     `yaml:"autoTitle,omitempty"`
 	Federation    FederationSettings    `yaml:"federation,omitempty"`
 }
 
@@ -321,6 +345,13 @@ type LanguageModelSettings struct {
 	Endpoint string `yaml:"endpoint,omitempty"`
 	APIKey   string `yaml:"apiKey,omitempty"`
 	Model    string `yaml:"model,omitempty"`
+}
+
+type AutoTitleSettings struct {
+	// Enabled defaults to true.
+	Enabled             *bool  `yaml:"enabled,omitempty"`
+	Backend             string `yaml:"backend,omitempty"`
+	RefreshAfterPrompts int    `yaml:"refreshAfterPrompts,omitempty"`
 }
 
 type VoiceSettings struct {
@@ -725,13 +756,14 @@ func LoadWithOptions(o Options) (Config, error) {
 		ParentProxy:  strings.TrimSpace(value(env, "TANDEM_PARENT_PROXY", value(env, "TANDEM_MASTER_PROXY", settings.Federation.Parent.Proxy))),
 		ProjectRoots: roots, DirScanDepth: depth,
 		ACP:       ACPConfig{Default: cat.defaultAgent, Agents: acpAgents, Override: override},
-		ResumeCLI: resume, Agents: cat.agents, Harnesses: cat.harnesses, DefaultHarness: cat.defaultHarness,
+		ResumeCLI: resume, Agents: cat.agents, Harnesses: cat.harnesses, DefaultHarness: cat.defaultHarness, SetupAgent: cat.setupAgent,
 		ACPForkRebaseProfile: strings.TrimSpace(value(env, ACPForkRebaseProfileEnv, settings.ACPForkRebaseProfile)),
 		Browser:              BrowserConfig{Driver: driver, UserDataRoot: filepath.Join(home, "browser-profiles"), SnapshotRoot: filepath.Join(home, "browser-snapshots"), ChromiumExecutable: env["TANDEM_CHROMIUM_EXECUTABLE"], SteelBaseURL: value(env, "STEEL_BASE_URL", settings.SteelBaseURL), SteelAPIKey: value(env, "STEEL_API_KEY", settings.SteelAPIKey), SteelSessionOptions: steelOptions, MCPEnabled: env["TANDEM_BROWSER_MCP"] != "off", JSRuntime: bun.Command, PlaywrightMCPCLI: filepath.Join(o.RuntimeRoot, "node_modules", "@playwright", "mcp", "cli.js")},
 		Bun:                  bun,
 		AgentIdleTimeout:     idleTimeout,
 		LanguageModel:        resolveLanguageModel(env, settings.LanguageModel, settings.Voice),
 		Voice:                resolveVoice(env, settings.Voice),
+		AutoTitle:            resolveAutoTitle(env, settings.AutoTitle),
 		FederationAccess:     settings.Federation.Access,
 		FederationChildren:   settings.Federation.Children,
 		FederationJoinToken:  strings.TrimSpace(value(env, "TANDEM_JOIN_TOKEN", settings.Federation.JoinToken)),
@@ -775,6 +807,25 @@ func resolveVoice(env map[string]string, s VoiceSettings) VoiceConfig {
 		TTSVoice:     value(env, "TANDEM_VOICE_TTS_VOICE", voice),
 		TTSFormat:    value(env, "TANDEM_VOICE_TTS_FORMAT", format),
 	}
+}
+
+// resolveAutoTitle applies TANDEM_AUTO_TITLE: off disables titling, on enables
+// it, and a backend name (local, languageModel) enables it with that backend.
+func resolveAutoTitle(env map[string]string, s AutoTitleSettings) AutoTitleConfig {
+	out := AutoTitleConfig{Enabled: s.Enabled == nil || *s.Enabled, Backend: s.Backend, RefreshAfterPrompts: max(s.RefreshAfterPrompts, 0)}
+	switch raw := strings.TrimSpace(env["TANDEM_AUTO_TITLE"]); {
+	case raw == "":
+	case strings.EqualFold(raw, "off") || raw == "0" || strings.EqualFold(raw, "false"):
+		out.Enabled = false
+	case strings.EqualFold(raw, "on") || raw == "1" || strings.EqualFold(raw, "true"):
+		out.Enabled = true
+	default:
+		out.Enabled, out.Backend = true, raw
+	}
+	if out.Backend == "" {
+		out.Backend = AutoTitleLocal
+	}
+	return out
 }
 
 func firstValue(env map[string]string, envPrimary, envLegacy, setting, legacy string) string {
@@ -890,6 +941,7 @@ type catalog struct {
 	agents                       map[string]Agent
 	harnesses                    map[string]Harness
 	defaultAgent, defaultHarness string
+	setupAgent                   string
 }
 
 func loadCatalog(o Options, home, bunCmd string) (catalog, error) {
@@ -986,7 +1038,14 @@ func loadCatalog(o Options, home, bunCmd string) (catalog, error) {
 			return catalog{}, fmt.Errorf("defaults.harness references unknown harness: %s", defaultHarness)
 		}
 	}
-	return catalog{agents, harnesses, defaultAgent, defaultHarness}, nil
+	setupAgent := defaultValue(user.Defaults, shipped.Defaults, "setupAgent")
+	if setupAgent == "" {
+		setupAgent = defaultAgent
+	}
+	if _, ok := agents[setupAgent]; !ok {
+		return catalog{}, fmt.Errorf("defaults.setupAgent references unknown agent: %s", setupAgent)
+	}
+	return catalog{agents, harnesses, defaultAgent, defaultHarness, setupAgent}, nil
 }
 
 func parseFile(data []byte, name string) (fileConfig, error) {

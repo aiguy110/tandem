@@ -104,6 +104,11 @@ type AdapterConfig struct {
 	// RFD). When set, the client advertises `subagents` and routes each child
 	// session's traffic to it; nil leaves subagent support unadvertised.
 	Subagents agentadapter.SubagentRouter
+	// SystemPromptAppend is text the agent appends to its system prompt. It is
+	// sent as `_meta.systemPrompt.append` on every session start (new, load,
+	// fork), since bridges such as claude-agent-acp apply it only when the
+	// session is created or adopted. Empty sends no `_meta.systemPrompt`.
+	SystemPromptAppend string
 }
 
 // ForkPoint names the external session to fork and, optionally, the agent
@@ -217,6 +222,9 @@ type Adapter struct {
 	subagentSendToParent bool
 	// rootHandoff tracks a send_to_parent request that can open a root turn.
 	rootHandoff *rootHandoff
+	// authMethods are the `terminal` sign-in methods advertised at initialize,
+	// resolved to runnable commands (see auth.go).
+	authMethods []agentadapter.TerminalAuthMethod
 	fatal       error
 	closeOnce   sync.Once
 	// parentPath is cfg.ParentToolCallIDPath pre-split on "." (nil when unset),
@@ -286,6 +294,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 				SubagentSendToParent bool `json:"subagentSendToParent"`
 			} `json:"omp"`
 		} `json:"_meta"`
+		AuthMethods []json.RawMessage `json:"authMethods"`
 	}
 	progress.Report(ctx, "Waiting for ACP adapter to initialize…")
 	if err := tr.Call(ctx, "initialize", map[string]any{
@@ -303,6 +312,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	a.mu.Lock()
 	a.caps = Capabilities{Structured: true, LoadSession: init.AgentCapabilities.LoadSession, ForkSession: init.AgentCapabilities.SessionCapabilities.Fork != nil, Image: init.AgentCapabilities.PromptCapabilities.Image, Steering: init.Meta.Steering.Supported}
 	a.subagentSendToParent = cfg.Subagents != nil && init.Meta.Omp.SubagentSendToParent
+	a.authMethods = a.terminalAuthMethods(init.AuthMethods)
 	a.mu.Unlock()
 	if a.subagentSendToParent {
 		slog.Info("acp agent can send subagent results to their parent", "session", cfg.SessionID)
@@ -327,7 +337,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	}
 	if err != nil {
 		a.Close()
-		return nil, err
+		return nil, a.authRequired(err)
 	}
 	a.emitConfigIfPresent()
 	a.emit(map[string]any{"kind": "status", "status": "idle"})
@@ -346,6 +356,9 @@ func (a *Adapter) clientCapabilities() map[string]any {
 	// bridges fall back to a synthetic "Compact conversation" tool call that
 	// cannot carry the retained summary.
 	caps["session"] = map[string]any{"compaction": map[string]any{}}
+	// Opt in to terminal auth methods: on auth_required Tandem runs the
+	// method's command in the session's Terminal tab.
+	caps["auth"] = map[string]any{"terminal": true}
 	// Opt in to the (unstable) Subagent Sessions RFD only when this adapter
 	// can host the child sessions; omp checks `subagents != null`.
 	if a.cfg.Subagents != nil {
@@ -361,7 +374,7 @@ func (a *Adapter) newSession(ctx context.Context) error {
 		Modes         json.RawMessage   `json:"modes"`
 		ConfigOptions []json.RawMessage `json:"configOptions"`
 	}
-	if err := a.tr.Call(ctx, "session/new", map[string]any{"cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}, &raw); err != nil {
+	if err := a.tr.Call(ctx, "session/new", a.withSystemPrompt(map[string]any{"cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}), &raw); err != nil {
 		return fmt.Errorf("acp session/new: %w", err)
 	}
 	if raw.SessionID == "" {
@@ -390,6 +403,7 @@ func (a *Adapter) startFork(ctx context.Context, point ForkPoint, loadSession bo
 	if point.MessageID != "" {
 		params["_meta"] = map[string]any{"jetbrains": map[string]any{"air": map[string]any{"fork": map[string]any{"version": 1, "messageId": point.MessageID}}}}
 	}
+	a.withSystemPrompt(params)
 	slog.Info("acp session/fork", "session", a.cfg.SessionID, "source_session", point.SessionID, "message_id", point.MessageID)
 	var fork struct {
 		SessionID string `json:"sessionId"`
@@ -424,7 +438,7 @@ func (a *Adapter) load(ctx context.Context, sessionID string) error {
 	a.loading = true
 	a.loadingSessionID = sessionID
 	a.mu.Unlock()
-	err := a.tr.Call(ctx, "session/load", map[string]any{"sessionId": sessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}, &raw)
+	err := a.tr.Call(ctx, "session/load", a.withSystemPrompt(map[string]any{"sessionId": sessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}), &raw)
 	a.mu.Lock()
 	a.loadingSessionID = ""
 	if err == nil {
@@ -435,6 +449,22 @@ func (a *Adapter) load(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("acp session/load: %w", err)
 	}
 	return nil
+}
+
+// withSystemPrompt adds `_meta.systemPrompt.append` to session-start params
+// when the adapter was configured with a system prompt append, keeping any
+// other `_meta` already present. It returns params.
+func (a *Adapter) withSystemPrompt(params map[string]any) map[string]any {
+	if a.cfg.SystemPromptAppend == "" {
+		return params
+	}
+	meta, _ := params["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		params["_meta"] = meta
+	}
+	meta["systemPrompt"] = map[string]any{"append": a.cfg.SystemPromptAppend}
+	return params
 }
 
 func (a *Adapter) cwd() string {
@@ -522,9 +552,9 @@ func (a *Adapter) Aside(ctx context.Context, asideID string, blocks []PromptBloc
 	var fork struct {
 		SessionID string `json:"sessionId"`
 	}
-	if err := a.tr.Call(ctx, "session/fork", map[string]any{
+	if err := a.tr.Call(ctx, "session/fork", a.withSystemPrompt(map[string]any{
 		"sessionId": a.ExternalSessionID(), "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers,
-	}, &fork); err != nil {
+	}), &fork); err != nil {
 		return "", fmt.Errorf("acp session/fork: %w", err)
 	}
 	if fork.SessionID == "" {
@@ -558,9 +588,9 @@ func (a *Adapter) Aside(ctx context.Context, asideID string, blocks []PromptBloc
 		var loaded struct {
 			SessionID string `json:"sessionId"`
 		}
-		err := a.tr.Call(ctx, "session/load", map[string]any{
+		err := a.tr.Call(ctx, "session/load", a.withSystemPrompt(map[string]any{
 			"sessionId": fork.SessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers,
-		}, &loaded)
+		}), &loaded)
 		a.endReplay()
 		if err != nil {
 			slog.Warn("acp aside fork load failed", "session", a.cfg.SessionID, "aside_id", asideID, "fork_session", fork.SessionID, "elapsed_ms", time.Since(started).Milliseconds(), "error", err)
@@ -637,7 +667,7 @@ func (a *Adapter) promptSession(ctx context.Context, sessionID string, blocks []
 		StopReason string `json:"stopReason"`
 	}
 	if err := a.tr.Call(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": wire}, &response); err != nil {
-		return "", fmt.Errorf("acp session/prompt: %w", err)
+		return "", a.authRequired(fmt.Errorf("acp session/prompt: %w", err))
 	}
 	if response.StopReason == "" {
 		return "end_turn", nil

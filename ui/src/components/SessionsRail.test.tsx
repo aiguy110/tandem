@@ -1,11 +1,11 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, type RenderResult } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within, type RenderResult } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LOCAL_HOST_ID, useStore } from '../store';
 import type { SessionView } from '../store';
 import { SessionsRail } from './SessionsRail';
 
 // Tests that stub store actions must not leak them into the next test.
-const realActions = { focus: useStore.getState().focus, reorderAgent: useStore.getState().reorderAgent, subagentSendToParent: useStore.getState().subagentSendToParent };
+const realActions = { focus: useStore.getState().focus, reorderAgent: useStore.getState().reorderAgent, deleteAgentLink: useStore.getState().deleteAgentLink, subagentSendToParent: useStore.getState().subagentSendToParent, restartHarness: useStore.getState().restartHarness };
 
 afterEach(() => {
   cleanup();
@@ -247,6 +247,119 @@ describe('SessionsRail drag-to-reorder indicator', () => {
     over(rowFor(view, 0), 'top', 'drop');
     expect(reorderAgent).toHaveBeenCalledWith('b', 'a', false);
   });
+
+  it('docks linked sessions and drags them as one block that nothing drops into', () => {
+    const sessions = ['a', 'b', 'c', 'd'].map((suffix) => ({
+      ...session(), id: suffix, name: suffix, hostId: LOCAL_HOST_ID, hostName: 'This host',
+      linkedFrom: suffix === 'd' ? [{ from: { host: LOCAL_HOST_ID, agent: 'a' }, paused: true }] : undefined,
+    }));
+    const reorderAgent = vi.fn();
+    useStore.setState({
+      sessions: Object.fromEntries(sessions.map((s) => [s.id, s])),
+      order: ['a', 'b', 'c', 'd'],
+      hosts: [{ id: LOCAL_HOST_ID, name: 'This host', status: 'connected', local: true }],
+      reorderAgent,
+    });
+    const view = render(<SessionsRail />);
+    const names = () => [...view.container.querySelectorAll('.session-row .name-text')].map((node) => node.textContent);
+    // 'd' docks under 'a' in one card, and that order is persisted once.
+    expect(names()).toEqual(['a', 'd', 'b', 'c']);
+    expect(view.container.querySelectorAll('.link-group .session-row')).toHaveLength(2);
+    expect(reorderAgent.mock.calls).toEqual([['d', 'a', true]]);
+    reorderAgent.mockClear();
+
+    // Another card hovering inside the block snaps to its edge: the top half
+    // of the block's second row means above the whole block.
+    fireEvent(rowFor(view, 3), dragEvent('dragstart', 0));
+    over(rowFor(view, 1), 'top', 'dragover');
+    expect(rowFor(view, 0).className).toContain('drop-before');
+    fireEvent(rowFor(view, 3), dragEvent('dragend', 0));
+
+    // Dragging either member carries the whole block.
+    fireEvent(rowFor(view, 1), dragEvent('dragstart', 0));
+    expect(rowFor(view, 0).className).toContain('dragging');
+    over(rowFor(view, 3), 'bottom', 'drop');
+    expect(reorderAgent.mock.calls).toEqual([['a', 'c', true], ['d', 'a', true]]);
+  });
+});
+
+describe('SessionsRail linked sessions', () => {
+  const local = (id: string, extra: Partial<SessionView> = {}) => ({ ...session(), id, name: id, hostId: LOCAL_HOST_ID, hostName: 'This host', ...extra }) as SessionView;
+  const hosts = [
+    { id: LOCAL_HOST_ID, name: 'This host', status: 'connected' as const, local: true },
+    { id: 'worker', name: 'Worker', status: 'connected' as const, nodeId: 'worker' },
+  ];
+  // jsdom has no layout, so no scrollIntoView; picking a peer scrolls to it.
+  const scrollIntoView = vi.fn();
+  beforeEach(() => {
+    scrollIntoView.mockClear();
+    Element.prototype.scrollIntoView = scrollIntoView;
+  });
+  afterEach(() => {
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
+  it('unlinks a session from its context menu, both directions', async () => {
+    const deleteAgentLink = vi.fn().mockResolvedValue({});
+    useStore.setState({
+      sessions: {
+        a: local('a', { linkedFrom: [{ from: { host: LOCAL_HOST_ID, agent: 'b' } }] }),
+        b: local('b', { linkedFrom: [{ from: { host: LOCAL_HOST_ID, agent: 'a' } }] }),
+      },
+      order: ['a', 'b'], hosts, deleteAgentLink, reorderAgent: vi.fn(),
+    });
+    const view = render(<SessionsRail />);
+    fireEvent.contextMenu(view.container.querySelectorAll('.session-row')[0]!, { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unlink' }));
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Unlink' })).toBeNull());
+    expect(deleteAgentLink.mock.calls).toEqual([
+      ['a', { host: LOCAL_HOST_ID, agent: 'b' }],
+      ['b', expect.objectContaining({ host: LOCAL_HOST_ID, agent: 'a' })],
+    ]);
+  });
+
+  it('lists cross-host peers in a viewport-clamped popover that focuses them', () => {
+    const focus = vi.fn();
+    useStore.setState({
+      sessions: {
+        a: local('a', { linkedFrom: [{ from: { host: 'worker', agent: 'x' } }] }),
+        'fed~worker~x': { ...session(), id: 'fed~worker~x', name: 'x' } as SessionView,
+      },
+      order: ['a', 'fed~worker~x'], hosts, focus, reorderAgent: vi.fn(),
+    });
+    render(<SessionsRail />);
+    const chips = screen.getAllByRole('button', { name: /on other hosts/ });
+    chips[0].getBoundingClientRect = () => ({ left: -40, bottom: 30 }) as DOMRect;
+    fireEvent.click(chips[0]);
+    const list = document.body.querySelector<HTMLElement>('.link-remote-list')!;
+    expect(list.style.left).toBe('8px');
+    fireEvent.click(within(list).getByRole('menuitem', { name: /x/ }));
+    expect(focus).toHaveBeenCalledWith('fed~worker~x');
+  });
+
+  it('opens the folded host section of a peer chosen from the list and scrolls to it', () => {
+    localStorage.setItem('tandem.sessionsRail.collapsedHosts', '["worker"]');
+    try {
+      const focus = vi.fn();
+      useStore.setState({
+        sessions: {
+          a: local('a', { linkedFrom: [{ from: { host: 'worker', agent: 'x' } }] }),
+          'fed~worker~x': { ...session(), id: 'fed~worker~x', name: 'x' } as SessionView,
+        },
+        order: ['a', 'fed~worker~x'], hosts, focus, reorderAgent: vi.fn(),
+      });
+      render(<SessionsRail />);
+      expect(screen.queryByRole('button', { name: 'Rename x' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /on other hosts/ }));
+      fireEvent.click(within(document.body.querySelector<HTMLElement>('.link-remote-list')!).getByRole('menuitem', { name: /x/ }));
+      expect(focus).toHaveBeenCalledWith('fed~worker~x');
+      const row = screen.getByRole('button', { name: 'Rename x' }).closest('.session-row');
+      expect(scrollIntoView.mock.contexts).toEqual([row]);
+      expect(localStorage.getItem('tandem.sessionsRail.collapsedHosts')).toBe('[]');
+    } finally {
+      localStorage.removeItem('tandem.sessionsRail.collapsedHosts');
+    }
+  });
 });
 
 describe('SessionsRail drop animation', () => {
@@ -360,6 +473,27 @@ describe('SessionsRail agent messaging', () => {
     const view = render(<SessionsRail />);
     expect(view.container.querySelector('.session-waiting')).toBeNull();
     expect(view.container.querySelector('.session-ask-badge')).toBeNull();
+  });
+});
+
+describe('SessionsRail harness build', () => {
+  it('moves an outdated build with a harness restart', async () => {
+    const restartHarness = vi.fn().mockResolvedValue({});
+    const agent = { ...session(), build: { pinned: '19.4.1+fork.cda8601c56e2', current: '19.4.2+fork.67b5fed39334', currentInstalled: true, outdated: true } };
+    useStore.setState({ sessions: { [agent.id]: agent }, order: [agent.id], focusedId: agent.id, restartHarness });
+    const view = render(<SessionsRail />);
+
+    fireEvent.contextMenu(view.container.querySelector('.session-row')!);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Restart on current build' }));
+    await waitFor(() => expect(restartHarness).toHaveBeenCalledWith(agent.id));
+  });
+
+  it('offers a plain restart for a session on the current build', () => {
+    const agent = { ...session(), build: { pinned: '0.0.33', current: '0.0.33', currentInstalled: true } };
+    useStore.setState({ sessions: { [agent.id]: agent }, order: [agent.id], focusedId: agent.id });
+    const view = render(<SessionsRail />);
+    fireEvent.contextMenu(view.container.querySelector('.session-row')!);
+    expect(screen.getByRole('menuitem', { name: 'Restart harness' })).toBeTruthy();
   });
 });
 

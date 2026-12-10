@@ -26,7 +26,7 @@ sha256_stdin() {
 source_fingerprint() {
   {
     git rev-parse HEAD
-    git describe --tags --abbrev=0 2>/dev/null || true
+    git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true
     git diff HEAD --binary
     git ls-files --others --exclude-standard -z | xargs -0 -r sha256sum 2>/dev/null || true
   } | sha256_stdin

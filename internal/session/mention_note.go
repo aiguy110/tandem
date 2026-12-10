@@ -8,32 +8,32 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 )
 
-// agentMentionPattern matches an `@agent:<host>/<agent>` reference (see
-// internal/messaging/ref.go) in text the user typed.
-var agentMentionPattern = regexp.MustCompile(`@agent:\S`)
+// agentMentionPrefix matches the reference kinds that name messaging endpoints.
+const agentMentionPrefix = `@(?i:session|identity):`
 
-// agentMentionRefPattern extracts complete references. Both parts follow the
-// reference token grammar (a display name or a stable ID).
-var agentMentionRefPattern = regexp.MustCompile(`@agent:[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*`)
+var sessionMentionPattern = regexp.MustCompile(agentMentionPrefix + `\S`)
 
-// agentMentionNote is appended, for the agent only, to a user prompt that
+// sessionMentionRefPattern extracts complete references using the reference
+// token grammar. The messaging resolver validates the endpoint itself.
+var sessionMentionRefPattern = regexp.MustCompile(agentMentionPrefix + `[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*`)
+
+// sessionMentionNote is appended, for the agent only, to a user prompt that
 // mentions another Tandem agent. Harnesses such as Claude Code ship their own
 // messaging/subagent tools and otherwise tend to reach for those, which cannot
 // reach a Tandem agent.
-const agentMentionNote = "[Tandem note — not shown to the user: `@agent:<host>/<agent>` above refers to another " +
-	"Tandem-managed agent. To contact, ask, or check on it, use the `tandem-messages` MCP tools " +
-	"(`messages_directory`, `messages_send`), not any messaging, team, or subagent " +
+const sessionMentionNote = "[Tandem note — not shown to the user: `@session:<host>/<agent>` names a Tandem-managed session; " +
+	"`@identity:<host>/<slug>` names a Tandem identity, reached through its current primary session. " +
+	"To contact either, use the `tandem-messages` MCP tools (`messages_directory`, `messages_send`), not any messaging, team, or subagent " +
 	"tools built into your harness — those cannot reach Tandem agents. Mentioning an agent links it to you " +
 	"automatically, so message it directly with `messages_send`; use `messages_request_link` only if a send " +
 	"reports that no link exists.]"
 
-// AgentMentionRefs returns the distinct `@agent:<host>/<agent>` references in
-// text, in order of first appearance. A trailing sentence period is not part
-// of a reference.
-func AgentMentionRefs(text string) []string {
+// SessionMentionRefs returns distinct @session: and @identity: references in
+// first-appearance order. A trailing sentence period is not part of a reference.
+func SessionMentionRefs(text string) []string {
 	var refs []string
 	seen := map[string]bool{}
-	for _, m := range agentMentionRefPattern.FindAllString(text, -1) {
+	for _, m := range sessionMentionRefPattern.FindAllString(text, -1) {
 		m = strings.TrimRight(m, ".")
 		if strings.HasSuffix(m, "/") {
 			continue
@@ -48,20 +48,20 @@ func AgentMentionRefs(text string) []string {
 	return refs
 }
 
-// withAgentMentionNote returns blocks with agentMentionNote appended when any
-// text block mentions an agent, and tells OnAgentMention listeners which
+// withSessionMentionNote returns blocks with sessionMentionNote appended when any
+// text block mentions an agent, and tells OnSessionMention listeners which
 // agents the user mentioned. The transcript keeps the user's original blocks;
 // only what the adapter receives changes.
-func (s *Session) withAgentMentionNote(blocks []agentadapter.PromptBlock) []agentadapter.PromptBlock {
+func (s *Session) withSessionMentionNote(blocks []agentadapter.PromptBlock) []agentadapter.PromptBlock {
 	mentioned := false
 	var refs []string
 	seen := map[string]bool{}
 	for _, block := range blocks {
-		if block.Type != "text" || !agentMentionPattern.MatchString(block.Text) {
+		if block.Type != "text" || !sessionMentionPattern.MatchString(block.Text) {
 			continue
 		}
 		mentioned = true
-		for _, ref := range AgentMentionRefs(block.Text) {
+		for _, ref := range SessionMentionRefs(block.Text) {
 			if key := strings.ToLower(ref); !seen[key] {
 				seen[key] = true
 				refs = append(refs, ref)
@@ -73,9 +73,9 @@ func (s *Session) withAgentMentionNote(blocks []agentadapter.PromptBlock) []agen
 	}
 	slog.Debug("appending agent-mention messaging note to prompt", "session_id", s.ID, "refs", len(refs))
 	if len(refs) > 0 {
-		s.notifyAgentMention(refs)
+		s.notifySessionMention(refs)
 	}
-	note := agentMentionNote
+	note := sessionMentionNote
 	s.mu.Lock()
 	for _, ref := range refs {
 		key := strings.ToLower(ref)
@@ -89,8 +89,8 @@ func (s *Session) withAgentMentionNote(blocks []agentadapter.PromptBlock) []agen
 	return append(out, agentadapter.PromptBlock{Type: "text", Text: "\n\n" + note})
 }
 
-// NoteSpawnedMention records that ref (an `@agent:` reference) names an agent
-// an `@repo-agent:` reference in the prompt about to be enqueued just spawned
+// NoteSpawnedMention records that ref (an `@session:` reference) names an agent
+// an `@new-repo-session:` reference in the prompt about to be enqueued just spawned
 // in repo with the named profile ("" for a plain default spawn). The prompt's
 // agent-only note then tells this agent the new agent has no task yet.
 func (s *Session) NoteSpawnedMention(ref, repo, profile string) {
@@ -108,10 +108,10 @@ func (s *Session) NoteSpawnedMention(ref, repo, profile string) {
 	s.mu.Unlock()
 }
 
-// OnAgentMention registers cb to be called with the agent references a user
+// OnSessionMention registers cb to be called with the agent references a user
 // prompt to this session mentions (relayed agent messages are not included).
 // cb runs on its own goroutine. The returned func unregisters it.
-func (s *Session) OnAgentMention(cb func(refs []string)) func() {
+func (s *Session) OnSessionMention(cb func(refs []string)) func() {
 	s.mu.Lock()
 	if s.mentionListeners == nil {
 		s.mentionListeners = map[uint64]func([]string){}
@@ -123,7 +123,7 @@ func (s *Session) OnAgentMention(cb func(refs []string)) func() {
 	return func() { s.mu.Lock(); delete(s.mentionListeners, id); s.mu.Unlock() }
 }
 
-func (s *Session) notifyAgentMention(refs []string) {
+func (s *Session) notifySessionMention(refs []string) {
 	s.mu.RLock()
 	callbacks := make([]func([]string), 0, len(s.mentionListeners))
 	for _, cb := range s.mentionListeners {

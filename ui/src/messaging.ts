@@ -9,7 +9,7 @@ const REMOTE_ID_PREFIX = 'fed~';
 const LEGACY_REMOTE_ID_PREFIX = 'federation~';
 
 // The minimal session shape these helpers need (satisfied by SessionView).
-type AgentRef = Pick<SessionSummary, 'id' | 'name' | 'hostId'> & { hostName?: string };
+type SessionRef = Pick<SessionSummary, 'id' | 'name' | 'hostId'> & { hostName?: string };
 
 function decodeBase64Url(value: string): string | null {
   try {
@@ -39,7 +39,7 @@ export function splitSessionId(id: string): { hostId?: string; sessionId: string
 // Where a command for this agent goes: the owning host (omitted for the local
 // daemon, so an older daemon sees the commands it always has) and the
 // host-local session ID.
-export function sessionRoute(agent: Pick<AgentRef, 'id' | 'hostId'>): { hostId?: string; sessionId: string } {
+export function sessionRoute(agent: Pick<SessionRef, 'id' | 'hostId'>): { hostId?: string; sessionId: string } {
   const split = splitSessionId(agent.id);
   const hostId = agent.hostId ?? split.hostId;
   return { ...(!hostId || hostId === LOCAL_HOST ? {} : { hostId }), sessionId: split.sessionId };
@@ -57,7 +57,7 @@ export function hostNodeId(hosts: FederationHost[], hostId: string | undefined):
   return host?.nodeId ?? (!hostId || hostId === LOCAL_HOST ? LOCAL_HOST : hostId);
 }
 
-export function addressOf(agent: AgentRef, hosts: FederationHost[]): AgentAddress {
+export function addressOf(agent: SessionRef, hosts: FederationHost[]): AgentAddress {
   const route = sessionRoute(agent);
   return { host: hostNodeId(hosts, route.hostId), agent: route.sessionId, name: agent.name };
 }
@@ -72,7 +72,7 @@ export function sameAddress(a: AgentAddress, b: AgentAddress): boolean {
 }
 
 // The rail agent an address refers to, if it is in the store.
-export function findAgentByAddress<T extends AgentRef>(sessions: Record<string, T>, hosts: FederationHost[], address: AgentAddress): T | undefined {
+export function findAgentByAddress<T extends SessionRef>(sessions: Record<string, T>, hosts: FederationHost[], address: AgentAddress): T | undefined {
   return Object.values(sessions).find((agent) => {
     const route = sessionRoute(agent);
     return route.sessionId === address.agent && hostNodeId(hosts, route.hostId) === address.host;
@@ -89,7 +89,7 @@ export function addressLabel(address: AgentAddress): string {
   return `@${address.name || address.agent}`;
 }
 
-// `@agent:<host>/<agent>` mentions. The backend applies the same rule: a
+// `@session:<host>/<agent>` mentions. The backend applies the same rule: a
 // segment is the display name when it is a plain token, else the stable ID
 // (host node ID, host-local session ID) so the reference stays unambiguous.
 const REF_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -99,21 +99,21 @@ function refSegment(name: string | undefined, fallback: string): string {
 }
 
 // The host name the UI shows for a rail agent (its node ID when unnamed).
-export function agentHostLabel(agent: AgentRef, hosts: FederationHost[]): string {
+export function agentHostLabel(agent: SessionRef, hosts: FederationHost[]): string {
   const route = sessionRoute(agent);
   return findHost(hosts, route.hostId)?.name ?? agent.hostName ?? hostNodeId(hosts, route.hostId);
 }
 
-// The mention for a rail agent, e.g. `@agent:bifrost/slow-drag`.
-export function agentRef(agent: AgentRef, hosts: FederationHost[]): string {
+// The mention for a rail agent, e.g. `@session:bifrost/slow-drag`.
+export function sessionRef(agent: SessionRef, hosts: FederationHost[]): string {
   const route = sessionRoute(agent);
   const host = refSegment(findHost(hosts, route.hostId)?.name ?? agent.hostName, hostNodeId(hosts, route.hostId));
-  return `@agent:${host}/${refSegment(agent.name, route.sessionId)}`;
+  return `@session:${host}/${refSegment(agent.name, route.sessionId)}`;
 }
 
 // The mention for an address whose agent may not be in the store.
 export function addressRef(hosts: FederationHost[], address: AgentAddress): string {
-  return `@agent:${refSegment(addressHostLabel(hosts, address), address.host)}/${refSegment(address.name, address.agent)}`;
+  return `@session:${refSegment(addressHostLabel(hosts, address), address.host)}/${refSegment(address.name, address.agent)}`;
 }
 
 // The `<host>` segment that names a host in a mention.

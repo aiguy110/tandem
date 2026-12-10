@@ -42,21 +42,28 @@ func (s *Service) linkMentioned(sess *session.Session, refs []string) {
 
 // linkMention links from (sess's address) and dest in both directions.
 func (s *Service) linkMention(ctx context.Context, sess *session.Session, from, dest Address, log *slog.Logger) {
-	if dest.Same(from) {
+	if dest.Same(from) || (dest.Host == from.Host && dest.Agent == sess.ID) {
 		return
 	}
 	log = log.With("to", dest.String())
-	// The mentioned agent may message this one.
-	s.ensureLocalLink(dest, sess.ID, log)
-	// This agent may message the mentioned one.
 	if dest.Host == s.selfID() {
-		if s.opts.Sessions.Get(dest.Agent) == nil {
+		back := dest
+		if slug, ok := identitySlug(dest.Agent); ok {
+			if _, found := s.identityEndpoint(slug); !found {
+				log.Info("agent mention target identity is not registered")
+				return
+			}
+		} else if target := s.opts.Sessions.Get(dest.Agent); target != nil {
+			back = s.addressOf(target)
+		} else {
 			log.Info("agent mention target is not open here")
 			return
 		}
+		s.ensureLocalLink(back, from.Agent, log)
 		s.ensureLocalLink(from, dest.Agent, log)
 		return
 	}
+	s.ensureLocalLink(dest, from.Agent, log)
 	if err := s.ensureRemoteLink(ctx, from, dest, log); err != nil {
 		log.Info("agent mention could not set the remote link directly; requesting it", "error", err)
 		reason := fmt.Sprintf("The user mentioned this agent in a prompt to %s.", firstNonEmpty(from.Name, from.Agent))

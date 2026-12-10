@@ -44,12 +44,20 @@ var agentPins = map[string]pin{
 	"pi": {packageName: "pi-acp", spec: "pi-acp@~0.0.33", dist: filepath.Join("node_modules", "pi-acp", "dist", "index.js")},
 	// Oh My Pi is its own ACP server (`omp acp`), so the managed package is the
 	// agent itself. It requires Bun, which is why Tandem's runtime is Bun.
-	"omp": {packageName: "@oh-my-pi/pi-coding-agent", spec: "@oh-my-pi/pi-coding-agent@^18.11.0", dist: filepath.Join("node_modules", "@oh-my-pi", "pi-coding-agent", "dist", "cli.js")},
+	"omp": {packageName: "@oh-my-pi/pi-coding-agent", spec: "@oh-my-pi/pi-coding-agent@^19.4.9", dist: filepath.Join("node_modules", "@oh-my-pi", "pi-coding-agent", "dist", "cli.js")},
 }
 
 // playwrightPin is the Playwright MCP server Tandem installs alongside an
 // agent's ACP package when browser MCP tools are enabled.
 var playwrightPin = pin{spec: "@playwright/mcp@^0.0.78", dist: filepath.Join("node_modules", "@playwright", "mcp", "cli.js")}
+
+// transformersPin is the transformers.js runtime the session-title sidecar
+// (runtime/slugger/server.ts) loads its ONNX model with. Exact: the sidecar's
+// output was validated against this version.
+var transformersPin = pin{spec: "@huggingface/transformers@4.3.2", dist: filepath.Join("node_modules", "@huggingface", "transformers", "package.json")}
+
+// SluggerScript is the sidecar entry point relative to RuntimeRoot.
+var SluggerScript = filepath.Join("slugger", "server.ts")
 
 // installMu serializes all installs into the shared RuntimeRoot node_modules;
 // concurrent installs into the same node_modules can corrupt it.
@@ -128,7 +136,9 @@ func writeLock(root string, l Lockfile) error {
 }
 
 // EnsureManaged installs (once) and pins a managed adapter for a newly-created
-// session. Existing sessions already carrying a Distribution never call this.
+// session, or for an existing session the registry is moving onto the current
+// build (an explicit harness restart, or an idle session's first start after a
+// daemon restart).
 func EnsureManaged(ctx context.Context, cfg config.Config, agent string, log io.Writer) (*agentadapter.Distribution, error) {
 	p, ok := agentPins[agent]
 	if !ok {
@@ -184,6 +194,59 @@ func EnsureManaged(ctx context.Context, cfg config.Config, agent string, log io.
 		}
 	}
 	return &agentadapter.Distribution{Source: "npm", Package: locked.Package, Version: locked.Version, Integrity: locked.Integrity, Path: locked.Path}, nil
+}
+
+// CurrentBuild is the managed distribution a new session of an agent would pin
+// right now.
+type CurrentBuild struct {
+	Version string
+	// Installed reports whether that build is already provisioned. False means
+	// moving onto it first builds (a re-pinned fork) or installs it.
+	Installed bool
+}
+
+// Outdated reports whether a session pinned to pinned would run a different
+// build than a new session. A managed launch with no pin at all predates
+// pinning and runs whatever the shared tree holds, so it counts as outdated.
+func (c CurrentBuild) Outdated(pinned *agentadapter.Distribution) bool {
+	return pinned == nil || pinned.Version != c.Version
+}
+
+// CurrentDistribution reports which build EnsureManaged would pin for agent
+// right now, reading only config.yml's fork record and the lockfile: it never
+// contacts the registry, builds, or installs, so it is cheap enough to run for
+// every session summary. ok is false for an unmanaged agent, and for a
+// published agent with no usable lockfile entry, whose version EnsureManaged
+// would pick from the registry.
+//
+// It deliberately does not take installMu: an install holds it for the whole
+// download, and the lockfile is replaced by atomic rename, so a lock-free read
+// always sees a complete file.
+func CurrentDistribution(cfg config.Config, agent string) (current CurrentBuild, ok bool, err error) {
+	p, managed := agentPins[agent]
+	if !managed {
+		return CurrentBuild{}, false, nil
+	}
+	fork, forked, err := ForkFor(cfg, agent)
+	if err != nil {
+		return CurrentBuild{}, false, err
+	}
+	l, err := ReadLock(cfg.RuntimeRoot)
+	if err != nil {
+		return CurrentBuild{}, false, err
+	}
+	locked := l.Agents[agent]
+	if forked {
+		// Mirrors ensureFork: the fork record, not the lockfile, decides.
+		if forkLockCurrent(locked, fork, p.dist) {
+			return CurrentBuild{Version: locked.Version, Installed: true}, true, nil
+		}
+		return CurrentBuild{Version: fork.DistributionVersion()}, true, nil
+	}
+	if locked.Version == "" || !distExists(locked.Path, p.dist) {
+		return CurrentBuild{}, false, nil
+	}
+	return CurrentBuild{Version: locked.Version, Installed: true}, true, nil
 }
 
 func installAt(ctx context.Context, cfg config.Config, bun, root, spec string, log io.Writer) error {
@@ -346,12 +409,15 @@ func AdapterCatalog(ctx context.Context, cfg config.Config) ([]AdapterStatus, er
 	return out, nil
 }
 
+// installedVersions never returns nil: AdapterStatus serializes it, and the UI
+// reads it as an array, so an agent with nothing installed must be `[]`, not
+// `null`.
 func installedVersions(root, agent string, p pin) []string {
+	out := []string{}
 	entries, err := os.ReadDir(filepath.Join(root, "agents", agent))
 	if err != nil {
-		return nil
+		return out
 	}
-	var out []string
 	for _, entry := range entries {
 		// Fork builds live beside published versions but are not points on the
 		// published version line: offering one as a selectable version would
@@ -872,35 +938,70 @@ var agentSupportFiles = []struct {
 // partially written file.
 func StageAgentSupport(cfg config.Config) error {
 	for _, f := range agentSupportFiles {
-		path := filepath.Join(cfg.RuntimeRoot, f.rel)
-		if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, f.contents) {
-			if info, err := os.Stat(path); err == nil && info.Mode().Perm() == f.mode {
-				continue
-			}
+		if err := stageFile(filepath.Join(cfg.RuntimeRoot, f.rel), f.contents, f.mode); err != nil {
+			return fmt.Errorf("stage agent support %s: %w", f.rel, err)
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return fmt.Errorf("stage agent support: %w", err)
-		}
-		tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
-		if err != nil {
-			return fmt.Errorf("stage agent support: %w", err)
-		}
-		_, werr := tmp.Write(f.contents)
-		cerr := tmp.Close()
-		if werr == nil {
-			werr = cerr
-		}
-		if werr == nil {
-			werr = os.Chmod(tmp.Name(), f.mode)
-		}
-		if werr == nil {
-			werr = os.Rename(tmp.Name(), path)
-		}
-		if werr != nil {
-			os.Remove(tmp.Name())
-			return fmt.Errorf("stage agent support %s: %w", f.rel, werr)
-		}
-		slog.Info("staged agent support file", "path", path)
 	}
 	return nil
+}
+
+// stageFile writes contents to path atomically unless it already holds them
+// with mode.
+func stageFile(path string, contents []byte, mode os.FileMode) error {
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, contents) {
+		if info, err := os.Stat(path); err == nil && info.Mode().Perm() == mode {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(contents)
+	cerr := tmp.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp.Name(), mode)
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), path)
+	}
+	if werr != nil {
+		os.Remove(tmp.Name())
+		return werr
+	}
+	slog.Info("staged runtime file", "path", path)
+	return nil
+}
+
+// EnsureSlugger provisions Bun, transformers.js and the embedded session-title
+// sidecar script, returning the bun executable and the script's path.
+func EnsureSlugger(ctx context.Context, cfg config.Config, log io.Writer) (bun, script string, err error) {
+	installMu.Lock()
+	defer installMu.Unlock()
+	bun, err = resolveBun(ctx, cfg, log)
+	if err != nil {
+		return "", "", err
+	}
+	if err := ensureRuntimeRoot(cfg.RuntimeRoot); err != nil {
+		return "", "", err
+	}
+	if !distExists(cfg.RuntimeRoot, transformersPin.dist) {
+		if err := install(ctx, cfg, bun, transformersPin.spec, log); err != nil {
+			return "", "", err
+		}
+		if !distExists(cfg.RuntimeRoot, transformersPin.dist) {
+			return "", "", fmt.Errorf("provision transformers.js: install completed without required module")
+		}
+	}
+	script = filepath.Join(cfg.RuntimeRoot, SluggerScript)
+	if err := stageFile(script, tandem.RuntimeSluggerServer, 0o644); err != nil {
+		return "", "", fmt.Errorf("stage slugger: %w", err)
+	}
+	return bun, script, nil
 }

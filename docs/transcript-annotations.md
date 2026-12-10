@@ -173,7 +173,10 @@ free-text block.
   when the soft keyboard resizes the visible page.
 - **Comment popover.** Clicking the button opens a small popover with a textarea +
   "Add". On Add → `store.addAnnotation(agentId, anchor, comment)` → `add_annotation`
-  message; clear the DOM selection.
+  message; clear the DOM selection. The popover's textarea, and the tray's edit
+  textarea, complete `@` file, `@session:` and `@new-repo-session:` mentions like the
+  prompt composer (not slash commands). A comment's `@new-repo-session:` references
+  spawn and are rewritten on send exactly like the prompt text's.
 - **Review tray.** Render `annotations[agentId]` in the slot above the prompt bar
   (reuse the `prompt-queue` visual pattern). Each chip shows quote snippet +
   comment, an edit affordance (→ `update_annotation`), and a remove button (→

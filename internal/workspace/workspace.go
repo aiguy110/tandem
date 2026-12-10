@@ -306,10 +306,13 @@ type ClosePreview struct {
 	Uncommitted string                  `json:"uncommitted"`
 	Unmerged    string                  `json:"unmerged"`
 	Submodules  []SubmoduleClosePreview `json:"submodules,omitempty"`
-	TargetRef   string                  `json:"targetRef,omitempty"`
-	Ahead       *int                    `json:"ahead,omitempty"`
-	Behind      *int                    `json:"behind,omitempty"`
-	NotGitRepo  bool                    `json:"notGitRepo,omitempty"`
+	// LeftoverModules holds work in repositories of deinitialized submodules,
+	// deleted along with the worktree.
+	LeftoverModules []LeftoverModule `json:"leftoverModules,omitempty"`
+	TargetRef       string           `json:"targetRef,omitempty"`
+	Ahead           *int             `json:"ahead,omitempty"`
+	Behind          *int             `json:"behind,omitempty"`
+	NotGitRepo      bool             `json:"notGitRepo,omitempty"`
 	// Cohabitants names other open agents working in the same directory. While
 	// any remain, closing this agent leaves the checkout in place.
 	Cohabitants []string `json:"cohabitants,omitempty"`
@@ -322,6 +325,7 @@ type SubmoduleClosePreview struct {
 	Uncommitted  string `json:"uncommitted,omitempty"`
 	Untracked    string `json:"untracked,omitempty"`
 	LocalCommits string `json:"localCommits,omitempty"`
+	Stashes      string `json:"stashes,omitempty"`
 	// Head is the checked-out commit's short hash; Branch is empty when the
 	// submodule is on a detached HEAD, as `git submodule update` leaves it.
 	Head   string `json:"head,omitempty"`
@@ -332,6 +336,22 @@ type SubmoduleClosePreview struct {
 	Upstream string `json:"upstream,omitempty"`
 	Ahead    *int   `json:"ahead,omitempty"`
 	Behind   *int   `json:"behind,omitempty"`
+}
+
+// HasWork reports whether the submodule holds work deinitializing it or
+// removing its containing worktree could lose.
+func (s SubmoduleClosePreview) HasWork() bool {
+	return s.Uncommitted != "" || s.Untracked != "" || s.LocalCommits != "" || s.Stashes != ""
+}
+
+// LeftoverModule is the repository of a deinitialized submodule that remains
+// in a worktree's gitdir. Removing the worktree deletes it, losing any commits
+// that are on no remote and its stashes. Only repositories holding such work
+// are reported.
+type LeftoverModule struct {
+	Name         string `json:"name"`
+	LocalCommits string `json:"localCommits,omitempty"`
+	Stashes      string `json:"stashes,omitempty"`
 }
 
 // Diff separates work that still needs committing from commits that have not
@@ -392,6 +412,11 @@ func (m *Manager) ClosePreview(ctx context.Context, cwd string, ws Workspace) (C
 	if ws.Kind != KindWorktree {
 		return p, nil
 	}
+	// Only a worktree's gitdir is deleted with it; an existing checkout's
+	// module repositories stay.
+	if p.LeftoverModules, err = m.leftoverModules(ctx, cwd); err != nil {
+		return ClosePreview{}, err
+	}
 	p.TargetRef, err = m.targetRef(ctx, ws)
 	if err != nil {
 		return ClosePreview{}, err
@@ -422,17 +447,105 @@ func (m *Manager) submoduleClosePreview(ctx context.Context, cwd string) ([]Subm
 		if untrackedErr != nil {
 			return nil, untrackedErr
 		}
-		// Commits reachable only from local branches are not backed by a remote.
-		// They usually survive deinit, but can become unreachable and later pruned.
-		localCommits, logErr := m.git.Run(ctx, submoduleDir, "log", "--oneline", "--branches", "--not", "--remotes")
-		if logErr != nil {
-			return nil, logErr
+		// Commits on no remote, including a detached HEAD's, and stashes live
+		// only in the submodule's repository inside the worktree's gitdir,
+		// which removing the worktree deletes.
+		localCommits, stashes, workErr := m.moduleRepoWork(ctx, submoduleDir)
+		if workErr != nil {
+			return nil, workErr
 		}
-		preview := SubmoduleClosePreview{Path: path, Uncommitted: uncommitted, Untracked: untracked, LocalCommits: localCommits}
+		preview := SubmoduleClosePreview{Path: path, Uncommitted: uncommitted, Untracked: untracked, LocalCommits: localCommits, Stashes: stashes}
 		m.fillSubmoduleSync(ctx, submoduleDir, &preview)
 		previews = append(previews, preview)
 	}
 	return previews, nil
+}
+
+// moduleRepoWork lists the commits of the repository at dir that no remote
+// has, and its stashes. dir is a checkout or a bare gitdir.
+func (m *Manager) moduleRepoWork(ctx context.Context, dir string, gitArgs ...string) (commits, stashes string, err error) {
+	commits, err = m.git.Run(ctx, dir, append(gitArgs, "log", "--oneline", "HEAD", "--branches", "--not", "--remotes")...)
+	if err != nil { // An unborn or broken HEAD: branches still count.
+		if commits, err = m.git.Run(ctx, dir, append(gitArgs, "log", "--oneline", "--branches", "--not", "--remotes")...); err != nil {
+			return "", "", err
+		}
+	}
+	stashes, err = m.git.Run(ctx, dir, append(gitArgs, "stash", "list")...)
+	return commits, stashes, err
+}
+
+// leftoverModules reports work in the repositories of deinitialized
+// submodules left in the worktree's gitdir (<gitdir>/modules/<name>, nested
+// as <name>/modules/<name>). Git refuses an unforced removal while any
+// exist, and a forced one deletes them unchecked.
+func (m *Manager) leftoverModules(ctx context.Context, cwd string) ([]LeftoverModule, error) {
+	gitDir, err := m.git.Run(ctx, cwd, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(gitDir, "modules")); os.IsNotExist(err) {
+		return nil, nil
+	}
+	paths, err := m.initializedSubmodulePaths(ctx, cwd)
+	if err != nil {
+		return nil, err
+	}
+	initialized := map[string]bool{}
+	for _, path := range paths {
+		if dir, err := m.git.Run(ctx, filepath.Join(cwd, path), "rev-parse", "--absolute-git-dir"); err == nil {
+			initialized[filepath.Clean(dir)] = true
+		}
+	}
+	var repos, names []string
+	var walk func(dir, name string) error
+	walk = func(dir, name string) error {
+		if isGitDir(dir) {
+			if !initialized[filepath.Clean(dir)] {
+				repos, names = append(repos, dir), append(names, name)
+			}
+			name += "/"
+			dir = filepath.Join(dir, "modules")
+		} else if name != "" {
+			name += "/"
+		}
+		entries, err := os.ReadDir(dir)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				if err := walk(filepath.Join(dir, e.Name()), name+e.Name()); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := walk(filepath.Join(gitDir, "modules"), ""); err != nil {
+		return nil, err
+	}
+	var leftovers []LeftoverModule
+	for i, repo := range repos {
+		commits, stashes, err := m.moduleRepoWork(ctx, repo, "--git-dir="+repo)
+		if err != nil {
+			return nil, fmt.Errorf("inspect deinitialized submodule repository %s: %w", names[i], err)
+		}
+		if commits != "" || stashes != "" {
+			leftovers = append(leftovers, LeftoverModule{Name: names[i], LocalCommits: commits, Stashes: stashes})
+		}
+	}
+	return leftovers, nil
+}
+
+func isGitDir(dir string) bool {
+	if st, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil || st.IsDir() {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(dir, "objects"))
+	return err == nil && st.IsDir()
 }
 
 // fillSubmoduleSync records where a submodule's HEAD sits relative to its
@@ -564,15 +677,22 @@ func (m *Manager) Teardown(ctx context.Context, ws Workspace, cwd string, force,
 		_, _ = m.git.Run(ctx, ws.Repo, "worktree", "prune")
 		return nil
 	}
-	// A child worktree can outlive the worktree from which it was spawned. In
-	// that case its recorded repository is gone, so Git cannot unregister it.
-	// Never recursively remove an arbitrary path: only a forced close of a
-	// directory under Tandem's managed worktree root may use this fallback.
-	if _, err := os.Stat(ws.Repo); os.IsNotExist(err) {
-		if !force {
-			return &Error{"orphaned_worktree", fmt.Sprintf("repository for %s no longer exists; close with force:true to remove the orphaned worktree", cwd)}
+	// A child worktree can outlive the worktree from which it was spawned, so
+	// its recorded repository may be gone. Its .git link still names the
+	// common repository, which can unregister it normally. Only when that is
+	// unresolvable too may a forced close fall back to removing the directory
+	// of a path under Tandem's managed worktree root (never an arbitrary one).
+	repo := ws.Repo
+	if _, err := os.Stat(repo); os.IsNotExist(err) {
+		common, ok := m.worktreeCommonDir(ctx, cwd)
+		if !ok {
+			if !force {
+				return &Error{"orphaned_worktree", fmt.Sprintf("repository for %s no longer exists; close with force:true to remove the orphaned worktree", cwd)}
+			}
+			return m.removeOrphanedWorktree(cwd)
 		}
-		return m.removeOrphanedWorktree(cwd)
+		slog.Info("recorded worktree repository is gone; removing through the common repository", "worktree", cwd, "recorded_repo", ws.Repo, "common_dir", common)
+		repo = common
 	}
 	if !force {
 		dirty, err := m.IsDirty(ctx, cwd)
@@ -607,14 +727,54 @@ func (m *Manager) Teardown(ctx context.Context, ws Workspace, cwd string, force,
 			return fmt.Errorf("deinitialize submodules before removing worktree: %w", err)
 		}
 	}
-	_, err := m.git.Run(ctx, ws.Repo, args...)
+	_, err := m.git.Run(ctx, repo, args...)
 	if err == nil || !strings.Contains(err.Error(), "working trees containing submodules cannot be moved or removed") {
 		return err
 	}
-	if !deinitSubmodules {
-		return &Error{"submodules_block_worktree_removal", "this worktree contains initialized submodules; review their changes, then confirm deinitializing them before retrying removal"}
+	if deinitSubmodules {
+		return &Error{"submodules_block_worktree_removal", "submodule cleanup was requested but Git still could not remove this worktree"}
 	}
-	return &Error{"submodules_block_worktree_removal", "submodule cleanup was requested but Git still could not remove this worktree"}
+	// Not forced (forcing skips Git's submodule check) and no submodule is
+	// initialized (checked above): Git refuses only because the worktree's
+	// gitdir still holds module repositories of deinitialized submodules.
+	// The checkout was verified clean; force past the leftovers only when
+	// none holds commits on no remote or stashes, as those would be deleted.
+	leftovers, err := m.leftoverModules(ctx, cwd)
+	if err != nil {
+		return err
+	}
+	if len(leftovers) > 0 {
+		names := make([]string, len(leftovers))
+		for i, l := range leftovers {
+			names[i] = l.Name
+		}
+		slog.Warn("refusing worktree removal that would delete work in deinitialized submodule repositories", "repo", repo, "worktree", cwd, "modules", names)
+		return &Error{"submodules_block_worktree_removal", "deinitialized submodule repositories hold commits on no remote or stashes, which removal would delete: " + strings.Join(names, ", ") + "; review them, then close with force:true"}
+	}
+	slog.Info("forcing removal of clean worktree with only deinitialized submodule repositories", "repo", repo, "worktree", cwd)
+	_, err = m.git.Run(ctx, repo, "worktree", "remove", "--force", cwd)
+	return err
+}
+
+// worktreeCommonDir resolves the common Git directory of the checkout rooted
+// at cwd, or reports false when cwd is not the top of a working Git checkout.
+func (m *Manager) worktreeCommonDir(ctx context.Context, cwd string) (string, bool) {
+	out, err := m.git.Run(ctx, cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+	if err != nil {
+		return "", false
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) != 2 {
+		return "", false
+	}
+	top, err := filepath.EvalSymlinks(cwd)
+	if err != nil || filepath.Clean(lines[0]) != top {
+		return "", false
+	}
+	if _, err := os.Stat(lines[1]); err != nil {
+		return "", false
+	}
+	return lines[1], true
 }
 
 func (m *Manager) removeOrphanedWorktree(cwd string) error {

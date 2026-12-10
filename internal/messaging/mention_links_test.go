@@ -37,14 +37,14 @@ func TestMentionLinksLocalAgentsBothWays(t *testing.T) {
 	a.svc.Start(ctx)
 	t.Cleanup(a.svc.Close)
 
-	promptAndFinish(t, a, "alice", "please ask @agent:HOSTA/bob about the schema.")
+	promptAndFinish(t, a, "alice", "please ask @session:HOSTA/bob about the schema.")
 	eventually(t, "links both ways", func() bool {
 		return hasLinkFrom(a, "bob", a.addr("alice"), SourceMention) && hasLinkFrom(a, "alice", a.addr("bob"), SourceMention)
 	})
-	if _, err := a.svc.Send(ctx, "alice", "@agent:HOSTA/bob", "hi", ""); err != nil {
+	if _, err := a.svc.Send(ctx, "alice", "@session:HOSTA/bob", "hi", ""); err != nil {
 		t.Fatalf("alice -> bob: %v", err)
 	}
-	if _, err := a.svc.Send(ctx, "bob", "@agent:HOSTA/alice", "hi", ""); err != nil {
+	if _, err := a.svc.Send(ctx, "bob", "@session:HOSTA/alice", "hi", ""); err != nil {
 		t.Fatalf("bob -> alice: %v", err)
 	}
 }
@@ -58,7 +58,7 @@ func TestMentionKeepsExistingLinkSettings(t *testing.T) {
 	if err := a.svc.SetLink("bob", LinkInput{From: a.addr("alice"), Paused: true}); err != nil {
 		t.Fatal(err)
 	}
-	promptAndFinish(t, a, "alice", "@agent:HOSTA/bob")
+	promptAndFinish(t, a, "alice", "@session:HOSTA/bob")
 	eventually(t, "reverse link", func() bool { return hasLinkFrom(a, "alice", a.addr("bob"), SourceMention) })
 	view, _ := a.svc.Links("bob")
 	if len(view.Links) != 1 || !view.Links[0].Paused || view.Links[0].Source != SourceUser {
@@ -78,7 +78,7 @@ func TestMentionLinksRemoteAgentWithOperateAccess(t *testing.T) {
 	b.svc.Start(ctx)
 	t.Cleanup(func() { a.svc.Close(); b.svc.Close() })
 
-	promptAndFinish(t, a, "alice", "check with @agent:HOSTB/bob")
+	promptAndFinish(t, a, "alice", "check with @session:HOSTB/bob")
 	eventually(t, "links both ways", func() bool {
 		return hasLinkFrom(b, "bob", a.addr("alice"), SourceUser) && hasLinkFrom(a, "alice", b.addr("bob"), SourceMention)
 	})
@@ -101,7 +101,7 @@ func TestMentionFallsBackToLinkRequestWithoutOperateAccess(t *testing.T) {
 	b.svc.Start(ctx)
 	t.Cleanup(func() { a.svc.Close(); b.svc.Close() })
 
-	promptAndFinish(t, a, "alice", "check with @agent:HOSTB/bob")
+	promptAndFinish(t, a, "alice", "check with @session:HOSTB/bob")
 	eventually(t, "approval on bob", func() bool { return len(bob.PendingApprovals()) == 1 })
 	if !hasLinkFrom(a, "alice", b.addr("bob"), SourceMention) {
 		t.Fatal("local link from bob missing")

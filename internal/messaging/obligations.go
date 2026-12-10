@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,7 +27,7 @@ func (s *Service) Watch(sess *session.Session) {
 		prev.unsub()
 	}
 	unsubTurn := sess.OnTurnEnd(func(end session.TurnEnd) { s.onTurnEnd(sess, end) })
-	unsubMention := sess.OnAgentMention(func(refs []string) { s.linkMentioned(sess, refs) })
+	unsubMention := sess.OnSessionMention(func(refs []string) { s.linkMentioned(sess, refs) })
 	unsub := func() { unsubTurn(); unsubMention() }
 	s.watched[sess.ID] = watchedSession{sess: sess, unsub: unsub}
 }
@@ -40,15 +41,36 @@ func (s *Service) unwatch(sessionID string) {
 	}
 }
 
-// onTurnEnd implements the reply-reminder rule. When a turn ends with an
-// inbound ask still open the agent gets one reminder prompt; if the turn that
-// reminder starts also ends with the ask open, the host declines on the
-// agent's behalf (system no_reply) and closes it.
+// sessionObligations includes the identity endpoint's open asks for its
+// current primary, as well as asks addressed to the session itself.
+func (s *Service) sessionObligations(sessionID string) ([]store.AgentMsgObligation, error) {
+	obs, err := s.st.OpenAgentMsgObligations(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if ep := s.endpointOf(sessionID); ep != sessionID {
+		more, err := s.st.OpenAgentMsgObligations(ep)
+		if err != nil {
+			return nil, err
+		}
+		if len(obs) == 0 {
+			return more, nil
+		}
+		if len(more) != 0 {
+			obs = append(obs, more...)
+			sort.SliceStable(obs, func(i, j int) bool { return obs[i].CreatedAt < obs[j].CreatedAt })
+		}
+	}
+	return obs, nil
+}
+
+// onTurnEnd implements the reply-reminder rule. An inbound ask left open
+// after its turn gets one reminder.
 func (s *Service) onTurnEnd(sess *session.Session, end session.TurnEnd) {
 	lock := s.lockFor(sess.ID)
 	lock.Lock()
 	defer lock.Unlock()
-	obs, err := s.st.OpenAgentMsgObligations(sess.ID)
+	obs, err := s.sessionObligations(sess.ID)
 	if err != nil {
 		slog.Error("agent obligation scan failed", "session_id", sess.ID, "error", err)
 		return
@@ -67,8 +89,16 @@ func (s *Service) onTurnEnd(sess *session.Session, end session.TurnEnd) {
 			// answer later, and the asker's own deadline bounds the wait.
 			continue
 		}
-		// An ask carried by a different, still-queued prompt has not had its
-		// turn yet.
+		if _, identity := identitySlug(ob.Session); identity && ob.ArmedPrompt != "" {
+			// An identity inbox ask belongs to its exact turn. An armed ID
+			// from an interrupted turn may survive until the inbox replays it.
+			if ob.ArmedPrompt == end.PromptID && end.Err == nil {
+				remind = append(remind, ob)
+			}
+			continue
+		}
+		// An ask carried by a different, still-queued prompt has not had
+		// its turn yet.
 		if ob.ArmedPrompt == "" || ob.ArmedPrompt == end.PromptID || !queued[ob.ArmedPrompt] {
 			remind = append(remind, ob)
 		}
@@ -142,7 +172,9 @@ func (s *Service) expireObligations(now time.Time) {
 
 // SessionClosed is called after a user closes a session (not at daemon
 // shutdown). Asks it had not answered are reported to their askers with
-// recipient_gone, and its own pending requests are dropped.
+// recipient_gone, and its own pending requests are dropped. An identity's
+// links, obligations and requests belong to its endpoint, not to an
+// individual primary, and intentionally survive this cleanup.
 func (s *Service) SessionClosed(sessionID string) {
 	log := slog.With("session_id", sessionID)
 	s.unwatch(sessionID)
@@ -198,7 +230,18 @@ func (s *Service) expireRequests(ctx context.Context, now time.Time) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !s.closeRequest(r.RequestID, "timeout") {
+		// Identity admission checks linkless answers and closes requests
+		// under this endpoint's lock. Serialize the timeout with that decision.
+		var closed bool
+		if _, identity := identitySlug(r.Session); identity {
+			lock := s.lockFor(r.Session)
+			lock.Lock()
+			closed = s.closeRequest(r.RequestID, "timeout")
+			lock.Unlock()
+		} else {
+			closed = s.closeRequest(r.RequestID, "timeout")
+		}
+		if !closed {
 			continue
 		}
 		slog.Warn("agent ask timed out", "request_id", r.RequestID, "session_id", r.Session, "to", r.ToHost+"~"+r.ToAgent, "timeout_sec", r.TimeoutSec)

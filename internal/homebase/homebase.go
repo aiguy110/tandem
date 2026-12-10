@@ -1,10 +1,10 @@
 // Package homebase scaffolds and maintains the per-installation "home base"
 // repository at $TANDEM_HOME/home-base. The home base is the canonical,
 // agent-navigable home for Tandem-specific knowledge and non-repo automation
-// (scheduled scripts, personal connectors). It is a git repo so authored
-// content accumulates with reviewable history, and it is surfaced in the spawn
-// palette via config.Config.HomeBaseDir. Skills are not kept here: they live in
-// the user-level ~/.agents/skills directory.
+// (scheduled scripts, personal connectors). It is a git repo so changes
+// accumulate with reviewable history, and it is surfaced in the spawn palette
+// via config.Config.HomeBaseDir. Skills are not kept here: they are user-global
+// in ~/.agents/skills, which the home-base AGENTS.md points agents at.
 //
 // Ensure is idempotent and runs on every daemon start: it creates the repo on
 // first boot and, on later boots, refreshes only the daemon-generated block of
@@ -167,10 +167,12 @@ func renderGenerated(cfg config.Config) string {
 	b.WriteString("Adding a file never activates a schedule — registration is explicit.\n\n")
 
 	b.WriteString("## Skills\n\n")
-	b.WriteString("Skills do not live here. They live in `~/.agents/skills`, a local git repo ")
-	b.WriteString("read directly by OMP, Codex, and Pi, and by Claude Code through the ")
-	b.WriteString("`~/.claude/skills` symlink. When you learn something reusable about operating ")
-	b.WriteString("Tandem or the user's environment, capture it there and commit.\n\n")
+	b.WriteString("Skills are user-global, not kept in this repo. They live in `~/.agents/skills` ")
+	b.WriteString("(one `<skill-name>/SKILL.md` directory per skill), which Codex, Pi, and omp read ")
+	b.WriteString("natively and Claude Code reads via `~/.claude/skills`. Create and refine skills ")
+	b.WriteString("there as you learn something reusable about operating Tandem or the user's ")
+	b.WriteString("environment, and commit them in that repo so a bad change can be reviewed and ")
+	b.WriteString("reverted.\n\n")
 
 	b.WriteString("**Invariant:** a skill or script may *propose* new capabilities, but a human ")
 	b.WriteString("approves any new MCP grant — agents can request grants, never self-approve.\n")
@@ -198,6 +200,10 @@ const authoredStarter = `## Notes
 
 _Your notes, conventions, and links live here. Tandem never rewrites anything
 below the generated block above._
+
+## Skills
+
+- User-global skills live in ` + "`~/.agents/skills`" + ` (not in this repo).
 `
 
 // ensureClaudeSymlink points CLAUDE.md at AGENTS.md so Claude-convention
@@ -217,23 +223,31 @@ func ensureClaudeSymlink(dir string) error {
 	return nil
 }
 
-// ensureStarterTree creates .tandem/scripts/ with a one-time README so agents
-// land somewhere obvious. An existing README is left alone.
+// ensureStarterTree creates the .tandem/scripts/ directory with a one-time
+// README, so agents land somewhere obvious. Existing files are left alone.
 func ensureStarterTree(dir string) error {
-	full := filepath.Join(dir, ".tandem", "scripts", "README.md")
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return err
+	entries := map[string]string{
+		filepath.Join(".tandem", "scripts", "README.md"): "# Automation scripts\n\n" +
+			"TypeScript automations (`*.ts`) run via the `tandem-scripts` MCP tools. Declare " +
+			"an `@tandem` frontmatter block for name, requested MCP tools, schedule, and wake " +
+			"behavior. Adding a file does not activate its schedule — register it explicitly " +
+			"with `scripts_preapprove`.\n",
 	}
-	if _, err := os.Stat(full); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
-		return err
+	for rel, body := range entries {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		if _, err := os.Stat(full); err == nil {
+			continue
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			return err
+		}
 	}
-	return os.WriteFile(full, []byte("# Automation scripts\n\n"+
-		"TypeScript automations (`*.ts`) run via the `tandem-scripts` MCP tools. Declare "+
-		"an `@tandem` frontmatter block for name, requested MCP tools, schedule, and wake "+
-		"behavior. Adding a file does not activate its schedule — register it explicitly "+
-		"with `scripts_preapprove`.\n"), 0o644)
+	return nil
 }
 
 func isGitInstalled() bool {

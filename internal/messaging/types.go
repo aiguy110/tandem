@@ -100,8 +100,8 @@ const (
 	ErrInvalid = "invalid_request"
 )
 
-// Address names an agent: the stable federation node ID of its host plus its
-// Tandem session ID. Name is informational.
+// Address names an agent: the stable federation node ID of its host plus a
+// session ID or an "identity:<slug>" endpoint ID. Name is informational.
 type Address struct {
 	Host  string `json:"host"`
 	Agent string `json:"agent"`
@@ -206,6 +206,13 @@ type LinksView struct {
 	Card      string `json:"card"`
 }
 
+// LinkPeer is one inbound link as agent summaries carry it: the sender that
+// may message the session, and whether that link is paused.
+type LinkPeer struct {
+	From   Address `json:"from"`
+	Paused bool    `json:"paused,omitempty"`
+}
+
 // State is the host-wide messaging state.
 type State struct {
 	Paused bool `json:"paused"`
@@ -223,7 +230,7 @@ type WaitingOn struct {
 
 // DirectoryEntry is one agent in the directory.
 type DirectoryEntry struct {
-	// Ref is the canonical agent reference "@agent:<host>/<agent>" as the
+	// Ref is the canonical agent reference "@session:<host>/<agent>" as the
 	// host that built the list names things (Service.Ref); agents pass it as
 	// the `to` of the other messaging tools.
 	Ref     string  `json:"ref"`

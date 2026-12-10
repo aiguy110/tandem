@@ -129,7 +129,7 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 		env[mcpBridgeLogEnv] = filepath.Join(f.Config.Home, "logs", "mcp-bridge.log")
 		slog.Info("wrote MCP servers file for agent bridge", "session", req.SessionID, "agent", req.Spec.Agent, "servers", len(mcpServers), "path", serversFile)
 	}
-	a, err := acpadapter.StartAdapter(ctx, acpadapter.AdapterConfig{SessionID: req.SessionID, Cwd: req.CWD, ResumeSessionID: req.ResumeSessionID, CaptureReplay: req.CaptureReplay, Fork: acpFork(req.Fork), MCPServers: mcpServers, Assets: f.Assets, WorkspaceFS: fs, Terminals: host, ParentToolCallIDPath: launch.ACP.ParentToolCallIDPath, Subagents: req.Subagents, Transport: acp.Config{Command: launch.ACP.Cmd, Args: launch.ACP.Args, Dir: req.CWD, Env: envList(env), Stderr: os.Stderr}})
+	a, err := acpadapter.StartAdapter(ctx, acpadapter.AdapterConfig{SessionID: req.SessionID, Cwd: req.CWD, ResumeSessionID: req.ResumeSessionID, CaptureReplay: req.CaptureReplay, Fork: acpFork(req.Fork), MCPServers: mcpServers, Assets: f.Assets, WorkspaceFS: fs, Terminals: host, ParentToolCallIDPath: launch.ACP.ParentToolCallIDPath, Subagents: req.Subagents, SystemPromptAppend: agentadapter.IdentitySystemPrompt(req.Spec), Transport: acp.Config{Command: launch.ACP.Cmd, Args: launch.ACP.Args, Dir: req.CWD, Env: envList(env), Stderr: os.Stderr}})
 	if err != nil {
 		removeMCPServersFile(serversFile)
 		host.Close(context.Background())

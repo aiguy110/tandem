@@ -86,6 +86,12 @@ const ForkBuildNone = "none"
 // ACPForksKey is the top-level config.yml key holding the fork records.
 const ACPForksKey = "acpForks"
 
+// ACPForkDefaultsKey is the top-level config.yml key listing the agents whose
+// built-in default fork this host has already applied. A default fork is
+// applied once per agent; after that the operator's choice stands, including
+// returning to the published package with `tandem acp upstream`.
+const ACPForkDefaultsKey = "acpForkDefaultsApplied"
+
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
 // ForkCloneDir resolves where a fork-tracked agent's working clone lives. This
@@ -221,7 +227,70 @@ func DeleteACPFork(home, agent string) (string, bool, error) {
 	return path, existed, err
 }
 
+// ACPForkDefaultApplied reports whether agent's built-in default fork has
+// already been applied on this host.
+func ACPForkDefaultApplied(home, agent string) (bool, error) {
+	b, err := os.ReadFile(ConfigFilePath(home))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var doc struct {
+		Applied []string `yaml:"acpForkDefaultsApplied"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return false, fmt.Errorf("invalid %s: %w", ConfigFilePath(home), err)
+	}
+	return slices.Contains(doc.Applied, agent), nil
+}
+
+// MarkACPForkDefaultApplied records that agent's built-in default fork has been
+// applied, so it is never applied again on this host.
+func MarkACPForkDefaultApplied(home, agent string) error {
+	_, err := mutateConfigDoc(home, func(path string, doc map[string]any) error {
+		var applied []string
+		if raw, ok := doc[ACPForkDefaultsKey]; ok {
+			encoded, err := yaml.Marshal(raw)
+			if err != nil || yaml.Unmarshal(encoded, &applied) != nil {
+				return fmt.Errorf("parse %s: %s must be a list of agent ids", path, ACPForkDefaultsKey)
+			}
+		}
+		if !slices.Contains(applied, agent) {
+			applied = append(applied, agent)
+			slices.Sort(applied)
+		}
+		doc[ACPForkDefaultsKey] = applied
+		return nil
+	})
+	return err
+}
+
 func mutateACPForks(home string, apply func(map[string]ACPFork) error) (string, error) {
+	return mutateConfigDoc(home, func(path string, doc map[string]any) error {
+		forks := map[string]ACPFork{}
+		if raw, ok := doc[ACPForksKey]; ok {
+			encoded, err := yaml.Marshal(raw)
+			if err != nil || yaml.Unmarshal(encoded, &forks) != nil {
+				return fmt.Errorf("parse %s: %s must be a mapping", path, ACPForksKey)
+			}
+		}
+		if err := apply(forks); err != nil {
+			return err
+		}
+		if len(forks) == 0 {
+			delete(doc, ACPForksKey)
+		} else {
+			doc[ACPForksKey] = forks
+		}
+		return nil
+	})
+}
+
+// mutateConfigDoc rewrites config.yml through apply, preserving every key apply
+// does not touch.
+func mutateConfigDoc(home string, apply func(path string, doc map[string]any) error) (string, error) {
 	path := ConfigFilePath(home)
 	doc := map[string]any{}
 	if b, err := os.ReadFile(path); err == nil {
@@ -234,20 +303,8 @@ func mutateACPForks(home string, apply func(map[string]ACPFork) error) (string, 
 	if doc == nil {
 		doc = map[string]any{}
 	}
-	forks := map[string]ACPFork{}
-	if raw, ok := doc[ACPForksKey]; ok {
-		encoded, err := yaml.Marshal(raw)
-		if err != nil || yaml.Unmarshal(encoded, &forks) != nil {
-			return "", fmt.Errorf("parse %s: %s must be a mapping", path, ACPForksKey)
-		}
-	}
-	if err := apply(forks); err != nil {
+	if err := apply(path, doc); err != nil {
 		return "", err
-	}
-	if len(forks) == 0 {
-		delete(doc, ACPForksKey)
-	} else {
-		doc[ACPForksKey] = forks
 	}
 	out, err := yaml.Marshal(doc)
 	if err != nil {

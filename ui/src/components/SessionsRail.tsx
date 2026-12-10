@@ -2,12 +2,19 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { usePresence, useValuePresence } from '../transitions';
-import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSeverity, railDescendants, sessionForest, subagentChildrenFolded } from '../store';
+import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSeverity, railDescendants, sessionForest, subagentChildrenFolded, buildExplanation } from '../store';
 import type { NotifSeverity, RailNode } from '../store';
 import type { PendingSpawn, SessionView } from '../store';
-import type { AgentWaitingOn, ClosePreview, FederationHost, SubagentInfo } from '../wire';
-import { addressLabel, formatElapsed } from '../messaging';
+import type { AgentWaitingOn, ClosePreview, FederationHost, SessionBuild, SubagentInfo } from '../wire';
+import { addressLabel, addressOf, formatElapsed } from '../messaging';
 import { usesSoftKeyboard } from '../mobile';
+import { dockOrder, dockedBlock, linkGroups, railHost } from '../linkGroups';
+import type { LinkPeer } from '../linkGroups';
+import { IdentitiesSection } from './IdentitiesSection';
+
+// How long after a message is delivered its link still shows the pulse; a row
+// mounted later (host expanded, rail reopened) must not replay an old one.
+const LINK_PULSE_MS = 1500;
 
 // Badge color per severity, matching the Notifications panel (red > yellow > green).
 const SEVERITY_CLASS: Record<NotifSeverity, string> = {
@@ -40,9 +47,12 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   const closeAgent = useStore((s) => s.closeAgent);
   const reportClientDiag = useStore((s) => s.reportClientDiag);
   const renameAgent = useStore((s) => s.renameAgent);
+  const resolveNameSuggestion = useStore((s) => s.resolveNameSuggestion);
+  const generateAgentName = useStore((s) => s.generateAgentName);
   const handOffAgent = useStore((s) => s.handOffAgent);
   const forkSession = useStore((s) => s.forkSession);
   const restartHarness = useStore((s) => s.restartHarness);
+  const promoteToIdentity = useStore((s) => s.promoteToIdentity);
 	const openSpawnAtHost = useStore((s) => s.openSpawnAtHost);
 	const openFleetAtHost = useStore((s) => s.openFleetAtHost);
 	const openHostMetrics = useStore((s) => s.openHostMetrics);
@@ -50,6 +60,9 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   const toggleCollapsed = useStore((s) => s.toggleSessionsRail);
   const subagentFolds = useStore((s) => s.subagentFolds);
   const toggleSubagentFold = useStore((s) => s.toggleSubagentFold);
+  const linkPulses = useStore((s) => s.linkPulses);
+  const deleteAgentLink = useStore((s) => s.deleteAgentLink);
+  const storedOrder = useStore((s) => s.order);
   // Subagent children render under their parent, so only top-level sessions
   // are grouped, counted, and reordered.
   const forest = sessionForest(agents, order);
@@ -65,9 +78,39 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   // as offline, using its last reported name from the session.
   const federationGrouping = hosts.some((host) => !host.local && ['connected', 'accepted', 'offline'].includes(host.status ?? ''))
     || Object.values(agents).some((agent) => !isLocalHost(agent.hostId));
-  const displayedGroups = federationGrouping
+  // Messaging links group top-level sessions; members on one host dock
+  // together in the rail (docs/ui.md "Linked sessions").
+  const { groupOf, peersOf } = linkGroups(agents, hosts);
+  const hostOf = (id: string) => railHost(agents[id]);
+  const displayedGroups = (federationGrouping
     ? groupedAgentRows(rootIds, agents, hosts)
-    : [{ hostId: 'all', label: '', local: true, link: null, ids: rootIds }];
+    : [{ hostId: 'all', label: '', local: true, link: null, ids: rootIds }]
+  ).map((group) => ({ ...group, ids: dockOrder(group.ids, groupOf, hostOf) }));
+  const blockOf = (id: string, ids: string[]) => dockedBlock(id, ids, groupOf, hostOf);
+  // The rail shows each group docked from the moment it forms; persist that
+  // order so unlinking later leaves the members where they are. Only the local
+  // daemon's order is ours to write: a remote host's order arrives in its own
+  // snapshot, so its groups are docked at render time alone. The stored order
+  // is used, not the ranked one, so a member floated up while blocked does
+  // not drag its group up for good.
+  const persistedDock = useRef('');
+  useEffect(() => {
+    const ids = storedOrder.filter((id) => agents[id] && isLocalHost(agents[id].hostId) && !agents[id].parentId && !agents[id].subagent);
+    const docked = dockOrder(ids, groupOf, hostOf);
+    const signature = docked.join('\n');
+    // A refused reorder would otherwise retry on every render.
+    if (signature === ids.join('\n') || signature === persistedDock.current) return;
+    persistedDock.current = signature;
+    for (let i = 1; i < docked.length; i++) {
+      const [previous, id] = [docked[i - 1], docked[i]];
+      if (!groupOf.has(id) || groupOf.get(previous) !== groupOf.get(id)) continue;
+      if (ids.indexOf(id) === ids.indexOf(previous) + 1) continue;
+      ids.splice(ids.indexOf(id), 1);
+      ids.splice(ids.indexOf(previous) + 1, 0, id);
+      reorderAgent(id, previous, true);
+    }
+  });
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [collapsedHosts, setCollapsedHosts] = useState(loadCollapsedHosts);
   const toggleHostCollapsed = (hostId: string) => {
     setCollapsedHosts((previous) => {
@@ -124,10 +167,10 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
     if (node) rowNodes.current.set(id, node);
     else rowNodes.current.delete(id);
   };
-  const captureRowTops = (droppedId: string) => {
+  const captureRowTops = (excluded: string[]) => {
     const tops = new Map<string, number>();
     for (const [id, node] of rowNodes.current) {
-      if (id !== droppedId) tops.set(id, node.getBoundingClientRect().top);
+      if (!excluded.includes(id)) tops.set(id, node.getBoundingClientRect().top);
     }
     rowTops.current = tops;
   };
@@ -137,6 +180,27 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
       tops: new Map([...rowNodes.current].map(([id, node]) => [id, node.getBoundingClientRect().top])),
     };
   };
+  // A peer chosen from a cross-host list is focused and shown in the rail:
+  // its host's section opens if folded, then its row scrolls into view once
+  // that render has mounted it.
+  const [revealId, setRevealId] = useState<string | null>(null);
+  const revealPeer = (id: string) => {
+    focus(id);
+    const host = hostOf(id);
+    setCollapsedHosts((previous) => {
+      if (!previous.has(host)) return previous;
+      const next = new Set(previous);
+      next.delete(host);
+      try { localStorage.setItem(COLLAPSED_HOSTS_KEY, JSON.stringify([...next])); } catch { /* storage unavailable */ }
+      return next;
+    });
+    setRevealId(id);
+  };
+  useLayoutEffect(() => {
+    if (!revealId) return;
+    rowNodes.current.get(revealId)?.scrollIntoView({ block: 'nearest' });
+    setRevealId(null);
+  }, [revealId]);
   // Layout, not paint: the rows have to be displaced before the browser has a
   // chance to show them in their new places. Runs after every render but only
   // does anything when a drop or completed deletion asked for it.
@@ -189,7 +253,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
       const previewMs = Math.round(performance.now() - startedAt);
       // A shared worktree always warrants the dialog: the user needs to be told
       // the checkout is staying behind, and who is still in it.
-      if (!preview.notGitRepo && !preview.uncommitted && !preview.unmerged && !preview.cohabitants?.length) {
+      if (!preview.notGitRepo && !preview.uncommitted && !preview.unmerged && !preview.cohabitants?.length && !preview.leftoverModules?.length) {
         captureRemovalTops(id);
         const result = await closeAgent(id, false, true);
         const totalMs = Math.round(performance.now() - startedAt);
@@ -237,15 +301,18 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   // promising them with a line is what makes a release look like it was
   // ignored. Reordering is meaningful only within a host group, since the rail
   // re-groups by host on every render and a cross-group move would leave the
-  // card exactly where it was.
+  // card exactly where it was. Linked sessions move as one docked block, and
+  // nothing lands inside another block: a crack within one snaps to its edge.
   const resolveDrop = (targetId: string, after: boolean): { id: string; after: boolean } | null => {
-    if (!draggedId || draggedId === targetId) return null;
+    if (!draggedId) return null;
     const ids = displayedGroups.find((group) => group.ids.includes(targetId))?.ids;
-    if (!ids) return null;
-    const from = ids.indexOf(draggedId);
-    if (from < 0) return null;
-    const insertion = ids.indexOf(targetId) + (after ? 1 : 0);
-    if (insertion === from || insertion === from + 1) return null;
+    if (!ids?.includes(draggedId)) return null;
+    const block = blockOf(draggedId, ids);
+    if (block.includes(targetId)) return null;
+    const target = blockOf(targetId, ids);
+    const insertion = ids.indexOf(after ? target.at(-1)! : target[0]) + (after ? 1 : 0);
+    const from = ids.indexOf(block[0]);
+    if (insertion === from || insertion === from + block.length) return null;
     const below = ids[insertion];
     return below ? { id: below, after: false } : { id: ids[insertion - 1], after: true };
   };
@@ -254,8 +321,60 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   // own group, for the same reason cross-group drops are refused above.
   const dropAtEnd = (): { id: string; after: boolean } | null => {
     if (!draggedId) return null;
-    const lastId = displayedGroups.find((group) => group.ids.includes(draggedId))?.ids.at(-1);
-    return lastId && lastId !== draggedId ? { id: lastId, after: true } : null;
+    const ids = displayedGroups.find((group) => group.ids.includes(draggedId))?.ids;
+    const lastId = ids?.at(-1);
+    return ids && lastId && !blockOf(draggedId, ids).includes(lastId) ? { id: lastId, after: true } : null;
+  };
+
+  const draggedBlock = draggedId ? blockOf(draggedId, displayedGroups.find((group) => group.ids.includes(draggedId))?.ids ?? [draggedId]) : [];
+  // Move the dragged session's whole docked block: its first member to the
+  // drop, then each next member straight after the one before it.
+  const dropBlock = (drop: { id: string; after: boolean } | null) => {
+    if (draggedId && drop) {
+      captureRowTops(draggedBlock);
+      reorderAgent(draggedBlock[0], drop.id, drop.after);
+      for (let i = 1; i < draggedBlock.length; i++) reorderAgent(draggedBlock[i], draggedBlock[i - 1], true);
+      dismissContextMenuAfterReorder(draggedId);
+    }
+    setDraggedId(null);
+    setDropTarget(null);
+  };
+
+  const now = Date.now();
+  // The link decoration of one top-level row docked in `block`.
+  const rowLink = (id: string, block: string[]): RowLink | undefined => {
+    const group = groupOf.get(id);
+    if (!group) return undefined;
+    const host = hostOf(id);
+    const peers = peersOf.get(id) ?? [];
+    // Touch has no hover, so the selected row picks out its peers instead.
+    const pointed = hoveredId ?? (usesSoftKeyboard() ? focusedId : null);
+    const hovered = pointed && groupOf.get(pointed) === group ? pointed : null;
+    const toHovered = hovered && hovered !== id ? peers.find((peer) => peer.id === hovered) : undefined;
+    const pulse = [...linkPulses].reverse().find((entry) => (entry.from === id || entry.to === id) && now - entry.at < LINK_PULSE_MS);
+    const counterpart = pulse && (pulse.from === id ? pulse.to : pulse.from);
+    return {
+      color: group.color,
+      first: block[0] === id,
+      last: block.at(-1) === id,
+      state: !hovered ? null : hovered === id ? 'focus' : toHovered ? 'peer' : 'dim',
+      toHovered: toHovered && { ...toHovered, name: agents[hovered!]?.name ?? '' },
+      remote: peers
+        .filter((peer) => agents[peer.id] && hostOf(peer.id) !== host)
+        .map((peer) => ({ ...peer, name: agents[peer.id].name, host: agents[peer.id].hostName || hostOf(peer.id) })),
+      pulse: pulse && counterpart ? { at: pulse.at, remote: hostOf(counterpart) !== host } : undefined,
+      onHover: (on) => setHoveredId((previous) => (on ? id : previous === id ? null : previous)),
+      onFocusPeer: revealPeer,
+      // Drop every link into this session and every link out of it.
+      onUnlink: async () => {
+        const self = addressOf(agents[id], hosts);
+        const results = await Promise.all([
+          ...(agents[id].linkedFrom ?? []).map((entry) => deleteAgentLink(id, entry.from)),
+          ...peers.filter((peer) => peer.sends).map((peer) => deleteAgentLink(peer.id, self)),
+        ]);
+        return { error: results.find((result) => result.error)?.error };
+      },
+    };
   };
 
   const promptForCommitMerge = (id: string) => {
@@ -276,7 +395,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   // A session row followed, unless folded, by its subagent children (each
   // recursively with its own). Children are read-only: no drag, no
   // lifecycle actions.
-  const renderNode = (node: RailNode): ReactElement => {
+  const renderNode = (node: RailNode, link?: RowLink): ReactElement => {
     const id = node.id;
     const agent = agents[id];
     const child = !!(agent.parentId || agent.subagent);
@@ -310,25 +429,20 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
           onClick={() => focus(id)}
           onMarkUnread={() => markAgentUnread(id)}
           onRename={(name) => renameAgent(id, name)}
+          onResolveSuggestion={(accept) => resolveNameSuggestion(id, accept)}
+          onGenerateName={() => generateAgentName(id)}
           onDelete={() => void requestDelete(id)}
           onHandOff={() => handOffAgent(id)}
           onFork={() => forkSession(id)}
+          onMakeIdentity={() => promoteToIdentity(id)}
           onRestartHarness={() => restartHarness(id)}
-          dragging={id === draggedId}
+          dragging={draggedBlock.includes(id)}
           dropPosition={dropTarget?.id === id ? (dropTarget.after ? 'after' : 'before') : null}
           dismissContextMenuToken={contextMenuDismissal?.id === id ? contextMenuDismissal.token : 0}
+          link={link}
           onDragStart={() => setDraggedId(id)}
           onDragOver={(after) => setDropTarget(resolveDrop(id, after))}
-          onDrop={(after) => {
-            const drop = resolveDrop(id, after);
-            if (draggedId && drop) {
-              captureRowTops(draggedId);
-              reorderAgent(draggedId, drop.id, drop.after);
-              dismissContextMenuAfterReorder(draggedId);
-            }
-            setDraggedId(null);
-            setDropTarget(null);
-          }}
+          onDrop={(after) => dropBlock(resolveDrop(id, after))}
           onDragEnd={() => {
             setDraggedId(null);
             setDropTarget(null);
@@ -336,7 +450,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
         />
         {node.children.length > 0 && !folded && (
           <div className="session-children" role="group" aria-label={`Subagents of ${agent.name}`}>
-            {node.children.map(renderNode)}
+            {node.children.map((childNode) => renderNode(childNode))}
           </div>
         )}
       </Wrap>
@@ -372,6 +486,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
           Sessions <span className="count">{rootIds.length}</span>
         </span>
       </div>
+      <IdentitiesSection />
       {pendingSpawns.length > 0 && (
         <section className="session-host-group pending-spawns" aria-label="Starting sessions">
           {pendingSpawns.map((p) => (
@@ -409,7 +524,23 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
               )}
               {!(federationGrouping && collapsedHosts.has(group.hostId)) && group.ids.map((id) => {
                 const node = nodes.get(id);
-                return node && renderNode(node);
+                if (!node) return null;
+                if (!groupOf.has(id)) return renderNode(node);
+                // The docked block renders once, at its first member, as one card.
+                const block = blockOf(id, group.ids);
+                if (block[0] !== id) return null;
+                return (
+                  <div
+                    key={`link:${id}`}
+                    className={`link-group${block.length > 1 ? ' multi' : ''}`}
+                    style={{ '--link-color': `var(--link-${groupOf.get(id)!.color})` } as CSSProperties}
+                  >
+                    {block.map((member) => {
+                      const memberNode = nodes.get(member);
+                      return memberNode && renderNode(memberNode, rowLink(member, block));
+                    })}
+                  </div>
+                );
               })}
             </section>
           ))}
@@ -423,14 +554,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
             }}
             onDrop={(event) => {
               event.preventDefault();
-              const drop = dropAtEnd();
-              if (draggedId && drop) {
-                captureRowTops(draggedId);
-                reorderAgent(draggedId, drop.id, drop.after);
-                dismissContextMenuAfterReorder(draggedId);
-              }
-              setDraggedId(null);
-              setDropTarget(null);
+              dropBlock(dropAtEnd());
             }}
           />
         </>
@@ -479,6 +603,15 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
                       {submodule.uncommitted && <><p>Uncommitted changes will be discarded if you deinitialize this submodule.</p><pre>{submodule.uncommitted}</pre></>}
                       {submodule.untracked && <><p>Untracked files will be discarded if you deinitialize this submodule.</p><pre>{submodule.untracked}</pre></>}
                       {submodule.localCommits && <><p>Local-only commits should be pushed or saved on a named branch before deletion.</p><pre>{submodule.localCommits}</pre></>}
+                      {submodule.stashes && <><p>Stashes are deleted with the worktree.</p><pre>{submodule.stashes}</pre></>}
+                    </section>
+                  ))}
+                  {confirmation.preview.leftoverModules?.map((mod) => (
+                    <section key={`leftover:${mod.name}`}>
+                      <strong>Deinitialized submodule: {mod.name}</strong>
+                      <p>No longer checked out, but its repository inside this worktree still holds commits on no remote or stashes. Deleting the worktree deletes them.</p>
+                      {mod.localCommits && <pre>{mod.localCommits}</pre>}
+                      {mod.stashes && <pre>{mod.stashes}</pre>}
                     </section>
                   ))}
                   {deinitSubmodules && (
@@ -739,9 +872,12 @@ function SessionRow({
   onClick,
   onMarkUnread,
   onRename,
+  onResolveSuggestion,
   onDelete,
   onHandOff,
   onFork,
+  onMakeIdentity,
+  onGenerateName,
   onRestartHarness,
   dragging,
   dropPosition,
@@ -750,6 +886,7 @@ function SessionRow({
   onDragOver,
   onDrop,
   onDragEnd,
+  link,
 }: {
   rowRef: (node: HTMLDivElement | null) => void;
   agent: SessionView;
@@ -762,10 +899,15 @@ function SessionRow({
   onClick: () => void;
   onMarkUnread: () => void;
   onRename: (name: string) => Promise<{ error?: string }>;
+  onResolveSuggestion: (accept: boolean) => Promise<{ error?: string }>;
   onDelete: () => void;
   onHandOff: () => void;
   onFork: () => Promise<{ error?: string }>;
   onRestartHarness: () => Promise<{ error?: string }>;
+  // Asks the session to draft a standing identity from what it has learned.
+  onMakeIdentity: () => Promise<{ error?: string }>;
+  // Renames the session to a title generated from its latest prompt.
+  onGenerateName: () => Promise<{ error?: string }>;
   dragging: boolean;
   dropPosition: 'before' | 'after' | null;
   dismissContextMenuToken: number;
@@ -773,6 +915,8 @@ function SessionRow({
   onDragOver: (after: boolean) => void;
   onDrop: (after: boolean) => void;
   onDragEnd: () => void;
+  // Messaging-link decoration for a linked top-level session.
+  link?: RowLink;
 }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(agent.name);
@@ -780,7 +924,10 @@ function SessionRow({
   const [actionError, setActionError] = useState('');
   const [restartingHarness, setRestartingHarness] = useState(false);
   const [forking, setForking] = useState(false);
+  const [unlinking, setUnlinking] = useState(false);
   const [sendingToParent, setSendingToParent] = useState(false);
+  const [promoting, setPromoting] = useState(false);
+  const [generatingName, setGeneratingName] = useState(false);
   const subagentSendToParent = useStore((s) => s.subagentSendToParent);
   const [pendingContextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [pendingDetails, setDetails] = useState<{ x: number; y: number } | null>(null);
@@ -812,6 +959,10 @@ function SessionRow({
         unknown: 'git status unavailable',
       }[ws.gitState]
     : undefined;
+  const resolveSuggestion = async (accept: boolean) => {
+    const result = await onResolveSuggestion(accept);
+    setRenameError(result.error ?? '');
+  };
   const commitRename = async () => {
     const next = name.trim();
     if (!next) {
@@ -878,7 +1029,7 @@ function SessionRow({
     // edge. The dimensions intentionally include a little room for borders and
     // the menu's opening animation.
     const width = 190;
-    const height = 230;
+    const height = 260;
     setContextMenu({
       x: Math.max(8, Math.min(origin.x, window.innerWidth - width - 8)),
       y: Math.max(8, Math.min(origin.y, window.innerHeight - height - 8)),
@@ -900,7 +1051,9 @@ function SessionRow({
   return (
     <div
       ref={rowRef}
-      className={`session-row${child ? ' subagent' : ''}${fold && !fold.folded ? ' expanded' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}`}
+      className={`session-row${child ? ' subagent' : ''}${fold && !fold.folded ? ' expanded' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}${link ? ` linked${link.first ? ' link-first' : ''}${link.last ? ' link-last' : ''}${link.state ? ` link-${link.state}` : ''}${link.toHovered?.paused ? ' link-paused' : ''}` : ''}`}
+      onMouseEnter={link && (() => link.onHover(true))}
+      onMouseLeave={link && (() => link.onHover(false))}
       style={child ? ({ '--rail-depth': Math.max(1, depth) } as CSSProperties) : undefined}
       draggable={!child && !editing && !deleting}
       title={editing || child ? undefined : 'Drag to reorder session'}
@@ -965,6 +1118,7 @@ function SessionRow({
       }}
     >
       <span className={`dot ${agent.status}`} title={agent.status} />
+      {link?.pulse && !link.pulse.remote && <span key={link.pulse.at} className="link-pulse" aria-hidden="true" />}
       <div style={{ minWidth: 0 }}>
         <div className="name">
           {editing ? (
@@ -991,15 +1145,13 @@ function SessionRow({
               }}
             />
           ) : (
-            <span className="name-text" title={displayName}>
+            <span
+              className={`name-text${!child && agent.nameSource === 'model' ? ' auto-named' : ''}`}
+              title={!child && agent.nameSource === 'model' ? `${displayName} — auto-named from the prompt; rename to keep a name of your own` : displayName}
+            >
               {agent.status === 'blocked' && '⚠ '}
               {agent.status === 'error' && '⛔ '}
               {displayName}
-            </span>
-          )}
-          {agent.hostId && (
-            <span className="session-host-badge" title={`Running on ${agent.hostName || agent.hostId}`}>
-              {agent.hostName || agent.hostId}
             </span>
           )}
           {badge.count > 0 && badge.severity && (
@@ -1018,6 +1170,20 @@ function SessionRow({
               ✉ {agent.openAsks}
             </span>
           )}
+          {link?.toHovered && (
+            // Shown only while another row of the group is hovered, so the peer
+            // it points at is always the hovered row: the arrow alone marks
+            // which rows link to it and which ways they may message. Pointing
+            // at it to read a tooltip would move the hover here and remove it.
+            <span
+              className={`link-dir${link.toHovered.paused ? ' paused' : ''}`}
+              aria-label={`${linkDirection(link.toHovered, agent.name, link.toHovered.name)}${link.toHovered.paused ? ' (paused)' : ''}`}
+            >
+              {linkGlyph(link.toHovered)}
+              {link.toHovered.paused && ' paused'}
+            </span>
+          )}
+          {link && link.remote.length > 0 && <RemotePeersChip link={link} self={agent.name} />}
           {(fold || (!editing && !child)) && (
             // The far-right cluster: the subagent fold, joined on a hovered or
             // selected row by the rename/delete actions in one chip. Actions
@@ -1070,6 +1236,19 @@ function SessionRow({
         </div>
         {agent.waitingOn?.length > 0 && <WaitingOnLine waiting={agent.waitingOn} />}
         {renameError && <div className="session-rename-error">{renameError}</div>}
+        {!child && agent.nameSuggestion && (
+          <div className="session-name-suggestion" onClick={(e) => e.stopPropagation()}>
+            <span className="session-name-suggestion-text" title={`Topic drifted; rename to "${agent.nameSuggestion}"?`}>
+              → {agent.nameSuggestion}
+            </span>
+            <button type="button" title="Rename to the suggestion" aria-label="Accept name suggestion" onClick={() => void resolveSuggestion(true)}>
+              ✓
+            </button>
+            <button type="button" title="Keep the current name" aria-label="Dismiss name suggestion" onClick={() => void resolveSuggestion(false)}>
+              ✕
+            </button>
+          </div>
+        )}
         {child && agent.subagent ? (
           <div className="ws" title={agent.subagent.description}>
             <span className={`subagent-state ${subagentTone(agent.subagent)}`}>{subagentTone(agent.subagent)}</span>
@@ -1097,7 +1276,7 @@ function SessionRow({
           onClick={(event) => event.stopPropagation()}
         >
           <button type="button" role="menuitem" onClick={() => { onMarkUnread(); setContextMenu(null); }}>
-            Mark as unread
+            <MenuIcon glyph="●" />Mark as unread
           </button>
           {child && agent.subagent?.canSendToParent && (
             <button
@@ -1114,15 +1293,35 @@ function SessionRow({
                 }).finally(() => setSendingToParent(false));
               }}
             >
-              {sendingToParent ? 'Sending to parent…' : 'Send result to parent'}
+              <MenuIcon glyph="↰" />{sendingToParent ? 'Sending to parent…' : 'Send result to parent'}
             </button>
           )}
           {!child && <>
+            <button type="button" role="menuitem" disabled={generatingName} title="Name this session from its latest prompt" onClick={() => {
+              setGeneratingName(true);
+              setActionError('');
+              void onGenerateName().then((result) => {
+                if (result.error) setActionError(result.error);
+                else setContextMenu(null);
+              }).finally(() => setGeneratingName(false));
+            }}>
+              <MenuIcon glyph="✦" />{generatingName ? 'Generating name…' : 'Generate name'}
+            </button>
             <button type="button" role="menuitem" onClick={() => { beginRename(); setContextMenu(null); }}>
-              Edit name
+              <MenuIcon glyph="✎" />Edit name
             </button>
             <button type="button" role="menuitem" onClick={() => { onHandOff(); setContextMenu(null); }}>
-              Hand off…
+              <MenuIcon glyph="⇥" />Hand off…
+            </button>
+            <button type="button" role="menuitem" disabled={promoting} title="Ask this session to draft a standing identity (charter and memory) for your review" onClick={() => {
+              setPromoting(true);
+              setActionError('');
+              void onMakeIdentity().then((result) => {
+                if (result.error) setActionError(result.error);
+                else setContextMenu(null);
+              }).finally(() => setPromoting(false));
+            }}>
+              <MenuIcon glyph="◉" />{promoting ? 'Asking…' : 'Make standing identity…'}
             </button>
             {agent.adapter === 'acp' && agent.asideSupport !== false && (
               <button type="button" role="menuitem" disabled={forking} title="New session with this conversation, sharing the same workspace" onClick={() => {
@@ -1133,26 +1332,44 @@ function SessionRow({
                   else setContextMenu(null);
                 }).finally(() => setForking(false));
               }}>
-                {forking ? 'Forking…' : 'Fork'}
+                <MenuIcon glyph="⑂" />{forking ? 'Forking…' : 'Fork'}
               </button>
             )}
-            <button type="button" role="menuitem" disabled={restartingHarness} onClick={() => {
-              setRestartingHarness(true);
-              setActionError('');
-              void onRestartHarness().then((result) => {
-                if (result.error) setActionError(result.error);
-                else setContextMenu(null);
-              }).finally(() => setRestartingHarness(false));
-            }}>
-              {restartingHarness ? 'Restarting harness…' : 'Restart harness'}
+            <button
+              type="button"
+              role="menuitem"
+              disabled={restartingHarness}
+              title={agent.build?.outdated ? buildExplanation(agent.build) : undefined}
+              onClick={() => {
+                setRestartingHarness(true);
+                setActionError('');
+                void onRestartHarness().then((result) => {
+                  if (result.error) setActionError(result.error);
+                  else setContextMenu(null);
+                }).finally(() => setRestartingHarness(false));
+              }}
+            >
+              <MenuIcon glyph="↻" />{restartingHarness ? 'Restarting harness…' : agent.build?.outdated ? 'Restart on current build' : 'Restart harness'}
             </button>
+            {link && (
+              <button type="button" role="menuitem" disabled={unlinking} title="Remove every messaging link to and from this session" onClick={() => {
+                setUnlinking(true);
+                setActionError('');
+                void link.onUnlink().then((result) => {
+                  if (result.error) setActionError(result.error);
+                  else setContextMenu(null);
+                }).finally(() => setUnlinking(false));
+              }}>
+                <MenuIcon glyph="⊘" />{unlinking ? 'Unlinking…' : 'Unlink'}
+              </button>
+            )}
           </>}
           <button type="button" role="menuitem" onClick={() => openDetails(contextMenu)}>
-            View details
+            <MenuIcon glyph="ⓘ" />View details
           </button>
           {!child && (
             <button type="button" className="danger" role="menuitem" onClick={() => { onDelete(); setContextMenu(null); }}>
-              Delete
+              <MenuIcon glyph="🗑" />Delete
             </button>
           )}
         </div>
@@ -1161,6 +1378,12 @@ function SessionRow({
       {actionError && <div className="session-rename-error">{actionError}</div>}
     </div>
   );
+}
+
+// A fixed-width leading glyph, so menu labels align; hidden from the item's
+// accessible name.
+function MenuIcon({ glyph }: { glyph: string }) {
+  return <span className="menu-icon" aria-hidden="true">{glyph}</span>;
 }
 
 type SubagentFold = {
@@ -1172,6 +1395,131 @@ type SubagentFold = {
   rollupSeverity: NotifSeverity | null;
   onToggle: () => void;
 };
+
+type RowLink = {
+  // Palette slot of the row's link group (`--link-<n>`).
+  color: number;
+  // The row opens / closes its docked card.
+  first: boolean;
+  last: boolean;
+  // Relative to the hovered member of the same group, if any.
+  state: 'focus' | 'peer' | 'dim' | null;
+  // On a peer of the hovered row: which ways the pair may message.
+  toHovered?: LinkPeer & { name: string };
+  remote: (LinkPeer & { name: string; host: string })[];
+  // The latest live message on one of the row's links; `remote` when its
+  // other end is on another host, so the chip pulses instead of the gutter.
+  pulse?: { at: number; remote: boolean };
+  onHover: (on: boolean) => void;
+  onFocusPeer: (id: string) => void;
+  onUnlink: () => Promise<{ error?: string }>;
+};
+
+// Arrows read from the row toward its peer.
+function linkGlyph(peer: LinkPeer): string {
+  if (peer.sends && peer.receives) return '⇄';
+  return peer.sends ? '⇢' : '⇠';
+}
+
+function linkDirection(peer: LinkPeer, self: string, other: string): string {
+  if (peer.sends && peer.receives) return `${self} and ${other} can message each other`;
+  return peer.sends ? `${self} can message ${other}` : `${other} can message ${self}`;
+}
+
+// Peers on other hosts live in their own host's section, so a linked row
+// names them in a chip instead of joining their card. Hovering (mouse) or
+// tapping (touch) opens the list in a portal, clamped to the viewport: the
+// rail sits at the screen's edge and clips its own overflow.
+function RemotePeersChip({ link, self }: { link: RowLink; self: string }) {
+  const chipRef = useRef<HTMLButtonElement | null>(null);
+  const closeTimer = useRef(0);
+  const [pendingMenu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const { rendered: menu, closing } = useValuePresence(pendingMenu);
+  const open = () => {
+    window.clearTimeout(closeTimer.current);
+    const rect = chipRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = 260;
+    setMenu({ x: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)), y: rect.bottom + 4 });
+  };
+  // Leaving the chip for the list crosses a small gap; wait before closing.
+  const closeSoon = () => {
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => setMenu(null), 150);
+  };
+  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+  useEffect(() => {
+    if (!pendingMenu) return;
+    const dismiss = () => setMenu(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismiss();
+    };
+    window.addEventListener('pointerdown', dismiss);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      window.removeEventListener('pointerdown', dismiss);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [pendingMenu]);
+  return (
+    <>
+      <button
+        ref={chipRef}
+        type="button"
+        className="link-remote-chip"
+        aria-haspopup="menu"
+        aria-expanded={!!pendingMenu}
+        aria-label={`Linked with ${link.remote.length} ${link.remote.length === 1 ? 'session' : 'sessions'} on other hosts`}
+        onPointerEnter={(event) => event.pointerType === 'mouse' && open()}
+        onPointerLeave={(event) => event.pointerType === 'mouse' && closeSoon()}
+        // Keep the row's own press handling (long-press menu, the window
+        // dismissal above) away from the chip.
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (pendingMenu) setMenu(null);
+          else open();
+        }}
+      >
+        ⇄{link.remote.length}
+        {link.pulse?.remote && <span key={link.pulse.at} className="link-pulse-chip" aria-hidden="true" />}
+      </button>
+      {menu && createPortal(
+        <div
+          className={`link-remote-list${closing ? ' closing' : ''}`}
+          role="menu"
+          // The portal leaves the card, so carry the group's color along.
+          style={{ '--link-color': `var(--link-${link.color})`, left: menu.x, top: menu.y } as CSSProperties}
+          onPointerEnter={() => window.clearTimeout(closeTimer.current)}
+          onPointerLeave={(event) => event.pointerType === 'mouse' && closeSoon()}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {link.remote.map((peer) => (
+            <button
+              key={peer.id}
+              type="button"
+              role="menuitem"
+              className={peer.paused ? 'paused' : undefined}
+              title={`${linkDirection(peer, self, peer.name)}${peer.paused ? ' (paused)' : ''}`}
+              onClick={() => {
+                setMenu(null);
+                link.onFocusPeer(peer.id);
+              }}
+            >
+              <span className="link-glyph">{linkGlyph(peer)}</span>
+              <span className="link-peer-name">{peer.name}</span>
+              <span className="link-peer-host">{peer.host}</span>
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
 
 // A subagent's state as shown on its row: its work in progress, or how it
 // last stopped.
@@ -1197,6 +1545,39 @@ function WaitingOnLine({ waiting }: { waiting: AgentWaitingOn[] }) {
   return (
     <div className="session-waiting" title={`Waiting on ${names}`}>
       ⏳ waiting on {names} · {formatElapsed(now - since)}
+    </div>
+  );
+}
+
+function buildSummaryText(build: SessionBuild): string {
+  if (build.outdated) return `${build.pinned} → current ${build.current || 'unknown'}`;
+  return build.current ? `${build.pinned} (current)` : build.pinned;
+}
+
+// The outdated-build notice in the details panel, with the action that moves
+// the session: the same harness restart as the rail's context menu.
+function BuildUpdate({ sessionId, build }: { sessionId: string; build: SessionBuild }) {
+  const restartHarness = useStore((s) => s.restartHarness);
+  const [restarting, setRestarting] = useState(false);
+  const [error, setError] = useState('');
+  return (
+    <div className="session-build-update">
+      <p>{buildExplanation(build)}</p>
+      <button
+        type="button"
+        className="btn primary"
+        disabled={restarting}
+        onClick={() => {
+          setRestarting(true);
+          setError('');
+          void restartHarness(sessionId).then((result) => {
+            if (result.error) setError(result.error);
+          }).finally(() => setRestarting(false));
+        }}
+      >
+        {restarting ? 'Restarting harness…' : 'Restart on current build'}
+      </button>
+      {error && <div className="session-rename-error">{error}</div>}
     </div>
   );
 }
@@ -1263,6 +1644,8 @@ function AgentDetails({
         {profile?.id && <Detail label="Profile ID" value={profile.id} mono />}
         {profile?.snapshot && <Detail label="Saved browser profile" value={profile.snapshot} mono />}
         <Detail label="Adapter" value={`${agent.adapter.toUpperCase()}${agent.canHandoff ? ' · CLI handoff available' : ''}`} />
+        {agent.build && <Detail label="Harness build" value={buildSummaryText(agent.build)} mono />}
+        {agent.build?.outdated && <BuildUpdate sessionId={agent.id} build={agent.build} />}
         <Detail label="Workspace" value={ws.kind === 'worktree' ? 'Isolated worktree' : 'Existing directory'} />
         <Detail label="Worktree path" value={ws.cwd} mono />
         <Detail label="Repository root" value={ws.repoPath || 'Unavailable'} mono />

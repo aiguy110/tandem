@@ -12,3 +12,7 @@ Expose that directory with these project-local bridges when they are absent:
 Preserve an existing bridge or Pi settings file; merge its configuration rather
 than overwriting it. A skill directory may include optional `agents/`,
 `scripts/`, `references/`, and `assets/` alongside `SKILL.md`.
+
+Repo-local skills are for a specific repository. User-global skills live in
+`~/.agents/skills` (read natively by Codex, Pi, and omp; by Claude Code via
+`~/.claude/skills`); Tandem's home base does not hold skills.

@@ -74,107 +74,79 @@ func (s *Service) Deliver(ctx context.Context, origin string, env Envelope) Resu
 	return res
 }
 
-// accept applies the recipient-side rules and presents the message to the
-// agent. The caller has authenticated the sender and checked the kill switch.
+// accept applies the executing host's recipient-side rules. Only ordinary
+// messages addressed to a standing identity enter the durable inbox; session
+// addresses and system/link-waiter outcomes take the existing direct path.
 func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Result {
-	sess := s.opts.Sessions.Get(env.To.Agent)
-	if sess == nil {
-		return rejected(env.ID, ErrRecipientGone, "no open agent "+env.To.Agent)
-	}
-	lock := s.lockFor(sess.ID)
-	lock.Lock()
-	defer lock.Unlock()
-	// The same envelope can arrive by push and by pull at once; both pass the
-	// unlocked dedupe check in Deliver, so repeat it under the session lock.
-	if prior, err := s.st.AgentMsgInbound(env.ID); err == nil && prior != nil {
-		log.Info("agent message duplicate ignored (concurrent delivery)", "status", prior.Status)
-		return Result{ID: env.ID, Status: prior.Status}
-	}
+	to := env.To.Agent
 
-	mode := DeliverySteer
-	var linkID string
-	var after func()  // runs once the message is accepted
-	var before func() // runs just before the agent sees it
-	// consumed: the message answered a blocked tool call, so the agent is not
-	// shown it again (only the transcript records it).
-	consumed := false
-	switch env.Kind {
-	case KindSend, KindAsk:
-		var rej *Result
-		if mode, linkID, rej = s.checkLink(sess, env, log); rej != nil {
+	slug, isIdentity := identitySlug(to)
+	if isIdentity && env.Kind != KindSystem {
+		return s.admitIdentityMessage(env, slug, log)
+	}
+	var sess *session.Session
+	if isIdentity {
+		log = log.With("identity", slug)
+		// Check policy before waking anything, without serializing the
+		// wake or allocating locks for unknown identity addresses.
+		_, rej := s.planDelivery(env, log)
+		if prior := s.priorDelivery(env.ID, log); prior != nil {
+			return *prior
+		}
+		if rej != nil {
+			if _, code, msg := s.identityGate(slug); code != "" {
+				return rejected(env.ID, code, msg)
+			}
 			return *rej
 		}
-	case KindReply, KindDecline:
-		req, err := s.openRequestFrom(env)
-		if err != nil {
-			return rejected(env.ID, ErrHostUnreachable, "request lookup failed")
+		// Do not hold the endpoint lock during a wake. Other admitted
+		// deliveries can join the registry's in-flight start.
+		var code, msg string
+		if sess, code, msg = s.wakeIdentity(slug, log); sess == nil {
+			return rejected(env.ID, code, msg)
 		}
-		if req == nil {
-			// The ask may already be closed by a later message from the same
-			// agent (they can arrive out of order); the answer is then an
-			// ordinary message and needs the link.
-			if !s.closedRequestFrom(env) {
-				return rejected(env.ID, ErrUnknownRequest, "no open request "+env.RequestID+" for this reply")
-			}
-			var rej *Result
-			if mode, linkID, rej = s.checkLink(sess, env, log); rej != nil {
-				if rej.Error == ErrNoLink {
-					return rejected(env.ID, ErrUnknownRequest, "request "+env.RequestID+" is no longer open")
-				}
-				return *rej
-			}
-			log.Info("agent answer to an already-closed ask accepted over the link", "request_id", env.RequestID)
-			break
-		}
-		kind := "replied"
-		if env.Kind == KindDecline {
-			kind = "declined"
-		}
-		after = func() { s.closeRequest(env.RequestID, kind) }
-	case KindSystem:
-		ev := ""
-		if env.System != nil {
-			ev = env.System.Event
-		}
-		switch ev {
-		case EventLinkApproved, EventLinkDenied:
-			pending, err := s.st.AgentMsgLinkRequestFor("out", sess.ID, env.From.Host, env.From.Agent)
-			if err != nil {
-				return rejected(env.ID, ErrHostUnreachable, "link request lookup failed")
-			}
-			if pending == nil {
-				return rejected(env.ID, ErrUnknownRequest, "no pending link request to "+env.From.String())
-			}
-			consumed = s.claimLinkWaiters(pending.ID, linkOutcome{approved: ev == EventLinkApproved, env: env})
-			// Cleared before the agent is told, so its very next
-			// messages_request_link is not mistaken for a duplicate.
-			before = func() {
-				if _, err := s.st.DeleteAgentMsgLinkRequest(pending.ID); err != nil {
-					log.Warn("pending link request cleanup failed", "link_request_id", pending.ID, "error", err)
-				}
-				if ev == EventLinkApproved {
-					s.grantReciprocalLink(sess.ID, env.From, log)
-				}
-				s.invalidateDirectory()
-			}
-		case EventRecipientGone:
-			req, err := s.openRequestFrom(env)
-			if err != nil {
-				return rejected(env.ID, ErrHostUnreachable, "request lookup failed")
-			}
-			if req == nil {
-				return rejected(env.ID, ErrUnknownRequest, "no open request "+env.RequestID)
-			}
-			after = func() { s.closeRequest(env.RequestID, "gone") }
-		default:
-			// reply_reminder, timeout, no_reply and undeliverable are produced
-			// by the receiving host itself; another host may not forge them.
-			return rejected(env.ID, ErrAccessDenied, "system event "+ev+" is not accepted from another agent")
-		}
+		log = log.With("session_id", sess.ID)
+	} else if sess = s.opts.Sessions.Get(to); sess == nil {
+		return rejected(env.ID, ErrRecipientGone, "no open agent "+to)
 	}
 
-	if before != nil {
-		before()
+	lock := s.lockFor(to)
+	lock.Lock()
+	defer lock.Unlock()
+	// Push and pull can both have missed the unlocked dedupe check.
+	// Also recheck policy after a wake: other deliveries may have consumed
+	// the budget or satisfied the same request while the session started.
+	if prior := s.priorDelivery(env.ID, log); prior != nil {
+		return *prior
+	}
+	plan, res := s.planDelivery(env, log)
+	if res != nil {
+		return *res
+	}
+	if isIdentity {
+		if s.Paused() {
+			return rejected(env.ID, ErrMessagingPaused, "agent messaging is paused on this host")
+		}
+		// Order identity deliveries with the primary's turn-end bookkeeping,
+		// just as for deliveries addressed to the session itself.
+		slock := s.lockFor(sess.ID)
+		slock.Lock()
+		defer slock.Unlock()
+	}
+	consumed := false
+	if plan.pendingLink != nil {
+		pendingID := plan.pendingLink.ID
+		approved := env.System.Event == EventLinkApproved
+		consumed = s.claimLinkWaiters(pendingID, linkOutcome{approved: approved, env: env})
+		// Clear this before notifying the agent; its next request must not
+		// be mistaken for a duplicate.
+		if _, err := s.st.DeleteAgentMsgLinkRequest(pendingID); err != nil {
+			log.Warn("pending link request cleanup failed", "link_request_id", pendingID, "error", err)
+		}
+		if approved {
+			s.grantReciprocalLink(to, env.From, log)
+		}
+		s.invalidateDirectory()
 	}
 	var status, promptID string
 	if consumed {
@@ -183,25 +155,22 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 		log.Info("agent link outcome returned to a blocked tool call; not sent to the agent again", "session_id", sess.ID)
 	} else {
 		var err error
-		status, promptID, err = s.present(ctx, sess, env, mode, "in", log)
+		status, promptID, err = s.present(ctx, sess, env, plan.mode, "in", log)
 		if err != nil {
 			code := ErrRecipientUnavailable
 			return rejected(env.ID, code, err.Error())
 		}
 	}
-	if _, err := s.st.AddAgentMsgInbound(store.AgentMsgInbound{ID: env.ID, ToSession: sess.ID, LinkID: linkID, FromHost: env.From.Host, FromAgent: env.From.Agent, Kind: env.Kind, Status: status, ReceivedAt: ms(s.now())}); err != nil {
+	if _, err := s.st.AddAgentMsgInbound(store.AgentMsgInbound{ID: env.ID, ToSession: to, LinkID: plan.linkID, FromHost: env.From.Host, FromAgent: env.From.Agent, Kind: env.Kind, Status: status, ReceivedAt: ms(s.now())}); err != nil {
 		log.Error("agent message dedupe record failed", "error", err)
 	}
 	if env.ThreadID != "" {
-		if err := s.st.NoteAgentMsgThreadHop(sess.ID, env.ThreadID, env.Hop); err != nil {
+		if err := s.st.NoteAgentMsgThreadHop(to, env.ThreadID, env.Hop); err != nil {
 			log.Warn("agent thread hop record failed", "error", err)
 		}
 	}
 	if env.Kind == KindAsk {
-		ob := store.AgentMsgObligation{
-			RequestID: env.RequestID, Session: sess.ID, AskerHost: env.From.Host, AskerAgent: env.From.Agent, AskerName: env.From.Name,
-			ThreadID: env.ThreadID, MessageID: env.ID, Hop: env.Hop, CreatedAt: ms(s.now()),
-		}
+		ob := inboundObligation(env, ms(s.now()))
 		if status != StatusSteered {
 			ob.ArmedPrompt = promptID
 		}
@@ -212,14 +181,107 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 			s.summaryChanged()
 		}
 	}
-	if after != nil {
-		after()
+	if plan.closeAs != "" {
+		s.closeRequest(env.RequestID, plan.closeAs)
 	}
 	if env.Kind != KindSystem {
 		// Any message from the agent this one asked answers its asks.
-		s.closeRequestsTo(sess.ID, env.From, "replied")
+		s.closeRequestsTo(to, env.From, "replied")
 	}
 	return Result{ID: env.ID, Status: status}
+}
+
+func (s *Service) priorDelivery(id string, log *slog.Logger) *Result {
+	prior, err := s.st.AgentMsgInbound(id)
+	if err != nil {
+		log.Error("agent message dedupe lookup failed", "error", err)
+		res := rejected(id, ErrHostUnreachable, "dedupe lookup failed")
+		return &res
+	}
+	if prior != nil {
+		log.Info("agent message duplicate ignored (concurrent delivery)", "status", prior.Status)
+		return &Result{ID: id, Status: prior.Status}
+	}
+	return nil
+}
+
+type deliveryPlan struct {
+	mode, linkID string
+	closeAs      string
+	pendingLink  *store.AgentMsgLinkRequest
+}
+
+// planDelivery checks the endpoint's link or request without changing state.
+// The second return value is a non-nil rejection on failure.
+func (s *Service) planDelivery(env Envelope, log *slog.Logger) (deliveryPlan, *Result) {
+	deny := func(code, reason string) (deliveryPlan, *Result) {
+		res := rejected(env.ID, code, reason)
+		return deliveryPlan{}, &res
+	}
+	plan := deliveryPlan{mode: DeliverySteer}
+	to := env.To.Agent
+	switch env.Kind {
+	case KindSend, KindAsk:
+		var rej *Result
+		plan.mode, plan.linkID, rej = s.checkLink(env, log)
+		if rej != nil {
+			return deliveryPlan{}, rej
+		}
+	case KindReply, KindDecline:
+		req, err := s.openRequestFrom(env)
+		if err != nil {
+			return deny(ErrHostUnreachable, "request lookup failed")
+		}
+		if req == nil {
+			// A later message may already have closed this ask; then the
+			// answer is an ordinary message and needs the link.
+			if !s.closedRequestFrom(env) {
+				return deny(ErrUnknownRequest, "no open request "+env.RequestID+" for this reply")
+			}
+			var rej *Result
+			plan.mode, plan.linkID, rej = s.checkLink(env, log)
+			if rej != nil {
+				if rej.Error == ErrNoLink {
+					return deny(ErrUnknownRequest, "request "+env.RequestID+" is no longer open")
+				}
+				return deliveryPlan{}, rej
+			}
+		} else if env.Kind == KindDecline {
+			plan.closeAs = "declined"
+		} else {
+			plan.closeAs = "replied"
+		}
+	case KindSystem:
+		ev := ""
+		if env.System != nil {
+			ev = env.System.Event
+		}
+		switch ev {
+		case EventLinkApproved, EventLinkDenied:
+			pending, err := s.st.AgentMsgLinkRequestFor("out", to, env.From.Host, env.From.Agent)
+			if err != nil {
+				return deny(ErrHostUnreachable, "link request lookup failed")
+			}
+			if pending == nil {
+				return deny(ErrUnknownRequest, "no pending link request to "+env.From.String())
+			}
+			plan.pendingLink = pending
+		case EventRecipientGone:
+			req, err := s.openRequestFrom(env)
+			if err != nil {
+				return deny(ErrHostUnreachable, "request lookup failed")
+			}
+			if req == nil {
+				return deny(ErrUnknownRequest, "no open request "+env.RequestID)
+			}
+			plan.closeAs = "gone"
+		default:
+			// Other system events are local bookkeeping, not messages
+			// that another agent or host may forge.
+			return deny(ErrAccessDenied, "system event "+ev+" is not accepted from another agent")
+		}
+	}
+	return plan, nil
 }
 
 // grantReciprocalLink lets peer message a local session whose own request to
@@ -262,14 +324,14 @@ func (s *Service) closeRequestsTo(sessionID string, peer Address, status string)
 	}
 }
 
-// checkLink applies the link rules to a message from env.From to sess: it
-// returns the link's delivery mode and ID, or the rejection.
-func (s *Service) checkLink(sess *session.Session, env Envelope, log *slog.Logger) (mode, linkID string, rej *Result) {
+// checkLink applies the link rules to env. It returns the link's delivery
+// mode and ID, or the rejection.
+func (s *Service) checkLink(env Envelope, log *slog.Logger) (mode, linkID string, rej *Result) {
 	fail := func(code, msg string) (string, string, *Result) {
 		r := rejected(env.ID, code, msg)
 		return "", "", &r
 	}
-	link, err := s.st.AgentMsgLink(env.From.Host, env.From.Agent, sess.ID)
+	link, err := s.st.AgentMsgLink(env.From.Host, env.From.Agent, env.To.Agent)
 	if err != nil {
 		log.Error("agent link lookup failed", "error", err)
 		return fail(ErrHostUnreachable, "link lookup failed")
@@ -418,7 +480,7 @@ func (s *Service) promptText(env Envelope) string {
 // the kill switch: it is bookkeeping about the agent's own activity, not a
 // message from another agent.
 func (s *Service) deliverSystem(sessionID, event, body, requestID, threadID string, from Address) {
-	sess := s.opts.Sessions.Get(sessionID)
+	sess := s.liveSessionFor(sessionID)
 	log := slog.With("session_id", sessionID, "system_event", event, "request_id", requestID)
 	if sess == nil {
 		log.Info("agent system notice dropped: recipient is not open")
@@ -426,10 +488,10 @@ func (s *Service) deliverSystem(sessionID, event, body, requestID, threadID stri
 	}
 	env := Envelope{
 		ID: newID("msg_"), ThreadID: threadID, Kind: KindSystem, RequestID: requestID,
-		From: from, To: s.addressOf(sess), Body: body, SentAt: s.now().UTC().Format(time.RFC3339),
+		From: from, To: s.addressFor(sess, sessionID), Body: body, SentAt: s.now().UTC().Format(time.RFC3339),
 		System: &SystemInfo{Event: event},
 	}
-	lock := s.lockFor(sessionID)
+	lock := s.lockFor(sess.ID)
 	lock.Lock()
 	defer lock.Unlock()
 	status, _, err := s.present(s.ctx, sess, env, DeliverySteer, "in", log)

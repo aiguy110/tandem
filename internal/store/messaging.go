@@ -197,6 +197,24 @@ func (s *Store) AgentMsgLinks(toSession string) ([]AgentMsgLink, error) {
 	return out, rows.Err()
 }
 
+// AllAgentMsgLinks lists every stored link, oldest first.
+func (s *Store) AllAgentMsgLinks() ([]AgentMsgLink, error) {
+	rows, err := s.db.Query(`SELECT ` + agentMsgLinkColumns + ` FROM agent_msg_links ORDER BY createdAt, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AgentMsgLink{}
+	for rows.Next() {
+		l, err := scanAgentMsgLink(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
 // AgentMsgLinkFromHosts lists the distinct sender hosts of every link.
 func (s *Store) AgentMsgLinkFromHosts() ([]string, error) {
 	rows, err := s.db.Query(`SELECT DISTINCT fromHost FROM agent_msg_links`)
@@ -235,6 +253,56 @@ func (s *Store) DeleteAgentMsgLink(toSession, fromHost, fromAgent string) (bool,
 	return n > 0, nil
 }
 
+// RevokeAgentMsgEndpoint removes a local endpoint's links (in both directions
+// in this store) and ends conversations and pending deliveries tied to it.
+// It returns the link targets whose views changed.
+func (s *Store) RevokeAgentMsgEndpoint(host, endpoint string, at int64) (map[string]struct{}, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`DELETE FROM agent_msg_links
+WHERE toSession = ? OR (fromHost = ? AND fromAgent = ?) RETURNING toSession`, endpoint, host, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	targets := make(map[string]struct{})
+	for rows.Next() {
+		var target string
+		if err := rows.Scan(&target); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		targets[target] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM agent_msg_link_requests WHERE session = ? OR (peerHost = ? AND peerAgent = ?)`, endpoint, host, endpoint); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE agent_msg_requests SET status = CASE WHEN session = ? THEN 'closed' ELSE 'gone' END, closedAt = ?
+WHERE status = 'open' AND (session = ? OR (toHost = ? AND toAgent = ?))`, endpoint, at, endpoint, host, endpoint); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE agent_msg_obligations SET status = 'closed', closedAt = ?
+WHERE status = 'open' AND (session = ? OR (askerHost = ? AND askerAgent = ?))`, at, endpoint, host, endpoint); err != nil {
+		return nil, err
+	}
+	// Outbox fromSession names the transcript to update, not the endpoint.
+	// Read the sender from the envelope to also catch sends/answers after a rotation.
+	if _, err := tx.Exec(`UPDATE agent_msg_outbox SET status = 'failed', error = 'recipient_gone', updatedAt = ?
+WHERE status = 'pending' AND CASE WHEN json_valid(envelope) THEN json_extract(envelope, '$.from.agent') = ? END`, at, endpoint); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return targets, nil
+}
+
 // AgentMsgInbound records an accepted inbound envelope. It is the dedupe key
 // and the budget ledger (rows with a LinkID count against that link).
 type AgentMsgInbound struct {
@@ -261,19 +329,27 @@ func (s *Store) AgentMsgInbound(id string) (*AgentMsgInbound, error) {
 	return &r, nil
 }
 
+type agentMsgWriter interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
 // AddAgentMsgInbound stores r unless its ID is already present and reports
 // whether it was inserted.
 func (s *Store) AddAgentMsgInbound(r AgentMsgInbound) (bool, error) {
+	return addAgentMsgInbound(s.db, r, s.now().UnixMilli())
+}
+
+func addAgentMsgInbound(db agentMsgWriter, r AgentMsgInbound, now int64) (bool, error) {
 	if r.ReceivedAt == 0 {
-		r.ReceivedAt = s.now().UnixMilli()
+		r.ReceivedAt = now
 	}
-	res, err := s.db.Exec(`INSERT OR IGNORE INTO agent_msg_inbound (id, toSession, linkId, fromHost, fromAgent, kind, status, receivedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	res, err := db.Exec(`INSERT INTO agent_msg_inbound (id, toSession, linkId, fromHost, fromAgent, kind, status, receivedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
 		r.ID, r.ToSession, r.LinkID, r.FromHost, r.FromAgent, r.Kind, r.Status, r.ReceivedAt)
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // AgentMsgInboundSince counts messages accepted over a link at or after since
@@ -284,10 +360,25 @@ func (s *Store) AgentMsgInboundSince(linkID string, since int64) (int, error) {
 	return n, err
 }
 
-// PruneAgentMsgInbound drops dedupe/budget rows older than before.
+// PruneAgentMsgInbound drops old dedupe/budget rows and completed inbox
+// history. An inbox event, including one still queued past the cutoff, keeps
+// its inbound receipt for as long as the event is retained.
 func (s *Store) PruneAgentMsgInbound(before int64) error {
-	_, err := s.db.Exec(`DELETE FROM agent_msg_inbound WHERE receivedAt < ?`, before)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := pruneIdentityInbox(tx, before); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM agent_msg_inbound
+WHERE receivedAt < ? AND NOT EXISTS (
+	SELECT 1 FROM orchestration_events WHERE kind = 'message_received' AND id = agent_msg_inbound.id
+)`, before); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AgentMsgOutbox is one persisted outbound envelope awaiting (or having
@@ -472,12 +563,16 @@ func (s *Store) DueAgentMsgRequests(now int64) ([]AgentMsgRequest, error) {
 // CloseAgentMsgRequest moves an open ask to status and reports whether this
 // call closed it (false when it was already closed or unknown).
 func (s *Store) CloseAgentMsgRequest(requestID, status string, at int64) (bool, error) {
-	res, err := s.db.Exec(`UPDATE agent_msg_requests SET status = ?, closedAt = ? WHERE requestId = ? AND status = 'open'`, status, at, requestID)
+	return closeAgentMsgRequest(s.db, requestID, status, at)
+}
+
+func closeAgentMsgRequest(db agentMsgWriter, requestID, status string, at int64) (bool, error) {
+	res, err := db.Exec(`UPDATE agent_msg_requests SET status = ?, closedAt = ? WHERE requestId = ? AND status = 'open'`, status, at, requestID)
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // PruneAgentMsgRequests drops closed asks closed before before.
@@ -500,7 +595,7 @@ type AgentMsgObligation struct {
 	ArmedPrompt    string // prompt-queue ID whose turn carries the ask; "" = the active turn at steer time
 	Reminded       bool
 	ReminderPrompt string
-	Status         string // open | closed
+	Status         string // pending | open | closed
 	CreatedAt      int64
 }
 
@@ -515,6 +610,10 @@ func scanAgentMsgObligation(row interface{ Scan(...any) error }) (AgentMsgObliga
 }
 
 func (s *Store) AddAgentMsgObligation(o AgentMsgObligation) error {
+	return addAgentMsgObligation(s.db, o)
+}
+
+func addAgentMsgObligation(db agentMsgWriter, o AgentMsgObligation) error {
 	if o.Status == "" {
 		o.Status = "open"
 	}
@@ -522,7 +621,7 @@ func (s *Store) AddAgentMsgObligation(o AgentMsgObligation) error {
 	if o.Reminded {
 		reminded = 1
 	}
-	_, err := s.db.Exec(`INSERT INTO agent_msg_obligations (`+agentMsgObligationColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := db.Exec(`INSERT INTO agent_msg_obligations (`+agentMsgObligationColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		o.RequestID, o.Session, o.AskerHost, o.AskerAgent, o.AskerName, o.ThreadID, o.MessageID, o.Hop, o.ArmedPrompt, reminded, o.ReminderPrompt, o.Status, o.CreatedAt)
 	return err
 }
@@ -569,15 +668,27 @@ func (s *Store) RemindAgentMsgObligation(requestID, reminderPrompt string) error
 	return err
 }
 
-// CloseAgentMsgObligation closes an open obligation and reports whether this
-// call closed it.
+// CloseAgentMsgObligation closes an open or pending obligation and reports
+// whether this call closed it.
 func (s *Store) CloseAgentMsgObligation(requestID string, at int64) (bool, error) {
-	res, err := s.db.Exec(`UPDATE agent_msg_obligations SET status = 'closed', closedAt = ? WHERE requestId = ? AND status = 'open'`, at, requestID)
+	res, err := s.db.Exec(`UPDATE agent_msg_obligations SET status = 'closed', closedAt = ? WHERE requestId = ? AND status IN ('open', 'pending')`, at, requestID)
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// CloseAgentMsgObligationsFrom closes unanswered asks from this peer,
+// including those accepted into an identity inbox but not yet delivered.
+func (s *Store) CloseAgentMsgObligationsFrom(sessionID, askerHost, askerAgent string, at int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE agent_msg_obligations SET status = 'closed', closedAt = ?
+WHERE session = ? AND askerHost = ? AND askerAgent = ? AND status IN ('open', 'pending')`, at, sessionID, askerHost, askerAgent)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (s *Store) PruneAgentMsgObligations(before int64) error {
@@ -730,9 +841,13 @@ func (s *Store) AgentMsgThreadHop(sessionID, threadID string) (int, bool, error)
 
 // NoteAgentMsgThreadHop raises a thread's recorded hop to at least hop.
 func (s *Store) NoteAgentMsgThreadHop(sessionID, threadID string, hop int) error {
-	_, err := s.db.Exec(`INSERT INTO agent_msg_threads (sessionId, threadId, hop, updatedAt) VALUES (?, ?, ?, ?)
+	return noteAgentMsgThreadHop(s.db, sessionID, threadID, hop, s.now().UnixMilli())
+}
+
+func noteAgentMsgThreadHop(db agentMsgWriter, sessionID, threadID string, hop int, now int64) error {
+	_, err := db.Exec(`INSERT INTO agent_msg_threads (sessionId, threadId, hop, updatedAt) VALUES (?, ?, ?, ?)
 ON CONFLICT(sessionId, threadId) DO UPDATE SET hop = MAX(hop, excluded.hop), updatedAt = excluded.updatedAt`,
-		sessionID, threadID, hop, s.now().UnixMilli())
+		sessionID, threadID, hop, now)
 	return err
 }
 

@@ -247,6 +247,101 @@ func TestTeardownForceRemovesOrphanedManagedWorktree(t *testing.T) {
 	}
 }
 
+// A worktree spawned from another worktree records that worktree as its
+// repository; once it is gone, the common repository still unregisters it.
+func TestTeardownRemovesWorktreeWhoseRecordedRepoIsGone(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	m := workspace.New(workspace.Config{WorktreesDir: filepath.Join(f.home, "worktrees")})
+	wt, err := m.Provision(ctx, workspace.Workspace{Kind: workspace.KindWorktree, Repo: f.repo}, "child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := wt.Workspace
+	ws.Repo = filepath.Join(f.root, "deleted-parent-worktree")
+	if err := m.Teardown(ctx, ws, wt.CWD, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt.CWD); !os.IsNotExist(err) {
+		t.Fatal("teardown retained checkout")
+	}
+	if list := git(t, f.repo, "worktree", "list", "--porcelain"); strings.Contains(list, wt.CWD) {
+		t.Fatalf("worktree still registered:\n%s", list)
+	}
+}
+
+// Deinitializing a submodule leaves its repository in the worktree's gitdir,
+// which makes Git refuse an unforced removal of an otherwise clean checkout.
+func TestTeardownRemovesCleanWorktreeWithDeinitializedSubmodule(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	sub := filepath.Join(f.root, "submodule-source")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, sub, "init", "-q", "-b", "main")
+	git(t, sub, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "--allow-empty", "-m", "init")
+	git(t, f.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "vendor/sub")
+	git(t, f.repo, "commit", "-qam", "add submodule")
+	m := workspace.New(workspace.Config{WorktreesDir: filepath.Join(f.home, "worktrees")})
+	wt, err := m.Provision(ctx, workspace.Workspace{Kind: workspace.KindWorktree, Repo: f.repo}, "deinit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, wt.CWD, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+	git(t, wt.CWD, "submodule", "deinit", "-q", "-f", "--all")
+	if err := m.Teardown(ctx, wt.Workspace, wt.CWD, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt.CWD); !os.IsNotExist(err) {
+		t.Fatal("teardown retained checkout")
+	}
+}
+
+// A deinitialized submodule's repository can hold the only copy of commits
+// and stashes; removal must surface them and refuse until confirmed.
+func TestTeardownRefusesToDeleteWorkInDeinitializedSubmodule(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	sub := filepath.Join(f.root, "submodule-source")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, sub, "init", "-q", "-b", "main")
+	git(t, sub, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "--allow-empty", "-m", "init")
+	git(t, f.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "vendor/sub")
+	git(t, f.repo, "commit", "-qam", "add submodule")
+	m := workspace.New(workspace.Config{WorktreesDir: filepath.Join(f.home, "worktrees")})
+	wt, err := m.Provision(ctx, workspace.Workspace{Kind: workspace.KindWorktree, Repo: f.repo}, "deinit-work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, wt.CWD, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+	// Detached HEAD, as `submodule update` leaves it: reachable from no branch.
+	git(t, filepath.Join(wt.CWD, "vendor", "sub"), "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "--allow-empty", "-m", "only here")
+	git(t, wt.CWD, "submodule", "deinit", "-q", "-f", "--all")
+
+	in, err := m.Inspect(ctx, wt.CWD, wt.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.HasLoss() || len(in.LeftoverModules) != 1 || in.LeftoverModules[0].Name != "vendor/sub" || !strings.Contains(in.LeftoverModules[0].LocalCommits, "only here") {
+		t.Fatalf("inspection=%+v", in)
+	}
+	if err := m.Teardown(ctx, wt.Workspace, wt.CWD, false, false); !workspace.IsCode(err, "submodules_block_worktree_removal") || !strings.Contains(err.Error(), "vendor/sub") {
+		t.Fatalf("Teardown without confirmation = %v", err)
+	}
+	if _, err := os.Stat(wt.CWD); err != nil {
+		t.Fatalf("unconfirmed teardown removed checkout: %v", err)
+	}
+	if err := m.Teardown(ctx, wt.Workspace, wt.CWD, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt.CWD); !os.IsNotExist(err) {
+		t.Fatal("confirmed teardown retained checkout")
+	}
+}
+
 func TestDiffSeparatesUncommittedAndCommittedChanges(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

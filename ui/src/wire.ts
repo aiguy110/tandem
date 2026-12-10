@@ -63,6 +63,10 @@ export interface AgentAddress {
   agent: string;
   name?: string;
 }
+export interface AgentLinkPeer {
+  from: AgentAddress;
+  paused?: boolean;
+}
 export type AgentMessageKind = 'send' | 'ask' | 'reply' | 'decline' | 'system';
 export interface AgentEnvelope {
   id: string;
@@ -147,6 +151,13 @@ export interface Annotation {
   updatedAt: number;
 }
 
+// An agent's terminal sign-in method (ACP `authMethods`, type "terminal").
+export interface AuthMethod {
+  id: string;
+  name: string;
+  description?: string;
+}
+
 export type SessionEvent =
   | { kind: 'user_message'; text?: string; blocks?: PromptBlock[] }
   // parentId (when present) is the toolCallId of the tool call that spawned the
@@ -173,7 +184,9 @@ export type SessionEvent =
   | { kind: 'terminal_output'; termId: string; chunk: string; truncated: boolean }
   | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: { optionId: string; name: string }[] }
   | { kind: 'status'; status: SessionStatus }
-  | { kind: 'error'; message: string }
+  // authRequired: the agent rejected the prompt for missing credentials;
+  // authMethods lists its terminal sign-in methods (auth_terminal).
+  | { kind: 'error'; message: string; authRequired?: boolean; authMethods?: AuthMethod[] }
   // An HTTP MCP server was withheld from this session because it needs a
   // sign-in Tandem does not hold yet (docs/mcp-auth.md).
   | { kind: 'mcp_auth_required'; server: string; serverKey: string }
@@ -387,8 +400,11 @@ export interface SessionSummary {
   // it has not answered yet.
   waitingOn?: AgentWaitingOn[];
   openAsks?: number;
-  // Hidden from other agents' directories (and from @agent: completion).
+  // Hidden from other agents' directories (and from @session: completion).
   unlisted?: boolean;
+  // Messaging links granted to this session: each sender that may message it,
+  // and whether the human paused that link. Drives the rail's link groups.
+  linkedFrom?: AgentLinkPeer[];
   // Highest transcript seq a user has acknowledged in any Tandem UI.
   readSeq?: number;
   // Subagent sessions (ACP children, e.g. omp task workers and Claude Agent
@@ -396,6 +412,21 @@ export interface SessionSummary {
   // namespaced like `id`) and the child's ACP state.
   parentId?: string;
   subagent?: SubagentInfo;
+  // Managed ACP build: absent for launches Tandem does not manage.
+  build?: SessionBuild;
+}
+
+// The managed ACP build a session is pinned to against the one a new session
+// would get. A session moves onto `current` only when its harness restarts;
+// `updatesOnWake` means it will do so by itself on its next start.
+export interface SessionBuild {
+  pinned: string;
+  // Empty when the daemon cannot know it without consulting the registry.
+  current?: string;
+  // False when moving onto `current` first builds or installs it.
+  currentInstalled?: boolean;
+  outdated?: boolean;
+  updatesOnWake?: boolean;
 }
 
 // An ACP subagent child session's daemon-reported state. Capabilities are the
@@ -621,9 +652,9 @@ export interface Profile {
   lastUsedAt: number;
 }
 
-// What an `@repo-agent:` reference may name on one host, with the slugs the
+// What an `@new-repo-session:` reference may name on one host, with the slugs the
 // daemon resolves (docs/agent-messaging.md).
-export interface RepoAgentTargets {
+export interface NewRepoSessionTargets {
   repos: { slug: string; path: string; name: string }[];
   profiles: { slug: string; profile: Profile }[];
   recentByProject: Record<string, string[]>;
@@ -668,20 +699,163 @@ export interface ClosePreview {
     uncommitted?: string;
     untracked?: string;
     localCommits?: string;
+    stashes?: string;
     head?: string;
     branch?: string;
     upstream?: string;
     ahead?: number;
     behind?: number;
   }[];
+  // Work (commits on no remote, stashes) in repositories of deinitialized
+  // submodules that removing the worktree deletes.
+  leftoverModules?: LeftoverModule[];
   // Other open agents working in the same directory. While any remain, closing
   // this agent leaves the worktree in place.
   cohabitants?: string[];
+}
+export interface LeftoverModule {
+  name: string;
+  localCommits?: string;
+  stashes?: string;
 }
 export interface WorkspaceDiff {
   uncommitted: string;
   committed: string;
   targetRef?: string;
+}
+
+// Git state of a worktree as the cleanup view sees it. A commit is "at risk"
+// when it is neither merged into targetRef nor on any remote; deleting the
+// worktree keeps its branch, so only uncommitted files and submodule work are
+// unrecoverable, but at-risk commits are still listed for confirmation.
+export interface CleanupInspection {
+  branch?: string;
+  targetRef?: string;
+  targetMissing?: boolean;
+  ahead?: number;
+  behind?: number;
+  merged: boolean;
+  unpushed?: string[];
+  unpushedCount: number;
+  atRisk?: string[];
+  atRiskCount: number;
+  uncommitted?: string[];
+  submodules?: NonNullable<ClosePreview['submodules']>;
+  leftoverModules?: LeftoverModule[];
+  headTime?: number;
+  // Set when deleting would lose work; a delete must echo it as acceptLoss.
+  lossDigest?: string;
+}
+
+export interface CleanupItem {
+  id: string;
+  kind: 'session' | 'worktree';
+  sessionId?: string;
+  name?: string;
+  agent?: string;
+  status?: string;
+  // Closed sessions that last used this worktree (worktree items).
+  sessions?: string[];
+  path?: string;
+  repo?: string;
+  managed: boolean;
+  missing?: boolean;
+  lastActivity?: number;
+  git?: CleanupInspection;
+  // Why the item cannot be archived or deleted right now.
+  inUse?: string;
+  cohabitants?: string[];
+  error?: string;
+}
+
+export interface CleanupReport {
+  generatedAt: number;
+  idleAfterMs: number;
+  worktreesDir: string;
+  items: CleanupItem[];
+}
+
+export interface CleanupDiskUsage {
+  bytes: number;
+  files: number;
+  measuredAt: number;
+}
+
+// Standing identities (docs/orchestration.md, "Sessions and identities"). A
+// host lists its registered identities, identity homes on disk that are not
+// registered yet (available), and agent-drafted proposals awaiting review.
+export type IdentityStatus = 'active' | 'paused' | 'archived';
+export type IdentitySessionPolicy = 'per-wake' | 'daily' | 'persistent';
+export type IdentityAction = 'pause' | 'resume' | 'new_session' | 'reset_memory' | 'archive' | 'delete';
+
+export interface IdentityView {
+  slug: string;
+  name: string;
+  card?: string;
+  status: IdentityStatus;
+  home: string;
+  homeRepo: string;
+  ref: string;
+  profile?: string;
+  permissionMode?: string;
+  workspaces: string[];
+  defaultRepo?: string;
+  sessionPolicy: IdentitySessionPolicy;
+  primarySessionId?: string;
+  sessionIds: string[];
+  // RFC3339.
+  lastActivity?: string;
+  linkCount: number;
+  inboxPending?: number;
+  inboxFailed?: number;
+  memoryBytes: number;
+  memoryLimit: number;
+  createdAt: string;
+  // identity.md is unreadable or invalid.
+  error?: string;
+}
+
+export interface AvailableIdentity {
+  slug: string;
+  name: string;
+  card?: string;
+  home: string;
+  homeRepo: string;
+  error?: string;
+}
+
+export interface IdentityProposal {
+  id: string;
+  proposerSessionId: string;
+  proposerName: string;
+  promote: boolean;
+  slug: string;
+  // '' = home-base, else a repo's absolute path.
+  home: string;
+  identityMd: string;
+  memoryMd: string;
+  createdAt: string;
+}
+
+export interface IdentityCommit {
+  sha: string;
+  subject: string;
+  at: string;
+}
+
+export interface IdentityCreateInput {
+  slug: string;
+  name: string;
+  card?: string;
+  charter: string;
+  // Repo absolute path; omitted = home-base.
+  home?: string;
+  workspaces?: string[];
+  defaultRepo?: string;
+  profile?: string;
+  permissionMode?: string;
+  sessionPolicy?: IdentitySessionPolicy;
+  memory?: string;
 }
 
 export interface WorkspaceEntry {
@@ -747,10 +921,13 @@ export type ClientMsg =
   | { t: 'list_snapshots'; hostId?: string; corrId?: string }
   | { t: 'delete_snapshot'; id: string; corrId?: string }
   | { t: 'list_profiles'; project?: string; all?: boolean; hostId?: string; corrId?: string }
-  | { t: 'repo_agent_targets'; hostId?: string; corrId?: string }
+  | { t: 'new_repo_session_targets'; hostId?: string; corrId?: string }
   | { t: 'rename_profile'; id: string; name: string; project?: string; corrId?: string }
   | { t: 'forget_profile'; id: string; project: string; hostId?: string; corrId?: string }
   | { t: 'rename_agent'; sessionId: string; name: string; corrId?: string }
+  // Accepts (renames to) or dismisses an agent's pending auto-title suggestion.
+  | { t: 'resolve_name_suggestion'; sessionId: string; accept: boolean; corrId?: string }
+  | { t: 'generate_agent_name'; sessionId: string; corrId?: string }
   // Acknowledges completed turns through seq on every UI (and federation parent).
   | { t: 'mark_session_read'; sessionId: string; seq: number; corrId?: string }
   // Sets this daemon's display name for a host; "" restores the reported name.
@@ -760,6 +937,19 @@ export type ClientMsg =
   | { t: 'get_close_preview'; sessionId: string; corrId?: string }
   | { t: 'get_diff'; sessionId: string; corrId?: string }
   | { t: 'close_agent'; sessionId: string; force?: boolean; deleteWorktree?: boolean; deinitSubmodules?: boolean; corrId?: string }
+  | { t: 'list_cleanup'; idleHours?: number; hostId?: string; corrId?: string }
+  | { t: 'cleanup_disk_usage'; path: string; hostId?: string; corrId?: string }
+  | { t: 'cleanup_action'; action: 'archive' | 'delete'; sessionId?: string; path?: string; acceptLoss?: string; hostId?: string; corrId?: string }
+  | { t: 'list_identities'; hostId?: string; corrId?: string }
+  | ({ t: 'identity_create'; hostId?: string; corrId?: string } & IdentityCreateInput)
+  | { t: 'identity_register'; home: string; hostId?: string; corrId?: string }
+  | { t: 'identity_action'; slug: string; action: IdentityAction; hostId?: string; corrId?: string }
+  | { t: 'identity_files'; slug: string; hostId?: string; corrId?: string }
+  | { t: 'identity_update'; slug: string; identityMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
+  | { t: 'identity_history'; slug: string; hostId?: string; corrId?: string }
+  | { t: 'identity_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
+  | { t: 'identity_promote'; sessionId: string; hostId?: string; corrId?: string }
+  | { t: 'identity_proposal_resolve'; id: string; approve: boolean; identityMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   | { t: 'merge_back'; sessionId: string; mode: 'merge' | 'pr'; corrId?: string }
   | { t: 'browser_control'; sessionId: string; browserId?: string; action: 'grab' | 'release'; corrId?: string }
   | { t: 'restart_browser'; sessionId: string; browserId?: string; snapshotId?: string; corrId?: string }
@@ -801,6 +991,8 @@ export type ClientMsg =
   | { t: 'enter_terminal'; sessionId: string; interrupt?: boolean; corrId?: string }
   | { t: 'leave_terminal'; sessionId: string; corrId?: string }
   | { t: 'shell_open'; sessionId: string; cols: number; rows: number; corrId?: string }
+  // Run the agent's terminal sign-in method in the Terminal tab (ACP auth).
+  | { t: 'auth_terminal'; sessionId: string; methodId: string; cols: number; rows: number; corrId?: string }
   | { t: 'shell_input'; sessionId: string; bytesB64: string; corrId?: string }
   | { t: 'shell_resize'; sessionId: string; cols: number; rows: number; corrId?: string }
   | { t: 'shell_close'; sessionId: string; corrId?: string }
@@ -849,7 +1041,7 @@ export type ServerMsg =
   | { t: 'prompt_queue'; sessionId: string; queuedPrompts: QueuedPrompt[] }
   | { t: 'annotations'; sessionId: string; annotations: Annotation[] }
   | { t: 'event'; sessionId: string; seq: number; event: WireEvent }
-  | { t: 'ack'; corrId?: string; sessionId?: string; error?: string; promptId?: string; disposition?: 'started' | 'queued' | 'steered'; position?: number; cleared?: number }
+  | { t: 'ack'; corrId?: string; ok?: boolean; sessionId?: string; error?: string; promptId?: string; disposition?: 'started' | 'queued' | 'steered'; position?: number; cleared?: number }
   | { t: 'spawn_progress'; corrId?: string; phase: string }
   | { t: 'agent_closed'; sessionId: string }
   // A remote host reconnected and dropped these subscriptions; subscribe again.
@@ -870,9 +1062,15 @@ export type ServerMsg =
   | { t: 'spawn_options'; corrId?: string; options?: SpawnOptions; error?: string; hostId?: string }
   | { t: 'snapshots'; corrId?: string; snapshots?: BrowserSnapshot[]; captured?: BrowserSnapshot; error?: string; hostId?: string }
   | { t: 'profiles'; corrId?: string; profiles?: Profile[]; recent?: string[]; recentByProject?: Record<string, string[]>; project?: string; error?: string; hostId?: string }
-  | ({ t: 'repo_agent_targets'; corrId?: string; error?: string; hostId?: string } & Partial<RepoAgentTargets>)
+  | ({ t: 'new_repo_session_targets'; corrId?: string; error?: string; hostId?: string } & Partial<NewRepoSessionTargets>)
   | { t: 'close_preview'; corrId?: string; preview?: ClosePreview; error?: string }
   | { t: 'diff'; corrId?: string; diff?: WorkspaceDiff; error?: string }
+  | { t: 'cleanup_list'; corrId?: string; report?: CleanupReport; error?: string }
+  | { t: 'cleanup_disk_usage'; corrId?: string; path?: string; usage?: CleanupDiskUsage; error?: string }
+  // A reply to list_identities (corrId) or a host's own change broadcast (none).
+  | { t: 'identities'; corrId?: string; hostId?: string; identities: IdentityView[]; available: AvailableIdentity[]; proposals: IdentityProposal[] }
+  | { t: 'identity_files'; corrId: string; hostId?: string; slug: string; identityMd: string; memoryMd: string }
+  | { t: 'identity_history'; corrId: string; hostId?: string; slug: string; commits: IdentityCommit[] }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
   // A host's history index changed (sessions imported or purged); an open
   // Resume palette re-lists. A parent relays a child host's with its hostId.

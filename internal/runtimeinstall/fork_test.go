@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/config"
 )
 
@@ -447,5 +448,87 @@ func TestEnsureForkCloneSetsUpstreamRemote(t *testing.T) {
 	}
 	if got, err := gitOutput(context.Background(), dir, "remote", "get-url", "upstream"); err != nil || strings.TrimSpace(got) != moved {
 		t.Fatalf("upstream remote not updated: %q err=%v", got, err)
+	}
+}
+
+// writeDist lays down the file distExists probes for agent under root.
+func writeDist(t *testing.T, root, agent string) {
+	t.Helper()
+	path := filepath.Join(root, agentPins[agent].dist)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCurrentDistributionFollowsTheForkRecord(t *testing.T) {
+	cfg := forkedHome(t, "pi", piForkConfig)
+	fork, _, err := ForkFor(cfg, "pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := fork.DistributionVersion()
+	root := filepath.Join(cfg.RuntimeRoot, "agents", "pi", built)
+	writeDist(t, root, "pi")
+	if err := writeLock(cfg.RuntimeRoot, Lockfile{Version: 1, Agents: map[string]LockedAgent{
+		"pi": {Package: "pi-acp", Version: built, Path: root, Fork: &LockedFork{Repo: fork.Repo, Ref: fork.Ref, Commit: fork.Commit, UpstreamVersion: fork.UpstreamVersion}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	pinned := &agentadapter.Distribution{Source: "fork", Package: "pi-acp", Version: built, Path: root}
+
+	current, ok, err := CurrentDistribution(cfg, "pi")
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if current.Version != built || !current.Installed {
+		t.Fatalf("current=%+v, want installed %s", current, built)
+	}
+	if current.Outdated(pinned) {
+		t.Fatal("a session on the fork's pinned commit must not be outdated")
+	}
+
+	// The operator re-pins the fork; nothing has built the new commit yet.
+	repinned := strings.Replace(piForkConfig, fork.Commit, "67b5fed39334aa0000000000000000000000abcd", 1)
+	if err := os.WriteFile(config.ConfigFilePath(cfg.Home), []byte(repinned), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	current, ok, err = CurrentDistribution(cfg, "pi")
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if want := "0.0.33+fork.67b5fed39334"; current.Version != want || current.Installed {
+		t.Fatalf("current=%+v, want uninstalled %s", current, want)
+	}
+	if !current.Outdated(pinned) {
+		t.Fatal("a session on the previous fork commit must be outdated after a re-pin")
+	}
+}
+
+func TestCurrentDistributionReadsThePublishedLockEntry(t *testing.T) {
+	cfg := config.Config{Home: t.TempDir(), RuntimeRoot: t.TempDir()}
+	root := filepath.Join(cfg.RuntimeRoot, "agents", "pi", "0.0.34")
+	if err := writeLock(cfg.RuntimeRoot, Lockfile{Version: 1, Agents: map[string]LockedAgent{
+		"pi": {Package: "pi-acp", Version: "0.0.34", Path: root},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// Without the installed tree EnsureManaged would ask the registry, which
+	// this check must not do, so the current build is unknown.
+	if _, ok, err := CurrentDistribution(cfg, "pi"); err != nil || ok {
+		t.Fatalf("missing dist: ok=%v err=%v", ok, err)
+	}
+	writeDist(t, root, "pi")
+	current, ok, err := CurrentDistribution(cfg, "pi")
+	if err != nil || !ok || current.Version != "0.0.34" || !current.Installed {
+		t.Fatalf("current=%+v ok=%v err=%v", current, ok, err)
+	}
+	if !current.Outdated(&agentadapter.Distribution{Version: "0.0.33"}) || current.Outdated(&agentadapter.Distribution{Version: "0.0.34"}) {
+		t.Fatal("outdated must compare the pinned version with the lockfile's")
+	}
+	if _, ok, err := CurrentDistribution(cfg, "some-custom-agent"); err != nil || ok {
+		t.Fatalf("unmanaged agent: ok=%v err=%v", ok, err)
 	}
 }

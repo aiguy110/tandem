@@ -92,7 +92,7 @@ func startMock(t *testing.T, mutate func(*AdapterConfig)) *Adapter {
 	return a
 }
 
-// A spawn's context ends when the spawning request returns (`@repo-agent:`
+// A spawn's context ends when the spawning request returns (`@new-repo-session:`
 // cancels its timeout context right after the spawn); the agent must outlive it.
 func TestAdapterOutlivesStartContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1137,5 +1137,31 @@ func TestIdenticalToolUpdatesAreDropped(t *testing.T) {
 	case ev := <-a.Events():
 		t.Fatalf("unexpected extra event %s", ev.Payload)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestSystemPromptAppendIsSentOnEverySessionStart(t *testing.T) {
+	const appended = "## Identity: release-manager\n\nKeep the changelog."
+	for _, tc := range []struct {
+		name, resumeID string
+		fork           *ForkPoint
+	}{
+		{name: "new"},
+		{name: "load", resumeID: "sess_external"},
+		{name: "fork", fork: &ForkPoint{SessionID: "sess_source", MessageID: "msg_42"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := startMock(t, func(cfg *AdapterConfig) {
+				cfg.ResumeSessionID, cfg.Fork = tc.resumeID, tc.fork
+				cfg.SystemPromptAppend = appended
+				cfg.Transport.Env = append(cfg.Transport.Env, "TANDEM_MOCK_EXPECT_SYSTEM_PROMPT="+appended)
+			})
+			if a.ExternalSessionID() == "" {
+				t.Fatal("session was not initialized")
+			}
+			if tc.fork != nil && !strings.HasPrefix(a.ExternalSessionID(), "fork_replay_msg_42_") {
+				t.Fatalf("fork point meta was lost alongside the system prompt: %q", a.ExternalSessionID())
+			}
+		})
 	}
 }

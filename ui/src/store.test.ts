@@ -338,6 +338,98 @@ describe('thread audio preference', () => {
     expect(notifications[0]).toMatchObject({ seq: 4, severity: 'failure' });
   });
 
+  it('acknowledges a remote turn card even when the next turn is running', () => {
+    const send = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+    try {
+      const id = 'fed~host~session-1';
+      __testApplyServerMsg({ t: 'agents', sessions: [
+        summary({ id: 'local' }),
+        summary({ id, hostId: 'host', status: 'working' }),
+      ] });
+      __testApplyServerMsg({ t: 'event', sessionId: id, seq: 2, event: { kind: 'status', status: 'idle' } });
+      __testApplyServerMsg({ t: 'event', sessionId: id, seq: 3, event: { kind: 'status', status: 'working' } });
+      expect(allTurnNotifications(useStore.getState())).toHaveLength(1);
+
+      useStore.getState().focus(id);
+
+      expect(allTurnNotifications(useStore.getState())).toEqual([]);
+      expect(send.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === 'mark_session_read')).toEqual([
+        { t: 'mark_session_read', sessionId: id, seq: 2 },
+      ]);
+    } finally {
+      send.mockRestore();
+    }
+  });
+
+  it('acknowledges a watched remote turn even if its summary arrives first', async () => {
+    const send = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      const id = 'fed~host~session-1';
+      __testApplyServerMsg({ t: 'agents', sessions: [summary({ id, hostId: 'host', status: 'idle' })] });
+      __testApplyServerMsg({ t: 'event', sessionId: id, seq: 4, event: { kind: 'status', status: 'idle' } });
+      await Promise.resolve();
+      expect(send).toHaveBeenCalledWith({ t: 'mark_session_read', sessionId: id, seq: 4 });
+    } finally {
+      focus.mockRestore();
+      send.mockRestore();
+    }
+  });
+
+  it('acknowledges a finished remote transcript when opening directly into it', () => {
+    const send = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      const id = 'fed~host~session-1';
+      __testApplyServerMsg({ t: 'agents', sessions: [summary({ id, hostId: 'host' })] });
+      __testApplyServerMsg({
+        t: 'snapshot', sessionId: id, seq: 4, transcript: [], status: 'idle', controlMode: 'transcript', pendingApprovals: [], queuedPrompts: [],
+      });
+      expect(send).toHaveBeenCalledWith({ t: 'mark_session_read', sessionId: id, seq: 4 });
+    } finally {
+      focus.mockRestore();
+      send.mockRestore();
+    }
+  });
+
+  it('suppresses sub-agent completions and failures without hiding permissions', () => {
+    __testApplyServerMsg({ t: 'agents', sessions: [
+      summary({ id: 'parent' }),
+      summary({ id: 'child', parentId: 'parent', status: 'working' }),
+    ] });
+    __testApplyServerMsg({ t: 'event', sessionId: 'child', seq: 1, event: { kind: 'status', status: 'idle' } });
+    __testApplyServerMsg({ t: 'event', sessionId: 'child', seq: 2, event: { kind: 'status', status: 'error' } });
+    expect(allTurnNotifications(useStore.getState())).toEqual([]);
+    expect(notificationsSummary(useStore.getState()).total).toBe(0);
+
+    __testApplyServerMsg({
+      t: 'event', sessionId: 'child', seq: 3,
+      event: { kind: 'permission_request', reqId: 'approval', toolCallId: 'tool', title: 'Allow tool?', options: [] },
+    });
+    expect(notificationsSummary(useStore.getState())).toEqual({ total: 1, severity: 'attention' });
+  });
+
+  it('pulses a link only for a live inbound message, not replayed history', () => {
+    useStore.setState({ linkPulses: [] });
+    for (const sessionId of ['session-1', 'session-2']) {
+      __testApplyServerMsg({
+        t: 'snapshot', sessionId, seq: 0, transcript: [], status: 'idle', controlMode: 'transcript', pendingApprovals: [], queuedPrompts: [],
+      });
+    }
+    const message = (seq: number, sentAt: string) => __testApplyServerMsg({
+      t: 'event', sessionId: 'session-1', seq,
+      event: {
+        kind: 'agent_message', direction: 'in', status: 'steered',
+        envelope: { id: `m${seq}`, threadId: 't', kind: 'send', from: { host: LOCAL_HOST_ID, agent: 'session-2' }, to: { host: LOCAL_HOST_ID, agent: 'session-1' }, body: 'hi', hop: 0, sentAt },
+      },
+    });
+
+    message(1, new Date(Date.now() - 60_000).toISOString());
+    expect(useStore.getState().linkPulses).toEqual([]);
+    message(2, new Date().toISOString());
+    expect(useStore.getState().linkPulses).toMatchObject([{ from: 'session-2', to: 'session-1' }]);
+  });
+
   it('clears a completed-turn notification acknowledged in another UI', () => {
     __testApplyServerMsg({
       t: 'snapshot', sessionId: 'session-2', seq: 0, transcript: [], status: 'idle', controlMode: 'transcript', pendingApprovals: [], queuedPrompts: [],
