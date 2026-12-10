@@ -2043,6 +2043,15 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, err)
 			return
 		}
+		if sessionID != "" {
+			// The action spawned a session (the updater's setup agent) outside
+			// the spawn commands. Other browsers, and a federation parent whose
+			// view of this host is the snapshot carried by this broadcast, learn
+			// of it only here. Broadcast before the ack so the snapshot leaves
+			// ahead of the reply a parent will focus the returned ID from.
+			slog.Info("notification action spawned session", "notification_id", m.NotificationID, "action", m.Action, "session_id", sessionID)
+			c.server.broadcastAgents()
+		}
 		c.commandAck(m, sessionID)
 		if c.server.opts.Federation != nil {
 			c.send(map[string]any{"t": "hosts", "hosts": c.server.federationHosts()})
