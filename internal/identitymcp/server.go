@@ -39,6 +39,9 @@ const (
 // Path is the daemon route prefix the tools call.
 const Path = "/internal/identities/"
 
+// MemoryLimit is the byte cap on an identity's MEMORY.md.
+const MemoryLimit = 12288
+
 // endpoints maps a tool to its daemon operation.
 var endpoints = map[string]string{
 	ToolPropose: "propose", ToolMemoryAdd: "memory_add", ToolMemoryPatch: "memory_patch", ToolMemoryRemove: "memory_remove",
@@ -224,13 +227,13 @@ func integer(desc string) map[string]any {
 
 func toolDeclarations() []any {
 	return []any{
-		tool(ToolPropose, "Propose a standing Tandem identity: a long-lived role with a charter and memory that starts sessions to do its work. The draft waits for a human to review, edit, and approve it; this call returns at once with {proposalId, status: \"pending\"}. identityMd is the identity.md file: YAML frontmatter between leading `---` lines (name, card, profile, permissionMode, workspaces, defaultRepo, session: per-wake|daily|persistent) followed by the markdown charter.",
+		tool(ToolPropose, "Propose a standing Tandem identity: a long-lived role with a charter and memory that starts sessions to do its work. The draft waits for a human to review, edit, and approve it; this call returns at once with {proposalId, status: \"pending\"}. identityMd is the identity.md file: YAML frontmatter between leading `---` lines followed by the markdown charter. Frontmatter fields: name, card (one line), profile (a saved launch profile id or unique name; omit for the repo's most recent), permissionMode (the harness's permission mode id, e.g. Claude's default, acceptEdits or bypassPermissions; omit for the profile's), workspaces, defaultRepo, session (per-wake, daily, or persistent; default persistent). The frontmatter does not schedule wakes: after approval, the identity's sessions arm timers (timer_set), standing intents (intent_create), and triggers (triggers_propose), and a repository script wakes it by naming identity:<slug> as its wake profile.",
 			map[string]any{
 				"slug":       str("Identifier: lowercase letters, digits and hyphens, at most 48 characters, e.g. release-manager."),
 				"identityMd": str("Full identity.md text: frontmatter plus charter."),
-				"memoryMd":   str("Initial MEMORY.md text: durable facts the role should start with (optional)."),
+				"memoryMd":   str(fmt.Sprintf("Initial MEMORY.md text: durable facts the role should start with (optional). MEMORY.md is capped at %d bytes, and later memory_add calls share that cap, so leave room.", MemoryLimit)),
 				"home":       str("Absolute path of a repo to keep the identity in (<repo>/.tandem/identities/<slug>/); omit for the home-base."),
-				"promote":    map[string]any{"type": "boolean", "description": "Make this session the identity's first primary session when approved (set when asked to make yourself a standing identity)."},
+				"promote":    map[string]any{"type": "boolean", "description": "Make this session the identity's first primary session when approved (set when asked to make yourself a standing identity). The session keeps its own context and does not receive the charter; the session policy decides when a wake replaces it with a fresh primary (per-wake: next idle wake; daily: first wake on a later day; persistent: only when the user rotates it)."},
 			}, "slug", "identityMd"),
 		tool(ToolMemoryAdd, "Append an entry to your identity's MEMORY.md. Use it for durable facts, decisions, and preferences future sessions of this identity need; not for transient task state. The memory is capped: a write that would exceed the cap is rejected with the current contents, so consolidate with memory_patch or memory_remove first. Only available to sessions of an identity.",
 			map[string]any{"text": str("Text to append (markdown)."), "reason": str(reason)}, "text", "reason"),

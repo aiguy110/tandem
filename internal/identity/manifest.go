@@ -8,11 +8,12 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/aiguy110/tandem/internal/identitymcp"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	MemoryLimit = 12288
+	MemoryLimit = identitymcp.MemoryLimit
 	persistent  = "persistent"
 	daily       = "daily"
 	perWake     = "per-wake"

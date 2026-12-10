@@ -115,15 +115,23 @@ Sending to an identity enqueues a durable inbox item. Its consumer starts a prim
 none is live. Spawns are single-flight, every sender remains bound by its link's budget,
 and a paused identity collects authorized messages without waking.
 
-The `session` policy in the charter controls rotation:
-- `per-wake`: a fresh session for each wake.
-- `daily`: rotate at the first wake each day.
-- `persistent`: rotate only on overflow.
+The `session` policy in the charter controls rotation. A wake is any inbox item (message,
+timer, trigger, intent, or script report) arriving for the identity:
+- `per-wake`: a fresh session for each wake. A wake that arrives while the primary is
+  busy goes to the current primary instead.
+- `daily`: rotate at the first wake after local midnight, judged by when the primary
+  session was created.
+- `persistent` (the default): never rotate automatically. Only the Identities panel's
+  **New session** action rotates it.
 
 Rotation first waits until the primary is idle (no running turn, no pending approval,
 nothing queued), then runs the memory flush with a 5-minute cap. A flush that times out or
 fails is recorded in the identity's audit log; the old session is closed anyway, and the
-rotation is never blocked on it. `MEMORY.md` is capped at 12 KiB.
+rotation is never blocked on it. Closing archives the old session: its transcript and
+worktree stay, and it can be resumed as an ordinary session. The new primary starts in
+the default repo (then the first workspace, then the home repo) with the charter and a
+`MEMORY.md` snapshot injected. `MEMORY.md` is capped at 12 KiB (12288 bytes), including
+the initial memory in a proposal.
 
 ### Creating and managing identities
 
@@ -138,6 +146,19 @@ propose; only humans approve.
    user edits the draft and approves it, and the session becomes the identity's first
    primary session. This is expected to be the common path, because roles are usually
    discovered while working rather than designed in advance.
+
+   The promoted session keeps its own transcript and working directory. It does not
+   receive the approved charter or memory, because Tandem injects those only when it
+   starts a session. Its next rotation follows the `session` policy:
+   - `per-wake`: the first wake that finds it idle closes it and starts a fresh primary.
+   - `daily`: if it was created before today, the first wake after approval closes it.
+     Otherwise it is closed at the first wake of the next day.
+   - `persistent`: it stays the primary, with its accumulated context, until the user
+     rotates it from the Identities panel.
+
+   To keep the working session but start the role clean, choose `per-wake` or `daily`,
+   or approve and then use **New session**. Either way, the promoted session is archived
+   and stays resumable.
 3. **Agent proposal.** An `identities_propose` MCP tool. The broker, or any agent, submits
    a draft that appears in the approvals rail. Approval registers the identity.
    The proposer cannot approve it.
