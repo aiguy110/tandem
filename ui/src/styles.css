@@ -734,7 +734,7 @@ body.dock-resizing .app { transition: none; }
 /* Rendered markdown (assistant messages, aside answers, compaction summaries).
    Reset white-space so a pre-wrap ancestor (e.g. .card-body) doesn't turn the
    newlines marked emits between tags into visible blank lines. */
-.markdown { white-space: normal; }
+.markdown { white-space: normal; overflow-wrap: break-word; }
 .markdown p { margin: 0 0 8px; }
 .markdown pre { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 10px 12px; overflow-x: auto; font-family: var(--font-mono); font-size: var(--fs-sm); white-space: pre; }
 .markdown code { font-family: var(--font-mono); font-size: .92em; background: var(--surface-2); padding: .1em .35em; border-radius: 4px; }
@@ -750,7 +750,8 @@ body.dock-resizing .app { transition: none; }
 .markdown .code-block:hover .code-copy-btn, .markdown .code-copy-btn:focus-visible { opacity: 1; }
 .markdown .code-copy-btn:hover { color: var(--text); border-color: var(--border-strong); }
 .markdown .code-copy-btn.copied { color: var(--ok); border-color: var(--ok); opacity: 1; }
-.markdown table { border-collapse: collapse; margin: 0 0 8px; font-size: var(--fs-sm); }
+/* A wide table scrolls by itself instead of widening the whole transcript. */
+.markdown table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 8px; font-size: var(--fs-sm); }
 .markdown th, .markdown td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; }
 .markdown th { background: var(--surface-2); font-weight: 600; }
 .message-audio { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
