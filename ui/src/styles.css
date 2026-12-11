@@ -409,9 +409,14 @@ body.dock-resizing .app { transition: none; }
   box-shadow: 0 0 0 2px var(--link-color), 0 0 12px var(--link-color);
   opacity: 0; animation: link-pulse 1.2s var(--ease-out, ease-out);
 }
+.link-pulse-list {
+  position: absolute; inset: -3px; border-radius: var(--r-sm); pointer-events: none;
+  box-shadow: 0 0 0 2px var(--link-color), 0 0 12px var(--link-color);
+  opacity: 0; animation: link-pulse 1.2s var(--ease-out, ease-out);
+}
 @keyframes link-pulse { 0% { opacity: 0; } 20% { opacity: .9; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .link-pulse, .link-pulse-chip { display: none; }
+  .link-pulse, .link-pulse-chip, .link-pulse-list { display: none; }
 }
 .session-context-menu {
   /* This menu is shared by cards and host dividers. Reset the latter's compact

@@ -318,7 +318,7 @@ describe('SessionsRail linked sessions', () => {
     ]);
   });
 
-  it('lists cross-host peers in a viewport-clamped popover that focuses them', () => {
+  it('jumps straight to a lone cross-host peer when its chip is clicked', () => {
     const focus = vi.fn();
     useStore.setState({
       sessions: {
@@ -328,11 +328,33 @@ describe('SessionsRail linked sessions', () => {
       order: ['a', 'fed~worker~x'], hosts, focus, reorderAgent: vi.fn(),
     });
     render(<SessionsRail />);
-    const chips = screen.getAllByRole('button', { name: /on other hosts/ });
+    fireEvent.click(screen.getAllByRole('button', { name: /on other hosts/ })[0]);
+    expect(focus).toHaveBeenCalledWith('fed~worker~x');
+    expect(document.body.querySelector('.link-remote-list')).toBeNull();
+  });
+
+  it('lists several cross-host peers in a viewport-clamped, pulsing popover that focuses them', () => {
+    const focus = vi.fn();
+    useStore.setState({
+      sessions: {
+        a: local('a', { linkedFrom: [{ from: { host: 'worker', agent: 'x' } }, { from: { host: 'worker', agent: 'y' } }] }),
+        'fed~worker~x': { ...session(), id: 'fed~worker~x', name: 'x' } as SessionView,
+        'fed~worker~y': { ...session(), id: 'fed~worker~y', name: 'y' } as SessionView,
+      },
+      order: ['a', 'fed~worker~x', 'fed~worker~y'], hosts, focus, reorderAgent: vi.fn(),
+    });
+    render(<SessionsRail />);
+    const chips = screen.getAllByRole('button', { name: /2 sessions on other hosts/ });
     chips[0].getBoundingClientRect = () => ({ left: -40, bottom: 30 }) as DOMRect;
     fireEvent.click(chips[0]);
+    expect(focus).not.toHaveBeenCalled();
     const list = document.body.querySelector<HTMLElement>('.link-remote-list')!;
     expect(list.style.left).toBe('8px');
+    const pulse = list.querySelector('.link-pulse-list');
+    expect(pulse).not.toBeNull();
+    // A second click keeps the list open and restarts the pulse.
+    fireEvent.click(chips[0]);
+    expect(document.body.querySelector('.link-remote-list .link-pulse-list')).not.toBe(pulse);
     fireEvent.click(within(list).getByRole('menuitem', { name: /x/ }));
     expect(focus).toHaveBeenCalledWith('fed~worker~x');
   });
@@ -351,7 +373,6 @@ describe('SessionsRail linked sessions', () => {
       render(<SessionsRail />);
       expect(screen.queryByRole('button', { name: 'Rename x' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: /on other hosts/ }));
-      fireEvent.click(within(document.body.querySelector<HTMLElement>('.link-remote-list')!).getByRole('menuitem', { name: /x/ }));
       expect(focus).toHaveBeenCalledWith('fed~worker~x');
       const row = screen.getByRole('button', { name: 'Rename x' }).closest('.session-row');
       expect(scrollIntoView.mock.contexts).toEqual([row]);

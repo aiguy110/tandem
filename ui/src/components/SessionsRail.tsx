@@ -1427,13 +1427,16 @@ function linkDirection(peer: LinkPeer, self: string, other: string): string {
 }
 
 // Peers on other hosts live in their own host's section, so a linked row
-// names them in a chip instead of joining their card. Hovering (mouse) or
-// tapping (touch) opens the list in a portal, clamped to the viewport: the
-// rail sits at the screen's edge and clips its own overflow.
+// names them in a chip instead of joining their card. Hovering (mouse) opens
+// the list in a portal, clamped to the viewport: the rail sits at the
+// screen's edge and clips its own overflow. Clicking the chip jumps straight
+// to a lone peer; with several it opens the list (touch) and pulses it.
 function RemotePeersChip({ link, self }: { link: RowLink; self: string }) {
   const chipRef = useRef<HTMLButtonElement | null>(null);
   const closeTimer = useRef(0);
   const [pendingMenu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  // Bumped per click so the list's pulse restarts each time.
+  const [listPulse, setListPulse] = useState(0);
   const { rendered: menu, closing } = useValuePresence(pendingMenu);
   const open = () => {
     window.clearTimeout(closeTimer.current);
@@ -1479,8 +1482,13 @@ function RemotePeersChip({ link, self }: { link: RowLink; self: string }) {
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.stopPropagation();
-          if (pendingMenu) setMenu(null);
-          else open();
+          if (link.remote.length === 1) {
+            setMenu(null);
+            link.onFocusPeer(link.remote[0].id);
+            return;
+          }
+          open();
+          setListPulse((n) => n + 1);
         }}
       >
         ⇄{link.remote.length}
@@ -1497,6 +1505,7 @@ function RemotePeersChip({ link, self }: { link: RowLink; self: string }) {
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
+          {listPulse > 0 && <span key={listPulse} className="link-pulse-list" aria-hidden="true" />}
           {link.remote.map((peer) => (
             <button
               key={peer.id}
