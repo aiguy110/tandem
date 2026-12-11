@@ -57,7 +57,7 @@ type MCPWiring struct {
 }
 
 // BuildMCPServers returns the external Playwright MCP and Tandem's internal
-// control, scripts, messages, artifacts and identities declarations for one
+// control, scripts, messages, artifacts and paddlers declarations for one
 // agent. A missing Playwright installation is tolerated.
 func BuildMCPServers(w MCPWiring, sessionID, workspaceCWD string) []MCPServer {
 	servers := make([]MCPServer, 0, 6)
@@ -124,7 +124,7 @@ func BuildMCPServers(w MCPWiring, sessionID, workspaceCWD string) []MCPServer {
 			},
 		})
 		servers = append(servers, MCPServer{
-			Name: "tandem-identities", Command: w.TandemExecutable, Args: []string{"mcp-identities"},
+			Name: "tandem-paddlers", Command: w.TandemExecutable, Args: []string{"mcp-paddlers"},
 			Env: []MCPEnvVariable{
 				{Name: "TANDEM_CONTROL_URL", Value: w.ControlURL},
 				{Name: "TANDEM_TOKEN", Value: w.Token},

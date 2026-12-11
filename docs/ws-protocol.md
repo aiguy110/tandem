@@ -293,34 +293,40 @@ pruned instead. A delete that would lose work is refused with `work_at_risk` unl
 `loss_changed`, so a confirmation never approves work that appeared after it was shown.
 With a `hostId`, all three are forwarded to that host.
 
-### Standing identities
+### Standing paddlers
 
-All identity requests take `corrId` and optional `hostId`. A host-qualified
+All paddler requests take `corrId` and optional `hostId`. A host-qualified
 request is forwarded to that daemon. The read requests require federation
 `view` access; the mutations require the same access as spawning a session.
 Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 `{t:'ack', corrId, ok:false, error}`.
 
+Paddlers were called identities before v0.47.0. Until the next minor release
+a daemon also accepts the old request names (`list_identities`,
+`identity_*`, field `identityMd`), forwards paddler requests to child hosts
+under those old names, and rewrites an older child's `identities` replies and
+events to the current names.
+
 | Request `t` | Fields (besides `corrId`, `hostId`) | Result |
 |---|---|---|
-| `list_identities` | — | `identities` roster |
-| `identity_create` | `slug`, `name`, `charter`, optional `card`, `home`, `workspaces`, `defaultRepo`, `profile`, `permissionMode`, `sessionPolicy`, `memory` | Ack |
-| `identity_register` | `home` (absolute directory from `available`) | Ack |
-| `identity_action` | `slug`, `action`: `pause`, `resume`, `new_session`, `reset_memory`, `archive`, or `delete` | Ack |
-| `identity_files` | `slug` | `{t:'identity_files', slug, identityMd, memoryMd}` |
-| `identity_update` | `slug`, `identityMd?`, `memoryMd?` | Ack |
-| `identity_history` | `slug` | `{t:'identity_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |
-| `identity_revert` | `slug`, `sha` | Ack |
-| `identity_promote` | `sessionId` | Ack after prompting the session to draft a proposal |
-| `identity_proposal_resolve` | `id`, `approve`, `identityMd?`, `memoryMd?` | Ack |
+| `list_paddlers` | — | `paddlers` roster |
+| `paddler_create` | `slug`, `name`, `charter`, optional `card`, `home`, `workspaces`, `defaultRepo`, `profile`, `permissionMode`, `sessionPolicy`, `memory` | Ack |
+| `paddler_register` | `home` (absolute directory from `available`) | Ack |
+| `paddler_action` | `slug`, `action`: `pause`, `resume`, `new_session`, `reset_memory`, `archive`, or `delete` | Ack |
+| `paddler_files` | `slug` | `{t:'paddler_files', slug, paddlerMd, memoryMd}` |
+| `paddler_update` | `slug`, `paddlerMd?`, `memoryMd?` | Ack |
+| `paddler_history` | `slug` | `{t:'paddler_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |
+| `paddler_revert` | `slug`, `sha` | Ack |
+| `paddler_promote` | `sessionId` | Ack after prompting the session to draft a proposal |
+| `paddler_proposal_resolve` | `id`, `approve`, `paddlerMd?`, `memoryMd?` | Ack |
 
-An `identities` roster has `identities`, `available`, and `proposals` arrays.
+An `paddlers` roster has `paddlers`, `available`, and `proposals` arrays.
 The daemon also broadcasts the roster without `corrId` when it changes.
 `inboxPending` counts accepted messages not yet processed, including in-flight work;
 `inboxFailed` counts messages that could not be processed. An omitted count is zero.
 
 ```ts
-interface IdentityView {
+interface PaddlerView {
   slug: string; name: string; card?: string; status: 'active' | 'paused' | 'archived';
   home: string; homeRepo: string; ref: string; profile?: string; permissionMode?: string;
   workspaces: string[]; defaultRepo?: string; sessionPolicy: 'per-wake' | 'daily' | 'persistent';
@@ -328,29 +334,29 @@ interface IdentityView {
   linkCount: number; memoryBytes: number; memoryLimit: number; createdAt: string; error?: string;
   inboxPending?: number; inboxFailed?: number;
 }
-interface AvailableIdentity {
+interface AvailablePaddler {
   slug: string; name: string; card?: string; home: string; homeRepo: string; error?: string;
 }
-interface IdentityProposal {
+interface PaddlerProposal {
   id: string; proposerSessionId: string; proposerName: string; promote: boolean;
-  slug: string; home: string; identityMd: string; memoryMd: string; createdAt: string;
+  slug: string; home: string; paddlerMd: string; memoryMd: string; createdAt: string;
 }
 ```
 
 Timestamps are RFC 3339. A create or proposal `home` is a repo path; omitted
-or empty selects home-base. A declared `identity.md` appears as available,
-not active, until registered. Archived identities are not in the registered
+or empty selects home-base. A declared `paddler.md` appears as available,
+not active, until registered. Archived paddlers are not in the registered
 roster; re-register their existing home to reactivate them. `new_session`
 waits for the old primary to finish, gives it a bounded memory flush turn,
 and replaces it without removing its worktree. Edits apply to the next
 session; `MEMORY.md` is capped at 12,288 bytes. Revert commits a restoration
 of the home to its state before `sha`, without reverting other repo paths.
-Approving a promotion attaches the proposer session as the identity's
+Approving a promotion attaches the proposer session as the paddler's
 primary. Only browser operators can approve or deny proposals.
 
 ### Orchestration: triggers, schedules, timers, and standing intents
 
-The event bus, triggers, identity timers, and standing intents
+The event bus, triggers, paddler timers, and standing intents
 ([`orchestration.md`](orchestration.md), "Step 3 design") are local to their host
 in v1. These requests take no `hostId`, and the daemon refuses them when another
 host relays them. Mutations acknowledge with `{t:'ack', corrId}`. Errors return
@@ -365,38 +371,38 @@ host relays them. Mutations acknowledge with `{t:'ack', corrId}`. Errors return
 | `intent_cancel` | `id` | Ack |
 
 After every change the daemon broadcasts `{t:'orchestration', triggers, timers, intents, schedules}`
-without a `corrId`. The broadcast is coalesced like the identities roster. A client
+without a `corrId`. The broadcast is coalesced like the paddlers roster. A client
 requests the first snapshot with `list_orchestration` on connect. The lists hold every
 trigger, armed timers plus timers that fired or were cancelled in the last 7 days,
 armed or cooling-down intents plus intents that finished in the last 7 days, and every
-schedule an identity declares in its `identity.md` wake block (read-only here; edited in
+schedule a paddler declares in its `paddler.md` wake block (read-only here; edited in
 the file).
 
 ```ts
 type OrchMatch = {
   kind: 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired';
   fields?: Record<string, string>;  // exact equality
-  scope?: string;                   // own | any | session:<id> | identity:<slug> | repo:<abs>; stored with its default filled in
+  scope?: string;                   // own | any | session:<id> | paddler:<slug> | repo:<abs>; stored with its default filled in
   keywords?: string[][];            // OR of AND-groups of whole-token terms, lowercased
 };
 type TriggerAction =
-  | { type: 'wake_identity'; slug: string; prompt?: string }
+  | { type: 'wake_paddler'; slug: string; prompt?: string }
   | { type: 'prompt_session'; sessionId: string; prompt: string }
   | { type: 'run_script'; repo: string; script: string; args?: string[] }
   | { type: 'notify'; title: string; message?: string };
 type TriggerSpec = { name: string; match: OrchMatch; action: TriggerAction; debounceSec?: number; maxPerHour?: number };
 type TriggerView = TriggerSpec & {
-  id: string; owner: string;                // identity slug or 'user'
+  id: string; owner: string;                // paddler slug or 'user'
   status: 'proposed' | 'active' | 'paused' | 'escalated';
   debounceSec: number; maxPerHour: number;  // effective values
   reason?: string; proposerSessionId?: string; proposerName?: string;
   createdAt: string; lastFiredAt?: string;
   firesLastHour: number; pendingCount: number;
 };
-type TimerView = { id: string; identity: string; note: string; fireAt: string; status: 'armed' | 'fired' | 'cancelled'; createdAt: string };
-type ScheduleView = { identity: string; name: string; cron: string; timezone?: string; note: string; nextAt: string; lastAt?: string };
+type TimerView = { id: string; paddler: string; note: string; fireAt: string; status: 'armed' | 'fired' | 'cancelled'; createdAt: string };
+type ScheduleView = { paddler: string; name: string; cron: string; timezone?: string; note: string; nextAt: string; lastAt?: string };
 type IntentView = {
-  id: string; identity: string; description: string; match: OrchMatch; action: 'inject' | 'wake';
+  id: string; paddler: string; description: string; match: OrchMatch; action: 'inject' | 'wake';
   status: 'armed' | 'fired' | 'done' | 'expired' | 'cancelled';
   fires: number; maxFires: number; cooldownSec: number; lastFiredAt?: string; expiresAt: string; createdAt: string;
 };
@@ -405,13 +411,13 @@ type IntentView = {
 Scheduled scripts are not part of this snapshot. `list_automation` returns them as
 `{t:'automation', corrId, jobs, runs}`. Each job carries `nextAt` (unix ms of the next
 cron occurrence, absent while paused) and its wake target `defaultAgentProfile` (an
-agent profile, or `identity:<slug>`); `runs` holds the 100 most recent runs. The
+agent profile, or `paddler:<slug>`); `runs` holds the 100 most recent runs. The
 orchestration modal's Schedules tab lists both kinds.
 
 Validation: a trigger `name` and a `notify` title are at most 80 characters, prompts at
 most 4,000. `prompt_session` needs a non-empty prompt, `run_script` an absolute repo.
-`debounceSec` is 0–3600 (default 30) and `maxPerHour` is 1–60 (default 6). An identity's
-own proposal may only `wake_identity` itself. A user's edit at approval may retarget it.
+`debounceSec` is 0–3600 (default 30) and `maxPerHour` is 1–60 (default 6). A paddler's
+own proposal may only `wake_paddler` itself. A user's edit at approval may retarget it.
 
 Orchestration posts its notification cards on the `system_notifications` channel:
 
@@ -419,7 +425,7 @@ Orchestration posts its notification cards on the `system_notifications` channel
   `ui:focus-session:<sessionId>` (when the matched events concern a session),
   `ui:open-triggers`, and `dismiss`.
 - `orch-escalated:<triggerId>` appears when a trigger spent its hourly budget. Its buttons
-  are `ui:open-triggers`, `resume`, `ui:open-identity:<slug>` (for identity-owned
+  are `ui:open-triggers`, `resume`, `ui:open-paddler:<slug>` (for paddler-owned
   triggers), and `dismiss`. It is raised again at startup while the trigger stays
   escalated.
 
@@ -434,7 +440,7 @@ session or when the session closes.
 
 Transcript events produced by orchestration:
 
-- A prompt that orchestration queues (a non-message identity inbox item, or a trigger's
+- A prompt that orchestration queues (a non-message paddler inbox item, or a trigger's
   `prompt_session`) is recorded as a `user_message` with an extra
   `orchestration: {source, eventId?, id?, name?}` marker. `source` is the inbox item kind
   (`trigger_fired`, `intent_fired`, `timer_fired`, `script_reported`) or `trigger`.

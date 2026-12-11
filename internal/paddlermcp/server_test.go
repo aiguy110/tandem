@@ -1,4 +1,4 @@
-package identitymcp
+package paddlermcp
 
 import (
 	"bytes"
@@ -31,7 +31,7 @@ func runMCP(t *testing.T, cfg Config, requests ...string) map[float64]map[string
 	return replies
 }
 
-func TestToolCallPostsToIdentityOpWithSessionAndToken(t *testing.T) {
+func TestToolCallPostsToPaddlerOpWithSessionAndToken(t *testing.T) {
 	type request struct {
 		path, auth string
 		body       map[string]any
@@ -52,7 +52,7 @@ func TestToolCallPostsToIdentityOpWithSessionAndToken(t *testing.T) {
 	cfg := Config{ControlURL: srv.URL, Token: "tok", SessionID: "sess-1"}
 	replies := runMCP(t, cfg, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_add","arguments":{"text":"fact","reason":"why"}}}`)
 	got := <-seen
-	if got.path != "/internal/identities/memory_add" || got.auth != "Bearer tok" || got.body["sessionId"] != "sess-1" || got.body["text"] != "fact" {
+	if got.path != "/internal/paddlers/memory_add" || got.auth != "Bearer tok" || got.body["sessionId"] != "sess-1" || got.body["text"] != "fact" {
 		t.Fatalf("request = %+v", got)
 	}
 	if res := replies[1]["result"].(map[string]any); res["isError"] != nil || res["structuredContent"].(map[string]any)["ok"] != true {
@@ -74,7 +74,7 @@ func TestOrchestrationToolsRouteToTheirOperations(t *testing.T) {
 	replies := runMCP(t, Config{ControlURL: srv.URL, Token: "tok", SessionID: "sess-1"},
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"timer_set","arguments":{"in":"2d","note":"check"}}}`)
-	if path := <-seen; path != "/internal/identities/timer_set" {
+	if path := <-seen; path != "/internal/paddlers/timer_set" {
 		t.Fatalf("path = %s", path)
 	}
 	names := map[string]bool{}

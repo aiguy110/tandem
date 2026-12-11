@@ -31,11 +31,11 @@ func testAutomationService(t *testing.T) (*Service, repository) {
 	if err != nil {
 		t.Skip("bun is required for automation service tests")
 	}
-	identity, err := resolveRepository(context.Background(), repo)
+	paddler, err := resolveRepository(context.Background(), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Service{Store: db, Runner: Runner{BunCommand: bun}, Token: "secret"}, identity
+	return &Service{Store: db, Runner: Runner{BunCommand: bun}, Token: "secret"}, paddler
 }
 
 func TestServiceExecutePersistsQuietAndFailedOutcomes(t *testing.T) {
@@ -101,7 +101,7 @@ func TestServiceHTTPRequiresBearerToken(t *testing.T) {
 	}
 }
 
-func TestResolveRepositorySharesIdentityAcrossWorktree(t *testing.T) {
+func TestResolveRepositorySharesPaddlerAcrossWorktree(t *testing.T) {
 	repo := t.TempDir()
 	runGit := func(dir string, args ...string) {
 		t.Helper()
@@ -133,13 +133,13 @@ func TestResolveRepositorySharesIdentityAcrossWorktree(t *testing.T) {
 	}
 }
 
-func TestIdentityWakeQueuesReportInsteadOfSpawning(t *testing.T) {
+func TestPaddlerWakeQueuesReportInsteadOfSpawning(t *testing.T) {
 	service, repo := testAutomationService(t)
 	var reports []ScriptReport
 	service.Reported = func(_ context.Context, r ScriptReport) error {
 		reports = append(reports, r)
-		if r.Wake == "identity:gone" {
-			return errors.New("identity is missing or archived")
+		if r.Wake == "paddler:gone" {
+			return errors.New("paddler is missing or archived")
 		}
 		return nil
 	}
@@ -149,14 +149,14 @@ import { report } from "tandem:runtime";
 report({wakeAgent: true, agentProfile: "`+profile+`", context: {slots: 2}});
 	`), Manifest{Name: "wake", Wake: &WakeSpec{AgentProfile: "triage", Prompt: "Book a slot."}}, nil, "evaluate", nil, nil)
 	}
-	result, err := wake("identity:visa")
+	result, err := wake("paddler:visa")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.AgentProfile != "identity:visa" || result.WokenAgentID != "" || result.Status != "succeeded_wake_requested" {
+	if result.AgentProfile != "paddler:visa" || result.WokenAgentID != "" || result.Status != "succeeded_wake_requested" {
 		t.Fatalf("result = %+v", result)
 	}
-	if len(reports) != 1 || reports[0].Wake != "identity:visa" || reports[0].RunID != result.RunID || reports[0].Repo != repo.Root ||
+	if len(reports) != 1 || reports[0].Wake != "paddler:visa" || reports[0].RunID != result.RunID || reports[0].Repo != repo.Root ||
 		!strings.Contains(reports[0].Handoff, "Book a slot.") || !strings.Contains(reports[0].Handoff, `"slots": 2`) || !strings.Contains(reports[0].Context, `"slots":2`) {
 		t.Fatalf("reports = %+v", reports)
 	}
@@ -164,9 +164,9 @@ report({wakeAgent: true, agentProfile: "`+profile+`", context: {slots: 2}});
 		t.Fatalf("wakeup = %+v err=%v", wakeup, err)
 	}
 
-	failed, err := wake("identity:gone")
+	failed, err := wake("paddler:gone")
 	if err == nil {
-		t.Fatal("a wake to a missing identity succeeded")
+		t.Fatal("a wake to a missing paddler succeeded")
 	}
 	if wakeup, _ := service.Store.AutomationWakeup(failed.RunID); wakeup == nil || wakeup.Status != "failed" {
 		t.Fatalf("failed wakeup = %+v", wakeup)

@@ -1,4 +1,4 @@
-package identity
+package paddler
 
 import (
 	"encoding/json"
@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiguy110/tandem/internal/identitymcp"
 	"github.com/aiguy110/tandem/internal/orchestration"
+	"github.com/aiguy110/tandem/internal/paddlermcp"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	MemoryLimit = identitymcp.MemoryLimit
+	MemoryLimit = paddlermcp.MemoryLimit
 	persistent  = "persistent"
 	daily       = "daily"
 	perWake     = "per-wake"
@@ -26,7 +26,7 @@ var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 
 func validateSlug(slug string) error {
 	if !slugPattern.MatchString(slug) {
-		return errors.New("identity slug must start with a lowercase letter or digit and contain at most 48 lowercase letters, digits, or hyphens")
+		return errors.New("paddler slug must start with a lowercase letter or digit and contain at most 48 lowercase letters, digits, or hyphens")
 	}
 	return nil
 }
@@ -51,7 +51,7 @@ func Parse(slug, text string) (Manifest, error) {
 	var m Manifest
 	line, rest, _ := strings.Cut(text, "\n")
 	if strings.TrimSuffix(line, "\r") != "---" {
-		return m, errors.New("identity.md must start with YAML frontmatter delimited by --- lines")
+		return m, errors.New("paddler.md must start with YAML frontmatter delimited by --- lines")
 	}
 	end := 0
 	for remaining := rest; ; {
@@ -61,7 +61,7 @@ func Parse(slug, text string) (Manifest, error) {
 			break
 		}
 		if !more {
-			return m, errors.New("identity.md frontmatter is missing its closing --- line")
+			return m, errors.New("paddler.md frontmatter is missing its closing --- line")
 		}
 		end += len(line) + 1
 		remaining = next
@@ -69,7 +69,7 @@ func Parse(slug, text string) (Manifest, error) {
 	d := yaml.NewDecoder(strings.NewReader(rest[:end]))
 	d.KnownFields(true)
 	if err := d.Decode(&m); err != nil && !errors.Is(err, io.EOF) {
-		return m, fmt.Errorf("identity.md frontmatter: %w", err)
+		return m, fmt.Errorf("paddler.md frontmatter: %w", err)
 	}
 	if m.Name == "" {
 		m.Name = slug
@@ -80,18 +80,18 @@ func Parse(slug, text string) (Manifest, error) {
 	switch m.Session {
 	case persistent, daily, perWake:
 	default:
-		return m, fmt.Errorf("unknown identity session policy %q", m.Session)
+		return m, fmt.Errorf("unknown paddler session policy %q", m.Session)
 	}
 	if strings.ContainsAny(m.Card, "\r\n") {
-		return m, errors.New("identity card must be one line")
+		return m, errors.New("paddler card must be one line")
 	}
 	if m.Wake != nil {
 		raw, err := json.Marshal(m.Wake)
 		if err != nil {
-			return m, fmt.Errorf("identity.md wake: %w", err)
+			return m, fmt.Errorf("paddler.md wake: %w", err)
 		}
 		if m.WakeSpec, err = orchestration.ParseWake(slug, raw, time.Now()); err != nil {
-			return m, fmt.Errorf("identity.md wake: %w", err)
+			return m, fmt.Errorf("paddler.md wake: %w", err)
 		}
 	}
 	return m, nil

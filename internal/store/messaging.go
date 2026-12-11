@@ -369,7 +369,7 @@ func (s *Store) PruneAgentMsgInbound(before int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := pruneIdentityInbox(tx, before); err != nil {
+	if err := prunePaddlerInbox(tx, before); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM agent_msg_inbound
@@ -680,7 +680,7 @@ func (s *Store) CloseAgentMsgObligation(requestID string, at int64) (bool, error
 }
 
 // CloseAgentMsgObligationsFrom closes unanswered asks from this peer,
-// including those accepted into an identity inbox but not yet delivered.
+// including those accepted into a paddler inbox but not yet delivered.
 func (s *Store) CloseAgentMsgObligationsFrom(sessionID, askerHost, askerAgent string, at int64) (bool, error) {
 	res, err := s.db.Exec(`UPDATE agent_msg_obligations SET status = 'closed', closedAt = ?
 WHERE session = ? AND askerHost = ? AND askerAgent = ? AND status IN ('open', 'pending')`, at, sessionID, askerHost, askerAgent)

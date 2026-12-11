@@ -89,7 +89,7 @@ func (f *fakeAdapter) promptTexts() []string {
 type fakeSessions struct {
 	mu       sync.Mutex
 	sessions map[string]*session.Session
-	idents   map[string]*agentadapter.IdentitySpec
+	idents   map[string]*agentadapter.PaddlerSpec
 }
 
 func (f *fakeSessions) Get(id string) *session.Session {
@@ -98,27 +98,27 @@ func (f *fakeSessions) Get(id string) *session.Session {
 	return f.sessions[id]
 }
 
-func (f *fakeSessions) SessionIdentity(id string) *agentadapter.IdentitySpec {
+func (f *fakeSessions) SessionPaddler(id string) *agentadapter.PaddlerSpec {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.idents[id]
 }
 
-type fakeIdentities struct {
+type fakePaddlers struct {
 	db       *store.Store
 	sessions *fakeSessions
 }
 
-func (f *fakeIdentities) WakePrimary(_ context.Context, slug string) (*session.Session, error) {
-	row, err := f.db.Identity(slug)
+func (f *fakePaddlers) WakePrimary(_ context.Context, slug string) (*session.Session, error) {
+	row, err := f.db.Paddler(slug)
 	if err != nil || row == nil {
 		return nil, err
 	}
 	return f.sessions.Get(row.PrimarySession), nil
 }
 
-func (f *fakeIdentities) IdentityOfPrimary(id string) (string, bool) {
-	slug, err := f.db.IdentitySlugForPrimary(id)
+func (f *fakePaddlers) PaddlerOfPrimary(id string) (string, bool) {
+	slug, err := f.db.PaddlerSlugForPrimary(id)
 	return slug, err == nil && slug != ""
 }
 
@@ -140,7 +140,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	h := &harness{t: t, db: db, clock: &testClock{t: time.Now().Truncate(time.Second)},
-		sessions: &fakeSessions{sessions: map[string]*session.Session{}, idents: map[string]*agentadapter.IdentitySpec{}},
+		sessions: &fakeSessions{sessions: map[string]*session.Session{}, idents: map[string]*agentadapter.PaddlerSpec{}},
 		center:   notifications.New()}
 	h.svc = h.newService()
 	return h
@@ -148,18 +148,18 @@ func newHarness(t *testing.T) *harness {
 
 // newService is a service on the harness's store, as after a restart.
 func (h *harness) newService() *Service {
-	return New(Options{Store: h.db, Sessions: h.sessions, Identities: &fakeIdentities{db: h.db, sessions: h.sessions},
+	return New(Options{Store: h.db, Sessions: h.sessions, Paddlers: &fakePaddlers{db: h.db, sessions: h.sessions},
 		Notifications: h.center, Token: "tok", Now: h.clock.Now, InboxWake: func() { h.wakes++ }})
 }
 
-func (h *harness) identity(slug, status string) {
+func (h *harness) paddler(slug, status string) {
 	h.t.Helper()
-	if err := h.db.UpsertIdentity(store.Identity{Slug: slug, Home: "/home/" + slug, Status: status}); err != nil {
+	if err := h.db.UpsertPaddler(store.Paddler{Slug: slug, Home: "/home/" + slug, Status: status}); err != nil {
 		h.t.Fatal(err)
 	}
 }
 
-// session starts a live session; with slug it is that identity's primary.
+// session starts a live session; with slug it is that paddler's primary.
 func (h *harness) session(id, slug string) (*session.Session, *fakeAdapter) {
 	h.t.Helper()
 	log, err := eventlog.New(id, h.db, 16)
@@ -169,7 +169,7 @@ func (h *harness) session(id, slug string) (*session.Session, *fakeAdapter) {
 	a := newFakeAdapter()
 	spec := agentadapter.Spec{Workspace: workspace.Workspace{Repo: "/repos/" + id}}
 	if slug != "" {
-		spec.Identity = &agentadapter.IdentitySpec{Slug: slug, Primary: true}
+		spec.Paddler = &agentadapter.PaddlerSpec{Slug: slug, Primary: true}
 	}
 	sess, err := session.New(id, id+"-name", spec, a, log)
 	if err != nil {
@@ -179,11 +179,11 @@ func (h *harness) session(id, slug string) (*session.Session, *fakeAdapter) {
 	h.sessions.mu.Lock()
 	h.sessions.sessions[id] = sess
 	if slug != "" {
-		h.sessions.idents[id] = spec.Identity
+		h.sessions.idents[id] = spec.Paddler
 	}
 	h.sessions.mu.Unlock()
 	if slug != "" {
-		if err := h.db.SetIdentityPrimary(slug, id); err != nil {
+		if err := h.db.SetPaddlerPrimary(slug, id); err != nil {
 			h.t.Fatal(err)
 		}
 	}
@@ -260,9 +260,9 @@ func (h *harness) intentRow(id string) store.OrchIntent {
 }
 
 // claim takes the next inbox item, or fails when want differs ("" = none).
-func (h *harness) claim(wantKind string) *store.IdentityInboxClaim {
+func (h *harness) claim(wantKind string) *store.PaddlerInboxClaim {
 	h.t.Helper()
-	claim, err := h.db.ClaimIdentityInbox(context.Background())
+	claim, err := h.db.ClaimPaddlerInbox(context.Background())
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -278,9 +278,9 @@ func (h *harness) claim(wantKind string) *store.IdentityInboxClaim {
 	return claim
 }
 
-func (h *harness) finish(claim *store.IdentityInboxClaim) {
+func (h *harness) finish(claim *store.PaddlerInboxClaim) {
 	h.t.Helper()
-	if _, err := h.db.FinishIdentityInbox(context.Background(), claim, nil, false, time.Time{}); err != nil {
+	if _, err := h.db.FinishPaddlerInbox(context.Background(), claim, nil, false, time.Time{}); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -308,6 +308,6 @@ func eventually(t *testing.T, what string, cond func() bool) {
 
 func turnEnded(sessionID, promptID, slug string) Event {
 	return Event{Kind: KindTurnEnded, ID: sessionID + ":" + promptID,
-		Fields: map[string]string{"sessionId": sessionID, "sessionName": sessionID, "repo": "/repos/" + sessionID, "identity": slug, "stopReason": "end_turn"},
-		Text:   sessionID + " end_turn", Scope: Scope{SessionID: sessionID, Identity: slug, Repo: "/repos/" + sessionID}}
+		Fields: map[string]string{"sessionId": sessionID, "sessionName": sessionID, "repo": "/repos/" + sessionID, "paddler": slug, "stopReason": "end_turn"},
+		Text:   sessionID + " end_turn", Scope: Scope{SessionID: sessionID, Paddler: slug, Repo: "/repos/" + sessionID}}
 }

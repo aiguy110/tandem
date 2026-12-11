@@ -41,7 +41,7 @@ func (s *Service) unwatch(sessionID string) {
 	}
 }
 
-// sessionObligations includes the identity endpoint's open asks for its
+// sessionObligations includes the paddler endpoint's open asks for its
 // current primary, as well as asks addressed to the session itself.
 func (s *Service) sessionObligations(sessionID string) ([]store.AgentMsgObligation, error) {
 	obs, err := s.st.OpenAgentMsgObligations(sessionID)
@@ -89,8 +89,8 @@ func (s *Service) onTurnEnd(sess *session.Session, end session.TurnEnd) {
 			// answer later, and the asker's own deadline bounds the wait.
 			continue
 		}
-		if _, identity := identitySlug(ob.Session); identity && ob.ArmedPrompt != "" {
-			// An identity inbox ask belongs to its exact turn. An armed ID
+		if _, paddler := paddlerSlug(ob.Session); paddler && ob.ArmedPrompt != "" {
+			// A paddler inbox ask belongs to its exact turn. An armed ID
 			// from an interrupted turn may survive until the inbox replays it.
 			if ob.ArmedPrompt == end.PromptID && end.Err == nil {
 				remind = append(remind, ob)
@@ -172,7 +172,7 @@ func (s *Service) expireObligations(now time.Time) {
 
 // SessionClosed is called after a user closes a session (not at daemon
 // shutdown). Asks it had not answered are reported to their askers with
-// recipient_gone, and its own pending requests are dropped. An identity's
+// recipient_gone, and its own pending requests are dropped. A paddler's
 // links, obligations and requests belong to its endpoint, not to an
 // individual primary, and intentionally survive this cleanup.
 func (s *Service) SessionClosed(sessionID string) {
@@ -230,10 +230,10 @@ func (s *Service) expireRequests(ctx context.Context, now time.Time) {
 		if ctx.Err() != nil {
 			return
 		}
-		// Identity admission checks linkless answers and closes requests
+		// Paddler admission checks linkless answers and closes requests
 		// under this endpoint's lock. Serialize the timeout with that decision.
 		var closed bool
-		if _, identity := identitySlug(r.Session); identity {
+		if _, paddler := paddlerSlug(r.Session); paddler {
 			lock := s.lockFor(r.Session)
 			lock.Lock()
 			closed = s.closeRequest(r.RequestID, "timeout")

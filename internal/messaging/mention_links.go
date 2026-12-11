@@ -48,9 +48,9 @@ func (s *Service) linkMention(ctx context.Context, sess *session.Session, from, 
 	log = log.With("to", dest.String())
 	if dest.Host == s.selfID() {
 		back := dest
-		if slug, ok := identitySlug(dest.Agent); ok {
-			if _, found := s.identityEndpoint(slug); !found {
-				log.Info("agent mention target identity is not registered")
+		if slug, ok := paddlerSlug(dest.Agent); ok {
+			if _, found := s.paddlerEndpoint(slug); !found {
+				log.Info("agent mention target paddler is not registered")
 				return
 			}
 		} else if target := s.opts.Sessions.Get(dest.Agent); target != nil {

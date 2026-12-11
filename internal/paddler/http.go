@@ -1,4 +1,4 @@
-package identity
+package paddler
 
 import (
 	"crypto/subtle"
@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/aiguy110/tandem/internal/identitymcp"
+	"github.com/aiguy110/tandem/internal/paddlermcp"
 )
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -21,7 +21,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	op := strings.TrimPrefix(r.URL.Path, identitymcp.Path)
+	op := strings.TrimPrefix(r.URL.Path, paddlermcp.Path)
 	var req struct {
 		ProposalRequest
 		SessionID string  `json:"sessionId"`
@@ -34,7 +34,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	respond := json.NewEncoder(w)
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
-		_ = respond.Encode(map[string]string{"error": "invalid identity tool arguments: " + err.Error()})
+		_ = respond.Encode(map[string]string{"error": "invalid paddler tool arguments: " + err.Error()})
 		return
 	}
 	var result any
@@ -52,12 +52,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		w.WriteHeader(http.StatusNotFound)
-		_ = respond.Encode(map[string]string{"error": "unknown identities operation"})
+		_ = respond.Encode(map[string]string{"error": "unknown paddlers operation"})
 		return
 	}
 	if err != nil {
 		// A cap error includes MEMORY.md, which should not be copied into logs.
-		slog.Warn("identity tool rejected", "action", op, "session_id", req.SessionID)
+		slog.Warn("paddler tool rejected", "action", op, "session_id", req.SessionID)
 		w.WriteHeader(http.StatusBadRequest)
 		_ = respond.Encode(map[string]string{"error": err.Error()})
 		return

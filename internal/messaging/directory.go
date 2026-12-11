@@ -28,7 +28,7 @@ func (s *Service) invalidateDirectory() {
 }
 
 // LocalDirectory lists this host's open, listed agents and its active or
-// paused identities. canMessage reports whether requester (when given) holds
+// paused paddlers. canMessage reports whether requester (when given) holds
 // a non-paused link to each.
 func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEntry {
 	self := s.selfID()
@@ -37,11 +37,11 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 		slog.Warn("agent directory settings lookup failed", "error", err)
 		settings = nil
 	}
-	var idents []IdentityEndpoint
-	if ids := s.identities(); ids != nil {
-		idents = ids.ListIdentities()
+	var idents []PaddlerEndpoint
+	if ids := s.paddlers(); ids != nil {
+		idents = ids.ListPaddlers()
 	}
-	// Retain only the live sessions needed by identity listings.
+	// Retain only the live sessions needed by paddler listings.
 	var primaries map[string]*session.Session
 	var ownPrimary string
 	if len(idents) != 0 {
@@ -49,7 +49,7 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 		for _, e := range idents {
 			if e.PrimarySession != "" {
 				primaries[e.PrimarySession] = nil
-				if requester != nil && requester.Host == self && requester.Agent == IdentityEndpointID(e.Slug) {
+				if requester != nil && requester.Host == self && requester.Agent == PaddlerEndpointID(e.Slug) {
 					ownPrimary = e.PrimarySession
 				}
 			}
@@ -98,7 +98,7 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 		if e.Status != "active" && e.Status != "paused" {
 			continue
 		}
-		ep := IdentityEndpointID(e.Slug)
+		ep := PaddlerEndpointID(e.Slug)
 		if isRequester(ep) {
 			continue
 		}
@@ -266,10 +266,10 @@ func (s *Service) fetchDirectory(ctx context.Context, hostID, hostName string, r
 // resolve turns an agent-supplied recipient string into an Address.
 //
 // The canonical forms are "@session:<host>/<agent>" and
-// "@identity:<host>/<slug>" (see Ref; the "@" is optional and matching is
+// "@paddler:<host>/<slug>" (see Ref; the "@" is optional and matching is
 // case-insensitive): <host> is a reachable host's display name or node ID,
 // <agent> an agent's display name or session ID on that host, <slug> an
-// identity's slug. The older "<host>~<agent>", "@name",
+// paddler's slug. The older "<host>~<agent>", "@name",
 // "name" and "name@<host-id-or-name>" forms are still accepted.
 func (s *Service) resolve(ctx context.Context, sess *session.Session, to string) (Address, error) {
 	to = strings.TrimSpace(to)
@@ -310,12 +310,12 @@ func (s *Service) resolve(ctx context.Context, sess *session.Session, to string)
 	return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is ambiguous; use one of: %s", to, candidateRefs(s.hostNames(), matches))}
 }
 
-// resolveRef resolves "@session:<host>/<agent>" or "@identity:<host>/<slug>"
+// resolveRef resolves "@session:<host>/<agent>" or "@paddler:<host>/<slug>"
 // against the directory: a session reference names only sessions, an
-// identity reference only identities.
+// paddler reference only paddlers.
 func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind refKind, raw, hostSel, agentSel string) (Address, error) {
 	if hostSel == "" || agentSel == "" {
-		return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is not an agent reference; use @session:<host>/<agent> or @identity:<host>/<slug> from messages_directory", raw)}
+		return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is not an agent reference; use @session:<host>/<agent> or @paddler:<host>/<slug> from messages_directory", raw)}
 	}
 	names := s.hostNames()
 	hostID, err := matchHost(names, hostSel)
@@ -330,12 +330,12 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 		return Address{}, err
 	}
 	wantID := agentSel
-	if kind == refIdentity {
-		wantID = identityAgentPrefix + agentSel
+	if kind == refPaddler {
+		wantID = paddlerAgentPrefix + agentSel
 	}
 	var byID, byName []DirectoryEntry
 	for _, e := range entries {
-		if _, isIdentity := identitySlug(e.Address.Agent); e.Address.Host != hostID || isIdentity != (kind == refIdentity) {
+		if _, isPaddler := paddlerSlug(e.Address.Agent); e.Address.Host != hostID || isPaddler != (kind == refPaddler) {
 			continue
 		}
 		if strings.EqualFold(e.Address.Agent, wantID) {
@@ -350,8 +350,8 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 	}
 	switch len(matches) {
 	case 0:
-		if kind == refIdentity {
-			return Address{}, &Rejection{Code: ErrRecipientGone, Message: fmt.Sprintf("no listed identity %q on host %q; use messages_directory to find identities", agentSel, hostSel)}
+		if kind == refPaddler {
+			return Address{}, &Rejection{Code: ErrRecipientGone, Message: fmt.Sprintf("no listed paddler %q on host %q; use messages_directory to find paddlers", agentSel, hostSel)}
 		}
 		return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("no listed agent %q on host %q; use messages_directory to find agents", agentSel, hostSel)}
 	case 1:

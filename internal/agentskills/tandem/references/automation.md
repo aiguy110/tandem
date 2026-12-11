@@ -24,15 +24,15 @@ Tandem's MCP tools (browser and so on) only through grants the user approved.
  *   timezone: Europe/Berlin
  *   concurrency: skip
  * wake:
- *   agentProfile: identity:nac-migration-shepherd
+ *   agentProfile: paddler:nac-migration-shepherd
  *   prompt: Jira blockers changed since the last poll. Triage the changes in context.
  */
 ```
 
 `wake.agentProfile` is either a saved launch profile (each wake spawns a new
-session) or `identity:<slug>` (the run lands in that identity's inbox as a
+session) or `paddler:<slug>` (the run lands in that paddler's inbox as a
 `script_reported` item; nothing is spawned). A failed run also goes to the wake
-target, so the identity hears when its poller breaks.
+target, so the paddler hears when its poller breaks.
 
 ## Reporting
 
@@ -55,10 +55,10 @@ Tandem has no Jira, GitHub or mail producer. Poll with a scheduled script:
 2. Reduce the result to the fields that matter, and compare it with the snapshot
    saved by the previous run.
 3. Save the new snapshot. If nothing changed, `report({ wakeAgent: false })`.
-   Otherwise wake the identity with just the diff.
+   Otherwise wake the paddler with just the diff.
 
-The identity then wakes only on change, and polling every few minutes costs no
-model turns. Prefer this to an identity `wake.schedules` entry that asks the
+The paddler then wakes only on change, and polling every few minutes costs no
+model turns. Prefer this to a paddler `wake.schedules` entry that asks the
 agent to go and look, which spends a turn every time.
 
 Keep snapshots outside the repository so they never show up as changes, e.g.
@@ -75,7 +75,7 @@ under `~/.cache/tandem-polls/`.
  *   cron: "every 15m"
  *   concurrency: skip
  * wake:
- *   agentProfile: identity:nac-migration-shepherd
+ *   agentProfile: paddler:nac-migration-shepherd
  *   prompt: Jira blockers changed since the last poll. Triage them.
  */
 import { report } from "tandem:runtime";
@@ -114,7 +114,7 @@ const failed = runs.filter((r: any) => r.status === "completed" && r.conclusion 
 ### Notes
 
 - A run that exits non-zero, or whose CLI is no longer logged in, is a failed
-  run. It reaches the identity, which can call `request_attention` to ask the
+  run. It reaches the paddler, which can call `request_attention` to ask the
   user to log in again.
 - The first run has no snapshot, so it reports everything once. To avoid that,
   write the snapshot and report quietly when `before` is empty.

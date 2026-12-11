@@ -1,6 +1,6 @@
 // Package cron computes the next occurrence of a five-field cron expression
 // or an "every <duration>" interval, as used by automation schedules and
-// identity wake schedules.
+// paddler wake schedules.
 package cron
 
 import (

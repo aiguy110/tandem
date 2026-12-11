@@ -1,4 +1,4 @@
-package identity
+package paddler
 
 import (
 	"context"
@@ -8,9 +8,9 @@ import (
 )
 
 type Files struct {
-	Slug       string `json:"slug"`
-	IdentityMd string `json:"identityMd"`
-	MemoryMd   string `json:"memoryMd"`
+	Slug      string `json:"slug"`
+	PaddlerMd string `json:"paddlerMd"`
+	MemoryMd  string `json:"memoryMd"`
 }
 
 type Commit struct {
@@ -32,7 +32,7 @@ func (s *Service) Files(ctx context.Context, slug string) (Files, error) {
 	return h.files()
 }
 
-func (s *Service) Update(ctx context.Context, slug string, identityMd, memoryMd *string) error {
+func (s *Service) Update(ctx context.Context, slug string, paddlerMd, memoryMd *string) error {
 	if err := validateSlug(slug); err != nil {
 		return err
 	}
@@ -42,19 +42,19 @@ func (s *Service) Update(ctx context.Context, slug string, identityMd, memoryMd 
 	if err != nil {
 		return err
 	}
-	return s.update(ctx, row.Home, identityMd, memoryMd, "update")
+	return s.update(ctx, row.Home, paddlerMd, memoryMd, "update")
 }
 
-func (s *Service) update(ctx context.Context, path string, identityMd, memoryMd *string, action string) error {
-	if identityMd == nil && memoryMd == nil {
-		return errors.New("no identity files to update")
+func (s *Service) update(ctx context.Context, path string, paddlerMd, memoryMd *string, action string) error {
+	if paddlerMd == nil && memoryMd == nil {
+		return errors.New("no paddler files to update")
 	}
 	h, err := s.existingHome(ctx, path)
 	if err != nil {
 		return err
 	}
-	if identityMd != nil {
-		if _, err := Parse(h.slug, *identityMd); err != nil {
+	if paddlerMd != nil {
+		if _, err := Parse(h.slug, *paddlerMd); err != nil {
 			return err
 		}
 	}
@@ -71,16 +71,16 @@ func (s *Service) update(ctx context.Context, path string, identityMd, memoryMd 
 			return err
 		}
 	}
-	if err := h.write(ctx, action, "user", "", identityMd, memoryMd); err != nil {
+	if err := h.write(ctx, action, "user", "", paddlerMd, memoryMd); err != nil {
 		return err
 	}
 	if err := s.audit(h.slug, "user", action, ""); err != nil {
 		return err
 	}
-	if identityMd == nil {
+	if paddlerMd == nil {
 		return nil
 	}
-	return s.applyWake(h.slug, *identityMd)
+	return s.applyWake(h.slug, *paddlerMd)
 }
 
 func (s *Service) History(ctx context.Context, slug string) ([]Commit, error) {
@@ -121,7 +121,7 @@ func (s *Service) Revert(ctx context.Context, slug, sha string) error {
 	if err != nil {
 		return err
 	}
-	return s.applyWake(slug, f.IdentityMd)
+	return s.applyWake(slug, f.PaddlerMd)
 }
 
 type MemoryResult struct {
@@ -132,11 +132,11 @@ type MemoryResult struct {
 
 func (s *Service) memory(ctx context.Context, sessionID, op, text, replacement, reason string) (MemoryResult, error) {
 	if s.opts.Sessions.Get(sessionID) == nil {
-		return MemoryResult{}, errors.New("not an identity session")
+		return MemoryResult{}, errors.New("not a paddler session")
 	}
-	ident := s.opts.Sessions.SessionIdentity(sessionID)
+	ident := s.opts.Sessions.SessionPaddler(sessionID)
 	if ident == nil {
-		return MemoryResult{}, errors.New("not an identity session")
+		return MemoryResult{}, errors.New("not a paddler session")
 	}
 	if strings.TrimSpace(reason) == "" {
 		return MemoryResult{}, errors.New("a memory change requires a reason")

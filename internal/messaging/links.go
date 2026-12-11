@@ -28,7 +28,7 @@ func (s *Service) linkView(l store.AgentMsgLink) Link {
 }
 
 // Links returns a local endpoint's inbound links, listing and card. A
-// primary's inspector shows both stable identity links and session links.
+// primary's inspector shows both stable paddler links and session links.
 func (s *Service) Links(sessionID string) (LinksView, error) {
 	endpoint, err := s.linkScope(sessionID)
 	if err != nil {
@@ -402,10 +402,10 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 	if s.Paused() {
 		return fail(ErrMessagingPaused, "agent messaging is paused on this host")
 	}
-	slug, isIdentity := identitySlug(to.Agent)
+	slug, isPaddler := paddlerSlug(to.Agent)
 	var sess *session.Session
-	if isIdentity {
-		e, code, msg := s.identityGate(slug)
+	if isPaddler {
+		e, code, msg := s.paddlerGate(slug)
 		if code != "" {
 			return fail(code, msg)
 		}
@@ -428,9 +428,9 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 		return LinkRequestResult{Status: StatusPending}
 	}
 	// A request for permission is not a delivery and must not let an
-	// unlinked caller start an identity's primary.
+	// unlinked caller start a paddler's primary.
 	if sess == nil {
-		return fail(ErrRecipientUnavailable, "the identity has no open primary session to approve a link request")
+		return fail(ErrRecipientUnavailable, "the paddler has no open primary session to approve a link request")
 	}
 	pending, err := s.st.AgentMsgLinkRequestsForSession("in", to.Agent)
 	if err != nil {

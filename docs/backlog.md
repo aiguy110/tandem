@@ -167,9 +167,9 @@ remains the boundary and Tandem keeps its own log. This item is the larger step 
   entry has not verified any of them.
 - Federation, history import, and full-text search all read Tandem's current schema.
 
-## Codex identity context as an appended system prompt
+## Codex paddler context as an appended system prompt
 
-**What.** Give Codex identity sessions their charter and memory snapshot as an appended
+**What.** Give Codex paddler sessions their charter and memory snapshot as an appended
 system prompt, as Claude and omp already receive them. Codex today gets a note with its
 first turn instead, which a compaction the bridge doesn't report can drop.
 
@@ -189,22 +189,22 @@ First check what else 2.x changes for Tandem's Codex handling; 2.0 changed the t
 contract. See also openai/codex#19045: after a cold resume with *changed* instructions,
 the first turn can still use the old text.
 
-## Identities and orchestration: loose ends from declared wake (v0.46.0)
+## Paddlers and orchestration: loose ends from declared wake (v0.46.0)
 
 **Status: deferred (2026-12-10).** Cut from the declared-wake, `request_attention`, and
 Schedules-tab work so it could ship. Each item is small and independent.
 
 ### A proposal revised while its review modal is open is silently discarded
 
-**What.** `IdentityProposalModal` copies the draft into local state when it opens, and
-Approve always sends that copy as `identityMd`/`memoryMd`. A revision the agent makes
-with `identities_propose {proposalId}` while the modal is open updates the rail card,
+**What.** `PaddlerProposalModal` copies the draft into local state when it opens, and
+Approve always sends that copy as `paddlerMd`/`memoryMd`. A revision the agent makes
+with `paddlers_propose {proposalId}` while the modal is open updates the rail card,
 but not the open editor, and approval overwrites the revision. The user approves what
 they saw, but neither side learns that the revision was lost.
 
 **Cost.** Give proposals a revision counter (or compare `updatedAt`). The modal shows
 "the agent revised this draft" with *Load revision* when the store copy changes under it.
-`identity_proposal_resolve` carries the revision it was based on, and the daemon rejects
+`paddler_proposal_resolve` carries the revision it was based on, and the daemon rejects
 a stale one unless the user chose to keep their own edits.
 
 ### Attention cards do not survive a daemon restart
@@ -231,7 +231,7 @@ approvals, escalated triggers, and attention cards.
 
 ### `quietHours` is parsed but not enforced
 
-**What.** `identity.md` accepts `quietHours` (`Manifest.QuietHours`, a free-form string),
+**What.** `paddler.md` accepts `quietHours` (`Manifest.QuietHours`, a free-form string),
 but nothing reads it. Schedules, triggers, and inbox wakes fire at any hour.
 
 **Cost.** Define the format (for example `22:00-07:00` plus an optional timezone) and

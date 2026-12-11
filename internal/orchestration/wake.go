@@ -24,11 +24,11 @@ const (
 	// schedulePrefix marks a timer_fired event that a declared schedule raised:
 	// its timerId field is schedule:<name>.
 	schedulePrefix = "schedule:"
-	declaredReason = "Declared in identity.md"
+	declaredReason = "Declared in paddler.md"
 )
 
-// Wake is an identity's declared wake policy: the `wake:` block of its
-// identity.md. It becomes live when a human approves or saves the file.
+// Wake is a paddler's declared wake policy: the `wake:` block of its
+// paddler.md. It becomes live when a human approves or saves the file.
 type Wake struct {
 	Schedules []Schedule    `json:"schedules,omitempty"`
 	Triggers  []TriggerSpec `json:"triggers,omitempty"`
@@ -36,7 +36,7 @@ type Wake struct {
 
 // Schedule is a recurring wake: at each occurrence of Cron (five-field cron
 // or "every <duration>", in Timezone or local time) a timer_fired item
-// carrying Note arrives in the identity's inbox.
+// carrying Note arrives in the paddler's inbox.
 type Schedule struct {
 	Name     string `json:"name"`
 	Cron     string `json:"cron"`
@@ -44,8 +44,8 @@ type Schedule struct {
 	Note     string `json:"note"`
 }
 
-// ParseWake decodes and validates a declared wake block for identity slug.
-// raw is the block as JSON. A trigger without an action wakes the identity.
+// ParseWake decodes and validates a declared wake block for paddler slug.
+// raw is the block as JSON. A trigger without an action wakes the paddler.
 func ParseWake(slug string, raw []byte, now time.Time) (Wake, error) {
 	var w Wake
 	d := json.NewDecoder(bytes.NewReader(raw))
@@ -88,9 +88,9 @@ func ParseWake(slug string, raw []byte, now time.Time) (Wake, error) {
 	names := map[string]bool{}
 	for i, spec := range w.Triggers {
 		if spec.Action.Type == "" {
-			spec.Action = TriggerAction{Type: ActionWakeIdentity, Slug: slug, Prompt: spec.Action.Prompt}
+			spec.Action = TriggerAction{Type: ActionWakePaddler, Slug: slug, Prompt: spec.Action.Prompt}
 		}
-		// The file is human-approved, so it may act beyond the identity itself.
+		// The file is human-approved, so it may act beyond the paddler itself.
 		spec, err := spec.normalize(slug, true)
 		if err != nil {
 			return w, fmt.Errorf("wake trigger %d: %w", i+1, err)
@@ -104,15 +104,15 @@ func ParseWake(slug string, raw []byte, now time.Time) (Wake, error) {
 	return w, nil
 }
 
-// declaredTriggerID is the stable ID of an identity's declared trigger, so
-// re-saving identity.md keeps its status and fire history.
+// declaredTriggerID is the stable ID of a paddler's declared trigger, so
+// re-saving paddler.md keeps its status and fire history.
 func declaredTriggerID(slug, name string) string {
 	sum := sha256.Sum256([]byte(name))
 	return "decl-" + slug + "-" + hex.EncodeToString(sum[:6])
 }
 
-// ApplyWake makes w the identity's live declared wake policy, replacing what
-// an earlier identity.md declared. An empty w removes it (archive).
+// ApplyWake makes w the paddler's live declared wake policy, replacing what
+// an earlier paddler.md declared. An empty w removes it (archive).
 func (s *Service) ApplyWake(slug string, w Wake) error {
 	now := s.now()
 	triggers := make([]store.OrchTrigger, 0, len(w.Triggers))
@@ -135,7 +135,7 @@ func (s *Service) ApplyWake(slug string, w Wake) error {
 	if err := s.opts.Store.ReplaceDeclaredWake(slug, triggers, schedules); err != nil {
 		return err
 	}
-	slog.Info("identity wake policy applied", "identity", slug, "schedules", len(schedules), "triggers", len(triggers))
+	slog.Info("paddler wake policy applied", "paddler", slug, "schedules", len(schedules), "triggers", len(triggers))
 	s.changed()
 	s.wake()
 	return nil
@@ -143,12 +143,12 @@ func (s *Service) ApplyWake(slug string, w Wake) error {
 
 // fireSchedule delivers one due schedule occurrence and moves the schedule to
 // its next occurrence. Occurrences missed while the daemon was down or the
-// identity paused collapse into this one fire. The event ID names the
+// paddler paused collapse into this one fire. The event ID names the
 // occurrence, so a retry after a crash between the two steps is a no-op.
 func (s *Service) fireSchedule(sc store.OrchSchedule, now time.Time) {
-	log := slog.With("identity", sc.Slug, "schedule", sc.Name)
+	log := slog.With("paddler", sc.Slug, "schedule", sc.Name)
 	id := fmt.Sprintf("sch-%s-%s-%d", sc.Slug, sc.Name, sc.NextAt)
-	ev := Event{Kind: KindTimerFired, ID: id, At: now, Fields: map[string]string{"identity": sc.Slug, "timerId": schedulePrefix + sc.Name}, Text: sc.Note, Scope: Scope{Identity: sc.Slug}}
+	ev := Event{Kind: KindTimerFired, ID: id, At: now, Fields: map[string]string{"paddler": sc.Slug, "timerId": schedulePrefix + sc.Name}, Text: sc.Note, Scope: Scope{Paddler: sc.Slug}}
 	result, err := s.publish(ev, []string{sc.Slug}, "")
 	if err != nil {
 		log.Error("schedule fire failed", "error", err)
@@ -171,7 +171,7 @@ func (s *Service) fireSchedule(sc store.OrchSchedule, now time.Time) {
 
 // ScheduleView is a declared schedule as the browser and agents see it.
 type ScheduleView struct {
-	Identity string `json:"identity"`
+	Paddler  string `json:"paddler"`
 	Name     string `json:"name"`
 	Cron     string `json:"cron"`
 	Timezone string `json:"timezone,omitempty"`
@@ -187,10 +187,10 @@ func (s *Service) scheduleViews(slug string) ([]ScheduleView, error) {
 	}
 	out := make([]ScheduleView, 0, len(rows))
 	for _, sc := range rows {
-		out = append(out, ScheduleView{Identity: sc.Slug, Name: sc.Name, Cron: sc.Cron, Timezone: sc.Timezone, Note: sc.Note, NextAt: formatTime(sc.NextAt), LastAt: formatTime(sc.LastAt)})
+		out = append(out, ScheduleView{Paddler: sc.Slug, Name: sc.Name, Cron: sc.Cron, Timezone: sc.Timezone, Note: sc.Note, NextAt: formatTime(sc.NextAt), LastAt: formatTime(sc.LastAt)})
 	}
 	return out, nil
 }
 
-// errDeclared rejects agent and user changes that identity.md owns.
-var errDeclared = errors.New("this trigger is declared in the identity's identity.md; edit or remove it there")
+// errDeclared rejects agent and user changes that paddler.md owns.
+var errDeclared = errors.New("this trigger is declared in the paddler's paddler.md; edit or remove it there")

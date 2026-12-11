@@ -3,13 +3,14 @@ package orchestration
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
 )
 
-// OwnerUser owns triggers proposed by sessions that belong to no identity.
+// OwnerUser owns triggers proposed by sessions that belong to no paddler.
 const OwnerUser = "user"
 
 // Scopes.
@@ -29,7 +30,7 @@ const (
 type Match struct {
 	Kind   string            `json:"kind"`
 	Fields map[string]string `json:"fields,omitempty"`
-	// Scope is own | any | session:<id> | identity:<slug> | repo:<abs path>.
+	// Scope is own | any | session:<id> | paddler:<slug> | repo:<abs path>.
 	Scope string `json:"scope,omitempty"`
 	// Keywords is an OR of groups; a group is an AND of whole-token terms,
 	// case-insensitive.
@@ -44,6 +45,17 @@ func (m Match) normalize(owner string) (Match, error) {
 	}
 	if len(m.Fields) > maxFields {
 		return m, fmt.Errorf("at most %d field predicates", maxFields)
+	}
+	// Paddlers were called identities before v0.47.0; accept the old field
+	// and scope names for specs written then.
+	if want, ok := m.Fields["identity"]; ok && slices.Contains(fields, "paddler") {
+		renamed := maps.Clone(m.Fields)
+		delete(renamed, "identity")
+		renamed["paddler"] = want
+		m.Fields = renamed
+	}
+	if slug, ok := strings.CutPrefix(strings.TrimSpace(m.Scope), "identity:"); ok {
+		m.Scope = "paddler:" + slug
 	}
 	for name := range m.Fields {
 		if !slices.Contains(fields, name) {
@@ -101,7 +113,7 @@ func validScope(scope string) error {
 	prefix, value, ok := strings.Cut(scope, ":")
 	if ok && strings.TrimSpace(value) == value && value != "" {
 		switch prefix {
-		case "session", "identity":
+		case "session", "paddler":
 			return nil
 		case "repo":
 			if filepath.IsAbs(value) && filepath.Clean(value) == value {
@@ -110,7 +122,7 @@ func validScope(scope string) error {
 			return errors.New("a repo scope needs a clean absolute path")
 		}
 	}
-	return fmt.Errorf("invalid scope %q (want own, any, session:<id>, identity:<slug> or repo:<absolute path>)", scope)
+	return fmt.Errorf("invalid scope %q (want own, any, session:<id>, paddler:<slug> or repo:<absolute path>)", scope)
 }
 
 // subject is an event prepared for matching against many owners.
@@ -155,14 +167,14 @@ func scopeMatches(scope string, about Scope, owner string) bool {
 		return true
 	case "", ScopeOwn:
 		// "own" for the user means everything the user can see.
-		return owner == OwnerUser || about.Identity == owner
+		return owner == OwnerUser || about.Paddler == owner
 	}
 	prefix, value, _ := strings.Cut(scope, ":")
 	switch prefix {
 	case "session":
 		return about.SessionID == value
-	case "identity":
-		return about.Identity == value
+	case "paddler":
+		return about.Paddler == value
 	case "repo":
 		return about.Repo != "" && filepath.Clean(about.Repo) == value
 	}

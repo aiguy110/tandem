@@ -16,7 +16,7 @@ afterEach(() => {
 const proposal: TriggerView = {
   id: 'trig-1', owner: 'reviewer', name: 'Review finished work', status: 'proposed',
   match: { kind: 'turn_ended', scope: 'any', fields: { stopReason: 'end_turn' } },
-  action: { type: 'wake_identity', slug: 'reviewer' },
+  action: { type: 'wake_paddler', slug: 'reviewer' },
   debounceSec: 30, maxPerHour: 6, reason: 'Catch work as it lands', proposerSessionId: 'plan', proposerName: 'Planner',
   createdAt: '2026-12-09T00:00:00Z', firesLastHour: 0, pendingCount: 0,
 };
@@ -36,7 +36,7 @@ it('reviews a proposed trigger from its card, rejects invalid JSON, and approves
   fireEvent.change(editor, { target: { value: '{"name": ' } });
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(true);
 
-  const spec: TriggerSpec = { name: 'Review finished work', match: { kind: 'turn_ended', scope: 'any' }, action: { type: 'wake_identity', slug: 'reviewer' }, maxPerHour: 3 };
+  const spec: TriggerSpec = { name: 'Review finished work', match: { kind: 'turn_ended', scope: 'any' }, action: { type: 'wake_paddler', slug: 'reviewer' }, maxPerHour: 3 };
   fireEvent.change(editor, { target: { value: JSON.stringify(spec) } });
   fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   const approval = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'trigger_resolve');

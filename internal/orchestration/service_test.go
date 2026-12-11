@@ -14,9 +14,9 @@ import (
 
 func TestTriggerDebounceCoalescesAndSurvivesRestart(t *testing.T) {
 	h := newHarness(t)
-	h.identity("visa", "active")
+	h.paddler("visa", "active")
 	id := h.trigger(OwnerUser, TriggerSpec{Name: "turns", Match: Match{Kind: KindTurnEnded},
-		Action: TriggerAction{Type: ActionWakeIdentity, Slug: "visa", Prompt: "Check the portal."}})
+		Action: TriggerAction{Type: ActionWakePaddler, Slug: "visa", Prompt: "Check the portal."}})
 	for _, prompt := range []string{"p1", "p2", "p3"} {
 		h.publish(turnEnded("s1", prompt, ""))
 		h.clock.Advance(10 * time.Second)
@@ -144,8 +144,8 @@ func TestCausationGuard(t *testing.T) {
 
 func TestTimersFireOverdueAtStartupAndHoldWhilePaused(t *testing.T) {
 	h := newHarness(t)
-	h.identity("visa", "active")
-	h.identity("taxes", "paused")
+	h.paddler("visa", "active")
+	h.paddler("taxes", "paused")
 	past := h.clock.Now().Add(-time.Hour).UnixMilli()
 	for _, timer := range []store.OrchTimer{{ID: "tmr-visa", Slug: "visa", Note: "check the embassy portal", FireAt: past}, {ID: "tmr-taxes", Slug: "taxes", Note: "file", FireAt: past}} {
 		if err := h.db.AddOrchestrationTimer(timer, maxArmedTimers); err != nil {
@@ -173,15 +173,15 @@ func TestTimersFireOverdueAtStartupAndHoldWhilePaused(t *testing.T) {
 		t.Fatal("the timer_fired event was not published to intents")
 	}
 	if timers, _ := h.db.OrchestrationTimers("taxes", 0); len(timers) != 1 || timers[0].Status != "armed" {
-		t.Fatalf("a paused identity's timer fired: %+v", timers)
+		t.Fatalf("a paused paddler's timer fired: %+v", timers)
 	}
 }
 
 func TestIntentLifecycle(t *testing.T) {
 	h := newHarness(t)
-	h.identity("visa", "active")
+	h.paddler("visa", "active")
 	idle := func(n string) Event {
-		return Event{Kind: KindSessionIdle, ID: "s1:" + n, Fields: map[string]string{"sessionId": "s1", "identity": "visa"}, Text: "worker", Scope: Scope{SessionID: "s1", Identity: "visa"}}
+		return Event{Kind: KindSessionIdle, ID: "s1:" + n, Fields: map[string]string{"sessionId": "s1", "paddler": "visa"}, Text: "worker", Scope: Scope{SessionID: "s1", Paddler: "visa"}}
 	}
 	id := h.intent("visa", IntentInject, Match{Kind: KindSessionIdle}, 2, time.Hour, 90*24*time.Hour)
 	h.publish(idle("1"))
@@ -237,12 +237,12 @@ func TestIntentLifecycle(t *testing.T) {
 
 func TestInjectedNotesRideTheNextPromptOnce(t *testing.T) {
 	h := newHarness(t)
-	h.identity("visa", "active")
+	h.paddler("visa", "active")
 	sess, adapter := h.session("primary", "visa")
 	h.svc.Watch(sess)
 	h.intent("visa", IntentInject, Match{Kind: KindMessageReceived, Keywords: [][]string{{"embassy"}}}, 3, time.Hour, time.Hour)
-	h.publish(Event{Kind: KindMessageReceived, ID: "env-1", Fields: map[string]string{"messageKind": "send", "from": "@session:home/w", "to": "@identity:home/visa"},
-		Text: "The embassy wrote back.", PrivateText: true, Scope: Scope{Identity: "visa"}})
+	h.publish(Event{Kind: KindMessageReceived, ID: "env-1", Fields: map[string]string{"messageKind": "send", "from": "@session:home/w", "to": "@paddler:home/visa"},
+		Text: "The embassy wrote back.", PrivateText: true, Scope: Scope{Paddler: "visa"}})
 	for _, text := range []string{"first", "second"} {
 		if _, err := sess.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: text}}); err != nil {
 			t.Fatal(err)
@@ -272,14 +272,14 @@ func TestInjectedNotesRideTheNextPromptOnce(t *testing.T) {
 
 func TestInboxItemPromptsPrimaryAndNoReplyIsQuiet(t *testing.T) {
 	h := newHarness(t)
-	h.identity("visa", "active")
+	h.paddler("visa", "active")
 	sess, adapter := h.session("primary", "visa")
 	h.svc.Watch(sess)
 	run := func(id, reply string) {
 		t.Helper()
 		adapter.setReply(reply)
-		payload, _ := json.Marshal(Event{Kind: KindTimerFired, ID: id, Text: "check the portal", Scope: Scope{Identity: "visa"}})
-		if ok, err := h.db.AdmitIdentityEvent(store.IdentityInboxItem{Kind: KindTimerFired, ID: id, Slug: "visa", Payload: string(payload)}); err != nil || !ok {
+		payload, _ := json.Marshal(Event{Kind: KindTimerFired, ID: id, Text: "check the portal", Scope: Scope{Paddler: "visa"}})
+		if ok, err := h.db.AdmitPaddlerEvent(store.PaddlerInboxItem{Kind: KindTimerFired, ID: id, Slug: "visa", Payload: string(payload)}); err != nil || !ok {
 			t.Fatalf("admit: %v %v", ok, err)
 		}
 		claim := h.claim(KindTimerFired)
@@ -330,7 +330,7 @@ func TestInboxItemPromptsPrimaryAndNoReplyIsQuiet(t *testing.T) {
 	// The turn's events reach the bus: a turn_ended for each prompt.
 	h.svc.drain()
 	zero := 0
-	id := h.trigger(OwnerUser, TriggerSpec{Name: "after", Match: Match{Kind: KindTurnEnded, Scope: "identity:visa"}, DebounceSec: &zero, Action: TriggerAction{Type: ActionNotify, Title: "done"}})
+	id := h.trigger(OwnerUser, TriggerSpec{Name: "after", Match: Match{Kind: KindTurnEnded, Scope: "paddler:visa"}, DebounceSec: &zero, Action: TriggerAction{Type: ActionNotify, Title: "done"}})
 	run("tmr-3", "NO_REPLY")
 	eventually(t, "turn_ended to match", func() bool {
 		h.svc.drain()
@@ -339,16 +339,16 @@ func TestInboxItemPromptsPrimaryAndNoReplyIsQuiet(t *testing.T) {
 	})
 }
 
-func TestPublishScriptReportWakesIdentity(t *testing.T) {
+func TestPublishScriptReportWakesPaddler(t *testing.T) {
 	h := newHarness(t)
-	h.identity("visa", "active")
-	h.identity("gone", "archived")
+	h.paddler("visa", "active")
+	h.paddler("gone", "archived")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() { cancel(); h.svc.Wait() }()
 	if err := h.svc.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.svc.PublishScriptReport(ctx, ScriptReport{RunID: "run-1", Repo: "/repos/visa", Script: "check.ts", Outcome: "succeeded_wake_requested", Wake: "identity:visa", Handoff: "Look at the slots.\n\nAutomation handoff: {}"}); err != nil {
+	if err := h.svc.PublishScriptReport(ctx, ScriptReport{RunID: "run-1", Repo: "/repos/visa", Script: "check.ts", Outcome: "succeeded_wake_requested", Wake: "paddler:visa", Handoff: "Look at the slots.\n\nAutomation handoff: {}"}); err != nil {
 		t.Fatal(err)
 	}
 	claim := h.claim(KindScriptReported)
@@ -356,8 +356,8 @@ func TestPublishScriptReportWakesIdentity(t *testing.T) {
 	if claim.Item.ID != "run-1" || err != nil || !strings.Contains(text, "Look at the slots.") || !strings.Contains(text, "script check.ts in visa reported succeeded_wake_requested") {
 		t.Fatalf("item=%+v prompt=%q err=%v", claim.Item, text, err)
 	}
-	for _, wake := range []string{"identity:gone", "identity:nobody"} {
-		if err := h.svc.PublishScriptReport(ctx, ScriptReport{RunID: "run-" + wake, Script: "check.ts", Wake: wake}); !errors.Is(err, ErrIdentityUnavailable) {
+	for _, wake := range []string{"paddler:gone", "paddler:nobody"} {
+		if err := h.svc.PublishScriptReport(ctx, ScriptReport{RunID: "run-" + wake, Script: "check.ts", Wake: wake}); !errors.Is(err, ErrPaddlerUnavailable) {
 			t.Fatalf("wake %s: err = %v", wake, err)
 		}
 	}
@@ -365,11 +365,11 @@ func TestPublishScriptReportWakesIdentity(t *testing.T) {
 
 func TestToolsEnforceOwnership(t *testing.T) {
 	h := newHarness(t)
-	h.identity("visa", "active")
+	h.paddler("visa", "active")
 	h.session("primary", "visa")
 	h.session("plain", "")
 	call := func(op string, req toolRequest) (any, error) { return h.svc.tool(op, req) }
-	if _, err := call("timer_set", toolRequest{SessionID: "plain", In: "2h", Note: "x"}); err == nil || !strings.Contains(err.Error(), "only available to sessions of a standing identity") {
+	if _, err := call("timer_set", toolRequest{SessionID: "plain", In: "2h", Note: "x"}); err == nil || !strings.Contains(err.Error(), "only available to sessions of a standing paddler") {
 		t.Fatalf("plain session set a timer: %v", err)
 	}
 	for _, bad := range []toolRequest{{In: "30s", Note: "x"}, {In: "400d", Note: "x"}, {In: "2h"}, {At: "tomorrow", Note: "x"}} {
@@ -379,13 +379,13 @@ func TestToolsEnforceOwnership(t *testing.T) {
 		}
 	}
 	view, err := call("timer_set", toolRequest{SessionID: "primary", In: "2d", Note: "check the portal"})
-	if err != nil || view.(TimerView).Identity != "visa" {
+	if err != nil || view.(TimerView).Paddler != "visa" {
 		t.Fatalf("timer_set = %+v err=%v", view, err)
 	}
-	other := json.RawMessage(`{"type":"wake_identity","slug":"taxes"}`)
+	other := json.RawMessage(`{"type":"wake_paddler","slug":"taxes"}`)
 	match := json.RawMessage(`{"kind":"turn_ended"}`)
 	if _, err := call("triggers_propose", toolRequest{SessionID: "primary", Name: "x", Match: match, Action: other}); err == nil {
-		t.Fatal("an identity proposed waking another identity")
+		t.Fatal("a paddler proposed waking another paddler")
 	}
 	if _, err := call("triggers_propose", toolRequest{SessionID: "plain", Name: "x", Match: match, Action: other, Reason: "help"}); err != nil {
 		t.Fatal(err)
@@ -406,7 +406,7 @@ func TestToolsEnforceOwnership(t *testing.T) {
 		t.Fatalf("intent = %+v", iv)
 	}
 	if _, err := call("intent_cancel", toolRequest{SessionID: "plain", ID: intent.(IntentView).ID}); err == nil {
-		t.Fatal("a non-identity session cancelled an intent")
+		t.Fatal("a non-paddler session cancelled an intent")
 	}
 	if _, err := call("intent_cancel", toolRequest{SessionID: "primary", ID: intent.(IntentView).ID}); err != nil {
 		t.Fatal(err)
@@ -415,14 +415,14 @@ func TestToolsEnforceOwnership(t *testing.T) {
 
 func TestResolveTriggerApprovesEditedSpec(t *testing.T) {
 	h := newHarness(t)
-	h.identity("visa", "active")
+	h.paddler("visa", "active")
 	h.session("primary", "visa")
-	out, err := h.svc.tool("triggers_propose", toolRequest{SessionID: "primary", Name: "self", Match: json.RawMessage(`{"kind":"turn_ended"}`), Action: json.RawMessage(`{"type":"wake_identity","slug":"visa"}`)})
+	out, err := h.svc.tool("triggers_propose", toolRequest{SessionID: "primary", Name: "self", Match: json.RawMessage(`{"kind":"turn_ended"}`), Action: json.RawMessage(`{"type":"wake_paddler","slug":"visa"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := out.(map[string]any)["triggerId"].(string)
-	edited := TriggerSpec{Name: "retargeted", Match: Match{Kind: KindTurnEnded}, Action: TriggerAction{Type: ActionWakeIdentity, Slug: "taxes"}}
+	edited := TriggerSpec{Name: "retargeted", Match: Match{Kind: KindTurnEnded}, Action: TriggerAction{Type: ActionWakePaddler, Slug: "taxes"}}
 	if err := h.svc.ResolveTrigger(context.Background(), id, true, &edited); err != nil {
 		t.Fatal(err)
 	}

@@ -101,7 +101,7 @@ const (
 )
 
 // Address names an agent: the stable federation node ID of its host plus a
-// session ID or an "identity:<slug>" endpoint ID. Name is informational.
+// session ID or an "paddler:<slug>" endpoint ID. Name is informational.
 type Address struct {
 	Host  string `json:"host"`
 	Agent string `json:"agent"`

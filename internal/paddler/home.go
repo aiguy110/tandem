@@ -1,4 +1,4 @@
-package identity
+package paddler
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const identityFile = "identity.md"
+const paddlerFile = "paddler.md"
 const memoryFile = "MEMORY.md"
 
 type home struct{ slug, dir, repo string }
@@ -46,7 +46,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 
 func canonicalRepo(ctx context.Context, path string) (string, error) {
 	if !filepath.IsAbs(path) {
-		return "", errors.New("identity repo must be an absolute path")
+		return "", errors.New("paddler repo must be an absolute path")
 	}
 	root, err := git(ctx, path, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -56,9 +56,9 @@ func canonicalRepo(ctx context.Context, path string) (string, error) {
 }
 
 func makeHome(repo, slug string, homeBase bool) home {
-	parent := filepath.Join(repo, ".tandem", "identities")
+	parent := filepath.Join(repo, ".tandem", "paddlers")
 	if homeBase {
-		parent = filepath.Join(repo, "identities")
+		parent = filepath.Join(repo, "paddlers")
 	}
 	return home{slug: slug, dir: filepath.Join(parent, slug), repo: repo}
 }
@@ -69,7 +69,7 @@ func (h home) rel(path string) string {
 }
 
 // checkPath accepts only real directories in the home layout and regular
-// identity files. In particular, Git and the daemon must agree about which
+// paddler files. In particular, Git and the daemon must agree about which
 // files are being changed when a home contains a symlink.
 func (h home) checkPath() error {
 	for dir := h.dir; dir != h.repo; dir = filepath.Dir(dir) {
@@ -81,10 +81,10 @@ func (h home) checkPath() error {
 			return err
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("identity home path %s is not a directory", dir)
+			return fmt.Errorf("paddler home path %s is not a directory", dir)
 		}
 	}
-	for _, name := range []string{identityFile, memoryFile} {
+	for _, name := range []string{paddlerFile, memoryFile} {
 		path := filepath.Join(h.dir, name)
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -94,7 +94,7 @@ func (h home) checkPath() error {
 			return err
 		}
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("identity file %s is not a regular file", path)
+			return fmt.Errorf("paddler file %s is not a regular file", path)
 		}
 	}
 	return nil
@@ -105,11 +105,11 @@ func (h home) files() (Files, error) {
 	if err := h.checkPath(); err != nil {
 		return f, err
 	}
-	manifest, err := os.ReadFile(filepath.Join(h.dir, identityFile))
+	manifest, err := os.ReadFile(filepath.Join(h.dir, paddlerFile))
 	if err != nil {
 		return f, err
 	}
-	f.IdentityMd = string(manifest)
+	f.PaddlerMd = string(manifest)
 	f.MemoryMd, err = h.memory()
 	return f, err
 }
@@ -123,7 +123,7 @@ func (h home) memory() (string, error) {
 }
 
 func commitMessage(slug, action, actor, reason string) string {
-	subject := "identity(" + slug + "): " + action
+	subject := "paddler(" + slug + "): " + action
 	var body []string
 	if actor != "" && actor != "user" {
 		body = append(body, "Session: "+actor)
@@ -141,7 +141,7 @@ func (h home) commit(ctx context.Context, action, actor, reason string, paths ..
 	args := []string{"-c", "user.name=Tandem", "-c", "user.email=tandem@localhost", "commit", "-m", commitMessage(h.slug, action, actor, reason)}
 	_, err := git(ctx, h.repo, append(append(args, "--"), paths...)...)
 	if err == nil {
-		slog.Info("identity files committed", "identity", h.slug, "action", action, "session_id", actor, "repo", h.repo)
+		slog.Info("paddler files committed", "paddler", h.slug, "action", action, "session_id", actor, "repo", h.repo)
 	}
 	return err
 }
@@ -184,7 +184,7 @@ func (h home) write(ctx context.Context, action, actor, reason string, manifest,
 	for _, item := range []struct {
 		name string
 		text *string
-	}{{identityFile, manifest}, {memoryFile, memory}} {
+	}{{paddlerFile, manifest}, {memoryFile, memory}} {
 		if item.text == nil {
 			continue
 		}
@@ -247,7 +247,7 @@ var commitID = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 
 func (h home) revert(ctx context.Context, sha string) error {
 	if !commitID.MatchString(sha) {
-		return errors.New("invalid identity commit SHA")
+		return errors.New("invalid paddler commit SHA")
 	}
 	if err := h.checkPath(); err != nil {
 		return err
@@ -263,7 +263,7 @@ func (h home) revert(ctx context.Context, sha string) error {
 		return err
 	}
 	if strings.TrimSpace(changed) != full {
-		return errors.New("commit did not change this identity home")
+		return errors.New("commit did not change this paddler home")
 	}
 	parent, err := git(ctx, h.repo, "rev-list", "--parents", "-n", "1", full)
 	if err != nil {

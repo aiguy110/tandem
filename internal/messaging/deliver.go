@@ -28,6 +28,7 @@ func validKind(k string) bool {
 // host when there is no origin.
 func (s *Service) Deliver(ctx context.Context, origin string, env Envelope) Result {
 	self := s.selfID()
+	env.From.Agent, env.To.Agent = canonicalEndpoint(env.From.Agent), canonicalEndpoint(env.To.Agent)
 	log := slog.With("envelope_id", env.ID, "kind", env.Kind, "from", env.From.String(), "to", env.To.String(), "origin", origin, "hop", env.Hop, "body_bytes", len(env.Body))
 	if self == "" {
 		return rejected(env.ID, ErrHostUnreachable, "this host has no federation identity yet")
@@ -78,26 +79,26 @@ func (s *Service) Deliver(ctx context.Context, origin string, env Envelope) Resu
 }
 
 // accept applies the executing host's recipient-side rules. Only ordinary
-// messages addressed to a standing identity enter the durable inbox; session
+// messages addressed to a standing paddler enter the durable inbox; session
 // addresses and system/link-waiter outcomes take the existing direct path.
 func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Result {
 	to := env.To.Agent
 
-	slug, isIdentity := identitySlug(to)
-	if isIdentity && env.Kind != KindSystem {
-		return s.admitIdentityMessage(env, slug, log)
+	slug, isPaddler := paddlerSlug(to)
+	if isPaddler && env.Kind != KindSystem {
+		return s.admitPaddlerMessage(env, slug, log)
 	}
 	var sess *session.Session
-	if isIdentity {
-		log = log.With("identity", slug)
+	if isPaddler {
+		log = log.With("paddler", slug)
 		// Check policy before waking anything, without serializing the
-		// wake or allocating locks for unknown identity addresses.
+		// wake or allocating locks for unknown paddler addresses.
 		_, rej := s.planDelivery(env, log)
 		if prior := s.priorDelivery(env.ID, log); prior != nil {
 			return *prior
 		}
 		if rej != nil {
-			if _, code, msg := s.identityGate(slug); code != "" {
+			if _, code, msg := s.paddlerGate(slug); code != "" {
 				return rejected(env.ID, code, msg)
 			}
 			return *rej
@@ -105,7 +106,7 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 		// Do not hold the endpoint lock during a wake. Other admitted
 		// deliveries can join the registry's in-flight start.
 		var code, msg string
-		if sess, code, msg = s.wakeIdentity(slug, log); sess == nil {
+		if sess, code, msg = s.wakePaddler(slug, log); sess == nil {
 			return rejected(env.ID, code, msg)
 		}
 		log = log.With("session_id", sess.ID)
@@ -126,11 +127,11 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 	if res != nil {
 		return *res
 	}
-	if isIdentity {
+	if isPaddler {
 		if s.Paused() {
 			return rejected(env.ID, ErrMessagingPaused, "agent messaging is paused on this host")
 		}
-		// Order identity deliveries with the primary's turn-end bookkeeping,
+		// Order paddler deliveries with the primary's turn-end bookkeeping,
 		// just as for deliveries addressed to the session itself.
 		slock := s.lockFor(sess.ID)
 		slock.Lock()

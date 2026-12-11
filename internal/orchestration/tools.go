@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/aiguy110/tandem/internal/identitymcp"
+	"github.com/aiguy110/tandem/internal/paddlermcp"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -37,16 +37,16 @@ const (
 	toolRequestMaxBody = 1 << 20
 )
 
-// toolOps are the tandem-identities tool operations served here.
+// toolOps are the tandem-paddlers tool operations served here.
 var toolOps = map[string]bool{
-	identitymcp.ToolTriggersPropose: true, identitymcp.ToolTriggersList: true,
-	identitymcp.ToolTimerSet: true, identitymcp.ToolTimerList: true, identitymcp.ToolTimerCancel: true,
-	identitymcp.ToolIntentCreate: true, identitymcp.ToolIntentList: true, identitymcp.ToolIntentCancel: true,
+	paddlermcp.ToolTriggersPropose: true, paddlermcp.ToolTriggersList: true,
+	paddlermcp.ToolTimerSet: true, paddlermcp.ToolTimerList: true, paddlermcp.ToolTimerCancel: true,
+	paddlermcp.ToolIntentCreate: true, paddlermcp.ToolIntentList: true, paddlermcp.ToolIntentCancel: true,
 }
 
 // HandlesPath reports whether ServeHTTP owns a daemon route.
 func HandlesPath(path string) bool {
-	op, ok := strings.CutPrefix(path, identitymcp.Path)
+	op, ok := strings.CutPrefix(path, paddlermcp.Path)
 	return ok && toolOps[op]
 }
 
@@ -72,8 +72,8 @@ type toolRequest struct {
 	ID string `json:"id"`
 }
 
-// ServeHTTP serves the agent tools the tandem-identities MCP bridge POSTs to
-// /internal/identities/<op> with the caller's sessionId.
+// ServeHTTP serves the agent tools the tandem-paddlers MCP bridge POSTs to
+// /internal/paddlers/<op> with the caller's sessionId.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.opts.Token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.opts.Token)) != 1 {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -84,7 +84,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	op := strings.TrimPrefix(r.URL.Path, identitymcp.Path)
+	op := strings.TrimPrefix(r.URL.Path, paddlermcp.Path)
 	w.Header().Set("Content-Type", "application/json")
 	respond := json.NewEncoder(w)
 	var req toolRequest
@@ -109,36 +109,36 @@ func (s *Service) tool(op string, req toolRequest) (any, error) {
 	}
 	owner := s.callerOwner(req.SessionID)
 	switch op {
-	case identitymcp.ToolTriggersPropose:
+	case paddlermcp.ToolTriggersPropose:
 		return s.proposeTrigger(req, owner)
-	case identitymcp.ToolTriggersList:
+	case paddlermcp.ToolTriggersList:
 		triggers, err := s.triggerViews(owner)
 		return map[string]any{"owner": owner, "triggers": triggers}, err
 	}
 	if owner == OwnerUser {
-		return nil, errors.New(op + " is only available to sessions of a standing identity")
+		return nil, errors.New(op + " is only available to sessions of a standing paddler")
 	}
 	switch op {
-	case identitymcp.ToolTimerSet:
+	case paddlermcp.ToolTimerSet:
 		return s.setTimer(req, owner)
-	case identitymcp.ToolTimerList:
+	case paddlermcp.ToolTimerList:
 		timers, err := s.timerViews(owner)
 		if err != nil {
 			return nil, err
 		}
 		schedules, err := s.scheduleViews(owner)
 		return map[string]any{"timers": timers, "schedules": schedules}, err
-	case identitymcp.ToolTimerCancel:
+	case paddlermcp.ToolTimerCancel:
 		if err := s.cancelTimer(req.ID, owner, req.SessionID); err != nil {
 			return nil, err
 		}
 		return map[string]any{"id": req.ID, "status": "cancelled"}, nil
-	case identitymcp.ToolIntentCreate:
+	case paddlermcp.ToolIntentCreate:
 		return s.createIntent(req, owner)
-	case identitymcp.ToolIntentList:
+	case paddlermcp.ToolIntentList:
 		intents, err := s.intentViews(owner)
 		return map[string]any{"intents": intents}, err
-	case identitymcp.ToolIntentCancel:
+	case paddlermcp.ToolIntentCancel:
 		if err := s.cancelIntent(req.ID, owner, req.SessionID); err != nil {
 			return nil, err
 		}
@@ -147,13 +147,13 @@ func (s *Service) tool(op string, req toolRequest) (any, error) {
 	return nil, errors.New("unknown orchestration operation")
 }
 
-// callerOwner is the slug of the caller's registered identity, else "user".
+// callerOwner is the slug of the caller's registered paddler, else "user".
 func (s *Service) callerOwner(sessionID string) string {
-	ident := s.opts.Sessions.SessionIdentity(sessionID)
+	ident := s.opts.Sessions.SessionPaddler(sessionID)
 	if ident == nil || ident.Slug == "" {
 		return OwnerUser
 	}
-	row, err := s.opts.Store.Identity(ident.Slug)
+	row, err := s.opts.Store.Paddler(ident.Slug)
 	if err != nil || row == nil || row.Status == "archived" {
 		return OwnerUser
 	}
@@ -221,11 +221,11 @@ func (s *Service) setTimer(req toolRequest, owner string) (any, error) {
 	t := store.OrchTimer{ID: newID("tmr"), Slug: owner, Note: note, FireAt: fireAt.UnixMilli(), CreatedAt: now.UnixMilli(), Status: "armed"}
 	if err := s.opts.Store.AddOrchestrationTimer(t, maxArmedTimers); err != nil {
 		if errors.Is(err, store.ErrOrchestrationLimit) {
-			return nil, fmt.Errorf("an identity has at most %d armed timers; cancel one first", maxArmedTimers)
+			return nil, fmt.Errorf("a paddler has at most %d armed timers; cancel one first", maxArmedTimers)
 		}
 		return nil, err
 	}
-	slog.Info("timer set", "timer_id", t.ID, "identity", owner, "session_id", req.SessionID, "fire_at", fireAt.UTC().Format(time.RFC3339))
+	slog.Info("timer set", "timer_id", t.ID, "paddler", owner, "session_id", req.SessionID, "fire_at", fireAt.UTC().Format(time.RFC3339))
 	s.changed()
 	s.wake()
 	return timerView(t), nil
@@ -274,11 +274,11 @@ func (s *Service) createIntent(req toolRequest, owner string) (any, error) {
 		MaxFires: maxFires, CooldownSec: int(cooldown / time.Second), ExpiresAt: now.Add(life).UnixMilli(), CreatedAt: now.UnixMilli()}
 	if err := s.opts.Store.AddOrchestrationIntent(in, maxLiveIntents); err != nil {
 		if errors.Is(err, store.ErrOrchestrationLimit) {
-			return nil, fmt.Errorf("an identity has at most %d live intents; cancel one first", maxLiveIntents)
+			return nil, fmt.Errorf("a paddler has at most %d live intents; cancel one first", maxLiveIntents)
 		}
 		return nil, err
 	}
-	slog.Info("intent created", "intent_id", in.ID, "identity", owner, "session_id", req.SessionID, "event_kind", match.Kind, "action", action, "max_fires", maxFires)
+	slog.Info("intent created", "intent_id", in.ID, "paddler", owner, "session_id", req.SessionID, "event_kind", match.Kind, "action", action, "max_fires", maxFires)
 	s.changed()
 	s.wake()
 	return intentView(in), nil

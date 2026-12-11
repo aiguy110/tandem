@@ -172,9 +172,9 @@ var commandLevels = map[string]Level{
 	"get_diff":                  LevelView,
 	"get_messaging_state":       LevelView,
 	"list_agent_links":          LevelView,
-	"list_identities":           LevelView,
-	"identity_files":            LevelView,
-	"identity_history":          LevelView,
+	"list_paddlers":             LevelView,
+	"paddler_files":             LevelView,
+	"paddler_history":           LevelView,
 
 	"agent_directory":       LevelMessage,
 	"agent_message_deliver": LevelMessage,
@@ -236,13 +236,13 @@ var commandLevels = map[string]Level{
 	"delete_annotation":         LevelOperate,
 	"clear_annotations":         LevelOperate,
 
-	"identity_create":           LevelAdmin,
-	"identity_register":         LevelAdmin,
-	"identity_action":           LevelAdmin,
-	"identity_update":           LevelAdmin,
-	"identity_revert":           LevelAdmin,
-	"identity_promote":          LevelAdmin,
-	"identity_proposal_resolve": LevelAdmin,
+	"paddler_create":           LevelAdmin,
+	"paddler_register":         LevelAdmin,
+	"paddler_action":           LevelAdmin,
+	"paddler_update":           LevelAdmin,
+	"paddler_revert":           LevelAdmin,
+	"paddler_promote":          LevelAdmin,
+	"paddler_proposal_resolve": LevelAdmin,
 }
 
 // accessDeniedMarker is part of the error text authorize produces. The
@@ -262,10 +262,37 @@ func IsAccessDenied(err error) bool {
 
 // CommandLevel is the level a browser-protocol command type requires.
 func CommandLevel(commandType string) Level {
-	if level, ok := commandLevels[commandType]; ok {
+	if level, ok := commandLevels[CanonicalPaddlerCommand(commandType)]; ok {
 		return level
 	}
 	return LevelAdmin
+}
+
+// Paddlers were called identities before v0.47.0, and their commands were
+// list_identities and identity_*. Both spellings are accepted for one release
+// so that hosts on either side of the rename can command each other.
+
+// CanonicalPaddlerCommand maps a pre-v0.47.0 paddler command type to its
+// current name, and returns any other type unchanged.
+func CanonicalPaddlerCommand(commandType string) string {
+	if commandType == "list_identities" {
+		return "list_paddlers"
+	}
+	if rest, ok := strings.CutPrefix(commandType, "identity_"); ok {
+		return "paddler_" + rest
+	}
+	return commandType
+}
+
+// LegacyPaddlerCommand returns the pre-v0.47.0 name of a paddler command type.
+func LegacyPaddlerCommand(commandType string) (string, bool) {
+	if commandType == "list_paddlers" {
+		return "list_identities", true
+	}
+	if rest, ok := strings.CutPrefix(commandType, "paddler_"); ok {
+		return "identity_" + rest, true
+	}
+	return "", false
 }
 
 type originKey struct{}

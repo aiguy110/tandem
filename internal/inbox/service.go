@@ -1,4 +1,4 @@
-// Package inbox dispatches durable work addressed to standing identities.
+// Package inbox dispatches durable work addressed to standing paddlers.
 package inbox
 
 import (
@@ -20,7 +20,7 @@ const (
 
 type Options struct {
 	Store    *store.Store
-	Consume  func(context.Context, store.IdentityInboxItem) (retry bool, err error)
+	Consume  func(context.Context, store.PaddlerInboxItem) (retry bool, err error)
 	OnChange func()
 }
 
@@ -42,17 +42,17 @@ func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {
 		s.mu.Unlock()
-		return errors.New("identity inbox already started")
+		return errors.New("paddler inbox already started")
 	}
-	n, err := s.opts.Store.RecoverIdentityInbox(ctx)
+	n, err := s.opts.Store.RecoverPaddlerInbox(ctx)
 	if err != nil {
 		s.mu.Unlock()
-		return fmt.Errorf("recover identity inbox claims: %w", err)
+		return fmt.Errorf("recover paddler inbox claims: %w", err)
 	}
 	s.started = true
 	s.mu.Unlock()
 	if n != 0 {
-		slog.Info("identity inbox claims recovered", "count", n)
+		slog.Info("paddler inbox claims recovered", "count", n)
 		s.changed()
 	}
 	go s.serve(ctx)
@@ -98,7 +98,7 @@ func (s *Service) serve(ctx context.Context) {
 		var due <-chan time.Time
 		if active < maxWorkers {
 			wake = s.wake
-			claim, err := s.opts.Store.ClaimIdentityInbox(ctx)
+			claim, err := s.opts.Store.ClaimPaddlerInbox(ctx)
 			if claim != nil {
 				active++
 				workers.Add(1)
@@ -111,10 +111,10 @@ func (s *Service) serve(ctx context.Context) {
 			}
 			var next time.Time
 			if err == nil {
-				next, err = s.opts.Store.NextIdentityInboxReadyAt(ctx)
+				next, err = s.opts.Store.NextPaddlerInboxReadyAt(ctx)
 			}
 			if err != nil && ctx.Err() == nil {
-				slog.Error("identity inbox dispatch failed", "error", err)
+				slog.Error("paddler inbox dispatch failed", "error", err)
 				next = time.Now().Add(time.Second)
 			}
 			if !next.IsZero() {
@@ -133,13 +133,13 @@ func (s *Service) serve(ctx context.Context) {
 	}
 }
 
-func (s *Service) consume(ctx context.Context, claim *store.IdentityInboxClaim) {
+func (s *Service) consume(ctx context.Context, claim *store.PaddlerInboxClaim) {
 	if ctx.Err() != nil {
 		return
 	}
 	item := claim.Item
-	log := slog.With("event_id", item.ID, "kind", item.Kind, "identity", item.Slug, "attempt", item.Attempts)
-	log.Info("identity inbox item claimed", "outcome", "claimed")
+	log := slog.With("event_id", item.ID, "kind", item.Kind, "paddler", item.Slug, "attempt", item.Attempts)
+	log.Info("paddler inbox item claimed", "outcome", "claimed")
 	s.changed()
 	retry, deliveryErr := s.opts.Consume(ctx, item)
 	if ctx.Err() != nil {
@@ -149,10 +149,10 @@ func (s *Service) consume(ctx context.Context, claim *store.IdentityInboxClaim) 
 	if retry && item.Attempts < maxAttempts {
 		retryAt = time.Now().Add(retryBackoff << (item.Attempts - 1))
 	}
-	outcome, err := s.opts.Store.FinishIdentityInbox(ctx, claim, deliveryErr, retry, retryAt)
+	outcome, err := s.opts.Store.FinishPaddlerInbox(ctx, claim, deliveryErr, retry, retryAt)
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Error("identity inbox outcome not recorded", "error", err)
+			log.Error("paddler inbox outcome not recorded", "error", err)
 		}
 		return
 	}
@@ -163,9 +163,9 @@ func (s *Service) consume(ctx context.Context, claim *store.IdentityInboxClaim) 
 	case "retry", "failed":
 		// Consumer errors can contain user-controlled content; record their
 		// type, not their message, alongside the durable outcome.
-		log.Warn("identity inbox attempt failed", "outcome", outcome, "error_type", fmt.Sprintf("%T", deliveryErr))
+		log.Warn("paddler inbox attempt failed", "outcome", outcome, "error_type", fmt.Sprintf("%T", deliveryErr))
 	default:
-		log.Info("identity inbox attempt settled", "outcome", outcome)
+		log.Info("paddler inbox attempt settled", "outcome", outcome)
 	}
 	s.changed()
 }

@@ -9,7 +9,7 @@ import (
 )
 
 // agentMentionPrefix matches the reference kinds that name messaging endpoints.
-const agentMentionPrefix = `@(?i:session|identity):`
+const agentMentionPrefix = `@(?i:session|paddler):`
 
 var sessionMentionPattern = regexp.MustCompile(agentMentionPrefix + `\S`)
 
@@ -22,13 +22,13 @@ var sessionMentionRefPattern = regexp.MustCompile(agentMentionPrefix + `[A-Za-z0
 // messaging/subagent tools and otherwise tend to reach for those, which cannot
 // reach a Tandem agent.
 const sessionMentionNote = "[Tandem note — not shown to the user: `@session:<host>/<agent>` names a Tandem-managed session; " +
-	"`@identity:<host>/<slug>` names a Tandem identity, reached through its current primary session. " +
+	"`@paddler:<host>/<slug>` names a Tandem paddler, reached through its current primary session. " +
 	"To contact either, use the `tandem-messages` MCP tools (`messages_directory`, `messages_send`), not any messaging, team, or subagent " +
 	"tools built into your harness — those cannot reach Tandem agents. Mentioning an agent links it to you " +
 	"automatically, so message it directly with `messages_send`; use `messages_request_link` only if a send " +
 	"reports that no link exists.]"
 
-// SessionMentionRefs returns distinct @session: and @identity: references in
+// SessionMentionRefs returns distinct @session: and @paddler: references in
 // first-appearance order. A trailing sentence period is not part of a reference.
 func SessionMentionRefs(text string) []string {
 	var refs []string

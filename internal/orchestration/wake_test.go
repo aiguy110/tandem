@@ -36,9 +36,9 @@ func declared(t *testing.T, h *harness, owner string) map[string]store.OrchTrigg
 
 func TestDeclaredWakeReconcileKeepsStateAndRemovesDropped(t *testing.T) {
 	h := newHarness(t)
-	h.identity("nac", "active")
+	h.paddler("nac", "active")
 	now := h.clock.Now()
-	proposed := h.trigger("nac", TriggerSpec{Name: "own proposal", Match: Match{Kind: KindTurnEnded}, Action: TriggerAction{Type: ActionWakeIdentity, Slug: "nac"}})
+	proposed := h.trigger("nac", TriggerSpec{Name: "own proposal", Match: Match{Kind: KindTurnEnded}, Action: TriggerAction{Type: ActionWakePaddler, Slug: "nac"}})
 
 	first := parseWake(t, "nac", `{"schedules":[{"name":"sweep","cron":"0 9 * * *","timezone":"UTC","note":"sweep tickets"}],
 		"triggers":[{"name":"keep","match":{"kind":"script_reported"}},{"name":"drop","match":{"kind":"turn_ended"}}]}`, now)
@@ -75,7 +75,7 @@ func TestDeclaredWakeReconcileKeepsStateAndRemovesDropped(t *testing.T) {
 		t.Fatalf("declared triggers after re-save = %+v", rows)
 	}
 	if h.triggerRow(proposed).Status != TriggerActive {
-		t.Fatal("reconciling the declared wake touched a trigger the identity proposed")
+		t.Fatal("reconciling the declared wake touched a trigger the paddler proposed")
 	}
 	schedules, _ = h.db.OrchestrationSchedules("nac")
 	if len(schedules) != 1 || schedules[0].NextAt != firstNext || schedules[0].Note != "sweep NAC tickets" {
@@ -96,8 +96,8 @@ func TestDeclaredWakeReconcileKeepsStateAndRemovesDropped(t *testing.T) {
 
 func TestScheduleCollapsesMissedRunsAndHoldsWhilePaused(t *testing.T) {
 	h := newHarness(t)
-	h.identity("nac", "active")
-	h.identity("taxes", "paused")
+	h.paddler("nac", "active")
+	h.paddler("taxes", "paused")
 	for _, slug := range []string{"nac", "taxes"} {
 		w := parseWake(t, slug, `{"schedules":[{"name":"sweep","cron":"every 1h","note":"sweep tickets"}]}`, h.clock.Now())
 		if err := h.svc.ApplyWake(slug, w); err != nil {
@@ -129,6 +129,6 @@ func TestScheduleCollapsesMissedRunsAndHoldsWhilePaused(t *testing.T) {
 	h.finish(claim)
 	h.claim("")
 	if rows, _ := h.db.OrchestrationSchedules("taxes"); len(rows) != 1 || rows[0].LastAt != 0 {
-		t.Fatalf("a paused identity's schedule fired: %+v", rows)
+		t.Fatalf("a paused paddler's schedule fired: %+v", rows)
 	}
 }

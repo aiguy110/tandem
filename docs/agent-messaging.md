@@ -15,7 +15,7 @@ router.
 ## Concepts
 
 **Address.** An agent is addressed by the stable host ID shown in Fleet View (the
-federation *node* ID, never a view-relative route ID) and a session ID or identity
+federation *node* ID, never a view-relative route ID) and a session ID or paddler
 endpoint ID:
 
 ```json
@@ -27,23 +27,23 @@ host ID); it is the wire/storage identity, and agents normally see the reference
 instead. Session IDs survive resume, so links survive resume. A handoff creates a new
 session, so links do not follow a handoff.
 
-An [identity](orchestration.md#sessions-and-identities) has the stable endpoint ID
-`identity:<slug>`. Its primary session sends as that endpoint and receives messages
-addressed to it. Links to and from the identity, including their budgets, and open
+An [paddler](orchestration.md#sessions-and-paddlers) has the stable endpoint ID
+`paddler:<slug>`. Its primary session sends as that endpoint and receives messages
+addressed to it. Links to and from the paddler, including their budgets, and open
 asks survive primary rotation. Worker sessions still have their own session addresses.
 
-Archiving an identity removes its incoming and outgoing links stored on its own
-host and closes its open asks there. A grant to the identity stored on another
+Archiving a paddler removes its incoming and outgoing links stored on its own
+host and closes its open asks there. A grant to the paddler stored on another
 recipient host is not automatically removed: the recipient host owns that grant.
-It cannot be used while the identity is archived, but may become usable again if
+It cannot be used while the paddler is archived, but may become usable again if
 the same slug is re-registered. Remove that grant on the recipient host to revoke
 it permanently.
 
 ### Address and agent reference
 
 Users and agents name agents with `@session:<host>/<agent>` (e.g.
-`@session:bifrost/api-worker`) or `@identity:<host>/<slug>` (e.g.
-`@identity:bifrost/release-manager`). These references are the `to` of messaging tools,
+`@session:bifrost/api-worker`) or `@paddler:<host>/<slug>` (e.g.
+`@paddler:bifrost/release-manager`). These references are the `to` of messaging tools,
 the `ref` of directory entries, and the `from` of delivered messages.
 
 - `<host>` is the display name **this host** uses for the agent's host: the name the browser
@@ -52,12 +52,12 @@ the `ref` of directory entries, and the `from` of delivered messages.
   host's stable node ID.
 - `<agent>` is the agent's display name if it matches the same pattern, otherwise its
   session ID.
-- `<slug>` is the identity's registered slug, not its display name.
+- `<slug>` is the paddler's registered slug, not its display name.
 
 References are therefore viewer-relative: the recipient's host renders the sender with its
 own names for the sender's host. Resolution (case-insensitive; the leading `@` is optional)
 reads `<host>` as a reachable host's display name or node ID and finds the session or
-identity in the directory. This host's configured federation name is also accepted for
+paddler in the directory. This host's configured federation name is also accepted for
 itself. If several hosts share the display name, the error lists their node IDs; use the
 node ID as `<host>`. If several sessions share a name, use the session ID as `<agent>`.
 The older `@name`, `name`, `name@<host>` and `<host>~<agent>` forms are still accepted
@@ -89,7 +89,7 @@ host (the host that executes a command enforces its own policy):
 | Field | Default | Meaning |
 |---|---|---|
 | `from` | — | sender Address (host + agent) |
-| `to` | — | local recipient session ID or identity endpoint ID |
+| `to` | — | local recipient session ID or paddler endpoint ID |
 | `delivery` | `steer` | `steer`: steer into an active turn when the agent supports it, else queue; `queue`: always queue as a new turn |
 | `budgetPerHour` | 60 | accepted messages per rolling hour over this link |
 | `maxHops` | 200 | reject a message whose `hop` exceeds this (a runaway-loop guard; approval links still at the old default of 20 are raised at startup) |
@@ -103,7 +103,7 @@ message back freely. Each direction is edited, paused or removed independently i
 Inspector.
 
 **Mention links.** When the user types an `@session:<host>/<agent>` or
-`@identity:<host>/<slug>` reference in a prompt to an agent, the mention is the
+`@paddler:<host>/<slug>` reference in a prompt to an agent, the mention is the
 approval: the prompted agent's host links the two endpoints in both directions
 (default settings, existing links left untouched). The reverse link
 is created locally (`source: mention`). For an agent on another host, the link to it is
@@ -144,18 +144,18 @@ After authenticating the sender, the recipient host checks for a duplicate envel
 pause, the recipient, and its link or reply/system rule. A linked delivery must pass
 the link's pause, hop and hourly budget checks.
 
-Ordinary `send`, `ask`, `reply`, and `decline` envelopes to `@identity:` are recorded
-in the recipient host's durable inbox before it returns `queued`. A paused identity
+Ordinary `send`, `ask`, `reply`, and `decline` envelopes to `@paddler:` are recorded
+in the recipient host's durable inbox before it returns `queued`. A paused paddler
 keeps accepting authorized messages, but does not run them until it resumes. An
-unknown or archived identity is `recipient_gone`; archiving discards its pending
+unknown or archived paddler is `recipient_gone`; archiving discards its pending
 inbox entries, even if the slug is later registered again.
 
 The inbox presents each message as a new turn to the current primary, starting
 one when needed. It processes messages in order and waits for each turn to finish
-before presenting the next. Identities run independently. A `queued` result
+before presenting the next. Paddlers run independently. A `queued` result
 means durable acceptance, not that the agent has seen the message. After a
 daemon interruption an unfinished turn may be replayed. Entries that cannot
-be delivered after retries are shown as failed in the identity roster.
+be delivered after retries are shown as failed in the paddler roster.
 
 Direct session delivery and system notices (including link outcomes) do not use
 the inbox. Link outcomes can still go straight to a tool waiting on an approval.
@@ -194,13 +194,13 @@ reciprocal links.
   goes as a `reply` to the oldest such ask (needing no link). If the asker no longer
   holds the request (`unknown_request`), it is resent as a plain `send`. With
   `expectsReply` it is likewise sent as the reply. The asker is matched against the
-  obligation itself (a raw `<host>~<agent>` address, `@session:` or `@identity:`
+  obligation itself (a raw `<host>~<agent>` address, `@session:` or `@paddler:`
   reference), so the reply works even when the asker's host is absent from this host's
   federation view (one-way federation); it then waits for the asker's pull.
 - Any message from the asked agent (send, ask, reply or decline) closes all the asker's
   open requests to it; any message the asked agent sends to the asker closes all its
   obligations to it. The conversation itself never closes: either side keeps sending.
-- The recipient host records an **obligation** per inbound ask. An identity inbox
+- The recipient host records an **obligation** per inbound ask. A paddler inbox
   ask is armed for its actual delivery turn, not while it is waiting in the inbox.
   When the recipient's turn ends with an obligation still open, it enqueues one
   `reply_reminder` prompt suggesting a status update. Nothing more happens if
@@ -264,7 +264,7 @@ the request), so it fetches the responses itself:
 
 Each host answers `agent_directory` with its open, listed sessions (sessions are listed
 by default; the setting is in the Inspector) and its registered active or paused
-identities. Each entry:
+paddlers. Each entry:
 
 ```json
 { "ref": "@session:bifrost/api-worker", "address": Address, "hostName": "bifrost",
@@ -276,9 +276,9 @@ identities. Each entry:
 [Address and agent reference](#address-and-agent-reference)); the agent passes it as `to`.
 
 A session's `card` defaults to its display name; it can be set with `messages_set_card`.
-An identity's `card` comes from its charter, and its `status` is the primary session's
+A paddler's `card` comes from its charter, and its `status` is the primary session's
 status, `idle` when it has no live primary, or `paused`. `canMessage` reports whether
-the querying agent currently has a non-paused link to that endpoint; identity pause is
+the querying agent currently has a non-paused link to that endpoint; paddler pause is
 separate from link pause. The sender host fans out to itself plus every reachable host
 that grants it `message` and caches remote results for 30 s.
 
@@ -328,13 +328,13 @@ Declared for every ACP agent (`tandem mcp-messages`), bridging to
 `/internal/messages/` for agents whose tool list predates that.
 
 Pass the `ref` from `messages_directory` as `to`, e.g. `@session:bifrost/api-worker` or
-`@identity:bifrost/release-manager`. See [Address and agent reference](#address-and-agent-reference).
+`@paddler:bifrost/release-manager`. See [Address and agent reference](#address-and-agent-reference).
 
 `messages_request_link` sends `agent_link_request` to the recipient's host, which raises
-a daemon-owned approval on the recipient's session (the live primary for an identity),
+a daemon-owned approval on the recipient's session (the live primary for a paddler),
 in the Approvals rail, with options *Allow* / *Deny*. The request does not start a
-primary; for an identity without one, a human can grant the link directly or mention
-the identity in a prompt. The outcome comes
+primary; for a paddler without one, a human can grant the link directly or mention
+the paddler in a prompt. The outcome comes
 back to the requester as `system` `link_approved`/`link_denied`, delivered by push or, when
 the deciding host cannot reach the requester, by pull. Approval grants both directions
 (see [Reciprocal links](#concepts)).
@@ -388,8 +388,8 @@ Link objects carry `id`, `from`, `to`, `delivery`, `budgetPerHour`, `maxHops`,
 `paused`, `source`, `createdAt`, and `usedLastHour`. Any change to a session's links
 broadcasts `{t:"agent_links", …}` to subscribers.
 
-The list, set and delete link commands accept a registered `identity:<slug>` as
-`sessionId`. A primary's Inspector also shows links to its identity.
+The list, set and delete link commands accept a registered `paddler:<slug>` as
+`sessionId`. A primary's Inspector also shows links to its paddler.
 
 Session transcript events:
 

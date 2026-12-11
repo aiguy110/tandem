@@ -1,4 +1,4 @@
-package identity
+package paddler
 
 import (
 	"context"
@@ -29,10 +29,10 @@ const (
 type sessions interface {
 	Get(id string) *session.Session
 	List() []*session.Session
-	SpawnIdentity(context.Context, registry.IdentitySpawn) (*session.Session, error)
+	SpawnPaddler(context.Context, registry.PaddlerSpawn) (*session.Session, error)
 	Close(context.Context, string, bool, bool, bool) (bool, error)
 	OnSessionClosed(func(string))
-	SessionIdentity(string) *agentadapter.IdentitySpec
+	SessionPaddler(string) *agentadapter.PaddlerSpec
 }
 
 type Options struct {
@@ -48,8 +48,8 @@ type Options struct {
 	LinkRevoker     func(slug string) error
 	OnChange        func()
 	OnSessionClosed func(sessionID string)
-	// ApplyWake makes an identity's declared wake policy live. It runs only
-	// after a human approves or saves identity.md (and with an empty policy
+	// ApplyWake makes a paddler's declared wake policy live. It runs only
+	// after a human approves or saves paddler.md (and with an empty policy
 	// on archive), never on files read from disk at startup.
 	ApplyWake func(slug string, w orchestration.Wake) error
 }
@@ -69,7 +69,7 @@ type flight struct {
 	spawned bool
 }
 
-var _ messaging.Identities = (*Service)(nil)
+var _ messaging.Paddlers = (*Service)(nil)
 
 func New(opts Options) *Service {
 	if base, err := filepath.EvalSymlinks(opts.HomeBaseDir); err == nil {
@@ -97,36 +97,36 @@ func (s *Service) changed() {
 }
 
 func (s *Service) audit(slug, actor, action, detail string) error {
-	err := s.opts.Store.AddIdentityAudit(store.IdentityAudit{Slug: slug, Actor: actor, Action: action, Detail: detail})
+	err := s.opts.Store.AddPaddlerAudit(store.PaddlerAudit{Slug: slug, Actor: actor, Action: action, Detail: detail})
 	if err != nil {
-		slog.Error("identity audit failed", "identity", slug, "actor", actor, "action", action, "error", err)
+		slog.Error("paddler audit failed", "paddler", slug, "actor", actor, "action", action, "error", err)
 	} else {
-		slog.Info("identity action", "identity", slug, "actor", actor, "action", action)
+		slog.Info("paddler action", "paddler", slug, "actor", actor, "action", action)
 	}
 	return err
 }
 
 func (s *Service) sessionClosed(id string) {
-	slug, err := s.opts.Store.ClearIdentityPrimary(id)
+	slug, err := s.opts.Store.ClearPaddlerPrimary(id)
 	if err != nil {
-		slog.Error("clearing identity primary failed", "session_id", id, "error", err)
+		slog.Error("clearing paddler primary failed", "session_id", id, "error", err)
 		return
 	}
 	if slug != "" {
-		slog.Info("identity primary closed", "identity", slug, "session_id", id)
+		slog.Info("paddler primary closed", "paddler", slug, "session_id", id)
 	}
-	if slug != "" || s.opts.Sessions.SessionIdentity(id) != nil {
+	if slug != "" || s.opts.Sessions.SessionPaddler(id) != nil {
 		s.changed()
 	}
 }
 
-func (s *Service) lookup(slug string) (*store.Identity, error) {
-	row, err := s.opts.Store.Identity(slug)
+func (s *Service) lookup(slug string) (*store.Paddler, error) {
+	row, err := s.opts.Store.Paddler(slug)
 	if err != nil {
 		return nil, err
 	}
 	if row == nil || row.Status == archived {
-		return nil, messaging.ErrIdentityUnknown
+		return nil, messaging.ErrPaddlerUnknown
 	}
 	return row, nil
 }
@@ -151,7 +151,7 @@ func (s *Service) homeFor(ctx context.Context, repo, slug string) (home, error) 
 
 func (s *Service) existingHome(ctx context.Context, dir string) (home, error) {
 	if !filepath.IsAbs(dir) {
-		return home{}, errors.New("identity home must be an absolute path")
+		return home{}, errors.New("paddler home must be an absolute path")
 	}
 	dir = filepath.Clean(dir)
 	slug := filepath.Base(dir)
@@ -159,17 +159,17 @@ func (s *Service) existingHome(ctx context.Context, dir string) (home, error) {
 		return home{}, err
 	}
 	parent := filepath.Dir(dir)
-	if filepath.Base(parent) != "identities" {
-		return home{}, errors.New("identity home must be in an identities directory")
+	if filepath.Base(parent) != "paddlers" {
+		return home{}, errors.New("paddler home must be in a paddlers directory")
 	}
 	// Derive the repo from the declared layout rather than asking Git to walk
-	// from the home: a newly declared or removed identity path may not exist.
+	// from the home: a newly declared or removed paddler path may not exist.
 	repo := filepath.Dir(parent)
 	if repo == s.opts.HomeBaseDir {
 		return s.homeFor(ctx, "", slug)
 	}
 	if filepath.Base(repo) != ".tandem" {
-		return home{}, errors.New("identity home must be in home-base or <repo>/.tandem/identities")
+		return home{}, errors.New("paddler home must be in home-base or <repo>/.tandem/paddlers")
 	}
 	repo = filepath.Dir(repo)
 	h, err := s.homeFor(ctx, repo, slug)
@@ -177,7 +177,7 @@ func (s *Service) existingHome(ctx context.Context, dir string) (home, error) {
 		return home{}, err
 	}
 	if h.repo != repo {
-		return home{}, errors.New("identity home must be at the root of its repository")
+		return home{}, errors.New("paddler home must be at the root of its repository")
 	}
 	return h, nil
 }
@@ -210,33 +210,33 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) error {
 	if err := s.writeDraft(ctx, h, manifest, req.Memory, "user", ""); err != nil {
 		return err
 	}
-	err = s.opts.Store.UpsertIdentity(store.Identity{Slug: h.slug, Home: h.dir, Status: active},
-		store.IdentityAudit{Slug: h.slug, Actor: "user", Action: "create"},
-		store.IdentityAudit{Slug: h.slug, Actor: "user", Action: "register", Detail: h.dir})
+	err = s.opts.Store.UpsertPaddler(store.Paddler{Slug: h.slug, Home: h.dir, Status: active},
+		store.PaddlerAudit{Slug: h.slug, Actor: "user", Action: "create"},
+		store.PaddlerAudit{Slug: h.slug, Actor: "user", Action: "register", Detail: h.dir})
 	if err != nil {
 		return err
 	}
-	slog.Info("identity created and registered", "identity", h.slug, "home", h.dir)
+	slog.Info("paddler created and registered", "paddler", h.slug, "home", h.dir)
 	return s.applyWake(h.slug, manifest)
 }
 
-func (s *Service) writeDraft(ctx context.Context, h home, identityMd, memoryMd, actor, reason string) error {
-	if _, err := Parse(h.slug, identityMd); err != nil {
+func (s *Service) writeDraft(ctx context.Context, h home, paddlerMd, memoryMd, actor, reason string) error {
+	if _, err := Parse(h.slug, paddlerMd); err != nil {
 		return err
 	}
 	if err := checkMemory("", memoryMd); err != nil {
 		return err
 	}
-	row, err := s.opts.Store.Identity(h.slug)
+	row, err := s.opts.Store.Paddler(h.slug)
 	if err != nil {
 		return err
 	}
 	if row != nil {
-		return fmt.Errorf("identity %q is already registered; use its existing home", h.slug)
+		return fmt.Errorf("paddler %q is already registered; use its existing home", h.slug)
 	}
 	unlock := h.lock()
 	defer unlock()
-	if _, err := os.Lstat(filepath.Join(h.dir, identityFile)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(h.dir, paddlerFile)); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return err
 		}
@@ -244,13 +244,13 @@ func (s *Service) writeDraft(ctx context.Context, h home, identityMd, memoryMd, 
 		// draft may retry. Never overwrite an unrelated declaration.
 		f, readErr := h.files()
 		msg, gitErr := git(ctx, h.repo, "log", "-1", "--format=%B", "--", h.rel(h.dir))
-		if readErr == nil && gitErr == nil && f.IdentityMd == identityMd && f.MemoryMd == memoryMd &&
+		if readErr == nil && gitErr == nil && f.PaddlerMd == paddlerMd && f.MemoryMd == memoryMd &&
 			strings.TrimSpace(msg) == strings.TrimSpace(commitMessage(h.slug, "create", actor, reason)) {
 			return nil
 		}
-		return fmt.Errorf("identity files already exist at %s; register them instead", h.dir)
+		return fmt.Errorf("paddler files already exist at %s; register them instead", h.dir)
 	}
-	return h.write(ctx, "create", actor, reason, &identityMd, &memoryMd)
+	return h.write(ctx, "create", actor, reason, &paddlerMd, &memoryMd)
 }
 
 func (s *Service) Register(ctx context.Context, path string) error {
@@ -260,12 +260,12 @@ func (s *Service) Register(ctx context.Context, path string) error {
 	}
 	defer s.changed()
 	defer s.gate(h.slug)()
-	row, err := s.opts.Store.Identity(h.slug)
+	row, err := s.opts.Store.Paddler(h.slug)
 	if err != nil {
 		return err
 	}
 	if row != nil && row.Home != h.dir {
-		return fmt.Errorf("identity %q is already registered at %s", h.slug, row.Home)
+		return fmt.Errorf("paddler %q is already registered at %s", h.slug, row.Home)
 	}
 	unlock := h.lock()
 	f, err := h.files()
@@ -273,7 +273,7 @@ func (s *Service) Register(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := Parse(h.slug, f.IdentityMd); err != nil {
+	if _, err := Parse(h.slug, f.PaddlerMd); err != nil {
 		return err
 	}
 	if err := checkMemory(f.MemoryMd, f.MemoryMd); err != nil {
@@ -282,13 +282,13 @@ func (s *Service) Register(ctx context.Context, path string) error {
 	if row != nil && row.Status != archived {
 		return nil
 	}
-	err = s.opts.Store.UpsertIdentity(store.Identity{Slug: h.slug, Home: h.dir, Status: active},
-		store.IdentityAudit{Slug: h.slug, Actor: "user", Action: "register", Detail: h.dir})
+	err = s.opts.Store.UpsertPaddler(store.Paddler{Slug: h.slug, Home: h.dir, Status: active},
+		store.PaddlerAudit{Slug: h.slug, Actor: "user", Action: "register", Detail: h.dir})
 	if err != nil {
 		return err
 	}
-	slog.Info("identity registered", "identity", h.slug, "home", h.dir)
-	return s.applyWake(h.slug, f.IdentityMd)
+	slog.Info("paddler registered", "paddler", h.slug, "home", h.dir)
+	return s.applyWake(h.slug, f.PaddlerMd)
 }
 
 func (s *Service) Action(ctx context.Context, slug, action string) error {
@@ -301,12 +301,12 @@ func (s *Service) Action(ctx context.Context, slug, action string) error {
 	}
 	defer s.changed()
 	defer s.gate(slug)()
-	row, err := s.opts.Store.Identity(slug)
+	row, err := s.opts.Store.Paddler(slug)
 	if err != nil {
 		return err
 	}
 	if row == nil || (row.Status == archived && action != "delete" && action != "archive") {
-		return messaging.ErrIdentityUnknown
+		return messaging.ErrPaddlerUnknown
 	}
 	switch action {
 	case "pause", "resume":
@@ -314,7 +314,7 @@ func (s *Service) Action(ctx context.Context, slug, action string) error {
 		if action == "resume" {
 			status = active
 		}
-		if err := s.opts.Store.SetIdentityStatus(slug, status); err != nil {
+		if err := s.opts.Store.SetPaddlerStatus(slug, status); err != nil {
 			return err
 		}
 		return s.audit(slug, "user", action, "")
@@ -336,18 +336,18 @@ func (s *Service) Action(ctx context.Context, slug, action string) error {
 		if err := h.delete(ctx); err != nil {
 			return err
 		}
-		if err := s.opts.Store.DeleteIdentity(slug); err != nil {
+		if err := s.opts.Store.DeletePaddler(slug); err != nil {
 			return err
 		}
 		return s.audit(slug, "user", "delete", row.Home)
 	default:
-		return fmt.Errorf("unknown identity action %q", action)
+		return fmt.Errorf("unknown paddler action %q", action)
 	}
 }
 
-func (s *Service) archive(ctx context.Context, row *store.Identity) error {
+func (s *Service) archive(ctx context.Context, row *store.Paddler) error {
 	if row.Status != archived {
-		if err := s.opts.Store.SetIdentityStatus(row.Slug, archived); err != nil {
+		if err := s.opts.Store.SetPaddlerStatus(row.Slug, archived); err != nil {
 			return err
 		}
 		if err := s.audit(row.Slug, "user", "archive", ""); err != nil {
@@ -360,7 +360,7 @@ func (s *Service) archive(ctx context.Context, row *store.Identity) error {
 		}
 	}
 	for _, agent := range s.opts.Sessions.List() {
-		ident := s.opts.Sessions.SessionIdentity(agent.ID)
+		ident := s.opts.Sessions.SessionPaddler(agent.ID)
 		if ident == nil || ident.Slug != row.Slug {
 			continue
 		}
@@ -370,30 +370,30 @@ func (s *Service) archive(ctx context.Context, row *store.Identity) error {
 	}
 	if s.opts.LinkRevoker != nil {
 		if err := s.opts.LinkRevoker(row.Slug); err != nil {
-			return fmt.Errorf("revoke identity links: %w", err)
+			return fmt.Errorf("revoke paddler links: %w", err)
 		}
 	}
 	if s.opts.ApplyWake != nil {
 		if err := s.opts.ApplyWake(row.Slug, orchestration.Wake{}); err != nil {
-			return fmt.Errorf("remove identity wake policy: %w", err)
+			return fmt.Errorf("remove paddler wake policy: %w", err)
 		}
 	}
-	return s.opts.Store.SetIdentityPrimary(row.Slug, "")
+	return s.opts.Store.SetPaddlerPrimary(row.Slug, "")
 }
 
-// applyWake makes the wake policy declared in identityMd live. The file is
+// applyWake makes the wake policy declared in paddlerMd live. The file is
 // already saved, so a failure here leaves the old policy in force.
-func (s *Service) applyWake(slug, identityMd string) error {
+func (s *Service) applyWake(slug, paddlerMd string) error {
 	if s.opts.ApplyWake == nil {
 		return nil
 	}
-	m, err := Parse(slug, identityMd)
+	m, err := Parse(slug, paddlerMd)
 	if err == nil {
 		err = s.opts.ApplyWake(slug, m.WakeSpec)
 	}
 	if err != nil {
-		slog.Error("identity wake policy not applied", "identity", slug, "error", err)
-		return fmt.Errorf("identity.md was saved, but its wake policy was not applied: %w", err)
+		slog.Error("paddler wake policy not applied", "paddler", slug, "error", err)
+		return fmt.Errorf("paddler.md was saved, but its wake policy was not applied: %w", err)
 	}
 	return nil
 }
@@ -401,7 +401,7 @@ func (s *Service) applyWake(slug, identityMd string) error {
 func (s *Service) close(ctx context.Context, id string) error {
 	closed, err := s.opts.Sessions.Close(ctx, id, true, false, false)
 	if err != nil {
-		return fmt.Errorf("close identity session %s: %w", id, err)
+		return fmt.Errorf("close paddler session %s: %w", id, err)
 	}
 	if closed && s.opts.OnSessionClosed != nil {
 		s.opts.OnSessionClosed(id)
@@ -409,13 +409,13 @@ func (s *Service) close(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s *Service) IdentityOfPrimary(id string) (string, bool) {
+func (s *Service) PaddlerOfPrimary(id string) (string, bool) {
 	if id == "" {
 		return "", false
 	}
-	slug, err := s.opts.Store.IdentitySlugForPrimary(id)
+	slug, err := s.opts.Store.PaddlerSlugForPrimary(id)
 	if err != nil {
-		slog.Error("look up identity primary failed", "session_id", id, "error", err)
+		slog.Error("look up paddler primary failed", "session_id", id, "error", err)
 		return "", false
 	}
 	return slug, slug != "" && s.opts.Sessions.Get(id) != nil
@@ -425,7 +425,7 @@ func (s *Service) WakePrimary(ctx context.Context, slug string) (*session.Sessio
 	return s.startPrimary(ctx, slug, "", false)
 }
 
-// Rotate replaces an identity's primary. A nonempty repo overrides the
+// Rotate replaces a paddler's primary. A nonempty repo overrides the
 // charter's workspace selection for the replacement session.
 func (s *Service) Rotate(ctx context.Context, slug, repo string) (*session.Session, error) {
 	return s.startPrimary(ctx, slug, repo, true)
@@ -433,7 +433,7 @@ func (s *Service) Rotate(ctx context.Context, slug, repo string) (*session.Sessi
 
 func (s *Service) startPrimary(ctx context.Context, slug, repo string, manual bool) (*session.Session, error) {
 	if err := validateSlug(slug); err != nil {
-		return nil, messaging.ErrIdentityUnknown
+		return nil, messaging.ErrPaddlerUnknown
 	}
 	for {
 		s.flightMu.Lock()
@@ -455,7 +455,7 @@ func (s *Service) startPrimary(ctx context.Context, slug, repo string, manual bo
 						return nil, err
 					}
 					if row.Status == paused {
-						return nil, messaging.ErrIdentityPaused
+						return nil, messaging.ErrPaddlerPaused
 					}
 				}
 				return f.session, f.err
@@ -488,11 +488,11 @@ func (s *Service) ensurePrimary(ctx context.Context, slug, repo string, f *fligh
 		return nil, err
 	}
 	if row.Status == paused && !f.manual {
-		return nil, messaging.ErrIdentityPaused
+		return nil, messaging.ErrPaddlerPaused
 	}
 	old := s.livePrimary(row)
 	if old == nil && row.PrimarySession != "" {
-		if _, err := s.opts.Store.ClearIdentityPrimary(row.PrimarySession); err != nil {
+		if _, err := s.opts.Store.ClearPaddlerPrimary(row.PrimarySession); err != nil {
 			return nil, err
 		}
 		changed = true
@@ -538,7 +538,7 @@ func (s *Service) ensurePrimary(ctx context.Context, slug, repo string, f *fligh
 			continue
 		}
 		if err != nil {
-			slog.Warn("identity memory flush failed; rotating anyway", "identity", slug, "session_id", old.ID, "error", err)
+			slog.Warn("paddler memory flush failed; rotating anyway", "paddler", slug, "session_id", old.ID, "error", err)
 			_ = s.audit(slug, old.ID, "flush_failed", err.Error())
 		}
 		break
@@ -556,7 +556,7 @@ func (s *Service) ensurePrimary(ctx context.Context, slug, repo string, f *fligh
 	if repo == "" {
 		repo = h.repo
 	}
-	fresh, err := s.opts.Sessions.SpawnIdentity(ctx, registry.IdentitySpawn{Repo: repo, Profile: m.Profile, PermissionMode: m.PermissionMode, Identity: agentadapter.IdentitySpec{Slug: slug, Primary: true, Context: snapshot}})
+	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: repo, Profile: m.Profile, PermissionMode: m.PermissionMode, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
 	if err != nil {
 		return nil, err
 	}
@@ -565,25 +565,25 @@ func (s *Service) ensurePrimary(ctx context.Context, slug, repo string, f *fligh
 		action = "rotate"
 	}
 	row.PrimarySession = fresh.ID
-	if err := s.opts.Store.UpsertIdentity(*row, store.IdentityAudit{Slug: slug, Actor: "user", Action: action, Detail: fresh.ID}); err != nil {
+	if err := s.opts.Store.UpsertPaddler(*row, store.PaddlerAudit{Slug: slug, Actor: "user", Action: action, Detail: fresh.ID}); err != nil {
 		return nil, errors.Join(err, s.close(context.WithoutCancel(ctx), fresh.ID))
 	}
 	changed = true
 	f.spawned = true
 	if s.opts.Sessions.Get(fresh.ID) == nil {
 		s.sessionClosed(fresh.ID)
-		return nil, errors.New("new identity session closed during launch")
+		return nil, errors.New("new paddler session closed during launch")
 	}
 	if old != nil {
 		if err := s.close(context.WithoutCancel(ctx), old.ID); err != nil {
-			slog.Error("former identity primary could not be closed", "identity", slug, "session_id", old.ID, "error", err)
+			slog.Error("former paddler primary could not be closed", "paddler", slug, "session_id", old.ID, "error", err)
 		}
 	}
-	slog.Info("identity primary ready", "identity", slug, "session_id", fresh.ID, "action", action, "duration", time.Since(started))
+	slog.Info("paddler primary ready", "paddler", slug, "session_id", fresh.ID, "action", action, "duration", time.Since(started))
 	return fresh, nil
 }
 
-func (s *Service) livePrimary(row *store.Identity) *session.Session {
+func (s *Service) livePrimary(row *store.Paddler) *session.Session {
 	if row.PrimarySession == "" {
 		return nil
 	}
@@ -610,7 +610,7 @@ const flushPrompt = "Before this session is replaced, save anything durable via 
 func flush(ctx context.Context, agent *session.Session) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	stop, err := agent.PromptWithEventWhenIdle(ctx, []agentadapter.PromptBlock{{Type: "text", Text: flushPrompt}}, eventlog.Event{Kind: "identity_flush", Payload: []byte(`{"kind":"identity_flush"}`)})
+	stop, err := agent.PromptWithEventWhenIdle(ctx, []agentadapter.PromptBlock{{Type: "text", Text: flushPrompt}}, eventlog.Event{Kind: "paddler_flush", Payload: []byte(`{"kind":"paddler_flush"}`)})
 	if err == nil && stop != "" && stop != "end_turn" {
 		return fmt.Errorf("memory flush ended with %s", stop)
 	}
@@ -623,7 +623,7 @@ func (s *Service) manifest(h home) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	return s.parseManifest(h.slug, f.IdentityMd)
+	return s.parseManifest(h.slug, f.PaddlerMd)
 }
 
 func (s *Service) parseManifest(slug, text string) (Manifest, error) {
@@ -641,7 +641,7 @@ func (s *Service) snapshot(h home) (Manifest, string, error) {
 	if err != nil {
 		return Manifest{}, "", err
 	}
-	m, err := s.parseManifest(h.slug, f.IdentityMd)
+	m, err := s.parseManifest(h.slug, f.PaddlerMd)
 	if err != nil {
 		return m, "", err
 	}
@@ -649,7 +649,7 @@ func (s *Service) snapshot(h home) (Manifest, string, error) {
 		return m, "", err
 	}
 	var text strings.Builder
-	fmt.Fprintf(&text, "## Tandem identity: %s (%s)\n\n### Charter\n\n%s\n\n### MEMORY.md\n\n%s", m.Name, h.slug, m.Charter, f.MemoryMd)
+	fmt.Fprintf(&text, "## Tandem paddler: %s (%s)\n\n### Charter\n\n%s\n\n### MEMORY.md\n\n%s", m.Name, h.slug, m.Charter, f.MemoryMd)
 	notesDir := filepath.Join(h.dir, "notes")
 	if info, err := os.Lstat(notesDir); err == nil && info.IsDir() {
 		text.WriteString("\n\n### Notes\n")
@@ -666,6 +666,6 @@ func (s *Service) snapshot(h home) (Manifest, string, error) {
 			return m, "", err
 		}
 	}
-	text.WriteString("\n\nThis is the identity context snapshot for this session. Keep durable learning in your identity's home memory with the tandem-identities tools memory_add, memory_patch, and memory_remove; give a reason for each change. Do not edit a copy of MEMORY.md in your worktree.")
+	text.WriteString("\n\nThis is the paddler context snapshot for this session. Keep durable learning in your paddler's home memory with the tandem-paddlers tools memory_add, memory_patch, and memory_remove; give a reason for each change. Do not edit a copy of MEMORY.md in your worktree.")
 	return m, text.String(), nil
 }

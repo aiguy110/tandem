@@ -17,89 +17,89 @@ import (
 )
 
 const (
-	identityTestSlug = "release-manager"
-	identityTestID   = "identity:release-manager"
-	identityTestRef  = "@identity:local/release-manager"
+	paddlerTestSlug = "release-manager"
+	paddlerTestID   = "paddler:release-manager"
+	paddlerTestRef  = "@paddler:local/release-manager"
 )
 
-type fakeIdentities struct {
+type fakePaddlers struct {
 	mu       sync.Mutex
 	host     *testHost
 	sessions *testSessions
-	endpoint IdentityEndpoint
+	endpoint PaddlerEndpoint
 	start    func() *session.Session // invoked when WakePrimary finds no live primary
 }
 
-func setupIdentity(h *testHost) *fakeIdentities {
+func setupPaddler(h *testHost) *fakePaddlers {
 	h.t.Helper()
-	row, err := h.db.Identity(identityTestSlug)
+	row, err := h.db.Paddler(paddlerTestSlug)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	if row == nil {
-		row = &store.Identity{Slug: identityTestSlug, Home: "/work/identity", Status: "active"}
-		if err := h.db.UpsertIdentity(*row); err != nil {
+		row = &store.Paddler{Slug: paddlerTestSlug, Home: "/work/paddler", Status: "active"}
+		if err := h.db.UpsertPaddler(*row); err != nil {
 			h.t.Fatal(err)
 		}
 	}
-	ids := &fakeIdentities{host: h, sessions: h.sessions, endpoint: IdentityEndpoint{
+	ids := &fakePaddlers{host: h, sessions: h.sessions, endpoint: PaddlerEndpoint{
 		Slug: row.Slug, Name: "Release Manager", Card: "Coordinates releases", Status: row.Status,
 	}}
-	h.svc.SetIdentities(ids)
+	h.svc.SetPaddlers(ids)
 	return ids
 }
 
-func (f *fakeIdentities) IdentityOfPrimary(id string) (string, bool) {
+func (f *fakePaddlers) PaddlerOfPrimary(id string) (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.endpoint.Slug, id == f.endpoint.PrimarySession && f.endpoint.Status != "archived" && f.sessions.Get(id) != nil
 }
 
-func (f *fakeIdentities) WakePrimary(_ context.Context, slug string) (*session.Session, error) {
+func (f *fakePaddlers) WakePrimary(_ context.Context, slug string) (*session.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if slug != f.endpoint.Slug || f.endpoint.Status == "archived" {
-		return nil, ErrIdentityUnknown
+		return nil, ErrPaddlerUnknown
 	}
 	if f.endpoint.Status == "paused" {
-		return nil, ErrIdentityPaused
+		return nil, ErrPaddlerPaused
 	}
 	if p := f.sessions.Get(f.endpoint.PrimarySession); p != nil {
 		return p, nil
 	}
 	if f.start == nil {
-		return nil, errors.New("unexpected identity start")
+		return nil, errors.New("unexpected paddler start")
 	}
 	p := f.start()
 	f.endpoint.PrimarySession = p.ID
 	return p, nil
 }
 
-func (f *fakeIdentities) ListIdentities() []IdentityEndpoint {
+func (f *fakePaddlers) ListPaddlers() []PaddlerEndpoint {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.endpoint.Status == "archived" {
 		return nil
 	}
-	return []IdentityEndpoint{f.endpoint}
+	return []PaddlerEndpoint{f.endpoint}
 }
 
-func (f *fakeIdentities) primary(sess *session.Session) {
+func (f *fakePaddlers) primary(sess *session.Session) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.endpoint.PrimarySession = sess.ID
 }
 
-func (f *fakeIdentities) status(status string) {
+func (f *fakePaddlers) status(status string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.endpoint.Status = status
-	if err := f.host.db.SetIdentityStatus(f.endpoint.Slug, status); err != nil {
+	if err := f.host.db.SetPaddlerStatus(f.endpoint.Slug, status); err != nil {
 		f.host.t.Fatal(err)
 	}
 }
 
-func (f *fakeIdentities) onStart(start func() *session.Session) {
+func (f *fakePaddlers) onStart(start func() *session.Session) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.start = start
@@ -107,7 +107,7 @@ func (f *fakeIdentities) onStart(start func() *session.Session) {
 
 func startMessageInbox(h *testHost) (*inbox.Service, func()) {
 	h.t.Helper()
-	runner := inbox.New(inbox.Options{Store: h.db, Consume: h.svc.ConsumeIdentityMessage})
+	runner := inbox.New(inbox.Options{Store: h.db, Consume: h.svc.ConsumePaddlerMessage})
 	h.svc.SetInboxWake(runner.Wake)
 	ctx, cancel := context.WithCancel(context.Background())
 	stop := func() {
@@ -121,31 +121,34 @@ func startMessageInbox(h *testHost) (*inbox.Service, func()) {
 	return runner, stop
 }
 
-func waitIdentityInboxEmpty(h *testHost) {
+func waitPaddlerInboxEmpty(h *testHost) {
 	h.t.Helper()
-	eventually(h.t, "identity inbox to finish all turns", func() bool {
-		counts, err := h.db.IdentityInboxCounts()
-		return err == nil && counts[identityTestSlug].Pending == 0 && counts[identityTestSlug].Failed == 0
+	eventually(h.t, "paddler inbox to finish all turns", func() bool {
+		counts, err := h.db.PaddlerInboxCounts()
+		return err == nil && counts[paddlerTestSlug].Pending == 0 && counts[paddlerTestSlug].Failed == 0
 	})
 }
 
-func TestIdentityReference(t *testing.T) {
-	a := Address{Host: "node-id", Agent: identityTestID, Name: "DifferentDisplayName"}
+func TestPaddlerReference(t *testing.T) {
+	a := Address{Host: "node-id", Agent: paddlerTestID, Name: "DifferentDisplayName"}
 	ref := refFor(hostNameTable{a.Host: "renamed-host"}, a)
-	if want := "@identity:renamed-host/release-manager"; ref != want {
+	if want := "@paddler:renamed-host/release-manager"; ref != want {
 		t.Fatalf("ref = %q, want %q", ref, want)
 	}
-	kind, host, slug, ok := parseRef(" @IDENTITY:renamed-host/release-manager ")
-	if !ok || kind != refIdentity || host != "renamed-host" || slug != identityTestSlug {
+	kind, host, slug, ok := parseRef(" @PADDLER:renamed-host/release-manager ")
+	if !ok || kind != refPaddler || host != "renamed-host" || slug != paddlerTestSlug {
 		t.Fatalf("parseRef = (%v, %q, %q, %v)", kind, host, slug, ok)
+	}
+	if kind, _, slug, ok := parseRef("@identity:renamed-host/release-manager"); !ok || kind != refPaddler || slug != paddlerTestSlug {
+		t.Fatalf("legacy parseRef = (%v, %q, %v)", kind, slug, ok)
 	}
 }
 
-func TestIdentityDeliveryKeepsLinkAndBudgetAcrossRotation(t *testing.T) {
+func TestPaddlerDeliveryKeepsLinkAndBudgetAcrossRotation(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHost(t, "local", hostOpts{})
 	sender, _ := h.addSession("sender", "Sender")
-	ids := setupIdentity(h)
+	ids := setupPaddler(h)
 	started := make(chan *fakeAdapter, 1)
 	ids.onStart(func() *session.Session {
 		// The inbox, rather than Send, wakes a primary after admission.
@@ -153,19 +156,19 @@ func TestIdentityDeliveryKeepsLinkAndBudgetAcrossRotation(t *testing.T) {
 		started <- a
 		return p
 	})
-	if _, err := h.svc.Send(ctx, sender.ID, identityTestRef, "unlinked message", ""); rejectionCode(err) != ErrNoLink {
+	if _, err := h.svc.Send(ctx, sender.ID, paddlerTestRef, "unlinked message", ""); rejectionCode(err) != ErrNoLink {
 		t.Fatalf("unlinked message: %v", err)
 	}
 	from := h.addr(sender.ID)
-	if err := h.svc.SetLink(identityTestID, LinkInput{From: from, BudgetPerHour: 2}); err != nil {
+	if err := h.svc.SetLink(paddlerTestID, LinkInput{From: from, BudgetPerHour: 2}); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := h.svc.Directory(ctx, sender.ID, "coordinates releases")
-	if err != nil || len(entries) != 1 || entries[0].Ref != identityTestRef || !entries[0].CanMessage || entries[0].Status != "idle" || entries[0].Address.Name != "Release Manager" {
-		t.Fatalf("idle identity directory entries = %+v, err = %v", entries, err)
+	if err != nil || len(entries) != 1 || entries[0].Ref != paddlerTestRef || !entries[0].CanMessage || entries[0].Status != "idle" || entries[0].Address.Name != "Release Manager" {
+		t.Fatalf("idle paddler directory entries = %+v, err = %v", entries, err)
 	}
-	res, err := h.svc.Send(ctx, sender.ID, identityTestRef, "hello first primary", "")
-	if err != nil || res.Ref != identityTestRef || res.Status != StatusQueued || h.sessions.Get("primary-one") != nil {
+	res, err := h.svc.Send(ctx, sender.ID, paddlerTestRef, "hello first primary", "")
+	if err != nil || res.Ref != paddlerTestRef || res.Status != StatusQueued || h.sessions.Get("primary-one") != nil {
 		t.Fatalf("first admission = %+v, err = %v", res, err)
 	}
 	startMessageInbox(h)
@@ -179,39 +182,39 @@ func TestIdentityDeliveryKeepsLinkAndBudgetAcrossRotation(t *testing.T) {
 		return strings.Contains(strings.Join(firstAdapter.promptTexts(), "\n"), "hello first primary")
 	})
 	first, err := h.svc.Links("primary-one")
-	if err != nil || len(first.Links) != 1 || first.Links[0].To != identityTestID || first.Links[0].UsedLastHour != 1 {
+	if err != nil || len(first.Links) != 1 || first.Links[0].To != paddlerTestID || first.Links[0].UsedLastHour != 1 {
 		t.Fatalf("first primary's link view = %+v, err = %v", first, err)
 	}
 	firstAdapter.release()
-	waitIdentityInboxEmpty(h)
+	waitPaddlerInboxEmpty(h)
 
 	h.closeSession("primary-one")
 	p2, a2 := h.addSession("primary-two", "Second primary")
 	ids.primary(p2)
-	if _, err := h.svc.Send(ctx, sender.ID, identityTestRef, "hello replacement", res.ThreadID); err != nil {
+	if _, err := h.svc.Send(ctx, sender.ID, paddlerTestRef, "hello replacement", res.ThreadID); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "replacement primary to receive its message", func() bool {
 		return strings.Contains(strings.Join(a2.promptTexts(), "\n"), "hello replacement")
 	})
 	a2.release()
-	waitIdentityInboxEmpty(h)
+	waitPaddlerInboxEmpty(h)
 	second, err := h.svc.Links(p2.ID)
 	if err != nil || len(second.Links) != 1 || second.Links[0].ID != first.Links[0].ID || second.Links[0].UsedLastHour != 2 {
 		t.Fatalf("replacement's link view = %+v, err = %v", second, err)
 	}
-	if _, err := h.svc.Send(ctx, sender.ID, identityTestRef, "over the original budget", ""); rejectionCode(err) != ErrBudgetExceeded {
+	if _, err := h.svc.Send(ctx, sender.ID, paddlerTestRef, "over the original budget", ""); rejectionCode(err) != ErrBudgetExceeded {
 		t.Fatalf("expected the original budget to hold, got %v", err)
 	}
 }
 
-func TestConcurrentIdentityAdmissionsShareLinkBudgetAndDedupe(t *testing.T) {
+func TestConcurrentPaddlerAdmissionsShareLinkBudgetAndDedupe(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHost(t, "local", hostOpts{})
 	sender, _ := h.addSession("sender", "Sender")
-	setupIdentity(h)
+	setupPaddler(h)
 	from := h.addr(sender.ID)
-	if err := h.svc.SetLink(identityTestID, LinkInput{From: from, BudgetPerHour: 2}); err != nil {
+	if err := h.svc.SetLink(paddlerTestID, LinkInput{From: from, BudgetPerHour: 2}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -222,7 +225,7 @@ func TestConcurrentIdentityAdmissionsShareLinkBudgetAndDedupe(t *testing.T) {
 			go func() {
 				<-start
 				results <- h.svc.Deliver(ctx, "", Envelope{
-					ID: id, Kind: KindSend, From: from, To: Address{Host: h.id, Agent: identityTestID}, Body: id,
+					ID: id, Kind: KindSend, From: from, To: Address{Host: h.id, Agent: paddlerTestID}, Body: id,
 				})
 			}()
 		}
@@ -239,12 +242,12 @@ func TestConcurrentIdentityAdmissionsShareLinkBudgetAndDedupe(t *testing.T) {
 	if a.Status != StatusQueued || b.Error != ErrBudgetExceeded {
 		t.Fatalf("only one distinct delivery should fit the remaining budget: %+v, %+v", a, b)
 	}
-	if counts, err := h.db.IdentityInboxCounts(); err != nil || counts[identityTestSlug] != (store.IdentityInboxSummary{Pending: 2}) {
+	if counts, err := h.db.PaddlerInboxCounts(); err != nil || counts[paddlerTestSlug] != (store.PaddlerInboxSummary{Pending: 2}) {
 		t.Fatalf("inbox after concurrent admissions: counts=%+v, err=%v", counts, err)
 	}
 }
 
-func TestFederatedIdentityLinkApprovalUsesStableEndpoint(t *testing.T) {
+func TestFederatedPaddlerLinkApprovalUsesStableEndpoint(t *testing.T) {
 	ctx := context.Background()
 	net := newNet()
 	from := newTestHost(t, "requester", hostOpts{net: net})
@@ -253,11 +256,11 @@ func TestFederatedIdentityLinkApprovalUsesStableEndpoint(t *testing.T) {
 	t.Cleanup(from.svc.Close)
 	sender, _ := from.addSession("sender", "Sender")
 	primary, _ := to.addSession("primary", "Primary")
-	ids := setupIdentity(to)
+	ids := setupPaddler(to)
 	ids.primary(primary)
 
-	if req, err := from.svc.RequestLink(ctx, sender.ID, identityTestRef, "coordinate the release"); err != nil || req.Status != StatusPending {
-		t.Fatalf("request to remote identity = %+v, err = %v", req, err)
+	if req, err := from.svc.RequestLink(ctx, sender.ID, paddlerTestRef, "coordinate the release"); err != nil || req.Status != StatusPending {
+		t.Fatalf("request to remote paddler = %+v, err = %v", req, err)
 	}
 	eventually(t, "link approval to appear on the primary", func() bool { return len(primary.PendingApprovals()) == 1 })
 	if err := primary.RespondPermission(primary.PendingApprovals()[0].ReqID, "allow"); err != nil {
@@ -265,39 +268,39 @@ func TestFederatedIdentityLinkApprovalUsesStableEndpoint(t *testing.T) {
 	}
 	to.svc.Wait()
 	view, err := from.svc.Links(sender.ID)
-	if err != nil || len(view.Links) != 1 || !view.Links[0].From.Same(Address{Host: to.id, Agent: identityTestID}) {
+	if err != nil || len(view.Links) != 1 || !view.Links[0].From.Same(Address{Host: to.id, Agent: paddlerTestID}) {
 		t.Fatalf("approved reciprocal link = %+v, err = %v", view.Links, err)
 	}
-	if res, err := from.svc.Send(ctx, sender.ID, identityTestRef, "hello over the approved link", ""); err != nil || res.Status != StatusQueued {
+	if res, err := from.svc.Send(ctx, sender.ID, paddlerTestRef, "hello over the approved link", ""); err != nil || res.Status != StatusQueued {
 		t.Fatalf("send over the approved link = %+v, err = %v", res, err)
 	}
 	if err := to.svc.DeleteLink(primary.ID, from.addr(sender.ID)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := from.svc.Send(ctx, sender.ID, identityTestRef, "revoked link", ""); rejectionCode(err) != ErrNoLink {
+	if _, err := from.svc.Send(ctx, sender.ID, paddlerTestRef, "revoked link", ""); rejectionCode(err) != ErrNoLink {
 		t.Fatalf("send after deleting the link through the primary: %v", err)
 	}
 }
 
-func TestPausedIdentityAcceptsUntilResumedAndArchivedRejects(t *testing.T) {
+func TestPausedPaddlerAcceptsUntilResumedAndArchivedRejects(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHost(t, "local", hostOpts{})
 	sender, _ := h.addSession("sender", "Sender")
 	primary, adapter := h.addSession("primary", "Primary")
-	ids := setupIdentity(h)
+	ids := setupPaddler(h)
 	ids.primary(primary)
 	h.link(h.addr(sender.ID), primary.ID)
 	ids.status("paused")
 	entries, err := h.svc.Directory(ctx, sender.ID, "coordinates releases")
 	if err != nil || len(entries) != 1 || entries[0].Status != "paused" {
-		t.Fatalf("paused identity directory entries = %+v, err = %v", entries, err)
+		t.Fatalf("paused paddler directory entries = %+v, err = %v", entries, err)
 	}
 	runner, _ := startMessageInbox(h)
-	res, err := h.svc.Send(ctx, sender.ID, identityTestRef, "deliver this after resume", "")
+	res, err := h.svc.Send(ctx, sender.ID, paddlerTestRef, "deliver this after resume", "")
 	if err != nil || res.Status != StatusQueued {
 		t.Fatalf("paused send = %+v, err = %v", res, err)
 	}
-	if counts, err := h.db.IdentityInboxCounts(); err != nil || counts[identityTestSlug] != (store.IdentityInboxSummary{Pending: 1}) || len(adapter.promptTexts()) != 0 {
+	if counts, err := h.db.PaddlerInboxCounts(); err != nil || counts[paddlerTestSlug] != (store.PaddlerInboxSummary{Pending: 1}) || len(adapter.promptTexts()) != 0 {
 		t.Fatalf("paused inbox: counts=%+v, prompts=%v, err=%v", counts, adapter.promptTexts(), err)
 	}
 	ids.status("active")
@@ -306,33 +309,33 @@ func TestPausedIdentityAcceptsUntilResumedAndArchivedRejects(t *testing.T) {
 		return strings.Contains(strings.Join(adapter.promptTexts(), "\n"), "deliver this after resume")
 	})
 	adapter.release()
-	waitIdentityInboxEmpty(h)
+	waitPaddlerInboxEmpty(h)
 	ids.status("archived")
 	// The raw endpoint bypasses directory resolution; the receiver must
 	// still reject it, even if a stale caller knows the former endpoint ID.
-	if _, err := h.svc.Send(ctx, sender.ID, "local~"+identityTestID, "not registered", ""); rejectionCode(err) != ErrRecipientGone {
+	if _, err := h.svc.Send(ctx, sender.ID, "local~"+paddlerTestID, "not registered", ""); rejectionCode(err) != ErrRecipientGone {
 		t.Fatalf("archived send: %v", err)
 	}
-	if _, err := h.svc.Send(ctx, sender.ID, "local~identity:unknown", "never registered", ""); rejectionCode(err) != ErrRecipientGone {
-		t.Fatalf("unknown identity send: %v", err)
+	if _, err := h.svc.Send(ctx, sender.ID, "local~paddler:unknown", "never registered", ""); rejectionCode(err) != ErrRecipientGone {
+		t.Fatalf("unknown paddler send: %v", err)
 	}
 }
 
-func TestIdentityInboxReplaysInterruptedTurnAndDedupeSurvivesRestart(t *testing.T) {
+func TestPaddlerInboxReplaysInterruptedTurnAndDedupeSurvivesRestart(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "identity.db")
+	path := filepath.Join(t.TempDir(), "paddler.db")
 	db, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	h := newTestHost(t, "local", hostOpts{db: db})
-	ids := setupIdentity(h)
+	ids := setupPaddler(h)
 	first, firstAdapter := h.addSession("first-primary", "First primary")
 	ids.primary(first)
 	from := Address{Host: h.id, Agent: "sender"}
-	h.link(from, identityTestID)
-	env := Envelope{ID: "persisted", Kind: KindSend, From: from, To: Address{Host: h.id, Agent: identityTestID}, Body: "after restart"}
+	h.link(from, paddlerTestID)
+	env := Envelope{ID: "persisted", Kind: KindSend, From: from, To: Address{Host: h.id, Agent: paddlerTestID}, Body: "after restart"}
 	if ack := h.svc.Deliver(ctx, "", env); ack.Status != StatusQueued {
 		t.Fatalf("initial acknowledgement: %+v", ack)
 	}
@@ -353,43 +356,43 @@ func TestIdentityInboxReplaysInterruptedTurnAndDedupeSurvivesRestart(t *testing.
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
 	h = newTestHost(t, "local", hostOpts{db: reopened})
-	ids = setupIdentity(h)
+	ids = setupPaddler(h)
 	primary, adapter := h.addSession("new-primary", "New primary")
 	ids.primary(primary)
 	if ack := h.svc.Deliver(ctx, "", env); ack.Status != StatusQueued {
 		t.Fatalf("repeat acknowledgement after restart: %+v", ack)
 	}
 	startMessageInbox(h)
-	eventually(t, "persisted envelope to reach the restored identity", func() bool {
+	eventually(t, "persisted envelope to reach the restored paddler", func() bool {
 		return strings.Contains(strings.Join(adapter.promptTexts(), "\n"), "after restart")
 	})
 	adapter.release()
-	waitIdentityInboxEmpty(h)
+	waitPaddlerInboxEmpty(h)
 	if prompts := adapter.promptTexts(); len(prompts) != 1 {
 		t.Fatalf("duplicate replayed prompt: %v", prompts)
 	}
 }
 
-func TestIdentityRequestsAndObligationsSurvivePrimaryClose(t *testing.T) {
+func TestPaddlerRequestsAndObligationsSurvivePrimaryClose(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHost(t, "local", hostOpts{})
 	p1, _ := h.addSession("primary-one", "First primary")
 	answerer, answererAdapter := h.addSession("answerer", "Answerer")
 	asker, askerAdapter := h.addSession("asker", "Asker")
-	ids := setupIdentity(h)
+	ids := setupPaddler(h)
 	ids.primary(p1)
-	h.link(Address{Host: h.id, Agent: identityTestID}, answerer.ID)
+	h.link(Address{Host: h.id, Agent: paddlerTestID}, answerer.ID)
 	h.link(h.addr(asker.ID), p1.ID)
 
-	outgoing, err := h.svc.Ask(ctx, p1.ID, "@session:local/answerer", "question from the identity", 10)
+	outgoing, err := h.svc.Ask(ctx, p1.ID, "@session:local/answerer", "question from the paddler", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "peer to see the stable sender address", func() bool {
 		p := strings.Join(answererAdapter.promptTexts(), "\n")
-		return strings.Contains(p, `from="`+identityTestRef+`"`) && strings.Contains(p, `from-address="local~`+identityTestID+`"`)
+		return strings.Contains(p, `from="`+paddlerTestRef+`"`) && strings.Contains(p, `from-address="local~`+paddlerTestID+`"`)
 	})
-	incoming, err := h.svc.Ask(ctx, asker.ID, identityTestRef, "question for the identity", 10)
+	incoming, err := h.svc.Ask(ctx, asker.ID, paddlerTestRef, "question for the paddler", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +404,7 @@ func TestIdentityRequestsAndObligationsSurvivePrimaryClose(t *testing.T) {
 	}
 	startMessageInbox(h)
 	eventually(t, "queued ask to reach the replacement", func() bool {
-		return strings.Contains(strings.Join(a2.promptTexts(), "\n"), "question for the identity")
+		return strings.Contains(strings.Join(a2.promptTexts(), "\n"), "question for the paddler")
 	})
 	if ob, err := h.db.AgentMsgObligation(incoming.RequestID); err != nil || ob == nil || ob.Status != "open" || ob.ArmedPrompt == "" {
 		t.Fatalf("replacement turn did not arm the queued ask: %+v, err = %v", ob, err)
@@ -412,7 +415,7 @@ func TestIdentityRequestsAndObligationsSurvivePrimaryClose(t *testing.T) {
 	eventually(t, "asker to receive a reply from the replacement", func() bool {
 		return strings.Contains(strings.Join(askerAdapter.promptTexts(), "\n"), "answer from the replacement")
 	})
-	if res, err := h.svc.Send(ctx, answerer.ID, identityTestRef, "answer for the replacement", ""); err != nil || res.RequestID != outgoing.RequestID || res.Status != StatusQueued {
+	if res, err := h.svc.Send(ctx, answerer.ID, paddlerTestRef, "answer for the replacement", ""); err != nil || res.RequestID != outgoing.RequestID || res.Status != StatusQueued {
 		t.Fatalf("answer to old primary's ask = %+v, err = %v", res, err)
 	}
 	if waiting, _ := h.svc.SummaryState(p2.ID); len(waiting) != 0 {
@@ -426,64 +429,64 @@ func TestIdentityRequestsAndObligationsSurvivePrimaryClose(t *testing.T) {
 		return strings.Contains(strings.Join(a2.promptTexts(), "\n"), "answer for the replacement")
 	})
 	a2.release()
-	waitIdentityInboxEmpty(h)
+	waitPaddlerInboxEmpty(h)
 	if waiting, asks := h.svc.SummaryState(p2.ID); len(waiting) != 0 || asks != 0 {
 		t.Fatalf("replacement after the replies: waitingOn = %+v, openAsks = %d", waiting, asks)
 	}
 }
 
-func TestRevokeIdentityLinksAndRequests(t *testing.T) {
+func TestRevokePaddlerLinksAndRequests(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHost(t, "local", hostOpts{})
 	primary, _ := h.addSession("primary", "Primary")
 	peer, _ := h.addSession("peer", "Peer")
-	ids := setupIdentity(h)
+	ids := setupPaddler(h)
 	ids.primary(primary)
 	h.link(h.addr(peer.ID), primary.ID)
-	h.link(Address{Host: h.id, Agent: identityTestID}, peer.ID)
+	h.link(Address{Host: h.id, Agent: paddlerTestID}, peer.ID)
 	// A different host can register the same slug without sharing the link.
-	remote := Address{Host: "other-host", Agent: identityTestID}
+	remote := Address{Host: "other-host", Agent: paddlerTestID}
 	h.link(remote, peer.ID)
 	if _, err := h.svc.Ask(ctx, primary.ID, "@session:local/peer", "question before revocation", 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.svc.RevokeIdentityLinks(identityTestSlug); err != nil {
+	if err := h.svc.RevokePaddlerLinks(paddlerTestSlug); err != nil {
 		t.Fatal(err)
 	}
 	if view, err := h.svc.Links(primary.ID); err != nil || len(view.Links) != 0 {
-		t.Fatalf("identity inbound links after revoke = %+v, err = %v", view.Links, err)
+		t.Fatalf("paddler inbound links after revoke = %+v, err = %v", view.Links, err)
 	}
 	if view, err := h.svc.Links(peer.ID); err != nil || len(view.Links) != 1 || !view.Links[0].From.Same(remote) {
 		t.Fatalf("peer's links after revoke = %+v, err = %v", view.Links, err)
 	}
 	if waiting, _ := h.svc.SummaryState(primary.ID); len(waiting) != 0 {
-		t.Fatalf("identity still waiting on revoked asks: %+v", waiting)
+		t.Fatalf("paddler still waiting on revoked asks: %+v", waiting)
 	}
 	if _, asks := h.svc.SummaryState(peer.ID); asks != 0 {
 		t.Fatalf("peer still owes an answer to a revoked ask: %d", asks)
 	}
 }
 
-func TestIdentityMentionLinksWithoutStartingPrimary(t *testing.T) {
+func TestPaddlerMentionLinksWithoutStartingPrimary(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHost(t, "local", hostOpts{})
 	peer, adapter := h.addSession("peer", "Peer")
-	ids := setupIdentity(h)
-	const prompt = "Contact @identity:local/release-manager."
+	ids := setupPaddler(h)
+	const prompt = "Contact @paddler:local/release-manager."
 	if _, err := peer.EnqueuePrompt(ctx, []agentadapter.PromptBlock{{Type: "text", Text: prompt}}); err != nil {
 		t.Fatal(err)
 	}
 	from := h.addr(peer.ID)
-	eventually(t, "identity mention note and both directions of the link", func() bool {
+	eventually(t, "paddler mention note and both directions of the link", func() bool {
 		blocks := adapter.promptTexts()
-		in, _ := h.svc.Links(identityTestID)
+		in, _ := h.svc.Links(paddlerTestID)
 		out, _ := h.svc.Links(peer.ID)
 		return slices.ContainsFunc(blocks, func(text string) bool {
-			return strings.Contains(text, "not shown to the user") && strings.Contains(text, "`@identity:<host>/<slug>`")
+			return strings.Contains(text, "not shown to the user") && strings.Contains(text, "`@paddler:<host>/<slug>`")
 		}) && len(in.Links) == 1 && in.Links[0].Source == SourceMention && in.Links[0].From.Same(from) &&
-			len(out.Links) == 1 && out.Links[0].From.Agent == identityTestID
+			len(out.Links) == 1 && out.Links[0].From.Agent == paddlerTestID
 	})
-	if id := ids.ListIdentities()[0].PrimarySession; id != "" {
+	if id := ids.ListPaddlers()[0].PrimarySession; id != "" {
 		t.Fatalf("mention unexpectedly started primary %s", id)
 	}
 	history, err := peer.Log.FullHistory()

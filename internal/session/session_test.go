@@ -801,7 +801,7 @@ func TestHibernateIsNotReportedAsAdapterExit(t *testing.T) {
 	}
 }
 
-func TestIdentityContextGoesWithFirstPromptAndAfterCompaction(t *testing.T) {
+func TestPaddlerContextGoesWithFirstPromptAndAfterCompaction(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
@@ -811,7 +811,7 @@ func TestIdentityContextGoesWithFirstPromptAndAfterCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := agentadapter.Spec{Agent: "codex", Identity: &agentadapter.IdentitySpec{Slug: "release", Primary: true, Context: "CHARTER-AND-MEMORY"}}
+	spec := agentadapter.Spec{Agent: "codex", Paddler: &agentadapter.PaddlerSpec{Slug: "release", Primary: true, Context: "CHARTER-AND-MEMORY"}}
 	open := func() (*Session, *fakeAdapter) {
 		t.Helper()
 		a := newFake()
@@ -841,20 +841,20 @@ func TestIdentityContextGoesWithFirstPromptAndAfterCompaction(t *testing.T) {
 	}
 	s, a := open()
 	if !carried(s, a, "first") {
-		t.Fatal("first prompt lacked the identity context")
+		t.Fatal("first prompt lacked the paddler context")
 	}
 	if carried(s, a, "second") {
-		t.Fatal("identity context was sent twice")
+		t.Fatal("paddler context was sent twice")
 	}
 	payload, _ := json.Marshal(map[string]any{"kind": "compaction", "id": "c1", "status": "running"})
 	s.append(eventlog.Event{Kind: "compaction", Payload: payload})
 	if carried(s, a, "during compaction") {
-		t.Fatal("an unfinished compaction re-armed the identity context")
+		t.Fatal("an unfinished compaction re-armed the paddler context")
 	}
 	payload, _ = json.Marshal(map[string]any{"kind": "compaction", "id": "c1", "status": "done"})
 	s.append(eventlog.Event{Kind: "compaction", Payload: payload})
 	if !carried(s, a, "after compaction") {
-		t.Fatal("prompt after a completed compaction lacked the identity context")
+		t.Fatal("prompt after a completed compaction lacked the paddler context")
 	}
 	s.Dispose(context.Background())
 
@@ -868,7 +868,7 @@ func TestIdentityContextGoesWithFirstPromptAndAfterCompaction(t *testing.T) {
 	}
 	for _, event := range history {
 		if event.Event.Kind == "user_message" && strings.Contains(string(event.Event.Payload), "CHARTER-AND-MEMORY") {
-			t.Fatalf("identity context leaked into the transcript: %s", event.Event.Payload)
+			t.Fatalf("paddler context leaked into the transcript: %s", event.Event.Payload)
 		}
 	}
 

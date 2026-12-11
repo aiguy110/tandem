@@ -13,7 +13,7 @@ const KIND_LABEL: Record<OrchEventKind, string> = {
 };
 
 // The scope a match applies to; an omitted scope defaults to 'own' for an
-// identity owner and 'any' for the user.
+// paddler owner and 'any' for the user.
 export function scopeLabel(scope: string | undefined, owner: string): string {
   const effective = scope || (owner === 'user' ? 'any' : 'own');
   if (effective === 'own') return owner === 'user' ? 'any' : `own: ${owner}`;
@@ -36,7 +36,7 @@ export function matchSummary(match: OrchMatch, owner: string): string {
 
 export function actionSummary(action: TriggerAction): string {
   switch (action.type) {
-    case 'wake_identity': return `wake ${action.slug}`;
+    case 'wake_paddler': return `wake ${action.slug}`;
     case 'prompt_session': return `prompt session ${action.sessionId}`;
     case 'run_script': return `run ${action.script}${action.repo ? ` in ${action.repo.split('/').filter(Boolean).pop() ?? action.repo}` : ''}`;
     case 'notify': return `notify "${action.title}"`;

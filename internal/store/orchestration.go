@@ -8,7 +8,7 @@ import (
 )
 
 // Orchestration state (docs/orchestration.md, "Step 3 design"): triggers with
-// their durable debounce windows and fire log, identity timers, standing
+// their durable debounce windows and fire log, paddler timers, standing
 // intents and the notes they inject. Like the inbox these tables are created
 // by Open's additive migrations rather than the schema contract.
 const orchestrationSchema = `
@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS orchestration_schedules (
       );
 `
 
-// ErrOrchestrationLimit reports that an identity already has the maximum
+// ErrOrchestrationLimit reports that a paddler already has the maximum
 // number of armed timers or intents.
 var ErrOrchestrationLimit = errors.New("orchestration limit reached")
 
@@ -108,8 +108,8 @@ type OrchTrigger struct {
 	CreatedAt       int64
 	LastFiredAt     int64
 	Fires           int
-	// Declared marks a trigger written in its identity's identity.md; the
-	// identity's wake reconciliation owns it.
+	// Declared marks a trigger written in its paddler's paddler.md; the
+	// paddler's wake reconciliation owns it.
 	Declared bool
 }
 
@@ -289,7 +289,7 @@ type OrchTriggerFire struct {
 	// Escalated means the hourly budget was spent: nothing was sent and the
 	// trigger is now escalated.
 	Escalated bool
-	// InboxGone means the wake target identity is missing or archived.
+	// InboxGone means the wake target paddler is missing or archived.
 	InboxGone bool
 }
 
@@ -297,7 +297,7 @@ type OrchTriggerFire struct {
 // in one transaction: it checks the budget (fires after budgetSince), records
 // the fire, and admits the inbox item inbox builds, if any. It returns nil
 // when the trigger is not active or has nothing pending.
-func (s *Store) FireOrchestrationTrigger(id string, now int64, maxSummaries int, budgetSince int64, inbox func(*OrchTriggerFire) *IdentityInboxItem) (*OrchTriggerFire, error) {
+func (s *Store) FireOrchestrationTrigger(id string, now int64, maxSummaries int, budgetSince int64, inbox func(*OrchTriggerFire) *PaddlerInboxItem) (*OrchTriggerFire, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -373,8 +373,8 @@ func (s *Store) FireOrchestrationTrigger(id string, now int64, maxSummaries int,
 	}
 	if inbox != nil {
 		if item := inbox(fire); item != nil {
-			switch err := identityInboxOpen(tx, item.Slug); {
-			case errors.Is(err, ErrIdentityInboxGone):
+			switch err := paddlerInboxOpen(tx, item.Slug); {
+			case errors.Is(err, ErrPaddlerInboxGone):
 				fire.InboxGone = true
 			case err != nil:
 				return nil, err
@@ -383,7 +383,7 @@ func (s *Store) FireOrchestrationTrigger(id string, now int64, maxSummaries int,
 				if inserted, err := insertOrchestrationEvent(tx, item.Kind, item.ID, item.Payload, admitted); err != nil {
 					return nil, err
 				} else if inserted {
-					if err := insertIdentityInboxRow(tx, item.Kind, item.ID, item.Slug, admitted); err != nil {
+					if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, admitted); err != nil {
 						return nil, err
 					}
 				}
@@ -402,12 +402,12 @@ type OrchTriggerMatch struct {
 }
 
 // OrchIntentMatch fires an intent: inject queues Note for the intent's
-// identity; wake admits Inbox, whose ID the journal suffixes with
+// paddler; wake admits Inbox, whose ID the journal suffixes with
 // ":<fire number>".
 type OrchIntentMatch struct {
 	IntentID string
 	Note     string
-	Inbox    *IdentityInboxItem
+	Inbox    *PaddlerInboxItem
 }
 
 // OrchJournal is one published event and everything it is delivered to.
@@ -415,12 +415,12 @@ type OrchJournal struct {
 	Kind, ID, Payload string
 	Triggers          []OrchTriggerMatch
 	Intents           []OrchIntentMatch
-	// Inbox lists identities that receive the event itself as an inbox item.
+	// Inbox lists paddlers that receive the event itself as an inbox item.
 	Inbox []string
 	// FireTimer, when set, is the armed timer this event fires; the event is
 	// dropped if the timer is no longer armed.
 	FireTimer string
-	// NoteLimit caps the injected notes kept per identity (oldest dropped).
+	// NoteLimit caps the injected notes kept per paddler (oldest dropped).
 	NoteLimit int
 	// At is when the event happened (Unix ms): it opens debounce windows and
 	// drives intent cooldowns and expiry. Zero means now.
@@ -461,13 +461,13 @@ func (s *Store) JournalOrchestrationEvent(j OrchJournal) (OrchJournalResult, err
 		}
 	}
 	for _, slug := range j.Inbox {
-		switch err := identityInboxOpen(tx, slug); {
-		case errors.Is(err, ErrIdentityInboxGone):
+		switch err := paddlerInboxOpen(tx, slug); {
+		case errors.Is(err, ErrPaddlerInboxGone):
 			continue
 		case err != nil:
 			return result, err
 		}
-		if err := insertIdentityInboxRow(tx, j.Kind, j.ID, slug, now); err != nil {
+		if err := insertPaddlerInboxRow(tx, j.Kind, j.ID, slug, now); err != nil {
 			return result, err
 		}
 		result.Admitted++
@@ -486,7 +486,7 @@ ON CONFLICT DO NOTHING`, m.TriggerID, j.Kind, j.ID, m.Summary, m.Chain, m.Sessio
 	status = CASE WHEN fires + 1 >= maxFires THEN 'done' ELSE 'fired' END,
 	finishedAt = CASE WHEN fires + 1 >= maxFires THEN ? ELSE finishedAt END
 WHERE id = ? AND expiresAt > ? AND (status = 'armed' OR (status = 'fired' AND lastFiredAt + cooldownSec * 1000 <= ?))
-	AND EXISTS (SELECT 1 FROM identities WHERE slug = orchestration_intents.slug AND status != 'archived')
+	AND EXISTS (SELECT 1 FROM paddlers WHERE slug = orchestration_intents.slug AND status != 'archived')
 RETURNING slug, fires`, at, at, m.IntentID, at, at).Scan(&slug, &fires)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
@@ -514,7 +514,7 @@ RETURNING slug, fires`, at, at, m.IntentID, at, at).Scan(&slug, &fires)
 			if inserted, err := insertOrchestrationEvent(tx, item.Kind, item.ID, item.Payload, now); err != nil {
 				return result, err
 			} else if inserted {
-				if err := insertIdentityInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
+				if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
 					return result, err
 				}
 				result.Admitted++
@@ -528,7 +528,7 @@ RETURNING slug, fires`, at, at, m.IntentID, at, at).Scan(&slug, &fires)
 	return result, nil
 }
 
-// OrchTimer is a follow-up an identity set for itself.
+// OrchTimer is a follow-up a paddler set for itself.
 type OrchTimer struct {
 	ID         string
 	Slug       string
@@ -557,7 +557,7 @@ func scanOrchTimers(rows *sql.Rows, err error) ([]OrchTimer, error) {
 	return out, rows.Err()
 }
 
-// AddOrchestrationTimer arms a timer unless its identity already has
+// AddOrchestrationTimer arms a timer unless its paddler already has
 // maxArmed armed timers.
 func (s *Store) AddOrchestrationTimer(t OrchTimer, maxArmed int) error {
 	tx, err := s.db.Begin()
@@ -583,7 +583,7 @@ func (s *Store) AddOrchestrationTimer(t OrchTimer, maxArmed int) error {
 }
 
 // OrchestrationTimers lists armed timers and those that finished after
-// since, soonest first. slug "" lists every identity's.
+// since, soonest first. slug "" lists every paddler's.
 func (s *Store) OrchestrationTimers(slug string, since int64) ([]OrchTimer, error) {
 	return scanOrchTimers(s.db.Query(`SELECT `+orchTimerColumns+` FROM orchestration_timers
 WHERE (? = '' OR slug = ?) AND (status = 'armed' OR finishedAt > ?) ORDER BY fireAt, id`, slug, slug, since))
@@ -597,25 +597,25 @@ WHERE id = ? AND status = 'armed' AND (? = '' OR slug = ?)`, now, id, slug, slug
 	return affected(res, err)
 }
 
-// DueOrchestrationTimers returns armed timers due at now whose identity is
-// active; a paused identity's timers hold. Timers of archived or removed
-// identities are cancelled.
+// DueOrchestrationTimers returns armed timers due at now whose paddler is
+// active; a paused paddler's timers hold. Timers of archived or removed
+// paddlers are cancelled.
 func (s *Store) DueOrchestrationTimers(now int64) ([]OrchTimer, error) {
 	if _, err := s.db.Exec(`UPDATE orchestration_timers SET status = 'cancelled', finishedAt = ?
-WHERE status = 'armed' AND NOT EXISTS (SELECT 1 FROM identities WHERE slug = orchestration_timers.slug AND status != 'archived')`, now); err != nil {
+WHERE status = 'armed' AND NOT EXISTS (SELECT 1 FROM paddlers WHERE slug = orchestration_timers.slug AND status != 'archived')`, now); err != nil {
 		return nil, err
 	}
 	return scanOrchTimers(s.db.Query(`SELECT `+orchTimerColumns+` FROM orchestration_timers AS t
-WHERE status = 'armed' AND fireAt <= ? AND EXISTS (SELECT 1 FROM identities WHERE slug = t.slug AND status = 'active')
+WHERE status = 'armed' AND fireAt <= ? AND EXISTS (SELECT 1 FROM paddlers WHERE slug = t.slug AND status = 'active')
 ORDER BY fireAt, id`, now))
 }
 
-// NextOrchestrationTimerAt is when the next armed timer of an active identity
+// NextOrchestrationTimerAt is when the next armed timer of an active paddler
 // is due, or 0.
 func (s *Store) NextOrchestrationTimerAt() (int64, error) {
 	var at sql.NullInt64
 	err := s.db.QueryRow(`SELECT MIN(fireAt) FROM orchestration_timers AS t
-WHERE status = 'armed' AND EXISTS (SELECT 1 FROM identities WHERE slug = t.slug AND status = 'active')`).Scan(&at)
+WHERE status = 'armed' AND EXISTS (SELECT 1 FROM paddlers WHERE slug = t.slug AND status = 'active')`).Scan(&at)
 	return at.Int64, err
 }
 
@@ -654,7 +654,7 @@ func scanOrchIntents(rows *sql.Rows, err error) ([]OrchIntent, error) {
 	return out, rows.Err()
 }
 
-// AddOrchestrationIntent arms an intent unless its identity already has
+// AddOrchestrationIntent arms an intent unless its paddler already has
 // maxLive armed or cooling-down intents.
 func (s *Store) AddOrchestrationIntent(i OrchIntent, maxLive int) error {
 	tx, err := s.db.Begin()
@@ -680,18 +680,18 @@ VALUES (?, ?, ?, ?, ?, 'armed', ?, ?, ?, ?)`, i.ID, i.Slug, i.Description, i.Mat
 }
 
 // OrchestrationIntents lists armed and cooling-down intents plus those that
-// finished after since. slug "" lists every identity's.
+// finished after since. slug "" lists every paddler's.
 func (s *Store) OrchestrationIntents(slug string, since int64) ([]OrchIntent, error) {
 	return scanOrchIntents(s.db.Query(`SELECT `+orchIntentColumns+` FROM orchestration_intents
 WHERE (? = '' OR slug = ?) AND (status IN ('armed', 'fired') OR finishedAt > ?) ORDER BY createdAt, id`, slug, slug, since))
 }
 
 // LiveOrchestrationIntents returns intents that may fire at now: armed, or
-// fired with the cooldown over, unexpired, of an identity not archived.
+// fired with the cooldown over, unexpired, of a paddler not archived.
 func (s *Store) LiveOrchestrationIntents(now int64) ([]OrchIntent, error) {
 	return scanOrchIntents(s.db.Query(`SELECT `+orchIntentColumns+` FROM orchestration_intents AS i
 WHERE expiresAt > ? AND (status = 'armed' OR (status = 'fired' AND lastFiredAt + cooldownSec * 1000 <= ?))
-	AND EXISTS (SELECT 1 FROM identities WHERE slug = i.slug AND status != 'archived')
+	AND EXISTS (SELECT 1 FROM paddlers WHERE slug = i.slug AND status != 'archived')
 ORDER BY createdAt, id`, now, now))
 }
 
@@ -705,12 +705,12 @@ WHERE id = ? AND status IN ('armed', 'fired') AND (? = '' OR slug = ?)`, now, id
 
 // SweepOrchestrationIntents applies time-driven transitions at now: expiry,
 // re-arming after a cooldown, and cancellation for archived or removed
-// identities. It returns how many intents changed.
+// paddlers. It returns how many intents changed.
 func (s *Store) SweepOrchestrationIntents(now int64) (int64, error) {
 	var total int64
 	for _, statement := range []string{
 		`UPDATE orchestration_intents SET status = 'cancelled', finishedAt = ?1
-WHERE status IN ('armed', 'fired') AND NOT EXISTS (SELECT 1 FROM identities WHERE slug = orchestration_intents.slug AND status != 'archived')`,
+WHERE status IN ('armed', 'fired') AND NOT EXISTS (SELECT 1 FROM paddlers WHERE slug = orchestration_intents.slug AND status != 'archived')`,
 		`UPDATE orchestration_intents SET status = 'expired', finishedAt = ?1 WHERE status IN ('armed', 'fired') AND expiresAt <= ?1`,
 		`UPDATE orchestration_intents SET status = 'armed' WHERE status = 'fired' AND lastFiredAt + cooldownSec * 1000 <= ?1`,
 	} {
@@ -739,14 +739,14 @@ func (s *Store) NextOrchestrationIntentChange() (int64, error) {
 	return at.Int64, err
 }
 
-// OrchNote is a pending intent note for an identity's next prompt.
+// OrchNote is a pending intent note for a paddler's next prompt.
 type OrchNote struct {
 	IntentID  string
 	Text      string
 	CreatedAt int64
 }
 
-// TakeOrchestrationNotes removes and returns an identity's pending notes,
+// TakeOrchestrationNotes removes and returns a paddler's pending notes,
 // oldest first.
 func (s *Store) TakeOrchestrationNotes(slug string) ([]OrchNote, error) {
 	rows, err := s.db.Query(`DELETE FROM orchestration_intent_notes WHERE slug = ? RETURNING seq, intentId, text, createdAt`, slug)
@@ -782,7 +782,7 @@ func (s *Store) TakeOrchestrationNotes(slug string) ([]OrchNote, error) {
 	return out, nil
 }
 
-// OrchSchedule is a recurring wake declared in an identity's identity.md.
+// OrchSchedule is a recurring wake declared in a paddler's paddler.md.
 // NextAt is the next due time (Unix ms); LastAt the last fire, or 0.
 type OrchSchedule struct {
 	Slug     string
@@ -812,12 +812,12 @@ func scanOrchSchedules(rows *sql.Rows, err error) ([]OrchSchedule, error) {
 	return out, rows.Err()
 }
 
-// ReplaceDeclaredWake makes an identity's declared triggers and schedules
+// ReplaceDeclaredWake makes a paddler's declared triggers and schedules
 // exactly the given ones, in one transaction. Triggers are keyed by ID: an
 // existing one keeps its status and fire history and takes the new spec; a
 // new one starts active. Schedules are keyed by name: one whose cron and
 // timezone are unchanged keeps its NextAt. Declared triggers and schedules
-// not listed are removed. Triggers the identity proposed are left alone.
+// not listed are removed. Triggers the paddler proposed are left alone.
 func (s *Store) ReplaceDeclaredWake(slug string, triggers []OrchTrigger, schedules []OrchSchedule) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -865,26 +865,26 @@ ON CONFLICT(slug, name) DO UPDATE SET note = excluded.note,
 }
 
 // OrchestrationSchedules lists declared schedules soonest first; slug ""
-// lists every identity's.
+// lists every paddler's.
 func (s *Store) OrchestrationSchedules(slug string) ([]OrchSchedule, error) {
 	return scanOrchSchedules(s.db.Query(`SELECT `+orchScheduleColumns+` FROM orchestration_schedules
 WHERE ? = '' OR slug = ? ORDER BY nextAt, slug, name`, slug, slug))
 }
 
-// DueOrchestrationSchedules returns schedules due at now whose identity is
-// active; a paused identity's schedules hold.
+// DueOrchestrationSchedules returns schedules due at now whose paddler is
+// active; a paused paddler's schedules hold.
 func (s *Store) DueOrchestrationSchedules(now int64) ([]OrchSchedule, error) {
 	return scanOrchSchedules(s.db.Query(`SELECT `+orchScheduleColumns+` FROM orchestration_schedules AS sc
-WHERE nextAt <= ? AND EXISTS (SELECT 1 FROM identities WHERE slug = sc.slug AND status = 'active')
+WHERE nextAt <= ? AND EXISTS (SELECT 1 FROM paddlers WHERE slug = sc.slug AND status = 'active')
 ORDER BY nextAt, slug, name`, now))
 }
 
 // NextOrchestrationScheduleAt is when the next schedule of an active
-// identity is due, or 0.
+// paddler is due, or 0.
 func (s *Store) NextOrchestrationScheduleAt() (int64, error) {
 	var at sql.NullInt64
 	err := s.db.QueryRow(`SELECT MIN(nextAt) FROM orchestration_schedules AS sc
-WHERE EXISTS (SELECT 1 FROM identities WHERE slug = sc.slug AND status = 'active')`).Scan(&at)
+WHERE EXISTS (SELECT 1 FROM paddlers WHERE slug = sc.slug AND status = 'active')`).Scan(&at)
 	return at.Int64, err
 }
 
@@ -897,7 +897,7 @@ func (s *Store) AdvanceOrchestrationSchedule(slug, name string, due, firedAt, ne
 }
 
 // pruneOrchestration drops fire history, finished timers and intents older
-// than before, and notes no live identity can receive.
+// than before, and notes no live paddler can receive.
 func pruneOrchestration(tx *sql.Tx, before int64) error {
 	for _, statement := range []string{
 		`DELETE FROM orchestration_trigger_fires WHERE at < ?1`,
@@ -908,7 +908,7 @@ func pruneOrchestration(tx *sql.Tx, before int64) error {
 			return err
 		}
 	}
-	_, err := tx.Exec(`DELETE FROM orchestration_intent_notes WHERE NOT EXISTS (SELECT 1 FROM identities WHERE slug = orchestration_intent_notes.slug AND status != 'archived')`)
+	_, err := tx.Exec(`DELETE FROM orchestration_intent_notes WHERE NOT EXISTS (SELECT 1 FROM paddlers WHERE slug = orchestration_intent_notes.slug AND status != 'archived')`)
 	return err
 }
 

@@ -1141,7 +1141,7 @@ func TestIdenticalToolUpdatesAreDropped(t *testing.T) {
 }
 
 func TestSystemPromptAppendIsSentOnEverySessionStart(t *testing.T) {
-	const appended = "## Identity: release-manager\n\nKeep the changelog."
+	const appended = "## Paddler: release-manager\n\nKeep the changelog."
 	for _, tc := range []struct {
 		name, resumeID string
 		fork           *ForkPoint

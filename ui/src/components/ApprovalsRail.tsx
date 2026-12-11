@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import { useStore, allApprovals, allBlockedBrowsers, allBrowserInstanceRequests, allIdentityProposals, allSecretRequests, allTakeovers, allTurnNotifications, isLocalHost, notificationsSummary, NOTIFICATION_UI_PREFIX, proposedTriggers } from '../store';
+import { useStore, allApprovals, allBlockedBrowsers, allBrowserInstanceRequests, allPaddlerProposals, allSecretRequests, allTakeovers, allTurnNotifications, isLocalHost, notificationsSummary, NOTIFICATION_UI_PREFIX, proposedTriggers } from '../store';
 import type { BrowserInstanceRequest, NotifSeverity } from '../store';
 import type { BrowserSnapshot } from '../wire';
 import type { SecretRequest } from '../store';
 import { storedToken } from '../ws/client';
 import { PermissionRequestDetails } from './PermissionRequest';
 import { usePresence } from '../transitions';
-import { frontmatterName, hostLabel } from '../identities';
+import { frontmatterName, hostLabel } from '../paddlers';
 import { triggerSummary } from '../orchestration';
 
 // Green / yellow / red, and the dot + card modifier that render it.
@@ -60,9 +60,9 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
   const actOnSystemNotification = useStore((s) => s.actOnSystemNotification);
   const authorizeMcpServer = useStore((s) => s.authorizeMcpServer);
   const runNotificationUiAction = useStore((s) => s.runNotificationUiAction);
-  const identityProposals = useStore(allIdentityProposals);
+  const paddlerProposals = useStore(allPaddlerProposals);
   const hosts = useStore((s) => s.hosts);
-  const openIdentityModal = useStore((s) => s.openIdentityModal);
+  const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const triggerProposals = useStore(proposedTriggers);
   const openTriggerProposal = useStore((s) => s.openTriggerProposal);
 
@@ -117,7 +117,7 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
                 // daemon, which this browser may not reach.
                 const mcpAuthorize = action.id === 'authorize' && notification.id.startsWith(MCP_AUTH_PREFIX);
                 const remoteMcpAuthorize = mcpAuthorize && !!notification.hostId;
-                // Focus buttons (ui:focus-session:<id>, ui:open-identity:<slug>,
+                // Focus buttons (ui:focus-session:<id>, ui:open-paddler:<slug>,
                 // ui:open-triggers, ui:open-adapters) run in the browser and are
                 // never sent to the daemon.
                 const uiAction = action.id.startsWith(NOTIFICATION_UI_PREFIX);
@@ -156,15 +156,15 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
           {systemActionError?.id === notification.id && <div className="notification-message notification-error">{systemActionError.message}</div>}
         </div>
       ))}
-      {identityProposals.map(({ hostId, proposal }) => (
-        <div key={`${hostId}/${proposal.id}`} className="appr notification identity-proposal sev-attention">
+      {paddlerProposals.map(({ hostId, proposal }) => (
+        <div key={`${hostId}/${proposal.id}`} className="appr notification paddler-proposal sev-attention">
           <div className="who">
-            <span className="dot blocked" /> Identity proposal: {frontmatterName(proposal.identityMd) ?? proposal.slug} from {proposal.proposerName || proposal.proposerSessionId}
+            <span className="dot blocked" /> Paddler proposal: {frontmatterName(proposal.paddlerMd) ?? proposal.slug} from {proposal.proposerName || proposal.proposerSessionId}
             {!isLocalHost(hostId) && <span className="notification-host-badge">{hostLabel(hosts, hostId)}</span>}
           </div>
-          <div className="what">{proposal.promote ? 'Promote this session to a standing identity' : 'New standing identity'}</div>
+          <div className="what">{proposal.promote ? 'Promote this session to a standing paddler' : 'New standing paddler'}</div>
           <div className="acts">
-            <button className="btn-approve" onClick={() => openIdentityModal('identity-proposal', { hostId, proposalId: proposal.id })}>Review</button>
+            <button className="btn-approve" onClick={() => openPaddlerModal('paddler-proposal', { hostId, proposalId: proposal.id })}>Review</button>
           </div>
         </div>
       ))}
@@ -284,7 +284,7 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
       {browserRequests.map(({ sessionId, request }) => (
         <BrowserRequestCard key={request.requestId} sessionId={sessionId} request={request} agentName={agents[sessionId]?.name ?? sessionId} />
       ))}
-      {items.length === 0 && takeovers.length === 0 && blockedBrowsers.length === 0 && secretRequests.length === 0 && browserRequests.length === 0 && notifications.length === 0 && systemNotifications.length === 0 && identityProposals.length === 0 && triggerProposals.length === 0 ? (
+      {items.length === 0 && takeovers.length === 0 && blockedBrowsers.length === 0 && secretRequests.length === 0 && browserRequests.length === 0 && notifications.length === 0 && systemNotifications.length === 0 && paddlerProposals.length === 0 && triggerProposals.length === 0 ? (
         <div className="empty">No notifications. Completed session turns and requests for attention appear here.</div>
       ) : (
         items.map(({ sessionId, approval }) => {

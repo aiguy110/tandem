@@ -15,14 +15,14 @@ import (
 )
 
 const (
-	// maxNotes is how many injected notes an identity keeps.
+	// maxNotes is how many injected notes a paddler keeps.
 	maxNotes = 10
 	// maxNoteLen bounds one injected note.
 	maxNoteLen  = 500
 	quietFooter = "Reply " + session.QuietReply + " if nothing needs doing."
 )
 
-var errBeforeTurn = errors.New("identity inbox turn could not start")
+var errBeforeTurn = errors.New("paddler inbox turn could not start")
 
 // HandlesInboxKind reports whether ConsumeInboxItem presents this kind.
 func HandlesInboxKind(kind string) bool {
@@ -33,19 +33,19 @@ func HandlesInboxKind(kind string) bool {
 	return false
 }
 
-// ConsumeInboxItem presents a non-message inbox item to the identity's
+// ConsumeInboxItem presents a non-message inbox item to the paddler's
 // primary as one prompt. A turn whose final reply is exactly NO_REPLY is
 // quiet. Only failures known to precede the turn are retried.
-func (s *Service) ConsumeInboxItem(ctx context.Context, item store.IdentityInboxItem) (bool, error) {
+func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxItem) (bool, error) {
 	text, chain, err := inboxPrompt(item)
 	if err != nil {
-		slog.Warn("identity inbox item unreadable", "event_id", item.ID, "kind", item.Kind, "identity", item.Slug, "error", err)
+		slog.Warn("paddler inbox item unreadable", "event_id", item.ID, "kind", item.Kind, "paddler", item.Slug, "error", err)
 		return false, err
 	}
-	if claimed, err := s.opts.Store.IdentityInboxClaimed(item); err != nil || !claimed || ctx.Err() != nil {
+	if claimed, err := s.opts.Store.PaddlerInboxClaimed(item); err != nil || !claimed || ctx.Err() != nil {
 		return true, errBeforeTurn
 	}
-	sess, err := s.opts.Identities.WakePrimary(ctx, item.Slug)
+	sess, err := s.opts.Paddlers.WakePrimary(ctx, item.Slug)
 	if err != nil || sess == nil {
 		return true, errBeforeTurn
 	}
@@ -57,27 +57,27 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.IdentityInbox
 	if err != nil {
 		return true, errBeforeTurn
 	}
-	slog.Info("identity inbox item queued as a prompt", "event_id", item.ID, "kind", item.Kind, "identity", item.Slug, "session_id", sess.ID, "prompt_id", receipt.ID)
+	slog.Info("paddler inbox item queued as a prompt", "event_id", item.ID, "kind", item.Kind, "paddler", item.Slug, "session_id", sess.ID, "prompt_id", receipt.ID)
 	if _, err := receipt.Wait(ctx); err != nil {
 		if errors.Is(err, errBeforeTurn) || ctx.Err() != nil {
 			return true, errBeforeTurn
 		}
-		return false, errors.New("identity inbox prompt did not complete")
+		return false, errors.New("paddler inbox prompt did not complete")
 	}
 	return false, nil
 }
 
-func (s *Service) startInboxTurn(ctx context.Context, item store.IdentityInboxItem, sess *session.Session, promptID string, chain []string) error {
+func (s *Service) startInboxTurn(ctx context.Context, item store.PaddlerInboxItem, sess *session.Session, promptID string, chain []string) error {
 	// The claim can be superseded while the primary wakes or another prompt
 	// runs ahead. Never present it to a rotated or paused primary.
 	canStart := func() bool {
 		if ctx.Err() != nil || sess.ControlMode() != "transcript" {
 			return false
 		}
-		if current, ok := s.opts.Identities.IdentityOfPrimary(sess.ID); !ok || current != item.Slug {
+		if current, ok := s.opts.Paddlers.PaddlerOfPrimary(sess.ID); !ok || current != item.Slug {
 			return false
 		}
-		claimed, err := s.opts.Store.IdentityInboxClaimed(item)
+		claimed, err := s.opts.Store.PaddlerInboxClaimed(item)
 		return err == nil && claimed
 	}
 	if !canStart() {
@@ -104,7 +104,7 @@ func promptEvent(text string, blocks []agentadapter.PromptBlock, marker map[stri
 
 // inboxPrompt renders an item as a short header naming its kind and source,
 // its event summaries, any instructions, and the quiet footer.
-func inboxPrompt(item store.IdentityInboxItem) (string, []string, error) {
+func inboxPrompt(item store.PaddlerInboxItem) (string, []string, error) {
 	var b strings.Builder
 	var chain []string
 	switch item.Kind {
@@ -130,7 +130,7 @@ func inboxPrompt(item store.IdentityInboxItem) (string, []string, error) {
 		}
 		if item.Kind == KindTimerFired {
 			if name, ok := strings.CutPrefix(ev.Fields["timerId"], schedulePrefix); ok {
-				fmt.Fprintf(&b, "[Tandem timer_fired — your identity.md wake schedule %s is due.]\nNote: %s\n", quote(name), ev.Text)
+				fmt.Fprintf(&b, "[Tandem timer_fired — your paddler.md wake schedule %s is due.]\nNote: %s\n", quote(name), ev.Text)
 			} else {
 				fmt.Fprintf(&b, "[Tandem timer_fired — a timer you set is due.]\nNote: %s\n", ev.Text)
 			}
@@ -153,10 +153,10 @@ func intentNote(description, summary string) string {
 	return clip("Standing intent "+quote(oneLine(description))+" matched: "+summary, maxNoteLen)
 }
 
-// promptNotes hands an identity primary its pending injected notes, consuming
+// promptNotes hands a paddler primary its pending injected notes, consuming
 // them. It runs on the session's prompt-queue goroutine before every prompt.
 func (s *Service) promptNotes(sess *session.Session) string {
-	slug, err := s.opts.Store.IdentitySlugForPrimary(sess.ID)
+	slug, err := s.opts.Store.PaddlerSlugForPrimary(sess.ID)
 	if err != nil {
 		slog.Warn("intent note lookup failed", "session_id", sess.ID, "error", err)
 		return ""
@@ -166,7 +166,7 @@ func (s *Service) promptNotes(sess *session.Session) string {
 	}
 	notes, err := s.opts.Store.TakeOrchestrationNotes(slug)
 	if err != nil {
-		slog.Warn("intent notes not taken", "session_id", sess.ID, "identity", slug, "error", err)
+		slog.Warn("intent notes not taken", "session_id", sess.ID, "paddler", slug, "error", err)
 		return ""
 	}
 	if len(notes) == 0 {
@@ -182,6 +182,6 @@ func (s *Service) promptNotes(sess *session.Session) string {
 	b.WriteString("[End of intent notes. The message follows.]\n\n")
 	payload, _ := json.Marshal(map[string]any{"kind": "intent_notes", "count": len(notes), "intentIds": ids})
 	sess.PushEvent(eventlog.Event{Kind: "intent_notes", Payload: payload})
-	slog.Info("intent notes sent with prompt", "session_id", sess.ID, "identity", slug, "count", len(notes))
+	slog.Info("intent notes sent with prompt", "session_id", sess.ID, "paddler", slug, "count", len(notes))
 	return b.String()
 }

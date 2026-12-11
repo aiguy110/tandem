@@ -107,7 +107,7 @@ type Service struct {
 	linked   map[string][]LinkPeer
 
 	idsMu sync.RWMutex
-	ids   Identities
+	ids   Paddlers
 
 	inboxWake func()
 	// accepted observes every ordinary message this host accepted (see
@@ -298,12 +298,12 @@ func newID(prefix string) string {
 	return prefix + hex.EncodeToString(b[:])
 }
 
-// addressOf is the Address a local session sends as: its identity's endpoint
-// when it is the live primary of one (so links held by the identity, and
+// addressOf is the Address a local session sends as: its paddler's endpoint
+// when it is the live primary of one (so links held by the paddler, and
 // answers to its asks, outlive the session), else the session itself.
 func (s *Service) addressOf(sess *session.Session) Address {
-	if slug, ok := s.identityOfPrimary(sess.ID); ok {
-		return s.identityAddress(slug)
+	if slug, ok := s.paddlerOfPrimary(sess.ID); ok {
+		return s.paddlerAddress(slug)
 	}
 	return Address{Host: s.selfID(), Agent: sess.ID, Name: sess.DisplayName()}
 }
@@ -343,7 +343,7 @@ func (s *Service) SetPaused(paused bool) error {
 }
 
 // SummaryState returns a session's open outbound asks and the number of
-// inbound asks it has not answered, including its identity's when it is a
+// inbound asks it has not answered, including its paddler's when it is a
 // live primary.
 func (s *Service) SummaryState(sessionID string) ([]WaitingOn, int) {
 	ids := s.endpointIDs(sessionID)
@@ -368,7 +368,7 @@ func (s *Service) Unlisted(sessionID string) bool {
 }
 
 // LinkedFrom returns the senders linked to a session (its inbound links, and
-// its identity's when it is a live primary). Agent summaries carry them so
+// its paddler's when it is a live primary). Agent summaries carry them so
 // browsers can draw link groups.
 func (s *Service) LinkedFrom(sessionID string) []LinkPeer {
 	ids := s.endpointIDs(sessionID)
@@ -448,8 +448,8 @@ func (s *Service) linksChanged(sessionID string) {
 func (s *Service) notifyLinksChanged(sessionID string) {
 	if s.opts.OnLinksChanged != nil {
 		s.opts.OnLinksChanged(sessionID)
-		if slug, ok := identitySlug(sessionID); ok {
-			if e, ok := s.identityEndpoint(slug); ok && e.PrimarySession != "" {
+		if slug, ok := paddlerSlug(sessionID); ok {
+			if e, ok := s.paddlerEndpoint(slug); ok && e.PrimarySession != "" {
 				s.opts.OnLinksChanged(e.PrimarySession)
 			}
 		}

@@ -41,8 +41,8 @@ type Service struct {
 	Now            func() time.Time
 	Token          string
 	// Reported receives every finished run (orchestration's
-	// script_reported). A wake profile written as identity:<slug> is
-	// delivered through it to that identity's inbox instead of spawning a
+	// script_reported). A wake profile written as paddler:<slug> is
+	// delivered through it to that paddler's inbox instead of spawning a
 	// profile session.
 	Reported func(context.Context, ScriptReport) error
 }
@@ -57,12 +57,16 @@ type ScriptReport struct {
 	Wake string
 	// Context is the report() context JSON.
 	Context string
-	// Handoff is the wake prompt plus run metadata, for an identity wake.
+	// Handoff is the wake prompt plus run metadata, for a paddler wake.
 	Handoff string
 }
 
-// identityWakePrefix marks a wake profile that names a standing identity.
-const identityWakePrefix = "identity:"
+// paddlerWakePrefix marks a wake profile that names a standing paddler.
+const paddlerWakePrefix = "paddler:"
+
+// legacyPaddlerWakePrefix is paddlerWakePrefix before v0.47.0, when paddlers
+// were called identities.
+const legacyPaddlerWakePrefix = "identity:"
 
 type RunRequest struct {
 	SessionID    string   `json:"agentId"`
@@ -372,15 +376,18 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	} else {
 		run.Outcome = "succeeded_quiet"
 	}
+	if slug, ok := strings.CutPrefix(profile, legacyPaddlerWakePrefix); ok {
+		profile = paddlerWakePrefix + slug
+	}
 	run.Reason = reason
 	if err := s.Store.SaveAutomationRun(run); err != nil {
 		return InvocationResult{}, err
 	}
 	result.Status = run.Outcome
-	if strings.HasPrefix(profile, identityWakePrefix) {
-		// The identity's primary takes the run from its inbox; a browser
+	if strings.HasPrefix(profile, paddlerWakePrefix) {
+		// The paddler's primary takes the run from its inbox; a browser
 		// clone is not handed over.
-		if err := s.wakeIdentity(ctx, repo, run, manifest, profile, reason, process.Report); err != nil {
+		if err := s.wakePaddler(ctx, repo, run, manifest, profile, reason, process.Report); err != nil {
 			return result, err
 		}
 		result.AgentProfile = profile
@@ -466,16 +473,16 @@ func (s *Service) report(ctx context.Context, repo repository, run storepkg.Auto
 	}
 }
 
-// wakeIdentity queues the run in a standing identity's inbox instead of
+// wakePaddler queues the run in a standing paddler's inbox instead of
 // spawning a session, and records the wakeup as queued or failed.
-func (s *Service) wakeIdentity(ctx context.Context, repo repository, run storepkg.AutomationRun, manifest Manifest, profile, reason string, report *Report) error {
+func (s *Service) wakePaddler(ctx context.Context, repo repository, run storepkg.AutomationRun, manifest Manifest, profile, reason string, report *Report) error {
 	prompt, contextValue, task := handoff(repo, run, manifest, reason, report)
 	wakeup := storepkg.AutomationWakeup{RunID: run.ID, JobID: run.JobID, AgentProfile: profile, Prompt: prompt,
 		Reason: reason, Context: contextValue, Status: "queuing", CreatedAt: s.now().UnixMilli()}
 	if err := s.Store.SaveAutomationWakeup(wakeup); err != nil {
 		return err
 	}
-	err := errors.New("identity wake is unavailable")
+	err := errors.New("paddler wake is unavailable")
 	if s.Reported != nil {
 		r := ScriptReport{RunID: run.ID, Repo: repo.Root, Script: run.ScriptPath, Outcome: run.Outcome, Wake: profile, Handoff: task}
 		if report != nil {
@@ -490,7 +497,7 @@ func (s *Service) wakeIdentity(ctx context.Context, repo repository, run storepk
 	}
 	completed := s.now().UnixMilli()
 	wakeup.CompletedAt = &completed
-	slog.Info("automation run woke an identity", "run_id", run.ID, "script", run.ScriptPath, "profile", profile, "status", wakeup.Status)
+	slog.Info("automation run woke a paddler", "run_id", run.ID, "script", run.ScriptPath, "profile", profile, "status", wakeup.Status)
 	if saveErr := s.Store.SaveAutomationWakeup(wakeup); saveErr != nil && err == nil {
 		err = saveErr
 	}

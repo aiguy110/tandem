@@ -49,21 +49,21 @@ func TestBuildMCPServersUsesConfiguredNodeAndPerAgentBrokerURL(t *testing.T) {
 	if got[4].Name != ArtifactsMCPName || !reflect.DeepEqual(got[4].Args, []string{"mcp-artifacts"}) || !reflect.DeepEqual(got[4].Env, wantScriptEnv) {
 		t.Fatalf("artifacts declaration = %#v", got[4])
 	}
-	if got[5].Name != "tandem-identities" || !reflect.DeepEqual(got[5].Args, []string{"mcp-identities"}) || !reflect.DeepEqual(got[5].Env, wantEnv[:3]) {
-		t.Fatalf("identities declaration = %#v", got[5])
+	if got[5].Name != "tandem-paddlers" || !reflect.DeepEqual(got[5].Args, []string{"mcp-paddlers"}) || !reflect.DeepEqual(got[5].Env, wantEnv[:3]) {
+		t.Fatalf("paddlers declaration = %#v", got[5])
 	}
 }
 
 func TestBuildMCPServersSkipsMissingPlaywright(t *testing.T) {
 	got := BuildMCPServers(MCPWiring{JSRuntime: "/tools/node", PlaywrightCLI: "/missing/cli.js", TandemExecutable: "/bin/tandem", BrowserEnabled: true}, "one", "/repo")
-	if len(got) != 5 || got[0].Name != "tandem-control" || got[1].Name != "tandem-scripts" || got[2].Name != "tandem-messages" || got[3].Name != ArtifactsMCPName || got[4].Name != "tandem-identities" {
+	if len(got) != 5 || got[0].Name != "tandem-control" || got[1].Name != "tandem-scripts" || got[2].Name != "tandem-messages" || got[3].Name != ArtifactsMCPName || got[4].Name != "tandem-paddlers" {
 		t.Fatalf("servers = %#v", got)
 	}
 }
 
 func TestBuildMCPServersIncludesScriptsAndMessagesWhenBrowserMCPDisabled(t *testing.T) {
 	got := BuildMCPServers(MCPWiring{TandemExecutable: "/bin/tandem"}, "one", "/repo")
-	if len(got) != 5 || got[0].Name != "tandem-control" || got[1].Name != "tandem-scripts" || got[2].Name != "tandem-messages" || got[3].Name != ArtifactsMCPName || got[4].Name != "tandem-identities" {
+	if len(got) != 5 || got[0].Name != "tandem-control" || got[1].Name != "tandem-scripts" || got[2].Name != "tandem-messages" || got[3].Name != ArtifactsMCPName || got[4].Name != "tandem-paddlers" {
 		t.Fatalf("servers = %#v", got)
 	}
 }

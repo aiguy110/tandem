@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS orchestration_events (
         PRIMARY KEY (kind, id)
       );
 CREATE INDEX IF NOT EXISTS orchestration_events_age ON orchestration_events(createdAt);
-CREATE TABLE IF NOT EXISTS orchestration_identity_inbox (
+CREATE TABLE IF NOT EXISTS orchestration_paddler_inbox (
         seq        INTEGER PRIMARY KEY,
         kind       TEXT NOT NULL,
         eventId    TEXT NOT NULL,
@@ -29,19 +29,19 @@ CREATE TABLE IF NOT EXISTS orchestration_identity_inbox (
         UNIQUE (kind, eventId, slug),
         FOREIGN KEY (kind, eventId) REFERENCES orchestration_events(kind, id)
       );
-CREATE INDEX IF NOT EXISTS orchestration_inbox_pending ON orchestration_identity_inbox(slug, seq) WHERE state = 'pending';
-CREATE UNIQUE INDEX IF NOT EXISTS orchestration_inbox_claimed ON orchestration_identity_inbox(slug) WHERE claimed = 1;
-CREATE INDEX IF NOT EXISTS orchestration_inbox_finished ON orchestration_identity_inbox(finishedAt) WHERE claimed = 0 AND finishedAt IS NOT NULL;
+CREATE INDEX IF NOT EXISTS orchestration_inbox_pending ON orchestration_paddler_inbox(slug, seq) WHERE state = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS orchestration_inbox_claimed ON orchestration_paddler_inbox(slug) WHERE claimed = 1;
+CREATE INDEX IF NOT EXISTS orchestration_inbox_finished ON orchestration_paddler_inbox(finishedAt) WHERE claimed = 0 AND finishedAt IS NOT NULL;
 CREATE INDEX IF NOT EXISTS orchestration_pending_ask ON agent_msg_obligations(messageId) WHERE status = 'pending';
 CREATE TABLE IF NOT EXISTS orchestration_inbox_failures (
-        slug   TEXT PRIMARY KEY REFERENCES identities(slug) ON DELETE CASCADE,
+        slug   TEXT PRIMARY KEY REFERENCES paddlers(slug) ON DELETE CASCADE,
         failed INTEGER NOT NULL
       );
 `
 
-var ErrIdentityInboxGone = errors.New("identity inbox missing or archived")
+var ErrPaddlerInboxGone = errors.New("paddler inbox missing or archived")
 
-type IdentityInboxItem struct {
+type PaddlerInboxItem struct {
 	ID       string
 	Slug     string
 	Kind     string
@@ -49,13 +49,13 @@ type IdentityInboxItem struct {
 	Attempts int
 }
 
-type IdentityInboxSummary struct {
+type PaddlerInboxSummary struct {
 	Pending, Failed int
 }
 
-// AdmitIdentityMessage commits the journal event, destination, inbound receipt
-// and messaging bookkeeping together. Paused identities can receive new work.
-func (s *Store) AdmitIdentityMessage(item IdentityInboxItem, inbound AgentMsgInbound, obligation *AgentMsgObligation, threadID string, hop int, closeRequestID, closeStatus string, closePeer bool) (inserted bool, err error) {
+// AdmitPaddlerMessage commits the journal event, destination, inbound receipt
+// and messaging bookkeeping together. Paused paddlers can receive new work.
+func (s *Store) AdmitPaddlerMessage(item PaddlerInboxItem, inbound AgentMsgInbound, obligation *AgentMsgObligation, threadID string, hop int, closeRequestID, closeStatus string, closePeer bool) (inserted bool, err error) {
 	if item.Kind != "message_received" || item.ID != inbound.ID {
 		return false, errors.New("inbox message event does not match its inbound receipt")
 	}
@@ -64,7 +64,7 @@ func (s *Store) AdmitIdentityMessage(item IdentityInboxItem, inbound AgentMsgInb
 		return false, err
 	}
 	defer tx.Rollback()
-	if err := identityInboxOpen(tx, item.Slug); err != nil {
+	if err := paddlerInboxOpen(tx, item.Slug); err != nil {
 		return false, err
 	}
 	now := s.now().UnixMilli()
@@ -74,7 +74,7 @@ func (s *Store) AdmitIdentityMessage(item IdentityInboxItem, inbound AgentMsgInb
 	if inserted, err := insertOrchestrationEvent(tx, item.Kind, item.ID, item.Payload, now); err != nil || !inserted {
 		return false, err
 	}
-	if err := insertIdentityInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
+	if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
 		return false, err
 	}
 	if obligation != nil {
@@ -106,37 +106,37 @@ WHERE status = 'open' AND session = ? AND toHost = ? AND toAgent = ?`, now, inbo
 	return true, nil
 }
 
-// AdmitIdentityEvent journals a non-message event and queues it in one
-// identity's inbox. Publishing the same (kind, id) twice is a no-op.
-func (s *Store) AdmitIdentityEvent(item IdentityInboxItem) (inserted bool, err error) {
+// AdmitPaddlerEvent journals a non-message event and queues it in one
+// paddler's inbox. Publishing the same (kind, id) twice is a no-op.
+func (s *Store) AdmitPaddlerEvent(item PaddlerInboxItem) (inserted bool, err error) {
 	if item.Kind == "message_received" || item.Kind == "" || item.ID == "" {
-		return false, errors.New("identity events need a non-message kind and an id")
+		return false, errors.New("paddler events need a non-message kind and an id")
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	if err := identityInboxOpen(tx, item.Slug); err != nil {
+	if err := paddlerInboxOpen(tx, item.Slug); err != nil {
 		return false, err
 	}
 	now := s.now().UnixMilli()
 	if inserted, err := insertOrchestrationEvent(tx, item.Kind, item.ID, item.Payload, now); err != nil || !inserted {
 		return false, err
 	}
-	if err := insertIdentityInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
+	if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
 }
 
-// identityInboxOpen reports ErrIdentityInboxGone for a missing or archived
-// identity. Paused identities keep collecting work.
-func identityInboxOpen(tx *sql.Tx, slug string) error {
+// paddlerInboxOpen reports ErrPaddlerInboxGone for a missing or archived
+// paddler. Paused paddlers keep collecting work.
+func paddlerInboxOpen(tx *sql.Tx, slug string) error {
 	var status string
-	err := tx.QueryRow(`SELECT status FROM identities WHERE slug = ?`, slug).Scan(&status)
+	err := tx.QueryRow(`SELECT status FROM paddlers WHERE slug = ?`, slug).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) || status == "archived" {
-		return ErrIdentityInboxGone
+		return ErrPaddlerInboxGone
 	}
 	return err
 }
@@ -151,28 +151,28 @@ ON CONFLICT(kind, id) DO NOTHING`, kind, id, payload, now)
 	return n > 0, err
 }
 
-func insertIdentityInboxRow(tx *sql.Tx, kind, id, slug string, now int64) error {
-	_, err := tx.Exec(`INSERT INTO orchestration_identity_inbox (kind, eventId, slug, readyAt) VALUES (?, ?, ?, ?)`, kind, id, slug, now)
+func insertPaddlerInboxRow(tx *sql.Tx, kind, id, slug string, now int64) error {
+	_, err := tx.Exec(`INSERT INTO orchestration_paddler_inbox (kind, eventId, slug, readyAt) VALUES (?, ?, ?, ?)`, kind, id, slug, now)
 	return err
 }
 
-// ArmIdentityInboxAsk associates an admitted ask with the turn that received
+// ArmPaddlerInboxAsk associates an admitted ask with the turn that received
 // it. Replaying the inbox item may re-arm a still-open obligation.
-func (s *Store) ArmIdentityInboxAsk(requestID, messageID, promptID string) error {
+func (s *Store) ArmPaddlerInboxAsk(requestID, messageID, promptID string) error {
 	_, err := s.db.Exec(`UPDATE agent_msg_obligations SET status = 'open', armedPrompt = ?
 WHERE requestId = ? AND messageId = ? AND status IN ('pending', 'open')`, promptID, requestID, messageID)
 	return err
 }
 
-func (s *Store) IdentityInboxCounts() (map[string]IdentityInboxSummary, error) {
-	rows, err := s.db.Query(`SELECT slug, COUNT(*), 0 FROM orchestration_identity_inbox WHERE state = 'pending' GROUP BY slug
+func (s *Store) PaddlerInboxCounts() (map[string]PaddlerInboxSummary, error) {
+	rows, err := s.db.Query(`SELECT slug, COUNT(*), 0 FROM orchestration_paddler_inbox WHERE state = 'pending' GROUP BY slug
 UNION ALL
 SELECT slug, 0, failed FROM orchestration_inbox_failures`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	counts := make(map[string]IdentityInboxSummary)
+	counts := make(map[string]PaddlerInboxSummary)
 	for rows.Next() {
 		var slug string
 		var pending, failed int
@@ -187,30 +187,30 @@ SELECT slug, 0, failed FROM orchestration_inbox_failures`)
 	return counts, rows.Err()
 }
 
-// IdentityInboxClaim is one attempt against a pending item. A discard keeps
+// PaddlerInboxClaim is one attempt against a pending item. A discard keeps
 // the claim slot until its worker returns, even across re-registration.
-type IdentityInboxClaim struct {
-	Item IdentityInboxItem
+type PaddlerInboxClaim struct {
+	Item PaddlerInboxItem
 	seq  int64
 }
 
-// Only examine the head of each active identity. In particular a retrying
-// head blocks later work for that identity, not work for another identity.
+// Only examine the head of each active paddler. In particular a retrying
+// head blocks later work for that paddler, not work for another paddler.
 const readyInboxHeads = `
-FROM identities AS i
-JOIN orchestration_identity_inbox AS head ON head.seq = (
-	SELECT seq FROM orchestration_identity_inbox WHERE slug = i.slug AND state = 'pending' ORDER BY seq LIMIT 1
+FROM paddlers AS i
+JOIN orchestration_paddler_inbox AS head ON head.seq = (
+	SELECT seq FROM orchestration_paddler_inbox WHERE slug = i.slug AND state = 'pending' ORDER BY seq LIMIT 1
 )
 WHERE i.status = 'active' AND NOT EXISTS (
-	SELECT 1 FROM orchestration_identity_inbox WHERE slug = i.slug AND claimed = 1
+	SELECT 1 FROM orchestration_paddler_inbox WHERE slug = i.slug AND claimed = 1
 )`
 
-func (s *Store) ClaimIdentityInbox(ctx context.Context) (*IdentityInboxClaim, error) {
-	var c IdentityInboxClaim
-	err := s.db.QueryRowContext(ctx, `UPDATE orchestration_identity_inbox SET claimed = 1, attempts = attempts + 1 WHERE seq = (
+func (s *Store) ClaimPaddlerInbox(ctx context.Context) (*PaddlerInboxClaim, error) {
+	var c PaddlerInboxClaim
+	err := s.db.QueryRowContext(ctx, `UPDATE orchestration_paddler_inbox SET claimed = 1, attempts = attempts + 1 WHERE seq = (
 	SELECT head.seq `+readyInboxHeads+` AND head.readyAt <= ? ORDER BY head.seq LIMIT 1
 ) RETURNING seq, eventId, slug, kind, (
-	SELECT payload FROM orchestration_events WHERE kind = orchestration_identity_inbox.kind AND id = orchestration_identity_inbox.eventId
+	SELECT payload FROM orchestration_events WHERE kind = orchestration_paddler_inbox.kind AND id = orchestration_paddler_inbox.eventId
 ), attempts`, s.now().UnixMilli()).Scan(&c.seq, &c.Item.ID, &c.Item.Slug, &c.Item.Kind, &c.Item.Payload, &c.Item.Attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -221,7 +221,7 @@ func (s *Store) ClaimIdentityInbox(ctx context.Context) (*IdentityInboxClaim, er
 	return &c, nil
 }
 
-func (s *Store) NextIdentityInboxReadyAt(ctx context.Context) (time.Time, error) {
+func (s *Store) NextPaddlerInboxReadyAt(ctx context.Context) (time.Time, error) {
 	var ms sql.NullInt64
 	if err := s.db.QueryRowContext(ctx, `SELECT MIN(head.readyAt) `+readyInboxHeads).Scan(&ms); err != nil || !ms.Valid {
 		return time.Time{}, err
@@ -229,32 +229,32 @@ func (s *Store) NextIdentityInboxReadyAt(ctx context.Context) (time.Time, error)
 	return time.UnixMilli(ms.Int64), nil
 }
 
-// IdentityInboxClaimed checks whether an attempt is still eligible just
+// PaddlerInboxClaimed checks whether an attempt is still eligible just
 // before presentation, after any startup or prompt-queue delay.
-func (s *Store) IdentityInboxClaimed(item IdentityInboxItem) (bool, error) {
+func (s *Store) PaddlerInboxClaimed(item PaddlerInboxItem) (bool, error) {
 	var claimed bool
 	err := s.db.QueryRow(`SELECT EXISTS (
-	SELECT 1 FROM orchestration_identity_inbox AS q JOIN identities AS i ON i.slug = q.slug
+	SELECT 1 FROM orchestration_paddler_inbox AS q JOIN paddlers AS i ON i.slug = q.slug
 	WHERE q.kind = ? AND q.eventId = ? AND q.slug = ? AND q.attempts = ?
 	  AND q.state = 'pending' AND q.claimed = 1 AND i.status = 'active'
 )`, item.Kind, item.ID, item.Slug, item.Attempts).Scan(&claimed)
 	return claimed, err
 }
 
-// RecoverIdentityInbox releases interrupted workers' slots at startup. A
+// RecoverPaddlerInbox releases interrupted workers' slots at startup. A
 // claim with no recorded result does not spend an attempt (at-least-once).
-func (s *Store) RecoverIdentityInbox(ctx context.Context) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE orchestration_identity_inbox SET claimed = 0, attempts = attempts - (state = 'pending') WHERE claimed = 1`)
+func (s *Store) RecoverPaddlerInbox(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE orchestration_paddler_inbox SET claimed = 0, attempts = attempts - (state = 'pending') WHERE claimed = 1`)
 	if err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
 }
 
-// FinishIdentityInbox records the outcome or releases a retry. A zero
+// FinishPaddlerInbox records the outcome or releases a retry. A zero
 // retryAt means the retry limit was reached. Pausing during a retryable
 // attempt holds the item without spending that attempt.
-func (s *Store) FinishIdentityInbox(ctx context.Context, claim *IdentityInboxClaim, deliveryErr error, retry bool, retryAt time.Time) (string, error) {
+func (s *Store) FinishPaddlerInbox(ctx context.Context, claim *PaddlerInboxClaim, deliveryErr error, retry bool, retryAt time.Time) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -263,7 +263,7 @@ func (s *Store) FinishIdentityInbox(ctx context.Context, claim *IdentityInboxCla
 	var state, status string
 	item := claim.Item
 	err = tx.QueryRowContext(ctx, `SELECT q.state, COALESCE(i.status, '')
-FROM orchestration_identity_inbox AS q LEFT JOIN identities AS i ON i.slug = q.slug
+FROM orchestration_paddler_inbox AS q LEFT JOIN paddlers AS i ON i.slug = q.slug
 WHERE q.seq = ? AND q.claimed = 1 AND q.attempts = ?`, claim.seq, item.Attempts).Scan(&state, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -300,7 +300,7 @@ ON CONFLICT(slug) DO UPDATE SET failed = failed + 1`, item.Slug); err != nil {
 			}
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_identity_inbox SET claimed = 0, state = ?, attempts = ?,
+	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_paddler_inbox SET claimed = 0, state = ?, attempts = ?,
 readyAt = COALESCE(?, readyAt), finishedAt = COALESCE(?, finishedAt) WHERE seq = ?`, state, attempts, readyAt, finishedAt, claim.seq); err != nil {
 		return "", err
 	}
@@ -310,27 +310,27 @@ readyAt = COALESCE(?, readyAt), finishedAt = COALESCE(?, finishedAt) WHERE seq =
 	return outcome, nil
 }
 
-func discardIdentityInbox(tx *sql.Tx, slug string, now int64) (int64, error) {
+func discardPaddlerInbox(tx *sql.Tx, slug string, now int64) (int64, error) {
 	if _, err := tx.Exec(`UPDATE agent_msg_obligations SET status = 'closed', closedAt = ?
 WHERE status = 'pending' AND messageId IN (
-	SELECT eventId FROM orchestration_identity_inbox WHERE slug = ? AND state = 'pending' AND kind = 'message_received'
+	SELECT eventId FROM orchestration_paddler_inbox WHERE slug = ? AND state = 'pending' AND kind = 'message_received'
 )`, now, slug); err != nil {
 		return 0, err
 	}
-	res, err := tx.Exec(`UPDATE orchestration_identity_inbox SET state = 'discarded', finishedAt = ? WHERE slug = ? AND state = 'pending'`, now, slug)
+	res, err := tx.Exec(`UPDATE orchestration_paddler_inbox SET state = 'discarded', finishedAt = ? WHERE slug = ? AND state = 'pending'`, now, slug)
 	if err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
 }
 
-func pruneIdentityInbox(tx *sql.Tx, before int64) error {
-	if _, err := tx.Exec(`DELETE FROM orchestration_identity_inbox WHERE claimed = 0 AND finishedAt < ?`, before); err != nil {
+func prunePaddlerInbox(tx *sql.Tx, before int64) error {
+	if _, err := tx.Exec(`DELETE FROM orchestration_paddler_inbox WHERE claimed = 0 AND finishedAt < ?`, before); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM orchestration_events
 WHERE createdAt < ? AND NOT EXISTS (
-	SELECT 1 FROM orchestration_identity_inbox WHERE kind = orchestration_events.kind AND eventId = orchestration_events.id
+	SELECT 1 FROM orchestration_paddler_inbox WHERE kind = orchestration_events.kind AND eventId = orchestration_events.id
 )`, before); err != nil {
 		return err
 	}

@@ -1,4 +1,4 @@
-package identity
+package paddler
 
 import (
 	"context"
@@ -36,8 +36,8 @@ func TestManifestRoundTrip(t *testing.T) {
 	if len(m.WakeSpec.Schedules) != 1 || m.WakeSpec.Schedules[0].Cron != "0 9 * * 1-5" || len(m.WakeSpec.Triggers) != 1 {
 		t.Fatalf("wake = %#v", m.WakeSpec)
 	}
-	if a := m.WakeSpec.Triggers[0].Action; a.Type != "wake_identity" || a.Slug != "release" {
-		t.Fatalf("declared trigger without an action should wake its identity, got %#v", a)
+	if a := m.WakeSpec.Triggers[0].Action; a.Type != "wake_paddler" || a.Slug != "release" {
+		t.Fatalf("declared trigger without an action should wake its paddler, got %#v", a)
 	}
 	text, err := Render(m)
 	if err != nil {
@@ -102,7 +102,7 @@ type fakeSessions struct {
 	db              *store.Store
 	count           int
 	hook            func(string)
-	spawn           func(context.Context, registry.IdentitySpawn) error
+	spawn           func(context.Context, registry.PaddlerSpawn) error
 	get             func(string)
 	adapter         func() *testAdapter
 	deletedWorktree bool
@@ -130,7 +130,7 @@ func (f *fakeSessions) List() []*session.Session {
 	return out
 }
 
-func (f *fakeSessions) SessionIdentity(id string) *agentadapter.IdentitySpec {
+func (f *fakeSessions) SessionPaddler(id string) *agentadapter.PaddlerSpec {
 	row, err := f.db.Session(id)
 	if row == nil || err != nil {
 		return nil
@@ -139,10 +139,10 @@ func (f *fakeSessions) SessionIdentity(id string) *agentadapter.IdentitySpec {
 	if json.Unmarshal(row.Spec, &spec) != nil {
 		return nil
 	}
-	return spec.Identity
+	return spec.Paddler
 }
 
-func (f *fakeSessions) SpawnIdentity(ctx context.Context, req registry.IdentitySpawn) (*session.Session, error) {
+func (f *fakeSessions) SpawnPaddler(ctx context.Context, req registry.PaddlerSpawn) (*session.Session, error) {
 	if f.spawn != nil {
 		if err := f.spawn(ctx, req); err != nil {
 			return nil, err
@@ -150,9 +150,9 @@ func (f *fakeSessions) SpawnIdentity(ctx context.Context, req registry.IdentityS
 	}
 	f.mu.Lock()
 	f.count++
-	id := fmt.Sprintf("%s-%d", req.Identity.Slug, f.count)
+	id := fmt.Sprintf("%s-%d", req.Paddler.Slug, f.count)
 	f.mu.Unlock()
-	return f.open(id, agentadapter.Spec{Agent: "claude", Identity: &req.Identity}, f.adapter())
+	return f.open(id, agentadapter.Spec{Agent: "claude", Paddler: &req.Paddler}, f.adapter())
 }
 
 func (f *fakeSessions) open(id string, spec agentadapter.Spec, a *testAdapter) (*session.Session, error) {
@@ -249,7 +249,7 @@ func createRelease(t *testing.T, s *Service, policy, memory string) {
 	}
 }
 
-func TestIdentityMemoryCommitsOnlyItsOwnFilesAndReverts(t *testing.T) {
+func TestPaddlerMemoryCommitsOnlyItsOwnFilesAndReverts(t *testing.T) {
 	svc, _ := testService(t)
 	repo := svc.opts.HomeBaseDir
 	unrelated := filepath.Join(repo, "README.md")
@@ -261,8 +261,8 @@ func TestIdentityMemoryCommitsOnlyItsOwnFilesAndReverts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(agent.Spec.Identity.Context, "original fact") {
-		t.Fatalf("missing original snapshot: %s", agent.Spec.Identity.Context)
+	if !strings.Contains(agent.Spec.Paddler.Context, "original fact") {
+		t.Fatalf("missing original snapshot: %s", agent.Spec.Paddler.Context)
 	}
 	change := func(op, text, replacement string) {
 		t.Helper()
@@ -277,7 +277,7 @@ func TestIdentityMemoryCommitsOnlyItsOwnFilesAndReverts(t *testing.T) {
 	if err != nil || before.MemoryMd != "revised fact\n" {
 		t.Fatalf("memory = %q, %v", before.MemoryMd, err)
 	}
-	if strings.Contains(agent.Spec.Identity.Context, "revised fact") {
+	if strings.Contains(agent.Spec.Paddler.Context, "revised fact") {
 		t.Fatal("live session's snapshot changed")
 	}
 	if _, err := svc.memory(t.Context(), agent.ID, "memory_add", strings.Repeat("z", MemoryLimit), "", "oversize"); err == nil || !strings.Contains(err.Error(), before.MemoryMd) || !strings.Contains(err.Error(), "memory_patch or memory_remove") {
@@ -322,38 +322,38 @@ func TestDiscoveryAndRegistrationAreSeparate(t *testing.T) {
 	if err := os.MkdirAll(decl.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(decl.dir, identityFile), "---\nname: Release lead\ncard: Ships safely\n---\nCharter\n")
+	write(t, filepath.Join(decl.dir, paddlerFile), "---\nname: Release lead\ncard: Ships safely\n---\nCharter\n")
 	list, err := svc.List(t.Context())
-	if err != nil || len(list.Identities) != 0 || len(list.Available) != 1 || list.Available[0].Home != decl.dir || list.Available[0].Name != "Release lead" {
+	if err != nil || len(list.Paddlers) != 0 || len(list.Available) != 1 || list.Available[0].Home != decl.dir || list.Available[0].Name != "Release lead" {
 		t.Fatalf("discovery = %+v, %v", list, err)
 	}
-	if _, err := svc.WakePrimary(t.Context(), "release"); !errors.Is(err, messaging.ErrIdentityUnknown) {
+	if _, err := svc.WakePrimary(t.Context(), "release"); !errors.Is(err, messaging.ErrPaddlerUnknown) {
 		t.Fatalf("unregistered wake = %v", err)
 	}
 	if err := svc.Register(t.Context(), decl.dir); err != nil {
 		t.Fatal(err)
 	}
 	list, err = svc.List(t.Context())
-	if err != nil || len(list.Available) != 0 || len(list.Identities) != 1 || list.Identities[0].Card != "Ships safely" {
+	if err != nil || len(list.Available) != 0 || len(list.Paddlers) != 1 || list.Paddlers[0].Card != "Ships safely" {
 		t.Fatalf("registered roster = %+v, %v", list, err)
 	}
 	if err := svc.Action(t.Context(), "release", "pause"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.WakePrimary(t.Context(), "release"); !errors.Is(err, messaging.ErrIdentityPaused) {
+	if _, err := svc.WakePrimary(t.Context(), "release"); !errors.Is(err, messaging.ErrPaddlerPaused) {
 		t.Fatalf("paused wake = %v", err)
 	}
 	if err := svc.Action(t.Context(), "release", "archive"); err != nil {
 		t.Fatal(err)
 	}
-	if ids := svc.ListIdentities(); len(ids) != 0 {
-		t.Fatalf("archived identities visible: %v", ids)
+	if ids := svc.ListPaddlers(); len(ids) != 0 {
+		t.Fatalf("archived paddlers visible: %v", ids)
 	}
 	if err := svc.Register(t.Context(), decl.dir); err != nil {
 		t.Fatal(err)
 	}
-	if ids := svc.ListIdentities(); len(ids) != 1 || ids[0].Status != active {
-		t.Fatalf("re-registered identities: %v", ids)
+	if ids := svc.ListPaddlers(); len(ids) != 1 || ids[0].Status != active {
+		t.Fatalf("re-registered paddlers: %v", ids)
 	}
 }
 
@@ -383,7 +383,7 @@ func TestCreateAndDeleteCanRetryAfterCommitFailure(t *testing.T) {
 	if err := svc.Action(t.Context(), "release", "delete"); err == nil {
 		t.Fatal("hook did not reject delete")
 	}
-	if row, err := svc.opts.Store.Identity("release"); err != nil || row == nil || row.Status != archived {
+	if row, err := svc.opts.Store.Paddler("release"); err != nil || row == nil || row.Status != archived {
 		t.Fatalf("failed delete registration = %+v, %v", row, err)
 	}
 	if sessions.Get(agent.ID) != nil || sessions.deletedWorktree {
@@ -398,10 +398,10 @@ func TestCreateAndDeleteCanRetryAfterCommitFailure(t *testing.T) {
 	if state := runGit(t, repo, "status", "--porcelain"); state != "" {
 		t.Fatalf("retried delete left changes: %q", state)
 	}
-	if paths := runGit(t, repo, "ls-tree", "-r", "--name-only", "HEAD", "--", "identities/release"); paths != "" {
+	if paths := runGit(t, repo, "ls-tree", "-r", "--name-only", "HEAD", "--", "paddlers/release"); paths != "" {
 		t.Fatalf("files still committed: %q", paths)
 	}
-	if row, err := svc.opts.Store.Identity("release"); err != nil || row != nil {
+	if row, err := svc.opts.Store.Paddler("release"); err != nil || row != nil {
 		t.Fatalf("deleted registration = %+v, %v", row, err)
 	}
 }
@@ -412,12 +412,12 @@ func TestApprovePromoteAttachesSessionAndUsesEditedDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := ProposalRequest{Slug: "release", IdentityMd: "---\nname: Draft\n---\nDraft charter", MemoryMd: "draft memory", Promote: true}
+	req := ProposalRequest{Slug: "release", PaddlerMd: "---\nname: Draft\n---\nDraft charter", MemoryMd: "draft memory", Promote: true}
 	p, err := svc.Propose(t.Context(), proposer.ID, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.memory(t.Context(), proposer.ID, "memory_add", "fact", "", "reason"); err == nil || err.Error() != "not an identity session" {
+	if _, err := svc.memory(t.Context(), proposer.ID, "memory_add", "fact", "", "reason"); err == nil || err.Error() != "not a paddler session" {
 		t.Fatalf("unapproved memory: %v", err)
 	}
 	charter := "---\nname: Release lead\n---\nApproved charter"
@@ -425,14 +425,14 @@ func TestApprovePromoteAttachesSessionAndUsesEditedDraft(t *testing.T) {
 	if err := svc.Resolve(t.Context(), p.ProposalID, true, &charter, &memory); err != nil {
 		t.Fatal(err)
 	}
-	ident := fs.SessionIdentity(proposer.ID)
+	ident := fs.SessionPaddler(proposer.ID)
 	if ident == nil || !ident.Primary || ident.Context != "" || ident.Slug != "release" {
 		t.Fatalf("stored promotion spec = %+v", ident)
 	}
 	if got, err := svc.WakePrimary(t.Context(), "release"); err != nil || got != proposer {
 		t.Fatalf("wake of promoted session = %v, %v", got, err)
 	}
-	if f, err := svc.Files(t.Context(), "release"); err != nil || f.IdentityMd != charter || f.MemoryMd != memory {
+	if f, err := svc.Files(t.Context(), "release"); err != nil || f.PaddlerMd != charter || f.MemoryMd != memory {
 		t.Fatalf("files after approve = %+v, %v", f, err)
 	}
 	if _, err := svc.memory(t.Context(), proposer.ID, "memory_patch", "Approved", "Updated", "reason"); err != nil {
@@ -441,7 +441,7 @@ func TestApprovePromoteAttachesSessionAndUsesEditedDraft(t *testing.T) {
 	if _, err := fs.Close(t.Context(), proposer.ID, true, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if row, err := svc.opts.Store.Identity("release"); err != nil || row.PrimarySession != "" {
+	if row, err := svc.opts.Store.Paddler("release"); err != nil || row.PrimarySession != "" {
 		t.Fatalf("closed primary = %+v, %v", row, err)
 	}
 }
@@ -458,23 +458,23 @@ func TestProposerRevisesPendingDraftAndApprovalAppliesWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{Slug: "nac", IdentityMd: "---\nname: Draft\n---\nDraft charter"})
+	p, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{Slug: "nac", PaddlerMd: "---\nname: Draft\n---\nDraft charter"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	revised := "---\nname: NAC shepherd\nwake:\n  schedules:\n    - {name: sweep, cron: '0 9 * * 1-5', note: Sweep blocker tickets}\n---\nRevised charter"
-	if _, err := svc.Propose(t.Context(), other.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "nac", IdentityMd: revised}); err == nil {
+	if _, err := svc.Propose(t.Context(), other.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "nac", PaddlerMd: revised}); err == nil {
 		t.Fatal("another session revised the proposal")
 	}
-	if _, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "nac", IdentityMd: "---\nwake: {schedules: [{name: x, cron: '* * * * *', note: y}]}\n---\n"}); err == nil {
+	if _, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "nac", PaddlerMd: "---\nwake: {schedules: [{name: x, cron: '* * * * *', note: y}]}\n---\n"}); err == nil {
 		t.Fatal("a revision with an invalid wake was accepted")
 	}
-	again, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "nac", IdentityMd: revised, MemoryMd: "fact\n"})
+	again, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "nac", PaddlerMd: revised, MemoryMd: "fact\n"})
 	if err != nil || again.ProposalID != p.ProposalID {
 		t.Fatalf("revision = %+v, %v", again, err)
 	}
 	pending, err := svc.proposals()
-	if err != nil || len(pending) != 1 || pending[0].IdentityMd != revised || pending[0].MemoryMd != "fact\n" {
+	if err != nil || len(pending) != 1 || pending[0].PaddlerMd != revised || pending[0].MemoryMd != "fact\n" {
 		t.Fatalf("pending after revision = %+v, %v", pending, err)
 	}
 	if len(applied) != 0 {
@@ -486,7 +486,7 @@ func TestProposerRevisesPendingDraftAndApprovalAppliesWake(t *testing.T) {
 	if w := applied["nac"]; len(w.Schedules) != 1 || w.Schedules[0].Name != "sweep" {
 		t.Fatalf("approval applied wake %+v", applied)
 	}
-	if _, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "other", IdentityMd: revised}); err == nil {
+	if _, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "other", PaddlerMd: revised}); err == nil {
 		t.Fatal("revised a resolved proposal")
 	}
 	if err := svc.Action(t.Context(), "nac", "archive"); err != nil {
@@ -503,7 +503,7 @@ func take[T any](t *testing.T, ch <-chan T) T {
 	case v := <-ch:
 		return v
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for identity operation")
+		t.Fatal("timed out waiting for paddler operation")
 		var zero T
 		return zero
 	}
@@ -566,7 +566,7 @@ func TestRotateWaitsForIdleThenAuditsFlushFailure(t *testing.T) {
 	if got := take(t, started); got != flushPrompt {
 		t.Fatalf("flush prompt = %q", got)
 	}
-	row, err := svc.opts.Store.Identity("release")
+	row, err := svc.opts.Store.Paddler("release")
 	if err != nil || row.PrimarySession != old.ID {
 		t.Fatalf("primary replaced during flush: %+v, %v", row, err)
 	}
@@ -574,11 +574,11 @@ func TestRotateWaitsForIdleThenAuditsFlushFailure(t *testing.T) {
 	if err := take(t, done); err != nil {
 		t.Fatal(err)
 	}
-	row, err = svc.opts.Store.Identity("release")
+	row, err = svc.opts.Store.Paddler("release")
 	if err != nil || row.PrimarySession == old.ID || fs.Get(row.PrimarySession) == nil || fs.Get(old.ID) != nil {
 		t.Fatalf("replacement = %+v, %v", row, err)
 	}
-	audit, err := svc.opts.Store.IdentityAuditLog("release", 5)
+	audit, err := svc.opts.Store.PaddlerAuditLog("release", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +599,7 @@ func TestConcurrentWakesShareTheSameSpawn(t *testing.T) {
 	createRelease(t, svc, perWake, "")
 	spawning := make(chan struct{}, 2)
 	release := make(chan struct{})
-	fs.spawn = func(ctx context.Context, req registry.IdentitySpawn) error {
+	fs.spawn = func(ctx context.Context, req registry.PaddlerSpawn) error {
 		spawning <- struct{}{}
 		select {
 		case <-release:
@@ -629,5 +629,36 @@ func TestConcurrentWakesShareTheSameSpawn(t *testing.T) {
 	}
 	if len(spawning) != 0 {
 		t.Fatal("concurrent wake started another spawn")
+	}
+}
+
+func TestMigrateLegacyHomesMovesHomeAndCommits(t *testing.T) {
+	svc, _ := testService(t)
+	repo := svc.opts.HomeBaseDir
+	createRelease(t, svc, persistent, "a fact\n")
+	runGit(t, repo, "mv", "paddlers", "identities")
+	runGit(t, repo, "mv", filepath.Join("identities", "release", paddlerFile), filepath.Join("identities", "release", "identity.md"))
+	runGit(t, repo, "commit", "-qm", "pre-v0.47.0 layout")
+	row, err := svc.opts.Store.Paddler("release")
+	if err != nil || row == nil {
+		t.Fatalf("row = %+v, %v", row, err)
+	}
+	row.Home = filepath.Join(repo, "identities", "release")
+	if err := svc.opts.Store.UpsertPaddler(*row, store.PaddlerAudit{Slug: "release", Actor: "user", Action: "test"}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc.MigrateLegacyHomes(t.Context())
+
+	want := filepath.Join(repo, "paddlers", "release")
+	if row, err := svc.opts.Store.Paddler("release"); err != nil || row.Home != want {
+		t.Fatalf("home = %+v, %v; want %s", row, err, want)
+	}
+	if state := runGit(t, repo, "status", "--porcelain"); state != "" {
+		t.Fatalf("migration left changes: %q", state)
+	}
+	files, err := svc.Files(t.Context(), "release")
+	if err != nil || !strings.Contains(files.PaddlerMd, "Ship safely.") || !strings.Contains(files.MemoryMd, "a fact") {
+		t.Fatalf("files = %+v, %v", files, err)
 	}
 }

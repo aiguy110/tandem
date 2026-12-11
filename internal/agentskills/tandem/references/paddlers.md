@@ -1,23 +1,23 @@
-# Standing identities
+# Standing paddlers
 
-An identity is a long-lived role: a charter, a memory, an inbox, and whatever
-wakes it. Sessions come and go; the identity persists. Its files live in git:
-`$TANDEM_HOME/home-base/identities/<slug>/` by default, or
-`<repo>/.tandem/identities/<slug>/` for a role scoped to one project.
+A paddler is a long-lived role: a charter, a memory, an inbox, and whatever
+wakes it. Sessions come and go; the paddler persists. Its files live in git:
+`$TANDEM_HOME/home-base/paddlers/<slug>/` by default, or
+`<repo>/.tandem/paddlers/<slug>/` for a role scoped to one project.
 
-- `identity.md`: YAML frontmatter, then the charter (markdown).
+- `paddler.md`: YAML frontmatter, then the charter (markdown).
 - `MEMORY.md`: durable notes, at most 12 KiB. Injected into each new session.
 - `notes/`: anything else.
 
 ## Proposing one
 
-`identities_propose {slug, identityMd, memoryMd?, home?, promote?, proposalId?}`
+`paddlers_propose {slug, paddlerMd, memoryMd?, home?, promote?, proposalId?}`
 returns `{proposalId, status: "pending"}` at once. The draft appears in the
 user's approvals rail. You cannot approve it.
 
 - `slug`: lowercase letters, digits and hyphens, at most 48, stable.
 - `home`: omit for home-base; an absolute repository path for a project role.
-- `promote: true`: this session becomes the identity's first primary on approval.
+- `promote: true`: this session becomes the paddler's first primary on approval.
   It keeps its own transcript and context; it does not receive the charter.
 - `proposalId`: revise your own pending draft. Pass the complete new texts. The
   card updates in place. Only the proposing session can revise, and only until
@@ -26,7 +26,7 @@ user's approvals rail. You cannot approve it.
 
 Do not write the files yourself, and do not ask for approval through other tools.
 
-## identity.md
+## paddler.md
 
 ```markdown
 ---
@@ -46,7 +46,7 @@ wake:
   triggers:
     - name: cloudnac-blocked
       match: {kind: session_requires_action, scope: "repo:/home/me/Projects/cloudnac"}
-      # no action: wakes this identity
+      # no action: wakes this paddler
 ---
 # Charter
 
@@ -61,7 +61,7 @@ and who to ask.
 A wake is any inbox item (message, timer, schedule, trigger, intent, script
 report).
 
-- `persistent`: one primary forever; the user rotates it from the Identities panel.
+- `persistent`: one primary forever; the user rotates it from the Paddlers panel.
 - `daily`: a fresh primary at the first wake after local midnight.
 - `per-wake`: a fresh primary per wake (a wake arriving while it is busy goes to
   the current primary).
@@ -71,8 +71,8 @@ tools.
 
 ### wake
 
-`wake` declares what wakes the identity. It goes live only when a human approves
-the proposal, creates or registers the identity, saves `identity.md` in the UI,
+`wake` declares what wakes the paddler. It goes live only when a human approves
+the proposal, creates or registers the paddler, saves `paddler.md` in the UI,
 or reverts it. Editing the file on disk does nothing until then.
 
 **schedules**: at most 20. Each `{name, cron, timezone?, note}`.
@@ -82,11 +82,11 @@ or reverts it. Editing the file on disk does nothing until then.
   Runs must be at least 5 minutes apart.
 - A due schedule puts a `timer_fired` item in the inbox whose prompt names the
   schedule and its note. Runs missed while the daemon was down collapse into
-  one. A paused identity's schedules hold.
+  one. A paused paddler's schedules hold.
 
 **triggers**: at most 20. Each is a trigger spec as in `triggers_propose`
 (`{name, match, action?, debounceSec?, maxPerHour?}`). An omitted action is
-`wake_identity` on this identity. Declared triggers keep their status and
+`wake_paddler` on this paddler. Declared triggers keep their status and
 history across saves, can be paused in the UI, and are removed by deleting them
 from the file.
 
@@ -98,23 +98,23 @@ inside Tandem". For changes outside Tandem (Jira, GitHub, CI), see
 
 | kind | fields |
 |---|---|
-| `session_idle` | `sessionId`, `sessionName`, `repo`, `identity` |
-| `session_requires_action` | `sessionId`, `sessionName`, `repo`, `identity`, `title` |
-| `turn_ended` | `sessionId`, `sessionName`, `repo`, `identity`, `stopReason` |
+| `session_idle` | `sessionId`, `sessionName`, `repo`, `paddler` |
+| `session_requires_action` | `sessionId`, `sessionName`, `repo`, `paddler`, `title` |
+| `turn_ended` | `sessionId`, `sessionName`, `repo`, `paddler`, `stopReason` |
 | `message_received` | `to`, `from`, `messageKind`, `threadId` |
 | `script_reported` | `repo`, `script`, `outcome`, `wake` |
-| `timer_fired` | `identity`, `timerId` |
+| `timer_fired` | `paddler`, `timerId` |
 
 `fields` match exactly. `keywords` is a list of groups: any group matches when
 all of its terms appear as whole words. `scope` is `own` (the default for an
-identity: events about itself and its sessions), `any`, `session:<id>`,
-`identity:<slug>` or `repo:<abs path>`. `script_reported.outcome` is one of
+paddler: events about itself and its sessions), `any`, `session:<id>`,
+`paddler:<slug>` or `repo:<abs path>`. `script_reported.outcome` is one of
 `succeeded_quiet`, `succeeded_wake_requested`, `failed`, `runner_failed`.
 
 A trigger fires at most 6 times an hour by default; past that it is escalated to
 the user. Matches inside the debounce window (30 s) coalesce into one wake.
 
-## While running as an identity
+## While running as a paddler
 
 - **Memory.** Never edit `MEMORY.md` in your worktree. Use `memory_add`,
   `memory_patch` and `memory_remove`; each is a commit with your reason. A write
@@ -125,7 +125,7 @@ the user. Matches inside the debounce window (30 s) coalesce into one wake.
 - **Standing intents.** `intent_create {description, match, action, cooldown?,
   maxFires?, expiresIn?}`. `inject` adds a short note to your next prompt;
   `wake` starts a turn.
-- **More triggers.** `triggers_propose` adds a trigger outside `identity.md`;
+- **More triggers.** `triggers_propose` adds a trigger outside `paddler.md`;
   the user approves it separately.
 - **Nothing to do?** If a wake needs no action, reply exactly `NO_REPLY`. The
   turn is then quiet: no notification, no unread marker.

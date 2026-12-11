@@ -16,8 +16,8 @@ import (
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/controlmcp"
 	"github.com/aiguy110/tandem/internal/daemon"
-	"github.com/aiguy110/tandem/internal/identitymcp"
 	"github.com/aiguy110/tandem/internal/messagesmcp"
+	"github.com/aiguy110/tandem/internal/paddlermcp"
 	"github.com/aiguy110/tandem/internal/setup"
 	"github.com/aiguy110/tandem/internal/shellenv"
 	"github.com/aiguy110/tandem/internal/updater"
@@ -54,13 +54,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	// mcp-identities is the internal stdio bridge for identity proposals and memory.
-	if len(args) == 1 && args[0] == "mcp-identities" {
-		err := identitymcp.Run(context.Background(), os.Stdin, stdout, identitymcp.Config{
+	// mcp-paddlers is the internal stdio bridge for paddler proposals and memory.
+	if len(args) == 1 && args[0] == "mcp-paddlers" {
+		err := paddlermcp.Run(context.Background(), os.Stdin, stdout, paddlermcp.Config{
 			ControlURL: os.Getenv("TANDEM_CONTROL_URL"), Token: os.Getenv("TANDEM_TOKEN"), SessionID: os.Getenv("TANDEM_AGENT_ID"),
 		})
 		if err != nil {
-			fmt.Fprintf(stderr, "run mcp-identities: %v\n", err)
+			fmt.Fprintf(stderr, "run mcp-paddlers: %v\n", err)
 			return 1
 		}
 		return 0

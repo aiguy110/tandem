@@ -63,7 +63,7 @@ to avoid races.
 
 ## D5 — Orchestration model: human-as-conductor
 
-> Superseded by [D18](#d18--orchestration-model-identities--broker-over-explicit-substrates).
+> Superseded by [D18](#d18--orchestration-model-paddlers--broker-over-explicit-substrates).
 
 **Choice:** The user manually spawns, assigns, and approves across a legible multi-agent
 view. The app surfaces state and control; humans do the coordinating.
@@ -259,16 +259,16 @@ mapping behind Tandem's adapter boundary.
 run `go generate ./internal/acp`. Generation consumes the SDK's `schema/schema.json`; the
 checked-in generated header exposes both the source package version and schema digest.
 
-## D18 — Orchestration model: identities + broker over explicit substrates
+## D18 — Orchestration model: paddlers + broker over explicit substrates
 
 **Choice:** Supersedes D5. Tandem adds proactive orchestration built on explicit,
-inspectable substrates: long-lived, opt-in **identities** (scope, git-backed charter and
+inspectable substrates: long-lived, opt-in **paddlers** (scope, git-backed charter and
 memory, permissions, inbox, timers, standing intents, audit log) that start short-lived
 sessions; a daemon **event bus** with triggers, durable deduplicated delivery, and loop
 guards; keyword-matched **standing intents**; **tickets** as open commitments feeding an
-attention queue and briefings; and a **broker** that is itself an identity, managing opted-in
-sessions and identities at an explicit level (*observe* / *steer* / *approve*, the last off
-by default) through human-granted links. Every capability an agent proposes (identities,
+attention queue and briefings; and a **broker** that is itself a paddler, managing opted-in
+sessions and paddlers at an explicit level (*observe* / *steer* / *approve*, the last off
+by default) through human-granted links. Every capability an agent proposes (paddlers,
 grants) still requires human approval. Full design and rollout order:
 [`orchestration.md`](orchestration.md).
 
@@ -276,7 +276,7 @@ grants) still requires human approval. Full design and rollout order:
 the broker on top of substrates that are useful without it (and legible in the UI) keeps
 the human in control while letting Tandem organize work rather than only display it,
 including non-code work. Prior art (OpenClaw, Hermes Agent, OpenAI dots, Claude Tag,
-always-on agent primitives) converges on persistent identities owning continuity while
+always-on agent primitives) converges on persistent paddlers owning continuity while
 contexts stay disposable.
 
 **Alternatives:** Keep human-as-conductor only (D5; leaves Tandem passive); a monolithic

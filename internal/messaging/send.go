@@ -151,11 +151,11 @@ func (s *Service) openObligationNamed(sessionID, to string) *store.AgentMsgOblig
 		}
 		agent, name := ob.AskerAgent, ob.AskerName
 		if ok {
-			slug, isIdentity := identitySlug(agent)
-			if isIdentity != (kind == refIdentity) {
+			slug, isPaddler := paddlerSlug(agent)
+			if isPaddler != (kind == refPaddler) {
 				continue
 			}
-			if isIdentity {
+			if isPaddler {
 				agent, name = slug, ""
 			}
 		}

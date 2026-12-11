@@ -128,16 +128,16 @@ type Spec struct {
 	// another Tandem session. Such a session has no process of its own: its
 	// events arrive through its root session's adapter (docs/subagents.md).
 	Subagent *SubagentSpec `json:"subagent,omitempty"`
-	// Identity marks a session of a standing identity (docs/orchestration.md).
+	// Paddler marks a session of a standing paddler (docs/orchestration.md).
 	// Its Context is fixed at spawn so the injected charter and memory
 	// snapshot stay stable for the session's lifetime.
-	Identity *IdentitySpec `json:"identity,omitempty"`
+	Paddler *PaddlerSpec `json:"paddler,omitempty"`
 }
 
-// IdentitySpec ties a session to an identity. Primary marks the identity's
+// PaddlerSpec ties a session to a paddler. Primary marks the paddler's
 // inbox-consuming session; Context is the charter and memory snapshot built at
 // spawn ("" when the session already has it, e.g. a promoted session).
-type IdentitySpec struct {
+type PaddlerSpec struct {
 	Slug    string `json:"slug"`
 	Primary bool   `json:"primary"`
 	Context string `json:"context"`
@@ -149,23 +149,23 @@ func acceptsSystemPromptAppend(spec Spec) bool {
 	return spec.Adapter != "pty" && (spec.Agent == "claude" || spec.Agent == "omp")
 }
 
-// IdentitySystemPrompt returns the identity context to append to the agent's
+// PaddlerSystemPrompt returns the paddler context to append to the agent's
 // system prompt, or "" when the session has none or its agent cannot take one.
-func IdentitySystemPrompt(spec Spec) string {
-	if spec.Identity == nil || !acceptsSystemPromptAppend(spec) {
+func PaddlerSystemPrompt(spec Spec) string {
+	if spec.Paddler == nil || !acceptsSystemPromptAppend(spec) {
 		return ""
 	}
-	return spec.Identity.Context
+	return spec.Paddler.Context
 }
 
-// IdentityPreamble returns the identity context to send as an agent-only
+// PaddlerPreamble returns the paddler context to send as an agent-only
 // note with the session's first prompt, or "" when the agent takes it as a
-// system prompt instead (see IdentitySystemPrompt) or there is none.
-func IdentityPreamble(spec Spec) string {
-	if spec.Identity == nil || acceptsSystemPromptAppend(spec) {
+// system prompt instead (see PaddlerSystemPrompt) or there is none.
+func PaddlerPreamble(spec Spec) string {
+	if spec.Paddler == nil || acceptsSystemPromptAppend(spec) {
 		return ""
 	}
-	return spec.Identity.Context
+	return spec.Paddler.Context
 }
 
 // SubagentSpec is the durable parent link of a subagent session. ParentID is

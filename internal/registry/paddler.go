@@ -48,32 +48,32 @@ func (r *Registry) runCloseHooks(sessionID string) {
 	}
 }
 
-// IdentitySpawn describes a session of a standing identity
+// PaddlerSpawn describes a session of a standing paddler
 // (docs/orchestration.md). Repo is the repository the session gets a fresh
 // worktree of. Profile is a launch profile reference (id or unique name); ""
 // uses the repo's most recent profile, else the default harness, like an
 // `@new-repo-session:` spawn. PermissionMode, when set, overrides the
 // profile's harness permission mode.
-type IdentitySpawn struct {
+type PaddlerSpawn struct {
 	Repo           string
 	Profile        string
 	PermissionMode string
-	Identity       agentadapter.IdentitySpec
+	Paddler        agentadapter.PaddlerSpec
 	Task           string
 }
 
-// SpawnIdentity starts a session of an identity in a fresh worktree of
-// req.Repo, named after the identity's slug.
-func (r *Registry) SpawnIdentity(ctx context.Context, req IdentitySpawn) (*session.Session, error) {
-	if req.Repo == "" || req.Identity.Slug == "" {
-		return nil, errors.New("identity spawn needs a repo and a slug")
+// SpawnPaddler starts a session of a paddler in a fresh worktree of
+// req.Repo, named after the paddler's slug.
+func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session.Session, error) {
+	if req.Repo == "" || req.Paddler.Slug == "" {
+		return nil, errors.New("paddler spawn needs a repo and a slug")
 	}
-	ident := req.Identity
+	ident := req.Paddler
 	spec := agentadapter.Spec{
 		Adapter:   "acp",
 		Name:      ident.Slug,
 		Workspace: workspace.Workspace{Kind: workspace.KindWorktree, Repo: req.Repo},
-		Identity:  &ident,
+		Paddler:   &ident,
 	}
 	profileRef := req.Profile
 	if profileRef == "" {
@@ -111,34 +111,34 @@ func (r *Registry) SpawnIdentity(ctx context.Context, req IdentitySpawn) (*sessi
 		}
 		spec.SessionConfig = config
 	}
-	slog.Info("spawning identity session", "identity", ident.Slug, "primary", ident.Primary, "repo", req.Repo, "profile", profileRef, "permission_mode", req.PermissionMode, "context_bytes", len(ident.Context))
+	slog.Info("spawning paddler session", "paddler", ident.Slug, "primary", ident.Primary, "repo", req.Repo, "profile", profileRef, "permission_mode", req.PermissionMode, "context_bytes", len(ident.Context))
 	s, err := r.Spawn(ctx, spec)
 	if err != nil {
-		slog.Warn("identity session spawn failed", "identity", ident.Slug, "repo", req.Repo, "error", err)
+		slog.Warn("paddler session spawn failed", "paddler", ident.Slug, "repo", req.Repo, "error", err)
 		return nil, err
 	}
-	slog.Info("identity session spawned", "identity", ident.Slug, "session_id", s.ID, "agent", s.Spec.Agent, "primary", ident.Primary)
+	slog.Info("paddler session spawned", "paddler", ident.Slug, "session_id", s.ID, "agent", s.Spec.Agent, "primary", ident.Primary)
 	if req.Task != "" {
 		go s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: req.Task}})
 	}
 	return s, nil
 }
 
-// SessionIdentity returns the identity recorded on a session's stored spec,
+// SessionPaddler returns the paddler recorded on a session's stored spec,
 // or nil. Unlike the live session's Spec it reflects a promotion.
-func (r *Registry) SessionIdentity(sessionID string) *agentadapter.IdentitySpec {
-	if s := r.Get(sessionID); s != nil && s.Spec.Identity != nil {
-		return s.Spec.Identity
+func (r *Registry) SessionPaddler(sessionID string) *agentadapter.PaddlerSpec {
+	if s := r.Get(sessionID); s != nil && s.Spec.Paddler != nil {
+		return s.Spec.Paddler
 	}
 	rec, err := r.store.Session(sessionID)
 	if err != nil || rec == nil {
 		return nil
 	}
 	var spec struct {
-		Identity *agentadapter.IdentitySpec `json:"identity"`
+		Paddler *agentadapter.PaddlerSpec `json:"paddler"`
 	}
 	if json.Unmarshal(rec.Spec, &spec) != nil {
 		return nil
 	}
-	return spec.Identity
+	return spec.Paddler
 }

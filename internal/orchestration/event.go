@@ -1,8 +1,8 @@
 // Package orchestration is Tandem's event bus (docs/orchestration.md, "Step 3
 // design"): producers publish session, message, script and timer events;
-// triggers (agent-proposed, human-approved) and identity standing intents
-// match them without any model call; identity timers fire into the bus; and
-// non-message identity inbox items are presented to the identity's primary.
+// triggers (agent-proposed, human-approved) and paddler standing intents
+// match them without any model call; paddler timers fire into the bus; and
+// non-message paddler inbox items are presented to the paddler's primary.
 package orchestration
 
 import (
@@ -31,12 +31,12 @@ const (
 
 // kindFields lists the predicate fields each event kind carries.
 var kindFields = map[string][]string{
-	KindSessionIdle:           {"sessionId", "sessionName", "repo", "identity"},
-	KindSessionRequiresAction: {"sessionId", "sessionName", "repo", "identity", "title"},
-	KindTurnEnded:             {"sessionId", "sessionName", "repo", "identity", "stopReason"},
+	KindSessionIdle:           {"sessionId", "sessionName", "repo", "paddler"},
+	KindSessionRequiresAction: {"sessionId", "sessionName", "repo", "paddler", "title"},
+	KindTurnEnded:             {"sessionId", "sessionName", "repo", "paddler", "stopReason"},
 	KindMessageReceived:       {"to", "from", "messageKind", "threadId"},
 	KindScriptReported:        {"repo", "script", "outcome", "wake"},
-	KindTimerFired:            {"identity", "timerId"},
+	KindTimerFired:            {"paddler", "timerId"},
 }
 
 // Event is one bus event. Fields are matched exactly by predicates, Text by
@@ -61,13 +61,13 @@ type Event struct {
 // Scope says what an event is about, for scope predicates.
 type Scope struct {
 	SessionID string `json:"sessionId,omitempty"`
-	Identity  string `json:"identity,omitempty"`
+	Paddler   string `json:"paddler,omitempty"`
 	Repo      string `json:"repo,omitempty"`
 }
 
 // keywordText is the text owner's keywords may match.
 func (e Event) keywordText(owner string) string {
-	if e.PrivateText && owner != OwnerUser && owner != e.Scope.Identity {
+	if e.PrivateText && owner != OwnerUser && owner != e.Scope.Paddler {
 		return ""
 	}
 	return e.Text

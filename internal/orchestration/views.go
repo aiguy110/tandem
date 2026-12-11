@@ -27,13 +27,13 @@ type TriggerView struct {
 	LastFiredAt       string        `json:"lastFiredAt,omitempty"`
 	FiresLastHour     int           `json:"firesLastHour"`
 	PendingCount      int           `json:"pendingCount"`
-	// Declared marks a trigger written in its identity's identity.md.
+	// Declared marks a trigger written in its paddler's paddler.md.
 	Declared bool `json:"declared,omitempty"`
 }
 
 type TimerView struct {
 	ID        string `json:"id"`
-	Identity  string `json:"identity"`
+	Paddler   string `json:"paddler"`
 	Note      string `json:"note"`
 	FireAt    string `json:"fireAt"`
 	Status    string `json:"status"`
@@ -42,7 +42,7 @@ type TimerView struct {
 
 type IntentView struct {
 	ID          string `json:"id"`
-	Identity    string `json:"identity"`
+	Paddler     string `json:"paddler"`
 	Description string `json:"description"`
 	Match       Match  `json:"match"`
 	Action      string `json:"action"`
@@ -57,7 +57,7 @@ type IntentView struct {
 
 // Snapshot is the orchestration state the browser lists: every trigger,
 // armed timers and intents, and those that finished in the last 7 days,
-// and the schedules identities declare.
+// and the schedules paddlers declare.
 type Snapshot struct {
 	Triggers  []TriggerView  `json:"triggers"`
 	Timers    []TimerView    `json:"timers"`
@@ -144,7 +144,7 @@ func (s *Service) timerViews(slug string) ([]TimerView, error) {
 }
 
 func timerView(t store.OrchTimer) TimerView {
-	return TimerView{ID: t.ID, Identity: t.Slug, Note: t.Note, FireAt: formatTime(t.FireAt), Status: t.Status, CreatedAt: formatTime(t.CreatedAt)}
+	return TimerView{ID: t.ID, Paddler: t.Slug, Note: t.Note, FireAt: formatTime(t.FireAt), Status: t.Status, CreatedAt: formatTime(t.CreatedAt)}
 }
 
 func (s *Service) intentViews(slug string) ([]IntentView, error) {
@@ -164,7 +164,7 @@ func intentView(in store.OrchIntent) IntentView {
 	if err := json.Unmarshal([]byte(in.Match), &match); err != nil {
 		slog.Error("stored intent match unreadable", "intent_id", in.ID, "error", err)
 	}
-	return IntentView{ID: in.ID, Identity: in.Slug, Description: in.Description, Match: match, Action: in.Action, Status: in.Status,
+	return IntentView{ID: in.ID, Paddler: in.Slug, Description: in.Description, Match: match, Action: in.Action, Status: in.Status,
 		Fires: in.Fires, MaxFires: in.MaxFires, CooldownSec: in.CooldownSec, LastFiredAt: formatTime(in.LastFiredAt),
 		ExpiresAt: formatTime(in.ExpiresAt), CreatedAt: formatTime(in.CreatedAt)}
 }

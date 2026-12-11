@@ -29,9 +29,9 @@ import (
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/historyimport"
-	"github.com/aiguy110/tandem/internal/identity"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/paddler"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/session"
@@ -121,8 +121,8 @@ type Options struct {
 	Federation              Federation
 	// Messaging serves the agent-messaging commands; nil answers them with an
 	// error.
-	Messaging  Messaging
-	Identities Identities
+	Messaging Messaging
+	Paddlers  Paddlers
 	// Orchestration serves triggers, timers and intents; nil answers those
 	// commands with an error.
 	Orchestration Orchestration
@@ -372,6 +372,7 @@ func (h *Handler) broadcastFederationEvent(hostID string, payload json.RawMessag
 		h.requestRemoteResubscribe(hostID)
 		return
 	}
+	normalizeLegacyPaddlerEnvelope(envelope)
 	remoteID := ""
 	if sessionID, ok := envelope["sessionId"].(string); ok && sessionID != "" {
 		remoteID = remoteSessionID(hostID, sessionID)
@@ -578,12 +579,12 @@ type clientMessage struct {
 	Listed    *bool                `json:"listed,omitempty"`
 	Paused    *bool                `json:"paused,omitempty"`
 
-	// Identity lifecycle and home files.
-	identity.CreateRequest
-	IdentityMd *string `json:"identityMd,omitempty"`
-	MemoryMd   *string `json:"memoryMd,omitempty"`
-	SHA        string  `json:"sha,omitempty"`
-	Approve    *bool   `json:"approve,omitempty"`
+	// Paddler lifecycle and home files.
+	paddler.CreateRequest
+	PaddlerMd *string `json:"paddlerMd,omitempty"`
+	MemoryMd  *string `json:"memoryMd,omitempty"`
+	SHA       string  `json:"sha,omitempty"`
+	Approve   *bool   `json:"approve,omitempty"`
 	// TriggerSpec is trigger_resolve's "spec" (the user's edit), which
 	// shares its key with spawn_agent's Spec; see UnmarshalJSON.
 	TriggerSpec json.RawMessage `json:"-"`
@@ -602,7 +603,8 @@ func (m *clientMessage) UnmarshalJSON(data []byte) error {
 	type plain clientMessage
 	var decoded struct {
 		*plain
-		LegacySessionID string `json:"agentId"`
+		LegacySessionID string  `json:"agentId"`
+		LegacyPaddlerMd *string `json:"identityMd"`
 	}
 	decoded.plain = (*plain)(m)
 	if err := json.Unmarshal(data, &decoded); err != nil {
@@ -613,6 +615,10 @@ func (m *clientMessage) UnmarshalJSON(data []byte) error {
 	}
 	if m.SessionID == "" {
 		m.SessionID = decoded.LegacySessionID
+	}
+	m.T = federation.CanonicalPaddlerCommand(m.T)
+	if m.PaddlerMd == nil {
+		m.PaddlerMd = decoded.LegacyPaddlerMd
 	}
 	if m.T == "trigger_resolve" {
 		var raw struct {
@@ -721,7 +727,7 @@ func (c *connection) run() {
 			// Answered by the reader itself so the link probe measures the link,
 			// not whatever command happens to be running on this connection.
 			c.handle(m)
-		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent", "identity_action", "generate_agent_name", "auth_terminal":
+		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent", "paddler_action", "generate_agent_name", "auth_terminal":
 			// Each may take seconds to minutes (download a release, relaunch a
 			// harness, walk a worktree, wait for a parent agent to take a
 			// subagent's result, start the local title model) and nothing later
@@ -1981,8 +1987,8 @@ func (c *connection) handle(m clientMessage) {
 		}
 		c.commandAck(m, sess.ID)
 	case "spawn_agent":
-		if m.Spec.Identity != nil {
-			c.commandError(m, errors.New("identity sessions must be started by the identity service"))
+		if m.Spec.Paddler != nil {
+			c.commandError(m, errors.New("paddler sessions must be started by the paddler service"))
 			return
 		}
 		// The adapter may retain a context derived from spawnCtx, so stop
@@ -2233,10 +2239,10 @@ func (c *connection) handle(m clientMessage) {
 		profiles, recent, _ := c.server.opts.Registry.ListProfiles(m.Project)
 		c.send(withCorr(map[string]any{"t": "profiles", "profiles": profiles, "recent": recent, "project": m.Project}, m.CorrID))
 		c.server.broadcastProfiles("delete_profile")
-	case "list_identities", "identity_files", "identity_history":
-		go c.handleIdentities(m)
-	case "identity_create", "identity_register", "identity_action", "identity_update", "identity_revert", "identity_promote", "identity_proposal_resolve":
-		c.handleIdentities(m)
+	case "list_paddlers", "paddler_files", "paddler_history":
+		go c.handlePaddlers(m)
+	case "paddler_create", "paddler_register", "paddler_action", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve":
+		c.handlePaddlers(m)
 	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel":
 		c.handleOrchestration(m)
 	case "list_cleanup":
@@ -2584,9 +2590,9 @@ var asyncForwards = map[string]bool{
 	"list_artifacts":            true,
 	"list_cleanup":              true,
 	"cleanup_disk_usage":        true,
-	"list_identities":           true,
-	"identity_files":            true,
-	"identity_history":          true,
+	"list_paddlers":             true,
+	"paddler_files":             true,
+	"paddler_history":           true,
 	"list_artifact_revisions":   true,
 	"get_artifact_revision":     true,
 }
@@ -2683,7 +2689,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// title model. A short deadline reports failure for work the child
 		// goes on to complete.
 		callTimeout = 10 * time.Minute
-	case "identity_action":
+	case "paddler_action":
 		if m.Action == "new_session" {
 			callTimeout = 11 * time.Minute
 		}
@@ -2709,6 +2715,14 @@ func (c *connection) forwardFederation(m clientMessage) {
 	}
 	if m.T == "resume_session" && m.ExternalSessionID != "" {
 		request["sessionId"] = m.ExternalSessionID
+	}
+	// A child before v0.47.0 knows paddler commands only by their identity
+	// names, which current children still accept.
+	if legacy, ok := federation.LegacyPaddlerCommand(m.T); ok {
+		request["t"] = legacy
+		if m.PaddlerMd != nil {
+			request["identityMd"] = *m.PaddlerMd
+		}
 	}
 	payload, err = json.Marshal(request)
 	if err != nil {
@@ -2752,6 +2766,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 		slog.Warn("remote browser command returned error", append(routeLogArgs, "error", remoteErr)...)
 	}
 	normalizeSessionEnvelope(envelope)
+	normalizeLegacyPaddlerEnvelope(envelope)
 	// Parent corrIds are authoritative. A stale or malicious child response
 	// must not satisfy a different browser request.
 	if m.CorrID != nil {
@@ -3061,7 +3076,7 @@ func (c *connection) commandAnnotationAck(m clientMessage, sessionID string) {
 }
 func (c *connection) commandError(m clientMessage, err error) {
 	value := map[string]any{"t": "ack", "error": err.Error()}
-	if m.T == "list_identities" || strings.HasPrefix(m.T, "identity_") {
+	if m.T == "list_paddlers" || strings.HasPrefix(m.T, "paddler_") {
 		value["ok"] = false
 	}
 	if m.SessionID != "" {

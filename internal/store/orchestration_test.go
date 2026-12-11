@@ -10,7 +10,7 @@ func TestJournalOrchestrationEventIsIdempotentAndBoundsNotes(t *testing.T) {
 	s, _ := openTestStore(t)
 	now := time.Unix(1700000000, 0)
 	s.now = func() time.Time { return now }
-	registerInboxIdentity(t, s, "alpha", "active")
+	registerInboxPaddler(t, s, "alpha", "active")
 	if err := s.AddOrchestrationIntent(OrchIntent{ID: "int-1", Slug: "alpha", Description: "d", Match: "{}", Action: "inject", MaxFires: 20, ExpiresAt: now.Add(time.Hour).UnixMilli()}, 50); err != nil {
 		t.Fatal(err)
 	}
@@ -32,36 +32,36 @@ func TestJournalOrchestrationEventIsIdempotentAndBoundsNotes(t *testing.T) {
 	if again, _ := s.TakeOrchestrationNotes("alpha"); len(again) != 0 {
 		t.Fatalf("notes were not consumed: %+v", again)
 	}
-	checkInboxSummary(t, s, "alpha", IdentityInboxSummary{Pending: 12})
+	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{Pending: 12})
 }
 
-func TestAdmitIdentityEvent(t *testing.T) {
+func TestAdmitPaddlerEvent(t *testing.T) {
 	s, _ := openTestStore(t)
-	registerInboxIdentity(t, s, "alpha", "paused")
-	registerInboxIdentity(t, s, "gone", "archived")
-	item := IdentityInboxItem{ID: "tmr-1", Slug: "alpha", Kind: "timer_fired", Payload: "{}"}
-	if ok, err := s.AdmitIdentityEvent(item); err != nil || !ok {
+	registerInboxPaddler(t, s, "alpha", "paused")
+	registerInboxPaddler(t, s, "gone", "archived")
+	item := PaddlerInboxItem{ID: "tmr-1", Slug: "alpha", Kind: "timer_fired", Payload: "{}"}
+	if ok, err := s.AdmitPaddlerEvent(item); err != nil || !ok {
 		t.Fatalf("admit: %v %v", ok, err)
 	}
-	if ok, err := s.AdmitIdentityEvent(item); err != nil || ok {
+	if ok, err := s.AdmitPaddlerEvent(item); err != nil || ok {
 		t.Fatalf("duplicate admit: %v %v", ok, err)
 	}
 	item.Slug, item.ID = "gone", "tmr-2"
-	if _, err := s.AdmitIdentityEvent(item); !errors.Is(err, ErrIdentityInboxGone) {
+	if _, err := s.AdmitPaddlerEvent(item); !errors.Is(err, ErrPaddlerInboxGone) {
 		t.Fatalf("archived admit err = %v", err)
 	}
 	item.Kind = "message_received"
-	if _, err := s.AdmitIdentityEvent(item); err == nil {
+	if _, err := s.AdmitPaddlerEvent(item); err == nil {
 		t.Fatal("admitted a message without its receipt")
 	}
-	checkInboxSummary(t, s, "alpha", IdentityInboxSummary{Pending: 1})
+	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{Pending: 1})
 }
 
 func TestTimerLimitAndPrune(t *testing.T) {
 	s, _ := openTestStore(t)
 	now := time.Unix(1700000000, 0)
 	s.now = func() time.Time { return now }
-	registerInboxIdentity(t, s, "alpha", "active")
+	registerInboxPaddler(t, s, "alpha", "active")
 	for _, id := range []string{"t1", "t2"} {
 		if err := s.AddOrchestrationTimer(OrchTimer{ID: id, Slug: "alpha", Note: "n", FireAt: now.UnixMilli()}, 2); err != nil {
 			t.Fatal(err)
@@ -71,7 +71,7 @@ func TestTimerLimitAndPrune(t *testing.T) {
 		t.Fatalf("limit err = %v", err)
 	}
 	if ok, err := s.CancelOrchestrationTimer("t1", "other", now.UnixMilli()); err != nil || ok {
-		t.Fatalf("another identity cancelled a timer: %v %v", ok, err)
+		t.Fatalf("another paddler cancelled a timer: %v %v", ok, err)
 	}
 	if ok, err := s.CancelOrchestrationTimer("t1", "alpha", now.UnixMilli()); err != nil || !ok {
 		t.Fatalf("cancel: %v %v", ok, err)

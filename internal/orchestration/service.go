@@ -37,24 +37,24 @@ const (
 // Sessions is what orchestration needs from the session registry.
 type Sessions interface {
 	Get(id string) *session.Session
-	SessionIdentity(id string) *agentadapter.IdentitySpec
+	SessionPaddler(id string) *agentadapter.PaddlerSpec
 }
 
-// Identities wakes identity primaries for inbox items.
-type Identities interface {
+// Paddlers wakes paddler primaries for inbox items.
+type Paddlers interface {
 	WakePrimary(ctx context.Context, slug string) (*session.Session, error)
-	IdentityOfPrimary(sessionID string) (string, bool)
+	PaddlerOfPrimary(sessionID string) (string, bool)
 }
 
 type Options struct {
 	Store         *store.Store
 	Sessions      Sessions
-	Identities    Identities
+	Paddlers      Paddlers
 	Notifications *notifications.Center
 	// RunScript runs a repository script through automation, with its own
 	// approval checks (the run_script trigger action).
 	RunScript func(ctx context.Context, repo, script string, args []string) error
-	// InboxWake is called after identity inbox items are admitted.
+	// InboxWake is called after paddler inbox items are admitted.
 	InboxWake func()
 	// OnChange is called after triggers, timers or intents change.
 	OnChange func()
@@ -203,7 +203,7 @@ func (s *Service) drain() {
 			var result store.OrchJournalResult
 			result, err = s.publish(ev, p.inbox, "")
 			if err == nil && len(p.inbox) > 0 && result.Inserted && result.Admitted == 0 {
-				err = ErrIdentityUnavailable
+				err = ErrPaddlerUnavailable
 			}
 		}
 		if p.result != nil {
@@ -276,7 +276,7 @@ func (s *Service) tick() time.Time {
 }
 
 // publish matches ev against active triggers and live intents and journals
-// it with its deliveries. direct identities receive the event itself as an
+// it with its deliveries. direct paddlers receive the event itself as an
 // inbox item; fireTimer marks the timer that produced it.
 func (s *Service) publish(ev Event, direct []string, fireTimer string) (store.OrchJournalResult, error) {
 	var result store.OrchJournalResult
@@ -334,7 +334,7 @@ func (s *Service) publish(ev Event, direct []string, fireTimer string) (store.Or
 		if in.Action == IntentWake {
 			payload, _ := json.Marshal(Fired{Source: "intent", ID: in.ID, Name: in.Description, Summaries: []string{ev.summary(in.Slug)}, Total: 1,
 				Chain: appendChain(ev.Chain, in.ID), SessionID: ev.Scope.SessionID})
-			m.Inbox = &store.IdentityInboxItem{Kind: InboxIntentFired, ID: in.ID, Payload: string(payload)}
+			m.Inbox = &store.PaddlerInboxItem{Kind: InboxIntentFired, ID: in.ID, Payload: string(payload)}
 		} else {
 			m.Note = intentNote(in.Description, ev.summary(in.Slug))
 		}
@@ -392,17 +392,17 @@ func (s *Service) fireTrigger(id string) {
 	var spec TriggerSpec
 	var chain []string
 	now := s.now()
-	fire, err := s.opts.Store.FireOrchestrationTrigger(id, now.UnixMilli(), maxFireSummaries, now.Add(-time.Hour).UnixMilli(), func(f *store.OrchTriggerFire) *store.IdentityInboxItem {
+	fire, err := s.opts.Store.FireOrchestrationTrigger(id, now.UnixMilli(), maxFireSummaries, now.Add(-time.Hour).UnixMilli(), func(f *store.OrchTriggerFire) *store.PaddlerInboxItem {
 		if err := json.Unmarshal([]byte(f.Trigger.Spec), &spec); err != nil {
 			return nil
 		}
 		chain = fireChain(f)
-		if spec.Action.Type != ActionWakeIdentity {
+		if spec.Action.Type != ActionWakePaddler {
 			return nil
 		}
 		payload, _ := json.Marshal(Fired{Source: "trigger", ID: f.Trigger.ID, Name: f.Trigger.Name, Prompt: spec.Action.Prompt,
 			Summaries: f.Summaries, Total: f.Total, Chain: chain, SessionID: first(f.SessionIDs)})
-		return &store.IdentityInboxItem{Kind: InboxTriggerFired, ID: f.Trigger.ID + ":" + strconv.Itoa(f.N), Slug: spec.Action.Slug, Payload: string(payload)}
+		return &store.PaddlerInboxItem{Kind: InboxTriggerFired, ID: f.Trigger.ID + ":" + strconv.Itoa(f.N), Slug: spec.Action.Slug, Payload: string(payload)}
 	})
 	log := slog.With("trigger_id", id)
 	if err != nil {
@@ -428,12 +428,12 @@ func (s *Service) fireTrigger(id string) {
 	}
 	log = log.With("action", spec.Action.Type, "fire", fire.N)
 	switch spec.Action.Type {
-	case ActionWakeIdentity:
+	case ActionWakePaddler:
 		if fire.InboxGone {
-			log.Warn("trigger fire not delivered: identity missing or archived", "identity", spec.Action.Slug)
+			log.Warn("trigger fire not delivered: paddler missing or archived", "paddler", spec.Action.Slug)
 			return
 		}
-		log.Info("trigger fired into identity inbox", "identity", spec.Action.Slug)
+		log.Info("trigger fired into paddler inbox", "paddler", spec.Action.Slug)
 		if s.opts.InboxWake != nil {
 			s.opts.InboxWake()
 		}
@@ -523,13 +523,13 @@ func (s *Service) promptSession(log *slog.Logger, fire *store.OrchTriggerFire, a
 }
 
 func (s *Service) fireTimer(t store.OrchTimer, now time.Time) {
-	ev := Event{Kind: KindTimerFired, ID: t.ID, At: now, Fields: map[string]string{"identity": t.Slug, "timerId": t.ID}, Text: t.Note, Scope: Scope{Identity: t.Slug}}
+	ev := Event{Kind: KindTimerFired, ID: t.ID, At: now, Fields: map[string]string{"paddler": t.Slug, "timerId": t.ID}, Text: t.Note, Scope: Scope{Paddler: t.Slug}}
 	result, err := s.publish(ev, []string{t.Slug}, t.ID)
 	if err != nil {
-		slog.Error("timer fire failed", "timer_id", t.ID, "identity", t.Slug, "error", err)
+		slog.Error("timer fire failed", "timer_id", t.ID, "paddler", t.Slug, "error", err)
 		return
 	}
-	slog.Info("timer fired", "timer_id", t.ID, "identity", t.Slug, "late_ms", now.UnixMilli()-t.FireAt, "delivered", result.Inserted)
+	slog.Info("timer fired", "timer_id", t.ID, "paddler", t.Slug, "late_ms", now.UnixMilli()-t.FireAt, "delivered", result.Inserted)
 	s.changed()
 }
 

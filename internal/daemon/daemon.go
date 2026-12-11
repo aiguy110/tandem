@@ -41,14 +41,14 @@ import (
 	"github.com/aiguy110/tandem/internal/homebase"
 	"github.com/aiguy110/tandem/internal/hostmetrics"
 	"github.com/aiguy110/tandem/internal/httpserver"
-	"github.com/aiguy110/tandem/internal/identity"
-	"github.com/aiguy110/tandem/internal/identitymcp"
 	"github.com/aiguy110/tandem/internal/inbox"
 	"github.com/aiguy110/tandem/internal/languagemodel"
 	"github.com/aiguy110/tandem/internal/mcpauth"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/orchestration"
+	"github.com/aiguy110/tandem/internal/paddler"
+	"github.com/aiguy110/tandem/internal/paddlermcp"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/secretbroker"
@@ -382,7 +382,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 		}()
 	}
-	// Orchestration is built after messaging and identities; runs that finish
+	// Orchestration is built after messaging and paddlers; runs that finish
 	// before then are reported once it exists.
 	var orchRef atomic.Pointer[orchestration.Service]
 	automationService.Reported = func(reportCtx context.Context, r automation.ScriptReport) error {
@@ -461,10 +461,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// Agent messaging reads the registry and federation, and the registry
 	// reports back to it (summaries, session close), so the two are joined
 	// here.
-	identityChanged := make(chan struct{}, 1)
-	scheduleIdentityBroadcast := func() {
+	paddlerChanged := make(chan struct{}, 1)
+	schedulePaddlerBroadcast := func() {
 		select {
-		case identityChanged <- struct{}{}:
+		case paddlerChanged <- struct{}{}:
 		default:
 		}
 	}
@@ -476,8 +476,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 		},
 		OnLinksChanged: func(sessionID string) {
-			if strings.HasPrefix(sessionID, "identity:") {
-				scheduleIdentityBroadcast()
+			if strings.HasPrefix(sessionID, "paddler:") {
+				schedulePaddlerBroadcast()
 			}
 			if h := wsHandler.Load(); h != nil {
 				h.BroadcastAgentLinks(sessionID)
@@ -495,9 +495,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	agents.SetMessaging(messagingService)
 	var restored <-chan struct{}
 	var orchService *orchestration.Service
-	identityInbox := inbox.New(inbox.Options{
+	paddlerInbox := inbox.New(inbox.Options{
 		Store: db,
-		Consume: func(ctx context.Context, item store.IdentityInboxItem) (bool, error) {
+		Consume: func(ctx context.Context, item store.PaddlerInboxItem) (bool, error) {
 			select {
 			case <-ctx.Done():
 				return true, ctx.Err()
@@ -505,45 +505,46 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 			switch {
 			case item.Kind == "message_received":
-				return messagingService.ConsumeIdentityMessage(ctx, item)
+				return messagingService.ConsumePaddlerMessage(ctx, item)
 			case orchestration.HandlesInboxKind(item.Kind):
 				return orchService.ConsumeInboxItem(ctx, item)
 			}
-			return false, fmt.Errorf("unknown identity inbox item kind %q", item.Kind)
+			return false, fmt.Errorf("unknown paddler inbox item kind %q", item.Kind)
 		},
-		OnChange: scheduleIdentityBroadcast,
+		OnChange: schedulePaddlerBroadcast,
 	})
 	messagingService.SetInboxWake(func() {
-		scheduleIdentityBroadcast()
-		identityInbox.Wake()
+		schedulePaddlerBroadcast()
+		paddlerInbox.Wake()
 	})
 	userHome, _ := os.UserHomeDir()
-	identityService := identity.New(identity.Options{
+	paddlerService := paddler.New(paddler.Options{
 		Store: db, Sessions: agents, HomeBaseDir: cfg.HomeBaseDir, UserHome: userHome,
 		ProjectRoots: cfg.ProjectRoots, DirScanDepth: cfg.DirScanDepth, Token: token,
-		HostID: messagingService.SelfID, Ref: messagingService.Ref, LinkRevoker: messagingService.RevokeIdentityLinks,
+		HostID: messagingService.SelfID, Ref: messagingService.Ref, LinkRevoker: messagingService.RevokePaddlerLinks,
 		OnChange: func() {
-			scheduleIdentityBroadcast()
-			identityInbox.Wake()
+			schedulePaddlerBroadcast()
+			paddlerInbox.Wake()
 		},
 		OnSessionClosed: func(sessionID string) {
 			if h := wsHandler.Load(); h != nil {
-				h.BroadcastIdentitySessionClosed(sessionID)
+				h.BroadcastPaddlerSessionClosed(sessionID)
 			}
 		},
 		ApplyWake: func(slug string, w orchestration.Wake) error { return orchService.ApplyWake(slug, w) },
 	})
-	messagingService.SetIdentities(identityService)
+	messagingService.SetPaddlers(paddlerService)
+	paddlerService.MigrateLegacyHomes(ctx)
 	orchestrationChanged := make(chan struct{}, 1)
 	orchService = orchestration.New(orchestration.Options{
-		Store: db, Sessions: agents, Identities: identityService, Notifications: notificationCenter, Token: token,
+		Store: db, Sessions: agents, Paddlers: paddlerService, Notifications: notificationCenter, Token: token,
 		RunScript: func(runCtx context.Context, repo, script string, args []string) error {
 			_, runErr := automationService.RunTriggered(runCtx, repo, script, args)
 			return runErr
 		},
 		InboxWake: func() {
-			scheduleIdentityBroadcast()
-			identityInbox.Wake()
+			schedulePaddlerBroadcast()
+			paddlerInbox.Wake()
 		},
 		OnChange: func() {
 			select {
@@ -555,7 +556,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	orchRef.Store(orchService)
 	messagingService.SetMessageObserver(func(env messaging.Envelope, fromLocal bool) {
 		fromSession := ""
-		if fromLocal && !strings.HasPrefix(env.From.Agent, "identity:") {
+		if fromLocal && !strings.HasPrefix(env.From.Agent, "paddler:") {
 			fromSession = env.From.Agent
 		}
 		orchService.PublishMessage(orchestration.Message{ID: env.ID, To: messagingService.Ref(env.To), From: messagingService.Ref(env.From),
@@ -680,8 +681,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			orchService.ServeHTTP(w, r)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, identitymcp.Path) {
-			identityService.ServeHTTP(w, r)
+		if strings.HasPrefix(r.URL.Path, paddlermcp.Path) {
+			paddlerService.ServeHTTP(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, messaging.Path) {
@@ -812,14 +813,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slog.Info("ACP fork rebase profile changed", "profile", stored)
 			agentUpdateService.RebaseProfileChanged()
 			return stored, nil
-		}, Federation: federationService, Messaging: messagingService, Identities: identityService, Orchestration: orchService, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
+		}, Federation: federationService, Messaging: messagingService, Paddlers: paddlerService, Orchestration: orchService, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	wsHandler.Store(handler)
 	defer handler.Close()
 	// Agents restore in the background so the UI is served immediately; a
 	// restoring agent is listed from its durable row and lookups wait for it.
 	// Browser re-attach needs the restored agents, so it follows the restore.
 	adoptedBrowsers := adoptBrowsers(db, driver, stdout)
-	restored, err = agents.StartRestore(ctx, func(string) { scheduleIdentityBroadcast() })
+	restored, err = agents.StartRestore(ctx, func(string) { schedulePaddlerBroadcast() })
 	if err != nil {
 		return fmt.Errorf("restore agents: %w", err)
 	}
@@ -828,8 +829,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			select {
 			case <-ctx.Done():
 				return
-			case <-identityChanged:
-				handler.BroadcastIdentities()
+			case <-paddlerChanged:
+				handler.BroadcastPaddlers()
 				handler.BroadcastAgents()
 			case <-orchestrationChanged:
 				handler.BroadcastOrchestration()
@@ -844,10 +845,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	inboxCtx, stopInbox := context.WithCancel(ctx)
 	defer func() {
 		stopInbox()
-		identityInbox.Wait()
+		paddlerInbox.Wait()
 	}()
-	if err := identityInbox.Start(inboxCtx); err != nil {
-		return fmt.Errorf("start identity inbox: %w", err)
+	if err := paddlerInbox.Start(inboxCtx); err != nil {
+		return fmt.Errorf("start paddler inbox: %w", err)
 	}
 	orchCtx, stopOrchestration := context.WithCancel(ctx)
 	defer func() {

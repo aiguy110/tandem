@@ -194,7 +194,7 @@ Self-hosted Daemon  ────────────────────
 
 - [`docs/architecture.md`](docs/architecture.md) — full architecture and subsystems
 - [`docs/decisions.md`](docs/decisions.md) — the design decisions and their rationale
-- [`docs/orchestration.md`](docs/orchestration.md) — proactive orchestration design: identities, triggers, tickets, broker (accepted, not started)
+- [`docs/orchestration.md`](docs/orchestration.md) — proactive orchestration design: paddlers, triggers, tickets, broker (accepted, not started)
 - [`docs/agent-adapter.md`](docs/agent-adapter.md) — the `AgentAdapter` interface + ACP/pty impls
 - [`docs/ws-protocol.md`](docs/ws-protocol.md) — browser ↔ daemon WebSocket protocol
 - [`docs/ui.md`](docs/ui.md) — UI structure and state model

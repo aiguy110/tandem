@@ -39,7 +39,7 @@ function TriggerProposalReview({ id }: { id: string }) {
 
   const proposer = proposal ? (proposal.proposerName || proposal.proposerSessionId || proposal.owner) : '';
   return <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && setModal('none')}>
-    <div className="modal adapter-modal identity-modal" role="dialog" aria-modal="true" aria-labelledby="trigger-proposal-title" onKeyDown={(e) => { if (e.key === 'Escape') setModal('none'); }}>
+    <div className="modal adapter-modal paddler-modal" role="dialog" aria-modal="true" aria-labelledby="trigger-proposal-title" onKeyDown={(e) => { if (e.key === 'Escape') setModal('none'); }}>
       <div className="automation-header">
         <div>
           <div className="primary" id="trigger-proposal-title">{proposal ? `Trigger proposal: ${proposal.name} from ${proposer}` : 'Trigger proposal'}</div>
@@ -47,16 +47,16 @@ function TriggerProposalReview({ id }: { id: string }) {
         </div>
         <button type="button" className="automation-close" onClick={() => setModal('none')} aria-label="Close trigger proposal" autoFocus>×</button>
       </div>
-      {!proposal ? <div className="identity-form"><div className="identities-empty">This proposal was already resolved.</div></div> : <div className="identity-form">
+      {!proposal ? <div className="paddler-form"><div className="paddlers-empty">This proposal was already resolved.</div></div> : <div className="paddler-form">
         {summarySpec && <div className="trigger-summary">{triggerSummary(summarySpec, proposal.owner)}</div>}
         {proposal.reason && <div className="trigger-reason"><span>Reason</span> <q>{proposal.reason}</q></div>}
-        <div className="identities-empty">
+        <div className="paddlers-empty">
           Fires at most {('spec' in parsed ? parsed.spec.maxPerHour : undefined) ?? proposal.maxPerHour} times an hour, coalescing matches within {('spec' in parsed ? parsed.spec.debounceSec : undefined) ?? proposal.debounceSec} s.
         </div>
         <label>Trigger spec (JSON)
-          <textarea className="identity-editor" value={specText} onChange={(e) => setSpecText(e.target.value)} spellCheck={false} aria-invalid={!!parseError} />
+          <textarea className="paddler-editor" value={specText} onChange={(e) => setSpecText(e.target.value)} spellCheck={false} aria-invalid={!!parseError} />
         </label>
-        {parseError && <div className="identities-error">{parseError}</div>}
+        {parseError && <div className="paddlers-error">{parseError}</div>}
       </div>}
       {error && <div className="modal-err">{error}</div>}
       <div className="foot">

@@ -1,12 +1,12 @@
-// Standing-identity helpers shared by the rail section and its modals
-// (docs/orchestration.md, "Sessions and identities").
+// Standing-paddler helpers shared by the rail section and its modals
+// (docs/orchestration.md, "Sessions and paddlers").
 
 import { LOCAL_HOST_ID, isLocalHost } from './store';
 import type { SessionView } from './store';
 import type { FederationHost } from './wire';
 import { sessionRoute } from './messaging';
 
-export const IDENTITY_SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
+export const PADDLER_SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
 // MEMORY.md cap (docs/orchestration.md); hosts report their own in memoryLimit.
 export const DEFAULT_MEMORY_LIMIT = 12288;
 
@@ -45,9 +45,9 @@ export function relativeTime(at: string | undefined, now = Date.now()): string {
   return `${Math.floor(seconds / 86_400)}d ago`;
 }
 
-// The `name` field of identity.md's frontmatter, when present.
-export function frontmatterName(identityMd: string): string | undefined {
-  const match = /^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(identityMd);
+// The `name` field of paddler.md's frontmatter, when present.
+export function frontmatterName(paddlerMd: string): string | undefined {
+  const match = /^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(paddlerMd);
   if (match?.index !== 0) return undefined;
   // Display preview, not validation: the daemon parses the edited YAML.
   const name = /^name:[ \t]*(.*)$/m.exec(match[1])?.[1].trim();

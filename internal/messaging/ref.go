@@ -10,8 +10,8 @@ import (
 // RefPrefix starts every canonical session reference.
 const RefPrefix = "@session:"
 
-// IdentityRefPrefix starts every canonical identity reference.
-const IdentityRefPrefix = "@identity:"
+// PaddlerRefPrefix starts every canonical paddler reference.
+const PaddlerRefPrefix = "@paddler:"
 
 // refToken is what a host display name or an agent display name must look like
 // to be used verbatim in a reference; anything else falls back to the stable ID.
@@ -56,15 +56,15 @@ func (s *Service) hostNames() hostNameTable {
 }
 
 // refFor formats the canonical reference using a prebuilt name table. An
-// identity endpoint is "@identity:<host>/<slug>" (a slug is always a ref
+// paddler endpoint is "@paddler:<host>/<slug>" (a slug is always a ref
 // token); anything else is "@session:<host>/<agent>".
 func refFor(t hostNameTable, a Address) string {
 	host := a.Host
 	if name := t[a.Host]; refToken.MatchString(name) {
 		host = name
 	}
-	if slug, ok := identitySlug(a.Agent); ok {
-		return IdentityRefPrefix + cleanLabel(host) + "/" + cleanLabel(slug)
+	if slug, ok := paddlerSlug(a.Agent); ok {
+		return PaddlerRefPrefix + cleanLabel(host) + "/" + cleanLabel(slug)
 	}
 	agent := a.Agent
 	if refToken.MatchString(a.Name) {
@@ -74,7 +74,7 @@ func refFor(t hostNameTable, a Address) string {
 }
 
 // Ref is the canonical reference to an agent: "@session:<host>/<agent>", or
-// "@identity:<host>/<slug>" for an identity endpoint.
+// "@paddler:<host>/<slug>" for a paddler endpoint.
 //
 // <host> is the display name this host uses for the agent's host (the name the
 // browser host list shows, including operator renames; the local host's own
@@ -89,8 +89,8 @@ func (s *Service) Ref(a Address) string { return refFor(s.hostNames(), a) }
 type refKind int
 
 const (
-	refSession  refKind = iota + 1 // "@session:<host>/<session>"
-	refIdentity                    // "@identity:<host>/<slug>"
+	refSession refKind = iota + 1 // "@session:<host>/<session>"
+	refPaddler                    // "@paddler:<host>/<slug>"
 )
 
 // refKinds maps each reference prefix (without "@") to its kind.
@@ -99,7 +99,9 @@ var refKinds = []struct {
 	kind   refKind
 }{
 	{"session:", refSession},
-	{"identity:", refIdentity},
+	{"paddler:", refPaddler},
+	// Paddlers were called identities before v0.47.0.
+	{"identity:", refPaddler},
 }
 
 // parseRef parses "@<kind>:<host>/<name>" (the leading "@" optional,

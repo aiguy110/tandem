@@ -14,7 +14,7 @@ not wait for the user.
 - After calling it, end your turn or keep working on what you can. Do not poll.
 
 Not for routine progress or "done" messages: Tandem already notifies on
-completed turns. An identity whose run found nothing to do should reply exactly
+completed turns. A paddler whose run found nothing to do should reply exactly
 `NO_REPLY` so the turn stays quiet.
 
 For a step in the shared browser, use `browser_request_takeover` instead (it

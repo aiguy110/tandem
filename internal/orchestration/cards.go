@@ -20,7 +20,7 @@ const (
 
 	actionOpenTriggers = "ui:open-triggers"
 	actionFocusSession = "ui:focus-session:"
-	actionOpenIdentity = "ui:open-identity:"
+	actionOpenPaddler  = "ui:open-paddler:"
 	actionDismiss      = "dismiss"
 	actionResume       = "resume"
 
@@ -59,7 +59,7 @@ func (s *Service) raiseEscalation(t store.OrchTrigger) {
 	}
 	actions := []notifications.Action{{ID: actionOpenTriggers, Label: "Review triggers", Primary: true}, {ID: actionResume, Label: "Resume"}}
 	if t.Owner != OwnerUser {
-		actions = append(actions, notifications.Action{ID: actionOpenIdentity + t.Owner, Label: "Open identity"})
+		actions = append(actions, notifications.Action{ID: actionOpenPaddler + t.Owner, Label: "Open paddler"})
 	}
 	s.opts.Notifications.Upsert(notifications.Notification{
 		ID: EscalatedPrefix + t.ID, Severity: "attention",

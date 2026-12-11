@@ -83,28 +83,28 @@ func (s *Service) sessionEvent(sess *session.Session, kind, id string, extra map
 	if repo == "" {
 		repo = sess.Spec.Workspace.CWD
 	}
-	// A live identity spec avoids a registry lookup; a promoted session's
-	// identity is only on its stored spec.
-	ident := sess.Spec.Identity
+	// A live paddler spec avoids a registry lookup; a promoted session's
+	// paddler is only on its stored spec.
+	ident := sess.Spec.Paddler
 	if ident == nil {
-		ident = s.opts.Sessions.SessionIdentity(sess.ID)
+		ident = s.opts.Sessions.SessionPaddler(sess.ID)
 	}
 	slug := ""
 	if ident != nil {
 		slug = ident.Slug
 	}
-	fields := map[string]string{"sessionId": sess.ID, "sessionName": name, "repo": repo, "identity": slug}
+	fields := map[string]string{"sessionId": sess.ID, "sessionName": name, "repo": repo, "paddler": slug}
 	for k, v := range extra {
 		fields[k] = v
 	}
-	return Event{Kind: kind, ID: id, At: s.now(), Fields: fields, Text: name, Scope: Scope{SessionID: sess.ID, Identity: slug, Repo: repo}, Chain: chain}
+	return Event{Kind: kind, ID: id, At: s.now(), Fields: fields, Text: name, Scope: Scope{SessionID: sess.ID, Paddler: slug, Repo: repo}, Chain: chain}
 }
 
 // Message describes an inbound agent message this host accepted.
 type Message struct {
 	ID       string
 	To, From string // display references of recipient and sender
-	// ToAgent is the recipient endpoint: a session ID or "identity:<slug>".
+	// ToAgent is the recipient endpoint: a session ID or "paddler:<slug>".
 	ToAgent string
 	// FromSession is the sending session when it is local, else "".
 	FromSession string
@@ -119,12 +119,12 @@ func (s *Service) PublishMessage(m Message) {
 		ev := Event{Kind: KindMessageReceived, ID: m.ID, At: s.now(),
 			Fields: map[string]string{"to": m.To, "from": m.From, "messageKind": m.Kind, "threadId": m.ThreadID},
 			Text:   m.Body, PrivateText: true}
-		if slug, ok := strings.CutPrefix(m.ToAgent, "identity:"); ok {
-			ev.Scope.Identity = slug
+		if slug, ok := strings.CutPrefix(m.ToAgent, "paddler:"); ok {
+			ev.Scope.Paddler = slug
 		} else {
 			ev.Scope.SessionID = m.ToAgent
-			if ident := s.opts.Sessions.SessionIdentity(m.ToAgent); ident != nil {
-				ev.Scope.Identity = ident.Slug
+			if ident := s.opts.Sessions.SessionPaddler(m.ToAgent); ident != nil {
+				ev.Scope.Paddler = ident.Slug
 			}
 			if sess := s.opts.Sessions.Get(m.ToAgent); sess != nil {
 				ev.Scope.Repo = sess.Spec.Workspace.Repo
@@ -147,39 +147,39 @@ type ScriptReport struct {
 	Wake string
 	// Context is the report context (only its first 4 KiB is matched).
 	Context string
-	// Handoff is the prompt and run metadata an identity wake receives.
+	// Handoff is the prompt and run metadata a paddler wake receives.
 	Handoff string
 }
 
 const scriptContextLimit = 4 << 10
 
-// ErrIdentityUnavailable reports a wake for a missing or archived identity.
-var ErrIdentityUnavailable = errors.New("identity is missing or archived")
+// ErrPaddlerUnavailable reports a wake for a missing or archived paddler.
+var ErrPaddlerUnavailable = errors.New("paddler is missing or archived")
 
 // PublishScriptReport publishes script_reported. A wake profile written as
-// identity:<slug> also queues the report in that identity's inbox; the call
-// then waits until that is durable and reports ErrIdentityUnavailable when
-// the identity cannot receive it.
+// paddler:<slug> also queues the report in that paddler's inbox; the call
+// then waits until that is durable and reports ErrPaddlerUnavailable when
+// the paddler cannot receive it.
 func (s *Service) PublishScriptReport(ctx context.Context, r ScriptReport) error {
-	slug, wakeIdentity := strings.CutPrefix(r.Wake, "identity:")
+	slug, wakePaddler := strings.CutPrefix(r.Wake, "paddler:")
 	ev := Event{Kind: KindScriptReported, ID: r.RunID, At: s.now(),
 		Fields: map[string]string{"repo": r.Repo, "script": r.Script, "outcome": r.Outcome, "wake": r.Wake},
 		Text:   r.Script + " " + truncateBytes(r.Context, scriptContextLimit), Scope: Scope{Repo: r.Repo}}
-	if !wakeIdentity {
+	if !wakePaddler {
 		s.enqueue(publication{build: func() (Event, bool) { return ev, true }})
 		return nil
 	}
 	if !slugPattern.MatchString(slug) {
-		return ErrIdentityUnavailable
+		return ErrPaddlerUnavailable
 	}
-	row, err := s.opts.Store.Identity(slug)
+	row, err := s.opts.Store.Paddler(slug)
 	if err != nil {
 		return err
 	}
 	if row == nil || row.Status == "archived" {
-		return ErrIdentityUnavailable
+		return ErrPaddlerUnavailable
 	}
-	ev.Scope.Identity, ev.Detail = slug, r.Handoff
+	ev.Scope.Paddler, ev.Detail = slug, r.Handoff
 	result := make(chan error, 1)
 	s.enqueue(publication{build: func() (Event, bool) { return ev, true }, inbox: []string{slug}, result: result})
 	select {

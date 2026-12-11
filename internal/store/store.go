@@ -655,6 +655,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateLegacyIdentityNames(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
@@ -739,7 +743,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
         updatedAt INTEGER NOT NULL
       );`, "federation_host_names table"},
 		{agentMessagingSchema, "agent messaging tables"},
-		{identitySchema, "identity tables"},
+		{paddlerSchema, "paddler tables"},
 		{orchestrationInboxSchema, "orchestration inbox tables"},
 		{orchestrationSchema, "orchestration trigger, timer and intent tables"},
 		{"ALTER TABLE orchestration_triggers ADD COLUMN declared INTEGER NOT NULL DEFAULT 0", "orchestration_triggers.declared"},
@@ -823,13 +827,13 @@ func (s *Store) UpsertSession(a Session) error {
 	defer tx.Rollback()
 	// A conflicting row keeps its name: callers re-persist records loaded at
 	// restore for spec changes, and must not revert a later rename.
-	// Retain identity membership if a session update began before the user
+	// Retain paddler membership if a session update began before the user
 	// promoted it. Promotion is the only operation that can attach it.
 	if _, err = tx.Exec(`INSERT INTO sessions (id, name, nameSource, spec, cwd, externalSessionId, status, createdAt, closedAt)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET spec=CASE
-  WHEN json_extract(sessions.spec, '$.identity') IS NOT NULL
-  THEN json_set(excluded.spec, '$.identity', json_extract(sessions.spec, '$.identity'))
+  WHEN json_extract(sessions.spec, '$.paddler') IS NOT NULL
+  THEN json_set(excluded.spec, '$.paddler', json_extract(sessions.spec, '$.paddler'))
   ELSE excluded.spec END, cwd=excluded.cwd,
 externalSessionId=excluded.externalSessionId, status=excluded.status, closedAt=excluded.closedAt`,
 		a.ID, a.Name, a.NameSource, compactSpec.String(), a.CWD, a.ExternalSessionID, a.Status, a.CreatedAt, a.ClosedAt); err != nil {
@@ -1108,7 +1112,7 @@ FROM profiles WHERE agent=? AND harness=? AND model=? AND effort=? AND permissio
 	return p, err
 }
 
-// FindProfileByTupleName narrows FindProfileByTuple to one identity within
+// FindProfileByTupleName narrows FindProfileByTuple to one paddler within
 // those settings: an empty name matches only the auto-named profile, while a
 // non-empty name matches only a user-named profile carrying exactly that name.
 // Several profiles may share settings (one auto-named, any number user-named),

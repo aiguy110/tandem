@@ -49,17 +49,17 @@ type Session struct {
 	// note for an agent an `@new-repo-session:` reference just spawned; the prompt
 	// that mentions it consumes the note.
 	spawnedMentions map[string]string
-	// identityNoteArmed means the next prompt carries the identity context
-	// as an agent-only preamble (see identity_note.go).
-	identityNoteArmed bool
-	active            int
-	adapterUsers      int
-	controlMode       string
-	adapterEpoch      uint64
-	disposeOnce       sync.Once
-	disposeErr        error
-	disposed          bool
-	done              chan struct{}
+	// paddlerNoteArmed means the next prompt carries the paddler context
+	// as an agent-only preamble (see paddler_note.go).
+	paddlerNoteArmed bool
+	active           int
+	adapterUsers     int
+	controlMode      string
+	adapterEpoch     uint64
+	disposeOnce      sync.Once
+	disposeErr       error
+	disposed         bool
+	done             chan struct{}
 	// lastActivity is when the session last appended an event or started a
 	// turn; the registry hibernates agents that stay idle past a threshold.
 	lastActivity time.Time
@@ -218,7 +218,7 @@ func NewWithStatus(id, name string, spec agentadapter.Spec, adapter agentadapter
 		binder.BindEventSink(s.append)
 	}
 	s.adapterEpoch = 1
-	s.restoreIdentityNote()
+	s.restorePaddlerNote()
 	go s.pump(adapter, 1, nil)
 	s.restoreRateLimit()
 	return s, nil
@@ -482,9 +482,9 @@ func (s *Session) append(ev eventlog.Event) (eventlog.LoggedEvent, error) {
 				s.status = Blocked
 				s.approvals[wire.ReqID] = agentadapter.Approval{ReqID: wire.ReqID, ToolCallID: wire.ToolCallID, Title: wire.Title, Options: wire.Options}
 			case "compaction":
-				if completedCompaction(wire.Status) && agentadapter.IdentityPreamble(s.Spec) != "" && !s.identityNoteArmed {
-					s.identityNoteArmed = true
-					slog.Info("identity context re-armed after compaction", "session_id", s.ID)
+				if completedCompaction(wire.Status) && agentadapter.PaddlerPreamble(s.Spec) != "" && !s.paddlerNoteArmed {
+					s.paddlerNoteArmed = true
+					slog.Info("paddler context re-armed after compaction", "session_id", s.ID)
 				}
 			}
 			ev = s.observeQuietLocked(ev, wire.Kind, wire.Status, wire.Text, wire.ParentID)
@@ -968,7 +968,7 @@ func (s *Session) executePrompt(ctx context.Context, blocks []agentadapter.Promp
 		outbound = s.withSessionMentionNote(outbound)
 	}
 	outbound = s.withPromptNotes(outbound)
-	outbound = s.withIdentityNote(outbound)
+	outbound = s.withPaddlerNote(outbound)
 	stopReason, err := adapter.Prompt(ctx, outbound)
 	s.mu.RLock()
 	replaced := epoch != s.adapterEpoch

@@ -31,16 +31,16 @@ const repositoryName = (repositoryId: string): string => {
   return parts.at(-1) || repositoryId;
 };
 
-const IDENTITY_WAKE = 'identity:';
+const PADDLER_WAKE = 'paddler:';
 
-// The identity a job's wake target names, or '' for a profile session/none.
-export const jobWakeIdentity = (job: AutomationJob): string =>
-  job.defaultAgentProfile.startsWith(IDENTITY_WAKE) ? job.defaultAgentProfile.slice(IDENTITY_WAKE.length) : '';
+// The paddler a job's wake target names, or '' for a profile session/none.
+export const jobWakePaddler = (job: AutomationJob): string =>
+  job.defaultAgentProfile.startsWith(PADDLER_WAKE) ? job.defaultAgentProfile.slice(PADDLER_WAKE.length) : '';
 
 // What a report requesting a wake (or a failed run) does for this job.
 function wakeSummary(job: AutomationJob): { text: string; title: string } {
-  const slug = jobWakeIdentity(job);
-  if (slug) return { text: `wakes identity ${slug}`, title: `Failed runs and wake reports go to ${slug}'s inbox` };
+  const slug = jobWakePaddler(job);
+  if (slug) return { text: `wakes paddler ${slug}`, title: `Failed runs and wake reports go to ${slug}'s inbox` };
   if (!job.defaultAgentProfile) return { text: 'no default wake', title: 'Only a report naming an agent profile wakes anyone' };
   const held = job.wakeSuppression === 'while_active' ? 'while its last wake session is working' : 'while its last wake session is open';
   return { text: `wakes ${job.defaultAgentProfile}`, title: `Spawns a ${job.defaultAgentProfile} session; scheduled runs are skipped ${held}` };

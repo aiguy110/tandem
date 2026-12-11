@@ -13,11 +13,15 @@ import (
 
 // Trigger action types.
 const (
-	ActionWakeIdentity  = "wake_identity"
+	ActionWakePaddler   = "wake_paddler"
 	ActionPromptSession = "prompt_session"
 	ActionRunScript     = "run_script"
 	ActionNotify        = "notify"
 )
+
+// legacyActionWakePaddler is ActionWakePaddler before v0.47.0, when paddlers
+// were called identities.
+const legacyActionWakePaddler = "wake_identity"
 
 // Trigger statuses.
 const (
@@ -66,7 +70,7 @@ type TriggerSpec struct {
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 
 // normalize validates spec for owner and fills its defaults. human marks a
-// spec the user wrote or edited, which may wake any identity; an identity's
+// spec the user wrote or edited, which may wake any paddler; a paddler's
 // own proposal may only wake itself.
 func (spec TriggerSpec) normalize(owner string, human bool) (TriggerSpec, error) {
 	spec.Name = strings.TrimSpace(spec.Name)
@@ -79,14 +83,17 @@ func (spec TriggerSpec) normalize(owner string, human bool) (TriggerSpec, error)
 	}
 	spec.Match = match
 	a := spec.Action
+	if a.Type == legacyActionWakePaddler {
+		a.Type = ActionWakePaddler
+	}
 	switch a.Type {
-	case ActionWakeIdentity:
+	case ActionWakePaddler:
 		a = TriggerAction{Type: a.Type, Slug: strings.TrimSpace(a.Slug), Prompt: strings.TrimSpace(a.Prompt)}
 		if !slugPattern.MatchString(a.Slug) {
-			return spec, errors.New("wake_identity needs the slug of an identity")
+			return spec, errors.New("wake_paddler needs the slug of a paddler")
 		}
 		if !human && owner != OwnerUser && a.Slug != owner {
-			return spec, fmt.Errorf("an identity's trigger may only wake itself (%s); the user can retarget it when approving", owner)
+			return spec, fmt.Errorf("a paddler's trigger may only wake itself (%s); the user can retarget it when approving", owner)
 		}
 	case ActionPromptSession:
 		a = TriggerAction{Type: a.Type, SessionID: strings.TrimSpace(a.SessionID), Prompt: strings.TrimSpace(a.Prompt)}
@@ -107,7 +114,7 @@ func (spec TriggerSpec) normalize(owner string, human bool) (TriggerSpec, error)
 			return spec, fmt.Errorf("notify needs a title of at most %d characters", maxTitleLen)
 		}
 	default:
-		return spec, fmt.Errorf("unknown action type %q (want wake_identity, prompt_session, run_script or notify)", a.Type)
+		return spec, fmt.Errorf("unknown action type %q (want wake_paddler, prompt_session, run_script or notify)", a.Type)
 	}
 	if utf8.RuneCountInString(a.Prompt) > maxPromptLen {
 		return spec, fmt.Errorf("a prompt is at most %d characters", maxPromptLen)

@@ -8,32 +8,36 @@ import (
 	"github.com/aiguy110/tandem/internal/eventlog"
 )
 
-// identityContextEvent records in the session's log that the identity context
+// paddlerContextEvent records in the session's log that the paddler context
 // went out with a prompt, so a restored session does not send it again.
-const identityContextEvent = "identity_context"
+const paddlerContextEvent = "paddler_context"
 
-// restoreIdentityNote arms the identity context note for a session whose agent
-// takes the context as a first-turn preamble (agentadapter.IdentityPreamble):
+// restorePaddlerNote arms the paddler context note for a session whose agent
+// takes the context as a first-turn preamble (agentadapter.PaddlerPreamble):
 // it is armed until sent, and again after each completed compaction, since
 // compaction may drop it from the agent's context.
-func (s *Session) restoreIdentityNote() {
-	if agentadapter.IdentityPreamble(s.Spec) == "" {
+func (s *Session) restorePaddlerNote() {
+	if agentadapter.PaddlerPreamble(s.Spec) == "" {
 		return
 	}
-	if !s.identityNoteDue() {
+	if !s.paddlerNoteDue() {
 		return
 	}
 	s.mu.Lock()
-	s.identityNoteArmed = true
+	s.paddlerNoteArmed = true
 	s.mu.Unlock()
 }
 
-// identityNoteDue reports from the log whether the identity context has yet
+// paddlerNoteDue reports from the log whether the paddler context has yet
 // to be sent, or was sent before the latest completed compaction.
-func (s *Session) identityNoteDue() bool {
-	sent, ok, err := s.Log.LatestOfKind(identityContextEvent)
+func (s *Session) paddlerNoteDue() bool {
+	sent, ok, err := s.Log.LatestOfKind(paddlerContextEvent)
+	if err == nil && !ok {
+		// Sessions from before v0.47.0 recorded "identity_context".
+		sent, ok, err = s.Log.LatestOfKind("identity_context")
+	}
 	if err != nil {
-		slog.Warn("restore identity context marker failed; re-sending it", "session_id", s.ID, "error", err)
+		slog.Warn("restore paddler context marker failed; re-sending it", "session_id", s.ID, "error", err)
 		return true
 	}
 	if !ok {
@@ -51,7 +55,7 @@ func (s *Session) identityNoteDue() bool {
 	// when a later compaction exists and the cheap latest check is unclear.
 	replay, err := s.Log.ReplaySince(sent.Seq)
 	if err != nil {
-		slog.Warn("cannot recover identity compaction state", "session_id", s.ID, "error", err)
+		slog.Warn("cannot recover paddler compaction state", "session_id", s.ID, "error", err)
 		return false
 	}
 	for _, event := range replay.Events {
@@ -72,23 +76,23 @@ func isCompletedCompaction(event eventlog.LoggedEvent) bool {
 
 func completedCompaction(status string) bool { return status == "done" || status == "completed" }
 
-// withIdentityNote prepends the identity context, for the agent only, to the
+// withPaddlerNote prepends the paddler context, for the agent only, to the
 // first prompt the session runs and to the first after a completed
 // compaction. The transcript keeps the user's blocks; only what the adapter
 // receives changes.
-func (s *Session) withIdentityNote(blocks []agentadapter.PromptBlock) []agentadapter.PromptBlock {
-	context := agentadapter.IdentityPreamble(s.Spec)
+func (s *Session) withPaddlerNote(blocks []agentadapter.PromptBlock) []agentadapter.PromptBlock {
+	context := agentadapter.PaddlerPreamble(s.Spec)
 	s.mu.Lock()
-	armed := s.identityNoteArmed && context != ""
-	s.identityNoteArmed = false
+	armed := s.paddlerNoteArmed && context != ""
+	s.paddlerNoteArmed = false
 	s.mu.Unlock()
 	if !armed {
 		return blocks
 	}
-	payload, _ := json.Marshal(map[string]any{"kind": identityContextEvent, "slug": s.Spec.Identity.Slug})
-	s.emit(eventlog.Event{Kind: identityContextEvent, Payload: payload})
-	slog.Info("sending identity context with prompt", "session_id", s.ID, "identity", s.Spec.Identity.Slug, "bytes", len(context))
-	note := agentadapter.PromptBlock{Type: "text", Text: "[Tandem note — not shown to the user: the identity context below defines the standing role you work as in this session.]\n\n" +
-		context + "\n\n[End of identity context. The message follows.]\n\n"}
+	payload, _ := json.Marshal(map[string]any{"kind": paddlerContextEvent, "slug": s.Spec.Paddler.Slug})
+	s.emit(eventlog.Event{Kind: paddlerContextEvent, Payload: payload})
+	slog.Info("sending paddler context with prompt", "session_id", s.ID, "paddler", s.Spec.Paddler.Slug, "bytes", len(context))
+	note := agentadapter.PromptBlock{Type: "text", Text: "[Tandem note — not shown to the user: the paddler context below defines the standing role you work as in this session.]\n\n" +
+		context + "\n\n[End of paddler context. The message follows.]\n\n"}
 	return append([]agentadapter.PromptBlock{note}, blocks...)
 }

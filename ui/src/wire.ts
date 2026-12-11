@@ -785,18 +785,18 @@ export interface CleanupDiskUsage {
   measuredAt: number;
 }
 
-// Standing identities (docs/orchestration.md, "Sessions and identities"). A
-// host lists its registered identities, identity homes on disk that are not
+// Standing paddlers (docs/orchestration.md, "Sessions and paddlers"). A
+// host lists its registered paddlers, paddler homes on disk that are not
 // registered yet (available), and agent-drafted proposals awaiting review.
-export type IdentityStatus = 'active' | 'paused' | 'archived';
-export type IdentitySessionPolicy = 'per-wake' | 'daily' | 'persistent';
-export type IdentityAction = 'pause' | 'resume' | 'new_session' | 'reset_memory' | 'archive' | 'delete';
+export type PaddlerStatus = 'active' | 'paused' | 'archived';
+export type PaddlerSessionPolicy = 'per-wake' | 'daily' | 'persistent';
+export type PaddlerAction = 'pause' | 'resume' | 'new_session' | 'reset_memory' | 'archive' | 'delete';
 
-export interface IdentityView {
+export interface PaddlerView {
   slug: string;
   name: string;
   card?: string;
-  status: IdentityStatus;
+  status: PaddlerStatus;
   home: string;
   homeRepo: string;
   ref: string;
@@ -804,7 +804,7 @@ export interface IdentityView {
   permissionMode?: string;
   workspaces: string[];
   defaultRepo?: string;
-  sessionPolicy: IdentitySessionPolicy;
+  sessionPolicy: PaddlerSessionPolicy;
   primarySessionId?: string;
   sessionIds: string[];
   // RFC3339.
@@ -815,11 +815,11 @@ export interface IdentityView {
   memoryBytes: number;
   memoryLimit: number;
   createdAt: string;
-  // identity.md is unreadable or invalid.
+  // paddler.md is unreadable or invalid.
   error?: string;
 }
 
-export interface AvailableIdentity {
+export interface AvailablePaddler {
   slug: string;
   name: string;
   card?: string;
@@ -828,7 +828,7 @@ export interface AvailableIdentity {
   error?: string;
 }
 
-export interface IdentityProposal {
+export interface PaddlerProposal {
   id: string;
   proposerSessionId: string;
   proposerName: string;
@@ -836,18 +836,18 @@ export interface IdentityProposal {
   slug: string;
   // '' = home-base, else a repo's absolute path.
   home: string;
-  identityMd: string;
+  paddlerMd: string;
   memoryMd: string;
   createdAt: string;
 }
 
-export interface IdentityCommit {
+export interface PaddlerCommit {
   sha: string;
   subject: string;
   at: string;
 }
 
-export interface IdentityCreateInput {
+export interface PaddlerCreateInput {
   slug: string;
   name: string;
   card?: string;
@@ -858,7 +858,7 @@ export interface IdentityCreateInput {
   defaultRepo?: string;
   profile?: string;
   permissionMode?: string;
-  sessionPolicy?: IdentitySessionPolicy;
+  sessionPolicy?: PaddlerSessionPolicy;
   memory?: string;
 }
 
@@ -869,14 +869,14 @@ export interface OrchMatch {
   kind: OrchEventKind;
   // Exact equality; all must hold.
   fields?: Record<string, string>;
-  // 'own' | 'any' | 'session:<id>' | 'identity:<slug>' | 'repo:<abs>'.
+  // 'own' | 'any' | 'session:<id>' | 'paddler:<slug>' | 'repo:<abs>'.
   scope?: string;
   // OR of AND-groups of whole tokens, case-insensitive.
   keywords?: string[][];
 }
 
 export type TriggerAction =
-  | { type: 'wake_identity'; slug: string; prompt?: string }
+  | { type: 'wake_paddler'; slug: string; prompt?: string }
   | { type: 'prompt_session'; sessionId: string; prompt: string }
   | { type: 'run_script'; repo: string; script: string; args?: string[] }
   | { type: 'notify'; title: string; message?: string };
@@ -893,7 +893,7 @@ export type TriggerStatus = 'proposed' | 'active' | 'paused' | 'escalated';
 
 export interface TriggerView extends TriggerSpec {
   id: string;
-  // Identity slug or 'user'.
+  // Paddler slug or 'user'.
   owner: string;
   status: TriggerStatus;
   // Effective values.
@@ -902,7 +902,7 @@ export interface TriggerView extends TriggerSpec {
   reason?: string;
   proposerSessionId?: string;
   proposerName?: string;
-  // Declared in the owner identity's identity.md wake block: pause only;
+  // Declared in the owner paddler's paddler.md wake block: pause only;
   // removing it from the file deletes it.
   declared?: boolean;
   // RFC3339.
@@ -914,7 +914,7 @@ export interface TriggerView extends TriggerSpec {
 
 export interface TimerView {
   id: string;
-  identity: string;
+  paddler: string;
   note: string;
   // RFC3339.
   fireAt: string;
@@ -922,9 +922,9 @@ export interface TimerView {
   createdAt: string;
 }
 
-// A schedule declared in an identity's identity.md wake block.
+// A schedule declared in a paddler's paddler.md wake block.
 export interface ScheduleView {
-  identity: string;
+  paddler: string;
   name: string;
   cron: string;
   timezone?: string;
@@ -936,7 +936,7 @@ export interface ScheduleView {
 
 export interface IntentView {
   id: string;
-  identity: string;
+  paddler: string;
   description: string;
   match: OrchMatch;
   action: 'inject' | 'wake';
@@ -1034,16 +1034,16 @@ export type ClientMsg =
   | { t: 'list_cleanup'; idleHours?: number; hostId?: string; corrId?: string }
   | { t: 'cleanup_disk_usage'; path: string; hostId?: string; corrId?: string }
   | { t: 'cleanup_action'; action: 'archive' | 'delete'; sessionId?: string; path?: string; acceptLoss?: string; hostId?: string; corrId?: string }
-  | { t: 'list_identities'; hostId?: string; corrId?: string }
-  | ({ t: 'identity_create'; hostId?: string; corrId?: string } & IdentityCreateInput)
-  | { t: 'identity_register'; home: string; hostId?: string; corrId?: string }
-  | { t: 'identity_action'; slug: string; action: IdentityAction; hostId?: string; corrId?: string }
-  | { t: 'identity_files'; slug: string; hostId?: string; corrId?: string }
-  | { t: 'identity_update'; slug: string; identityMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
-  | { t: 'identity_history'; slug: string; hostId?: string; corrId?: string }
-  | { t: 'identity_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
-  | { t: 'identity_promote'; sessionId: string; hostId?: string; corrId?: string }
-  | { t: 'identity_proposal_resolve'; id: string; approve: boolean; identityMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
+  | { t: 'list_paddlers'; hostId?: string; corrId?: string }
+  | ({ t: 'paddler_create'; hostId?: string; corrId?: string } & PaddlerCreateInput)
+  | { t: 'paddler_register'; home: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_action'; slug: string; action: PaddlerAction; hostId?: string; corrId?: string }
+  | { t: 'paddler_files'; slug: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_update'; slug: string; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_history'; slug: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_promote'; sessionId: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   | { t: 'list_orchestration'; corrId?: string }
   // spec replaces the proposed spec when approving (the user's edit).
   | { t: 'trigger_resolve'; id: string; approve: boolean; spec?: TriggerSpec; corrId?: string }
@@ -1167,12 +1167,12 @@ export type ServerMsg =
   | { t: 'diff'; corrId?: string; diff?: WorkspaceDiff; error?: string }
   | { t: 'cleanup_list'; corrId?: string; report?: CleanupReport; error?: string }
   | { t: 'cleanup_disk_usage'; corrId?: string; path?: string; usage?: CleanupDiskUsage; error?: string }
-  // A reply to list_identities (corrId) or a host's own change broadcast (none).
-  | { t: 'identities'; corrId?: string; hostId?: string; identities: IdentityView[]; available: AvailableIdentity[]; proposals: IdentityProposal[] }
+  // A reply to list_paddlers (corrId) or a host's own change broadcast (none).
+  | { t: 'paddlers'; corrId?: string; hostId?: string; paddlers: PaddlerView[]; available: AvailablePaddler[]; proposals: PaddlerProposal[] }
   // A reply to list_orchestration (corrId) or the daemon's change broadcast (none).
   | { t: 'orchestration'; corrId?: string; triggers: TriggerView[]; timers: TimerView[]; intents: IntentView[]; schedules?: ScheduleView[] }
-  | { t: 'identity_files'; corrId: string; hostId?: string; slug: string; identityMd: string; memoryMd: string }
-  | { t: 'identity_history'; corrId: string; hostId?: string; slug: string; commits: IdentityCommit[] }
+  | { t: 'paddler_files'; corrId: string; hostId?: string; slug: string; paddlerMd: string; memoryMd: string }
+  | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
   // A host's history index changed (sessions imported or purged); an open
   // Resume palette re-lists. A parent relays a child host's with its hostId.

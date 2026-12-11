@@ -1292,7 +1292,7 @@ const tandemSessionPreamble = "## Tandem session\n\n" +
 	"The `tandem-artifacts` MCP publishes rendered HTML artifacts the user can preview, open, and download, and " +
 	"revises existing ones (`artifact_list`, `artifact_read`, then `artifact_publish` with `artifactId`): " +
 	"call `artifact_docs` before your first `artifact_publish`. " +
-	"If this is a standing identity session, use `tandem-identities` memory tools (`memory_add`, `memory_patch`, `memory_remove`) to record durable learning."
+	"If this is a standing paddler session, use `tandem-paddlers` memory tools (`memory_add`, `memory_patch`, `memory_remove`) to record durable learning."
 
 // firstPrompt prefixes the first real user turn with Tandem-specific guidance,
 // then combines a hand-off transcript with the task the user typed at spawn.
@@ -1321,7 +1321,7 @@ func (r *Registry) start(ctx context.Context, rec store.Session, spec agentadapt
 }
 
 // startWith launches rec's adapter. req supplies only the launch mode
-// (resume, replay capture, fork); identity, workspace, spec, and log are
+// (resume, replay capture, fork); paddler, workspace, spec, and log are
 // filled in from rec and spec.
 func (r *Registry) startWith(ctx context.Context, rec store.Session, spec agentadapter.Spec, req agentadapter.StartRequest) (*session.Session, error) {
 	log, err := eventlog.New(rec.ID, r.store, r.ring)
@@ -1949,7 +1949,7 @@ func hasUserMessage(db *store.Store, sessionID string) (bool, error) {
 }
 
 // ResumeCatalog unions durable Tandem rows, ACP-discovered sessions, and
-// importer-owned history. Identity is (agent definition, opaque session ID).
+// importer-owned history. Paddler is (agent definition, opaque session ID).
 // Live Tandem > closed Tandem > ACP > history.
 func (r *Registry) ResumeCatalog(ctx context.Context) (ResumeCatalog, error) {
 	rows, err := r.store.AllSessions()
@@ -2361,11 +2361,11 @@ func (r *Registry) externalSessions(ctx context.Context) ([]ResumableSession, []
 		res := <-results
 		adapters = append(adapters, ResumeAdapterInfo{Agent: res.agent, SupportsList: res.supported})
 		for _, s := range res.sessions {
-			identity := res.agent + "\x00" + s.SessionID
-			if dedupe[identity] {
+			paddler := res.agent + "\x00" + s.SessionID
+			if dedupe[paddler] {
 				continue
 			}
-			dedupe[identity] = true
+			dedupe[paddler] = true
 			entry := ResumableSession{ExternalSessionID: s.SessionID, Source: "acp", Agent: res.agent, Adapter: "acp", CWD: s.CWD, Title: s.Title, UpdatedAt: s.UpdatedAt, Resumable: s.CWD != ""}
 			if s.CWD == "" {
 				entry.ResumeError = "ACP discovery returned no working directory for a safe resume"

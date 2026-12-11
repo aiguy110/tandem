@@ -6,21 +6,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiguy110/tandem/internal/identity"
+	"github.com/aiguy110/tandem/internal/paddler"
 )
 
-// The identity.md example agents copy from must stay valid.
-func TestIdentityExampleParses(t *testing.T) {
-	doc, err := files.ReadFile("tandem/references/identities.md")
+// The paddler.md example agents copy from must stay valid.
+func TestPaddlerExampleParses(t *testing.T) {
+	doc, err := files.ReadFile("tandem/references/paddlers.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, rest, _ := strings.Cut(string(doc), "```markdown\n")
 	example, _, ok := strings.Cut(rest, "```\n")
 	if !ok {
-		t.Fatal("no identity.md example in references/identities.md")
+		t.Fatal("no paddler.md example in references/paddlers.md")
 	}
-	m, err := identity.Parse("nac-migration-shepherd", example)
+	m, err := paddler.Parse("nac-migration-shepherd", example)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestInstallRefreshesFilesAndLinksOnlyFreePaths(t *testing.T) {
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatalf("stale file survived: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dst, "references", "identities.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(dst, "references", "paddlers.md")); err != nil {
 		t.Fatal(err)
 	}
 

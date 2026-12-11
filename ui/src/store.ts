@@ -41,12 +41,12 @@ import type {
   ClosePreview,
   CleanupDiskUsage,
   CleanupReport,
-  AvailableIdentity,
-  IdentityAction,
-  IdentityCommit,
-  IdentityCreateInput,
-  IdentityProposal,
-  IdentityView,
+  AvailablePaddler,
+  PaddlerAction,
+  PaddlerCommit,
+  PaddlerCreateInput,
+  PaddlerProposal,
+  PaddlerView,
   IntentView,
   ScheduleView,
   TimerView,
@@ -362,9 +362,9 @@ export interface DraftAttachment {
 }
 
 export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
-  | 'identity-new' | 'identity-files' | 'identity-history' | 'identity-proposal' | 'orchestration' | 'trigger-proposal';
+  | 'paddler-new' | 'paddler-files' | 'paddler-history' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal';
 
-// This daemon's triggers, timers, standing intents, and identity.md schedules
+// This daemon's triggers, timers, standing intents, and paddler.md schedules
 // (docs/orchestration.md, "Step 3 design"), as last listed or broadcast. Local host only.
 export interface OrchestrationState {
   triggers: TriggerView[];
@@ -375,27 +375,27 @@ export interface OrchestrationState {
 
 export type OrchestrationTab = 'triggers' | 'schedules' | 'timers' | 'intents';
 
-// What the orchestration modal shows: a tab, optionally filtered to one identity.
+// What the orchestration modal shows: a tab, optionally filtered to one paddler.
 export interface OrchestrationView {
   tab: OrchestrationTab;
-  identity?: string;
+  paddler?: string;
 }
 
-// One host's standing identities as last listed or broadcast by it.
-export interface HostIdentities {
-  identities: IdentityView[];
-  available: AvailableIdentity[];
-  proposals: IdentityProposal[];
+// One host's standing paddlers as last listed or broadcast by it.
+export interface HostPaddlers {
+  paddlers: PaddlerView[];
+  available: AvailablePaddler[];
+  proposals: PaddlerProposal[];
   error?: string;
 }
 
-// What an identity modal acts on: an identity (slug) or a proposal (id), on a host.
-export interface IdentityTarget {
+// What a paddler modal acts on: a paddler (slug) or a proposal (id), on a host.
+export interface PaddlerTarget {
   hostId: string;
   slug?: string;
   proposalId?: string;
   // The file the files modal opens on.
-  file?: 'identity' | 'memory';
+  file?: 'paddler' | 'memory';
 }
 
 export interface AckResult {
@@ -505,10 +505,10 @@ export interface StoreState {
   // each host's kill-switch flag (keyed by host ID; absent = not yet known).
   agentLinks: Record<string, AgentLinksState>;
   messagingPausedByHost: Record<string, boolean>;
-  // Standing identities per host (keyed by host ID): hydrated by
-  // list_identities and replaced wholesale by each host's broadcasts.
-  identitiesByHost: Record<string, HostIdentities>;
-  identityTarget: IdentityTarget | null;
+  // Standing paddlers per host (keyed by host ID): hydrated by
+  // list_paddlers and replaced wholesale by each host's broadcasts.
+  paddlersByHost: Record<string, HostPaddlers>;
+  paddlerTarget: PaddlerTarget | null;
   // null until the first list_orchestration reply or broadcast.
   orchestration: OrchestrationState | null;
   // Why the last list_orchestration failed (e.g. an older daemon).
@@ -642,19 +642,19 @@ export interface StoreState {
   refreshMessagingState: (hostId?: string) => void;
   // Pauses/resumes messaging on every host this Tandem has operate on.
   setMessagingPaused: (paused: boolean) => Promise<AckResult>;
-  // Standing identities (docs/orchestration.md). hostId omitted = this daemon.
-  refreshIdentities: (hostId?: string) => void;
-  openIdentityModal: (modal: 'identity-files' | 'identity-history' | 'identity-proposal', target: IdentityTarget) => void;
-  createIdentity: (input: IdentityCreateInput, hostId?: string) => Promise<AckResult>;
-  registerIdentity: (home: string, hostId?: string) => Promise<AckResult>;
-  actOnIdentity: (slug: string, action: IdentityAction, hostId?: string) => Promise<AckResult>;
-  getIdentityFiles: (slug: string, hostId?: string) => Promise<{ identityMd: string; memoryMd: string }>;
-  updateIdentityFiles: (slug: string, files: { identityMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
-  getIdentityHistory: (slug: string, hostId?: string) => Promise<IdentityCommit[]>;
-  revertIdentity: (slug: string, sha: string, hostId?: string) => Promise<AckResult>;
-  // Asks a rail session to draft an identity from what it has learned.
-  promoteToIdentity: (sessionId: string) => Promise<AckResult>;
-  resolveIdentityProposal: (id: string, approve: boolean, edits: { identityMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
+  // Standing paddlers (docs/orchestration.md). hostId omitted = this daemon.
+  refreshPaddlers: (hostId?: string) => void;
+  openPaddlerModal: (modal: 'paddler-files' | 'paddler-history' | 'paddler-proposal', target: PaddlerTarget) => void;
+  createPaddler: (input: PaddlerCreateInput, hostId?: string) => Promise<AckResult>;
+  registerPaddler: (home: string, hostId?: string) => Promise<AckResult>;
+  actOnPaddler: (slug: string, action: PaddlerAction, hostId?: string) => Promise<AckResult>;
+  getPaddlerFiles: (slug: string, hostId?: string) => Promise<{ paddlerMd: string; memoryMd: string }>;
+  updatePaddlerFiles: (slug: string, files: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
+  getPaddlerHistory: (slug: string, hostId?: string) => Promise<PaddlerCommit[]>;
+  revertPaddler: (slug: string, sha: string, hostId?: string) => Promise<AckResult>;
+  // Asks a rail session to draft a paddler from what it has learned.
+  promoteToPaddler: (sessionId: string) => Promise<AckResult>;
+  resolvePaddlerProposal: (id: string, approve: boolean, edits: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
   // Proactive orchestration (docs/orchestration.md, "Step 3 design"); this daemon only.
   refreshOrchestration: () => void;
   openOrchestration: (view?: Partial<OrchestrationView>) => void;
@@ -807,10 +807,10 @@ const pendingClosePreviews = new Map<string, { resolve: (preview: ClosePreview) 
 const pendingDiffs = new Map<string, { resolve: (diff: WorkspaceDiff) => void; reject: (error: Error) => void }>();
 const pendingCleanupLists = new Map<string, { resolve: (report: CleanupReport) => void; reject: (error: Error) => void }>();
 const pendingCleanupDiskUsage = new Map<string, { resolve: (usage: CleanupDiskUsage) => void; reject: (error: Error) => void }>();
-// list_identities requests in flight, by corrId → host.
-const pendingIdentityLists = new Map<string, string>();
-const pendingIdentityFiles = new Map<string, { resolve: (files: { identityMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
-const pendingIdentityHistory = new Map<string, { resolve: (commits: IdentityCommit[]) => void; reject: (error: Error) => void }>();
+// list_paddlers requests in flight, by corrId → host.
+const pendingPaddlerLists = new Map<string, string>();
+const pendingPaddlerFiles = new Map<string, { resolve: (files: { paddlerMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
+const pendingPaddlerHistory = new Map<string, { resolve: (commits: PaddlerCommit[]) => void; reject: (error: Error) => void }>();
 // list_orchestration requests in flight.
 const pendingOrchestrationLists = new Set<string>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
@@ -1450,15 +1450,15 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
-      case 'identities': {
-        const listedHost = msg.corrId ? pendingIdentityLists.get(msg.corrId) : undefined;
-        if (msg.corrId) pendingIdentityLists.delete(msg.corrId);
+      case 'paddlers': {
+        const listedHost = msg.corrId ? pendingPaddlerLists.get(msg.corrId) : undefined;
+        if (msg.corrId) pendingPaddlerLists.delete(msg.corrId);
         // A broadcast carries no corrId and comes from this daemon.
         const hostId = listedHost ?? msg.hostId ?? LOCAL_HOST_ID;
         set((st) => ({
-          identitiesByHost: {
-            ...st.identitiesByHost,
-            [hostId]: { identities: msg.identities ?? [], available: msg.available ?? [], proposals: msg.proposals ?? [] },
+          paddlersByHost: {
+            ...st.paddlersByHost,
+            [hostId]: { paddlers: msg.paddlers ?? [], available: msg.available ?? [], proposals: msg.proposals ?? [] },
           },
         }));
         return;
@@ -1468,18 +1468,18 @@ export const useStore = create<StoreState>((set, get, api) => {
         set({ orchestration: { triggers: msg.triggers ?? [], timers: msg.timers ?? [], intents: msg.intents ?? [], schedules: msg.schedules ?? [] }, orchestrationError: null });
         return;
       }
-      case 'identity_files': {
-        const pending = pendingIdentityFiles.get(msg.corrId);
+      case 'paddler_files': {
+        const pending = pendingPaddlerFiles.get(msg.corrId);
         if (pending) {
-          pendingIdentityFiles.delete(msg.corrId);
-          pending.resolve({ identityMd: msg.identityMd ?? '', memoryMd: msg.memoryMd ?? '' });
+          pendingPaddlerFiles.delete(msg.corrId);
+          pending.resolve({ paddlerMd: msg.paddlerMd ?? '', memoryMd: msg.memoryMd ?? '' });
         }
         return;
       }
-      case 'identity_history': {
-        const pending = pendingIdentityHistory.get(msg.corrId);
+      case 'paddler_history': {
+        const pending = pendingPaddlerHistory.get(msg.corrId);
         if (pending) {
-          pendingIdentityHistory.delete(msg.corrId);
+          pendingPaddlerHistory.delete(msg.corrId);
           pending.resolve(msg.commits ?? []);
         }
         return;
@@ -1548,12 +1548,12 @@ export const useStore = create<StoreState>((set, get, api) => {
           cleanupPending.reject(new Error(msg.error ?? 'cleanup unavailable'));
           return;
         }
-        const identityListHost = msg.corrId ? pendingIdentityLists.get(msg.corrId) : undefined;
-        if (msg.corrId && identityListHost !== undefined) {
-          pendingIdentityLists.delete(msg.corrId);
-          const error = msg.error ?? 'identities unavailable';
+        const paddlerListHost = msg.corrId ? pendingPaddlerLists.get(msg.corrId) : undefined;
+        if (msg.corrId && paddlerListHost !== undefined) {
+          pendingPaddlerLists.delete(msg.corrId);
+          const error = msg.error ?? 'paddlers unavailable';
           set((st) => ({
-            identitiesByHost: { ...st.identitiesByHost, [identityListHost]: { ...(st.identitiesByHost[identityListHost] ?? { identities: [], available: [], proposals: [] }), error } },
+            paddlersByHost: { ...st.paddlersByHost, [paddlerListHost]: { ...(st.paddlersByHost[paddlerListHost] ?? { paddlers: [], available: [], proposals: [] }), error } },
           }));
           return;
         }
@@ -1563,11 +1563,11 @@ export const useStore = create<StoreState>((set, get, api) => {
           set({ orchestrationError: msg.error ?? 'orchestration unavailable' });
           return;
         }
-        const identityReadPending = msg.corrId ? (pendingIdentityFiles.get(msg.corrId) ?? pendingIdentityHistory.get(msg.corrId)) : undefined;
-        if (identityReadPending && msg.corrId) {
-          pendingIdentityFiles.delete(msg.corrId);
-          pendingIdentityHistory.delete(msg.corrId);
-          identityReadPending.reject(new Error(msg.error ?? 'identity unavailable'));
+        const paddlerReadPending = msg.corrId ? (pendingPaddlerFiles.get(msg.corrId) ?? pendingPaddlerHistory.get(msg.corrId)) : undefined;
+        if (paddlerReadPending && msg.corrId) {
+          pendingPaddlerFiles.delete(msg.corrId);
+          pendingPaddlerHistory.delete(msg.corrId);
+          paddlerReadPending.reject(new Error(msg.error ?? 'paddler unavailable'));
           return;
         }
         const metricsPending = msg.corrId ? pendingHostMetrics.get(msg.corrId) : undefined;
@@ -1916,12 +1916,12 @@ export const useStore = create<StoreState>((set, get, api) => {
     });
     client.send({ ...msg, corrId });
   });
-  // Identity commands answer with a plain ack. A remote host's broadcast does
+  // Paddler commands answer with a plain ack. A remote host's broadcast does
   // not reach this browser, so re-list it after a successful change.
-  const sendIdentityCommand = (msg: Extract<ClientMsg, { t: `identity_${string}` }>, hostId?: string) => new Promise<AckResult>((resolve) => {
+  const sendPaddlerCommand = (msg: Extract<ClientMsg, { t: `paddler_${string}` }>, hostId?: string) => new Promise<AckResult>((resolve) => {
     const corrId = nextCorr();
     pendingAcks.set(corrId, (result) => {
-      if (!result.error && !isLocalHost(hostId)) get().refreshIdentities(hostId);
+      if (!result.error && !isLocalHost(hostId)) get().refreshPaddlers(hostId);
       resolve(result);
     });
     client.send({ ...msg, ...(isLocalHost(hostId) ? {} : { hostId }), corrId });
@@ -1931,7 +1931,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     onState: (conn) => {
       if (conn !== 'connected') {
         failInFlightSpawns();
-        pendingIdentityLists.clear();
+        pendingPaddlerLists.clear();
         pendingOrchestrationLists.clear();
         linkStaleSince = 0;
         set({ linkHealth: { rttMs: null, stale: false, bufferedBytes: 0 } });
@@ -1977,7 +1977,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       // The kill-switch state is per host and may have changed while offline;
       // remote hosts are re-read as their entries arrive with list_hosts.
       get().refreshMessagingState(LOCAL_HOST_ID);
-      get().refreshIdentities(LOCAL_HOST_ID);
+      get().refreshPaddlers(LOCAL_HOST_ID);
       get().refreshOrchestration();
       for (const host of readableHosts(get().hosts)) if (!isLocalHost(host.id)) get().refreshMessagingState(host.id);
       // Warm the spawn palette so pressing C opens it populated.
@@ -2050,8 +2050,8 @@ export const useStore = create<StoreState>((set, get, api) => {
     mcpServers: null,
     agentLinks: {},
     messagingPausedByHost: {},
-    identitiesByHost: {},
-    identityTarget: null,
+    paddlersByHost: {},
+    paddlerTarget: null,
     orchestration: null,
     orchestrationError: null,
     orchestrationView: null,
@@ -2218,19 +2218,19 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (m === 'fleet') get().refreshHosts();
       if (m === 'resume') get().refreshSessions();
       if (m === 'automation') void get().refreshAutomation().catch(() => undefined);
-      set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: null, orchestrationView: null, triggerProposalId: null });
+      set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposalId: null });
     },
-    openIdentityModal: (modal, target) => {
-      set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: target, orchestrationView: null, triggerProposalId: null });
+    openPaddlerModal: (modal, target) => {
+      set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: target, orchestrationView: null, triggerProposalId: null });
     },
     openOrchestration: (view) => {
       get().refreshOrchestration();
       // The schedules tab also lists scheduled scripts.
       void get().refreshAutomation().catch(() => undefined);
-      set({ modal: 'orchestration', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: null, triggerProposalId: null, orchestrationView: { tab: view?.tab ?? 'triggers', ...(view?.identity ? { identity: view.identity } : {}) } });
+      set({ modal: 'orchestration', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, triggerProposalId: null, orchestrationView: { tab: view?.tab ?? 'triggers', ...(view?.paddler ? { paddler: view.paddler } : {}) } });
     },
     openTriggerProposal: (id) => {
-      set({ modal: 'trigger-proposal', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: null, orchestrationView: null, triggerProposalId: id });
+      set({ modal: 'trigger-proposal', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposalId: id });
     },
     openAdapters: (hostId) => {
       get().refreshHosts();
@@ -2349,7 +2349,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         });
         client.send({
           t: 'resume_session',
-          // A Tandem row has two identities: its durable Tandem ID and the
+          // A Tandem row has two paddlers: its durable Tandem ID and the
           // upstream agent's opaque session ID.  Use the durable ID when it
           // is available so the daemon can recover its saved workspace even
           // if the upstream ID is no longer discoverable.
@@ -2827,32 +2827,32 @@ export const useStore = create<StoreState>((set, get, api) => {
       })));
       return results.find((result) => result.error) ?? {};
     },
-    refreshIdentities: (hostId) => {
+    refreshPaddlers: (hostId) => {
       const host = hostId || LOCAL_HOST_ID;
       const corrId = nextCorr();
-      pendingIdentityLists.set(corrId, host);
-      client.send(isLocalHost(host) ? { t: 'list_identities', corrId } : { t: 'list_identities', hostId: host, corrId });
+      pendingPaddlerLists.set(corrId, host);
+      client.send(isLocalHost(host) ? { t: 'list_paddlers', corrId } : { t: 'list_paddlers', hostId: host, corrId });
     },
-    createIdentity: (input, hostId) => sendIdentityCommand({ t: 'identity_create', ...input }, hostId),
-    registerIdentity: (home, hostId) => sendIdentityCommand({ t: 'identity_register', home }, hostId),
-    actOnIdentity: (slug, action, hostId) => sendIdentityCommand({ t: 'identity_action', slug, action }, hostId),
-    getIdentityFiles: (slug, hostId) => new Promise((resolve, reject) => {
+    createPaddler: (input, hostId) => sendPaddlerCommand({ t: 'paddler_create', ...input }, hostId),
+    registerPaddler: (home, hostId) => sendPaddlerCommand({ t: 'paddler_register', home }, hostId),
+    actOnPaddler: (slug, action, hostId) => sendPaddlerCommand({ t: 'paddler_action', slug, action }, hostId),
+    getPaddlerFiles: (slug, hostId) => new Promise((resolve, reject) => {
       const corrId = nextCorr();
-      pendingIdentityFiles.set(corrId, { resolve, reject });
-      client.send(isLocalHost(hostId) ? { t: 'identity_files', slug, corrId } : { t: 'identity_files', slug, hostId, corrId });
+      pendingPaddlerFiles.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'paddler_files', slug, corrId } : { t: 'paddler_files', slug, hostId, corrId });
     }),
-    updateIdentityFiles: (slug, files, hostId) => sendIdentityCommand({ t: 'identity_update', slug, ...files }, hostId),
-    getIdentityHistory: (slug, hostId) => new Promise((resolve, reject) => {
+    updatePaddlerFiles: (slug, files, hostId) => sendPaddlerCommand({ t: 'paddler_update', slug, ...files }, hostId),
+    getPaddlerHistory: (slug, hostId) => new Promise((resolve, reject) => {
       const corrId = nextCorr();
-      pendingIdentityHistory.set(corrId, { resolve, reject });
-      client.send(isLocalHost(hostId) ? { t: 'identity_history', slug, corrId } : { t: 'identity_history', slug, hostId, corrId });
+      pendingPaddlerHistory.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'paddler_history', slug, corrId } : { t: 'paddler_history', slug, hostId, corrId });
     }),
-    revertIdentity: (slug, sha, hostId) => sendIdentityCommand({ t: 'identity_revert', slug, sha }, hostId),
-    promoteToIdentity: (sessionId) => {
+    revertPaddler: (slug, sha, hostId) => sendPaddlerCommand({ t: 'paddler_revert', slug, sha }, hostId),
+    promoteToPaddler: (sessionId) => {
       const route = routeFor(sessionId);
-      return sendIdentityCommand({ t: 'identity_promote', sessionId: route.sessionId }, route.hostId);
+      return sendPaddlerCommand({ t: 'paddler_promote', sessionId: route.sessionId }, route.hostId);
     },
-    resolveIdentityProposal: (id, approve, edits, hostId) => sendIdentityCommand({ t: 'identity_proposal_resolve', id, approve, ...edits }, hostId),
+    resolvePaddlerProposal: (id, approve, edits, hostId) => sendPaddlerCommand({ t: 'paddler_proposal_resolve', id, approve, ...edits }, hostId),
     refreshOrchestration: () => {
       const corrId = nextCorr();
       pendingOrchestrationLists.add(corrId);
@@ -2873,8 +2873,10 @@ export const useStore = create<StoreState>((set, get, api) => {
         get().openOrchestration({ tab: 'triggers' });
         return {};
       }
-      if (action.startsWith(OPEN_IDENTITY_PREFIX)) {
-        get().openOrchestration({ tab: 'triggers', identity: action.slice(OPEN_IDENTITY_PREFIX.length) });
+      const paddlerSlug = action.startsWith(OPEN_PADDLER_PREFIX) ? action.slice(OPEN_PADDLER_PREFIX.length)
+        : action.startsWith(LEGACY_OPEN_PADDLER_PREFIX) ? action.slice(LEGACY_OPEN_PADDLER_PREFIX.length) : undefined;
+      if (paddlerSlug !== undefined) {
+        get().openOrchestration({ tab: 'triggers', paddler: paddlerSlug });
         return {};
       }
       if (action.startsWith(FOCUS_SESSION_PREFIX)) {
@@ -3103,7 +3105,7 @@ export function notificationsSummary(st: StoreState): { total: number; severity:
   const severities: NotifSeverity[] = st.systemNotifications.map((n) => n.severity);
   let total = st.systemNotifications.length;
   let proposals = 0;
-  for (const host of Object.values(st.identitiesByHost)) proposals += host.proposals.length;
+  for (const host of Object.values(st.paddlersByHost)) proposals += host.proposals.length;
   proposals += st.orchestration?.triggers.filter((trigger) => trigger.status === 'proposed').length ?? 0;
   total += proposals;
   if (proposals) severities.push('attention');
@@ -3126,7 +3128,9 @@ export function proposedTriggers(st: Pick<StoreState, 'orchestration'>): Trigger
 export const NOTIFICATION_UI_PREFIX = 'ui:';
 const OPEN_ADAPTERS_ACTION = 'ui:open-adapters';
 const OPEN_TRIGGERS_ACTION = 'ui:open-triggers';
-const OPEN_IDENTITY_PREFIX = 'ui:open-identity:';
+const OPEN_PADDLER_PREFIX = 'ui:open-paddler:';
+// Notifications raised before v0.47.0, when paddlers were called identities.
+const LEGACY_OPEN_PADDLER_PREFIX = 'ui:open-identity:';
 const FOCUS_SESSION_PREFIX = 'ui:focus-session:';
 
 // The rail session for a session ID named by a host's notification.
@@ -3139,9 +3143,9 @@ function notificationSession(sessions: Record<string, SessionView>, hostId: stri
     });
 }
 
-// Identity proposals awaiting review on every host, oldest first.
-export function allIdentityProposals(st: Pick<StoreState, 'identitiesByHost'>): { hostId: string; proposal: IdentityProposal }[] {
-  return Object.entries(st.identitiesByHost)
+// Paddler proposals awaiting review on every host, oldest first.
+export function allPaddlerProposals(st: Pick<StoreState, 'paddlersByHost'>): { hostId: string; proposal: PaddlerProposal }[] {
+  return Object.entries(st.paddlersByHost)
     .flatMap(([hostId, entry]) => entry.proposals.map((proposal) => ({ hostId, proposal })))
     .sort((a, b) => a.proposal.createdAt.localeCompare(b.proposal.createdAt));
 }

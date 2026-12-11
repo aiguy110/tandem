@@ -1,4 +1,4 @@
-package identity
+package paddler
 
 import (
 	"context"
@@ -49,16 +49,16 @@ type Available struct {
 }
 
 type Roster struct {
-	Identities []View      `json:"identities"`
-	Available  []Available `json:"available"`
-	Proposals  []Proposal  `json:"proposals"`
+	Paddlers  []View      `json:"paddlers"`
+	Available []Available `json:"available"`
+	Proposals []Proposal  `json:"proposals"`
 }
 
 func formatTime(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano) }
 
 // recordedHome reconstructs a home recorded by create or register. Both
 // kinds of home are stored canonically; listing needs no Git subprocess.
-func (s *Service) recordedHome(row store.Identity) home {
+func (s *Service) recordedHome(row store.Paddler) home {
 	repo := filepath.Dir(filepath.Dir(row.Home))
 	if repo != s.opts.HomeBaseDir && filepath.Base(repo) == ".tandem" {
 		repo = filepath.Dir(repo)
@@ -66,12 +66,12 @@ func (s *Service) recordedHome(row store.Identity) home {
 	return home{slug: row.Slug, dir: row.Home, repo: repo}
 }
 
-func (s *Service) identityMetadata(h home) (Manifest, int, error) {
+func (s *Service) paddlerMetadata(h home) (Manifest, int, error) {
 	defer h.lock()()
 	if err := h.checkPath(); err != nil {
 		return Manifest{}, 0, err
 	}
-	manifest, err := os.ReadFile(filepath.Join(h.dir, identityFile))
+	manifest, err := os.ReadFile(filepath.Join(h.dir, paddlerFile))
 	if err != nil {
 		return Manifest{}, 0, err
 	}
@@ -86,19 +86,19 @@ func (s *Service) identityMetadata(h home) (Manifest, int, error) {
 	return m, 0, errors.Join(err, statErr)
 }
 
-func (s *Service) ListIdentities() []messaging.IdentityEndpoint {
-	rows, err := s.opts.Store.Identities()
+func (s *Service) ListPaddlers() []messaging.PaddlerEndpoint {
+	rows, err := s.opts.Store.Paddlers()
 	if err != nil {
-		slog.Error("list identity endpoints failed", "error", err)
+		slog.Error("list paddler endpoints failed", "error", err)
 		return nil
 	}
-	out := make([]messaging.IdentityEndpoint, 0, len(rows))
+	out := make([]messaging.PaddlerEndpoint, 0, len(rows))
 	for _, row := range rows {
 		if row.Status == archived {
 			continue
 		}
-		e := messaging.IdentityEndpoint{Slug: row.Slug, Name: row.Slug, Status: row.Status}
-		if m, _, err := s.identityMetadata(s.recordedHome(row)); err == nil {
+		e := messaging.PaddlerEndpoint{Slug: row.Slug, Name: row.Slug, Status: row.Status}
+		if m, _, err := s.paddlerMetadata(s.recordedHome(row)); err == nil {
 			e.Name, e.Card = m.Name, m.Card
 		}
 		if agent := s.livePrimary(&row); agent != nil {
@@ -110,7 +110,7 @@ func (s *Service) ListIdentities() []messaging.IdentityEndpoint {
 }
 
 func (s *Service) List(ctx context.Context) (Roster, error) {
-	rows, err := s.opts.Store.Identities()
+	rows, err := s.opts.Store.Paddlers()
 	if err != nil {
 		return Roster{}, err
 	}
@@ -118,12 +118,12 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 	if err != nil {
 		return Roster{}, err
 	}
-	roster := Roster{Identities: make([]View, 0, len(rows)), Available: []Available{}, Proposals: proposals}
+	roster := Roster{Paddlers: make([]View, 0, len(rows)), Available: []Available{}, Proposals: proposals}
 	linked, err := s.opts.Store.AllAgentMsgLinks()
 	if err != nil {
 		return Roster{}, err
 	}
-	inboxes, err := s.opts.Store.IdentityInboxCounts()
+	inboxes, err := s.opts.Store.PaddlerInboxCounts()
 	if err != nil {
 		return Roster{}, err
 	}
@@ -142,7 +142,7 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 	if len(rows) > 0 {
 		for _, agent := range s.opts.Sessions.List() {
 			slug := primaryOwner[agent.ID]
-			if ident := agent.Spec.Identity; ident != nil {
+			if ident := agent.Spec.Paddler; ident != nil {
 				slug = ident.Slug
 			}
 			if slug == "" {
@@ -170,7 +170,7 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 		v.LastActivity = formatTime(row.UpdatedAt)
 		inbox := inboxes[row.Slug]
 		v.InboxPending, v.InboxFailed = inbox.Pending, inbox.Failed
-		m, bytes, err := s.identityMetadata(h)
+		m, bytes, err := s.paddlerMetadata(h)
 		v.MemoryBytes = bytes
 		if err != nil {
 			v.Error = err.Error()
@@ -180,8 +180,8 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 				v.Workspaces = m.Workspaces
 			}
 		}
-		endpoint := messaging.IdentityEndpointID(row.Slug)
-		v.Ref = "@identity:" + host + "/" + row.Slug
+		endpoint := messaging.PaddlerEndpointID(row.Slug)
+		v.Ref = "@paddler:" + host + "/" + row.Slug
 		if s.opts.Ref != nil {
 			v.Ref = s.opts.Ref(messaging.Address{Host: host, Agent: endpoint, Name: v.Name})
 		}
@@ -198,7 +198,7 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 				v.LinkCount++
 			}
 		}
-		roster.Identities = append(roster.Identities, v)
+		roster.Paddlers = append(roster.Paddlers, v)
 	}
 	roster.Available = s.discover(ctx, existing)
 	return roster, ctx.Err()
@@ -216,7 +216,7 @@ func (s *Service) discover(ctx context.Context, existing map[string]string) []Av
 		entries, err := os.ReadDir(parent)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
-				slog.Warn("discover identity homes failed", "path", parent, "error", err)
+				slog.Warn("discover paddler homes failed", "path", parent, "error", err)
 			}
 			return
 		}
@@ -230,11 +230,11 @@ func (s *Service) discover(ctx context.Context, existing map[string]string) []Av
 				continue
 			}
 			h := makeHome(repo, slug, base)
-			if _, err := os.Lstat(filepath.Join(h.dir, identityFile)); errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Lstat(filepath.Join(h.dir, paddlerFile)); errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 			row := Available{Slug: slug, Name: slug, Home: h.dir, HomeRepo: h.repo}
-			if m, _, err := s.identityMetadata(h); err != nil {
+			if m, _, err := s.paddlerMetadata(h); err != nil {
 				row.Error = err.Error()
 			} else {
 				row.Name, row.Card = m.Name, m.Card

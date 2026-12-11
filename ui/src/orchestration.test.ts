@@ -12,7 +12,7 @@ afterEach(() => {
 function trigger(overrides: Partial<TriggerView> = {}): TriggerView {
   return {
     id: 't1', owner: 'reviewer', name: 'Review on idle', status: 'active',
-    match: { kind: 'session_idle' }, action: { type: 'wake_identity', slug: 'reviewer' },
+    match: { kind: 'session_idle' }, action: { type: 'wake_paddler', slug: 'reviewer' },
     debounceSec: 30, maxPerHour: 6, createdAt: '2026-12-09T00:00:00Z', firesLastHour: 0, pendingCount: 0,
     ...overrides,
   };
@@ -33,7 +33,7 @@ describe('orchestration lists', () => {
     __testApplyServerMsg({
       t: 'orchestration',
       triggers: [trigger(), trigger({ id: 't2', status: 'proposed', proposerName: 'Planner' })],
-      timers: [{ id: 'tm1', identity: 'reviewer', note: 'check the embassy', fireAt: '2026-12-10T00:00:00Z', status: 'armed', createdAt: '2026-12-09T00:00:00Z' }],
+      timers: [{ id: 'tm1', paddler: 'reviewer', note: 'check the embassy', fireAt: '2026-12-10T00:00:00Z', status: 'armed', createdAt: '2026-12-09T00:00:00Z' }],
       intents: [],
     });
     const st = useStore.getState();
@@ -80,10 +80,10 @@ describe('notification ui: actions', () => {
     expect(useStore.getState().runNotificationUiAction('ui:focus-session:gone').error).toBeTruthy();
   });
 
-  it('opens the orchestration modal filtered to an identity or on the triggers tab', () => {
+  it('opens the orchestration modal filtered to a paddler or on the triggers tab', () => {
     vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
-    useStore.getState().runNotificationUiAction('ui:open-identity:reviewer');
-    expect(useStore.getState()).toMatchObject({ modal: 'orchestration', orchestrationView: { tab: 'triggers', identity: 'reviewer' } });
+    useStore.getState().runNotificationUiAction('ui:open-paddler:reviewer');
+    expect(useStore.getState()).toMatchObject({ modal: 'orchestration', orchestrationView: { tab: 'triggers', paddler: 'reviewer' } });
 
     useStore.getState().runNotificationUiAction('ui:open-triggers');
     expect(useStore.getState().modal).toBe('orchestration');
