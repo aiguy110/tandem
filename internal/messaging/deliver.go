@@ -106,7 +106,7 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 		// Do not hold the endpoint lock during a wake. Other admitted
 		// deliveries can join the registry's in-flight start.
 		var code, msg string
-		if sess, code, msg = s.wakePaddler(slug, log); sess == nil {
+		if sess, code, msg = s.wakePaddler(slug, env.ThreadID, log); sess == nil {
 			return rejected(env.ID, code, msg)
 		}
 		log = log.With("session_id", sess.ID)
@@ -484,7 +484,7 @@ func (s *Service) promptText(env Envelope) string {
 // the kill switch: it is bookkeeping about the agent's own activity, not a
 // message from another agent.
 func (s *Service) deliverSystem(sessionID, event, body, requestID, threadID string, from Address) {
-	sess := s.liveSessionFor(sessionID)
+	sess := s.liveSessionFor(sessionID, threadID)
 	log := slog.With("session_id", sessionID, "system_event", event, "request_id", requestID)
 	if sess == nil {
 		log.Info("agent system notice dropped: recipient is not open")

@@ -15,6 +15,7 @@ import { loadAppearance, saveAppearance, type Appearance } from './appearance';
 import { loadSpawnCache, saveSpawnCache, type DirsStatus, type HostProfiles } from './spawnCache';
 import { controllableHosts, findAgentByAddress, readableHosts, sessionRoute } from './messaging';
 import { NEW_REPO_SESSION_PREFIX } from './newRepoSession';
+import { NEW_PADDLER_SESSION_PREFIX } from './newPaddlerSession';
 import type {
   SessionStatus,
   SessionSummary,
@@ -414,7 +415,8 @@ export interface PromptProgress { corrId: string; phase: string; startedAt: numb
 export interface StoreState {
   promptTimeouts: Record<string, boolean>;
   // Per session, the prompt awaiting its ack while the daemon spawns the
-  // agents its `@new-repo-session:` references name, with the latest phase.
+  // agents its `@new-repo-session:` and `@new-paddler-session:` references
+  // name, with the latest phase.
   promptProgress: Record<string, PromptProgress>;
   conn: ConnState;
   // Round-trip health of the daemon socket, from periodic pings.
@@ -754,7 +756,10 @@ function registerPromptAck(corrId: string, resolve: (result: AckResult) => void,
   promptAttempts.set(corrId, { sessionId, baseline: view?.lastSeq ?? 0, blocks, queueIds: new Set(view?.queuedPrompts.map(p => p.id)), accept: onAccepted, aside });
   // Spawning the referenced agents happens before the daemon acks the prompt
   // and can take many seconds; show that it started right away.
-  if (!aside && blocks.some((b) => (b.type === 'text' && b.text.includes(NEW_REPO_SESSION_PREFIX)) || (b.type === 'quote' && !!b.comment?.includes(NEW_REPO_SESSION_PREFIX)))) {
+  if (!aside && blocks.some((b) => {
+    const text = b.type === 'text' ? b.text : b.type === 'quote' ? b.comment : undefined;
+    return !!text && (text.includes(NEW_REPO_SESSION_PREFIX) || text.includes(NEW_PADDLER_SESSION_PREFIX));
+  })) {
     useStore.setState(st => ({ promptProgress: { ...st.promptProgress, [sessionId]: { corrId, phase: 'Spawning new agent…', startedAt: Date.now() } } }));
   }
   promptAckKeepalives.set(corrId, () => {

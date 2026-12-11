@@ -20,6 +20,7 @@ const (
 	persistent  = "persistent"
 	daily       = "daily"
 	perWake     = "per-wake"
+	perThread   = "per-thread"
 )
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
@@ -78,7 +79,7 @@ func Parse(slug, text string) (Manifest, error) {
 		m.Session = persistent
 	}
 	switch m.Session {
-	case persistent, daily, perWake:
+	case persistent, daily, perWake, perThread:
 	default:
 		return m, fmt.Errorf("unknown paddler session policy %q", m.Session)
 	}

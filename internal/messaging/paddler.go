@@ -16,22 +16,29 @@ type PaddlerEndpoint struct{ Slug, Name, Card, Status, PrimarySession string }
 
 // Paddlers is the paddler registry messaging routes through. A paddler is
 // a stable messaging endpoint ("paddler:<slug>") whose messages are presented
-// to its current primary session; links held by or granted to the endpoint
-// outlive any one session.
+// to one of its sessions (its primary, or under the per-thread policy the
+// session holding the message's thread); links held by or granted to the
+// endpoint outlive any one session.
 type Paddlers interface {
-	// PaddlerOfPrimary reports the slug when sessionID is the live primary of an active or paused paddler.
-	PaddlerOfPrimary(sessionID string) (slug string, ok bool)
-	// WakePrimary returns the paddler's live primary, applying its session policy and spawning one if none is live.
+	// PaddlerOfSession reports the slug when sessionID is a live session speaking for an active or paused
+	// paddler (its primary or a thread session).
+	PaddlerOfSession(sessionID string) (slug string, ok bool)
+	// SessionFor returns the session that works the paddler's inbox lane (a thread ID, or "" for the
+	// primary), applying its session policy and starting or reloading one if none is live.
 	// Errors: ErrPaddlerPaused, ErrPaddlerUnknown.
-	WakePrimary(ctx context.Context, slug string) (*session.Session, error)
+	SessionFor(ctx context.Context, slug, lane string) (*session.Session, error)
+	// LiveSession returns the live session holding thread, else the live primary, else nil.
+	LiveSession(slug, thread string) *session.Session
+	// NoteThread records that a paddler session sent on thread, so replies return to it.
+	NoteThread(sessionID, thread string)
 	// ListPaddlers returns registered, non-archived paddlers.
 	ListPaddlers() []PaddlerEndpoint
 }
 
 var (
-	// ErrPaddlerPaused is returned by WakePrimary for a paused paddler.
+	// ErrPaddlerPaused is returned by SessionFor for a paused paddler.
 	ErrPaddlerPaused = errors.New("paddler is paused")
-	// ErrPaddlerUnknown is returned by WakePrimary for an unregistered or
+	// ErrPaddlerUnknown is returned by SessionFor for an unregistered or
 	// archived paddler.
 	ErrPaddlerUnknown = errors.New("no such paddler")
 )
@@ -77,13 +84,14 @@ func (s *Service) paddlers() Paddlers {
 	return s.ids
 }
 
-// paddlerOfPrimary reports the paddler slug of a live primary session.
-func (s *Service) paddlerOfPrimary(sessionID string) (string, bool) {
+// paddlerOfSession reports the paddler slug of a live session speaking for
+// a paddler.
+func (s *Service) paddlerOfSession(sessionID string) (string, bool) {
 	ids := s.paddlers()
 	if ids == nil || sessionID == "" {
 		return "", false
 	}
-	return ids.PaddlerOfPrimary(sessionID)
+	return ids.PaddlerOfSession(sessionID)
 }
 
 // paddlerEndpoint returns the registered paddler named slug.
@@ -101,16 +109,16 @@ func (s *Service) paddlerEndpoint(slug string) (PaddlerEndpoint, bool) {
 }
 
 // endpointOf is the messaging endpoint ID a local session acts as: its
-// paddler's endpoint when it is a live primary, else its own session ID.
+// paddler's endpoint when it speaks for one, else its own session ID.
 func (s *Service) endpointOf(sessionID string) string {
-	if slug, ok := s.paddlerOfPrimary(sessionID); ok {
+	if slug, ok := s.paddlerOfSession(sessionID); ok {
 		return PaddlerEndpointID(slug)
 	}
 	return sessionID
 }
 
 // endpointIDs lists the endpoint IDs whose rows belong to a local session:
-// its own ID and, for a live primary, its paddler endpoint.
+// its own ID and, for a paddler session, its paddler endpoint.
 func (s *Service) endpointIDs(sessionID string) []string {
 	if ep := s.endpointOf(sessionID); ep != sessionID {
 		return []string{sessionID, ep}
@@ -128,7 +136,7 @@ func (s *Service) paddlerAddress(slug string) Address {
 }
 
 // addressFor is the Address of endpoint id as sess acts for it: sess itself,
-// or the paddler endpoint sess is the primary of.
+// or the paddler endpoint sess speaks for.
 func (s *Service) addressFor(sess *session.Session, id string) Address {
 	if slug, ok := paddlerSlug(id); ok {
 		return s.paddlerAddress(slug)
@@ -137,18 +145,21 @@ func (s *Service) addressFor(sess *session.Session, id string) Address {
 }
 
 // liveSessionFor resolves a local endpoint ID to the live session behind it
-// without spawning one: the session itself, or a paddler's live primary.
-// Nil when none is open.
-func (s *Service) liveSessionFor(id string) *session.Session {
+// without spawning one: the session itself, or for a paddler the live
+// session holding thread, else its live primary. Nil when none is open.
+func (s *Service) liveSessionFor(id, thread string) *session.Session {
 	slug, ok := paddlerSlug(id)
 	if !ok {
 		return s.opts.Sessions.Get(id)
 	}
-	e, ok := s.paddlerEndpoint(slug)
-	if !ok || e.PrimarySession == "" {
+	ids := s.paddlers()
+	if ids == nil {
 		return nil
 	}
-	return s.opts.Sessions.Get(e.PrimarySession)
+	if _, ok := s.paddlerEndpoint(slug); !ok {
+		return nil
+	}
+	return ids.LiveSession(slug, thread)
 }
 
 // paddlerGate checks whether a registered paddler can receive a delivery.
@@ -163,35 +174,36 @@ func (s *Service) paddlerGate(slug string) (PaddlerEndpoint, string, string) {
 	return e, "", ""
 }
 
-// wakePaddler returns the paddler's live primary, spawning one under its
-// session policy when none is live (single-flight in the paddler service).
-// The spawn runs on the service context: it is a durable side effect that a
-// caller timing out must not cut short.
-func (s *Service) wakePaddler(slug string, log *slog.Logger) (sess *session.Session, code, message string) {
+// wakePaddler returns the paddler session for thread (its primary unless
+// the paddler works per thread), starting one under its session policy when
+// none is live (single-flight in the paddler service). The spawn runs on the
+// service context: it is a durable side effect that a caller timing out must
+// not cut short.
+func (s *Service) wakePaddler(slug, thread string, log *slog.Logger) (sess *session.Session, code, message string) {
 	ids := s.paddlers()
 	if ids == nil {
 		return nil, ErrRecipientGone, "no such paddler " + slug
 	}
 	start := s.now()
-	sess, err := ids.WakePrimary(s.ctx, slug)
+	sess, err := ids.SessionFor(s.ctx, slug, thread)
 	switch {
 	case errors.Is(err, ErrPaddlerPaused):
 		return nil, ErrRecipientUnavailable, "paddler is paused"
 	case errors.Is(err, ErrPaddlerUnknown):
 		return nil, ErrRecipientGone, "no such paddler " + slug
 	case err != nil:
-		log.Warn("paddler primary could not be woken", "paddler", slug, "error", err)
+		log.Warn("paddler session could not be woken", "paddler", slug, "thread", thread, "error", err)
 		return nil, ErrRecipientUnavailable, "paddler " + slug + " could not be started: " + err.Error()
 	case sess == nil:
 		return nil, ErrRecipientUnavailable, "paddler " + slug + " has no session"
 	}
-	log.Info("paddler primary resolved for delivery", "paddler", slug, "session_id", sess.ID, "wake_duration", s.now().Sub(start).String())
+	log.Info("paddler session resolved for delivery", "paddler", slug, "thread", thread, "session_id", sess.ID, "wake_duration", s.now().Sub(start).String())
 	return sess, "", ""
 }
 
 // linkScope resolves the endpoint whose links a link-management call on id
 // manages: a registered paddler's endpoint, or a live session's (its
-// paddler's endpoint when it is a primary, else its own ID).
+// paddler's endpoint when it speaks for one, else its own ID).
 func (s *Service) linkScope(id string) (ep string, err error) {
 	if slug, ok := paddlerSlug(id); ok {
 		if _, ok := s.paddlerEndpoint(slug); !ok {

@@ -109,7 +109,7 @@ type fakePaddlers struct {
 	sessions *fakeSessions
 }
 
-func (f *fakePaddlers) WakePrimary(_ context.Context, slug string) (*session.Session, error) {
+func (f *fakePaddlers) SessionFor(_ context.Context, slug, _ string) (*session.Session, error) {
 	row, err := f.db.Paddler(slug)
 	if err != nil || row == nil {
 		return nil, err
@@ -117,8 +117,8 @@ func (f *fakePaddlers) WakePrimary(_ context.Context, slug string) (*session.Ses
 	return f.sessions.Get(row.PrimarySession), nil
 }
 
-func (f *fakePaddlers) PaddlerOfPrimary(id string) (string, bool) {
-	slug, err := f.db.PaddlerSlugForPrimary(id)
+func (f *fakePaddlers) PaddlerOfSession(id string) (string, bool) {
+	slug, err := f.db.PaddlerSlugForSession(id)
 	return slug, err == nil && slug != ""
 }
 

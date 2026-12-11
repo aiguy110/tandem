@@ -343,6 +343,13 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 	if err := s.st.NoteAgentMsgThreadHop(env.From.Agent, env.ThreadID, env.Hop); err != nil {
 		log.Warn("agent thread hop record failed", "error", err)
 	}
+	// A reply on this thread must reach this session of a per-thread
+	// paddler; record it before the message can be answered.
+	if _, ok := paddlerSlug(env.From.Agent); ok && env.ThreadID != "" {
+		if ids := s.paddlers(); ids != nil {
+			ids.NoteThread(sess.ID, env.ThreadID)
+		}
+	}
 	res := s.dispatch(ctx, env, sess.ID)
 	if !res.OK() {
 		if env.Kind == KindAsk {

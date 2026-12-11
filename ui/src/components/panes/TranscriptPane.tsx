@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { subagentActive, subagentPeer, useStore } from '../../store';
+import { LOCAL_HOST_ID, isLocalHost, subagentActive, subagentPeer, useStore } from '../../store';
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, AuthMethod, ImageAssetRef, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, AuthMethod, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
-import { addressRef, agentHostLabel, sessionRef, findAgentByAddress, hostRefLabel } from '../../messaging';
+import { addressRef, agentHostLabel, sessionRef, sessionRoute, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
+import { parseNewPaddlerSessionQuery, NEW_PADDLER_SESSION_PREFIX } from '../../newPaddlerSession';
 import { renderMarkdown } from '../../markdown';
 import { fuzzyFilter, fuzzyFilterFields } from '../../fuzzy';
 import { usesSoftKeyboard } from '../../mobile';
@@ -2394,19 +2395,35 @@ export function findFileToken(text: string, caret: number): CompletionToken | nu
   return { start: i - 1, end: caret, query: text.slice(i, caret) };
 }
 
-// An agent mention is `@session:<host>/<agent>`; the token is whatever has been
-// typed after `@session:` so far. Its characters exclude ':' so it never
-// overlaps a file token.
-export function findSessionToken(text: string, caret: number): CompletionToken | null {
+// A `<prefix><host>/<segment>…` reference whose prefix ends in ':'; the token
+// is whatever has been typed after the prefix so far. Its characters exclude
+// ':' so it never overlaps a file token.
+function findPrefixedToken(text: string, caret: number, prefix: string): CompletionToken | null {
   if (caret <= 0 || caret > text.length) return null;
   let i = caret;
   while (i > 0 && /[A-Za-z0-9._/-]/.test(text[i - 1])) i--;
-  const start = i - SESSION_MENTION_PREFIX.length;
-  if (start < 0 || text.slice(start, i) !== SESSION_MENTION_PREFIX || !isMentionBoundary(text, start)) return null;
+  const start = i - prefix.length;
+  if (start < 0 || text.slice(start, i) !== prefix || !isMentionBoundary(text, start)) return null;
   return { start, end: caret, query: text.slice(i, caret) };
 }
 
+// An agent mention is `@session:<host>/<agent>`.
+export function findSessionToken(text: string, caret: number): CompletionToken | null {
+  return findPrefixedToken(text, caret, SESSION_MENTION_PREFIX);
+}
+
+// A standing paddler's mention is `@paddler:<host>/<slug>`.
+export function findPaddlerToken(text: string, caret: number): CompletionToken | null {
+  return findPrefixedToken(text, caret, PADDLER_MENTION_PREFIX);
+}
+
+// A new paddler session reference is `@new-paddler-session:<host>/<slug>[/<name>]`.
+export function findNewPaddlerSessionToken(text: string, caret: number): CompletionToken | null {
+  return findPrefixedToken(text, caret, NEW_PADDLER_SESSION_PREFIX);
+}
+
 const SESSION_MENTION_PREFIX = '@session:';
+const PADDLER_MENTION_PREFIX = '@paddler:';
 
 // A new-repo-session reference is `@new-repo-session:<host>/<repo>[:<profile>][/<name>]`;
 // the token is whatever has been typed after the prefix so far.
@@ -2429,13 +2446,14 @@ function fileCompletionRequest(query: string): { dir: string; filter: string } |
     : { dir: query.slice(0, slash) || '.', filter: query.slice(slash + 1) };
 }
 
-type MentionSegment = string | { token: string; aside: boolean; agent: boolean; newRepoSession: boolean };
+// A highlighted token and the class that styles its kind.
+type MentionSegment = string | { token: string; className: string };
 
 // Splits text into plain runs and the kinds of composer tokens: known slash
-// commands, agent mentions and workspace file mentions.
+// commands, agent and paddler references and workspace file mentions.
 function mentionSegments(text: string, names: Set<string>, asideSupport: boolean | null = false): MentionSegment[] {
   const parts: MentionSegment[] = [];
-  const pattern = /\/[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*|@(?:new-repo-session:(?:[A-Za-z0-9._/:-]*[A-Za-z0-9_/-])?|session:(?:[A-Za-z0-9._/-]*[A-Za-z0-9_/-])?|"[^"\n]*"|[A-Za-z0-9_./~-]+)/g;
+  const pattern = /\/[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*|@(?:new-repo-session:(?:[A-Za-z0-9._/:-]*[A-Za-z0-9_/-])?|(?:new-paddler-session|session|paddler):(?:[A-Za-z0-9._/-]*[A-Za-z0-9_/-])?|"[^"\n]*"|[A-Za-z0-9_./~-]+)/g;
   let previous = 0;
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const start = match.index;
@@ -2449,12 +2467,16 @@ function mentionSegments(text: string, names: Set<string>, asideSupport: boolean
       && text.slice(0, start).trim() === ''
       && /^\/btw$/i.test(token)
       && (start + token.length === text.length || /\s/.test(text[start + token.length]));
-    const isNewRepoSessionMention = token.startsWith(NEW_REPO_SESSION_PREFIX);
-    const isSessionMention = token.startsWith(SESSION_MENTION_PREFIX);
     const isFileMention = token[0] === '@';
     if (!isMentionBoundary(text, start) || (!isKnownCommand && !isAside && !isFileMention)) continue;
     if (start > previous) parts.push(text.slice(previous, start));
-    parts.push({ token, aside: isAside, agent: isSessionMention, newRepoSession: isNewRepoSessionMention });
+    const className = isAside ? 'aside-mention'
+      : token.startsWith(NEW_REPO_SESSION_PREFIX) ? 'mention-new-repo-session'
+        : token.startsWith(NEW_PADDLER_SESSION_PREFIX) ? 'mention-new-paddler-session'
+          : token.startsWith(SESSION_MENTION_PREFIX) ? 'mention-agent'
+            : token.startsWith(PADDLER_MENTION_PREFIX) ? 'mention-paddler'
+              : 'skill-mention';
+    parts.push({ token, className });
     previous = start + token.length;
   }
   if (previous < text.length) parts.push(text.slice(previous));
@@ -2472,7 +2494,7 @@ function SkillText({ text, commands, asideSupport = false }: { text: string; com
       return part;
     }
     offset += part.token.length;
-    return <span className={part.aside ? 'aside-mention' : part.newRepoSession ? 'mention-new-repo-session' : part.agent ? 'mention-agent' : 'skill-mention'} key={start}>{part.token}</span>;
+    return <span className={part.className} key={start}>{part.token}</span>;
   });
   return <>{parts}</>;
 }
@@ -2496,7 +2518,7 @@ function renderUserMarkdown(text: string, commands: SlashCommand[]): string {
     node.replaceWith(...parts.map((part) => {
       if (typeof part === 'string') return part;
       const span = document.createElement('span');
-      span.className = part.newRepoSession ? 'mention-new-repo-session' : part.agent ? 'mention-agent' : 'skill-mention';
+      span.className = part.className;
       span.textContent = part.token;
       return span;
     }));
@@ -2660,9 +2682,30 @@ function UserMessageEditor({ blocks, onSubmit, onCancel }: {
   );
 }
 
+// Opens the paddler a clicked `@paddler:<host>/<slug>` mention names, matching
+// its host label the way references name hosts.
+function openPaddlerMention(token: string) {
+  const [label, slug] = token.slice(PADDLER_MENTION_PREFIX.length).split('/');
+  if (!label || !slug) return;
+  const { hosts, openPaddlerModal } = useStore.getState();
+  const host = hosts.find((candidate) => hostRefLabel(hosts, candidate).toLowerCase() === label.toLowerCase());
+  if (!host) return;
+  openPaddlerModal('paddler-files', { hostId: host.local || isLocalHost(host.id) ? LOCAL_HOST_ID : host.id, slug });
+}
+
 function UserMarkdown({ text, commands }: { text: string; commands: SlashCommand[] }) {
   const html = useMemo(() => renderUserMarkdown(text, commands), [text, commands]);
-  return <div className="user-content markdown" dangerouslySetInnerHTML={{ __html: html }} onClick={handleCodeCopyClick} />;
+  return (
+    <div
+      className="user-content markdown"
+      dangerouslySetInnerHTML={{ __html: html }}
+      onClick={(event) => {
+        const mention = (event.target as HTMLElement).closest('.mention-paddler');
+        if (mention) openPaddlerMention(mention.textContent ?? '');
+        else handleCodeCopyClick(event);
+      }}
+    />
+  );
 }
 
 const ACCEPTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -2675,9 +2718,15 @@ const LARGE_PASTE_CHARS = 2048;
 const attachmentUploads = new Map<string, AbortController>();
 const attachmentUploadKey = (sessionId: string, localId: string) => `${sessionId}\0${localId}`;
 
-// Completion for a text field's `/command`, `@file`, `@session:` and
-// `@new-repo-session:` tokens. The prompt composer and annotation comments share it;
-// comments omit `commands`, since a slash command only runs from the prompt.
+// A paddler completion row's details: its display name, card and pause state.
+function paddlerDetail(paddler: PaddlerView): string {
+  return [paddler.name !== paddler.slug ? paddler.name : '', paddler.card ?? '', paddler.status === 'paused' ? 'paused' : ''].filter(Boolean).join(' · ');
+}
+
+// Completion for a text field's `/command`, `@file`, `@session:`, `@paddler:`,
+// `@new-repo-session:` and `@new-paddler-session:` tokens. The prompt composer
+// and annotation comments share it; comments omit `commands`, since a slash
+// command only runs from the prompt.
 function useMentionCompletion({ sessionId, text, setText, inputRef, commands, popupClassName = 'slash-popup' }: {
   sessionId: string;
   text: string;
@@ -2688,6 +2737,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
 }) {
   const listWorkspaceEntries = useStore((s) => s.listWorkspaceEntries);
   const listNewRepoSessionTargets = useStore((s) => s.listNewRepoSessionTargets);
+  const refreshPaddlers = useStore((s) => s.refreshPaddlers);
   const [caret, setCaret] = useState(0);
   const [sel, setSel] = useState(0);
   const [dismissed, setDismissed] = useState(false);
@@ -2703,10 +2753,14 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     : []), [fileEntries, fileEntriesDir, fileRequest]);
   const agentToken = useMemo(() => findSessionToken(text, caret), [text, caret]);
   const newRepoSessionToken = useMemo(() => findNewRepoSessionToken(text, caret), [text, caret]);
-  // `@`, `@a`, `@ag`, `@r`… also offers the session: and new-repo-session: prefixes,
-  // so both are discoverable from the file picker.
+  const paddlerToken = useMemo(() => findPaddlerToken(text, caret), [text, caret]);
+  const newPaddlerSessionToken = useMemo(() => findNewPaddlerSessionToken(text, caret), [text, caret]);
+  // `@`, `@a`, `@ag`, `@r`… also offers the reference prefixes, so each is
+  // discoverable from the file picker.
   const agentHint = !!file && !agentToken && SESSION_MENTION_PREFIX.slice(1).startsWith(file.query);
   const newRepoSessionHint = !!file && NEW_REPO_SESSION_PREFIX.slice(1).startsWith(file.query);
+  const paddlerHint = !!file && PADDLER_MENTION_PREFIX.slice(1).startsWith(file.query);
+  const newPaddlerSessionHint = !!file && NEW_PADDLER_SESSION_PREFIX.slice(1).startsWith(file.query);
   // Read straight from the store (like the peer-card navigation) so the
   // field does not re-render on every other agent's events.
   const agentCandidates = useMemo(() => {
@@ -2725,18 +2779,19 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     ]).slice(0, 8)
     : []), [agentToken, agentCandidates]);
   const newRepoSessionQuery = useMemo(() => (newRepoSessionToken ? parseNewRepoSessionQuery(newRepoSessionToken.query) : null), [newRepoSessionToken]);
+  const spawnToken = newRepoSessionToken ?? newPaddlerSessionToken;
   // Hosts a reference may spawn on: reachable, with admin access (absent
   // access is a daemon predating access control: full access).
-  const newRepoSessionHosts = useMemo(() => {
-    if (!newRepoSessionToken) return [];
+  const spawnHosts = useMemo(() => {
+    if (!spawnToken) return [];
     const { hosts } = useStore.getState();
     return hosts
       .filter((host) => host.local || (host.status === 'connected' && (!host.access || host.access === 'admin')))
       .map((host) => ({ host, label: hostRefLabel(hosts, host) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newRepoSessionToken?.start]);
+  }, [spawnToken?.start]);
   const newRepoSessionHost = newRepoSessionQuery?.repo !== undefined
-    ? newRepoSessionHosts.find((candidate) => candidate.label.toLowerCase() === newRepoSessionQuery.host.toLowerCase())
+    ? spawnHosts.find((candidate) => candidate.label.toLowerCase() === newRepoSessionQuery.host.toLowerCase())
     : undefined;
   const newRepoSessionHostRoute = newRepoSessionHost ? (newRepoSessionHost.host.local ? '' : newRepoSessionHost.host.id) : undefined;
   const [repoTargets, setRepoTargets] = useState<{ host: string; targets: NewRepoSessionTargets } | null>(null);
@@ -2753,14 +2808,14 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     if (!newRepoSessionToken || !newRepoSessionQuery) return [];
     const prefix = `${NEW_REPO_SESSION_PREFIX}${newRepoSessionQuery.host}/`;
     if (newRepoSessionQuery.repo === undefined) {
-      return fuzzyFilter(newRepoSessionQuery.host, newRepoSessionHosts, (c) => c.label).slice(0, 8)
-        .map((c) => ({ kind: 'new-repo-session' as const, key: `host:${c.host.id}`, insertion: `${NEW_REPO_SESSION_PREFIX}${c.label}/`, name: c.label, hint: c.host.local ? 'this host' : '', desc: 'host to spawn on' }));
+      return fuzzyFilter(newRepoSessionQuery.host, spawnHosts, (c) => c.label).slice(0, 8)
+        .map((c) => ({ kind: 'reference' as const, key: `host:${c.host.id}`, insertion: `${NEW_REPO_SESSION_PREFIX}${c.label}/`, name: c.label, hint: c.host.local ? 'this host' : '', desc: 'host to spawn on' }));
     }
     const targets = repoTargets && repoTargets.host === newRepoSessionHostRoute ? repoTargets.targets : null;
     if (!targets || newRepoSessionQuery.name !== undefined) return [];
     if (newRepoSessionQuery.profile === undefined) {
       return fuzzyFilter(newRepoSessionQuery.repo, targets.repos, (repo) => repo.slug).slice(0, 8)
-        .map((repo) => ({ kind: 'new-repo-session' as const, key: `repo:${repo.path}`, insertion: `${prefix}${repo.slug}:`, name: repo.slug, hint: '', desc: repo.path }));
+        .map((repo) => ({ kind: 'reference' as const, key: `repo:${repo.path}`, insertion: `${prefix}${repo.slug}:`, name: repo.slug, hint: '', desc: repo.path }));
     }
     const repo = targets.repos.find((candidate) => candidate.slug === newRepoSessionQuery.repo);
     if (!repo) return [];
@@ -2768,29 +2823,95 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     const rank = (id: string) => { const i = recent.indexOf(id); return i < 0 ? recent.length : i; };
     const ordered = [...targets.profiles].sort((a, b) => rank(a.profile.id) - rank(b.profile.id));
     const profiles = fuzzyFilterFields(newRepoSessionQuery.profile, ordered, (p) => [[p.slug, 3], [p.profile.name, 2]])
-      .map((p) => ({ kind: 'new-repo-session' as const, key: `profile:${p.profile.id}`, insertion: `${prefix}${repo.slug}:${p.slug} `, name: p.slug, hint: recent.includes(p.profile.id) ? 'recent' : '', desc: [p.profile.name !== p.slug ? p.profile.name : '', profileSettings(p.profile)].filter(Boolean).join(' · ') }));
+      .map((p) => ({ kind: 'reference' as const, key: `profile:${p.profile.id}`, insertion: `${prefix}${repo.slug}:${p.slug} `, name: p.slug, hint: recent.includes(p.profile.id) ? 'recent' : '', desc: [p.profile.name !== p.slug ? p.profile.name : '', profileSettings(p.profile)].filter(Boolean).join(' · ') }));
     const fallback = recent.length > 0 ? 'most recent profile for this repo' : 'default agent settings';
     return [
-      ...(newRepoSessionQuery.profile === '' ? [{ kind: 'new-repo-session' as const, key: 'profile:', insertion: `${prefix}${repo.slug} `, name: '(no profile)', hint: '', desc: fallback }] : []),
+      ...(newRepoSessionQuery.profile === '' ? [{ kind: 'reference' as const, key: 'profile:', insertion: `${prefix}${repo.slug} `, name: '(no profile)', hint: '', desc: fallback }] : []),
       ...profiles,
     ].slice(0, 8);
-  }, [newRepoSessionToken, newRepoSessionQuery, newRepoSessionHosts, repoTargets, newRepoSessionHostRoute]);
+  }, [newRepoSessionToken, newRepoSessionQuery, spawnHosts, repoTargets, newRepoSessionHostRoute]);
+  // Paddler lists: the local host's arrives on connect; a remote host's is
+  // listed once per field, the first time a paddler reference is completed.
+  const paddlerCompleting = !!paddlerToken || !!newPaddlerSessionToken;
+  const refreshedPaddlerHosts = useRef(new Set<string>());
+  useEffect(() => {
+    if (!paddlerCompleting) return;
+    for (const host of readableHosts(useStore.getState().hosts)) {
+      if (host.local || isLocalHost(host.id) || refreshedPaddlerHosts.current.has(host.id)) continue;
+      refreshedPaddlerHosts.current.add(host.id);
+      refreshPaddlers(host.id);
+    }
+  }, [paddlerCompleting, refreshPaddlers]);
+  // Subscribed only while completing, so other edits do not re-render on
+  // paddler broadcasts.
+  const paddlersByHost = useStore((s) => (paddlerCompleting ? s.paddlersByHost : null));
+  // Paddlers a reference may name, on every readable host: listed, valid and
+  // not archived. `own` marks the paddler this session belongs to.
+  const paddlerCandidates = useMemo(() => {
+    if (!paddlersByHost) return [];
+    const { hosts, sessions } = useStore.getState();
+    const self = sessions[sessionId];
+    const selfRoute = self ? sessionRoute(self) : null;
+    return readableHosts(hosts).flatMap((host) => {
+      const hostId = host.local || isLocalHost(host.id) ? LOCAL_HOST_ID : host.id;
+      const label = hostRefLabel(hosts, host);
+      const selfId = selfRoute && (selfRoute.hostId ?? LOCAL_HOST_ID) === hostId ? selfRoute.sessionId : undefined;
+      return (paddlersByHost[hostId]?.paddlers ?? [])
+        .filter((paddler) => !paddler.error && paddler.status !== 'archived')
+        .map((paddler) => ({ paddler, hostId, label, own: !!selfId && (paddler.primarySessionId === selfId || paddler.sessionIds.includes(selfId)) }));
+    });
+  }, [paddlersByHost, sessionId]);
+  const paddlerMatches = useMemo(() => (paddlerToken
+    ? fuzzyFilterFields(paddlerToken.query, paddlerCandidates.filter((c) => !c.own), (c) => [
+      [c.paddler.slug, 3],
+      [`${c.label}/${c.paddler.slug}`, 3],
+      [c.paddler.name, 2],
+      [c.label, 2],
+      [c.paddler.card ?? '', 1],
+    ]).slice(0, 8)
+      .map((c) => ({ kind: 'reference' as const, key: `${c.hostId}/${c.paddler.slug}`, insertion: `${c.paddler.ref} `, name: `@${c.paddler.slug}`, hint: c.label, desc: paddlerDetail(c.paddler) }))
+    : []), [paddlerToken, paddlerCandidates]);
+  const newPaddlerSessionMatches = useMemo(() => {
+    if (!newPaddlerSessionToken) return [];
+    const query = parseNewPaddlerSessionQuery(newPaddlerSessionToken.query);
+    if (query.slug === undefined) {
+      return fuzzyFilter(query.host, spawnHosts, (c) => c.label).slice(0, 8)
+        .map((c) => ({ kind: 'reference' as const, key: `host:${c.host.id}`, insertion: `${NEW_PADDLER_SESSION_PREFIX}${c.label}/`, name: c.label, hint: c.host.local ? 'this host' : '', desc: 'host to spawn on' }));
+    }
+    const host = query.name === undefined
+      ? spawnHosts.find((candidate) => candidate.label.toLowerCase() === query.host.toLowerCase())
+      : undefined;
+    if (!host) return [];
+    const hostId = host.host.local || isLocalHost(host.host.id) ? LOCAL_HOST_ID : host.host.id;
+    return fuzzyFilterFields(query.slug, paddlerCandidates.filter((c) => c.hostId === hostId), (c) => [
+      [c.paddler.slug, 3],
+      [c.paddler.name, 2],
+      [c.paddler.card ?? '', 1],
+    ]).slice(0, 8)
+      .map((c) => ({ kind: 'reference' as const, key: `paddler:${c.paddler.slug}`, insertion: `${NEW_PADDLER_SESSION_PREFIX}${query.host}/${c.paddler.slug} `, name: c.paddler.slug, hint: '', desc: paddlerDetail(c.paddler) }));
+  }, [newPaddlerSessionToken, spawnHosts, paddlerCandidates]);
   const mentionHints = [
     ...(agentHint && agentCandidates.length > 0 ? [{ kind: 'agent-hint' as const, prefix: SESSION_MENTION_PREFIX, desc: 'mention another agent' }] : []),
+    ...(paddlerHint ? [{ kind: 'agent-hint' as const, prefix: PADDLER_MENTION_PREFIX, desc: 'message a standing paddler' }] : []),
     ...(newRepoSessionHint ? [{ kind: 'agent-hint' as const, prefix: NEW_REPO_SESSION_PREFIX, desc: 'spawn a new agent in a repo and mention it' }] : []),
+    ...(newPaddlerSessionHint ? [{ kind: 'agent-hint' as const, prefix: NEW_PADDLER_SESSION_PREFIX, desc: 'start a fresh session of a paddler and mention it' }] : []),
   ];
   const completionMatches = slash
     ? commandMatches.map((command) => ({ kind: 'command' as const, command }))
     : newRepoSessionToken
       ? newRepoSessionMatches
-      : agentToken
-        ? agentMatches.map((candidate) => ({ kind: 'agent' as const, candidate }))
-        : file
-          ? [
-            ...mentionHints,
-            ...fileMatches.map((entry) => ({ kind: 'file' as const, entry })),
-          ]
-          : [];
+      : newPaddlerSessionToken
+        ? newPaddlerSessionMatches
+        : paddlerToken
+          ? paddlerMatches
+          : agentToken
+            ? agentMatches.map((candidate) => ({ kind: 'agent' as const, candidate }))
+            : file
+              ? [
+                ...mentionHints,
+                ...fileMatches.map((entry) => ({ kind: 'file' as const, entry })),
+              ]
+              : [];
   const showPopup = completionMatches.length > 0 && !dismissed;
 
   useEffect(() => {
@@ -2821,7 +2942,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     setSel(0);
     setDismissed(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slash?.start, slash?.query, file?.start, file?.query, agentToken?.start, agentToken?.query, newRepoSessionToken?.start, newRepoSessionToken?.query]);
+  }, [slash?.start, slash?.query, file?.start, file?.query, agentToken?.start, agentToken?.query, newRepoSessionToken?.start, newRepoSessionToken?.query, paddlerToken?.start, paddlerToken?.query, newPaddlerSessionToken?.start, newPaddlerSessionToken?.query]);
 
   const updateCaret = (el: HTMLTextAreaElement) => setCaret(el.selectionStart ?? 0);
 
@@ -2859,7 +2980,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     }
     // An agent reference, or a bare mention prefix (keeping the popup open on
     // the next completion stage).
-    const token = newRepoSessionToken ?? agentToken ?? file;
+    const token = newRepoSessionToken ?? newPaddlerSessionToken ?? paddlerToken ?? agentToken ?? file;
     if (!token) return;
     replaceToken(token, completion.kind === 'agent' ? `${completion.candidate.ref} ` : completion.kind === 'agent-hint' ? completion.prefix : completion.insertion);
   };
@@ -2895,7 +3016,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
     <div className={popupClassName}>
       {completionMatches.map((completion, i) => (
         <div
-          key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? completion.prefix : completion.kind === 'new-repo-session' ? completion.key : completion.entry.path}
+          key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? completion.prefix : completion.kind === 'reference' ? completion.key : completion.entry.path}
           className={`slash-row${i === sel ? ' sel' : ''}`}
           onMouseEnter={() => setSel(i)}
           onMouseDown={(e) => {
@@ -2914,7 +3035,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
           </> : completion.kind === 'agent-hint' ? <>
             <span className="name">{completion.prefix.slice(1)}</span>
             <span className="desc">{completion.desc}</span>
-          </> : completion.kind === 'new-repo-session' ? <>
+          </> : completion.kind === 'reference' ? <>
             <span className="name">{completion.name}</span>
             {completion.hint && <span className="hint">{completion.hint}</span>}
             {completion.desc && <span className="desc" title={completion.desc}>{completion.desc}</span>}
@@ -2978,9 +3099,9 @@ function fitPromptTextarea(el: HTMLTextAreaElement, highlight: HTMLElement | nul
   }
 }
 
-// A sent prompt whose `@new-repo-session:` agents the daemon is still spawning,
-// with its latest phase and a once-a-second elapsed time so a slow spawn does
-// not look frozen.
+// A sent prompt whose `@new-repo-session:` or `@new-paddler-session:` agents
+// the daemon is still spawning, with its latest phase and a once-a-second
+// elapsed time so a slow spawn does not look frozen.
 function PromptSpawnProgress({ progress }: { progress: PromptProgress }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

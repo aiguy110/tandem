@@ -789,7 +789,7 @@ export interface CleanupDiskUsage {
 // host lists its registered paddlers, paddler homes on disk that are not
 // registered yet (available), and agent-drafted proposals awaiting review.
 export type PaddlerStatus = 'active' | 'paused' | 'archived';
-export type PaddlerSessionPolicy = 'per-wake' | 'daily' | 'persistent';
+export type PaddlerSessionPolicy = 'per-thread' | 'per-wake' | 'daily' | 'persistent';
 export type PaddlerAction = 'pause' | 'resume' | 'new_session' | 'reset_memory' | 'archive' | 'delete';
 
 export interface PaddlerView {

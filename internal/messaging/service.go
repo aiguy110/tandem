@@ -299,10 +299,10 @@ func newID(prefix string) string {
 }
 
 // addressOf is the Address a local session sends as: its paddler's endpoint
-// when it is the live primary of one (so links held by the paddler, and
-// answers to its asks, outlive the session), else the session itself.
+// when it speaks for one (so links held by the paddler, and answers to its
+// asks, outlive the session), else the session itself.
 func (s *Service) addressOf(sess *session.Session) Address {
-	if slug, ok := s.paddlerOfPrimary(sess.ID); ok {
+	if slug, ok := s.paddlerOfSession(sess.ID); ok {
 		return s.paddlerAddress(slug)
 	}
 	return Address{Host: s.selfID(), Agent: sess.ID, Name: sess.DisplayName()}

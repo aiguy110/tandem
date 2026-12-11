@@ -36,7 +36,7 @@ profile: claude-opus          # saved launch profile id or unique name; omit for
 permissionMode: acceptEdits   # the harness's permission mode id; omit for the profile's
 workspaces: [/home/me/Projects/cloudnac, /home/me/Projects/nac-replica]
 defaultRepo: /home/me/Projects/cloudnac
-session: daily                # per-wake | daily | persistent (default)
+session: daily                # per-wake | daily | per-thread | persistent (default)
 wake:
   schedules:
     - name: morning-sweep
@@ -65,6 +65,10 @@ report).
 - `daily`: a fresh primary at the first wake after local midnight.
 - `per-wake`: a fresh primary per wake (a wake arriving while it is busy goes to
   the current primary).
+- `per-thread`: one session per message thread, up to 3 running at once. A reply
+  returns to the session that sent the original; a timer or intent set inside a
+  thread wakes that thread's session. Thread sessions close after 24 h idle and
+  resume (or restart seeded with their history) when the thread continues.
 
 Before rotating, the old primary gets one turn to save notes with the memory
 tools.

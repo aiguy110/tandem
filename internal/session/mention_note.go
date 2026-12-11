@@ -100,12 +100,24 @@ func (s *Session) NoteSpawnedMention(ref, repo, profile string) {
 	}
 	detail := "[Tandem note — not shown to the user: `" + ref + "` was just spawned for you in `" + repo + "` with " + with +
 		". It has no task yet: your first `messages_send` to it is its assignment, so make that message a complete, self-contained brief.]"
+	s.noteSpawned(ref, detail)
+}
+
+func (s *Session) noteSpawned(ref, detail string) {
 	s.mu.Lock()
 	if s.spawnedMentions == nil {
 		s.spawnedMentions = map[string]string{}
 	}
 	s.spawnedMentions[strings.ToLower(ref)] = detail
 	s.mu.Unlock()
+}
+
+// NoteSpawnedPaddlerMention is NoteSpawnedMention for a fresh session of
+// standing paddler slug, which starts with its charter and memory.
+func (s *Session) NoteSpawnedPaddlerMention(ref, slug string) {
+	detail := "[Tandem note — not shown to the user: `" + ref + "` was just started for you as a fresh session of the standing paddler `" + slug +
+		"`, with its charter and memory but no task yet: your first `messages_send` to it is its assignment, so make that message a complete, self-contained brief.]"
+	s.noteSpawned(ref, detail)
 }
 
 // OnSessionMention registers cb to be called with the agent references a user

@@ -472,7 +472,7 @@ func (s *Service) resumeLinkApprovals() {
 		go func() {
 			defer s.bg.Done()
 			// Get waits for a session that is still restoring.
-			sess := s.liveSessionFor(row.Session)
+			sess := s.liveSessionFor(row.Session, "")
 			if sess == nil {
 				if claimed, _ := s.st.DeleteAgentMsgLinkRequest(row.ID); claimed {
 					s.dispatchAsync(s.linkOutcomeEnvelope(Address{Host: s.selfID(), Agent: row.Session}, Address{Host: row.PeerHost, Agent: row.PeerAgent, Name: row.PeerName}, false, "The agent you asked is no longer open."), "")

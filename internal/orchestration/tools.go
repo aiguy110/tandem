@@ -160,6 +160,21 @@ func (s *Service) callerOwner(sessionID string) string {
 	return ident.Slug
 }
 
+// callerThread is the conversation thread a per-thread paddler session was
+// started for ("" for any other session): what its timers and intents
+// continue when they fire.
+func (s *Service) callerThread(sessionID string) string {
+	t, err := s.opts.Store.PaddlerThreadOfSession(sessionID)
+	if err != nil {
+		slog.Warn("paddler session thread lookup failed; timer or intent starts a fresh thread", "session_id", sessionID, "error", err)
+		return ""
+	}
+	if t == nil {
+		return ""
+	}
+	return t.Thread
+}
+
 func (s *Service) proposeTrigger(req toolRequest, owner string) (any, error) {
 	spec := TriggerSpec{Name: req.Name, DebounceSec: req.DebounceSec, MaxPerHour: req.MaxPerHour}
 	if len(req.Match) == 0 || json.Unmarshal(req.Match, &spec.Match) != nil {
@@ -218,14 +233,14 @@ func (s *Service) setTimer(req toolRequest, owner string) (any, error) {
 	if note == "" || utf8.RuneCountInString(note) > maxTimerNote {
 		return nil, fmt.Errorf("a timer needs a note of at most %d characters", maxTimerNote)
 	}
-	t := store.OrchTimer{ID: newID("tmr"), Slug: owner, Note: note, FireAt: fireAt.UnixMilli(), CreatedAt: now.UnixMilli(), Status: "armed"}
+	t := store.OrchTimer{ID: newID("tmr"), Slug: owner, Note: note, FireAt: fireAt.UnixMilli(), CreatedAt: now.UnixMilli(), Status: "armed", Thread: s.callerThread(req.SessionID)}
 	if err := s.opts.Store.AddOrchestrationTimer(t, maxArmedTimers); err != nil {
 		if errors.Is(err, store.ErrOrchestrationLimit) {
 			return nil, fmt.Errorf("a paddler has at most %d armed timers; cancel one first", maxArmedTimers)
 		}
 		return nil, err
 	}
-	slog.Info("timer set", "timer_id", t.ID, "paddler", owner, "session_id", req.SessionID, "fire_at", fireAt.UTC().Format(time.RFC3339))
+	slog.Info("timer set", "timer_id", t.ID, "paddler", owner, "session_id", req.SessionID, "thread", t.Thread, "fire_at", fireAt.UTC().Format(time.RFC3339))
 	s.changed()
 	s.wake()
 	return timerView(t), nil
@@ -271,14 +286,14 @@ func (s *Service) createIntent(req toolRequest, owner string) (any, error) {
 	}
 	now := s.now()
 	in := store.OrchIntent{ID: newID("int"), Slug: owner, Description: description, Match: string(data), Action: action, Status: "armed",
-		MaxFires: maxFires, CooldownSec: int(cooldown / time.Second), ExpiresAt: now.Add(life).UnixMilli(), CreatedAt: now.UnixMilli()}
+		MaxFires: maxFires, CooldownSec: int(cooldown / time.Second), ExpiresAt: now.Add(life).UnixMilli(), CreatedAt: now.UnixMilli(), Thread: s.callerThread(req.SessionID)}
 	if err := s.opts.Store.AddOrchestrationIntent(in, maxLiveIntents); err != nil {
 		if errors.Is(err, store.ErrOrchestrationLimit) {
 			return nil, fmt.Errorf("a paddler has at most %d live intents; cancel one first", maxLiveIntents)
 		}
 		return nil, err
 	}
-	slog.Info("intent created", "intent_id", in.ID, "paddler", owner, "session_id", req.SessionID, "event_kind", match.Kind, "action", action, "max_fires", maxFires)
+	slog.Info("intent created", "intent_id", in.ID, "paddler", owner, "session_id", req.SessionID, "thread", in.Thread, "event_kind", match.Kind, "action", action, "max_fires", maxFires)
 	s.changed()
 	s.wake()
 	return intentView(in), nil

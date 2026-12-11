@@ -1,9 +1,9 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../../store';
-import type { AgentEnvelope } from '../../wire';
+import type { AgentEnvelope, PaddlerView } from '../../wire';
 import type { SessionView, StoreState } from '../../store';
-import { findSessionToken, findFileToken, findNewRepoSessionToken, findSlashToken, TranscriptPane } from './TranscriptPane';
+import { findSessionToken, findFileToken, findNewRepoSessionToken, findNewPaddlerSessionToken, findPaddlerToken, findSlashToken, TranscriptPane } from './TranscriptPane';
 import { __resetForTests } from '../../audio/engine';
 import { AudioEngineRoot } from '../audio/AudioEngineRoot';
 
@@ -1263,6 +1263,110 @@ describe('TranscriptPane composer completions', () => {
     expect(composer.value).toBe('ask @new-repo-session:bifrost/tandem:fast ');
     const highlight = view.container.querySelector('.prompt-text-highlight');
     expect(Array.from(highlight?.querySelectorAll('.mention-new-repo-session') ?? []).map((n) => n.textContent)).toEqual(['@new-repo-session:bifrost/tandem:fast']);
+  });
+
+  it('recognizes @paddler: and @new-paddler-session: tokens at a mention boundary', () => {
+    expect(findPaddlerToken('@paddler:', 9)).toMatchObject({ start: 0, end: 9, query: '' });
+    expect(findPaddlerToken('ask @paddler:bif/rel', 20)).toMatchObject({ start: 4, query: 'bif/rel' });
+    expect(findPaddlerToken('@paddler:bif/rel more', 16)).toMatchObject({ start: 0, query: 'bif/rel' });
+    expect(findPaddlerToken('x@paddler:bif', 13)).toBeNull();
+    expect(findPaddlerToken('@paddler:a b', 12)).toBeNull();
+    expect(findPaddlerToken('@session:bif', 12)).toBeNull();
+    expect(findSessionToken('@paddler:bif', 12)).toBeNull();
+    expect(findFileToken('@paddler:bif', 12)).toBeNull();
+
+    expect(findNewPaddlerSessionToken('@new-paddler-session:', 21)).toMatchObject({ start: 0, end: 21, query: '' });
+    expect(findNewPaddlerSessionToken('ask @new-paddler-session:bif/rel/x', 34)).toMatchObject({ start: 4, query: 'bif/rel/x' });
+    expect(findNewPaddlerSessionToken('x@new-paddler-session:bif', 25)).toBeNull();
+    // Neither the shorter session prefixes nor the repo spawner claim it.
+    expect(findSessionToken('@new-paddler-session:bif', 24)).toBeNull();
+    expect(findPaddlerToken('@new-paddler-session:bif', 24)).toBeNull();
+    expect(findNewRepoSessionToken('@new-paddler-session:bif', 24)).toBeNull();
+    expect(findFileToken('@new-paddler-session:bif', 24)).toBeNull();
+  });
+
+  const paddler = (slug: string, extra: Partial<PaddlerView> = {}): PaddlerView => ({
+    slug, name: slug, status: 'active', home: `/h/${slug}`, homeRepo: '/h', ref: `@paddler:bifrost/${slug}`, workspaces: [],
+    sessionPolicy: 'per-thread', sessionIds: [], linkCount: 0, memoryBytes: 0, memoryLimit: 0, createdAt: '2026-01-01T00:00:00Z', ...extra,
+  });
+
+  const paddlerComposerState = () => {
+    agentComposerState('');
+    const refreshPaddlers = vi.fn();
+    useStore.setState({
+      refreshPaddlers,
+      paddlersByHost: {
+        local: { paddlers: [paddler('mine', { ref: '@paddler:node-a/mine', sessionIds: ['session-1'] })], available: [], proposals: [] },
+        b: {
+          paddlers: [
+            paddler('release-manager', { name: 'Release manager', card: 'ships releases', status: 'paused' }),
+            paddler('reviewer'),
+            paddler('broken', { error: 'paddler.md: invalid' }),
+            paddler('retired', { status: 'archived' }),
+          ],
+          available: [], proposals: [],
+        },
+      },
+    });
+    return refreshPaddlers;
+  };
+
+  it('completes @paddler: mentions from listed paddlers and inserts their ref', () => {
+    const refreshPaddlers = paddlerComposerState();
+    const view = render(<TranscriptPane />);
+    const composer = view.getByPlaceholderText(/Prompt Mobile test/i) as HTMLTextAreaElement;
+
+    fireEvent.change(composer, { target: { value: '@p', selectionStart: 2 } });
+    expect(view.getByText('message a standing paddler')).toBeTruthy();
+    fireEvent.mouseDown(view.getByText('paddler:'));
+    expect(composer.value).toBe('@paddler:');
+    // Remote hosts' lists are refreshed once; the local list arrives on connect.
+    expect(refreshPaddlers).toHaveBeenCalledTimes(1);
+    expect(refreshPaddlers).toHaveBeenCalledWith('b');
+
+    // Errored, archived and this session's own paddler are left out.
+    const rows = Array.from(view.container.querySelectorAll('.slash-popup .slash-row .name')).map((n) => n.textContent);
+    expect(rows).toEqual(['@release-manager', '@reviewer']);
+    expect(view.getByText('Release manager · ships releases · paused')).toBeTruthy();
+
+    fireEvent.change(composer, { target: { value: 'ask @paddler:rel', selectionStart: 16 } });
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    expect(composer.value).toBe('ask @paddler:bifrost/release-manager ');
+    expect(refreshPaddlers).toHaveBeenCalledTimes(1);
+    const highlight = view.container.querySelector('.prompt-text-highlight');
+    expect(Array.from(highlight?.querySelectorAll('.mention-paddler') ?? []).map((n) => n.textContent)).toEqual(['@paddler:bifrost/release-manager']);
+  });
+
+  it('completes @new-paddler-session: hosts, then paddler slugs', () => {
+    paddlerComposerState();
+    const view = render(<TranscriptPane />);
+    const composer = view.getByPlaceholderText(/Prompt Mobile test/i) as HTMLTextAreaElement;
+
+    fireEvent.change(composer, { target: { value: '@new-p', selectionStart: 6 } });
+    fireEvent.mouseDown(view.getByText('new-paddler-session:'));
+    expect(composer.value).toBe('@new-paddler-session:');
+    fireEvent.mouseDown(view.getByText('bifrost'));
+    expect(composer.value).toBe('@new-paddler-session:bifrost/');
+
+    const rows = Array.from(view.container.querySelectorAll('.slash-popup .slash-row .name')).map((n) => n.textContent);
+    expect(rows).toEqual(['release-manager', 'reviewer']);
+    fireEvent.change(composer, { target: { value: 'ask @new-paddler-session:bifrost/rev', selectionStart: 36 } });
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    expect(composer.value).toBe('ask @new-paddler-session:bifrost/reviewer ');
+    const highlight = view.container.querySelector('.prompt-text-highlight');
+    expect(Array.from(highlight?.querySelectorAll('.mention-new-paddler-session') ?? []).map((n) => n.textContent)).toEqual(['@new-paddler-session:bifrost/reviewer']);
+  });
+
+  it('opens the paddler a sent @paddler: mention names', () => {
+    paddlerComposerState();
+    const openPaddlerModal = vi.fn();
+    const self = { ...useStore.getState().sessions['session-1'] };
+    self.events = [{ seq: 1, event: { kind: 'user_message', text: 'Ask @paddler:bifrost/reviewer about it' } }];
+    useStore.setState({ openPaddlerModal, sessions: { ...useStore.getState().sessions, 'session-1': self } });
+    const view = render(<TranscriptPane />);
+
+    fireEvent.click(view.container.querySelector('.ev.user .mention-paddler') as HTMLElement);
+    expect(openPaddlerModal).toHaveBeenCalledWith('paddler-files', { hostId: 'b', slug: 'reviewer' });
   });
 
   it('lists and inserts workspace file mentions', async () => {

@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS orchestration_timers (
         fireAt     INTEGER NOT NULL,
         status     TEXT NOT NULL CHECK (status IN ('armed', 'fired', 'cancelled')),
         createdAt  INTEGER NOT NULL,
-        finishedAt INTEGER
+        finishedAt INTEGER,
+        thread     TEXT NOT NULL DEFAULT ''
       );
 CREATE INDEX IF NOT EXISTS orchestration_timers_armed ON orchestration_timers(fireAt) WHERE status = 'armed';
 CREATE INDEX IF NOT EXISTS orchestration_timers_slug ON orchestration_timers(slug, status);
@@ -66,7 +67,8 @@ CREATE TABLE IF NOT EXISTS orchestration_intents (
         lastFiredAt INTEGER,
         expiresAt   INTEGER NOT NULL,
         createdAt   INTEGER NOT NULL,
-        finishedAt  INTEGER
+        finishedAt  INTEGER,
+        thread      TEXT NOT NULL DEFAULT ''
       );
 CREATE INDEX IF NOT EXISTS orchestration_intents_live ON orchestration_intents(slug) WHERE status IN ('armed', 'fired');
 CREATE TABLE IF NOT EXISTS orchestration_intent_notes (
@@ -383,7 +385,7 @@ func (s *Store) FireOrchestrationTrigger(id string, now int64, maxSummaries int,
 				if inserted, err := insertOrchestrationEvent(tx, item.Kind, item.ID, item.Payload, admitted); err != nil {
 					return nil, err
 				} else if inserted {
-					if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, admitted); err != nil {
+					if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, laneOr("", item.ID), admitted); err != nil {
 						return nil, err
 					}
 				}
@@ -454,9 +456,14 @@ func (s *Store) JournalOrchestrationEvent(j OrchJournal) (OrchJournalResult, err
 	if inserted, err := insertOrchestrationEvent(tx, j.Kind, j.ID, j.Payload, now); err != nil || !inserted {
 		return result, err
 	}
+	// A timer's event continues the thread that set it.
+	var thread string
 	if j.FireTimer != "" {
-		res, err := tx.Exec(`UPDATE orchestration_timers SET status = 'fired', finishedAt = ? WHERE id = ? AND status = 'armed'`, at, j.FireTimer)
-		if ok, err := affected(res, err); err != nil || !ok {
+		err := tx.QueryRow(`UPDATE orchestration_timers SET status = 'fired', finishedAt = ? WHERE id = ? AND status = 'armed' RETURNING thread`, at, j.FireTimer).Scan(&thread)
+		if errors.Is(err, sql.ErrNoRows) {
+			return result, nil
+		}
+		if err != nil {
 			return result, err
 		}
 	}
@@ -467,7 +474,7 @@ func (s *Store) JournalOrchestrationEvent(j OrchJournal) (OrchJournalResult, err
 		case err != nil:
 			return result, err
 		}
-		if err := insertPaddlerInboxRow(tx, j.Kind, j.ID, slug, now); err != nil {
+		if err := insertPaddlerInboxRow(tx, j.Kind, j.ID, slug, laneOr(thread, j.ID), now); err != nil {
 			return result, err
 		}
 		result.Admitted++
@@ -480,14 +487,14 @@ ON CONFLICT DO NOTHING`, m.TriggerID, j.Kind, j.ID, m.Summary, m.Chain, m.Sessio
 		}
 	}
 	for _, m := range j.Intents {
-		var slug string
+		var slug, intentThread string
 		var fires int
 		err := tx.QueryRow(`UPDATE orchestration_intents SET fires = fires + 1, lastFiredAt = ?,
 	status = CASE WHEN fires + 1 >= maxFires THEN 'done' ELSE 'fired' END,
 	finishedAt = CASE WHEN fires + 1 >= maxFires THEN ? ELSE finishedAt END
 WHERE id = ? AND expiresAt > ? AND (status = 'armed' OR (status = 'fired' AND lastFiredAt + cooldownSec * 1000 <= ?))
 	AND EXISTS (SELECT 1 FROM paddlers WHERE slug = orchestration_intents.slug AND status != 'archived')
-RETURNING slug, fires`, at, at, m.IntentID, at, at).Scan(&slug, &fires)
+RETURNING slug, fires, thread`, at, at, m.IntentID, at, at).Scan(&slug, &fires, &intentThread)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -514,7 +521,7 @@ RETURNING slug, fires`, at, at, m.IntentID, at, at).Scan(&slug, &fires)
 			if inserted, err := insertOrchestrationEvent(tx, item.Kind, item.ID, item.Payload, now); err != nil {
 				return result, err
 			} else if inserted {
-				if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
+				if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, laneOr(intentThread, item.ID), now); err != nil {
 					return result, err
 				}
 				result.Admitted++
@@ -537,9 +544,12 @@ type OrchTimer struct {
 	Status     string
 	CreatedAt  int64
 	FinishedAt int64
+	// Thread is the conversation thread of the paddler session that set the
+	// timer ("" when none); its firing continues that thread.
+	Thread string
 }
 
-const orchTimerColumns = `id, slug, note, fireAt, status, createdAt, COALESCE(finishedAt, 0)`
+const orchTimerColumns = `id, slug, note, fireAt, status, createdAt, COALESCE(finishedAt, 0), thread`
 
 func scanOrchTimers(rows *sql.Rows, err error) ([]OrchTimer, error) {
 	if err != nil {
@@ -549,7 +559,7 @@ func scanOrchTimers(rows *sql.Rows, err error) ([]OrchTimer, error) {
 	var out []OrchTimer
 	for rows.Next() {
 		var t OrchTimer
-		if err := rows.Scan(&t.ID, &t.Slug, &t.Note, &t.FireAt, &t.Status, &t.CreatedAt, &t.FinishedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Slug, &t.Note, &t.FireAt, &t.Status, &t.CreatedAt, &t.FinishedAt, &t.Thread); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -575,8 +585,8 @@ func (s *Store) AddOrchestrationTimer(t OrchTimer, maxArmed int) error {
 	if t.CreatedAt == 0 {
 		t.CreatedAt = s.now().UnixMilli()
 	}
-	if _, err := tx.Exec(`INSERT INTO orchestration_timers (id, slug, note, fireAt, status, createdAt) VALUES (?, ?, ?, ?, 'armed', ?)`,
-		t.ID, t.Slug, t.Note, t.FireAt, t.CreatedAt); err != nil {
+	if _, err := tx.Exec(`INSERT INTO orchestration_timers (id, slug, note, fireAt, status, createdAt, thread) VALUES (?, ?, ?, ?, 'armed', ?, ?)`,
+		t.ID, t.Slug, t.Note, t.FireAt, t.CreatedAt, t.Thread); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -634,9 +644,12 @@ type OrchIntent struct {
 	ExpiresAt   int64
 	CreatedAt   int64
 	FinishedAt  int64
+	// Thread is the conversation thread of the paddler session that created
+	// the intent ("" when none); a wake continues that thread.
+	Thread string
 }
 
-const orchIntentColumns = `id, slug, description, match, action, status, fires, maxFires, cooldownSec, COALESCE(lastFiredAt, 0), expiresAt, createdAt, COALESCE(finishedAt, 0)`
+const orchIntentColumns = `id, slug, description, match, action, status, fires, maxFires, cooldownSec, COALESCE(lastFiredAt, 0), expiresAt, createdAt, COALESCE(finishedAt, 0), thread`
 
 func scanOrchIntents(rows *sql.Rows, err error) ([]OrchIntent, error) {
 	if err != nil {
@@ -646,7 +659,7 @@ func scanOrchIntents(rows *sql.Rows, err error) ([]OrchIntent, error) {
 	var out []OrchIntent
 	for rows.Next() {
 		var i OrchIntent
-		if err := rows.Scan(&i.ID, &i.Slug, &i.Description, &i.Match, &i.Action, &i.Status, &i.Fires, &i.MaxFires, &i.CooldownSec, &i.LastFiredAt, &i.ExpiresAt, &i.CreatedAt, &i.FinishedAt); err != nil {
+		if err := rows.Scan(&i.ID, &i.Slug, &i.Description, &i.Match, &i.Action, &i.Status, &i.Fires, &i.MaxFires, &i.CooldownSec, &i.LastFiredAt, &i.ExpiresAt, &i.CreatedAt, &i.FinishedAt, &i.Thread); err != nil {
 			return nil, err
 		}
 		out = append(out, i)
@@ -672,8 +685,8 @@ func (s *Store) AddOrchestrationIntent(i OrchIntent, maxLive int) error {
 	if i.CreatedAt == 0 {
 		i.CreatedAt = s.now().UnixMilli()
 	}
-	if _, err := tx.Exec(`INSERT INTO orchestration_intents (id, slug, description, match, action, status, maxFires, cooldownSec, expiresAt, createdAt)
-VALUES (?, ?, ?, ?, ?, 'armed', ?, ?, ?, ?)`, i.ID, i.Slug, i.Description, i.Match, i.Action, i.MaxFires, i.CooldownSec, i.ExpiresAt, i.CreatedAt); err != nil {
+	if _, err := tx.Exec(`INSERT INTO orchestration_intents (id, slug, description, match, action, status, maxFires, cooldownSec, expiresAt, createdAt, thread)
+VALUES (?, ?, ?, ?, ?, 'armed', ?, ?, ?, ?, ?)`, i.ID, i.Slug, i.Description, i.Match, i.Action, i.MaxFires, i.CooldownSec, i.ExpiresAt, i.CreatedAt, i.Thread); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -903,6 +916,13 @@ func pruneOrchestration(tx *sql.Tx, before int64) error {
 		`DELETE FROM orchestration_trigger_fires WHERE at < ?1`,
 		`DELETE FROM orchestration_timers WHERE status != 'armed' AND finishedAt < ?1`,
 		`DELETE FROM orchestration_intents WHERE status NOT IN ('armed', 'fired') AND finishedAt < ?1`,
+		// A thread quiet past retention that nothing will continue is
+		// forgotten; a later message on it starts a fresh session.
+		`DELETE FROM paddler_threads WHERE (lastActiveAt < ?1
+	AND NOT EXISTS (SELECT 1 FROM orchestration_timers AS t WHERE t.slug = paddler_threads.slug AND t.thread = paddler_threads.thread AND t.status = 'armed')
+	AND NOT EXISTS (SELECT 1 FROM orchestration_intents AS i WHERE i.slug = paddler_threads.slug AND i.thread = paddler_threads.thread AND i.status IN ('armed', 'fired'))
+	AND NOT EXISTS (SELECT 1 FROM orchestration_paddler_inbox AS q WHERE q.slug = paddler_threads.slug AND q.lane = paddler_threads.thread AND q.state = 'pending'))
+	OR NOT EXISTS (SELECT 1 FROM paddlers WHERE slug = paddler_threads.slug AND status != 'archived')`,
 	} {
 		if _, err := tx.Exec(statement, before); err != nil {
 			return err

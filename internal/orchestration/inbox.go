@@ -33,8 +33,8 @@ func HandlesInboxKind(kind string) bool {
 	return false
 }
 
-// ConsumeInboxItem presents a non-message inbox item to the paddler's
-// primary as one prompt. A turn whose final reply is exactly NO_REPLY is
+// ConsumeInboxItem presents a non-message inbox item to the paddler session
+// for its lane as one prompt. A turn whose final reply is exactly NO_REPLY is
 // quiet. Only failures known to precede the turn are retried.
 func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxItem) (bool, error) {
 	text, chain, err := inboxPrompt(item)
@@ -45,7 +45,7 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 	if claimed, err := s.opts.Store.PaddlerInboxClaimed(item); err != nil || !claimed || ctx.Err() != nil {
 		return true, errBeforeTurn
 	}
-	sess, err := s.opts.Paddlers.WakePrimary(ctx, item.Slug)
+	sess, err := s.opts.Paddlers.SessionFor(ctx, item.Slug, item.Lane)
 	if err != nil || sess == nil {
 		return true, errBeforeTurn
 	}
@@ -68,13 +68,13 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 }
 
 func (s *Service) startInboxTurn(ctx context.Context, item store.PaddlerInboxItem, sess *session.Session, promptID string, chain []string) error {
-	// The claim can be superseded while the primary wakes or another prompt
-	// runs ahead. Never present it to a rotated or paused primary.
+	// The claim can be superseded while the session wakes or another prompt
+	// runs ahead. Never present it to a rotated session or a paused paddler.
 	canStart := func() bool {
 		if ctx.Err() != nil || sess.ControlMode() != "transcript" {
 			return false
 		}
-		if current, ok := s.opts.Paddlers.PaddlerOfPrimary(sess.ID); !ok || current != item.Slug {
+		if current, ok := s.opts.Paddlers.PaddlerOfSession(sess.ID); !ok || current != item.Slug {
 			return false
 		}
 		claimed, err := s.opts.Store.PaddlerInboxClaimed(item)
@@ -153,10 +153,10 @@ func intentNote(description, summary string) string {
 	return clip("Standing intent "+quote(oneLine(description))+" matched: "+summary, maxNoteLen)
 }
 
-// promptNotes hands a paddler primary its pending injected notes, consuming
+// promptNotes hands a paddler session its paddler's pending injected notes, consuming
 // them. It runs on the session's prompt-queue goroutine before every prompt.
 func (s *Service) promptNotes(sess *session.Session) string {
-	slug, err := s.opts.Store.PaddlerSlugForPrimary(sess.ID)
+	slug, err := s.opts.Store.PaddlerSlugForSession(sess.ID)
 	if err != nil {
 		slog.Warn("intent note lookup failed", "session_id", sess.ID, "error", err)
 		return ""

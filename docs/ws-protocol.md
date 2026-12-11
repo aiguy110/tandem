@@ -329,7 +329,7 @@ The daemon also broadcasts the roster without `corrId` when it changes.
 interface PaddlerView {
   slug: string; name: string; card?: string; status: 'active' | 'paused' | 'archived';
   home: string; homeRepo: string; ref: string; profile?: string; permissionMode?: string;
-  workspaces: string[]; defaultRepo?: string; sessionPolicy: 'per-wake' | 'daily' | 'persistent';
+  workspaces: string[]; defaultRepo?: string; sessionPolicy: 'per-wake' | 'daily' | 'per-thread' | 'persistent';
   primarySessionId?: string; sessionIds: string[]; lastActivity?: string;
   linkCount: number; memoryBytes: number; memoryLimit: number; createdAt: string; error?: string;
   inboxPending?: number; inboxFailed?: number;
@@ -595,7 +595,8 @@ type ClientMsg =
   | { t: 'spawn_agent'; spec: SpawnSpec }                               // see spawn-and-workspaces.md
   | { t: 'new_repo_session_targets'; hostId?: string }                         // → { t:'new_repo_session_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@new-repo-session:` reference may name (agent-messaging.md)
   | { t: 'spawn_new_repo_session'; repo: string; profile?: string; name?: string } // spawn for an `@new-repo-session:` reference by slug → { t:'new_repo_session_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
-  // A `prompt`/`steer` with `@new-repo-session:` references gets { t:'prompt_progress', corrId, sessionId, phase } before its ack while the agents spawn (latest phase resent every 5 s)
+  | { t: 'spawn_new_paddler_session'; slug: string; name?: string }             // fresh session of a paddler for an `@new-paddler-session:` reference → { t:'new_paddler_session_spawned', sessionId, name, repo, paddler }; admin by default
+  // A `prompt`/`steer` with `@new-repo-session:` or `@new-paddler-session:` references gets { t:'prompt_progress', corrId, sessionId, phase } before its ack while the agents spawn (latest phase resent every 5 s)
   | { t: 'rename_agent'; sessionId: string; name: string }                // display name only; stable id/worktree unchanged
   | { t: 'generate_agent_name'; sessionId: string }                     // rename to an auto-title model slug of the latest prompt; acked once applied (may take minutes on a cold local model)
   | { t: 'reorder_session'; sessionId: string; targetSessionId: string; after: boolean } // move within the owning host's rail order; `agents` arrays are sent in that order, new sessions first

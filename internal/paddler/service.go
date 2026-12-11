@@ -33,6 +33,7 @@ type sessions interface {
 	Close(context.Context, string, bool, bool, bool) (bool, error)
 	OnSessionClosed(func(string))
 	SessionPaddler(string) *agentadapter.PaddlerSpec
+	Resume(ctx context.Context, externalSessionID, agent, cwd, source string) (*session.Session, error)
 }
 
 type Options struct {
@@ -381,13 +382,17 @@ func (s *Service) archive(ctx context.Context, row *store.Paddler) error {
 	return s.opts.Store.SetPaddlerPrimary(row.Slug, "")
 }
 
-// applyWake makes the wake policy declared in paddlerMd live. The file is
-// already saved, so a failure here leaves the old policy in force.
+// applyWake makes the session policy's inbox lanes and the wake policy
+// declared in paddlerMd live. The file is already saved, so a failure here
+// leaves the old wake policy in force.
 func (s *Service) applyWake(slug, paddlerMd string) error {
+	m, err := Parse(slug, paddlerMd)
+	if err == nil {
+		s.syncLanes(slug, m)
+	}
 	if s.opts.ApplyWake == nil {
 		return nil
 	}
-	m, err := Parse(slug, paddlerMd)
 	if err == nil {
 		err = s.opts.ApplyWake(slug, m.WakeSpec)
 	}
@@ -407,22 +412,6 @@ func (s *Service) close(ctx context.Context, id string) error {
 		s.opts.OnSessionClosed(id)
 	}
 	return nil
-}
-
-func (s *Service) PaddlerOfPrimary(id string) (string, bool) {
-	if id == "" {
-		return "", false
-	}
-	slug, err := s.opts.Store.PaddlerSlugForPrimary(id)
-	if err != nil {
-		slog.Error("look up paddler primary failed", "session_id", id, "error", err)
-		return "", false
-	}
-	return slug, slug != "" && s.opts.Sessions.Get(id) != nil
-}
-
-func (s *Service) WakePrimary(ctx context.Context, slug string) (*session.Session, error) {
-	return s.startPrimary(ctx, slug, "", false)
 }
 
 // Rotate replaces a paddler's primary. A nonempty repo overrides the
@@ -547,16 +536,7 @@ func (s *Service) ensurePrimary(ctx context.Context, slug, repo string, f *fligh
 	if err != nil {
 		return nil, err
 	}
-	if repo == "" {
-		repo = m.DefaultRepo
-	}
-	if repo == "" && len(m.Workspaces) > 0 {
-		repo = m.Workspaces[0]
-	}
-	if repo == "" {
-		repo = h.repo
-	}
-	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: repo, Profile: m.Profile, PermissionMode: m.PermissionMode, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
+	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h, repo), Profile: m.Profile, PermissionMode: m.PermissionMode, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
 	if err != nil {
 		return nil, err
 	}

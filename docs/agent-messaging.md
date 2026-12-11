@@ -139,6 +139,14 @@ sent, and the daemon streams `prompt_progress` messages (`corrId`, `sessionId`,
 timeout does not expire. A remote host's spawn reports only that it is waiting on
 that host.
 
+`@new-paddler-session:<host>/<slug>[/<name>]` works the same way for a standing
+paddler: the host starts a fresh session of paddler `<slug>` with its charter and memory
+(any session policy), links it to the prompted agent, and rewrites the reference to the
+new session's `@session:` reference. The session speaks as `@paddler:<slug>`, but holds
+its own thread: replies to what it sends route back to it, not to the paddler's
+primary. On another host this sends `spawn_new_paddler_session` (`admin` access). Both
+reference kinds may appear in one prompt and share its all-or-nothing rollback.
+
 Replies and declines need no link when the asker's host holds an open outbound request
 with that `requestId` addressed to the replying agent. A reply to a request that has
 since closed (for example because a later message from the same agent arrived first)

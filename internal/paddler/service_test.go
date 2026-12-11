@@ -152,7 +152,7 @@ func (f *fakeSessions) SpawnPaddler(ctx context.Context, req registry.PaddlerSpa
 	f.count++
 	id := fmt.Sprintf("%s-%d", req.Paddler.Slug, f.count)
 	f.mu.Unlock()
-	return f.open(id, agentadapter.Spec{Agent: "claude", Paddler: &req.Paddler}, f.adapter())
+	return f.open(id, agentadapter.Spec{Agent: "claude", Name: req.Name, Paddler: &req.Paddler}, f.adapter())
 }
 
 func (f *fakeSessions) open(id string, spec agentadapter.Spec, a *testAdapter) (*session.Session, error) {
@@ -160,14 +160,18 @@ func (f *fakeSessions) open(id string, spec agentadapter.Spec, a *testAdapter) (
 	if err != nil {
 		return nil, err
 	}
-	if err := f.db.UpsertSession(store.Session{ID: id, Name: id, Spec: raw, Status: "idle", CreatedAt: time.Now().UnixMilli()}); err != nil {
+	name := spec.Name
+	if name == "" {
+		name = id
+	}
+	if err := f.db.UpsertSession(store.Session{ID: id, Name: name, Spec: raw, Status: "idle", CreatedAt: time.Now().UnixMilli()}); err != nil {
 		return nil, err
 	}
 	log, err := eventlog.New(id, f.db, 8)
 	if err != nil {
 		return nil, err
 	}
-	s, err := session.New(id, id, spec, a, log)
+	s, err := session.New(id, name, spec, a, log)
 	if err != nil {
 		return nil, err
 	}
@@ -175,6 +179,20 @@ func (f *fakeSessions) open(id string, spec agentadapter.Spec, a *testAdapter) (
 	f.live[id] = s
 	f.mu.Unlock()
 	return s, nil
+}
+
+// Resume reopens a closed session under its own ID, as a harness that
+// can load the session does.
+func (f *fakeSessions) Resume(_ context.Context, id, _, _, _ string) (*session.Session, error) {
+	row, err := f.db.Session(id)
+	if err != nil || row == nil {
+		return nil, fmt.Errorf("no session %s: %v", id, err)
+	}
+	var spec agentadapter.Spec
+	if err := json.Unmarshal(row.Spec, &spec); err != nil {
+		return nil, err
+	}
+	return f.open(id, spec, f.adapter())
 }
 
 func (f *fakeSessions) Close(ctx context.Context, id string, _ bool, deleteWorktree bool, _ bool) (bool, error) {
@@ -257,7 +275,7 @@ func TestPaddlerMemoryCommitsOnlyItsOwnFilesAndReverts(t *testing.T) {
 	runGit(t, repo, "add", "README.md")
 	write(t, unrelated, "unstaged outside change\n")
 	createRelease(t, svc, persistent, "original fact\n")
-	agent, err := svc.WakePrimary(t.Context(), "release")
+	agent, err := svc.SessionFor(t.Context(), "release", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +345,7 @@ func TestDiscoveryAndRegistrationAreSeparate(t *testing.T) {
 	if err != nil || len(list.Paddlers) != 0 || len(list.Available) != 1 || list.Available[0].Home != decl.dir || list.Available[0].Name != "Release lead" {
 		t.Fatalf("discovery = %+v, %v", list, err)
 	}
-	if _, err := svc.WakePrimary(t.Context(), "release"); !errors.Is(err, messaging.ErrPaddlerUnknown) {
+	if _, err := svc.SessionFor(t.Context(), "release", ""); !errors.Is(err, messaging.ErrPaddlerUnknown) {
 		t.Fatalf("unregistered wake = %v", err)
 	}
 	if err := svc.Register(t.Context(), decl.dir); err != nil {
@@ -340,7 +358,7 @@ func TestDiscoveryAndRegistrationAreSeparate(t *testing.T) {
 	if err := svc.Action(t.Context(), "release", "pause"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.WakePrimary(t.Context(), "release"); !errors.Is(err, messaging.ErrPaddlerPaused) {
+	if _, err := svc.SessionFor(t.Context(), "release", ""); !errors.Is(err, messaging.ErrPaddlerPaused) {
 		t.Fatalf("paused wake = %v", err)
 	}
 	if err := svc.Action(t.Context(), "release", "archive"); err != nil {
@@ -375,7 +393,7 @@ func TestCreateAndDeleteCanRetryAfterCommitFailure(t *testing.T) {
 	if err := svc.Create(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
-	agent, err := svc.WakePrimary(t.Context(), "release")
+	agent, err := svc.SessionFor(t.Context(), "release", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +447,7 @@ func TestApprovePromoteAttachesSessionAndUsesEditedDraft(t *testing.T) {
 	if ident == nil || !ident.Primary || ident.Context != "" || ident.Slug != "release" {
 		t.Fatalf("stored promotion spec = %+v", ident)
 	}
-	if got, err := svc.WakePrimary(t.Context(), "release"); err != nil || got != proposer {
+	if got, err := svc.SessionFor(t.Context(), "release", ""); err != nil || got != proposer {
 		t.Fatalf("wake of promoted session = %v, %v", got, err)
 	}
 	if f, err := svc.Files(t.Context(), "release"); err != nil || f.PaddlerMd != charter || f.MemoryMd != memory {
@@ -534,7 +552,7 @@ func TestRotateWaitsForIdleThenAuditsFlushFailure(t *testing.T) {
 		}
 	}
 	fs.adapter = func() *testAdapter { return oldAdapter }
-	old, err := svc.WakePrimary(t.Context(), "release")
+	old, err := svc.SessionFor(t.Context(), "release", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +631,7 @@ func TestConcurrentWakesShareTheSameSpawn(t *testing.T) {
 		err error
 	}
 	wake := func(ctx context.Context, out chan<- result) {
-		agent, err := svc.WakePrimary(ctx, "release")
+		agent, err := svc.SessionFor(ctx, "release", "")
 		out <- result{agent, err}
 	}
 	first, second := make(chan result, 1), make(chan result, 1)
@@ -660,5 +678,83 @@ func TestMigrateLegacyHomesMovesHomeAndCommits(t *testing.T) {
 	files, err := svc.Files(t.Context(), "release")
 	if err != nil || !strings.Contains(files.PaddlerMd, "Ship safely.") || !strings.Contains(files.MemoryMd, "a fact") {
 		t.Fatalf("files = %+v, %v", files, err)
+	}
+}
+
+func TestPerThreadSessionsAndSeededReplacement(t *testing.T) {
+	svc, fs := testService(t)
+	createRelease(t, svc, perThread, "")
+	a, err := svc.SessionFor(t.Context(), "release", "thread-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := svc.SessionFor(t.Context(), "release", "thread-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := svc.SessionFor(t.Context(), "release", "thread-a")
+	if err != nil || again != a || b == a {
+		t.Fatalf("thread sessions: a=%s again=%v b=%s err=%v", a.ID, again, b.ID, err)
+	}
+	if slug, ok := svc.PaddlerOfSession(b.ID); !ok || slug != "release" {
+		t.Fatalf("PaddlerOfSession(b) = %q, %v", slug, ok)
+	}
+	if got := svc.LiveSession("release", "thread-b"); got != b {
+		t.Fatalf("LiveSession(thread-b) = %v", got)
+	}
+	appendEvent := func(kind string, payload map[string]string) {
+		t.Helper()
+		payload["kind"] = kind
+		raw, _ := json.Marshal(payload)
+		if _, err := a.AppendEvent(eventlog.Event{Kind: kind, Payload: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendEvent("user_message", map[string]string{"text": "superseded detail"})
+	appendEvent("compaction", map[string]string{"status": "done", "summary": "compacted summary"})
+	appendEvent("user_message", map[string]string{"text": "latest ask"})
+	appendEvent("message_chunk", map[string]string{"text": "latest "})
+	appendEvent("message_chunk", map[string]string{"text": "answer"})
+	if _, err := fs.Close(t.Context(), a.ID, false, false, false); err != nil {
+		t.Fatal(err)
+	}
+	// The fake harness records no conversation to reload, so the thread
+	// continues in a replacement seeded from what the old session knew.
+	next, err := svc.SessionFor(t.Context(), "release", "thread-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := next.Spec.Paddler.Context
+	if next.ID == a.ID || !strings.Contains(ctx, "compacted summary") || !strings.Contains(ctx, "User: latest ask") ||
+		!strings.Contains(ctx, "You: latest answer") || strings.Contains(ctx, "superseded detail") || !strings.Contains(ctx, a.ID) {
+		t.Fatalf("replacement %s context:\n%s", next.ID, ctx)
+	}
+}
+
+func TestMentionedSessionHoldsItsThreadUnderAnyPolicy(t *testing.T) {
+	svc, _ := testService(t)
+	createRelease(t, svc, persistent, "")
+	agent, err := svc.SpawnMentioned(t.Context(), "release", "helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.DisplayName() != "helper" || agent.Spec.Paddler == nil || agent.Spec.Paddler.Slug != "release" {
+		t.Fatalf("spawned %q paddler=%+v", agent.DisplayName(), agent.Spec.Paddler)
+	}
+	if slug, ok := svc.PaddlerOfSession(agent.ID); !ok || slug != "release" {
+		t.Fatalf("PaddlerOfSession = %q, %v", slug, ok)
+	}
+	// A reply on a thread the mentioned session started comes back to it,
+	// not to the persistent paddler's primary.
+	svc.NoteThread(agent.ID, "reply-thread")
+	if got, err := svc.SessionFor(t.Context(), "release", "reply-thread"); err != nil || got != agent {
+		t.Fatalf("SessionFor(reply-thread) = %v, %v", got, err)
+	}
+	primary, err := svc.SessionFor(t.Context(), "release", "")
+	if err != nil || primary == agent {
+		t.Fatalf("primary = %v, %v", primary, err)
+	}
+	if _, err := svc.SpawnMentioned(t.Context(), "nobody", ""); !errors.Is(err, messaging.ErrPaddlerUnknown) {
+		t.Fatalf("unknown paddler: %v", err)
 	}
 }

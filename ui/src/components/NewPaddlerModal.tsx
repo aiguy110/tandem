@@ -5,6 +5,7 @@ import { controllableHosts } from '../messaging';
 import { PADDLER_SLUG } from '../paddlers';
 
 const POLICIES: { value: PaddlerSessionPolicy; label: string }[] = [
+  { value: 'per-thread', label: 'Per thread (a session per conversation, up to 3 at once)' },
   { value: 'persistent', label: 'Persistent (one long-lived session)' },
   { value: 'daily', label: 'Daily (rotate on the first wake each day)' },
   { value: 'per-wake', label: 'Per wake (a fresh session each wake)' },
@@ -33,7 +34,7 @@ export function NewPaddlerModal() {
   const [defaultRepo, setDefaultRepo] = useState('');
   const [profile, setProfile] = useState('');
   const [permissionMode, setPermissionMode] = useState('');
-  const [sessionPolicy, setSessionPolicy] = useState<PaddlerSessionPolicy>('persistent');
+  const [sessionPolicy, setSessionPolicy] = useState<PaddlerSessionPolicy>('per-thread');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const formRef = useRef<HTMLFormElement>(null);

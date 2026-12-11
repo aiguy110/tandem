@@ -124,7 +124,7 @@ func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerI
 	if ids == nil {
 		return true, errInboxBeforeTurn
 	}
-	sess, err := ids.WakePrimary(ctx, item.Slug)
+	sess, err := ids.SessionFor(ctx, item.Slug, item.Lane)
 	if err != nil || sess == nil {
 		return true, errInboxBeforeTurn
 	}
@@ -147,13 +147,14 @@ func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerI
 }
 
 func (s *Service) startPaddlerTurn(ctx context.Context, item store.PaddlerInboxItem, sess *session.Session, env Envelope, promptID string) error {
-	// A claim can be superseded while the primary wakes or another prompt
-	// is ahead of this one. Never send it to a rotated or paused primary.
+	// A claim can be superseded while the session wakes or another prompt
+	// is ahead of this one. Never send it to a rotated session or a paused
+	// paddler.
 	canStart := func() bool {
 		if ctx.Err() != nil || sess.ControlMode() != "transcript" {
 			return false
 		}
-		current, ok := s.paddlerOfPrimary(sess.ID)
+		current, ok := s.paddlerOfSession(sess.ID)
 		if !ok || current != item.Slug {
 			return false
 		}

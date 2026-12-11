@@ -535,6 +535,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	messagingService.SetPaddlers(paddlerService)
 	paddlerService.MigrateLegacyHomes(ctx)
+	// Inbox lanes follow each paddler.md's session policy; record them
+	// before the inbox dispatches anything.
+	paddlerService.SyncLanes(ctx)
+	go paddlerService.Run(ctx)
 	orchestrationChanged := make(chan struct{}, 1)
 	orchService = orchestration.New(orchestration.Options{
 		Store: db, Sessions: agents, Paddlers: paddlerService, Notifications: notificationCenter, Token: token,

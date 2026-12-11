@@ -1621,6 +1621,8 @@ func (c *connection) handle(m clientMessage) {
 		go c.sendNewRepoSessionTargets(m)
 	case "spawn_new_repo_session":
 		c.handleSpawnNewRepoSession(m)
+	case "spawn_new_paddler_session":
+		c.handleSpawnNewPaddlerSession(m)
 	case "list_workspace_entries":
 		if m.SessionID == "" {
 			c.send(withCorr(map[string]any{"t": "workspace_entries", "error": "sessionId is required"}, m.CorrID))
@@ -2676,7 +2678,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 	}
 	callTimeout := 30 * time.Second
 	switch m.T {
-	case "spawn_agent", "spawn_new_repo_session", "fork_session", "system_notification_action":
+	case "spawn_agent", "spawn_new_repo_session", "spawn_new_paddler_session", "fork_session", "system_notification_action":
 		// A remote spawn may install the agent runtime before acknowledging.
 		// Notification actions can spawn too (the updater's setup agent) or
 		// download and verify a release, so they get the same budget rather

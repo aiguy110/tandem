@@ -753,6 +753,13 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{orchestrationInboxSchema, "orchestration inbox tables"},
 		{orchestrationSchema, "orchestration trigger, timer and intent tables"},
 		{"ALTER TABLE orchestration_triggers ADD COLUMN declared INTEGER NOT NULL DEFAULT 0", "orchestration_triggers.declared"},
+		{"ALTER TABLE orchestration_paddler_inbox ADD COLUMN lane TEXT NOT NULL DEFAULT ''", "orchestration_paddler_inbox.lane"},
+		{"ALTER TABLE orchestration_timers ADD COLUMN thread TEXT NOT NULL DEFAULT ''", "orchestration_timers.thread"},
+		{"ALTER TABLE orchestration_intents ADD COLUMN thread TEXT NOT NULL DEFAULT ''", "orchestration_intents.thread"},
+		{"ALTER TABLE paddlers ADD COLUMN lanes INTEGER NOT NULL DEFAULT 1", "paddlers.lanes"},
+		// One claim per paddler became one per lane (per-thread paddlers).
+		{`DROP INDEX IF EXISTS orchestration_inbox_claimed;
+CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_inbox(slug, lane) WHERE claimed = 1;`, "orchestration inbox lane claims"},
 	} {
 		if _, err := db.Exec(migration.sql); err != nil && !isDuplicateColumn(err) {
 			db.Close()

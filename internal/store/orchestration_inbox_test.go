@@ -233,3 +233,69 @@ func TestPaddlerInboxRetryPauseAndArchive(t *testing.T) {
 	claimInboxMessage(t, s, "")
 	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{Failed: 1})
 }
+
+func TestPaddlerInboxLanes(t *testing.T) {
+	s, _ := openTestStore(t)
+	registerInboxPaddler(t, s, "alpha", "active")
+	admit := func(id, thread string) {
+		t.Helper()
+		item, inbound := inboxMessage(id, "alpha")
+		if inserted, err := s.AdmitPaddlerMessage(item, inbound, nil, thread, 1, "", "", false); err != nil || !inserted {
+			t.Fatalf("admit %s: inserted=%v err=%v", id, inserted, err)
+		}
+	}
+	admit("a1", "thread-a")
+	admit("a2", "thread-a")
+	admit("b1", "thread-b")
+	admit("c1", "")
+
+	// One lane: the paddler works its whole inbox in order.
+	a1 := claimInboxMessage(t, s, "a1")
+	if a1.Item.Lane != "thread-a" {
+		t.Fatalf("lane = %q, want thread-a", a1.Item.Lane)
+	}
+	claimInboxMessage(t, s, "")
+	finishInboxMessage(t, s, a1, nil, false, time.Time{}, "done")
+
+	// Two lanes: other threads run alongside, a thread stays serial, and
+	// threadless work gets a lane of its own once one is free.
+	if err := s.SetPaddlerLanes("alpha", 2); err != nil {
+		t.Fatal(err)
+	}
+	a2 := claimInboxMessage(t, s, "a2")
+	b1 := claimInboxMessage(t, s, "b1")
+	claimInboxMessage(t, s, "")
+	finishInboxMessage(t, s, b1, nil, false, time.Time{}, "done")
+	if c1 := claimInboxMessage(t, s, "c1"); c1.Item.Lane != "event:c1" {
+		t.Fatalf("threadless lane = %q, want event:c1", c1.Item.Lane)
+	}
+	finishInboxMessage(t, s, a2, nil, false, time.Time{}, "done")
+	claimInboxMessage(t, s, "")
+}
+
+func TestTimerContinuesItsThread(t *testing.T) {
+	s, _ := openTestStore(t)
+	registerInboxPaddler(t, s, "alpha", "active")
+	for id, thread := range map[string]string{"tmr-thread": "thread-a", "tmr-fresh": ""} {
+		if err := s.AddOrchestrationTimer(OrchTimer{ID: id, Slug: "alpha", Note: "n", FireAt: 1, CreatedAt: 1, Status: "armed", Thread: thread}, 10); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.JournalOrchestrationEvent(OrchJournal{Kind: "timer_fired", ID: id, Payload: `{}`, Inbox: []string{"alpha"}, FireTimer: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetPaddlerLanes("alpha", 3); err != nil {
+		t.Fatal(err)
+	}
+	lanes := map[string]string{}
+	for range 2 {
+		c, err := s.ClaimPaddlerInbox(t.Context())
+		if err != nil || c == nil {
+			t.Fatalf("claim: %+v err=%v", c, err)
+		}
+		lanes[c.Item.ID] = c.Item.Lane
+	}
+	if lanes["tmr-thread"] != "thread-a" || lanes["tmr-fresh"] != "event:tmr-fresh" {
+		t.Fatalf("lanes = %v", lanes)
+	}
+}

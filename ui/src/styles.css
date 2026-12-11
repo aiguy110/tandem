@@ -1132,6 +1132,9 @@ body.dock-resizing .app { transition: none; }
 /* Same glyph widths as plain text so the overlay stays aligned with the textarea. */
 .mention-agent { color: var(--agent); text-decoration: underline dotted; text-underline-offset: 2px; }
 .mention-new-repo-session { color: var(--agent); text-decoration: underline dashed; text-underline-offset: 2px; }
+.mention-paddler { color: var(--human); text-decoration: underline dotted; text-underline-offset: 2px; }
+.mention-new-paddler-session { color: var(--human); text-decoration: underline dashed; text-underline-offset: 2px; }
+.user-content .mention-paddler { cursor: pointer; }
 .prompt-text-wrap { flex: 1; min-width: 0; position: relative; }
 .prompt-text-highlight {
   position: absolute; inset: 0; box-sizing: border-box; overflow: hidden; pointer-events: none;

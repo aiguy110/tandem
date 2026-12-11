@@ -54,13 +54,19 @@ func (s *Service) SessionRef(host, sessionID, name string) string {
 // LinkSpawned links sess and a freshly spawned agent in both directions,
 // synchronously, as mentioning it does: the user's reference is the approval.
 // It addresses the agent directly because a cached directory may predate it.
-func (s *Service) LinkSpawned(ctx context.Context, sess *session.Session, host, sessionID, name string) {
+// paddler is the slug of the paddler a spawned paddler session speaks for.
+func (s *Service) LinkSpawned(ctx context.Context, sess *session.Session, host, sessionID, name, paddler string) {
 	dest := Address{Host: host, Agent: sessionID, Name: name}
-	log := slog.With("session_id", sess.ID, "spawned", dest.String())
+	log := slog.With("session_id", sess.ID, "spawned", dest.String(), "paddler", paddler)
 	if s.Paused() {
 		log.Info("new-repo-session link skipped: messaging paused")
 		return
 	}
 	s.linkMention(ctx, sess, s.addressOf(sess), dest, log)
+	if paddler != "" && host != s.selfID() {
+		// A paddler's session speaks as its paddler: its replies come from
+		// the paddler's endpoint on that host, not from the session.
+		s.ensureLocalLink(Address{Host: host, Agent: PaddlerEndpointID(paddler), Name: paddler}, sess.ID, log)
+	}
 	log.Info("new-repo-session linked to the prompted agent")
 }

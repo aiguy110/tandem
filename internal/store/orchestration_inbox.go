@@ -26,11 +26,11 @@ CREATE TABLE IF NOT EXISTS orchestration_paddler_inbox (
         attempts   INTEGER NOT NULL DEFAULT 0,
         readyAt    INTEGER NOT NULL,
         finishedAt INTEGER,
+        lane       TEXT NOT NULL DEFAULT '',
         UNIQUE (kind, eventId, slug),
         FOREIGN KEY (kind, eventId) REFERENCES orchestration_events(kind, id)
       );
 CREATE INDEX IF NOT EXISTS orchestration_inbox_pending ON orchestration_paddler_inbox(slug, seq) WHERE state = 'pending';
-CREATE UNIQUE INDEX IF NOT EXISTS orchestration_inbox_claimed ON orchestration_paddler_inbox(slug) WHERE claimed = 1;
 CREATE INDEX IF NOT EXISTS orchestration_inbox_finished ON orchestration_paddler_inbox(finishedAt) WHERE claimed = 0 AND finishedAt IS NOT NULL;
 CREATE INDEX IF NOT EXISTS orchestration_pending_ask ON agent_msg_obligations(messageId) WHERE status = 'pending';
 CREATE TABLE IF NOT EXISTS orchestration_inbox_failures (
@@ -47,6 +47,9 @@ type PaddlerInboxItem struct {
 	Kind     string
 	Payload  string
 	Attempts int
+	// Lane orders the item: a paddler with more than one lane (per-thread
+	// session policy) works different lanes concurrently, each in order.
+	Lane string
 }
 
 type PaddlerInboxSummary struct {
@@ -74,7 +77,7 @@ func (s *Store) AdmitPaddlerMessage(item PaddlerInboxItem, inbound AgentMsgInbou
 	if inserted, err := insertOrchestrationEvent(tx, item.Kind, item.ID, item.Payload, now); err != nil || !inserted {
 		return false, err
 	}
-	if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
+	if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, laneOr(threadID, item.ID), now); err != nil {
 		return false, err
 	}
 	if obligation != nil {
@@ -124,7 +127,7 @@ func (s *Store) AdmitPaddlerEvent(item PaddlerInboxItem) (inserted bool, err err
 	if inserted, err := insertOrchestrationEvent(tx, item.Kind, item.ID, item.Payload, now); err != nil || !inserted {
 		return false, err
 	}
-	if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, now); err != nil {
+	if err := insertPaddlerInboxRow(tx, item.Kind, item.ID, item.Slug, laneOr(item.Lane, item.ID), now); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -151,9 +154,18 @@ ON CONFLICT(kind, id) DO NOTHING`, kind, id, payload, now)
 	return n > 0, err
 }
 
-func insertPaddlerInboxRow(tx *sql.Tx, kind, id, slug string, now int64) error {
-	_, err := tx.Exec(`INSERT INTO orchestration_paddler_inbox (kind, eventId, slug, readyAt) VALUES (?, ?, ?, ?)`, kind, id, slug, now)
+func insertPaddlerInboxRow(tx *sql.Tx, kind, id, slug, lane string, now int64) error {
+	_, err := tx.Exec(`INSERT INTO orchestration_paddler_inbox (kind, eventId, slug, lane, readyAt) VALUES (?, ?, ?, ?, ?)`, kind, id, slug, lane, now)
 	return err
+}
+
+// laneOr is thread, the conversation an item continues, or else a lane of
+// the item's own: work that belongs to no thread starts a fresh one.
+func laneOr(thread, id string) string {
+	if thread != "" {
+		return thread
+	}
+	return "event:" + id
 }
 
 // ArmPaddlerInboxAsk associates an admitted ask with the turn that received
@@ -194,16 +206,20 @@ type PaddlerInboxClaim struct {
 	seq  int64
 }
 
-// Only examine the head of each active paddler. In particular a retrying
-// head blocks later work for that paddler, not work for another paddler.
+// Only examine the head of each lane of an active paddler. A paddler with
+// one lane (every session policy but per-thread) has a single head: a
+// retrying head blocks later work for that paddler, not work for another
+// paddler. With several lanes, a retrying head blocks only its own lane,
+// and at most lanes items are claimed at once.
 const readyInboxHeads = `
 FROM paddlers AS i
-JOIN orchestration_paddler_inbox AS head ON head.seq = (
-	SELECT seq FROM orchestration_paddler_inbox WHERE slug = i.slug AND state = 'pending' ORDER BY seq LIMIT 1
-)
+JOIN orchestration_paddler_inbox AS head ON head.slug = i.slug AND head.state = 'pending' AND head.claimed = 0
 WHERE i.status = 'active' AND NOT EXISTS (
-	SELECT 1 FROM orchestration_paddler_inbox WHERE slug = i.slug AND claimed = 1
-)`
+	SELECT 1 FROM orchestration_paddler_inbox AS e WHERE e.slug = i.slug AND e.seq < head.seq
+	  AND (e.state = 'pending' OR e.claimed = 1) AND (i.lanes <= 1 OR e.lane = head.lane)
+) AND NOT EXISTS (
+	SELECT 1 FROM orchestration_paddler_inbox AS c WHERE c.slug = i.slug AND c.claimed = 1 AND (i.lanes <= 1 OR c.lane = head.lane)
+) AND (SELECT COUNT(*) FROM orchestration_paddler_inbox AS c WHERE c.slug = i.slug AND c.claimed = 1) < MAX(i.lanes, 1)`
 
 func (s *Store) ClaimPaddlerInbox(ctx context.Context) (*PaddlerInboxClaim, error) {
 	var c PaddlerInboxClaim
@@ -211,7 +227,7 @@ func (s *Store) ClaimPaddlerInbox(ctx context.Context) (*PaddlerInboxClaim, erro
 	SELECT head.seq `+readyInboxHeads+` AND head.readyAt <= ? ORDER BY head.seq LIMIT 1
 ) RETURNING seq, eventId, slug, kind, (
 	SELECT payload FROM orchestration_events WHERE kind = orchestration_paddler_inbox.kind AND id = orchestration_paddler_inbox.eventId
-), attempts`, s.now().UnixMilli()).Scan(&c.seq, &c.Item.ID, &c.Item.Slug, &c.Item.Kind, &c.Item.Payload, &c.Item.Attempts)
+), attempts, CASE WHEN lane = '' THEN 'event:' || eventId ELSE lane END`, s.now().UnixMilli()).Scan(&c.seq, &c.Item.ID, &c.Item.Slug, &c.Item.Kind, &c.Item.Payload, &c.Item.Attempts, &c.Item.Lane)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

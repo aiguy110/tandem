@@ -27,8 +27,28 @@ func TestParse(t *testing.T) {
 			t.Fatalf("token %d = %+v, want %+v", i, g, want[i])
 		}
 	}
-	if Contains("no reference @new-repo-session: here") || !Contains("@new-repo-session:h/r") {
+	if Contains("no reference @new-repo-session: here") || !Contains("@new-repo-session:h/r") || !Contains("@new-paddler-session:h/p") {
 		t.Fatal("Contains")
+	}
+	mixed := "@new-paddler-session:local/tandem-dev/helper. and @new-repo-session:h/r then \"@new-paddler-session:bifrost/ops\" but not @new-paddler-session:h:p/x"
+	got = Parse(mixed)
+	want = []Token{
+		{Raw: "@new-paddler-session:local/tandem-dev/helper", Host: "local", Paddler: "tandem-dev", Name: "helper"},
+		{Raw: "@new-repo-session:h/r", Host: "h", Repo: "r"},
+		{Raw: "@new-paddler-session:bifrost/ops", Host: "bifrost", Paddler: "ops"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("Parse(mixed) = %+v", got)
+	}
+	for i := range want {
+		g := got[i]
+		if mixed[g.Start:g.End] != g.Raw {
+			t.Fatalf("mixed token %d offsets %d:%d do not cover %q", i, g.Start, g.End, g.Raw)
+		}
+		g.Start, g.End = 0, 0
+		if g != want[i] {
+			t.Fatalf("mixed token %d = %+v, want %+v", i, g, want[i])
+		}
 	}
 }
 

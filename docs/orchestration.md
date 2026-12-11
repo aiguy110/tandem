@@ -166,6 +166,25 @@ timer, trigger, intent, or script report) arriving for the paddler:
   session was created.
 - `persistent` (the default): never rotate automatically. Only the Paddlers panel's
   **New session** action rotates it.
+- `per-thread`: one session per conversation thread. Every inbox item carries a lane:
+  a message's thread, the thread a timer or intent was created on, or its own event
+  for a schedule, trigger, or script report. Each lane runs in its own session, up to
+  3 lanes of one paddler at a time; further items wait. A message reply goes back to
+  the session that sent the original, and a timer or intent set inside a thread wakes
+  that thread's session. Items without a thread start a fresh session. The primary
+  remains the session the Paddlers panel opens and that `inject` intent notes reach;
+  those notes are paddler-wide, not per-thread.
+
+  A thread session idle for 24 hours gets the memory flush and is closed. A later item
+  on its thread resumes it when its harness can resume the conversation; otherwise a
+  replacement starts seeded with the old session's last compaction summary, the tail
+  of its transcript after that summary (at most 64 KiB), and the old session's ID.
+  Thread mappings are pruned with agent-message retention.
+
+Any paddler, whatever its policy, can also be given a fresh session from a prompt with
+`@new-paddler-session:` (see `agent-messaging.md`). That session holds its own thread:
+replies to the messages it sends come back to it rather than to the primary, and it is
+closed by the same 24-hour idle sweep. The primary is never closed by the sweep.
 
 Rotation first waits until the primary is idle (no running turn, no pending approval,
 nothing queued), then runs the memory flush with a 5-minute cap. A flush that times out or
@@ -198,6 +217,7 @@ propose; only humans approve.
      Otherwise it is closed at the first wake of the next day.
    - `persistent`: it stays the primary, with its accumulated context, until the user
      rotates it from the Paddlers panel.
+   - `per-thread`: it stays the primary; each thread gets its own session.
 
    To keep the working session but start the role clean, choose `per-wake` or `daily`,
    or approve and then use **New session**. Either way, the promoted session is archived

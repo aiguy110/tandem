@@ -40,10 +40,10 @@ type Sessions interface {
 	SessionPaddler(id string) *agentadapter.PaddlerSpec
 }
 
-// Paddlers wakes paddler primaries for inbox items.
+// Paddlers resolves the paddler session that works an inbox item.
 type Paddlers interface {
-	WakePrimary(ctx context.Context, slug string) (*session.Session, error)
-	PaddlerOfPrimary(sessionID string) (string, bool)
+	SessionFor(ctx context.Context, slug, lane string) (*session.Session, error)
+	PaddlerOfSession(sessionID string) (string, bool)
 }
 
 type Options struct {

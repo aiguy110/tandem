@@ -19,9 +19,19 @@ CREATE TABLE IF NOT EXISTS paddlers (
         status         TEXT NOT NULL,
         primarySession TEXT NOT NULL DEFAULT '',
         createdAt      INTEGER NOT NULL,
-        updatedAt      INTEGER NOT NULL
+        updatedAt      INTEGER NOT NULL,
+        lanes          INTEGER NOT NULL DEFAULT 1
       );
 CREATE UNIQUE INDEX IF NOT EXISTS paddlers_primary ON paddlers(primarySession) WHERE primarySession != '';
+CREATE TABLE IF NOT EXISTS paddler_threads (
+        slug         TEXT NOT NULL,
+        thread       TEXT NOT NULL,
+        session      TEXT NOT NULL,
+        createdAt    INTEGER NOT NULL,
+        lastActiveAt INTEGER NOT NULL,
+        PRIMARY KEY (slug, thread)
+      );
+CREATE INDEX IF NOT EXISTS paddler_threads_session ON paddler_threads(session, createdAt);
 CREATE TABLE IF NOT EXISTS paddler_audit (
         id     INTEGER PRIMARY KEY AUTOINCREMENT,
         slug   TEXT NOT NULL,
@@ -160,6 +170,9 @@ type Paddler struct {
 	PrimarySession string
 	CreatedAt      int64
 	UpdatedAt      int64
+	// Lanes is how many inbox items the paddler works at once (read-only
+	// here; SetPaddlerLanes writes it).
+	Lanes int
 }
 
 // PaddlerAudit is one row of a paddler's audit trail. Actor is "user" or
@@ -190,9 +203,12 @@ type PaddlerProposal struct {
 
 const paddlerColumns = `slug, home, status, primarySession, createdAt, updatedAt`
 
+// paddlerSelectColumns adds the columns upserts leave alone.
+const paddlerSelectColumns = paddlerColumns + `, lanes`
+
 func scanPaddler(row interface{ Scan(...any) error }) (Paddler, error) {
 	var i Paddler
-	err := row.Scan(&i.Slug, &i.Home, &i.Status, &i.PrimarySession, &i.CreatedAt, &i.UpdatedAt)
+	err := row.Scan(&i.Slug, &i.Home, &i.Status, &i.PrimarySession, &i.CreatedAt, &i.UpdatedAt, &i.Lanes)
 	return i, err
 }
 
@@ -230,7 +246,7 @@ ON CONFLICT(slug) DO UPDATE SET home=excluded.home, status=excluded.status, prim
 
 // Paddler returns the paddler named slug, or nil.
 func (s *Store) Paddler(slug string) (*Paddler, error) {
-	i, err := scanPaddler(s.db.QueryRow(`SELECT `+paddlerColumns+` FROM paddlers WHERE slug = ?`, slug))
+	i, err := scanPaddler(s.db.QueryRow(`SELECT `+paddlerSelectColumns+` FROM paddlers WHERE slug = ?`, slug))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -242,7 +258,7 @@ func (s *Store) Paddler(slug string) (*Paddler, error) {
 
 // Paddlers lists every stored paddler, archived ones included, by slug.
 func (s *Store) Paddlers() ([]Paddler, error) {
-	rows, err := s.db.Query(`SELECT ` + paddlerColumns + ` FROM paddlers ORDER BY slug`)
+	rows, err := s.db.Query(`SELECT ` + paddlerSelectColumns + ` FROM paddlers ORDER BY slug`)
 	if err != nil {
 		return nil, err
 	}
@@ -258,15 +274,98 @@ func (s *Store) Paddlers() ([]Paddler, error) {
 	return out, rows.Err()
 }
 
-// PaddlerSlugForPrimary finds a registered non-archived paddler by its
-// primary's session ID. The caller checks registry liveness separately.
-func (s *Store) PaddlerSlugForPrimary(id string) (string, error) {
+// PaddlerSlugForSession finds the registered non-archived paddler that
+// sessionID speaks for: its primary, or a session holding one of its
+// conversation threads (per-thread policy). The caller checks registry
+// liveness separately.
+func (s *Store) PaddlerSlugForSession(id string) (string, error) {
 	var slug string
-	err := s.db.QueryRow(`SELECT slug FROM paddlers WHERE primarySession = ? AND primarySession != '' AND status != 'archived'`, id).Scan(&slug)
+	err := s.db.QueryRow(`SELECT slug FROM paddlers WHERE status != 'archived' AND (
+	(primarySession = ?1 AND primarySession != '')
+	OR slug IN (SELECT slug FROM paddler_threads WHERE session = ?1)
+) LIMIT 1`, id).Scan(&slug)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	return slug, err
+}
+
+// SetPaddlerLanes records how many inbox lanes a paddler works at once.
+func (s *Store) SetPaddlerLanes(slug string, lanes int) error {
+	_, err := s.db.Exec(`UPDATE paddlers SET lanes = ? WHERE slug = ? AND lanes != ?`, lanes, slug, lanes)
+	return err
+}
+
+// PaddlerThread maps one conversation thread of a per-thread paddler to
+// the session holding it.
+type PaddlerThread struct {
+	Slug         string
+	Thread       string
+	Session      string
+	CreatedAt    int64
+	LastActiveAt int64
+}
+
+const paddlerThreadColumns = `slug, thread, session, createdAt, lastActiveAt`
+
+func scanPaddlerThread(row interface{ Scan(...any) error }) (*PaddlerThread, error) {
+	var t PaddlerThread
+	err := row.Scan(&t.Slug, &t.Thread, &t.Session, &t.CreatedAt, &t.LastActiveAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// PaddlerThread returns the session mapping of one thread, or nil.
+func (s *Store) PaddlerThread(slug, thread string) (*PaddlerThread, error) {
+	return scanPaddlerThread(s.db.QueryRow(`SELECT `+paddlerThreadColumns+` FROM paddler_threads WHERE slug = ? AND thread = ?`, slug, thread))
+}
+
+// PaddlerThreadOfSession returns the first thread sessionID took on (the
+// one it was started for), or nil when it holds none.
+func (s *Store) PaddlerThreadOfSession(sessionID string) (*PaddlerThread, error) {
+	return scanPaddlerThread(s.db.QueryRow(`SELECT `+paddlerThreadColumns+` FROM paddler_threads WHERE session = ? ORDER BY createdAt, thread LIMIT 1`, sessionID))
+}
+
+// SetPaddlerThread maps thread to sessionID, keeping the thread's creation
+// time, and marks it active now.
+func (s *Store) SetPaddlerThread(slug, thread, sessionID string) error {
+	now := s.now().UnixMilli()
+	_, err := s.db.Exec(`INSERT INTO paddler_threads (`+paddlerThreadColumns+`) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(slug, thread) DO UPDATE SET session = excluded.session, lastActiveAt = excluded.lastActiveAt`, slug, thread, sessionID, now, now)
+	return err
+}
+
+// AddPaddlerThread maps thread to sessionID unless the thread is mapped
+// already; it reports whether it did.
+func (s *Store) AddPaddlerThread(slug, thread, sessionID string) (bool, error) {
+	now := s.now().UnixMilli()
+	res, err := s.db.Exec(`INSERT INTO paddler_threads (`+paddlerThreadColumns+`) VALUES (?, ?, ?, ?, ?) ON CONFLICT(slug, thread) DO NOTHING`, slug, thread, sessionID, now, now)
+	return affected(res, err)
+}
+
+// PaddlerThreadSessions lists the sessions holding a paddler's threads with
+// when each was last active (its most recently active thread), newest first.
+func (s *Store) PaddlerThreadSessions(slug string) ([]PaddlerThread, error) {
+	rows, err := s.db.Query(`SELECT slug, '', session, MIN(createdAt), MAX(lastActiveAt) FROM paddler_threads
+WHERE slug = ? GROUP BY session ORDER BY MAX(lastActiveAt) DESC`, slug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PaddlerThread
+	for rows.Next() {
+		t, err := scanPaddlerThread(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
 }
 
 // SetPaddlerStatus changes a paddler's status.
@@ -316,6 +415,9 @@ func (s *Store) DeletePaddler(slug string) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`DELETE FROM paddlers WHERE slug = ?`, slug); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM paddler_threads WHERE slug = ?`, slug); err != nil {
 		return err
 	}
 	return commitPaddlerInboxDiscard(tx, slug, s.now().UnixMilli())

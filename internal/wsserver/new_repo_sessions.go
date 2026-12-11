@@ -20,8 +20,10 @@ import (
 )
 
 // `@new-repo-session:<host>/<repo>[:<profile>][/<name>]` in a user prompt spawns a
-// fresh worktree agent before the prompt is recorded, rewrites the reference
-// to the new agent's `@session:` reference, and links the two agents
+// fresh worktree agent before the prompt is recorded, and
+// `@new-paddler-session:<host>/<paddler>[/<name>]` a fresh session of a
+// standing paddler; each reference is rewritten to the new agent's
+// `@session:` reference, and the two agents are linked
 // (docs/agent-messaging.md, "Spawning agents from a prompt").
 
 // newRepoSessionSpawnTimeout bounds every spawn one prompt asks for; a spawn may
@@ -40,7 +42,7 @@ type newRepoSessionMessaging interface {
 	MatchHost(sel string) (nodeID string, local bool, err error)
 	CallHost(ctx context.Context, nodeID string, payload map[string]any) (json.RawMessage, error)
 	SessionRef(host, sessionID, name string) string
-	LinkSpawned(ctx context.Context, sess *session.Session, host, sessionID, name string)
+	LinkSpawned(ctx context.Context, sess *session.Session, host, sessionID, name, paddler string)
 }
 
 // accessLevels reports this daemon's access policy for a federation origin.
@@ -122,6 +124,52 @@ type newRepoSessionSpawned struct {
 	Repo        string `json:"repo"`
 	RepoSlug    string `json:"repoSlug"`
 	ProfileName string `json:"profileName,omitempty"`
+	// Paddler is the slug of the paddler a new-paddler-session reference
+	// started a session of ("" for a new-repo-session reference).
+	Paddler string `json:"paddler,omitempty"`
+}
+
+// newPaddlerSessionSpawner starts a session of a paddler for a prompt
+// mention; optional so test backends need not implement it.
+type newPaddlerSessionSpawner interface {
+	SpawnMentioned(ctx context.Context, slug, name string) (*session.Session, error)
+}
+
+// spawnNewPaddlerSession starts the paddler session a reference names on
+// this host.
+func (h *Handler) spawnNewPaddlerSession(ctx context.Context, slug, name string) (newRepoSessionSpawned, error) {
+	spawner, ok := h.opts.Paddlers.(newPaddlerSessionSpawner)
+	if !ok {
+		return newRepoSessionSpawned{}, errors.New("this host cannot start paddler sessions for @new-paddler-session: references")
+	}
+	if name != "" && !agentNamePattern.MatchString(name) {
+		return newRepoSessionSpawned{}, fmt.Errorf("agent name %q must match [A-Za-z0-9][A-Za-z0-9._-]*", name)
+	}
+	log := slog.With("paddler", slug, "name", name)
+	log.Info("starting paddler session for @new-paddler-session: reference")
+	started := time.Now()
+	sess, err := spawner.SpawnMentioned(ctx, strings.ToLower(slug), name)
+	if err != nil {
+		log.Warn("@new-paddler-session: spawn failed", "error", err, "elapsed_ms", time.Since(started).Milliseconds())
+		return newRepoSessionSpawned{}, err
+	}
+	out := newRepoSessionSpawned{SessionID: sess.ID, Name: sess.DisplayName(), Repo: sess.Spec.Workspace.Repo, Paddler: sess.Spec.Paddler.Slug}
+	log.Info("@new-paddler-session: session started", "session_id", sess.ID, "elapsed_ms", time.Since(started).Milliseconds())
+	if h.opts.Federation != nil {
+		h.broadcastAgents()
+	}
+	return out, nil
+}
+
+func (c *connection) handleSpawnNewPaddlerSession(m clientMessage) {
+	ctx, cancel := context.WithTimeout(context.Background(), newRepoSessionSpawnTimeout)
+	defer cancel()
+	spawned, err := c.server.spawnNewPaddlerSession(ctx, m.Slug, m.Name)
+	if err != nil {
+		c.commandError(m, err)
+		return
+	}
+	c.send(withCorr(map[string]any{"t": "new_paddler_session_spawned", "sessionId": spawned.SessionID, "name": spawned.Name, "repo": spawned.Repo, "paddler": spawned.Paddler}, m.CorrID))
 }
 
 // describeProfile is a profile's full launch settings, as the spawn palette's
@@ -265,7 +313,7 @@ func (h *Handler) resolveNewRepoSessions(ctx context.Context, sess *session.Sess
 	seen := map[string]bool{}
 	for i := range blocks {
 		text := userText(&blocks[i])
-		if text == nil || !strings.Contains(*text, newreposession.Prefix) {
+		if text == nil || !newreposession.Mentioned(*text) {
 			continue
 		}
 		for _, t := range newreposession.Parse(*text) {
@@ -281,22 +329,22 @@ func (h *Handler) resolveNewRepoSessions(ctx context.Context, sess *session.Sess
 	log := slog.With("session_id", sess.ID, "references", len(tokens), "origin", origin)
 	msgr, ok := h.opts.Messaging.(newRepoSessionMessaging)
 	if !ok {
-		return nil, nil, errors.New("@new-repo-session: needs agent messaging, which is unavailable on this host")
+		return nil, nil, errors.New("spawning agents from a prompt needs agent messaging, which is unavailable on this host")
 	}
 	if origin != "" {
 		levels, ok := h.opts.Federation.(accessLevels)
 		if !ok || levels.AccessLevelFor(origin) < federation.LevelAdmin {
-			log.Warn("@new-repo-session: refused for relayed prompt without admin access")
-			return nil, nil, fmt.Errorf("@new-repo-session: needs admin access on this host, which %s lacks", origin)
+			log.Warn("prompt spawn references refused for relayed prompt without admin access")
+			return nil, nil, fmt.Errorf("spawning agents from a prompt needs admin access on this host, which %s lacks", origin)
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, newRepoSessionSpawnTimeout)
 	defer cancel()
-	log.Info("resolving @new-repo-session: references")
+	log.Info("resolving prompt spawn references")
 	var spawned []spawnedNewRepoSession
 	refs := map[string]string{}
 	for i, t := range tokens {
-		label := firstNonEmptyString(t.Name, t.Repo)
+		label := firstNonEmptyString(t.Name, t.Repo, t.Paddler)
 		if len(tokens) > 1 {
 			label = fmt.Sprintf("%s (%d of %d)", label, i+1, len(tokens))
 		}
@@ -305,7 +353,7 @@ func (h *Handler) resolveNewRepoSessions(ctx context.Context, sess *session.Sess
 		spawnCtx := progress.With(ctx, func(phase string) { progress.Report(ctx, label+": "+phase) })
 		agent, err := h.spawnForToken(spawnCtx, msgr, t)
 		if err != nil {
-			log.Warn("@new-repo-session: reference failed; closing agents spawned for this prompt", "reference", t.Raw, "error", err, "rollback", len(spawned))
+			log.Warn("prompt spawn reference failed; closing agents spawned for this prompt", "reference", t.Raw, "error", err, "rollback", len(spawned))
 			h.closeNewRepoSessions(msgr, spawned)
 			return nil, nil, fmt.Errorf("%s: %w", t.Raw, err)
 		}
@@ -316,7 +364,7 @@ func (h *Handler) resolveNewRepoSessions(ctx context.Context, sess *session.Sess
 	out := append([]agentadapter.PromptBlock(nil), blocks...)
 	for i := range out {
 		text := userText(&out[i])
-		if text == nil || !strings.Contains(*text, newreposession.Prefix) {
+		if text == nil || !newreposession.Mentioned(*text) {
 			continue
 		}
 		var b strings.Builder
@@ -331,10 +379,14 @@ func (h *Handler) resolveNewRepoSessions(ctx context.Context, sess *session.Sess
 	}
 	progress.Report(ctx, "Linking new agents…")
 	for _, agent := range spawned {
-		msgr.LinkSpawned(ctx, sess, agent.host, agent.SessionID, agent.Name)
+		msgr.LinkSpawned(ctx, sess, agent.host, agent.SessionID, agent.Name, agent.Paddler)
+		if agent.Paddler != "" {
+			sess.NoteSpawnedPaddlerMention(agent.ref, agent.Paddler)
+			continue
+		}
 		sess.NoteSpawnedMention(agent.ref, agent.RepoSlug+" ("+agent.Repo+")", agent.ProfileName)
 	}
-	log.Info("@new-repo-session: references resolved", "spawned", len(spawned))
+	log.Info("prompt spawn references resolved", "spawned", len(spawned))
 	return out, spawned, nil
 }
 
@@ -358,12 +410,24 @@ func (h *Handler) spawnForToken(ctx context.Context, msgr newRepoSessionMessagin
 		return spawnedNewRepoSession{}, err
 	}
 	if local {
-		agent, err := h.spawnNewRepoSession(ctx, t.Repo, t.Profile, t.Name)
+		var agent newRepoSessionSpawned
+		if t.Paddler != "" {
+			agent, err = h.spawnNewPaddlerSession(ctx, t.Paddler, t.Name)
+		} else {
+			agent, err = h.spawnNewRepoSession(ctx, t.Repo, t.Profile, t.Name)
+		}
 		return spawnedNewRepoSession{newRepoSessionSpawned: agent, host: nodeID, local: true}, err
 	}
-	slog.Info("requesting @new-repo-session: spawn on remote host", "host", nodeID, "repo_slug", t.Repo, "profile_slug", t.Profile, "name", t.Name)
+	request := map[string]any{"t": "spawn_new_repo_session", "repo": t.Repo, "profile": t.Profile, "name": t.Name, "corrId": "new-repo-session"}
+	wantReply, prefix := "new_repo_session_spawned", newreposession.Prefix
+	if t.Paddler != "" {
+		prefix = newreposession.PaddlerPrefix
+		request = map[string]any{"t": "spawn_new_paddler_session", "slug": t.Paddler, "name": t.Name, "corrId": "new-paddler-session"}
+		wantReply = "new_paddler_session_spawned"
+	}
+	slog.Info("requesting prompt reference spawn on remote host", "host", nodeID, "request", request["t"], "repo_slug", t.Repo, "profile_slug", t.Profile, "paddler", t.Paddler, "name", t.Name)
 	progress.Report(ctx, "Waiting for host "+t.Host+" to spawn the agent…")
-	raw, err := msgr.CallHost(ctx, nodeID, map[string]any{"t": "spawn_new_repo_session", "repo": t.Repo, "profile": t.Profile, "name": t.Name, "corrId": "new-repo-session"})
+	raw, err := msgr.CallHost(ctx, nodeID, request)
 	if err != nil {
 		return spawnedNewRepoSession{}, err
 	}
@@ -378,8 +442,8 @@ func (h *Handler) spawnForToken(ctx context.Context, msgr newRepoSessionMessagin
 	if reply.Error != "" {
 		return spawnedNewRepoSession{}, fmt.Errorf("host %s: %s", t.Host, reply.Error)
 	}
-	if reply.T != "new_repo_session_spawned" || reply.SessionID == "" {
-		return spawnedNewRepoSession{}, fmt.Errorf("host %s does not support @new-repo-session: references", t.Host)
+	if reply.T != wantReply || reply.SessionID == "" {
+		return spawnedNewRepoSession{}, fmt.Errorf("host %s does not support %s references", t.Host, prefix)
 	}
 	return spawnedNewRepoSession{newRepoSessionSpawned: reply.newRepoSessionSpawned, host: nodeID}, nil
 }

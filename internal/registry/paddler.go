@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
@@ -60,18 +61,27 @@ type PaddlerSpawn struct {
 	PermissionMode string
 	Paddler        agentadapter.PaddlerSpec
 	Task           string
+	// Name is the session's display name; empty names it after the slug.
+	Name string
 }
 
 // SpawnPaddler starts a session of a paddler in a fresh worktree of
-// req.Repo, named after the paddler's slug.
+// req.Repo, named req.Name or else after the paddler's slug.
 func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session.Session, error) {
 	if req.Repo == "" || req.Paddler.Slug == "" {
 		return nil, errors.New("paddler spawn needs a repo and a slug")
 	}
+	name := req.Paddler.Slug
+	if req.Name != "" {
+		if r.nameTaken(req.Name) {
+			return nil, fmt.Errorf("an agent named %q already exists", req.Name)
+		}
+		name = req.Name
+	}
 	ident := req.Paddler
 	spec := agentadapter.Spec{
 		Adapter:   "acp",
-		Name:      ident.Slug,
+		Name:      name,
 		Workspace: workspace.Workspace{Kind: workspace.KindWorktree, Repo: req.Repo},
 		Paddler:   &ident,
 	}

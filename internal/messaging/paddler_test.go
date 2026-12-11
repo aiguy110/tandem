@@ -27,7 +27,7 @@ type fakePaddlers struct {
 	host     *testHost
 	sessions *testSessions
 	endpoint PaddlerEndpoint
-	start    func() *session.Session // invoked when WakePrimary finds no live primary
+	start    func() *session.Session // invoked when SessionFor finds no live primary
 }
 
 func setupPaddler(h *testHost) *fakePaddlers {
@@ -49,13 +49,24 @@ func setupPaddler(h *testHost) *fakePaddlers {
 	return ids
 }
 
-func (f *fakePaddlers) PaddlerOfPrimary(id string) (string, bool) {
+func (f *fakePaddlers) PaddlerOfSession(id string) (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.endpoint.Slug, id == f.endpoint.PrimarySession && f.endpoint.Status != "archived" && f.sessions.Get(id) != nil
 }
 
-func (f *fakePaddlers) WakePrimary(_ context.Context, slug string) (*session.Session, error) {
+func (f *fakePaddlers) LiveSession(slug, _ string) *session.Session {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if slug != f.endpoint.Slug {
+		return nil
+	}
+	return f.sessions.Get(f.endpoint.PrimarySession)
+}
+
+func (f *fakePaddlers) NoteThread(string, string) {}
+
+func (f *fakePaddlers) SessionFor(_ context.Context, slug, _ string) (*session.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if slug != f.endpoint.Slug || f.endpoint.Status == "archived" {
