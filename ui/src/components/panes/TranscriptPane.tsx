@@ -2845,6 +2845,24 @@ function MentionTextarea({ sessionId, value, onValueChange, onKeyDown, ...props 
   );
 }
 
+// Fit the composer to its content (or placeholder), up to its CSS max-height.
+function fitPromptTextarea(el: HTMLTextAreaElement, highlight: HTMLElement | null) {
+  // Ignore the button-alignment minimum while measuring. Otherwise 100%
+  // retains the previous row height and a cleared draft cannot shrink.
+  el.style.minHeight = '0';
+  el.style.height = '0';
+  const style = getComputedStyle(el);
+  const maxHeight = Number.parseFloat(style.maxHeight);
+  const contentHeight = el.scrollHeight + Number.parseFloat(style.borderTopWidth) + Number.parseFloat(style.borderBottomWidth);
+  el.style.height = `${Math.min(contentHeight, maxHeight)}px`;
+  el.style.minHeight = '';
+  el.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
+  if (highlight) {
+    highlight.scrollTop = el.scrollTop;
+    highlight.scrollLeft = el.scrollLeft;
+  }
+}
+
 function PromptBar({ sessionId, working, subagent }: { sessionId: string; working: boolean; subagent?: SubagentInfo }) {
   const prompt = useStore((s) => s.prompt);
   const steer = useStore((s) => s.steer);
@@ -2894,6 +2912,13 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
   const agentLabel = useStore((s) => subagent?.title || s.sessions[sessionId]?.name || sessionId);
   // A prompt to a running subagent child steers its current run (no queue).
   const steersChild = subagent != null && (working || subagentActive(subagent));
+  const placeholder = steersChild
+    ? (usesSoftKeyboard() ? `Steer the running subagent ${agentLabel}…  (use the button to steer)` : `Steer the running subagent ${agentLabel}…  (Enter to steer, Shift+Enter for newline)`)
+    : scheduledRateLimit
+    ? (usesSoftKeyboard() ? 'Message for the scheduled wake-up…  (use the button to schedule)' : 'Message for the scheduled wake-up…  (Enter to schedule, Shift+Enter for newline)')
+    : (usesSoftKeyboard()
+      ? (working ? 'Queue a follow-up…  (use the button to queue)' : `Prompt ${agentLabel}…  (use the button to send)`)
+      : (working ? 'Queue a follow-up…  (Enter to queue, Shift+Enter for newline)' : `Prompt ${agentLabel}…  (Enter to send, Shift+Enter for newline)`));
   const sendToParent = useStore((s) => s.subagentSendToParent);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
@@ -2934,27 +2959,29 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
   useLayoutEffect(() => {
     const el = textRef.current;
     if (!el) return;
-
-    // Ignore the button-alignment minimum while measuring. Otherwise 100%
-    // retains the previous row height and a cleared draft cannot shrink.
-    el.style.minHeight = '0';
-    el.style.height = '0';
-    const style = getComputedStyle(el);
-    const maxHeight = Number.parseFloat(style.maxHeight);
-    const contentHeight = el.scrollHeight + Number.parseFloat(style.borderTopWidth) + Number.parseFloat(style.borderBottomWidth);
-    el.style.height = `${Math.min(contentHeight, maxHeight)}px`;
-    el.style.minHeight = '';
-    el.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
-    if (highlightRef.current) {
-      highlightRef.current.scrollTop = el.scrollTop;
-      highlightRef.current.scrollLeft = el.scrollLeft;
-    }
+    fitPromptTextarea(el, highlightRef.current);
     const pendingSelection = pendingSelectionRef.current;
     if (pendingSelection?.value === text && document.activeElement === el) {
       el.setSelectionRange(pendingSelection.start, pendingSelection.end);
       pendingSelectionRef.current = null;
     }
-  }, [text]);
+  }, [text, placeholder]);
+
+  // The fitted height depends on the wrap width (the placeholder counts too):
+  // measured while the pane is narrow or mid-layout, an empty composer would
+  // otherwise keep a multi-line height until the next keystroke.
+  useEffect(() => {
+    const el = textRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      fitPromptTextarea(el, highlightRef.current);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const upload = async (attachment: DraftAttachment) => {
     const controller = new AbortController();
@@ -3317,13 +3344,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
           <textarea
             ref={textRef}
             data-prompt-agent={sessionId}
-            placeholder={steersChild
-              ? (usesSoftKeyboard() ? `Steer the running subagent ${agentLabel}…  (use the button to steer)` : `Steer the running subagent ${agentLabel}…  (Enter to steer, Shift+Enter for newline)`)
-              : scheduledRateLimit
-              ? (usesSoftKeyboard() ? 'Message for the scheduled wake-up…  (use the button to schedule)' : 'Message for the scheduled wake-up…  (Enter to schedule, Shift+Enter for newline)')
-              : (usesSoftKeyboard()
-                ? (working ? 'Queue a follow-up…  (use the button to queue)' : `Prompt ${agentLabel}…  (use the button to send)`)
-                : (working ? 'Queue a follow-up…  (Enter to queue, Shift+Enter for newline)' : `Prompt ${agentLabel}…  (Enter to send, Shift+Enter for newline)`))}
+            placeholder={placeholder}
             value={text}
             onPaste={(e) => {
               const images = Array.from(e.clipboardData.files).filter((file) => file.type.startsWith('image/'));
