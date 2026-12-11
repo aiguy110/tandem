@@ -84,6 +84,8 @@ func (c *connection) handlePromptRequest(m clientMessage) {
 	}
 	if err != nil {
 		reply["error"] = err.Error()
+	} else if c.server.opts.OnUserPrompt != nil {
+		c.server.opts.OnUserPrompt(sess.ID)
 	}
 	if m.RequestID != "" {
 		encoded, _ := json.Marshal(reply)

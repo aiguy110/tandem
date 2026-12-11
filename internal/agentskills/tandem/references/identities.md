@@ -1,0 +1,131 @@
+# Standing identities
+
+An identity is a long-lived role: a charter, a memory, an inbox, and whatever
+wakes it. Sessions come and go; the identity persists. Its files live in git:
+`$TANDEM_HOME/home-base/identities/<slug>/` by default, or
+`<repo>/.tandem/identities/<slug>/` for a role scoped to one project.
+
+- `identity.md`: YAML frontmatter, then the charter (markdown).
+- `MEMORY.md`: durable notes, at most 12 KiB. Injected into each new session.
+- `notes/`: anything else.
+
+## Proposing one
+
+`identities_propose {slug, identityMd, memoryMd?, home?, promote?, proposalId?}`
+returns `{proposalId, status: "pending"}` at once. The draft appears in the
+user's approvals rail. You cannot approve it.
+
+- `slug`: lowercase letters, digits and hyphens, at most 48, stable.
+- `home`: omit for home-base; an absolute repository path for a project role.
+- `promote: true`: this session becomes the identity's first primary on approval.
+  It keeps its own transcript and context; it does not receive the charter.
+- `proposalId`: revise your own pending draft. Pass the complete new texts. The
+  card updates in place. Only the proposing session can revise, and only until
+  the user approves or denies it. When the user asks for changes, do this rather
+  than asking them to edit the draft in the card.
+
+Do not write the files yourself, and do not ask for approval through other tools.
+
+## identity.md
+
+```markdown
+---
+name: NAC migration shepherd
+card: Tracks the Heidelberg v8 to v10 migration and chases blockers.
+profile: claude-opus          # saved launch profile id or unique name; omit for the repo's most recent
+permissionMode: acceptEdits   # the harness's permission mode id; omit for the profile's
+workspaces: [/home/me/Projects/cloudnac, /home/me/Projects/nac-replica]
+defaultRepo: /home/me/Projects/cloudnac
+session: daily                # per-wake | daily | persistent (default)
+wake:
+  schedules:
+    - name: morning-sweep
+      cron: "0 9 * * 1-5"     # five-field cron, or "every 2h"
+      timezone: Europe/Berlin # optional; default is the daemon's local time
+      note: Sweep open migration blockers; update MEMORY.md.
+  triggers:
+    - name: cloudnac-blocked
+      match: {kind: session_requires_action, scope: "repo:/home/me/Projects/cloudnac"}
+      # no action: wakes this identity
+---
+# Charter
+
+What the role is for, what "done" looks like, what it must never do,
+and who to ask.
+```
+
+`quietHours` is accepted but not enforced yet.
+
+### session policy
+
+A wake is any inbox item (message, timer, schedule, trigger, intent, script
+report).
+
+- `persistent`: one primary forever; the user rotates it from the Identities panel.
+- `daily`: a fresh primary at the first wake after local midnight.
+- `per-wake`: a fresh primary per wake (a wake arriving while it is busy goes to
+  the current primary).
+
+Before rotating, the old primary gets one turn to save notes with the memory
+tools.
+
+### wake
+
+`wake` declares what wakes the identity. It goes live only when a human approves
+the proposal, creates or registers the identity, saves `identity.md` in the UI,
+or reverts it. Editing the file on disk does nothing until then.
+
+**schedules**: at most 20. Each `{name, cron, timezone?, note}`.
+
+- `name`: lowercase slug, unique.
+- `cron`: five-field cron (`0 9 * * 1-5`) or `every <duration>` (`every 30m`).
+  Runs must be at least 5 minutes apart.
+- A due schedule puts a `timer_fired` item in the inbox whose prompt names the
+  schedule and its note. Runs missed while the daemon was down collapse into
+  one. A paused identity's schedules hold.
+
+**triggers**: at most 20. Each is a trigger spec as in `triggers_propose`
+(`{name, match, action?, debounceSec?, maxPerHour?}`). An omitted action is
+`wake_identity` on this identity. Declared triggers keep their status and
+history across saves, can be paused in the UI, and are removed by deleting them
+from the file.
+
+A schedule is for "every morning look at X". Use a trigger for "when X happens
+inside Tandem". For changes outside Tandem (Jira, GitHub, CI), see
+[automation](automation.md).
+
+## Event kinds for `match`
+
+| kind | fields |
+|---|---|
+| `session_idle` | `sessionId`, `sessionName`, `repo`, `identity` |
+| `session_requires_action` | `sessionId`, `sessionName`, `repo`, `identity`, `title` |
+| `turn_ended` | `sessionId`, `sessionName`, `repo`, `identity`, `stopReason` |
+| `message_received` | `to`, `from`, `messageKind`, `threadId` |
+| `script_reported` | `repo`, `script`, `outcome`, `wake` |
+| `timer_fired` | `identity`, `timerId` |
+
+`fields` match exactly. `keywords` is a list of groups: any group matches when
+all of its terms appear as whole words. `scope` is `own` (the default for an
+identity: events about itself and its sessions), `any`, `session:<id>`,
+`identity:<slug>` or `repo:<abs path>`. `script_reported.outcome` is one of
+`succeeded_quiet`, `succeeded_wake_requested`, `failed`, `runner_failed`.
+
+A trigger fires at most 6 times an hour by default; past that it is escalated to
+the user. Matches inside the debounce window (30 s) coalesce into one wake.
+
+## While running as an identity
+
+- **Memory.** Never edit `MEMORY.md` in your worktree. Use `memory_add`,
+  `memory_patch` and `memory_remove`; each is a commit with your reason. A write
+  that would exceed 12 KiB is rejected with the current contents: consolidate,
+  then retry. Your session sees the memory snapshot from when it started.
+- **Timers.** `timer_set {at | in, note}` for a one-off reminder (1 minute to
+  1 year, at most 50). `timer_list` also shows the declared schedules.
+- **Standing intents.** `intent_create {description, match, action, cooldown?,
+  maxFires?, expiresIn?}`. `inject` adds a short note to your next prompt;
+  `wake` starts a turn.
+- **More triggers.** `triggers_propose` adds a trigger outside `identity.md`;
+  the user approves it separately.
+- **Nothing to do?** If a wake needs no action, reply exactly `NO_REPLY`. The
+  turn is then quiet: no notification, no unread marker.

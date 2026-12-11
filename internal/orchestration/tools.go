@@ -123,7 +123,11 @@ func (s *Service) tool(op string, req toolRequest) (any, error) {
 		return s.setTimer(req, owner)
 	case identitymcp.ToolTimerList:
 		timers, err := s.timerViews(owner)
-		return map[string]any{"timers": timers}, err
+		if err != nil {
+			return nil, err
+		}
+		schedules, err := s.scheduleViews(owner)
+		return map[string]any{"timers": timers, "schedules": schedules}, err
 	case identitymcp.ToolTimerCancel:
 		if err := s.cancelTimer(req.ID, owner, req.SessionID); err != nil {
 			return nil, err

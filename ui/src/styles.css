@@ -1452,6 +1452,10 @@ body.dock-resizing .app { transition: none; }
 .orch-acts { display: flex; flex: none; gap: 6px; }
 .orch-acts .danger { border-color: var(--err); background: var(--err-soft); color: var(--err); }
 .orch-count { margin-left: 4px; color: var(--text-faint); font-size: var(--fs-xs); }
+.orch-group { padding: 10px 16px 4px; border-bottom: 1px solid var(--border); color: var(--text-faint); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .04em; }
+.automation-runs { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; padding-left: 8px; border-left: 2px solid var(--border); }
+.automation-run { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--text-faint); font-size: var(--fs-xs); }
+.automation-run-reason { overflow: hidden; color: var(--text-dim); text-overflow: ellipsis; white-space: nowrap; }
 .orch-link { padding: 0; border: 0; background: transparent; color: var(--agent); font-size: inherit; cursor: pointer; }
 .automation-state.orch-state-active, .automation-state.orch-state-armed { background: var(--ok-soft); color: var(--ok); }
 .automation-state.orch-state-proposed, .automation-state.orch-state-fired { background: var(--warn-soft); color: var(--warn); }

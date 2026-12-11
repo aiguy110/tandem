@@ -1,47 +1,74 @@
 import { useMemo, useState } from 'react';
 import { useStore } from '../store';
-import type { AutomationRun } from '../wire';
+import type { AutomationJob, AutomationRun } from '../wire';
+
+const RECENT_RUNS = 5;
 
 const formatTime = (timestamp?: number): string => {
-  if (!timestamp) return 'Never run';
+  if (!timestamp) return '';
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(new Date(timestamp));
 };
 
+const relativeMs = (timestamp: number, now = Date.now()): string => {
+  const delta = Math.round((timestamp - now) / 1000);
+  const seconds = Math.abs(delta);
+  if (seconds < 60) return delta > 0 ? 'in <1m' : 'just now';
+  const span = seconds < 3_600 ? `${Math.floor(seconds / 60)}m`
+    : seconds < 86_400 ? `${Math.floor(seconds / 3_600)}h`
+      : `${Math.floor(seconds / 86_400)}d`;
+  return delta > 0 ? `in ${span}` : `${span} ago`;
+};
+
 const lastTimestamp = (run: AutomationRun): number => run.completedAt ?? run.startedAt;
+
+// The repository a job belongs to, from its git-dir identity (`/x/repo/.git`).
+const repositoryName = (repositoryId: string): string => {
+  const parts = repositoryId.replace(/\/+$/, '').split('/');
+  if (parts.at(-1) === '.git') parts.pop();
+  return parts.at(-1) || repositoryId;
+};
+
+const IDENTITY_WAKE = 'identity:';
+
+// The identity a job's wake target names, or '' for a profile session/none.
+export const jobWakeIdentity = (job: AutomationJob): string =>
+  job.defaultAgentProfile.startsWith(IDENTITY_WAKE) ? job.defaultAgentProfile.slice(IDENTITY_WAKE.length) : '';
+
+// What a report requesting a wake (or a failed run) does for this job.
+function wakeSummary(job: AutomationJob): { text: string; title: string } {
+  const slug = jobWakeIdentity(job);
+  if (slug) return { text: `wakes identity ${slug}`, title: `Failed runs and wake reports go to ${slug}'s inbox` };
+  if (!job.defaultAgentProfile) return { text: 'no default wake', title: 'Only a report naming an agent profile wakes anyone' };
+  const held = job.wakeSuppression === 'while_active' ? 'while its last wake session is working' : 'while its last wake session is open';
+  return { text: `wakes ${job.defaultAgentProfile}`, title: `Spawns a ${job.defaultAgentProfile} session; scheduled runs are skipped ${held}` };
+}
+
+// The most recent runs of each job, newest first.
+function useRunsByJob(): Map<string, AutomationRun[]> {
+  const runs = useStore((s) => s.automationRuns);
+  return useMemo(() => {
+    const byJob = new Map<string, AutomationRun[]>();
+    for (const run of runs) {
+      if (!run.jobId) continue;
+      const list = byJob.get(run.jobId) ?? [];
+      list.push(run);
+      byJob.set(run.jobId, list);
+    }
+    for (const list of byJob.values()) list.sort((a, b) => lastTimestamp(b) - lastTimestamp(a));
+    return byJob;
+  }, [runs]);
+}
 
 export function AutomationModal() {
   const setModal = useStore((s) => s.setModal);
   const jobs = useStore((s) => s.automationJobs);
-  const runs = useStore((s) => s.automationRuns);
   const loading = useStore((s) => s.automationLoading);
   const error = useStore((s) => s.automationError);
   const refresh = useStore((s) => s.refreshAutomation);
-  const setEnabled = useStore((s) => s.setAutomationEnabled);
-  const [changing, setChanging] = useState<string | null>(null);
-
-  const latestRuns = useMemo(() => {
-    const latest = new Map<string, AutomationRun>();
-    for (const run of runs) {
-      if (!run.jobId) continue;
-      const current = latest.get(run.jobId);
-      if (!current || lastTimestamp(run) > lastTimestamp(current)) latest.set(run.jobId, run);
-    }
-    return latest;
-  }, [runs]);
-
-  const toggle = async (id: string, enabled: boolean) => {
-    setChanging(id);
-    try {
-      await setEnabled(id, enabled);
-    } catch {
-      // The correlated response is rendered through automationError.
-    } finally {
-      setChanging(null);
-    }
-  };
+  const runsByJob = useRunsByJob();
 
   return (
     <div className="modal-scrim" onMouseDown={(event) => event.target === event.currentTarget && setModal('none')}>
@@ -49,47 +76,83 @@ export function AutomationModal() {
         <div className="automation-header">
           <div>
             <div className="primary" id="automation-title">Automation</div>
-            <div className="sub">Registered repository schedules and their latest runs</div>
+            <div className="sub">Scheduled scripts, what they wake, and their recent runs</div>
           </div>
           <button type="button" className="automation-close" onClick={() => setModal('none')} aria-label="Close automation">×</button>
         </div>
         <div className="rows automation-rows">
           {loading && jobs.length === 0 && <div className="empty">Loading automation…</div>}
           {!loading && !error && jobs.length === 0 && <div className="empty">No scheduled scripts are registered.</div>}
-          {jobs.map((job) => {
-            const run = latestRuns.get(job.id);
-            return (
-              <div className="automation-row" key={job.id}>
-                <div className="automation-main">
-                  <div className="automation-title-line">
-                    <span className="primary">{job.name || job.scriptPath.split('/').pop()}</span>
-                    <span className={`automation-state ${job.enabled ? 'enabled' : 'paused'}`}>{job.enabled ? 'enabled' : 'paused'}</span>
-                  </div>
-                  <div className="automation-path" title={job.scriptPath}>{job.scriptPath}</div>
-                  <div className="automation-details">
-                    <span>{job.cron}</span>
-                    {job.timezone && <span>{job.timezone}</span>}
-                    <span>{run ? formatTime(lastTimestamp(run)) : 'Never run'}</span>
-                    {run && <span className={`automation-outcome outcome-${run.outcome}`}>{run.outcome.replaceAll('_', ' ')}</span>}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="automation-toggle"
-                  disabled={changing === job.id}
-                  onClick={() => void toggle(job.id, !job.enabled)}
-                >
-                  {changing === job.id ? '…' : job.enabled ? 'Pause' : 'Resume'}
-                </button>
-              </div>
-            );
-          })}
+          {jobs.map((job) => <ScriptJobRow key={job.id} job={job} runs={runsByJob.get(job.id) ?? []} />)}
         </div>
         {error && <div className="modal-err">{error}</div>}
         <div className="foot automation-foot">
           <span>{jobs.length} {jobs.length === 1 ? 'job' : 'jobs'}</span>
           <button type="button" disabled={loading} onClick={() => void refresh().catch(() => undefined)}>Refresh</button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// Scheduled scripts as rows, for the orchestration modal's schedules tab.
+export function ScriptJobRows({ jobs }: { jobs: AutomationJob[] }) {
+  const runsByJob = useRunsByJob();
+  return <>{jobs.map((job) => <ScriptJobRow key={job.id} job={job} runs={runsByJob.get(job.id) ?? []} />)}</>;
+}
+
+function ScriptJobRow({ job, runs }: { job: AutomationJob; runs: AutomationRun[] }) {
+  const setEnabled = useStore((s) => s.setAutomationEnabled);
+  const [changing, setChanging] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const last = runs[0];
+  const wake = wakeSummary(job);
+
+  const toggle = async () => {
+    setChanging(true);
+    try {
+      await setEnabled(job.id, !job.enabled);
+    } catch {
+      // The correlated response is rendered through automationError.
+    } finally {
+      setChanging(false);
+    }
+  };
+
+  return (
+    <div className="automation-row orch-row">
+      <div className="automation-main">
+        <div className="automation-title-line">
+          <span className="primary">{job.name || job.scriptPath.split('/').pop()}</span>
+          <span className={`automation-state ${job.enabled ? 'enabled' : 'paused'}`}>{job.enabled ? 'enabled' : 'paused'}</span>
+          <span className="orch-owner" title={job.repositoryId}>{repositoryName(job.repositoryId)}</span>
+        </div>
+        <div className="automation-path" title={job.scriptPath}>{job.scriptPath}</div>
+        <div className="automation-details">
+          <span title="@tandem schedule">{job.cron}{job.timezone ? ` (${job.timezone})` : ''}</span>
+          {job.nextAt ? <span title={formatTime(job.nextAt)}>next {relativeMs(job.nextAt)}</span> : null}
+          <span title={wake.title}>{wake.text}</span>
+          {last
+            ? <span title={formatTime(lastTimestamp(last))}>last {relativeMs(lastTimestamp(last))}</span>
+            : <span>never run</span>}
+          {last && <span className={`automation-outcome outcome-${last.outcome}`}>{last.outcome.replaceAll('_', ' ')}</span>}
+        </div>
+        {expanded && <div className="automation-runs">
+          {runs.length === 0 && <div className="automation-run">No recorded runs.</div>}
+          {runs.slice(0, RECENT_RUNS).map((run) => <div className="automation-run" key={run.id}>
+            <span className={`automation-outcome outcome-${run.outcome}`}>{run.outcome.replaceAll('_', ' ')}</span>
+            <span title={formatTime(lastTimestamp(run))}>{relativeMs(lastTimestamp(run))}</span>
+            <span>{run.trigger}</span>
+            {run.exitCode !== undefined && run.exitCode !== null && <span>exit {run.exitCode}</span>}
+            {(run.error || run.reason) && <span className="automation-run-reason" title={run.error || run.reason}>{run.error || run.reason}</span>}
+          </div>)}
+        </div>}
+      </div>
+      <div className="orch-acts">
+        <button type="button" className="automation-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? 'Hide runs' : 'Runs'}</button>
+        <button type="button" className="automation-toggle" disabled={changing} onClick={() => void toggle()}>
+          {changing ? '…' : job.enabled ? 'Pause' : 'Resume'}
+        </button>
       </div>
     </div>
   );

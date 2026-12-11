@@ -237,6 +237,14 @@ func (s *Service) tick() time.Time {
 	for _, t := range timers {
 		s.fireTimer(t, now)
 	}
+	schedules, err := s.opts.Store.DueOrchestrationSchedules(ms)
+	if err != nil {
+		slog.Error("orchestration schedule scan failed", "error", err)
+		soonest(ms + retryDelay.Milliseconds())
+	}
+	for _, sc := range schedules {
+		s.fireSchedule(sc, now)
+	}
 	windows, err := s.opts.Store.OrchestrationPendingWindows()
 	if err != nil {
 		slog.Error("orchestration trigger window scan failed", "error", err)
@@ -252,6 +260,9 @@ func (s *Service) tick() time.Time {
 		soonest(due)
 	}
 	if at, err := s.opts.Store.NextOrchestrationTimerAt(); err == nil {
+		soonest(at)
+	}
+	if at, err := s.opts.Store.NextOrchestrationScheduleAt(); err == nil {
 		soonest(at)
 	}
 	if at, err := s.opts.Store.NextOrchestrationIntentChange(); err == nil {

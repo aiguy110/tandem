@@ -71,7 +71,7 @@ func (c *connection) handleOrchestration(m clientMessage) {
 }
 
 func orchestrationEnvelope(s orchestration.Snapshot) map[string]any {
-	return map[string]any{"t": "orchestration", "triggers": s.Triggers, "timers": s.Timers, "intents": s.Intents}
+	return map[string]any{"t": "orchestration", "triggers": s.Triggers, "timers": s.Timers, "intents": s.Intents, "schedules": s.Schedules}
 }
 
 // BroadcastOrchestration sends the current triggers, timers and intents to

@@ -17,6 +17,9 @@ type ProposalRequest struct {
 	IdentityMd string `json:"identityMd"`
 	MemoryMd   string `json:"memoryMd"`
 	Promote    bool   `json:"promote"`
+	// ProposalID, when set, revises that pending proposal of the caller's
+	// instead of creating a new one.
+	ProposalID string `json:"proposalId"`
 }
 
 type ProposalResult struct {
@@ -65,6 +68,18 @@ func (s *Service) Propose(ctx context.Context, sessionID string, req ProposalReq
 	}
 	if row != nil {
 		return ProposalResult{}, fmt.Errorf("identity %q is already registered", req.Slug)
+	}
+	if req.ProposalID != "" {
+		ok, err := s.opts.Store.ReviseIdentityProposal(store.IdentityProposal{ID: req.ProposalID, ProposerSession: sessionID, Promote: req.Promote, Slug: req.Slug, Home: req.Home, IdentityMd: req.IdentityMd, MemoryMd: req.MemoryMd})
+		if err != nil {
+			return ProposalResult{}, err
+		}
+		if !ok {
+			return ProposalResult{}, errors.New("no pending proposal with that id was made by this session; it may already be resolved")
+		}
+		slog.Info("identity proposal revised", "identity", req.Slug, "proposal_id", req.ProposalID, "session_id", sessionID)
+		defer s.changed()
+		return ProposalResult{ProposalID: req.ProposalID, Status: "pending"}, s.audit(req.Slug, sessionID, "revise", req.ProposalID)
 	}
 	id := rand.Text()
 	if err := s.opts.Store.AddIdentityProposal(store.IdentityProposal{ID: id, ProposerSession: sessionID, Promote: req.Promote, Slug: req.Slug, Home: req.Home, IdentityMd: req.IdentityMd, MemoryMd: req.MemoryMd, Status: "pending"}); err != nil {
@@ -132,10 +147,10 @@ func (s *Service) Resolve(ctx context.Context, id string, approve bool, identity
 		s.sessionClosed(p.ProposerSession)
 	}
 	slog.Info("identity proposal approved", "identity", p.Slug, "proposal_id", p.ID, "session_id", p.ProposerSession, "promote", p.Promote)
-	return nil
+	return s.applyWake(p.Slug, p.IdentityMd)
 }
 
-const promotePrompt = `The user asked to make this session a standing Tandem identity. Draft a role that can continue this work in fresh sessions. Use the tandem-identities MCP tool identities_propose with promote: true, a short stable slug, complete identityMd text (YAML frontmatter enclosed in --- lines followed by the charter), and memoryMd containing only durable context and what future sessions need to know. Omit home to keep it in home-base, or pass an absolute repository path for a project-specific role. The human will review and may edit the files before approving. Do not write the files directly or request approval with other tools.`
+const promotePrompt = `The user asked to make this session a standing Tandem identity. Read the tandem skill (~/.agents/skills/tandem) first if you have not. Draft a role that can continue this work in fresh sessions. Use the tandem-identities MCP tool identities_propose with promote: true, a short stable slug, complete identityMd text (YAML frontmatter enclosed in --- lines followed by the charter), and memoryMd containing only durable context and what future sessions need to know. If the role should wake on a schedule or on events, declare them in the frontmatter's wake: block; they go live on approval. Omit home to keep it in home-base, or pass an absolute repository path for a project-specific role. The human reviews the draft in the approvals rail; when they ask for changes, call identities_propose again with the returned proposalId instead of asking them to edit it. Do not write the files directly or request approval with other tools.`
 
 func (s *Service) Promote(ctx context.Context, sessionID string) error {
 	agent := s.opts.Sessions.Get(sessionID)

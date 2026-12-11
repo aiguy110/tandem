@@ -16,19 +16,28 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
 func TestManifestRoundTrip(t *testing.T) {
-	raw := "---\nname: Release lead\ncard: Ships safely\nprofile: release\npermissionMode: ask\nworkspaces: [~/src/x, /external/y]\ndefaultRepo: ~/src/x\nsession: daily\nquietHours: '22:00-06:00'\nwake: {messages: true}\n---\n\n# Charter\n\nUse the release checklist.\n"
+	raw := "---\nname: Release lead\ncard: Ships safely\nprofile: release\npermissionMode: ask\nworkspaces: [~/src/x, /external/y]\ndefaultRepo: ~/src/x\nsession: daily\nquietHours: '22:00-06:00'\n" +
+		"wake:\n  schedules:\n    - {name: morning, cron: '0 9 * * 1-5', timezone: UTC, note: Check the release board}\n  triggers:\n    - {name: CI failed, match: {kind: script_reported, fields: {outcome: failure}}}\n" +
+		"---\n\n# Charter\n\nUse the release checklist.\n"
 	m, err := Parse("release", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.QuietHours != "22:00-06:00" || m.PermissionMode != "ask" || m.Wake["messages"] != true || m.Charter != "\n# Charter\n\nUse the release checklist.\n" {
+	if m.QuietHours != "22:00-06:00" || m.PermissionMode != "ask" || m.Charter != "\n# Charter\n\nUse the release checklist.\n" {
 		t.Fatalf("manifest = %#v", m)
+	}
+	if len(m.WakeSpec.Schedules) != 1 || m.WakeSpec.Schedules[0].Cron != "0 9 * * 1-5" || len(m.WakeSpec.Triggers) != 1 {
+		t.Fatalf("wake = %#v", m.WakeSpec)
+	}
+	if a := m.WakeSpec.Triggers[0].Action; a.Type != "wake_identity" || a.Slug != "release" {
+		t.Fatalf("declared trigger without an action should wake its identity, got %#v", a)
 	}
 	text, err := Render(m)
 	if err != nil {
@@ -38,7 +47,11 @@ func TestManifestRoundTrip(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(m, again) {
 		t.Fatalf("round trip = %#v, %v", again, err)
 	}
-	for _, bad := range []string{"---\nunknownField: typo\n---\n", "---\nsession: weekly\n---\n", "name: no frontmatter\n"} {
+	for _, bad := range []string{"---\nunknownField: typo\n---\n", "---\nsession: weekly\n---\n", "name: no frontmatter\n",
+		"---\nwake: {messages: true}\n---\n",
+		"---\nwake: {schedules: [{name: spam, cron: '* * * * *', note: x}]}\n---\n",
+		"---\nwake: {schedules: [{name: a, cron: 'every 1h', note: x}, {name: a, cron: 'every 2h', note: y}]}\n---\n",
+		"---\nwake: {triggers: [{name: t, match: {kind: nonsense}}]}\n---\n"} {
 		if _, err := Parse("release", bad); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
@@ -430,6 +443,57 @@ func TestApprovePromoteAttachesSessionAndUsesEditedDraft(t *testing.T) {
 	}
 	if row, err := svc.opts.Store.Identity("release"); err != nil || row.PrimarySession != "" {
 		t.Fatalf("closed primary = %+v, %v", row, err)
+	}
+}
+
+func TestProposerRevisesPendingDraftAndApprovalAppliesWake(t *testing.T) {
+	svc, fs := testService(t)
+	applied := map[string]orchestration.Wake{}
+	svc.opts.ApplyWake = func(slug string, w orchestration.Wake) error { applied[slug] = w; return nil }
+	proposer, err := fs.open("proposer", agentadapter.Spec{Agent: "claude"}, newAdapter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := fs.open("other", agentadapter.Spec{Agent: "claude"}, newAdapter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{Slug: "nac", IdentityMd: "---\nname: Draft\n---\nDraft charter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revised := "---\nname: NAC shepherd\nwake:\n  schedules:\n    - {name: sweep, cron: '0 9 * * 1-5', note: Sweep blocker tickets}\n---\nRevised charter"
+	if _, err := svc.Propose(t.Context(), other.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "nac", IdentityMd: revised}); err == nil {
+		t.Fatal("another session revised the proposal")
+	}
+	if _, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "nac", IdentityMd: "---\nwake: {schedules: [{name: x, cron: '* * * * *', note: y}]}\n---\n"}); err == nil {
+		t.Fatal("a revision with an invalid wake was accepted")
+	}
+	again, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "nac", IdentityMd: revised, MemoryMd: "fact\n"})
+	if err != nil || again.ProposalID != p.ProposalID {
+		t.Fatalf("revision = %+v, %v", again, err)
+	}
+	pending, err := svc.proposals()
+	if err != nil || len(pending) != 1 || pending[0].IdentityMd != revised || pending[0].MemoryMd != "fact\n" {
+		t.Fatalf("pending after revision = %+v, %v", pending, err)
+	}
+	if len(applied) != 0 {
+		t.Fatal("a pending proposal's wake went live")
+	}
+	if err := svc.Resolve(t.Context(), p.ProposalID, true, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w := applied["nac"]; len(w.Schedules) != 1 || w.Schedules[0].Name != "sweep" {
+		t.Fatalf("approval applied wake %+v", applied)
+	}
+	if _, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{ProposalID: p.ProposalID, Slug: "other", IdentityMd: revised}); err == nil {
+		t.Fatal("revised a resolved proposal")
+	}
+	if err := svc.Action(t.Context(), "nac", "archive"); err != nil {
+		t.Fatal(err)
+	}
+	if w := applied["nac"]; len(w.Schedules)+len(w.Triggers) != 0 {
+		t.Fatalf("archive left wake %+v", w)
 	}
 }
 

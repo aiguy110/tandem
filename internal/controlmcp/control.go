@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiguy110/tandem/internal/attention"
 )
 
 const (
@@ -23,6 +25,7 @@ const (
 	SecretFileRequestTool = "secret_file_request"
 	SecretFileReadTool    = "secret_file_read"
 	SecretFileWriteTool   = "secret_file_write"
+	AttentionTool         = "request_attention"
 )
 
 type Config struct {
@@ -116,7 +119,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 	case "ping":
 		s.result(req.ID, map[string]any{})
 	case "tools/list":
-		tools := []any{secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
+		tools := []any{attentionDeclaration(), secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
 		if s.cfg.BrowserEnabled {
 			tools = append([]any{toolDeclaration()}, tools...)
 		}
@@ -157,6 +160,21 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				return
 			}
 			s.result(req.ID, toolText("The human took the wheel, completed the step, and handed control back. You may continue."))
+		case AttentionTool:
+			var args struct {
+				Title   string `json:"title"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(p.Arguments, &args) != nil || strings.TrimSpace(args.Title) == "" {
+				s.rpcError(req.ID, -32602, "request_attention needs a title")
+				return
+			}
+			var result map[string]any
+			if err := s.daemonJSON(ctx, http.MethodPost, attention.Path, "", attention.Request{SessionID: s.cfg.SessionID, Title: args.Title, Message: args.Message}, &result); err != nil {
+				s.rpcError(req.ID, -32603, err.Error())
+				return
+			}
+			s.result(req.ID, toolText("The user was notified with a card linking to this session. Do not wait for a reply here: continue any work that does not depend on them, or end your turn. Their next prompt to this session clears the card; calling request_attention again replaces it."))
 		case SecretRequestTool:
 			var args secretRequestArgs
 			if json.Unmarshal(p.Arguments, &args) != nil {
@@ -243,6 +261,20 @@ func toolDeclaration() map[string]any {
 	}
 }
 
+func attentionDeclaration() map[string]any {
+	return map[string]any{
+		"name": AttentionTool,
+		"description": "Raise a notification card asking the user to come to this session, then return immediately (it does not wait for them). " +
+			"Use it only when you are blocked on something only the human can do or decide: expired credentials or an SSO login (e.g. `aws sso login`), " +
+			"a decision or approval that is theirs to make, or a physical action. Do not use it for routine progress, end-of-turn summaries, " +
+			"or questions you can answer yourself. One card per session: a second call replaces the first, and the user's next prompt clears it.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"title":   map[string]any{"type": "string", "maxLength": 80, "description": "What you need, at most 80 characters, e.g. \"AWS SSO token expired\"."},
+			"message": map[string]any{"type": "string", "maxLength": 200, "description": "Optional detail, at most two sentences (200 characters), e.g. which command to run."},
+		}, "required": []string{"title"}},
+	}
+}
+
 func secretRequestDeclaration() map[string]any {
 	return map[string]any{
 		"name":        SecretRequestTool,
@@ -314,7 +346,7 @@ func (s *server) requestSecret(ctx context.Context, args secretRequestArgs) (str
 	var registered struct {
 		RequestID string `json:"requestId"`
 	}
-	if err := s.secretJSON(ctx, http.MethodPost, "/internal/secrets/request", "", map[string]string{
+	if err := s.daemonJSON(ctx, http.MethodPost, "/internal/secrets/request", "", map[string]string{
 		"sessionId": s.cfg.SessionID, "service": args.Service, "reason": args.Reason, "origin": args.Origin, "headerName": args.HeaderName, "prefix": args.Prefix,
 	}, &registered); err != nil {
 		return "", err
@@ -334,7 +366,7 @@ func (s *server) requestSecret(ctx context.Context, args secretRequestArgs) (str
 				GrantID      string `json:"grantId"`
 			}
 			query := "?sessionId=" + url.QueryEscape(s.cfg.SessionID) + "&requestId=" + url.QueryEscape(registered.RequestID)
-			if err := s.secretJSON(ctx, http.MethodGet, "/internal/secrets/status", query, nil, &status); err != nil {
+			if err := s.daemonJSON(ctx, http.MethodGet, "/internal/secrets/status", query, nil, &status); err != nil {
 				continue
 			}
 			if status.Done {
@@ -351,7 +383,7 @@ func (s *server) requestFileSecret(ctx context.Context, args secretFileRequestAr
 	var registered struct {
 		RequestID string `json:"requestId"`
 	}
-	if err := s.secretJSON(ctx, http.MethodPost, "/internal/secrets/request", "", map[string]string{
+	if err := s.daemonJSON(ctx, http.MethodPost, "/internal/secrets/request", "", map[string]string{
 		"sessionId": s.cfg.SessionID, "service": args.Service, "reason": args.Reason, "usage": "file", "path": args.Path,
 	}, &registered); err != nil {
 		return "", err
@@ -375,7 +407,7 @@ func (s *server) waitForSecret(ctx context.Context, requestID string) (string, e
 				GrantID      string `json:"grantId"`
 			}
 			query := "?sessionId=" + url.QueryEscape(s.cfg.SessionID) + "&requestId=" + url.QueryEscape(requestID)
-			if err := s.secretJSON(ctx, http.MethodGet, "/internal/secrets/status", query, nil, &status); err != nil {
+			if err := s.daemonJSON(ctx, http.MethodGet, "/internal/secrets/status", query, nil, &status); err != nil {
 				continue
 			}
 			if status.Done {
@@ -390,21 +422,21 @@ func (s *server) waitForSecret(ctx context.Context, requestID string) (string, e
 
 func (s *server) secretFileRead(ctx context.Context, args secretFileReadArgs) (map[string]any, error) {
 	var result map[string]any
-	err := s.secretJSON(ctx, http.MethodPost, "/internal/secrets/file/read", "", map[string]string{"sessionId": s.cfg.SessionID, "path": args.Path}, &result)
+	err := s.daemonJSON(ctx, http.MethodPost, "/internal/secrets/file/read", "", map[string]string{"sessionId": s.cfg.SessionID, "path": args.Path}, &result)
 	return result, err
 }
 func (s *server) secretFileWrite(ctx context.Context, args secretFileWriteArgs) error {
 	var result map[string]any
-	return s.secretJSON(ctx, http.MethodPost, "/internal/secrets/file/write", "", map[string]string{"sessionId": s.cfg.SessionID, "path": args.Path, "revision": args.Revision, "content": args.Content}, &result)
+	return s.daemonJSON(ctx, http.MethodPost, "/internal/secrets/file/write", "", map[string]string{"sessionId": s.cfg.SessionID, "path": args.Path, "revision": args.Revision, "content": args.Content}, &result)
 }
 
 func (s *server) secretHTTP(ctx context.Context, args secretHTTPArgs) (map[string]any, error) {
 	var result map[string]any
-	err := s.secretJSON(ctx, http.MethodPost, "/internal/secrets/proxy", "", map[string]any{"sessionId": s.cfg.SessionID, "grantId": args.GrantID, "method": args.Method, "url": args.URL, "headers": args.Headers, "body": args.Body}, &result)
+	err := s.daemonJSON(ctx, http.MethodPost, "/internal/secrets/proxy", "", map[string]any{"sessionId": s.cfg.SessionID, "grantId": args.GrantID, "method": args.Method, "url": args.URL, "headers": args.Headers, "body": args.Body}, &result)
 	return result, err
 }
 
-func (s *server) secretJSON(ctx context.Context, method, path, query string, body any, out any) error {
+func (s *server) daemonJSON(ctx context.Context, method, path, query string, body any, out any) error {
 	if s.cfg.ControlURL == "" {
 		return errors.New("TANDEM_CONTROL_URL not set")
 	}

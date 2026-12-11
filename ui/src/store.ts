@@ -48,6 +48,7 @@ import type {
   IdentityProposal,
   IdentityView,
   IntentView,
+  ScheduleView,
   TimerView,
   TriggerActionVerb,
   TriggerSpec,
@@ -363,15 +364,16 @@ export interface DraftAttachment {
 export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
   | 'identity-new' | 'identity-files' | 'identity-history' | 'identity-proposal' | 'orchestration' | 'trigger-proposal';
 
-// This daemon's triggers, timers, and standing intents (docs/orchestration.md,
-// "Step 3 design"), as last listed or broadcast. Local host only.
+// This daemon's triggers, timers, standing intents, and identity.md schedules
+// (docs/orchestration.md, "Step 3 design"), as last listed or broadcast. Local host only.
 export interface OrchestrationState {
   triggers: TriggerView[];
   timers: TimerView[];
   intents: IntentView[];
+  schedules: ScheduleView[];
 }
 
-export type OrchestrationTab = 'triggers' | 'timers' | 'intents';
+export type OrchestrationTab = 'triggers' | 'schedules' | 'timers' | 'intents';
 
 // What the orchestration modal shows: a tab, optionally filtered to one identity.
 export interface OrchestrationView {
@@ -1463,7 +1465,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       }
       case 'orchestration': {
         if (msg.corrId) pendingOrchestrationLists.delete(msg.corrId);
-        set({ orchestration: { triggers: msg.triggers ?? [], timers: msg.timers ?? [], intents: msg.intents ?? [] }, orchestrationError: null });
+        set({ orchestration: { triggers: msg.triggers ?? [], timers: msg.timers ?? [], intents: msg.intents ?? [], schedules: msg.schedules ?? [] }, orchestrationError: null });
         return;
       }
       case 'identity_files': {
@@ -2223,6 +2225,8 @@ export const useStore = create<StoreState>((set, get, api) => {
     },
     openOrchestration: (view) => {
       get().refreshOrchestration();
+      // The schedules tab also lists scheduled scripts.
+      void get().refreshAutomation().catch(() => undefined);
       set({ modal: 'orchestration', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, identityTarget: null, triggerProposalId: null, orchestrationView: { tab: view?.tab ?? 'triggers', ...(view?.identity ? { identity: view.identity } : {}) } });
     },
     openTriggerProposal: (id) => {

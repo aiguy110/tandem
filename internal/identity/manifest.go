@@ -1,18 +1,22 @@
 package identity
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/aiguy110/tandem/internal/identitymcp"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	MemoryLimit = 12288
+	MemoryLimit = identitymcp.MemoryLimit
 	persistent  = "persistent"
 	daily       = "daily"
 	perWake     = "per-wake"
@@ -28,16 +32,19 @@ func validateSlug(slug string) error {
 }
 
 type Manifest struct {
-	Name           string         `yaml:"name,omitempty"`
-	Card           string         `yaml:"card,omitempty"`
-	Profile        string         `yaml:"profile,omitempty"`
-	PermissionMode string         `yaml:"permissionMode,omitempty"`
-	Workspaces     []string       `yaml:"workspaces,omitempty"`
-	DefaultRepo    string         `yaml:"defaultRepo,omitempty"`
-	Session        string         `yaml:"session,omitempty"`
-	QuietHours     string         `yaml:"quietHours,omitempty"`
-	Wake           map[string]any `yaml:"wake,omitempty"`
-	Charter        string         `yaml:"-"`
+	Name           string   `yaml:"name,omitempty"`
+	Card           string   `yaml:"card,omitempty"`
+	Profile        string   `yaml:"profile,omitempty"`
+	PermissionMode string   `yaml:"permissionMode,omitempty"`
+	Workspaces     []string `yaml:"workspaces,omitempty"`
+	DefaultRepo    string   `yaml:"defaultRepo,omitempty"`
+	Session        string   `yaml:"session,omitempty"`
+	QuietHours     string   `yaml:"quietHours,omitempty"`
+	// Wake is the declared wake policy (schedules and triggers), kept raw so
+	// Render round-trips it; WakeSpec is its validated form.
+	Wake     map[string]any     `yaml:"wake,omitempty"`
+	WakeSpec orchestration.Wake `yaml:"-"`
+	Charter  string             `yaml:"-"`
 }
 
 func Parse(slug, text string) (Manifest, error) {
@@ -77,6 +84,15 @@ func Parse(slug, text string) (Manifest, error) {
 	}
 	if strings.ContainsAny(m.Card, "\r\n") {
 		return m, errors.New("identity card must be one line")
+	}
+	if m.Wake != nil {
+		raw, err := json.Marshal(m.Wake)
+		if err != nil {
+			return m, fmt.Errorf("identity.md wake: %w", err)
+		}
+		if m.WakeSpec, err = orchestration.ParseWake(slug, raw, time.Now()); err != nil {
+			return m, fmt.Errorf("identity.md wake: %w", err)
+		}
 	}
 	return m, nil
 }
