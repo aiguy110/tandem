@@ -1201,7 +1201,30 @@ function useLiveAudioAutoplay(sessionId: string, seq: number | null, revision: n
 // The pending-annotation review tray, rendered above PromptBar (visual
 // precedent: the queued-prompts tray in PromptBar below). Annotations are
 // daemon-owned; edits/removes just send the WS message and wait for the
-// `annotations` broadcast to update this list.
+// `annotations` broadcast to update this list. The tray collapses like the
+// task list and caps its height at a draggable fraction of the transcript
+// area (half by default) so a long review never covers the conversation.
+const ANNOTATION_TRAY_FRACTION_KEY = 'tandem.annotationTrayMaxFraction';
+const ANNOTATION_TRAY_DEFAULT_FRACTION = 0.5;
+const ANNOTATION_TRAY_MIN_FRACTION = 0.1;
+const ANNOTATION_TRAY_MAX_FRACTION = 0.9;
+const annotationTrayExpanded = new Map<string, boolean>();
+
+// Whole percents keep the stored value and the inline style readable.
+function clampTrayFraction(value: number) {
+  return Math.round(Math.min(ANNOTATION_TRAY_MAX_FRACTION, Math.max(ANNOTATION_TRAY_MIN_FRACTION, value)) * 100) / 100;
+}
+
+function loadTrayFraction() {
+  const saved = Number(localStorage.getItem(ANNOTATION_TRAY_FRACTION_KEY));
+  return saved > 0 ? clampTrayFraction(saved) : ANNOTATION_TRAY_DEFAULT_FRACTION;
+}
+
+function saveTrayFraction(value: number) {
+  if (value === ANNOTATION_TRAY_DEFAULT_FRACTION) localStorage.removeItem(ANNOTATION_TRAY_FRACTION_KEY);
+  else localStorage.setItem(ANNOTATION_TRAY_FRACTION_KEY, String(value));
+}
+
 function AnnotationTray({
   sessionId,
   annotations,
@@ -1219,6 +1242,45 @@ function AnnotationTray({
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
+  const [expanded, setExpanded] = useState(() => annotationTrayExpanded.get(sessionId) ?? true);
+  const [fraction, setFraction] = useState(loadTrayFraction);
+  const trayRef = useRef<HTMLDivElement>(null);
+
+  const toggle = () => {
+    annotationTrayExpanded.set(sessionId, !expanded);
+    setExpanded(!expanded);
+  };
+  const commitFraction = (value: number) => {
+    const next = clampTrayFraction(value);
+    setFraction(next);
+    saveTrayFraction(next);
+  };
+  // Dragging the top edge up grows the cap; measured against the transcript
+  // area (the tray's parent) so the cap tracks window resizes.
+  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    const tray = trayRef.current;
+    const area = tray?.parentElement?.getBoundingClientRect().height;
+    if (!tray || !area) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const startY = event.clientY;
+    const startHeight = tray.getBoundingClientRect().height;
+    let next = fraction;
+    const move = (e: PointerEvent) => {
+      next = clampTrayFraction((startHeight + startY - e.clientY) / area);
+      setFraction(next);
+    };
+    const end = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+      saveTrayFraction(next);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  };
 
   const startEdit = (a: Annotation) => {
     setEditingId(a.id);
@@ -1232,10 +1294,36 @@ function AnnotationTray({
   };
 
   return (
-    <div className="annotation-tray">
-      <div className="annotation-tray-header">
+    <div
+      ref={trayRef}
+      className={`annotation-tray${expanded ? ' open' : ''}`}
+      style={expanded ? { maxHeight: `${Math.round(fraction * 100)}%` } : undefined}
+    >
+      {expanded && (
+        <div
+          className="annotation-tray-resize"
+          role="separator"
+          aria-label="Resize annotations panel"
+          aria-orientation="horizontal"
+          aria-valuemin={ANNOTATION_TRAY_MIN_FRACTION * 100}
+          aria-valuemax={ANNOTATION_TRAY_MAX_FRACTION * 100}
+          aria-valuenow={Math.round(fraction * 100)}
+          tabIndex={0}
+          title="Drag to resize; double-click to reset"
+          onPointerDown={startResize}
+          onDoubleClick={() => commitFraction(ANNOTATION_TRAY_DEFAULT_FRACTION)}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+            event.preventDefault();
+            commitFraction(fraction + (event.key === 'ArrowUp' ? 0.05 : -0.05));
+          }}
+        />
+      )}
+      <button type="button" className="annotation-tray-header" aria-expanded={expanded} onClick={toggle}>
+        <span className="task-list-chevron" aria-hidden="true">›</span>
         <span>Annotations ({annotations.length})</span>
-      </div>
+      </button>
+      {expanded && <div className="annotation-tray-body">
       {annotations.map((a) => {
         const available = knownSeqs.has(a.seq);
         const editing = editingId === a.id;
@@ -1268,6 +1356,7 @@ function AnnotationTray({
           </div>
         );
       })}
+      </div>}
     </div>
   );
 }
@@ -1746,12 +1835,22 @@ function MessageAudio({ sessionId, seq, enabled, cachedAudio, renderingAudio }: 
 // Task list expansion per session, kept across focus switches (the pane
 // remounts the card for each session) for the lifetime of the page.
 const taskListExpanded = new Map<string, boolean>();
+// A finished task list the user dismissed, per session, keyed by the plan's
+// contents so a new or changed plan shows again.
+const taskListDismissed = new Map<string, string>();
 
 function TaskList({ item, sessionId }: { item: Extract<Item, { kind: 'plan' }>; sessionId: string }) {
   const [expanded, setExpanded] = useState(() => taskListExpanded.get(sessionId) ?? true);
+  const planKey = useMemo(() => JSON.stringify([item.entries, item.phases]), [item.entries, item.phases]);
+  const [dismissed, setDismissed] = useState(() => taskListDismissed.get(sessionId));
   const done = item.phases
     ? item.phases.reduce((count, phase) => count + closedTasks(phase), 0)
     : item.entries.filter((entry) => entry.status === 'done').length;
+  const total = item.phases
+    ? item.phases.reduce((count, phase) => count + phase.tasks.length, 0)
+    : item.entries.length;
+  if (dismissed === planKey) return null;
+  const finished = total > 0 && done === total;
   return (
     <details
       className="task-list card"
@@ -1766,6 +1865,22 @@ function TaskList({ item, sessionId }: { item: Extract<Item, { kind: 'plan' }>; 
         <span className="task-list-chevron" aria-hidden="true">›</span>
         <span className="title">Task list</span>
         <span className="task-list-progress">{done}/{item.entries.length}</span>
+        {finished && (
+          <button
+            type="button"
+            className="task-list-dismiss"
+            title="Hide the finished task list"
+            aria-label="Hide task list"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              taskListDismissed.set(sessionId, planKey);
+              setDismissed(planKey);
+            }}
+          >
+            ×
+          </button>
+        )}
       </summary>
       {item.phases ? (
         <div className="plan plan-phases">

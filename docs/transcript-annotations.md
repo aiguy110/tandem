@@ -181,6 +181,9 @@ free-text block.
   (reuse the `prompt-queue` visual pattern). Each chip shows quote snippet +
   comment, an edit affordance (→ `update_annotation`), and a remove button (→
   `delete_annotation`). Clicking the snippet scrolls to `seq` and flashes the row.
+  The tray collapses from its header and scrolls past a height cap: half the
+  transcript area by default, resizable by dragging its top edge (stored in
+  `localStorage` as `tandem.annotationTrayMaxFraction`).
 - **Citation rendering.** Extend the `user` row renderer to draw `quote` blocks as
   citation chips (currently it maps only `text`/`image` blocks).
 - **Store slice.** `annotations: Record<string, Annotation[]>` keyed by agent,

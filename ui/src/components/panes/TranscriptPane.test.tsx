@@ -1392,6 +1392,24 @@ describe('TranscriptPane task list', () => {
     act(() => useStore.setState({ focusedId: 'task-a' }));
     expect(details().open).toBe(false);
   });
+
+  it('hides a finished task list until the plan changes', () => {
+    const session = agent();
+    const finished: SessionView['events'][number] = { seq: 2, event: { kind: 'plan', entries: [{ label: 'Do it', status: 'done' }] } };
+    const setEvents = (events: SessionView['events']) => useStore.setState({ sessions: { [session.id]: { ...session, events } } });
+    useStore.setState({ ...initialState, order: [session.id], focusedId: session.id }, true);
+    setEvents([...session.events, { seq: 2, event: { kind: 'plan', entries: [{ label: 'Do it', status: 'in_progress' }] } }]);
+
+    const view = render(<TranscriptPane />);
+    expect(view.queryByRole('button', { name: 'Hide task list' })).toBeNull();
+
+    act(() => setEvents([...session.events, finished]));
+    fireEvent.click(view.getByRole('button', { name: 'Hide task list' }));
+    expect(view.queryByText('Task list')).toBeNull();
+
+    act(() => setEvents([...session.events, finished, { seq: 3, event: { kind: 'plan', entries: [{ label: 'Next', status: 'pending' }] } }]));
+    expect(view.getByText('Next')).toBeTruthy();
+  });
 });
 
 describe('TranscriptPane annotations', () => {
@@ -1418,6 +1436,36 @@ describe('TranscriptPane annotations', () => {
     expect(tray).not.toBeNull();
     expect(taskList).not.toBeNull();
     expect(tray!.compareDocumentPosition(taskList!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('collapses the tray and caps it at a draggable share of the transcript', () => {
+    localStorage.removeItem('tandem.annotationTrayMaxFraction');
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': agent() },
+      order: ['session-1'],
+      focusedId: 'session-1',
+      annotations: {
+        'session-1': [{ id: 'annotation-1', sessionId: 'session-1', seq: 1, role: 'assistant', quote: 'Select these words', comment: 'Clarify this.', createdAt: 1, updatedAt: 1 }],
+      },
+    }, true);
+
+    const view = render(<TranscriptPane />);
+    const tray = view.container.querySelector<HTMLElement>('.annotation-tray')!;
+    expect(tray.style.maxHeight).toBe('50%');
+
+    const handle = view.getByRole('separator', { name: 'Resize annotations panel' });
+    fireEvent.keyDown(handle, { key: 'ArrowUp' });
+    expect(tray.style.maxHeight).toBe('55%');
+    expect(localStorage.getItem('tandem.annotationTrayMaxFraction')).toBe('0.55');
+    fireEvent.doubleClick(handle);
+    expect(tray.style.maxHeight).toBe('50%');
+
+    fireEvent.click(view.getByRole('button', { name: 'Annotations (1)' }));
+    expect(view.queryByText('Clarify this.')).toBeNull();
+    expect(view.queryByRole('separator', { name: 'Resize annotations panel' })).toBeNull();
+    fireEvent.click(view.getByRole('button', { name: 'Annotations (1)' }));
+    expect(view.getByText('Clarify this.')).toBeTruthy();
   });
 
   it('offers the comment action when native selection emits selectionchange', async () => {

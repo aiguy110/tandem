@@ -44,7 +44,11 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   - **Chat** (default) — structured ACP transcript or the agent's resumable CLI, selected
     whose selected tab becomes an ACP/CLI switch, with guarded confirmations around
     active-process interruption.
-    The Task list groups omp TODOs by phase and shows progress per phase.
+    The Task list groups omp TODOs by phase and shows progress per phase; once every task is
+    closed it can be hidden entirely (×) until the agent posts a different plan. Pending
+    annotations sit above it in a collapsible tray capped at half the transcript area by
+    default; drag its top edge (or ArrowUp/ArrowDown on it) to change the cap, double-click
+    to reset.
   - **Terminal** — the user's independent default shell in the agent worktree, lazily
     started and preserved across pane switches and reconnects.
   - **Diff** — the workspace's uncommitted diff, reviewable/stageable.

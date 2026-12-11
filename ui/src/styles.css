@@ -903,6 +903,8 @@ body.dock-resizing .app { transition: none; }
 .task-list-chevron { color: var(--text-faint); transition: transform .18s ease; }
 .task-list[open] .task-list-chevron { transform: rotate(90deg); }
 .task-list-progress { color: var(--text-faint); font-family: var(--font-mono); font-size: var(--fs-xs); }
+.task-list-dismiss { margin-left: auto; appearance: none; padding: 0 4px; border: 0; background: none; color: var(--text-faint); font: inherit; cursor: pointer; }
+.task-list-dismiss:hover { color: var(--text); }
 .task-list .plan { border-top: 1px solid var(--border); padding: 6px 12px; }
 .plan { list-style: none; margin: 0; padding: 4px 0; }
 .plan li { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: var(--fs-sm); }
@@ -1048,8 +1050,12 @@ body.dock-resizing .app { transition: none; }
 
 /* Review tray — reuses the .prompt-queue visual pattern, rendered above the
    prompt bar. */
-.annotation-tray { display: flex; flex-direction: column; gap: 5px; padding: 7px 9px; margin: 0 14px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); }
-.annotation-tray-header { color: var(--text-dim); font-size: var(--fs-xs); font-weight: 600; }
+.annotation-tray { position: relative; flex-shrink: 0; min-height: 0; display: flex; flex-direction: column; gap: 5px; padding: 7px 9px; margin: 0 14px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); }
+.annotation-tray-header { display: flex; align-items: center; gap: 6px; flex-shrink: 0; appearance: none; padding: 0; border: 0; background: none; color: var(--text-dim); font: inherit; font-size: var(--fs-xs); font-weight: 600; text-align: left; cursor: pointer; }
+.annotation-tray.open .task-list-chevron { transform: rotate(90deg); }
+.annotation-tray-body { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
+.annotation-tray-resize { position: absolute; z-index: 2; top: -4px; left: 0; right: 0; height: 8px; cursor: row-resize; touch-action: none; }
+.annotation-tray-resize:hover, .annotation-tray-resize:focus-visible { background: var(--agent); opacity: .45; outline: none; }
 .annotation-row { display: flex; align-items: flex-start; gap: 8px; }
 .annotation-row.editing { flex-direction: column; align-items: stretch; gap: 5px; }
 .annotation-snippet { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; cursor: pointer; }
