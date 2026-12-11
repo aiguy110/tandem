@@ -157,7 +157,7 @@ func (l *LoopbackLocal) read(conn *websocket.Conn) {
 			CorrID string `json:"corrId"`
 		}
 		_ = json.Unmarshal(data, &e)
-		if e.T == "spawn_progress" {
+		if e.T == "spawn_progress" || e.T == "prompt_progress" {
 			// Interim spawn phases share the command's corrId but are not its
 			// reply; answering with one would drop the real ack. The call
 			// protocol has no streaming, so these stay on the child.

@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/progress"
 )
 
 func (c *connection) handlePromptRequest(m clientMessage) {
@@ -50,8 +54,11 @@ func (c *connection) handlePromptRequest(m clientMessage) {
 	var spawned []spawnedNewRepoSession
 	if m.T != "aside" {
 		// Spawn `@new-repo-session:` references before the prompt is recorded, so
-		// the transcript shows the agents they became.
-		blocks, spawned, err = c.server.resolveNewRepoSessions(sess, m.FederationOrigin, blocks)
+		// the transcript shows the agents they became. Spawning can take many
+		// seconds, so its phases stream to the sending browser meanwhile.
+		reporter := &promptProgress{c: c, corrID: m.CorrID, sessionID: sess.ID}
+		blocks, spawned, err = c.server.resolveNewRepoSessions(progress.With(context.Background(), reporter.report), sess, m.FederationOrigin, blocks)
+		reporter.finish()
 		if err == nil && m.Blocks != nil {
 			m.Blocks = blocks
 		}
@@ -97,4 +104,72 @@ func (c *connection) handlePromptRequest(m clientMessage) {
 		slog.Info("prompt request completed", "session_id", sess.ID, "request_id", m.RequestID, "type", m.T, "failed", err != nil)
 	}
 	c.send(withCorr(reply, m.CorrID))
+}
+
+// promptProgressInterval is how often a prompt's latest spawn phase is resent
+// while it lasts, so the browser's ack timeout (15 s) keeps being refreshed
+// through a slow phase such as an agent runtime install.
+const promptProgressInterval = 5 * time.Second
+
+// promptProgress forwards the phases of a prompt's `@new-repo-session:` spawns
+// to the browser that sent it as `prompt_progress` messages correlated with the
+// prompt's corrId.
+type promptProgress struct {
+	c         *connection
+	corrID    json.RawMessage
+	sessionID string
+
+	mu      sync.Mutex
+	phase   string
+	done    bool
+	started bool
+	stop    chan struct{}
+}
+
+func (p *promptProgress) report(phase string) {
+	p.mu.Lock()
+	if p.done {
+		// A spawned adapter may keep a context derived from the prompt's.
+		p.mu.Unlock()
+		return
+	}
+	p.phase = phase
+	if !p.started {
+		p.started = true
+		p.stop = make(chan struct{})
+		go p.heartbeat(p.stop)
+	}
+	p.mu.Unlock()
+	slog.Info("prompt progress", "session_id", p.sessionID, "corr_id", strings.Trim(string(p.corrID), `"`), "phase", phase)
+	p.send(phase)
+}
+
+func (p *promptProgress) send(phase string) {
+	p.c.send(withCorr(map[string]any{"t": "prompt_progress", "sessionId": p.sessionID, "phase": phase}, p.corrID))
+}
+
+func (p *promptProgress) heartbeat(stop <-chan struct{}) {
+	ticker := time.NewTicker(promptProgressInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			p.mu.Lock()
+			phase := p.phase
+			p.mu.Unlock()
+			p.send(phase)
+		}
+	}
+}
+
+// finish stops reporting; it runs before the prompt's ack is sent.
+func (p *promptProgress) finish() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.done = true
+	if p.stop != nil {
+		close(p.stop)
+	}
 }

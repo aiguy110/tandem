@@ -69,18 +69,37 @@ func setupNewRepoSessionWS(t *testing.T) (*newRepoSessionBackend, *testAdapter, 
 func promptAck(t *testing.T, c *websocket.Conn, text string) map[string]any {
 	t.Helper()
 	send(t, c, map[string]any{"t": "prompt", "sessionId": "a", "text": text, "corrId": "p"})
+	ack, _ := recvPromptAck(t, c)
+	return ack
+}
+
+// recvPromptAck reads up to the ack of the prompt sent with corrId "p",
+// returning it and the spawn phases reported before it.
+func recvPromptAck(t *testing.T, c *websocket.Conn) (map[string]any, []string) {
+	t.Helper()
+	var phases []string
 	for {
-		if got := recv(t, c); got["corrId"] == "p" {
-			return got
+		got := recv(t, c)
+		if got["corrId"] != "p" {
+			continue
 		}
+		if got["t"] == "prompt_progress" {
+			phases = append(phases, got["phase"].(string))
+			continue
+		}
+		return got, phases
 	}
 }
 
 func TestNewRepoSessionReferenceSpawnsLinksAndRewritesPrompt(t *testing.T) {
 	rb, adapter, db, c := setupNewRepoSessionWS(t)
-	ack := promptAck(t, c, "Ask @new-repo-session:hostA/repo:one/helper and @new-repo-session:A/repo to review.")
+	send(t, c, map[string]any{"t": "prompt", "sessionId": "a", "text": "Ask @new-repo-session:hostA/repo:one/helper and @new-repo-session:A/repo to review.", "corrId": "p"})
+	ack, phases := recvPromptAck(t, c)
 	if ack["error"] != nil {
 		t.Fatalf("prompt ack = %#v", ack)
+	}
+	if want := []string{"Spawning helper (1 of 2) on hostA…", "Spawning repo (2 of 2) on A…", "Linking new agents…"}; strings.Join(phases, "|") != strings.Join(want, "|") {
+		t.Fatalf("progress phases = %q, want %q", phases, want)
 	}
 	rb.mu.Lock()
 	spawns := append([]string(nil), rb.spawns...)
@@ -120,15 +139,8 @@ func TestNewRepoSessionReferenceInAnnotationCommentIsResolved(t *testing.T) {
 	send(t, c, map[string]any{"t": "prompt", "sessionId": "a", "corrId": "p", "blocks": []map[string]any{
 		{"type": "quote", "refSeq": 1, "role": "agent", "quote": "the diff", "comment": "have @new-repo-session:hostA/repo/helper review this"},
 	}})
-	for {
-		got := recv(t, c)
-		if got["corrId"] != "p" {
-			continue
-		}
-		if got["error"] != nil {
-			t.Fatalf("prompt ack = %#v", got)
-		}
-		break
+	if ack, _ := recvPromptAck(t, c); ack["error"] != nil {
+		t.Fatalf("prompt ack = %#v", ack)
 	}
 	if rb.Get("helper") == nil {
 		t.Fatal("annotation comment reference did not spawn an agent")

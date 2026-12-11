@@ -14,6 +14,7 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/newreposession"
+	"github.com/aiguy110/tandem/internal/progress"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -258,7 +259,8 @@ type spawnedNewRepoSession struct {
 // reference. It is all-or-nothing: when any spawn fails, the ones already made
 // are closed. origin is the federation origin of a relayed prompt ("" for this
 // host's own browsers); a relayed prompt may only spawn with admin access here.
-func (h *Handler) resolveNewRepoSessions(sess *session.Session, origin string, blocks []agentadapter.PromptBlock) ([]agentadapter.PromptBlock, []spawnedNewRepoSession, error) {
+// Spawn phases are reported to ctx's progress reporter.
+func (h *Handler) resolveNewRepoSessions(ctx context.Context, sess *session.Session, origin string, blocks []agentadapter.PromptBlock) ([]agentadapter.PromptBlock, []spawnedNewRepoSession, error) {
 	var tokens []newreposession.Token
 	seen := map[string]bool{}
 	for i := range blocks {
@@ -288,13 +290,20 @@ func (h *Handler) resolveNewRepoSessions(sess *session.Session, origin string, b
 			return nil, nil, fmt.Errorf("@new-repo-session: needs admin access on this host, which %s lacks", origin)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), newRepoSessionSpawnTimeout)
+	ctx, cancel := context.WithTimeout(ctx, newRepoSessionSpawnTimeout)
 	defer cancel()
 	log.Info("resolving @new-repo-session: references")
 	var spawned []spawnedNewRepoSession
 	refs := map[string]string{}
-	for _, t := range tokens {
-		agent, err := h.spawnForToken(ctx, msgr, t)
+	for i, t := range tokens {
+		label := firstNonEmptyString(t.Name, t.Repo)
+		if len(tokens) > 1 {
+			label = fmt.Sprintf("%s (%d of %d)", label, i+1, len(tokens))
+		}
+		progress.Report(ctx, "Spawning "+label+" on "+t.Host+"…")
+		// Phases of the spawn itself name the agent they belong to.
+		spawnCtx := progress.With(ctx, func(phase string) { progress.Report(ctx, label+": "+phase) })
+		agent, err := h.spawnForToken(spawnCtx, msgr, t)
 		if err != nil {
 			log.Warn("@new-repo-session: reference failed; closing agents spawned for this prompt", "reference", t.Raw, "error", err, "rollback", len(spawned))
 			h.closeNewRepoSessions(msgr, spawned)
@@ -320,6 +329,7 @@ func (h *Handler) resolveNewRepoSessions(sess *session.Session, origin string, b
 		b.WriteString((*text)[last:])
 		*text = b.String()
 	}
+	progress.Report(ctx, "Linking new agents…")
 	for _, agent := range spawned {
 		msgr.LinkSpawned(ctx, sess, agent.host, agent.SessionID, agent.Name)
 		sess.NoteSpawnedMention(agent.ref, agent.RepoSlug+" ("+agent.Repo+")", agent.ProfileName)
@@ -352,6 +362,7 @@ func (h *Handler) spawnForToken(ctx context.Context, msgr newRepoSessionMessagin
 		return spawnedNewRepoSession{newRepoSessionSpawned: agent, host: nodeID, local: true}, err
 	}
 	slog.Info("requesting @new-repo-session: spawn on remote host", "host", nodeID, "repo_slug", t.Repo, "profile_slug", t.Profile, "name", t.Name)
+	progress.Report(ctx, "Waiting for host "+t.Host+" to spawn the agent…")
 	raw, err := msgr.CallHost(ctx, nodeID, map[string]any{"t": "spawn_new_repo_session", "repo": t.Repo, "profile": t.Profile, "name": t.Name, "corrId": "new-repo-session"})
 	if err != nil {
 		return spawnedNewRepoSession{}, err

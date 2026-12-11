@@ -132,7 +132,12 @@ reason, listing the valid repositories or profiles (with their full settings) wh
 slug does not match. Spawning on another host sends it `spawn_new_repo_session` through
 federation, which needs `admin` access there; a prompt relayed from another host may
 only spawn agents when that host has `admin` access here. Retrying a prompt request
-returns its stored receipt and never spawns again.
+returns its stored receipt and never spawns again. While the spawns run, the sending
+browser shows their progress above the composer: it appears as soon as the prompt is
+sent, and the daemon streams `prompt_progress` messages (`corrId`, `sessionId`,
+`phase`) for each phase, resending the latest every 5 s so the browser's prompt ack
+timeout does not expire. A remote host's spawn reports only that it is waiting on
+that host.
 
 Replies and declines need no link when the asker's host holds an open outbound request
 with that `requestId` addressed to the replying agent. A reply to a request that has

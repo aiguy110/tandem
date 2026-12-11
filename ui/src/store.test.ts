@@ -84,6 +84,25 @@ describe('prompt acknowledgements', () => {
     expect(useStore.getState().drafts['session-1']).toBe('next question');
   });
 
+  it('shows spawn progress at once and keeps a slow spawning prompt alive until its ack', async () => {
+    vi.useFakeTimers();
+    const send = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+    const pending = useStore.getState().prompt('spawn-session', 'ask @new-repo-session:bifrost/tandem/helper to review');
+    const sent = send.mock.calls[0][0];
+    const corrId = 'corrId' in sent ? sent.corrId : undefined;
+    expect(useStore.getState().promptProgress['spawn-session']).toMatchObject({ corrId, phase: 'Spawning new agent…' });
+    // Progress every 10 s keeps the 15 s ack timeout from expiring.
+    for (const phase of ['Spawning helper on bifrost…', 'helper: Preparing workspace…', 'helper: Launching ACP adapter process…']) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      __testApplyServerMsg({ t: 'prompt_progress', corrId, sessionId: 'spawn-session', phase });
+      expect(useStore.getState().promptProgress['spawn-session']?.phase).toBe(phase);
+    }
+    expect(send).toHaveBeenCalledOnce();
+    __testApplyServerMsg({ t: 'ack', corrId, sessionId: 'spawn-session' });
+    await expect(pending).resolves.toMatchObject({ sessionId: 'spawn-session' });
+    expect(useStore.getState().promptProgress['spawn-session']).toBeUndefined();
+  });
+
   it('refuses a prompt over the daemon frame limit instead of sending it', async () => {
     const send = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
     useStore.setState({ drafts: { 'session-1': 'huge' } });

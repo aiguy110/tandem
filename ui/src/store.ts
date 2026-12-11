@@ -14,6 +14,7 @@ import { frontendVersion } from './version';
 import { loadAppearance, saveAppearance, type Appearance } from './appearance';
 import { loadSpawnCache, saveSpawnCache, type DirsStatus, type HostProfiles } from './spawnCache';
 import { controllableHosts, findAgentByAddress, readableHosts, sessionRoute } from './messaging';
+import { NEW_REPO_SESSION_PREFIX } from './newRepoSession';
 import type {
   SessionStatus,
   SessionSummary,
@@ -408,8 +409,13 @@ export interface AckResult {
   cleared?: number;
 }
 
+export interface PromptProgress { corrId: string; phase: string; startedAt: number }
+
 export interface StoreState {
   promptTimeouts: Record<string, boolean>;
+  // Per session, the prompt awaiting its ack while the daemon spawns the
+  // agents its `@new-repo-session:` references name, with the latest phase.
+  promptProgress: Record<string, PromptProgress>;
   conn: ConnState;
   // Round-trip health of the daemon socket, from periodic pings.
   linkHealth: LinkHealth;
@@ -729,9 +735,32 @@ const RATE_LIMIT_ACK_TIMEOUT_MS = 5_000;
 const promptCommands = new Map<string, ClientMsg>();
 let retryPromptCommand: (command: ClientMsg) => void;
 const promptAttempts = new Map<string, { sessionId: string; baseline: number; blocks: PromptBlock[]; queueIds: Set<string>; accept: () => void; aside: boolean }>();
+// Restarts a pending prompt's ack timeout: progress shows the daemon is still
+// working on it (spawning agents), so it has not been lost.
+const promptAckKeepalives = new Map<string, () => void>();
+
+function clearPromptProgress(sessionId: string, corrId: string): void {
+  useStore.setState(st => {
+    if (st.promptProgress[sessionId]?.corrId !== corrId) return st;
+    const promptProgress = { ...st.promptProgress };
+    delete promptProgress[sessionId];
+    return { promptProgress };
+  });
+}
+
 function registerPromptAck(corrId: string, resolve: (result: AckResult) => void, onAccepted: () => void, sessionId: string, input: string | PromptBlock[], aside = false): void {
   const view = useStore.getState().sessions[sessionId];
-  promptAttempts.set(corrId, { sessionId, baseline: view?.lastSeq ?? 0, blocks: typeof input === 'string' ? [{ type: 'text', text: input }] : input, queueIds: new Set(view?.queuedPrompts.map(p => p.id)), accept: onAccepted, aside });
+  const blocks: PromptBlock[] = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
+  promptAttempts.set(corrId, { sessionId, baseline: view?.lastSeq ?? 0, blocks, queueIds: new Set(view?.queuedPrompts.map(p => p.id)), accept: onAccepted, aside });
+  // Spawning the referenced agents happens before the daemon acks the prompt
+  // and can take many seconds; show that it started right away.
+  if (!aside && blocks.some((b) => (b.type === 'text' && b.text.includes(NEW_REPO_SESSION_PREFIX)) || (b.type === 'quote' && !!b.comment?.includes(NEW_REPO_SESSION_PREFIX)))) {
+    useStore.setState(st => ({ promptProgress: { ...st.promptProgress, [sessionId]: { corrId, phase: 'Spawning new agent…', startedAt: Date.now() } } }));
+  }
+  promptAckKeepalives.set(corrId, () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(check, PROMPT_ACK_TIMEOUT_MS);
+  });
   let retries = 0;
   const check = () => {
     if (!pendingAcks.has(corrId)) return;
@@ -744,6 +773,8 @@ function registerPromptAck(corrId: string, resolve: (result: AckResult) => void,
       return;
     }
     useStore.setState(st => ({ promptTimeouts: { ...st.promptTimeouts, [corrId]: true } }));
+    promptAckKeepalives.delete(corrId);
+    clearPromptProgress(sessionId, corrId);
     console.warn('Prompt confirmation timed out', { corrId, sessionId });
     resolve({ error: 'Prompt confirmation timed out. Check the queue before retrying.', recoveryId: corrId });
   };
@@ -752,6 +783,8 @@ function registerPromptAck(corrId: string, resolve: (result: AckResult) => void,
     window.clearTimeout(timer);
     promptAttempts.delete(corrId);
     promptCommands.delete(corrId);
+    promptAckKeepalives.delete(corrId);
+    clearPromptProgress(sessionId, corrId);
     useStore.setState(st => ({ promptTimeouts: { ...st.promptTimeouts, [corrId]: false } }));
     if (!result.error) onAccepted();
     resolve(result);
@@ -1616,6 +1649,18 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'prompt_progress': {
+        const attempt = msg.corrId ? promptAttempts.get(msg.corrId) : undefined;
+        if (!msg.corrId || !attempt) return;
+        promptAckKeepalives.get(msg.corrId)?.();
+        const corrId = msg.corrId;
+        set((st) => {
+          const current = st.promptProgress[attempt.sessionId];
+          if (current?.corrId === corrId && current.phase === msg.phase) return st;
+          return { promptProgress: { ...st.promptProgress, [attempt.sessionId]: { corrId, phase: msg.phase, startedAt: current?.corrId === corrId ? current.startedAt : Date.now() } } };
+        });
+        return;
+      }
       case 'spawn_progress': {
         set((st) => (st.pendingSpawns.some((p) => p.corrId === msg.corrId)
           ? { pendingSpawns: st.pendingSpawns.map((p) => (p.corrId === msg.corrId ? { ...p, phase: msg.phase } : p)) }
@@ -1992,6 +2037,7 @@ export const useStore = create<StoreState>((set, get, api) => {
 
   return {
     promptTimeouts: {},
+    promptProgress: {},
     conn: 'connecting',
     linkHealth: { rttMs: null, stale: false, bufferedBytes: 0 },
     theme: initialTheme(),

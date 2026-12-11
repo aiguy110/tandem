@@ -978,6 +978,10 @@ body.dock-resizing .app { transition: none; }
 .prompt-attachment button { appearance: none; border: 0; background: none; color: var(--text-dim); cursor: pointer; padding: 2px 4px; font-size: calc(16px * var(--ui-scale)); }
 .prompt-attachment button:hover { color: var(--text); }
 .prompt-attachment-error { font-size: var(--fs-xs); }
+.prompt-spawn-progress { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 9px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text-dim); font-size: var(--fs-xs); }
+.prompt-spawn-progress .spinner { flex: none; width: 11px; height: 11px; border-width: 1.5px; }
+.prompt-spawn-progress-phase { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prompt-spawn-progress-elapsed { flex: none; color: var(--text-faint); font-family: var(--font-mono); }
 .prompt-queue { display: flex; flex-direction: column; gap: 3px; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); }
 .prompt-queue-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-dim); font-size: var(--fs-xs); font-weight: 600; }
 .prompt-queue-actions { display: flex; gap: 10px; }

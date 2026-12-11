@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { subagentActive, subagentPeer, useStore } from '../../store';
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
-import type { AckResult, DraftAttachment, SessionView } from '../../store';
+import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
 import type { AgentAddress, AgentEnvelope, Annotation, Approval, AuthMethod, ImageAssetRef, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressRef, agentHostLabel, sessionRef, findAgentByAddress, hostRefLabel } from '../../messaging';
@@ -2978,6 +2978,25 @@ function fitPromptTextarea(el: HTMLTextAreaElement, highlight: HTMLElement | nul
   }
 }
 
+// A sent prompt whose `@new-repo-session:` agents the daemon is still spawning,
+// with its latest phase and a once-a-second elapsed time so a slow spawn does
+// not look frozen.
+function PromptSpawnProgress({ progress }: { progress: PromptProgress }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - progress.startedAt) / 1000));
+  return (
+    <div className="prompt-spawn-progress" role="status">
+      <span className="spinner" aria-hidden="true" />
+      <span className="prompt-spawn-progress-phase" title={progress.phase}>{progress.phase}</span>
+      <span className="prompt-spawn-progress-elapsed">{seconds} s</span>
+    </div>
+  );
+}
+
 function PromptBar({ sessionId, working, subagent }: { sessionId: string; working: boolean; subagent?: SubagentInfo }) {
   const prompt = useStore((s) => s.prompt);
   const steer = useStore((s) => s.steer);
@@ -3067,6 +3086,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const [queuedPosition, setQueuedPosition] = useState<number | null>(null);
+  const promptProgress = useStore(st => st.promptProgress[sessionId]);
   const commandsWithBtw = useMemo(() => asideSupport ? [{ name: 'btw', description: 'Ask without adding to future context', input: 'question' }, ...commands.filter((c) => c.name !== 'btw')] : commands, [asideSupport, commands]);
   const mention = useMentionCompletion({ sessionId, text, setText: (next) => setDraft(sessionId, next), inputRef: textRef, commands: commandsWithBtw });
   const { setCaret, updateCaret } = mention;
@@ -3404,6 +3424,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
         </div>
       )}
       {attachmentError && <div className="prompt-attachment-error">{attachmentError}</div>}
+      {promptProgress && <PromptSpawnProgress progress={promptProgress} />}
       {queuedPrompts.length > 0 && (
         <div className="prompt-queue">
           <div className="prompt-queue-header">
@@ -3594,7 +3615,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
             disabled={sending || uploadsPending || !canSubmit}
             title={steersChild ? 'Send to the running subagent; it steers its current run without interrupting' : scheduledRateLimit ? 'Send this multiline message when the rate limit resets' : working ? 'Send after the current turn finishes' : 'Send prompt'}
           >
-            {sending ? (scheduledRateLimit ? 'Scheduling…' : 'Sending…') : scheduledRateLimit ? 'Schedule wake-up' : queuedPosition != null ? `Queued #${queuedPosition} ✓` : steersChild ? 'Steer' : working ? 'Queue' : 'Send'}
+            {sending ? (scheduledRateLimit ? 'Scheduling…' : promptProgress ? 'Spawning…' : 'Sending…') : scheduledRateLimit ? 'Schedule wake-up' : queuedPosition != null ? `Queued #${queuedPosition} ✓` : steersChild ? 'Steer' : working ? 'Queue' : 'Send'}
           </button>
         </div>
       </div>

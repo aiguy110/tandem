@@ -1143,6 +1143,9 @@ export type ServerMsg =
   | { t: 'event'; sessionId: string; seq: number; event: WireEvent }
   | { t: 'ack'; corrId?: string; ok?: boolean; sessionId?: string; error?: string; promptId?: string; disposition?: 'started' | 'queued' | 'steered'; position?: number; cleared?: number }
   | { t: 'spawn_progress'; corrId?: string; phase: string }
+  // A phase of the `@new-repo-session:` spawns a prompt asked for; resent
+  // periodically while it lasts.
+  | { t: 'prompt_progress'; corrId?: string; sessionId: string; phase: string }
   | { t: 'agent_closed'; sessionId: string }
   // A remote host reconnected and dropped these subscriptions; subscribe again.
   | { t: 'resubscribe'; hostId: string; sessionIds: string[] }
