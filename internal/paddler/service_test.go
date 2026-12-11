@@ -638,7 +638,7 @@ func TestMigrateLegacyHomesMovesHomeAndCommits(t *testing.T) {
 	createRelease(t, svc, persistent, "a fact\n")
 	runGit(t, repo, "mv", "paddlers", "identities")
 	runGit(t, repo, "mv", filepath.Join("identities", "release", paddlerFile), filepath.Join("identities", "release", "identity.md"))
-	runGit(t, repo, "commit", "-qm", "pre-v0.47.0 layout")
+	runGit(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "pre-v0.47.0 layout")
 	row, err := svc.opts.Store.Paddler("release")
 	if err != nil || row == nil {
 		t.Fatalf("row = %+v, %v", row, err)
