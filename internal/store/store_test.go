@@ -187,7 +187,7 @@ func TestFreshSchemaMatchesNodeContract(t *testing.T) {
 	keep := func(rows []schemaRow) []schemaRow {
 		out := make([]schemaRow, 0, len(rows))
 		for _, row := range rows {
-			if row.TableName == "prompt_requests" || row.TableName == "session_audio_settings" || row.TableName == "message_audio" || row.TableName == "audio_position" || row.TableName == "federation_identity" || row.TableName == "federation_adoptions" || row.TableName == "federation_host_names" || row.TableName == "federation_master" || row.TableName == "federation_slaves" || strings.HasPrefix(row.TableName, "agent_msg_") || row.TableName == "paddlers" || strings.HasPrefix(row.TableName, "paddler_") || strings.HasPrefix(row.TableName, "orchestration_") {
+			if row.TableName == "prompt_requests" || row.TableName == "session_audio_settings" || row.TableName == "session_former_names" || row.TableName == "message_audio" || row.TableName == "audio_position" || row.TableName == "federation_identity" || row.TableName == "federation_adoptions" || row.TableName == "federation_host_names" || row.TableName == "federation_master" || row.TableName == "federation_slaves" || strings.HasPrefix(row.TableName, "agent_msg_") || row.TableName == "paddlers" || strings.HasPrefix(row.TableName, "paddler_") || strings.HasPrefix(row.TableName, "orchestration_") {
 				continue
 			}
 			out = append(out, row)

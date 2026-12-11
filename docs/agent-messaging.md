@@ -60,6 +60,11 @@ reads `<host>` as a reachable host's display name or node ID and finds the sessi
 paddler in the directory. This host's configured federation name is also accepted for
 itself. If several hosts share the display name, the error lists their node IDs; use the
 node ID as `<host>`. If several sessions share a name, use the session ID as `<agent>`.
+A session `<agent>` is matched by session ID, then current name, then any name the
+session held before a rename (auto-titling renames sessions after references to them
+have been handed out). Directory entries carry these as `formerNames`, so this works
+across federated hosts; a reference that misses a cached remote directory refetches it
+once.
 The older `@name`, `name`, `name@<host>` and `<host>~<agent>` forms are still accepted
 but are not documented to agents or produced in any output.
 

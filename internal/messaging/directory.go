@@ -27,6 +27,17 @@ func (s *Service) invalidateDirectory() {
 	s.dirMu.Unlock()
 }
 
+// dropDirectory forgets every cached directory fetched from hostID.
+func (s *Service) dropDirectory(hostID string) {
+	s.dirMu.Lock()
+	for key := range s.dirCache {
+		if strings.HasPrefix(key, hostID+"|") {
+			delete(s.dirCache, key)
+		}
+	}
+	s.dirMu.Unlock()
+}
+
 // LocalDirectory lists this host's open, listed agents and its active or
 // paused paddlers. canMessage reports whether requester (when given) holds
 // a non-paused link to each.
@@ -65,6 +76,10 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 		link, err := s.st.AgentMsgLink(requester.Host, requester.Agent, to)
 		return err == nil && link != nil && !link.Paused
 	}
+	formerNames, err := s.st.SessionFormerNames()
+	if err != nil {
+		slog.Warn("agent directory former names lookup failed", "error", err)
+	}
 	entries := []DirectoryEntry{}
 	names := s.hostNames()
 	for _, sess := range s.opts.Sessions.List() {
@@ -88,6 +103,7 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 		entry := DirectoryEntry{
 			Ref: refFor(names, addr), Address: addr, HostName: s.opts.LocalName,
 			Agent: sess.Spec.Agent, Repo: repoOf(sess), CWD: s.opts.Sessions.CWD(sess.ID), Card: card, Status: string(sess.Status()),
+			FormerNames: formerNames[sess.ID],
 		}
 		if matchesQuery(entry, query) {
 			entry.CanMessage = canMessage(sess.ID)
@@ -291,15 +307,19 @@ func (s *Service) resolve(ctx context.Context, sess *session.Session, to string)
 	if err != nil {
 		return Address{}, err
 	}
-	var matches []DirectoryEntry
+	var matches, former []DirectoryEntry
 	for _, e := range entries {
-		if !strings.EqualFold(e.Address.Name, name) {
-			continue
-		}
 		if hostSel != "" && e.Address.Host != hostSel && !strings.EqualFold(e.HostName, hostSel) {
 			continue
 		}
-		matches = append(matches, e)
+		if strings.EqualFold(e.Address.Name, name) {
+			matches = append(matches, e)
+		} else if hadName(e, name) {
+			former = append(former, e)
+		}
+	}
+	if len(matches) == 0 {
+		matches = former
 	}
 	switch len(matches) {
 	case 0:
@@ -325,28 +345,24 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 	if err != nil {
 		return Address{}, err
 	}
-	entries, err := s.Directory(ctx, sess.ID, "")
-	if err != nil {
-		return Address{}, err
-	}
 	wantID := agentSel
 	if kind == refPaddler {
 		wantID = paddlerAgentPrefix + agentSel
 	}
-	var byID, byName []DirectoryEntry
-	for _, e := range entries {
-		if _, isPaddler := paddlerSlug(e.Address.Agent); e.Address.Host != hostID || isPaddler != (kind == refPaddler) {
-			continue
-		}
-		if strings.EqualFold(e.Address.Agent, wantID) {
-			byID = append(byID, e)
-		} else if kind == refSession && strings.EqualFold(e.Address.Name, agentSel) {
-			byName = append(byName, e)
-		}
+	entries, err := s.Directory(ctx, sess.ID, "")
+	if err != nil {
+		return Address{}, err
 	}
-	matches := byID
-	if len(matches) == 0 {
-		matches = byName
+	matches := matchRef(entries, kind, hostID, wantID, agentSel)
+	if len(matches) == 0 && hostID != s.selfID() {
+		// A remote directory is cached; the agent may have been renamed
+		// or started since it was fetched.
+		slog.Info("agent reference missed cached remote directory; refetching", "host_id", hostID, "ref", raw)
+		s.dropDirectory(hostID)
+		if entries, err = s.Directory(ctx, sess.ID, ""); err != nil {
+			return Address{}, err
+		}
+		matches = matchRef(entries, kind, hostID, wantID, agentSel)
 	}
 	switch len(matches) {
 	case 0:
@@ -358,6 +374,45 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 		return matches[0].Address, nil
 	}
 	return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is ambiguous; use one of: %s", raw, candidateRefs(names, matches))}
+}
+
+// matchRef finds the directory entries a reference names on hostID. A
+// session is matched by ID, else by its current name, else by a name it held
+// before a rename (auto-titling renames sessions after references to them
+// were already handed out). A paddler is matched by its endpoint ID only.
+func matchRef(entries []DirectoryEntry, kind refKind, hostID, wantID, agentSel string) []DirectoryEntry {
+	var byID, byName, byFormer []DirectoryEntry
+	for _, e := range entries {
+		if _, isPaddler := paddlerSlug(e.Address.Agent); e.Address.Host != hostID || isPaddler != (kind == refPaddler) {
+			continue
+		}
+		switch {
+		case strings.EqualFold(e.Address.Agent, wantID):
+			byID = append(byID, e)
+		case kind != refSession:
+		case strings.EqualFold(e.Address.Name, agentSel):
+			byName = append(byName, e)
+		case hadName(e, agentSel):
+			byFormer = append(byFormer, e)
+		}
+	}
+	switch {
+	case len(byID) != 0:
+		return byID
+	case len(byName) != 0:
+		return byName
+	}
+	return byFormer
+}
+
+// hadName reports whether e's agent was once named name.
+func hadName(e DirectoryEntry, name string) bool {
+	for _, n := range e.FormerNames {
+		if strings.EqualFold(n, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetCard sets the one-line purpose shown for an agent in the directory.

@@ -243,6 +243,9 @@ type DirectoryEntry struct {
 	Card       string `json:"card"`
 	Status     string `json:"status"`
 	CanMessage bool   `json:"canMessage"`
+	// FormerNames are names the agent held before it was renamed, newest
+	// first. References formatted under them still resolve to the agent.
+	FormerNames []string `json:"formerNames,omitempty"`
 }
 
 // LinkRequestResult is the reply to agent_link_request.

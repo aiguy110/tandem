@@ -3,11 +3,13 @@ package messaging
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/federation"
+	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -948,6 +950,79 @@ func TestDirectoryListingCardsAndNameResolution(t *testing.T) {
 		if e.Address.Host == "hostB" {
 			t.Fatalf("view-only host leaked into directory: %+v", e)
 		}
+	}
+}
+
+// rename renames a session the way Registry.Rename does: in the store and on
+// the live session.
+func (h *testHost) rename(id, name string) {
+	h.t.Helper()
+	if err := h.db.UpsertSession(store.Session{ID: id, Name: h.sessions.Get(id).DisplayName(), Spec: []byte(`{}`), Status: "idle", CreatedAt: 1}); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.db.SetSessionName(id, name, store.NameModel); err != nil {
+		h.t.Fatal(err)
+	}
+	h.sessions.Get(id).SetDisplayName(name)
+}
+
+func TestReferencesSurviveRenames(t *testing.T) {
+	net := newNet()
+	a := newTestHost(t, "hostA", hostOpts{net: net})
+	b := newTestHost(t, "hostB", hostOpts{net: net, clock: a.clock})
+	a.addSession("alice", "otter-1")
+	a.addSession("carol", "carol")
+	b.addSession("bob", "heron-2")
+	b.link(a.addr("alice"), "bob")
+	a.link(b.addr("bob"), "alice")
+	ctx := context.Background()
+	alice, carol := a.sessions.Get("alice"), a.sessions.Get("carol")
+	// Warm hostA's cache of hostB's directory under bob's first name.
+	if _, err := a.svc.resolve(ctx, alice, "@session:HOSTB/heron-2"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both agents are auto-titled after the references were handed out.
+	a.rename("alice", "fix-login")
+	b.rename("bob", "review-auth")
+	b.rename("bob", "review-auth-flow")
+
+	for _, tc := range []struct {
+		from *session.Session
+		to   string
+		want Address
+	}{
+		{alice, "@session:HOSTB/heron-2", b.addr("bob")},          // first name, cached directory
+		{alice, "@session:HOSTB/review-auth", b.addr("bob")},      // intermediate name
+		{alice, "@session:HOSTB/review-auth-flow", b.addr("bob")}, // current name, stale cache
+		{alice, "heron-2@HOSTB", b.addr("bob")},
+		{carol, "@session:hostA/otter-1", a.addr("alice")},
+		{carol, "otter-1", a.addr("alice")},
+	} {
+		got, err := a.svc.resolve(ctx, tc.from, tc.to)
+		if err != nil || got.Host != tc.want.Host || got.Agent != tc.want.Agent {
+			t.Fatalf("resolve(%q) = %+v, %v; want %s", tc.to, got, err, tc.want)
+		}
+	}
+	// Messages flow both ways under the old names.
+	if _, err := a.svc.Send(ctx, "alice", "@session:HOSTB/heron-2", "hi", ""); err != nil {
+		t.Fatalf("send to renamed remote: %v", err)
+	}
+	if _, err := b.svc.Send(ctx, "bob", "@session:HOSTA/otter-1", "hello", ""); err != nil {
+		t.Fatalf("send to renamed peer: %v", err)
+	}
+
+	// A current name wins over another agent's former name.
+	a.rename("carol", "otter-1-old")
+	a.rename("carol", "fix-login-2")
+	a.addSession("dave", "otter-1")
+	if got, err := a.svc.resolve(ctx, carol, "otter-1"); err != nil || got.Agent != "dave" {
+		t.Fatalf("current name = %+v, %v", got, err)
+	}
+	// Taking a former name back stops it being a former one.
+	a.rename("carol", "carol")
+	if names, err := a.db.SessionFormerNames(); err != nil || slices.Contains(names["carol"], "carol") || len(names["carol"]) != 2 || len(names["alice"]) != 1 {
+		t.Fatalf("former names = %v, %v", names, err)
 	}
 }
 

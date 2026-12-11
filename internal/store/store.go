@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS events (
         ts      INTEGER NOT NULL,
         PRIMARY KEY (sessionId, seq)
       );
+CREATE TABLE IF NOT EXISTS session_former_names (
+        sessionId  TEXT NOT NULL,
+        name       TEXT NOT NULL,
+        replacedAt INTEGER NOT NULL,
+        PRIMARY KEY (sessionId, name)
+      );
 CREATE INDEX IF NOT EXISTS events_kind_ts ON events(kind, ts);
 CREATE TABLE IF NOT EXISTS session_audio_settings (
         sessionId         TEXT PRIMARY KEY,
@@ -872,6 +878,10 @@ func (s *Store) setSessionName(id, name, source string, onlyReplaceable bool) (b
 		return false, err
 	}
 	defer tx.Rollback()
+	var old string
+	if err := tx.QueryRow("SELECT name FROM sessions WHERE id = ?", id).Scan(&old); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
 	query := "UPDATE sessions SET name = ?, nameSource = ? WHERE id = ?"
 	if onlyReplaceable {
 		query += " AND nameSource IN ('', 'model')"
@@ -890,10 +900,50 @@ func (s *Store) setSessionName(id, name, source string, onlyReplaceable bool) (b
 		}
 		return false, errors.New("no such agent")
 	}
+	if err := recordFormerName(tx, id, old, name, s.now().UnixMilli()); err != nil {
+		return false, err
+	}
 	if _, err := tx.Exec("UPDATE history_sessions SET title = ? WHERE source = 'tandem' AND sessionId = ?", name, id); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+// recordFormerName remembers old as a name session id no longer holds, so
+// references other agents were given before the rename still resolve. The
+// new name stops being a former one.
+func recordFormerName(tx *sql.Tx, id, old, name string, now int64) error {
+	if old == name {
+		return nil
+	}
+	if _, err := tx.Exec("DELETE FROM session_former_names WHERE sessionId = ? AND name = ?", id, name); err != nil {
+		return err
+	}
+	if old == "" {
+		return nil
+	}
+	_, err := tx.Exec(`INSERT INTO session_former_names (sessionId, name, replacedAt) VALUES (?, ?, ?)
+ON CONFLICT(sessionId, name) DO UPDATE SET replacedAt = excluded.replacedAt`, id, old, now)
+	return err
+}
+
+// SessionFormerNames maps each session that was renamed to the names it no
+// longer holds, most recently replaced first.
+func (s *Store) SessionFormerNames() (map[string][]string, error) {
+	rows, err := s.db.Query("SELECT sessionId, name FROM session_former_names ORDER BY replacedAt DESC, name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], name)
+	}
+	return out, rows.Err()
 }
 
 // SessionRailRanks returns the persisted sessions-rail position of every live
@@ -964,7 +1014,7 @@ func (s *Store) DeleteSession(id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, q := range []string{"DELETE FROM session_assets WHERE sessionId = ?", "DELETE FROM events WHERE sessionId = ?", "DELETE FROM session_audio_settings WHERE sessionId = ?", "DELETE FROM message_audio WHERE sessionId = ?", "DELETE FROM browser_sessions WHERE sessionId = ?", "DELETE FROM annotations WHERE sessionId = ?", "DELETE FROM audio_position WHERE sessionId = ?", "DELETE FROM history_sessions WHERE source = 'tandem' AND sessionId = ?", "DELETE FROM sessions WHERE id = ?"} {
+	for _, q := range []string{"DELETE FROM session_assets WHERE sessionId = ?", "DELETE FROM events WHERE sessionId = ?", "DELETE FROM session_audio_settings WHERE sessionId = ?", "DELETE FROM message_audio WHERE sessionId = ?", "DELETE FROM browser_sessions WHERE sessionId = ?", "DELETE FROM annotations WHERE sessionId = ?", "DELETE FROM audio_position WHERE sessionId = ?", "DELETE FROM history_sessions WHERE source = 'tandem' AND sessionId = ?", "DELETE FROM session_former_names WHERE sessionId = ?", "DELETE FROM sessions WHERE id = ?"} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
 		}
