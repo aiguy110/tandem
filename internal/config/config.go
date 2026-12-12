@@ -1104,6 +1104,18 @@ func mergeAgents(dst map[string]Agent, entries map[string]any, subs map[string]s
 		if !ok {
 			return fmt.Errorf("agents.%s must be a mapping", id)
 		}
+		// `enabled: false` drops the agent from the catalog, which is how an
+		// operator removes a shipped agent they do not use.
+		if raw, exists := m["enabled"]; exists {
+			enabled, ok := raw.(bool)
+			if !ok {
+				return fmt.Errorf("agents.%s.enabled must be a boolean", id)
+			}
+			if !enabled {
+				delete(dst, id)
+				continue
+			}
+		}
 		previous := dst[id]
 		agent := previous
 		agent.Name = stringValue(m["name"], previous.Name)

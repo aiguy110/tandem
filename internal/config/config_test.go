@@ -294,10 +294,28 @@ harnesses:
 	}
 }
 
+func TestDisabledAgentIsRemovedFromCatalog(t *testing.T) {
+	o := options(t, map[string]string{"TANDEM_BUN_CMD": "/fixtures/bin/bun"})
+	if err := os.WriteFile(filepath.Join(o.Env["TANDEM_HOME"], "config.yml"), []byte("agents:\n  pi:\n    enabled: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadWithOptions(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Agents["pi"]; ok {
+		t.Fatal("disabled agent still in catalog")
+	}
+	if _, ok := c.Agents["omp"]; !ok {
+		t.Fatal("other shipped agents should remain")
+	}
+}
+
 func TestInvalidConfiguration(t *testing.T) {
 	tests := []struct{ name, body, contains string }{
 		{"malformed YAML", "agents: [", "invalid"},
 		{"missing command", "agents:\n  broken:\n    acp:\n      args: []\n", "agents.broken.acp.command must be a non-empty string"},
+		{"non-boolean enabled", "agents:\n  pi:\n    enabled: nope\n", "agents.pi.enabled must be a boolean"},
 		{"bad argument list", "agents:\n  broken:\n    terminal:\n      command: node\n      startArgs: nope\n", "agents.broken.terminal.startArgs must be an array of strings"},
 		{"bad environment", "agents:\n  broken:\n    acp:\n      command: node\n      env: {COUNT: 3}\n", "agents.broken.acp.env must be a mapping of string values"},
 		{"relative history parser", "agents:\n  broken:\n    terminal: {command: x}\n    history: {parser: relative.ts}\n", "history.parser must resolve to an absolute path"},

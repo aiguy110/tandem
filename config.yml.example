@@ -126,6 +126,12 @@ agents:
 #      resume: terminal  # auto | acp | terminal
 #      enabled: true
 #      watch: ["{userHome}/.custom/history"]  # dirs re-scanned seconds after they change
+#
+# To remove a shipped agent you do not use, disable it by id in your home
+# config.yml:
+#
+#  pi:
+#    enabled: false
 
 harnesses: {}
 

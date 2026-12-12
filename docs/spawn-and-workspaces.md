@@ -73,7 +73,8 @@ bridge packages and runs it on its Bun runtime. Configure its models in `~/.omp/
 the Terminal launch still expects an `omp` on PATH. Its ACP launch sets `PI_INTENT_TRACING=1` so each
 tool call carries the model's short intent (`_meta.intent`), shown above the command in the transcript. User definitions with the same id override their
 fields, and environment-variable launch overrides remain supported for backwards
-compatibility. Copy `config.yml.example` to `~/.tandem/config.yml` to start from a fully
+compatibility. Setting `enabled: false` on an agent id (for example
+`agents: {pi: {enabled: false}}`) removes that shipped agent from the catalog. Copy `config.yml.example` to `~/.tandem/config.yml` to start from a fully
 editable catalog, or keep the home file small and override only selected fields.
 The `{bun}` placeholder (with `{node}` kept as an alias for older definitions) expands to
 Tandem's Bun runtime: by default a pinned Bun Tandem downloads into `$TANDEM_HOME/bun`, or
