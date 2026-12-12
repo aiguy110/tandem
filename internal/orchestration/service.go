@@ -61,8 +61,8 @@ type Options struct {
 	// RunPaddler returns the paddler a running automation script acts for
 	// (its wake.agentProfile paddler:<slug>), "" for none or an unknown run.
 	RunPaddler func(runID string) string
-	Token    string
-	Now      func() time.Time
+	Token      string
+	Now        func() time.Time
 }
 
 type Service struct {
