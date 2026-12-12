@@ -58,6 +58,9 @@ type Options struct {
 	InboxWake func()
 	// OnChange is called after triggers, timers or intents change.
 	OnChange func()
+	// RunPaddler returns the paddler a running automation script acts for
+	// (its wake.agentProfile paddler:<slug>), "" for none or an unknown run.
+	RunPaddler func(runID string) string
 	Token    string
 	Now      func() time.Time
 }

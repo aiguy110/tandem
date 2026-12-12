@@ -10,6 +10,7 @@ const KIND_LABEL: Record<OrchEventKind, string> = {
   message_received: 'a message arrives',
   script_reported: 'a script reports',
   timer_fired: 'a timer fires',
+  collection_changed: 'a collection document changes',
 };
 
 // The scope a match applies to; an omitted scope defaults to 'own' for an

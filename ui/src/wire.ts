@@ -841,6 +841,28 @@ export interface PaddlerProposal {
   createdAt: string;
 }
 
+// A paddler's collections (docs/orchestration.md, "Collections"). Local host only.
+export interface CollectionSummary {
+  name: string;
+  count: number;
+  updatedAt: number;
+}
+
+export interface CollectionDoc {
+  collection: string;
+  id: string;
+  data: unknown;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CollectionsPage {
+  collections: CollectionSummary[];
+  docs?: CollectionDoc[];
+  nextCursor?: string;
+}
+
 export interface PaddlerCommit {
   sha: string;
   subject: string;
@@ -863,7 +885,7 @@ export interface PaddlerCreateInput {
 }
 
 // Proactive orchestration (docs/orchestration.md, "Step 3 design"). Local host only.
-export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired';
+export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired' | 'collection_changed';
 
 export interface OrchMatch {
   kind: OrchEventKind;
@@ -1050,6 +1072,7 @@ export type ClientMsg =
   | { t: 'trigger_action'; id: string; action: TriggerActionVerb; corrId?: string }
   | { t: 'timer_cancel'; id: string; corrId?: string }
   | { t: 'intent_cancel'; id: string; corrId?: string }
+  | { t: 'list_collections'; slug: string; collection?: string; cursor?: string; corrId?: string }
   | { t: 'merge_back'; sessionId: string; mode: 'merge' | 'pr'; corrId?: string }
   | { t: 'browser_control'; sessionId: string; browserId?: string; action: 'grab' | 'release'; corrId?: string }
   | { t: 'restart_browser'; sessionId: string; browserId?: string; snapshotId?: string; corrId?: string }
@@ -1176,6 +1199,7 @@ export type ServerMsg =
   | { t: 'orchestration'; corrId?: string; triggers: TriggerView[]; timers: TimerView[]; intents: IntentView[]; schedules?: ScheduleView[] }
   | { t: 'paddler_files'; corrId: string; hostId?: string; slug: string; paddlerMd: string; memoryMd: string }
   | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
+  | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
   // A host's history index changed (sessions imported or purged); an open
   // Resume palette re-lists. A parent relays a child host's with its hostId.

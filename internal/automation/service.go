@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
@@ -45,6 +46,17 @@ type Service struct {
 	// delivered through it to that paddler's inbox instead of spawning a
 	// profile session.
 	Reported func(context.Context, ScriptReport) error
+
+	// runPaddlers maps a running run's ID to the paddler its manifest wakes.
+	runPaddlers sync.Map
+}
+
+// RunPaddler returns the paddler a running script acts for: the slug of its
+// manifest's wake.agentProfile paddler:<slug>, "" for none or a finished run.
+func (s *Service) RunPaddler(runID string) string {
+	slug, _ := s.runPaddlers.Load(runID)
+	out, _ := slug.(string)
+	return out
 }
 
 // ScriptReport describes a finished run for the orchestration bus.
@@ -320,6 +332,16 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	}
 	if err := s.Store.SaveAutomationRun(run); err != nil {
 		return InvocationResult{}, err
+	}
+	if manifest.Wake != nil {
+		profile := manifest.Wake.AgentProfile
+		if slug, ok := strings.CutPrefix(profile, legacyPaddlerWakePrefix); ok {
+			profile = paddlerWakePrefix + slug
+		}
+		if slug, ok := strings.CutPrefix(profile, paddlerWakePrefix); ok && slug != "" {
+			s.runPaddlers.Store(runID, slug)
+			defer s.runPaddlers.Delete(runID)
+		}
 	}
 
 	names := make([]string, len(manifest.Tools))

@@ -546,6 +546,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			_, runErr := automationService.RunTriggered(runCtx, repo, script, args)
 			return runErr
 		},
+		RunPaddler: automationService.RunPaddler,
 		InboxWake: func() {
 			schedulePaddlerBroadcast()
 			paddlerInbox.Wake()

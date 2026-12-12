@@ -585,6 +585,9 @@ type clientMessage struct {
 	MemoryMd  *string `json:"memoryMd,omitempty"`
 	SHA       string  `json:"sha,omitempty"`
 	Approve   *bool   `json:"approve,omitempty"`
+	// list_collections: a paddler's collection and page cursor.
+	Collection string `json:"collection,omitempty"`
+	Cursor     string `json:"cursor,omitempty"`
 	// TriggerSpec is trigger_resolve's "spec" (the user's edit), which
 	// shares its key with spawn_agent's Spec; see UnmarshalJSON.
 	TriggerSpec json.RawMessage `json:"-"`
@@ -2245,7 +2248,7 @@ func (c *connection) handle(m clientMessage) {
 		go c.handlePaddlers(m)
 	case "paddler_create", "paddler_register", "paddler_action", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve":
 		c.handlePaddlers(m)
-	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel":
+	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel", "list_collections":
 		c.handleOrchestration(m)
 	case "list_cleanup":
 		// Inspecting every worktree runs git many times; keep it off the read loop.

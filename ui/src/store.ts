@@ -46,6 +46,7 @@ import type {
   AvailablePaddler,
   PaddlerAction,
   PaddlerCommit,
+  CollectionsPage,
   PaddlerCreateInput,
   PaddlerProposal,
   PaddlerView,
@@ -364,7 +365,7 @@ export interface DraftAttachment {
 }
 
 export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
-  | 'paddler-new' | 'paddler-files' | 'paddler-history' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal';
+  | 'paddler-new' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal';
 
 // This daemon's triggers, timers, standing intents, and paddler.md schedules
 // (docs/orchestration.md, "Step 3 design"), as last listed or broadcast. Local host only.
@@ -652,13 +653,15 @@ export interface StoreState {
   setMessagingPaused: (paused: boolean) => Promise<AckResult>;
   // Standing paddlers (docs/orchestration.md). hostId omitted = this daemon.
   refreshPaddlers: (hostId?: string) => void;
-  openPaddlerModal: (modal: 'paddler-files' | 'paddler-history' | 'paddler-proposal', target: PaddlerTarget) => void;
+  openPaddlerModal: (modal: 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal', target: PaddlerTarget) => void;
   createPaddler: (input: PaddlerCreateInput, hostId?: string) => Promise<AckResult>;
   registerPaddler: (home: string, hostId?: string) => Promise<AckResult>;
   actOnPaddler: (slug: string, action: PaddlerAction, hostId?: string) => Promise<AckResult>;
   getPaddlerFiles: (slug: string, hostId?: string) => Promise<{ paddlerMd: string; memoryMd: string }>;
   updatePaddlerFiles: (slug: string, files: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
   getPaddlerHistory: (slug: string, hostId?: string) => Promise<PaddlerCommit[]>;
+  // Local host only: a paddler's collections, plus one page of collection's documents.
+  getPaddlerCollections: (slug: string, collection?: string, cursor?: string) => Promise<CollectionsPage>;
   revertPaddler: (slug: string, sha: string, hostId?: string) => Promise<AckResult>;
   // Asks a rail session to draft a paddler from what it has learned.
   promoteToPaddler: (sessionId: string) => Promise<AckResult>;
@@ -849,6 +852,7 @@ const pendingCleanupDiskUsage = new Map<string, { resolve: (usage: CleanupDiskUs
 const pendingPaddlerLists = new Map<string, string>();
 const pendingPaddlerFiles = new Map<string, { resolve: (files: { paddlerMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
 const pendingPaddlerHistory = new Map<string, { resolve: (commits: PaddlerCommit[]) => void; reject: (error: Error) => void }>();
+const pendingCollections = new Map<string, { resolve: (page: CollectionsPage) => void; reject: (error: Error) => void }>();
 // list_orchestration requests in flight.
 const pendingOrchestrationLists = new Set<string>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
@@ -1522,6 +1526,14 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'collections': {
+        const pending = pendingCollections.get(msg.corrId);
+        if (pending) {
+          pendingCollections.delete(msg.corrId);
+          pending.resolve({ collections: msg.collections ?? [], docs: msg.docs, nextCursor: msg.nextCursor });
+        }
+        return;
+      }
       case 'diff': {
         const pending = msg.corrId ? pendingDiffs.get(msg.corrId) : undefined;
         if (pending && msg.corrId) {
@@ -1601,10 +1613,11 @@ export const useStore = create<StoreState>((set, get, api) => {
           set({ orchestrationError: msg.error ?? 'orchestration unavailable' });
           return;
         }
-        const paddlerReadPending = msg.corrId ? (pendingPaddlerFiles.get(msg.corrId) ?? pendingPaddlerHistory.get(msg.corrId)) : undefined;
+        const paddlerReadPending = msg.corrId ? (pendingPaddlerFiles.get(msg.corrId) ?? pendingPaddlerHistory.get(msg.corrId) ?? pendingCollections.get(msg.corrId)) : undefined;
         if (paddlerReadPending && msg.corrId) {
           pendingPaddlerFiles.delete(msg.corrId);
           pendingPaddlerHistory.delete(msg.corrId);
+          pendingCollections.delete(msg.corrId);
           paddlerReadPending.reject(new Error(msg.error ?? 'paddler unavailable'));
           return;
         }
@@ -2897,6 +2910,11 @@ export const useStore = create<StoreState>((set, get, api) => {
       const corrId = nextCorr();
       pendingPaddlerHistory.set(corrId, { resolve, reject });
       client.send(isLocalHost(hostId) ? { t: 'paddler_history', slug, corrId } : { t: 'paddler_history', slug, hostId, corrId });
+    }),
+    getPaddlerCollections: (slug, collection, cursor) => new Promise((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingCollections.set(corrId, { resolve, reject });
+      client.send({ t: 'list_collections', slug, ...(collection ? { collection } : {}), ...(cursor ? { cursor } : {}), corrId });
     }),
     revertPaddler: (slug, sha, hostId) => sendPaddlerCommand({ t: 'paddler_revert', slug, sha }, hostId),
     promoteToPaddler: (sessionId) => {

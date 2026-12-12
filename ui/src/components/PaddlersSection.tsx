@@ -133,7 +133,7 @@ function PaddlerRow({ hostId, paddler, showHost }: { hostId: string; paddler: Pa
     setMenu(null);
     if (CONFIRM[action]) { setError(''); setConfirm(action); } else void run(action);
   };
-  const openModal = (modal: 'paddler-files' | 'paddler-history', file?: 'paddler' | 'memory') => {
+  const openModal = (modal: 'paddler-files' | 'paddler-history' | 'paddler-collections', file?: 'paddler' | 'memory') => {
     setMenu(null);
     openPaddlerModal(modal, { hostId, slug: paddler.slug, ...(file ? { file } : {}) });
   };
@@ -196,6 +196,7 @@ function PaddlerRow({ hostId, paddler, showHost }: { hostId: string; paddler: Pa
       <button type="button" role="menuitem" onClick={() => openModal('paddler-files', 'paddler')}>Edit charter</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-files', 'memory')}>Edit memory</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-history')}>Memory history</button>
+      {!remote && <button type="button" role="menuitem" onClick={() => openModal('paddler-collections')}>Collections…</button>}
       {!remote && <button type="button" role="menuitem" onClick={() => { setMenu(null); openOrchestration({ tab: 'schedules', paddler: paddler.slug }); }}>Schedules, timers & intents…</button>}
       <button type="button" role="menuitem" className="danger" onClick={() => choose('reset_memory')}>Reset memory…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('archive')}>Archive…</button>

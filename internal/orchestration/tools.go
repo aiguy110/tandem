@@ -47,7 +47,7 @@ var toolOps = map[string]bool{
 // HandlesPath reports whether ServeHTTP owns a daemon route.
 func HandlesPath(path string) bool {
 	op, ok := strings.CutPrefix(path, paddlermcp.Path)
-	return ok && toolOps[op]
+	return ok && (toolOps[op] || collectionOps[op])
 }
 
 type toolRequest struct {
@@ -68,8 +68,17 @@ type toolRequest struct {
 	Cooldown    string `json:"cooldown"`
 	MaxFires    *int   `json:"maxFires"`
 	ExpiresIn   string `json:"expiresIn"`
-	// *_cancel
+	// *_cancel, and the document id of collection_*
 	ID string `json:"id"`
+	// collection_*
+	Collection string          `json:"collection"`
+	Data       json.RawMessage `json:"data"`
+	Merge      json.RawMessage `json:"merge"`
+	IfRevision *int64          `json:"ifRevision"`
+	Where      json.RawMessage `json:"where"`
+	OrderBy    string          `json:"orderBy"`
+	Limit      *int            `json:"limit"`
+	Cursor     string          `json:"cursor"`
 }
 
 // ServeHTTP serves the agent tools the tandem-paddlers MCP bridge POSTs to
@@ -104,6 +113,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) tool(op string, req toolRequest) (any, error) {
+	if collectionOps[op] {
+		return s.collectionTool(op, req)
+	}
 	if s.opts.Sessions.Get(req.SessionID) == nil {
 		return nil, errors.New("no such live session")
 	}

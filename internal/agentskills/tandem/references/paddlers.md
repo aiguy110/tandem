@@ -108,6 +108,7 @@ inside Tandem". For changes outside Tandem (Jira, GitHub, CI), see
 | `message_received` | `to`, `from`, `messageKind`, `threadId` |
 | `script_reported` | `repo`, `script`, `outcome`, `wake` |
 | `timer_fired` | `paddler`, `timerId` |
+| `collection_changed` | `paddler`, `collection`, `docId`, `op` (`created`, `updated`, `deleted`) |
 
 `fields` match exactly. `keywords` is a list of groups: any group matches when
 all of its terms appear as whole words. `scope` is `own` (the default for an
@@ -131,5 +132,18 @@ the user. Matches inside the debounce window (30 s) coalesce into one wake.
   `wake` starts a turn.
 - **More triggers.** `triggers_propose` adds a trigger outside `paddler.md`;
   the user approves it separately.
+- **Collections.** Durable JSON documents for state that outgrows memory: a work
+  queue, tracked tickets, a dedupe set. `collection_put {collection, id?, data,
+  ifRevision?}` creates or replaces a document; `collection_patch {collection,
+  id, merge}` sets top-level fields (`null` removes one); `collection_get`,
+  `collection_delete`, `collection_list`. `collection_query {collection, where?,
+  orderBy?, limit?, cursor?}` filters by field: `{"status": "open", "priority":
+  {"gte": 2}}` with `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `exists`,
+  `contains`; dotted names reach nested fields; `orderBy: "-priority"` sorts
+  descending (`_id`, `_createdAt`, `_updatedAt` sort by metadata). Pass
+  `ifRevision` to write only if nobody changed the document since you read it
+  (`0`: only if it does not exist). Each write publishes `collection_changed`.
+  Limits: 64 KB per document, 10000 documents per paddler. The user can browse
+  them read-only from the paddler's menu (Collections…).
 - **Nothing to do?** If a wake needs no action, reply exactly `NO_REPLY`. The
   turn is then quiet: no notification, no unread marker.

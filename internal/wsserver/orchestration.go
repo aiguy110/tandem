@@ -18,6 +18,7 @@ type Orchestration interface {
 	TriggerAction(ctx context.Context, id, action string) error
 	CancelTimer(ctx context.Context, id string) error
 	CancelIntent(ctx context.Context, id string) error
+	CollectionsOf(slug, collection, cursor string) (map[string]any, error)
 }
 
 func (c *connection) handleOrchestration(m clientMessage) {
@@ -61,6 +62,13 @@ func (c *connection) handleOrchestration(m clientMessage) {
 		err = svc.CancelTimer(ctx, m.ID)
 	case "intent_cancel":
 		err = svc.CancelIntent(ctx, m.ID)
+	case "list_collections":
+		var out map[string]any
+		if out, err = svc.CollectionsOf(m.Slug, m.Collection, m.Cursor); err == nil {
+			out["t"] = "collections"
+			c.send(withCorr(out, m.CorrID))
+			return
+		}
 	}
 	if err != nil {
 		slog.Warn("orchestration browser command failed", "connection_id", c.id, "type", m.T, "id", m.ID, "action", m.Action, "error", err)

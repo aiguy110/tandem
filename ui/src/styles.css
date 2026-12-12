@@ -1462,6 +1462,7 @@ body.dock-resizing .app { transition: none; }
 .paddler-tabs button.sel { border-color: var(--agent); color: var(--agent); }
 .paddler-commit .adapter-heading { align-items: baseline; color: var(--text-dim); font-size: var(--fs-sm); }
 .paddler-commit-subject { min-width: 0; overflow-wrap: anywhere; }
+.collection-doc-json { margin: 6px 0 0; max-height: 320px; overflow: auto; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Triggers, timers & intents (docs/orchestration.md, "Step 3 design"). */
 .orchestration-modal { width: min(820px, 94vw); }
 .orch-row { align-items: flex-start; }

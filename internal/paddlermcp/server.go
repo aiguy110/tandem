@@ -34,6 +34,13 @@ const (
 	ToolIntentCreate    = "intent_create"
 	ToolIntentList      = "intent_list"
 	ToolIntentCancel    = "intent_cancel"
+
+	ToolCollectionPut    = "collection_put"
+	ToolCollectionPatch  = "collection_patch"
+	ToolCollectionGet    = "collection_get"
+	ToolCollectionDelete = "collection_delete"
+	ToolCollectionList   = "collection_list"
+	ToolCollectionQuery  = "collection_query"
 )
 
 // Path is the daemon route prefix the tools call.
@@ -48,6 +55,8 @@ var endpoints = map[string]string{
 	ToolTriggersPropose: ToolTriggersPropose, ToolTriggersList: ToolTriggersList,
 	ToolTimerSet: ToolTimerSet, ToolTimerList: ToolTimerList, ToolTimerCancel: ToolTimerCancel,
 	ToolIntentCreate: ToolIntentCreate, ToolIntentList: ToolIntentList, ToolIntentCancel: ToolIntentCancel,
+	ToolCollectionPut: ToolCollectionPut, ToolCollectionPatch: ToolCollectionPatch, ToolCollectionGet: ToolCollectionGet,
+	ToolCollectionDelete: ToolCollectionDelete, ToolCollectionList: ToolCollectionList, ToolCollectionQuery: ToolCollectionQuery,
 }
 
 // Config identifies the calling agent and the daemon to call.
@@ -217,13 +226,20 @@ func tool(name, desc string, props map[string]any, required ...string) map[strin
 
 const reason = "Why this belongs in memory (recorded in the commit and audit log)."
 
-const matchDesc = "Which events match, with no model call: {kind, fields?, scope?, keywords?}. kind is one of session_idle, session_requires_action, turn_ended (fields sessionId, sessionName, repo, paddler, plus title / stopReason), message_received (fields to, from, messageKind, threadId; keywords match the body only for messages your paddler received), script_reported (fields repo, script, outcome, wake), timer_fired (fields paddler, timerId). fields are exact string equality. scope is own (default for paddler sessions: events about your paddler or its sessions), any, session:<id>, paddler:<slug> or repo:<absolute path>. keywords is an OR of groups, each group an AND of case-insensitive whole-word terms, e.g. [[\"embassy\",\"appointment\"],[\"visa\"]]."
+const matchDesc = "Which events match, with no model call: {kind, fields?, scope?, keywords?}. kind is one of session_idle, session_requires_action, turn_ended (fields sessionId, sessionName, repo, paddler, plus title / stopReason), message_received (fields to, from, messageKind, threadId; keywords match the body only for messages your paddler received), script_reported (fields repo, script, outcome, wake), timer_fired (fields paddler, timerId), collection_changed (fields paddler, collection, docId, op = created, updated or deleted). fields are exact string equality. scope is own (default for paddler sessions: events about your paddler or its sessions), any, session:<id>, paddler:<slug> or repo:<absolute path>. keywords is an OR of groups, each group an AND of case-insensitive whole-word terms, e.g. [[\"embassy\",\"appointment\"],[\"visa\"]]."
 
 func object(desc string) map[string]any { return map[string]any{"type": "object", "description": desc} }
 
 func integer(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
 }
+
+const (
+	collectionIntro     = "Collections are your paddler's durable JSON documents, kept between sessions and queryable by field (e.g. a work queue or tracked items). Available to sessions of a paddler and to scripts whose wake.agentProfile is paddler:<slug>. "
+	collectionWriteNote = "Each write publishes a collection_changed event that triggers and intents can match. A paddler holds at most 10000 documents."
+	collectionArg       = "Collection name: 1-64 letters, digits, '_', '.' or '-'. Collections exist while they hold documents."
+	ifRevisionDesc      = "Apply only if the document is at this revision (0: only if it does not exist yet); otherwise fail without writing."
+)
 
 func toolDeclarations() []any {
 	return []any{
@@ -271,6 +287,22 @@ func toolDeclarations() []any {
 			}, "description", "match"),
 		tool(ToolIntentList, "List your paddler's live standing intents and those that finished in the last 7 days. Only available to sessions of a paddler.", map[string]any{}),
 		tool(ToolIntentCancel, "Cancel one of your paddler's standing intents. Only available to sessions of a paddler.", map[string]any{"id": str("Intent id from intent_create or intent_list.")}, "id"),
+		tool(ToolCollectionPut, collectionIntro+"Create or replace a document. Returns {doc, created}; doc.revision starts at 1 and grows with each write. "+collectionWriteNote,
+			map[string]any{"collection": str(collectionArg), "id": str("Document id, up to 200 characters, e.g. an issue key. Omit to generate one."),
+				"data": object("The whole document: a JSON object, at most 64 KB."), "ifRevision": integer(ifRevisionDesc)}, "collection", "data"),
+		tool(ToolCollectionPatch, collectionIntro+"Update top-level fields of an existing document: each field in merge replaces the stored one, and null removes it. Returns {doc}. "+collectionWriteNote,
+			map[string]any{"collection": str(collectionArg), "id": str("Document id."), "merge": object("Top-level fields to set; null removes a field."), "ifRevision": integer(ifRevisionDesc)}, "collection", "id", "merge"),
+		tool(ToolCollectionGet, collectionIntro+"Read one document. Returns {found: true, doc} or {found: false}.",
+			map[string]any{"collection": str(collectionArg), "id": str("Document id.")}, "collection", "id"),
+		tool(ToolCollectionDelete, collectionIntro+"Delete one document. "+collectionWriteNote,
+			map[string]any{"collection": str(collectionArg), "id": str("Document id."), "ifRevision": integer(ifRevisionDesc)}, "collection", "id"),
+		tool(ToolCollectionList, collectionIntro+"List your paddler's collections with their document counts and last update times.", map[string]any{}),
+		tool(ToolCollectionQuery, collectionIntro+"Find documents of one collection by field. Returns {docs, nextCursor?}; pass nextCursor back for the next page.",
+			map[string]any{"collection": str(collectionArg),
+				"where":   object("Conditions that must all hold: {field: value} for equality, or {field: {op: operand}} with op eq, ne, lt, lte, gt, gte, in (array), exists (true/false), contains (substring). Dotted fields reach nested objects, e.g. {\"status\": \"open\", \"priority\": {\"gte\": 2}, \"owner.name\": \"ana\"}. Values are strings, numbers, booleans or null."),
+				"orderBy": str("Field to sort by, or _id, _createdAt, _updatedAt; prefix - for descending. Default _id."),
+				"limit":   integer("Page size, 1-200, default 50."),
+				"cursor":  str("nextCursor from the previous page.")}, "collection"),
 	}
 }
 

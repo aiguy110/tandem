@@ -20,6 +20,7 @@ const (
 	KindMessageReceived       = "message_received"
 	KindScriptReported        = "script_reported"
 	KindTimerFired            = "timer_fired"
+	KindCollectionChanged     = "collection_changed"
 )
 
 // Inbox item kinds produced here (message_received items belong to
@@ -37,6 +38,7 @@ var kindFields = map[string][]string{
 	KindMessageReceived:       {"to", "from", "messageKind", "threadId"},
 	KindScriptReported:        {"repo", "script", "outcome", "wake"},
 	KindTimerFired:            {"paddler", "timerId"},
+	KindCollectionChanged:     {"paddler", "collection", "docId", "op"},
 }
 
 // Event is one bus event. Fields are matched exactly by predicates, Text by
@@ -98,6 +100,8 @@ func (e Event) summary(owner string) string {
 		out += " reported " + f["outcome"]
 	case KindTimerFired:
 		out = "timer: " + oneLine(e.Text)
+	case KindCollectionChanged:
+		out = "collection " + f["collection"] + ": document " + quote(f["docId"]) + " " + f["op"]
 	default:
 		out = e.Kind
 	}

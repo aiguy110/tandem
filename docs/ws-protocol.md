@@ -369,6 +369,7 @@ host relays them. Mutations acknowledge with `{t:'ack', corrId}`. Errors return
 | `trigger_action` | `id`, `action`: `pause`, `resume`, or `delete` | Ack. Resuming resets the hourly budget. |
 | `timer_cancel` | `id` | Ack |
 | `intent_cancel` | `id` | Ack |
+| `list_collections` | `slug`, optional `collection`, optional `cursor` | `{t:'collections', corrId, slug, collections: [{name, count, updatedAt}]}`; with `collection`, also `collection`, `docs` (most recently updated first, 50 per page) and `nextCursor` when more follow |
 
 After every change the daemon broadcasts `{t:'orchestration', triggers, timers, intents, schedules}`
 without a `corrId`. The broadcast is coalesced like the paddlers roster. A client

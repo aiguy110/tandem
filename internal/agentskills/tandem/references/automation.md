@@ -120,3 +120,9 @@ const failed = runs.filter((r: any) => r.status === "completed" && r.conclusion 
   write the snapshot and report quietly when `before` is empty.
 - Runs at most every 5 minutes are plenty for tickets; use `concurrency: skip`
   so a slow CLI call does not pile up runs.
+- A script whose `wake.agentProfile` is `paddler:<slug>` may keep its state in
+  that paddler's collections instead of a snapshot file: declare the tools
+  (`tandem-paddlers.collection_query`, `tandem-paddlers.collection_put`, …) in
+  `tools` like any MCP tool, and they act on that paddler's documents. The
+  paddler then sees the same documents, and a trigger or intent on
+  `collection_changed` can react to the script's writes.

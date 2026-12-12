@@ -445,6 +445,7 @@ publishing the same event twice is a no-op.
 | `message_received` | envelope ID | `to`, `from`, `messageKind`, `threadId` | message body (see scope) |
 | `script_reported` | run ID | `repo`, `script`, `outcome`, `wake` | script name, report context (first 4 KiB) |
 | `timer_fired` | timer ID | `paddler`, `timerId` | timer note |
+| `collection_changed` | `col:<paddler>:<collection>:<doc>:<revision>:<ms>:<op>` | `paddler`, `collection`, `docId`, `op` | collection name, document ID |
 
 An event is journaled in `orchestration_events` only when some trigger or intent matches
 it, and its deliveries are written in the same transaction. An event nothing matches is
@@ -546,6 +547,24 @@ scheduled script that shells out to the CLI the user already authenticates (`twg
 compares against the state it saved last run, and calls `report({ wakeAgent: false })`
 when nothing changed. Only a change wakes `paddler:<slug>`, with the diff as `context`.
 The tandem skill (`~/.agents/skills/tandem`) has a worked example.
+
+### Collections
+
+A paddler keeps structured state in **collections**: named sets of JSON-object documents
+in the daemon's store (`collection_docs`, keyed by paddler, collection, and document ID).
+The `tandem-paddlers` MCP serves `collection_put`, `collection_patch` (shallow merge,
+`null` removes a field), `collection_get`, `collection_delete`, `collection_list`, and
+`collection_query` (field predicates via SQLite `json_extract`, ordering, offset
+cursor). Every document carries a revision; `ifRevision` makes a write conditional, so
+two writers cannot silently overwrite each other. There is no schema. Limits: 64 KB per
+document, 10000 documents per paddler. Each write publishes `collection_changed`, so a
+trigger or intent can react to it.
+
+The tools act for the caller's paddler and refuse a session that belongs to none. A
+running automation script whose `wake.agentProfile` is `paddler:<slug>` acts for that
+paddler; it reaches the tools through the ordinary repository tool grants. Collections
+are local to their host and are deleted with the paddler. The UI has a read-only viewer
+in the paddler's menu.
 
 ## Order
 
