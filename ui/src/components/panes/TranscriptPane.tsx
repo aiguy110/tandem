@@ -1008,6 +1008,7 @@ export function TranscriptPane() {
         onFork={it.kind === 'user' && agent.adapter === 'acp' && agent.asideSupport === true
           ? (edit) => forkSession(agent.id, { seq: it.seq, edit })
           : undefined}
+        onSendTo={it.kind === 'user' ? (targetId) => sendMessageTo(agent.id, targetId, it.blocks) : undefined}
         sessionId={agent.id}
         canRenderAudio={it.kind === 'message' && !(agent.status === 'working' && it.key === lastMessageItem?.key)}
         cachedAudio={it.kind === 'message' && (agent.audioReadySeqs.includes(it.seq) || (agent.audioState === 'ready' && agent.audioSeq === it.seq))}
@@ -1422,6 +1423,7 @@ function Row({
   onJumpToLinkedBlock,
   onOpenPeer,
   onFork,
+  onSendTo,
   subagentActivity,
 }: {
   item: Item;
@@ -1441,6 +1443,7 @@ function Row({
   // forks after this message's turn; with blocks it forks before the message
   // and sends them in its place.
   onFork?: (edit?: PromptBlock[]) => Promise<AckResult>;
+  onSendTo?: (targetId: string) => Promise<AckResult>;
   // Rendered transcript nodes attributed to this tool call's sub-agent.
   subagentActivity?: React.ReactNode;
 }) {
@@ -1541,13 +1544,13 @@ function Row({
           data-role="user"
           data-key={item.key}
           onClick={onSourceClick}
-          onContextMenu={onFork ? (event) => {
+          onContextMenu={onFork || onSendTo ? (event) => {
             // Leave the native menu for copying a text selection.
             if (window.getSelection()?.toString()) return;
             event.preventDefault();
             const img = (event.target as HTMLElement).closest<HTMLImageElement>('img.transcript-image');
             const image = img ? { src: img.currentSrc || img.src, name: img.alt } : undefined;
-            setUserMenu({ x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - (image ? 170 : 100)), image });
+            setUserMenu({ x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - (image ? 210 : 140)), image });
           } : undefined}
         >
           {item.blocks.map((block, i) => {
@@ -1555,13 +1558,15 @@ function Row({
             if (block.type === 'image') return <TranscriptImage key={`${block.assetId}-${i}`} block={block} />;
             return <QuoteChip key={i} block={block} targetId={citationTargetId(item.seq, i)} onJump={onJumpToQuote} />;
           })}
-          {userMenu && onFork && (
+          {userMenu && (
             <UserMessageMenu
               position={userMenu}
               image={userMenu.image}
+              sessionId={sessionId}
               onClose={() => setUserMenu(null)}
-              onEdit={() => { setUserMenu(null); setEditingUser(true); }}
+              onEdit={onFork ? () => { setUserMenu(null); setEditingUser(true); } : undefined}
               onFork={onFork}
+              onSendTo={onSendTo}
             />
           )}
         </div>
@@ -2551,6 +2556,43 @@ function withEditedText(blocks: PromptBlock[], text: string): PromptBlock[] {
 
 type MenuImage = { src: string; name: string };
 
+// Sends a sent user message on to another session as a new prompt. Images are
+// authorized per session, so each one is copied into the target's assets
+// (content-addressed, so no second copy on disk). Quote citations point at
+// this session's transcript, so they go as the text the agent saw.
+async function sendMessageTo(sourceId: string, targetId: string, blocks: PromptBlock[]): Promise<AckResult> {
+  const token = storedToken();
+  const auth: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  let copied: PromptBlock[];
+  try {
+    copied = await Promise.all(blocks.map(async (block): Promise<PromptBlock> => {
+      if (block.type === 'text') return { type: 'text', text: block.text.replace(SESSION_PREAMBLE, '') };
+      if (block.type === 'quote') return { type: 'text', text: `> [${block.role}] "${block.quote}"\n  ${block.comment}` };
+      const source = await fetch(assetUrl(sourceId, block.assetId), { headers: auth });
+      if (!source.ok) throw new Error(`Could not read ${block.name ?? 'image'} (${source.status}).`);
+      const upload = await fetch(`/api/agents/${encodeURIComponent(targetId)}/assets`, {
+        method: 'POST',
+        headers: {
+          ...auth,
+          'Content-Type': block.mimeType,
+          'X-File-Name': encodeURIComponent(block.name ?? 'image'),
+          'X-Store-Image-Asset': 'true',
+        },
+        body: await source.blob(),
+      });
+      const body = await upload.json().catch(() => null) as { asset?: ImageAssetRef; error?: string } | null;
+      if (!upload.ok || !body?.asset) throw new Error(body?.error ?? `Image upload failed (${upload.status}).`);
+      return { type: 'image', assetId: body.asset.assetId, mimeType: body.asset.mimeType, name: block.name };
+    }));
+  } catch (err) {
+    console.warn('Copying message to another session failed', { sourceId, targetId, err });
+    return { error: err instanceof Error ? err.message : 'Could not copy the message.' };
+  }
+  copied = copied.filter((block) => block.type !== 'text' || block.text);
+  if (copied.length === 0) return { error: 'This message has nothing to send.' };
+  return useStore.getState().prompt(targetId, copied, { keepDraft: true });
+}
+
 function downloadImage(image: MenuImage) {
   const link = document.createElement('a');
   link.href = image.src;
@@ -2579,15 +2621,26 @@ async function toPng(blob: Blob): Promise<Blob> {
   return new Promise((resolve, reject) => canvas.toBlob((out) => (out ? resolve(out) : reject(new Error('Image conversion failed.'))), 'image/png'));
 }
 
-function UserMessageMenu({ position, image, onClose, onEdit, onFork }: {
+function UserMessageMenu({ position, image, sessionId, onClose, onEdit, onFork, onSendTo }: {
   position: { x: number; y: number };
   image?: MenuImage;
+  sessionId: string;
   onClose: () => void;
-  onEdit: () => void;
-  onFork: () => Promise<AckResult>;
+  onEdit?: () => void;
+  onFork?: () => Promise<AckResult>;
+  onSendTo?: (targetId: string) => Promise<AckResult>;
 }) {
   const [forking, setForking] = useState(false);
   const [error, setError] = useState('');
+  const [picking, setPicking] = useState(false);
+  const [query, setQuery] = useState('');
+  const [sending, setSending] = useState<string | null>(null);
+  const sessions = useStore((s) => s.sessions);
+  const order = useStore((s) => s.order);
+  const targets = useMemo(() => {
+    const live = order.map((id) => sessions[id]).filter((s): s is SessionView => !!s && s.id !== sessionId && s.adapter === 'acp');
+    return fuzzyFilterFields(query, live, (s) => [[s.name, 3], [s.workspace.repo, 1], [s.hostName ?? '', 1]]);
+  }, [order, sessions, sessionId, query]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -2599,6 +2652,54 @@ function UserMessageMenu({ position, image, onClose, onEdit, onFork }: {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [onClose]);
+  const send = (targetId: string) => {
+    if (!onSendTo || sending) return;
+    setSending(targetId);
+    setError('');
+    void onSendTo(targetId).then((result) => {
+      if (result.error) setError(result.error);
+      else onClose();
+    }).finally(() => setSending(null));
+  };
+  if (picking) {
+    return createPortal(
+      <div
+        className="session-context-menu send-to-menu"
+        style={{ left: Math.min(position.x, window.innerWidth - 280), top: Math.max(8, Math.min(position.y, window.innerHeight - 380)) }}
+        role="menu"
+        aria-label="Send to session"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && targets[0]) {
+            event.preventDefault();
+            send(targets[0].id);
+          }
+        }}
+      >
+        <input
+          className="send-to-filter"
+          autoFocus={!usesSoftKeyboard()}
+          placeholder="Send to session…"
+          aria-label="Filter sessions"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <div className="send-to-list">
+          {targets.length === 0 && <div className="send-to-empty">No other sessions.</div>}
+          {targets.map((target) => (
+            <button key={target.id} type="button" role="menuitem" disabled={sending !== null} onClick={() => send(target.id)}>
+              <span className={`dot ${target.status}`} aria-hidden="true" />
+              <span className="send-to-name">{sending === target.id ? `Sending to ${target.name}…` : target.name}</span>
+              {target.hostName && <span className="send-to-host">{target.hostName}</span>}
+            </button>
+          ))}
+        </div>
+        {error && <div className="session-rename-error">{error}</div>}
+      </div>,
+      document.body,
+    );
+  }
   return createPortal(
     <div
       className="session-context-menu"
@@ -2621,19 +2722,28 @@ function UserMessageMenu({ position, image, onClose, onEdit, onFork }: {
           </button>
         </>
       )}
-      <button type="button" role="menuitem" title="Rewrite this message in a new session forked from just before it" onClick={onEdit}>
-        Edit…
-      </button>
-      <button type="button" role="menuitem" disabled={forking} title="New session with the conversation through this message's turn" onClick={() => {
-        setForking(true);
-        setError('');
-        void onFork().then((result) => {
-          if (result.error) setError(result.error);
-          else onClose();
-        }).finally(() => setForking(false));
-      }}>
-        {forking ? 'Forking…' : 'Fork from here'}
-      </button>
+      {onEdit && (
+        <button type="button" role="menuitem" title="Rewrite this message in a new session forked from just before it" onClick={onEdit}>
+          Edit…
+        </button>
+      )}
+      {onFork && (
+        <button type="button" role="menuitem" disabled={forking} title="New session with the conversation through this message's turn" onClick={() => {
+          setForking(true);
+          setError('');
+          void onFork().then((result) => {
+            if (result.error) setError(result.error);
+            else onClose();
+          }).finally(() => setForking(false));
+        }}>
+          {forking ? 'Forking…' : 'Fork from here'}
+        </button>
+      )}
+      {onSendTo && (
+        <button type="button" role="menuitem" title="Send this exact message as a new prompt to another session" onClick={() => { setError(''); setPicking(true); }}>
+          Send to session…
+        </button>
+      )}
       {error && <div className="session-rename-error">{error}</div>}
     </div>,
     document.body,

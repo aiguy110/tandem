@@ -438,6 +438,16 @@ body.dock-resizing .app { transition: none; }
 .session-context-menu button:hover { background: var(--surface-2); }
 .session-context-menu button.danger { color: var(--err); }
 .session-context-menu button.danger:hover { background: var(--err-soft); }
+.send-to-menu { width: min(270px, calc(100vw - 16px)); }
+.send-to-filter {
+  width: 100%; box-sizing: border-box; margin-bottom: 4px; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font: inherit; font-size: var(--fs-sm);
+}
+.send-to-list { max-height: min(300px, calc(100vh - 120px)); overflow-y: auto; }
+.send-to-menu .send-to-list button { display: flex; align-items: center; gap: 8px; }
+.send-to-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.send-to-host { color: var(--text-faint); font-size: var(--fs-xs); }
+.send-to-empty { padding: 6px 8px; color: var(--text-faint); font-size: var(--fs-sm); }
 .session-details-popover {
   position: fixed; z-index: 21; width: min(390px, calc(100vw - 16px)); max-height: min(430px, calc(100vh - 16px));
   overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md);

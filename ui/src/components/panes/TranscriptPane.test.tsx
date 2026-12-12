@@ -2050,7 +2050,7 @@ describe('TranscriptPane message forking', () => {
     expect(view.queryByRole('menuitem', { name: 'Download image' })).toBeNull();
   });
 
-  it('offers no message menu when the agent cannot fork', () => {
+  it('offers only sending on when the agent cannot fork', () => {
     useStore.setState({
       ...initialState,
       sessions: { 'session-1': forkable(false) }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
@@ -2058,6 +2058,47 @@ describe('TranscriptPane message forking', () => {
     const view = render(<TranscriptPane />);
 
     fireEvent.contextMenu(view.container.querySelector('.ev.user')!);
-    expect(view.queryByRole('menu')).toBeNull();
+    expect(view.queryByRole('menuitem', { name: 'Edit…' })).toBeNull();
+    expect(view.queryByRole('menuitem', { name: 'Fork from here' })).toBeNull();
+    expect(view.getByRole('menuitem', { name: 'Send to session…' })).toBeTruthy();
+  });
+
+  it('sends the same message to another session, copying its images', async () => {
+    const source = forkable(true);
+    source.events = [
+      { seq: 1, event: { kind: 'user_message', blocks: [
+        { type: 'text', text: '## Tandem session\n\nguidance\n\n## User task\n\nlook at this' },
+        { type: 'image', assetId: 'a1', mimeType: 'image/png', name: 'shot.png' },
+        { type: 'quote', refSeq: 0, role: 'assistant', quote: 'old', comment: 'why?' },
+      ] } },
+    ];
+    const target = agent();
+    target.id = 'session-2';
+    target.name = 'other-work';
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => Promise.resolve(init?.method === 'POST'
+      ? new Response(JSON.stringify({ asset: { assetId: 'a1', mimeType: 'image/png', name: 'shot.png' } }), { status: 200 })
+      : new Response(new Blob(['png'], { type: 'image/png' }))));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:shot', revokeObjectURL: () => {} }));
+    const prompt = vi.fn().mockResolvedValue({});
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': source, 'session-2': target }, order: ['session-1', 'session-2'], focusedId: 'session-1', annotations: { 'session-1': [] },
+      prompt,
+    }, true);
+    const view = render(<TranscriptPane />);
+
+    fireEvent.contextMenu(view.container.querySelector('.ev.user')!);
+    fireEvent.click(view.getByRole('menuitem', { name: 'Send to session…' }));
+    expect(view.queryByRole('menuitem', { name: /session-1/ })).toBeNull();
+    fireEvent.click(view.getByRole('menuitem', { name: /other-work/ }));
+
+    await waitFor(() => expect(prompt).toHaveBeenCalledWith('session-2', [
+      { type: 'text', text: 'look at this' },
+      { type: 'image', assetId: 'a1', mimeType: 'image/png', name: 'shot.png' },
+      { type: 'text', text: '> [assistant] "old"\n  why?' },
+    ], { keepDraft: true }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/agents/session-2/assets', expect.objectContaining({ method: 'POST' }));
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull());
   });
 });

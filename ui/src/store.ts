@@ -610,7 +610,9 @@ export interface StoreState {
   deleteProfile: (id: string, project?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
   // Drops a profile from one repo's recency list; the profile itself survives.
   forgetProfile: (id: string, project: string, hostId?: string) => Promise<{ profiles: Profile[]; recent: string[] }>;
-  prompt: (sessionId: string, input: string | PromptBlock[]) => Promise<AckResult>;
+  // keepDraft: the prompt did not come from this session's composer (e.g. a
+  // message sent on from another session), so leave its draft alone.
+  prompt: (sessionId: string, input: string | PromptBlock[], opts?: { keepDraft?: boolean }) => Promise<AckResult>;
   /** includeQueue appends the session's queued prompts and removes them from the queue. */
   steer: (sessionId: string, input: string | PromptBlock[], opts?: { includeQueue?: boolean }) => Promise<AckResult>;
   aside: (sessionId: string, question: string) => Promise<AckResult>;
@@ -2706,11 +2708,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingProfiles.set(corrId, { resolve, reject });
         client.send(isLocalHost(hostId) ? { t: 'forget_profile', id, project, corrId } : { t: 'forget_profile', id, project, hostId, corrId });
       }),
-    prompt: (sessionId, input) =>
+    prompt: (sessionId, input, opts) =>
       new Promise<AckResult>((resolve) => {
         const corrId = nextCorr();
         const draft = get().drafts[sessionId];
-        registerPromptAck(corrId, resolve, () => set((st) => st.drafts[sessionId] === draft ? ({ drafts: { ...st.drafts, [sessionId]: '' } }) : st), sessionId, input);
+        registerPromptAck(corrId, resolve, opts?.keepDraft ? () => {} : () => set((st) => st.drafts[sessionId] === draft ? ({ drafts: { ...st.drafts, [sessionId]: '' } }) : st), sessionId, input);
         sendPromptCommand(corrId, typeof input === 'string'
           ? { t: 'prompt', sessionId, text: input, corrId }
           : { t: 'prompt', sessionId, blocks: input, corrId });
