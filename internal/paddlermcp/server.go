@@ -235,9 +235,10 @@ func integer(desc string) map[string]any {
 }
 
 const (
-	collectionIntro     = "Collections are your paddler's durable JSON documents, kept between sessions and queryable by field (e.g. a work queue or tracked items). Available to sessions of a paddler and to scripts whose wake.agentProfile is paddler:<slug>. "
+	collectionIntro     = "Collections are your paddler's durable JSON documents, kept between sessions and queryable by field (e.g. a work queue or tracked items). Available to sessions of a paddler and to scripts whose wake.agentProfile is paddler:<slug>. Any paddler can read another paddler's collections by passing paddler; only the owner can change them. "
 	collectionWriteNote = "Each write publishes a collection_changed event that triggers and intents can match. A paddler holds at most 10000 documents."
 	collectionArg       = "Collection name: 1-64 letters, digits, '_', '.' or '-'. Collections exist while they hold documents."
+	otherPaddlerDesc    = "Slug of another paddler whose collections to read (read-only). Omit for your own."
 	ifRevisionDesc      = "Apply only if the document is at this revision (0: only if it does not exist yet); otherwise fail without writing."
 )
 
@@ -293,16 +294,16 @@ func toolDeclarations() []any {
 		tool(ToolCollectionPatch, collectionIntro+"Update top-level fields of an existing document: each field in merge replaces the stored one, and null removes it. Returns {doc}. "+collectionWriteNote,
 			map[string]any{"collection": str(collectionArg), "id": str("Document id."), "merge": object("Top-level fields to set; null removes a field."), "ifRevision": integer(ifRevisionDesc)}, "collection", "id", "merge"),
 		tool(ToolCollectionGet, collectionIntro+"Read one document. Returns {found: true, doc} or {found: false}.",
-			map[string]any{"collection": str(collectionArg), "id": str("Document id.")}, "collection", "id"),
+			map[string]any{"collection": str(collectionArg), "id": str("Document id."), "paddler": str(otherPaddlerDesc)}, "collection", "id"),
 		tool(ToolCollectionDelete, collectionIntro+"Delete one document. "+collectionWriteNote,
 			map[string]any{"collection": str(collectionArg), "id": str("Document id."), "ifRevision": integer(ifRevisionDesc)}, "collection", "id"),
-		tool(ToolCollectionList, collectionIntro+"List your paddler's collections with their document counts and last update times.", map[string]any{}),
+		tool(ToolCollectionList, collectionIntro+"List your paddler's collections (or another paddler's, read-only) with their document counts and last update times.", map[string]any{"paddler": str(otherPaddlerDesc)}),
 		tool(ToolCollectionQuery, collectionIntro+"Find documents of one collection by field. Returns {docs, nextCursor?}; pass nextCursor back for the next page.",
 			map[string]any{"collection": str(collectionArg),
 				"where":   object("Conditions that must all hold: {field: value} for equality, or {field: {op: operand}} with op eq, ne, lt, lte, gt, gte, in (array), exists (true/false), contains (substring). Dotted fields reach nested objects, e.g. {\"status\": \"open\", \"priority\": {\"gte\": 2}, \"owner.name\": \"ana\"}. Values are strings, numbers, booleans or null."),
 				"orderBy": str("Field to sort by, or _id, _createdAt, _updatedAt; prefix - for descending. Default _id."),
 				"limit":   integer("Page size, 1-200, default 50."),
-				"cursor":  str("nextCursor from the previous page.")}, "collection"),
+				"cursor":  str("nextCursor from the previous page."), "paddler": str(otherPaddlerDesc)}, "collection"),
 	}
 }
 

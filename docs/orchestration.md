@@ -560,7 +560,10 @@ two writers cannot silently overwrite each other. There is no schema. Limits: 64
 document, 10000 documents per paddler. Each write publishes `collection_changed`, so a
 trigger or intent can react to it.
 
-The tools act for the caller's paddler and refuse a session that belongs to none. A
+The tools act for the caller's paddler and refuse a session that belongs to none. Reads
+(`collection_get`, `collection_list`, `collection_query`) take an optional `paddler` to
+read another registered paddler's collections; writes only ever touch the caller's own,
+and each cross-paddler read is logged. A
 running automation script whose `wake.agentProfile` is `paddler:<slug>` acts for that
 paddler; it reaches the tools through the ordinary repository tool grants. Collections
 are local to their host and are deleted with the paddler. The UI has a read-only viewer

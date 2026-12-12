@@ -51,7 +51,24 @@ func TestCollectionDocumentsLifecycle(t *testing.T) {
 		t.Fatalf("get = %+v err=%v", out, err)
 	}
 	if out, _ := call("collection_get", "other", toolRequest{Collection: "queue", ID: "a"}); out.(map[string]any)["found"] != false {
-		t.Fatalf("another paddler read visa's document: %+v", out)
+		t.Fatalf("taxes's own collection held visa's document: %+v", out)
+	}
+	if out, err := call("collection_get", "other", toolRequest{Collection: "queue", ID: "a", Paddler: "visa"}); err != nil || out.(map[string]any)["found"] != true {
+		t.Fatalf("taxes could not read visa's document: %+v err=%v", out, err)
+	}
+	if out, err := call("collection_query", "other", toolRequest{Collection: "queue", Paddler: "visa"}); err != nil || ids(docsOf(t, out)) != "a,b,c" {
+		t.Fatalf("taxes query of visa's queue = %+v err=%v", out, err)
+	}
+	for _, op := range []string{"collection_put", "collection_patch", "collection_delete"} {
+		if _, err := call(op, "other", toolRequest{Collection: "queue", ID: "a", Data: json.RawMessage(`{}`), Merge: json.RawMessage(`{"x":1}`), Paddler: "visa"}); err == nil || !strings.Contains(err.Error(), "only your own") {
+			t.Fatalf("%s on another paddler's collection: %v", op, err)
+		}
+	}
+	if _, err := call("collection_list", "other", toolRequest{Paddler: "nobody"}); err == nil {
+		t.Fatal("listed collections of an unknown paddler")
+	}
+	if _, err := call("collection_get", "plain", toolRequest{Collection: "queue", ID: "a", Paddler: "visa"}); err == nil {
+		t.Fatal("a non-paddler session read a paddler's collection")
 	}
 
 	// Revision preconditions.

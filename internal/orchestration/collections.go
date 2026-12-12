@@ -38,6 +38,7 @@ var (
 		paddlermcp.ToolCollectionPut: true, paddlermcp.ToolCollectionPatch: true, paddlermcp.ToolCollectionGet: true,
 		paddlermcp.ToolCollectionDelete: true, paddlermcp.ToolCollectionList: true, paddlermcp.ToolCollectionQuery: true,
 	}
+	collectionReadOps = map[string]bool{paddlermcp.ToolCollectionGet: true, paddlermcp.ToolCollectionList: true, paddlermcp.ToolCollectionQuery: true}
 	collectionNameRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	fieldSegmentRE    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	collectionMetaCol = map[string]string{"_id": "id", "_createdAt": "createdAt", "_updatedAt": "updatedAt"}
@@ -77,6 +78,21 @@ func (s *Service) collectionTool(op string, req toolRequest) (any, error) {
 	owner, chain, err := s.collectionOwner(req.SessionID)
 	if err != nil {
 		return nil, err
+	}
+	if req.Paddler != "" && req.Paddler != owner {
+		// Any paddler may read another's collections; only the owner writes.
+		if !collectionReadOps[op] {
+			return nil, errors.New("only your own paddler's collections can be changed; paddler is allowed on collection_get, collection_list and collection_query")
+		}
+		row, err := s.opts.Store.Paddler(req.Paddler)
+		if err != nil {
+			return nil, err
+		}
+		if row == nil {
+			return nil, fmt.Errorf("no paddler %q", req.Paddler)
+		}
+		slog.Info("collection read by another paddler", "reader", owner, "paddler", req.Paddler, "op", op, "collection", req.Collection, "caller", req.SessionID)
+		owner = req.Paddler
 	}
 	if op == paddlermcp.ToolCollectionList {
 		collections, err := s.opts.Store.Collections(owner)

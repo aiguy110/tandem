@@ -79,6 +79,8 @@ type toolRequest struct {
 	OrderBy    string          `json:"orderBy"`
 	Limit      *int            `json:"limit"`
 	Cursor     string          `json:"cursor"`
+	// Paddler names another paddler whose collections a read targets.
+	Paddler string `json:"paddler"`
 }
 
 // ServeHTTP serves the agent tools the tandem-paddlers MCP bridge POSTs to
