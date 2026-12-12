@@ -145,7 +145,10 @@ the user. Matches inside the debounce window (30 s) coalesce into one wake.
   (`0`: only if it does not exist). Each write publishes `collection_changed`.
   Limits: 64 KB per document, 10000 documents per paddler. To read another
   paddler's collections, pass its slug as `paddler` to `collection_get`,
-  `collection_list` or `collection_query`; only the owner can write. The user can browse
+  `collection_list` or `collection_query`; only the owner can write.
+  `collection_configure {collection, private: true}` hides one of your
+  collections from other paddlers (they can neither list nor read it); the
+  setting survives while the collection is empty. The user can browse
   them read-only from the paddler's menu (Collections…).
 - **Nothing to do?** If a wake needs no action, reply exactly `NO_REPLY`. The
   turn is then quiet: no notification, no unread marker.

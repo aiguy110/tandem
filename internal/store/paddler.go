@@ -423,6 +423,9 @@ func (s *Store) DeletePaddler(slug string) error {
 	if _, err := tx.Exec(`DELETE FROM collection_docs WHERE owner = ?`, slug); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM collection_settings WHERE owner = ?`, slug); err != nil {
+		return err
+	}
 	return commitPaddlerInboxDiscard(tx, slug, s.now().UnixMilli())
 }
 

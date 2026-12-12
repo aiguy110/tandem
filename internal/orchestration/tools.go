@@ -81,6 +81,8 @@ type toolRequest struct {
 	Cursor     string          `json:"cursor"`
 	// Paddler names another paddler whose collections a read targets.
 	Paddler string `json:"paddler"`
+	// collection_configure
+	Private *bool `json:"private"`
 }
 
 // ServeHTTP serves the agent tools the tandem-paddlers MCP bridge POSTs to

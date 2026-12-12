@@ -64,7 +64,7 @@ export function PaddlerCollectionsModal() {
         {!selected && collections?.length === 0 && <div className="empty">No collections yet.</div>}
         {!selected && collections?.map((c) => <div className="adapter-row" key={c.name}>
           <div className="adapter-main">
-            <div className="adapter-heading"><code>{c.name}</code></div>
+            <div className="adapter-heading"><code>{c.name}</code>{c.private && <span className="paddler-status"> private</span>}</div>
             <div className="adapter-installed">{c.count} document{c.count === 1 ? '' : 's'} · updated {new Date(c.updatedAt).toLocaleString()}</div>
           </div>
           <div className="adapter-controls"><button type="button" onClick={() => choose(c.name)}>Open</button></div>

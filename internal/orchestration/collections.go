@@ -37,6 +37,7 @@ var (
 	collectionOps = map[string]bool{
 		paddlermcp.ToolCollectionPut: true, paddlermcp.ToolCollectionPatch: true, paddlermcp.ToolCollectionGet: true,
 		paddlermcp.ToolCollectionDelete: true, paddlermcp.ToolCollectionList: true, paddlermcp.ToolCollectionQuery: true,
+		paddlermcp.ToolCollectionConfigure: true,
 	}
 	collectionReadOps = map[string]bool{paddlermcp.ToolCollectionGet: true, paddlermcp.ToolCollectionList: true, paddlermcp.ToolCollectionQuery: true}
 	collectionNameRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
@@ -79,6 +80,7 @@ func (s *Service) collectionTool(op string, req toolRequest) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	foreign := false
 	if req.Paddler != "" && req.Paddler != owner {
 		// Any paddler may read another's collections; only the owner writes.
 		if !collectionReadOps[op] {
@@ -92,16 +94,44 @@ func (s *Service) collectionTool(op string, req toolRequest) (any, error) {
 			return nil, fmt.Errorf("no paddler %q", req.Paddler)
 		}
 		slog.Info("collection read by another paddler", "reader", owner, "paddler", req.Paddler, "op", op, "collection", req.Collection, "caller", req.SessionID)
-		owner = req.Paddler
+		owner, foreign = req.Paddler, true
 	}
 	if op == paddlermcp.ToolCollectionList {
 		collections, err := s.opts.Store.Collections(owner)
-		return map[string]any{"collections": collections}, err
+		if err != nil || !foreign {
+			return map[string]any{"collections": collections}, err
+		}
+		shared := collections[:0]
+		for _, c := range collections {
+			if !c.Private {
+				shared = append(shared, c)
+			}
+		}
+		return map[string]any{"collections": shared}, nil
 	}
 	if !collectionNameRE.MatchString(req.Collection) {
 		return nil, errors.New("collection must be 1-64 letters, digits, '_', '.' or '-', starting with a letter or digit")
 	}
+	if foreign {
+		private, err := s.opts.Store.CollectionPrivate(owner, req.Collection)
+		if err != nil {
+			return nil, err
+		}
+		if private {
+			slog.Info("private collection read refused", "paddler", owner, "collection", req.Collection, "caller", req.SessionID)
+			return nil, fmt.Errorf("paddler %q keeps collection %q private", owner, req.Collection)
+		}
+	}
 	switch op {
+	case paddlermcp.ToolCollectionConfigure:
+		if req.Private == nil {
+			return nil, errors.New("collection_configure needs private: true or false")
+		}
+		if err := s.opts.Store.SetCollectionPrivate(owner, req.Collection, *req.Private, s.now().UnixMilli()); err != nil {
+			return nil, err
+		}
+		slog.Info("collection configured", "paddler", owner, "collection", req.Collection, "private", *req.Private, "caller", req.SessionID)
+		return map[string]any{"collection": req.Collection, "private": *req.Private}, nil
 	case paddlermcp.ToolCollectionPut:
 		id := req.ID
 		if id == "" {

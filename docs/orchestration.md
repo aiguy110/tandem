@@ -563,7 +563,10 @@ trigger or intent can react to it.
 The tools act for the caller's paddler and refuse a session that belongs to none. Reads
 (`collection_get`, `collection_list`, `collection_query`) take an optional `paddler` to
 read another registered paddler's collections; writes only ever touch the caller's own,
-and each cross-paddler read is logged. A
+and each cross-paddler read is logged. `collection_configure {collection, private}` lets
+the owner hide a collection from other paddlers (stored in `collection_settings`, kept
+while the collection is empty). Deleting a paddler deletes its collections and
+settings; archiving keeps them readable. A
 running automation script whose `wake.agentProfile` is `paddler:<slug>` acts for that
 paddler; it reaches the tools through the ordinary repository tool grants. Collections
 are local to their host and are deleted with the paddler. The UI has a read-only viewer

@@ -846,6 +846,8 @@ export interface CollectionSummary {
   name: string;
   count: number;
   updatedAt: number;
+  // Hidden from other paddlers' reads.
+  private: boolean;
 }
 
 export interface CollectionDoc {

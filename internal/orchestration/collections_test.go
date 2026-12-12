@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,61 @@ func TestCollectionDocumentsLifecycle(t *testing.T) {
 		if _, err := call(op, "other", toolRequest{Collection: "queue", ID: "a", Data: json.RawMessage(`{}`), Merge: json.RawMessage(`{"x":1}`), Paddler: "visa"}); err == nil || !strings.Contains(err.Error(), "only your own") {
 			t.Fatalf("%s on another paddler's collection: %v", op, err)
 		}
+	}
+	yes, no := true, false
+	if _, err := call("collection_configure", "other", toolRequest{Collection: "queue", Private: &yes, Paddler: "visa"}); err == nil {
+		t.Fatal("taxes made visa's collection private")
+	}
+	put2 := func(coll string) {
+		if _, err := call("collection_put", "primary", toolRequest{Collection: coll, ID: "s", Data: json.RawMessage(`{"k":1}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put2("secrets")
+	if _, err := call("collection_configure", "primary", toolRequest{Collection: "secrets", Private: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"collection_get", "collection_query"} {
+		if _, err := call(op, "other", toolRequest{Collection: "secrets", ID: "s", Paddler: "visa"}); err == nil || !strings.Contains(err.Error(), "private") {
+			t.Fatalf("%s read a private collection: %v", op, err)
+		}
+	}
+	listNames := func(session, paddler string) string {
+		t.Helper()
+		out, err := call("collection_list", session, toolRequest{Paddler: paddler})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, c := range out.(map[string]any)["collections"].([]store.CollectionSummary) {
+			names = append(names, fmt.Sprintf("%s:%d:%t", c.Name, c.Count, c.Private))
+		}
+		return strings.Join(names, ",")
+	}
+	if got := listNames("other", "visa"); got != "queue:3:false" {
+		t.Fatalf("taxes listed visa's collections as %q", got)
+	}
+	if got := listNames("primary", ""); got != "queue:3:false,secrets:1:true" {
+		t.Fatalf("visa listed its collections as %q", got)
+	}
+	if out, err := call("collection_get", "primary", toolRequest{Collection: "secrets", ID: "s"}); err != nil || out.(map[string]any)["found"] != true {
+		t.Fatalf("owner could not read its private collection: %+v err=%v", out, err)
+	}
+	if _, err := call("collection_delete", "primary", toolRequest{Collection: "secrets", ID: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listNames("primary", ""); got != "queue:3:false,secrets:0:true" {
+		t.Fatalf("an emptied private collection lost its setting: %q", got)
+	}
+	put2("secrets")
+	if _, err := call("collection_configure", "primary", toolRequest{Collection: "secrets", Private: &no}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := call("collection_get", "other", toolRequest{Collection: "secrets", ID: "s", Paddler: "visa"}); err != nil || out.(map[string]any)["found"] != true {
+		t.Fatalf("a shared-again collection stayed hidden: %+v err=%v", out, err)
+	}
+	if _, err := call("collection_delete", "primary", toolRequest{Collection: "secrets", ID: "s"}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := call("collection_list", "other", toolRequest{Paddler: "nobody"}); err == nil {
 		t.Fatal("listed collections of an unknown paddler")

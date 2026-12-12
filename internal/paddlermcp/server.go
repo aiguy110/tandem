@@ -35,12 +35,13 @@ const (
 	ToolIntentList      = "intent_list"
 	ToolIntentCancel    = "intent_cancel"
 
-	ToolCollectionPut    = "collection_put"
-	ToolCollectionPatch  = "collection_patch"
-	ToolCollectionGet    = "collection_get"
-	ToolCollectionDelete = "collection_delete"
-	ToolCollectionList   = "collection_list"
-	ToolCollectionQuery  = "collection_query"
+	ToolCollectionPut       = "collection_put"
+	ToolCollectionPatch     = "collection_patch"
+	ToolCollectionGet       = "collection_get"
+	ToolCollectionDelete    = "collection_delete"
+	ToolCollectionList      = "collection_list"
+	ToolCollectionQuery     = "collection_query"
+	ToolCollectionConfigure = "collection_configure"
 )
 
 // Path is the daemon route prefix the tools call.
@@ -57,6 +58,7 @@ var endpoints = map[string]string{
 	ToolIntentCreate: ToolIntentCreate, ToolIntentList: ToolIntentList, ToolIntentCancel: ToolIntentCancel,
 	ToolCollectionPut: ToolCollectionPut, ToolCollectionPatch: ToolCollectionPatch, ToolCollectionGet: ToolCollectionGet,
 	ToolCollectionDelete: ToolCollectionDelete, ToolCollectionList: ToolCollectionList, ToolCollectionQuery: ToolCollectionQuery,
+	ToolCollectionConfigure: ToolCollectionConfigure,
 }
 
 // Config identifies the calling agent and the daemon to call.
@@ -235,7 +237,7 @@ func integer(desc string) map[string]any {
 }
 
 const (
-	collectionIntro     = "Collections are your paddler's durable JSON documents, kept between sessions and queryable by field (e.g. a work queue or tracked items). Available to sessions of a paddler and to scripts whose wake.agentProfile is paddler:<slug>. Any paddler can read another paddler's collections by passing paddler; only the owner can change them. "
+	collectionIntro     = "Collections are your paddler's durable JSON documents, kept between sessions and queryable by field (e.g. a work queue or tracked items). Available to sessions of a paddler and to scripts whose wake.agentProfile is paddler:<slug>. Any paddler can read another paddler's collections by passing paddler, unless the owner made the collection private; only the owner can change them. "
 	collectionWriteNote = "Each write publishes a collection_changed event that triggers and intents can match. A paddler holds at most 10000 documents."
 	collectionArg       = "Collection name: 1-64 letters, digits, '_', '.' or '-'. Collections exist while they hold documents."
 	otherPaddlerDesc    = "Slug of another paddler whose collections to read (read-only). Omit for your own."
@@ -297,7 +299,9 @@ func toolDeclarations() []any {
 			map[string]any{"collection": str(collectionArg), "id": str("Document id."), "paddler": str(otherPaddlerDesc)}, "collection", "id"),
 		tool(ToolCollectionDelete, collectionIntro+"Delete one document. "+collectionWriteNote,
 			map[string]any{"collection": str(collectionArg), "id": str("Document id."), "ifRevision": integer(ifRevisionDesc)}, "collection", "id"),
-		tool(ToolCollectionList, collectionIntro+"List your paddler's collections (or another paddler's, read-only) with their document counts and last update times.", map[string]any{"paddler": str(otherPaddlerDesc)}),
+		tool(ToolCollectionList, collectionIntro+"List your paddler's collections (or another paddler's shared ones, read-only) with their document counts, last update times and private flag.", map[string]any{"paddler": str(otherPaddlerDesc)}),
+		tool(ToolCollectionConfigure, collectionIntro+"Set a collection of your own paddler private (other paddlers cannot list or read it) or shared (the default). The setting persists even while the collection is empty.",
+			map[string]any{"collection": str(collectionArg), "private": map[string]any{"type": "boolean", "description": "true: hide from other paddlers; false: share read-only."}}, "collection", "private"),
 		tool(ToolCollectionQuery, collectionIntro+"Find documents of one collection by field. Returns {docs, nextCursor?}; pass nextCursor back for the next page.",
 			map[string]any{"collection": str(collectionArg),
 				"where":   object("Conditions that must all hold: {field: value} for equality, or {field: {op: operand}} with op eq, ne, lt, lte, gt, gte, in (array), exists (true/false), contains (substring). Dotted fields reach nested objects, e.g. {\"status\": \"open\", \"priority\": {\"gte\": 2}, \"owner.name\": \"ana\"}. Values are strings, numbers, booleans or null."),

@@ -23,6 +23,13 @@ CREATE TABLE IF NOT EXISTS collection_docs (
         createdAt  INTEGER NOT NULL,
         updatedAt  INTEGER NOT NULL,
         PRIMARY KEY (owner, collection, id)
+      );
+CREATE TABLE IF NOT EXISTS collection_settings (
+        owner      TEXT NOT NULL,
+        collection TEXT NOT NULL,
+        private    INTEGER NOT NULL DEFAULT 0,
+        updatedAt  INTEGER NOT NULL,
+        PRIMARY KEY (owner, collection)
       );`
 
 var (
@@ -50,6 +57,30 @@ type CollectionSummary struct {
 	Name      string `json:"name"`
 	Count     int    `json:"count"`
 	UpdatedAt int64  `json:"updatedAt"`
+	// Private hides the collection from other paddlers' reads.
+	Private bool `json:"private"`
+}
+
+// SetCollectionPrivate marks an owner's collection private (hidden from other
+// paddlers' reads) or shared again. The setting outlives the documents.
+func (s *Store) SetCollectionPrivate(owner, collection string, private bool, now int64) error {
+	if !private {
+		_, err := s.db.Exec(`DELETE FROM collection_settings WHERE owner = ? AND collection = ?`, owner, collection)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO collection_settings (owner, collection, private, updatedAt) VALUES (?, ?, 1, ?)
+ON CONFLICT (owner, collection) DO UPDATE SET private = 1, updatedAt = excluded.updatedAt`, owner, collection, now)
+	return err
+}
+
+// CollectionPrivate reports whether an owner's collection is private.
+func (s *Store) CollectionPrivate(owner, collection string) (bool, error) {
+	var private bool
+	err := s.db.QueryRow(`SELECT private FROM collection_settings WHERE owner = ? AND collection = ?`, owner, collection).Scan(&private)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return private, err
 }
 
 // CollectionFilter is one query predicate on a document field. Path is a
@@ -172,7 +203,13 @@ func (s *Store) DeleteCollectionDoc(owner, collection, id string, ifRevision *in
 
 // Collections summarizes an owner's collections by name.
 func (s *Store) Collections(owner string) ([]CollectionSummary, error) {
-	rows, err := s.db.Query(`SELECT collection, COUNT(*), MAX(updatedAt) FROM collection_docs WHERE owner = ? GROUP BY collection ORDER BY collection`, owner)
+	// Private collections without documents are listed too, so the owner
+	// sees its setting.
+	rows, err := s.db.Query(`SELECT name, SUM(n), MAX(at), MAX(private) FROM (
+  SELECT collection AS name, COUNT(*) AS n, MAX(updatedAt) AS at, 0 AS private FROM collection_docs WHERE owner = ? GROUP BY collection
+  UNION ALL
+  SELECT collection, 0, updatedAt, private FROM collection_settings WHERE owner = ?
+) GROUP BY name ORDER BY name`, owner, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +217,7 @@ func (s *Store) Collections(owner string) ([]CollectionSummary, error) {
 	out := []CollectionSummary{}
 	for rows.Next() {
 		var c CollectionSummary
-		if err := rows.Scan(&c.Name, &c.Count, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.Name, &c.Count, &c.UpdatedAt, &c.Private); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
