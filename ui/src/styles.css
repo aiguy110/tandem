@@ -1228,6 +1228,7 @@ body.dock-resizing .app { transition: none; }
 .usage-meter-mark-self_compact_min { background: linear-gradient(transparent calc(100% - 5px), var(--mark) calc(100% - 5px)); }
 .usage-meter-mark-compaction_speculation { --mark: var(--warn); }
 .usage-meter-mark-auto_compact { --mark: var(--err); }
+.usage-meter-mark-covered { --mark: var(--surface-2); opacity: .8; }
 .usage-meter-cost-notional { text-decoration: line-through; opacity: .75; }
 .usage-meter-label {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;

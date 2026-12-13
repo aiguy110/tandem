@@ -30,10 +30,12 @@ queue. This is the browser's wake probe; session listings and Git checks are
 not liveness probes. A replaced browser socket's callbacks cannot mutate the
 replacement connection, and offline pointer/keyboard input is discarded.
 
-`{ "t": "client_diag", "diag": { "kind": "slow_command" | "slow_rtt" | "link_recovered" | "slow_action" | "long_task", ... } }`
+`{ "t": "client_diag", "diag": { "kind": "slow_command" | "slow_rtt" | "link_recovered" | "slow_action" | "long_task" | "document_scrolled", ... } }`
 is a fire-and-forget latency report: the browser sends it when a command's first
 reply, a ping round trip, a user action (e.g. session delete), or the main thread
-was slow. The daemon only logs it (`client reported connection diagnostic`) with
+was slow. `document_scrolled` reports that the browser had scrolled the whole page
+(e.g. above a closed mobile keyboard) and the UI reset it; `detail` carries the trigger,
+offset, and viewport sizes. The daemon only logs it (`client reported connection diagnostic`) with
 the connection ID, so it can be read beside the daemon's own `websocket slow command`
 line for the same moment; there is no reply. The daemon also logs the remote address,
 forwarded/Tailscale-serve headers, and user agent once per connection
