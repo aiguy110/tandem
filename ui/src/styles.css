@@ -1226,10 +1226,6 @@ body.dock-resizing .app { transition: none; }
 .usage-meter-mark-compaction_speculation { border-left-color: var(--warn); }
 .usage-meter-mark-auto_compact { border-left-color: var(--err); }
 .usage-meter-cost-notional { text-decoration: line-through; opacity: .75; }
-.usage-meter-sub {
-  margin-left: 4px; padding: 0 3px; border: 1px solid currentColor; border-radius: 3px;
-  font-size: .85em; line-height: 1.2; text-transform: uppercase; letter-spacing: .4px;
-}
 .usage-meter-label {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   white-space: nowrap; pointer-events: none;

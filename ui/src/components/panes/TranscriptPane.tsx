@@ -2311,8 +2311,8 @@ function UsageMeter({ usage }: { usage: NonNullable<SessionView['usage']> }) {
   const title = `${usage.used.toLocaleString()} of ${usage.size.toLocaleString()} tokens · updated ${relativeTime}${costNote}`
     + markers.map((marker) => `\n${compactTokens(marker.tokens)} · ${markerLabel(marker)}`).join('');
   // The label is drawn twice (over the empty and the filled track), so it is
-  // built once as nodes. A subscription strikes the amount through and tags
-  // it: the agent priced the tokens, but nothing is billed per token. One
+  // built once as nodes. A subscription strikes the amount through: the agent
+  // priced the tokens, but nothing is billed per token. One
   // wrapping span keeps the flex label from trimming the separators' spaces.
   const label = (
     <span>
@@ -2321,10 +2321,8 @@ function UsageMeter({ usage }: { usage: NonNullable<SessionView['usage']> }) {
         <>
           {' · '}
           <span className={usage.subscription ? 'usage-meter-cost usage-meter-cost-notional' : 'usage-meter-cost'}>{cost}</span>
-          {usage.subscription && <span className="usage-meter-sub">sub</span>}
         </>
       )}
-      {!cost && usage.subscription && <>{' · '}<span className="usage-meter-sub">sub</span></>}
       {' · '}{relativeTime}
     </span>
   );
