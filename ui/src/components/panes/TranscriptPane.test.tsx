@@ -105,7 +105,7 @@ describe('TranscriptPane context usage meter', () => {
     const meter = render(<TranscriptPane />).getByRole('meter', { name: 'Context window usage' });
     const marks = [...meter.querySelectorAll<HTMLElement>('.usage-meter-mark')];
     expect(marks.map((mark) => [mark.dataset.kind, mark.style.left, mark.className])).toEqual([
-      ['soft_breakpoint', '11%', 'usage-meter-mark usage-meter-mark-soft_breakpoint'],
+      ['soft_breakpoint', '11%', 'usage-meter-mark usage-meter-mark-soft_breakpoint usage-meter-mark-covered'],
       ['someday_new_kind', '50%', 'usage-meter-mark'],
       ['auto_compact', '90%', 'usage-meter-mark usage-meter-mark-auto_compact'],
     ]);
@@ -507,8 +507,8 @@ describe('TranscriptPane agent messages', () => {
 
 describe('TranscriptPane agent message navigation', () => {
   it('scrolls the peer transcript to the card with the same envelope id', () => {
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
+    const scrollTo = vi.fn();
+    Element.prototype.scrollTo = scrollTo;
     const sent = { ...agent(), events: [{ seq: 1, event: { kind: 'agent_message', direction: 'out', status: 'started', envelope: {
       id: 'msg_9', threadId: 'thr_9', kind: 'send', from: { host: 'local', agent: 'session-1' }, to: { host: 'b', agent: 'sess-b', name: 'api-worker' }, body: 'hi', hop: 0, sentAt: '2026-01-01T00:00:00Z',
     } } as const }] };
@@ -525,10 +525,11 @@ describe('TranscriptPane agent message navigation', () => {
     const { container, getByText } = render(<TranscriptPane />);
     fireEvent.click(getByText('@session:Builder/api-worker'));
     expect(useStore.getState().focusedId).toBe('fed~b~sess-b');
-    expect(scrollIntoView).toHaveBeenCalled();
-    expect((scrollIntoView.mock.contexts.at(-1) as HTMLElement).dataset.envelopeId).toBe('msg_9');
+    // The jump scrolls only the transcript, never the document around it.
+    expect(scrollTo.mock.contexts).toEqual([container.querySelector('.transcript')]);
+    expect(container.querySelector('[data-envelope-id="msg_9"]')?.classList.contains('annotation-flash')).toBe(true);
     expect(container.querySelector('.agent-msg.in')).toBeTruthy();
-    delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView;
+    delete (Element.prototype as unknown as Record<string, unknown>).scrollTo;
   });
 });
 

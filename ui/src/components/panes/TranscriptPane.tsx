@@ -865,7 +865,7 @@ export function TranscriptPane() {
     if (!el) return;
     stick.current = false;
     setAtBottom(false);
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    centerInTranscript(el);
     flash(el, 'annotation-flash', 2550);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agent?.id, agent?.historyLoaded, transcriptItems, scrollTick]);
@@ -887,6 +887,20 @@ export function TranscriptPane() {
     setFocusedDraftId(null);
   }, [agent?.id]);
 
+  // scrollIntoView also scrolls every ancestor, including the document, which
+  // mobile browsers leave shifted (see documentScrollGuard.ts). Keep jumps
+  // inside the transcript scroller.
+  const centerInTranscript = (el: HTMLElement) => {
+    const scroller = scrollRef.current;
+    if (!scroller?.contains(el)) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    const box = scroller.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    scroller.scrollTo({ top: scroller.scrollTop + rect.top - box.top - (scroller.clientHeight - rect.height) / 2, behavior: 'smooth' });
+  };
+
   const flash = (el: HTMLElement, className: string, duration = 2550) => {
     el.classList.remove(className);
     // Restart the animation when a user revisits the same link before its
@@ -905,7 +919,7 @@ export function TranscriptPane() {
     const highlight = Array.from(el.querySelectorAll<HTMLElement>('.annotation-quote-highlight'))
       .find((mark) => mark.dataset.annotationTargets?.split('|').includes(targetId));
     const destination = highlight ?? el;
-    destination.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    centerInTranscript(destination);
     flash(destination, highlight ? 'annotation-quote-flash' : 'annotation-flash', 2550);
     return true;
   };
@@ -913,7 +927,7 @@ export function TranscriptPane() {
   const jumpToLinkedBlock = (targetId: string) => {
     const target = document.getElementById(targetId);
     if (!target) return;
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    centerInTranscript(target);
     flash(target, 'annotation-link-flash', 2550);
   };
 
@@ -2274,8 +2288,11 @@ const MARKER_KINDS: Record<string, string> = {
 // fill turns amber.
 const WARN_MARKER_KINDS: Record<string, true> = { soft_breakpoint: true, compaction_speculation: true, auto_compact: true };
 
-function markerClass(marker: ContextMarker): string {
-  return Object.hasOwn(MARKER_KINDS, marker.kind) ? `usage-meter-mark usage-meter-mark-${marker.kind}` : 'usage-meter-mark';
+// Marks the fill has passed are drawn in the track colour so they stay visible
+// against a fill of their own colour.
+function markerClass(marker: ContextMarker, used: number): string {
+  const kind = Object.hasOwn(MARKER_KINDS, marker.kind) ? `usage-meter-mark usage-meter-mark-${marker.kind}` : 'usage-meter-mark';
+  return marker.tokens <= used ? `${kind} usage-meter-mark-covered` : kind;
 }
 
 function markerLabel(marker: ContextMarker): string {
@@ -2380,7 +2397,7 @@ function UsageMeter({ usage }: { usage: NonNullable<SessionView['usage']> }) {
       {markers.map((marker, index) => (
         <span
           key={`${marker.kind}-${marker.tokens}-${index}`}
-          className={markerClass(marker)}
+          className={markerClass(marker, usage.used)}
           data-kind={marker.kind}
           style={{ left: `${(marker.tokens / usage.size) * 100}%` }}
         />
