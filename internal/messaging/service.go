@@ -110,6 +110,8 @@ type Service struct {
 	ids   Paddlers
 
 	inboxWake func()
+	// users wakes channels waiting for a user's next message.
+	users userWaiters
 	// accepted observes every ordinary message this host accepted (see
 	// SetMessageObserver).
 	accepted func(env Envelope, fromLocal bool)

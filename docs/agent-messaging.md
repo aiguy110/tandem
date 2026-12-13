@@ -366,6 +366,48 @@ transcript still gets the inbound `agent_message` event (status `delivered`). Th
 the daemon's HTTP handler (no write timeout applies); a cancelled call stops waiting, and an
 outcome claimed just as it was cancelled is delivered as a system message instead.
 
+## The user as an endpoint
+
+The user can send and receive messages like an agent, from outside a session. A channel
+(Gemini, Telegram, a script) acts for them.
+
+- **Address.** The user's endpoint is `user:<handle>`, shown as `@user:<host>/<handle>`.
+  The owner's handle is `owner`. Other handles (for example another person sharing a
+  Telegram channel) exist once a channel is issued for them.
+- **Links.** When the user first messages an agent, Tandem grants links both ways (user to
+  agent, and agent to user), so the agent can answer with
+  `messages_send(to="@user:<host>/owner", ...)`. Existing or paused links are left as they
+  are. Without a link, an agent cannot message the user.
+- **Prompt.** The agent sees the owner's message as a message from its user, sent from
+  outside the session. Messages from other handles are marked as coming from an untrusted
+  person.
+- **Storage.** Every message to or from the user is stored with an increasing sequence
+  number and its thread. Each channel keeps its own read position.
+
+### Channel credentials
+
+`tandem channel add NAME [--user HANDLE] [--to AGENT]...` issues a channel and prints its
+token once. `--to` defaults to `paddler:broker`; `--user` defaults to `owner`.
+`tandem channel list` shows channels; `tandem channel revoke NAME` removes one and its
+read position. Tandem stores only a hash of the token.
+
+A channel token works only on `/channel/v1/` and nowhere else on the daemon. It may send
+only to its `--to` agents and read only its own user's messages. The daemon token does not
+work there either.
+
+| Request | Does |
+|---|---|
+| `GET /channel/v1/me` | The channel's name, user address, and allowed agents |
+| `POST /channel/v1/send` `{to?, body, threadId?}` | Send as the user. `to` defaults to the first allowed agent. Returns the `threadId` to reply on |
+| `GET /channel/v1/messages?after=&thread=&limit=&wait=` | Messages after a sequence number, or after the channel's read position if `after` is absent. `wait` (up to 60 s) holds the request until something arrives. Returns `{messages, next}` |
+| `POST /channel/v1/ack` `{seq}` | Move the channel's read position forward (never back) |
+
+The daemon-token admin API behind the CLI is `/internal/channels`: `GET` lists, `POST
+{name, user?, allowedTo}` creates, `DELETE ?name=` revokes.
+
+Not built yet: a view of the user's conversation in the web UI, and sending from the user
+to agents on other hosts.
+
 ## Asking the human for attention (`request_attention`)
 
 An agent blocked on something only the user can do or decide (an expired AWS SSO

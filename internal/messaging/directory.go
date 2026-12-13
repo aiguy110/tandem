@@ -345,6 +345,11 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 	if err != nil {
 		return Address{}, err
 	}
+	if kind == refUser {
+		// Users are not listed; the recipient's host checks the handle
+		// and the link.
+		return Address{Host: hostID, Agent: UserEndpointID(agentSel), Name: agentSel}, nil
+	}
 	wantID := agentSel
 	if kind == refPaddler {
 		wantID = paddlerAgentPrefix + agentSel

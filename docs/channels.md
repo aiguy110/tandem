@@ -7,8 +7,9 @@ by voice or chat, and what Tandem needs to support it. The design principles are
 
 ## Order
 
-1. The user as a message endpoint in the daemon (below). Every channel, and the web UI,
-   uses it.
+1. The user as a message endpoint in the daemon. **Built**: see
+   [The user as an endpoint](agent-messaging.md#the-user-as-an-endpoint). The web UI does
+   not show this conversation yet.
 2. A Gemini spike: a small server on outpost with single-user OAuth, a `send` tool, and a
    read-only `check_replies` tool, used to answer the open questions below.
 3. Telegram.
@@ -19,9 +20,9 @@ push notifications, and other people.
 
 ## What every channel needs from Tandem
 
-- **The user as an endpoint.** The user gets an address on the message envelope
-  ([`agent-messaging.md`](agent-messaging.md)), with a durable outbox of messages sent to them and a read
-  position per channel. "Any updates?" is then a cheap read.
+- **The user as an endpoint** (built). The user has the address `@user:<host>/owner`.
+  Messages to and from them are stored, and each channel has its own read position, so
+  "any updates?" is a cheap read.
 - **Threads.** A channel conversation maps to one message thread with the broker. The
   envelope's `threadId` already carries this: the broker runs one session per thread
   (`session: per-thread`), and replies inherit the thread. The channel adapter stores
@@ -30,8 +31,9 @@ push notifications, and other people.
   user's chosen push channel. The model never picks the channel.
 - **Speakable replies.** Voice channels need a short spoken version of a reply. The
   speech-preparation step behind the **Listen** button ([`voice.md`](voice.md)) can produce it.
-- **Narrow credentials.** A channel's credential may only send to the broker and read
-  replies addressed to the user. It never grants general daemon access.
+- **Narrow credentials** (built). A channel's credential may only send to the agents it
+  was issued for (the broker by default) and read replies addressed to its user. It never
+  grants general daemon access.
 - **Pairing.** Unknown senders go through a pairing flow before their messages reach the
   broker.
 

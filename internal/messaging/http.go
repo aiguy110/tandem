@@ -89,9 +89,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, value)
 }
 
-func nonNil(entries []DirectoryEntry) []DirectoryEntry {
+func nonNil[T any](entries []T) []T {
 	if entries == nil {
-		return []DirectoryEntry{}
+		return []T{}
 	}
 	return entries
 }

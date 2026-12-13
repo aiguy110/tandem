@@ -13,6 +13,9 @@ const RefPrefix = "@session:"
 // PaddlerRefPrefix starts every canonical paddler reference.
 const PaddlerRefPrefix = "@paddler:"
 
+// UserRefPrefix starts every canonical user reference.
+const UserRefPrefix = "@user:"
+
 // refToken is what a host display name or an agent display name must look like
 // to be used verbatim in a reference; anything else falls back to the stable ID.
 var refToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -66,6 +69,9 @@ func refFor(t hostNameTable, a Address) string {
 	if slug, ok := paddlerSlug(a.Agent); ok {
 		return PaddlerRefPrefix + cleanLabel(host) + "/" + cleanLabel(slug)
 	}
+	if handle, ok := userHandle(a.Agent); ok {
+		return UserRefPrefix + cleanLabel(host) + "/" + cleanLabel(handle)
+	}
 	agent := a.Agent
 	if refToken.MatchString(a.Name) {
 		agent = a.Name
@@ -91,6 +97,7 @@ type refKind int
 const (
 	refSession refKind = iota + 1 // "@session:<host>/<session>"
 	refPaddler                    // "@paddler:<host>/<slug>"
+	refUser                       // "@user:<host>/<handle>"
 )
 
 // refKinds maps each reference prefix (without "@") to its kind.
@@ -100,6 +107,7 @@ var refKinds = []struct {
 }{
 	{"session:", refSession},
 	{"paddler:", refPaddler},
+	{"user:", refUser},
 	// Paddlers were called identities before v0.47.0.
 	{"identity:", refPaddler},
 }

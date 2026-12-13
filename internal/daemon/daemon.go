@@ -706,6 +706,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			messagingService.ServeHTTP(w, r)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, messaging.ChannelPath) {
+			messagingService.ServeChannel(w, r)
+			return
+		}
+		if r.URL.Path == messaging.ChannelAdminPath {
+			messagingService.ServeChannelAdmin(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, mcpauth.ProxyPrefix) {
 			mcpAuth.ServeProxy(w, r)
 			return

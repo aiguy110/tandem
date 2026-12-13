@@ -749,6 +749,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
         updatedAt INTEGER NOT NULL
       );`, "federation_host_names table"},
 		{agentMessagingSchema, "agent messaging tables"},
+		{userEndpointSchema, "user endpoint message, cursor and channel tables"},
 		{paddlerSchema, "paddler tables"},
 		{orchestrationInboxSchema, "orchestration inbox tables"},
 		{orchestrationSchema, "orchestration trigger, timer and intent tables"},
