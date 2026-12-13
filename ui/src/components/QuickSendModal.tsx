@@ -97,6 +97,7 @@ export function QuickSendModal() {
   };
   useEffect(() => {
     inputRef.current?.focus();
+    useStore.getState().reconcileQuickSends();
     // The local list arrives on connect; federated hosts' are read on open.
     for (const host of readableHosts(useStore.getState().hosts)) {
       if (!host.local && !isLocalHost(host.id)) refreshPaddlers(host.id);

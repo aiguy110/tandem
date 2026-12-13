@@ -2257,7 +2257,7 @@ func (c *connection) handle(m clientMessage) {
 		c.handlePaddlers(m)
 	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel", "list_collections":
 		c.handleOrchestration(m)
-	case "quick_send", "get_quick_send", "set_quick_send_default", "quick_send_used":
+	case "quick_send", "quick_send_states", "get_quick_send", "set_quick_send_default", "quick_send_used":
 		c.handleQuickSend(m)
 	case "list_cleanup":
 		// Inspecting every worktree runs git many times; keep it off the read loop.
@@ -2607,6 +2607,7 @@ var asyncForwards = map[string]bool{
 	"list_paddlers":             true,
 	"paddler_files":             true,
 	"paddler_history":           true,
+	"quick_send_states":         true,
 	"list_artifact_revisions":   true,
 	"get_artifact_revision":     true,
 }

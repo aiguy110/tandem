@@ -85,6 +85,16 @@ func TestQuickSendCommands(t *testing.T) {
 		t.Fatalf("resend ack = %#v", got)
 	}
 
+	// A browser that missed the settle broadcasts asks for the states.
+	send(t, c, map[string]any{"t": "quick_send_states", "corrId": "s1", "ids": []any{"qs-1"}})
+	if got := recv(t, c); got["t"] != "quick_send_states" || got["corrId"] != "s1" || got["states"].(map[string]any)["qs-1"] != "done" {
+		t.Fatalf("states = %#v", got)
+	}
+	send(t, c, map[string]any{"t": "quick_send_states", "corrId": "s2", "ids": []any{"bad id"}})
+	if got := recv(t, c); got["error"] == nil {
+		t.Fatalf("invalid state id accepted: %#v", got)
+	}
+
 	send(t, c, map[string]any{"t": "set_quick_send_default", "corrId": "d1", "target": "local/visa"})
 	if got := recv(t, c); got["t"] != "ack" || got["error"] != nil {
 		t.Fatalf("default ack = %#v", got)

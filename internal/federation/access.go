@@ -175,6 +175,7 @@ var commandLevels = map[string]Level{
 	"list_paddlers":             LevelView,
 	"paddler_files":             LevelView,
 	"paddler_history":           LevelView,
+	"quick_send_states":         LevelView,
 
 	"agent_directory":       LevelMessage,
 	"agent_message_deliver": LevelMessage,

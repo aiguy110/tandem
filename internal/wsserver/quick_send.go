@@ -31,6 +31,7 @@ const (
 	maxQuickSendFiles     = 10
 	maxQuickSendFileBytes = 20 << 20
 	maxQuickSendFileName  = 255
+	maxQuickSendStateIDs  = 100
 )
 
 // quickSendAttachment is one file attached to a quick_send.
@@ -79,7 +80,7 @@ func (c *connection) handleQuickSend(m clientMessage) {
 		c.commandError(m, errors.New("quick send is unavailable"))
 		return
 	}
-	if m.T != "quick_send" && m.FederationOrigin != "" {
+	if m.T != "quick_send" && m.T != "quick_send_states" && m.FederationOrigin != "" {
 		// Target preferences belong to the user of the daemon they browse.
 		c.commandError(m, errors.New("quick-send preferences are only available on their own host"))
 		return
@@ -125,6 +126,32 @@ func (c *connection) handleQuickSend(m clientMessage) {
 			log.Info("quick send duplicate reconciled", "state", state)
 		}
 		c.send(withCorr(map[string]any{"t": "ack", "ok": true, "id": m.ID, "slug": m.Slug, "state": state}, m.CorrID))
+		return
+	case "quick_send_states":
+		// A browser that missed quick_send_status broadcasts (asleep, offline)
+		// reconciles the messages it still shows as unsettled.
+		if len(m.IDs) > maxQuickSendStateIDs {
+			c.commandError(m, fmt.Errorf("at most %d ids", maxQuickSendStateIDs))
+			return
+		}
+		states := make(map[string]string, len(m.IDs))
+		for _, id := range m.IDs {
+			if !quickSendIDPattern.MatchString(id) {
+				c.commandError(m, errors.New("ids must be 1-128 letters, digits, - or _"))
+				return
+			}
+			state, err := svc.QuickSendState(id)
+			if err != nil {
+				log.Warn("quick send state lookup failed", "event_id", id, "error", err)
+				c.commandError(m, err)
+				return
+			}
+			if state != "" {
+				states[id] = state
+			}
+		}
+		log.Info("quick send states reconciled", "requested", len(m.IDs), "known", len(states))
+		c.send(withCorr(map[string]any{"t": "quick_send_states", "states": states}, m.CorrID))
 		return
 	case "get_quick_send":
 		c.sendQuickSendPrefs(m)

@@ -1077,6 +1077,7 @@ export type ClientMsg =
   | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   | { t: 'list_orchestration'; corrId?: string }
   | { t: 'quick_send'; id: string; slug: string; text: string; attachments?: QuickSendAttachment[]; hostId?: string; corrId?: string }
+  | { t: 'quick_send_states'; ids: string[]; hostId?: string; corrId?: string }
   | { t: 'get_quick_send'; corrId?: string }
   | { t: 'set_quick_send_default'; target: string; corrId?: string }
   | { t: 'quick_send_used'; target: string; corrId?: string }
@@ -1215,6 +1216,8 @@ export type ServerMsg =
   | { t: 'quick_send_prefs'; corrId?: string; hostId?: string; default?: string; recent?: Record<string, number> }
   // outcome: done | failed | retry | paused | discarded.
   | { t: 'quick_send_status'; hostId?: string; id: string; slug: string; outcome: string }
+  // Inbox state per known id; ids the host has no item for are absent.
+  | { t: 'quick_send_states'; corrId?: string; hostId?: string; states?: Record<string, string> }
   | { t: 'paddler_files'; corrId: string; hostId?: string; slug: string; paddlerMd: string; memoryMd: string }
   | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)

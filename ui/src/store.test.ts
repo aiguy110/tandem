@@ -163,6 +163,25 @@ describe('federation projections', () => {
   });
 });
 
+describe('quick send reconciliation', () => {
+  it('asks each host about unsettled sends and applies the states it reports', () => {
+    const send = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+    const record = (id: string, key: string, status: 'queued' | 'delivered' | 'failed') => ({ id, key, name: 'P', hostLabel: '', preview: '', at: 1, status });
+    useStore.setState({ quickSends: [record('a', `${LOCAL_HOST_ID}/dev`, 'queued'), record('b', 'worker-1/dev', 'queued'), record('c', `${LOCAL_HOST_ID}/dev`, 'delivered'), record('d', `${LOCAL_HOST_ID}/dev`, 'failed')] });
+    useStore.getState().reconcileQuickSends();
+    expect(send.mock.calls.map(([msg]) => msg)).toEqual([
+      expect.objectContaining({ t: 'quick_send_states', ids: ['a', 'd'] }),
+      expect.objectContaining({ t: 'quick_send_states', ids: ['b'], hostId: 'worker-1' }),
+    ]);
+    expect(send.mock.calls[0][0]).not.toHaveProperty('hostId');
+    __testApplyServerMsg({ t: 'quick_send_states', states: { a: 'done' } });
+    __testApplyServerMsg({ t: 'quick_send_states', hostId: 'worker-1', states: { b: 'pending' } });
+    expect(useStore.getState().quickSends.map((r) => r.status)).toEqual(['delivered', 'queued', 'delivered', 'failed']);
+    useStore.setState({ quickSends: [] });
+    localStorage.removeItem('tandem.quickSends');
+  });
+});
+
 describe('system notifications', () => {
   it('hydrates the daemon snapshot and includes it in the rail badge', () => {
     __testApplyServerMsg({

@@ -689,6 +689,9 @@ export interface StoreState {
   cancelIntent: (id: string) => Promise<AckResult>;
   // Queues text in a paddler's inbox; resolves with the daemon's ack.
   quickSend: (target: QuickSendTarget, text: string, attachments?: QuickSendAttachment[]) => Promise<AckResult>;
+  // Asks each target host what became of unsettled sends, whose
+  // quick_send_status broadcast this browser may have missed.
+  reconcileQuickSends: () => void;
   // key "" clears the default.
   setQuickSendDefault: (key: string) => Promise<AckResult>;
   showToast: (text: string) => void;
@@ -1557,6 +1560,14 @@ export const useStore = create<StoreState>((set, get, api) => {
         set({ quickSendPrefs: { default: msg.default ?? '', recent: msg.recent ?? {} } });
         return;
       }
+      case 'quick_send_states': {
+        const states = msg.states ?? {};
+        set((st) => {
+          if (!st.quickSends.some((record) => states[record.id])) return st;
+          return { quickSends: saveQuickSends(st.quickSends.map((record) => (states[record.id] ? { ...record, status: quickSendStatus(states[record.id]), error: undefined } : record))) };
+        });
+        return;
+      }
       case 'quick_send_status': {
         // retry and paused leave the message queued.
         const status = quickSendStatus(msg.outcome);
@@ -2105,6 +2116,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       get().refreshPaddlers(LOCAL_HOST_ID);
       get().refreshOrchestration();
       client.send({ t: 'get_quick_send' });
+      get().reconcileQuickSends();
       for (const host of readableHosts(get().hosts)) if (!isLocalHost(host.id)) get().refreshMessagingState(host.id);
       // Warm the spawn palette so pressing C opens it populated.
       get().refreshHostDirs(LOCAL_HOST_ID);
@@ -2997,6 +3009,18 @@ export const useStore = create<StoreState>((set, get, api) => {
     actOnTrigger: (id, action) => sendOrchestrationCommand({ t: 'trigger_action', id, action }),
     cancelTimer: (id) => sendOrchestrationCommand({ t: 'timer_cancel', id }),
     cancelIntent: (id) => sendOrchestrationCommand({ t: 'intent_cancel', id }),
+    reconcileQuickSends: () => {
+      const byHost = new Map<string, string[]>();
+      for (const record of get().quickSends) {
+        if (record.status === 'delivered' || record.status === 'sending') continue;
+        // Keys are "<hostId>/<slug>" and slugs have no slash.
+        const hostId = record.key.slice(0, record.key.lastIndexOf('/'));
+        byHost.set(hostId, [...(byHost.get(hostId) ?? []), record.id]);
+      }
+      for (const [hostId, ids] of byHost) {
+        client.send({ t: 'quick_send_states', ids, ...(isLocalHost(hostId) ? {} : { hostId }), corrId: nextCorr() });
+      }
+    },
     quickSend: (target, text, attachments = []) => new Promise<AckResult>((resolve) => {
       const id = crypto.randomUUID();
       const corrId = nextCorr();
