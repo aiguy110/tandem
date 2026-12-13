@@ -1215,6 +1215,16 @@ body.dock-resizing .app { transition: none; }
 }
 .usage-meter-own-row { flex: 1 1 100%; width: auto; margin-left: 0; }
 .usage-meter-fill { position: absolute; inset: 0 auto 0 0; background: var(--agent); }
+.usage-meter-fill-warn { background: var(--warn); }
+/* Context markers: thin ticks under the label, centred on their token count. */
+.usage-meter-mark {
+  position: absolute; top: 0; bottom: 0; width: 0; margin-left: -1px;
+  border-left: 2px solid var(--text-faint); pointer-events: none;
+}
+.usage-meter-mark-soft_breakpoint { border-left: 1px dashed var(--warn); margin-left: 0; }
+.usage-meter-mark-self_compact_min { top: 60%; border-left-color: var(--text-dim); }
+.usage-meter-mark-compaction_speculation { border-left-color: var(--warn); }
+.usage-meter-mark-auto_compact { border-left-color: var(--err); }
 .usage-meter-cost-notional { text-decoration: line-through; opacity: .75; }
 .usage-meter-sub {
   margin-left: 4px; padding: 0 3px; border: 1px solid currentColor; border-radius: 3px;

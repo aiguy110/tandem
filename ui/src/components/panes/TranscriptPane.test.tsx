@@ -83,6 +83,52 @@ afterEach(() => {
   delete (navigator as unknown as Record<string, unknown>).mediaSession;
 });
 
+describe('TranscriptPane context usage meter', () => {
+  it('draws reported markers at their share of the window and turns amber past a soft breakpoint', () => {
+    const session = agent();
+    session.usage = {
+      used: 120_000,
+      size: 1_000_000,
+      subscription: false,
+      updatedAt: Date.now(),
+      markers: [
+        { tokens: 900_000, kind: 'auto_compact', label: 'Auto-compact' },
+        { tokens: 110_000, kind: 'soft_breakpoint' },
+        { tokens: 500_000, kind: 'someday_new_kind' },
+      ],
+    };
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': session }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
+    }, true);
+
+    const meter = render(<TranscriptPane />).getByRole('meter', { name: 'Context window usage' });
+    const marks = [...meter.querySelectorAll<HTMLElement>('.usage-meter-mark')];
+    expect(marks.map((mark) => [mark.dataset.kind, mark.style.left, mark.className])).toEqual([
+      ['soft_breakpoint', '11%', 'usage-meter-mark usage-meter-mark-soft_breakpoint'],
+      ['someday_new_kind', '50%', 'usage-meter-mark'],
+      ['auto_compact', '90%', 'usage-meter-mark usage-meter-mark-auto_compact'],
+    ]);
+    expect(meter.querySelector('.usage-meter-fill')?.classList.contains('usage-meter-fill-warn')).toBe(true);
+    expect(meter.title).toContain('\n110k · Soft breakpoint\n500k · someday_new_kind\n900k · Auto-compact');
+  });
+
+  it('keeps the normal fill below every warning marker', () => {
+    const session = agent();
+    session.usage = {
+      used: 90_000, size: 1_000_000, subscription: false, updatedAt: Date.now(),
+      markers: [{ tokens: 80_000, kind: 'self_compact_min' }, { tokens: 110_000, kind: 'soft_breakpoint' }],
+    };
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': session }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
+    }, true);
+
+    const meter = render(<TranscriptPane />).getByRole('meter', { name: 'Context window usage' });
+    expect(meter.querySelector('.usage-meter-fill')?.classList.contains('usage-meter-fill-warn')).toBe(false);
+  });
+});
+
 describe('TranscriptPane rate-limit widget', () => {
   it('renders daemon state and sends toggle changes back to the daemon', () => {
     const limited = agent();

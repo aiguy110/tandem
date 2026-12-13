@@ -782,9 +782,16 @@ to ACP's inline `{type:'image', mimeType, data:<base64>}` block. The ACP
 `{kind:'prompt_capabilities', image:boolean}` event. An image prompt is rejected
 before logging a user message or starting a turn when that capability is false.
 
-Context usage is a durable `{kind:'usage', used, size, cost?, subscription?, updatedAt}` event.
+Context usage is a durable `{kind:'usage', used, size, cost?, subscription?, markers?, updatedAt}` event.
 `subscription: true` means the agent bills the active model through a subscription
 (omp's `usage_update` `_meta.omp.usingSubscription`), so `cost` is notional, not spend.
+`markers` lists `{tokens, kind, label?}` points the usage meter draws as ticks
+(omp's `_meta.omp.contextMarkers`): compaction thresholds (`auto_compact`,
+`compaction_speculation`) and extension marks such as the self-compact plugin's
+`soft_breakpoint` and `self_compact_min`. The daemon keeps at most 32, each with
+`0 < tokens <= size` and a non-empty `kind`; unknown kinds get a default tick.
+The meter fill turns amber once `used` passes a `soft_breakpoint`,
+`compaction_speculation`, or `auto_compact` marker.
 `updatedAt` is daemon-owned (epoch ms): the daemon only advances it when the
 agent reports *different* totals, so re-reported identical usage (turn
 boundaries, resumes, idle pings) leaves the "updated Xm ago" age alone. Because

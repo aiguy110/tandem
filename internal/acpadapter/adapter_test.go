@@ -1092,6 +1092,28 @@ func TestUsageUpdateCarriesSubscriptionBilling(t *testing.T) {
 	}
 }
 
+func TestUsageUpdateCarriesValidContextMarkers(t *testing.T) {
+	a := newUpdateAdapter(nil)
+	update := `{"sessionUpdate":"usage_update","used":10,"size":100,"_meta":{"omp":{"contextMarkers":[` +
+		`{"tokens":80,"kind":"auto_compact","label":"Auto-compact"},` +
+		`{"tokens":50,"kind":"soft_breakpoint"},` +
+		`{"tokens":0,"kind":"zero"},{"tokens":101,"kind":"past_window"},{"tokens":40,"kind":""}]}}}`
+	if err := a.handleUpdate(json.RawMessage(`{"sessionId":"s1","update":` + update + `}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(waitEvent(t, a, "usage", nil)["markers"])
+	if want := `[{"kind":"auto_compact","label":"Auto-compact","tokens":80},{"kind":"soft_breakpoint","tokens":50}]`; string(got) != want {
+		t.Fatalf("markers = %s, want %s", got, want)
+	}
+
+	if err := a.handleUpdate(json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":10,"size":100,"_meta":{"omp":{"contextMarkers":[]}}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if ev := waitEvent(t, a, "usage", nil); ev["markers"] != nil {
+		t.Fatalf("empty markers must be omitted: %#v", ev)
+	}
+}
+
 func TestStartForkPassesForkPointAndSuppressesReplay(t *testing.T) {
 	a := startMock(t, func(cfg *AdapterConfig) {
 		cfg.Fork = &ForkPoint{SessionID: "sess_source", MessageID: "msg_42"}

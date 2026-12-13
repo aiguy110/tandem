@@ -642,7 +642,7 @@ describe('context usage', () => {
       seq: 2,
       transcript: [
         { seq: 1, event: { kind: 'usage', used: 100, size: 1000, updatedAt: 1_700_000_000_000 } },
-        { seq: 2, event: { kind: 'usage', used: 250, size: 1000, cost: { amount: 0.5, currency: 'USD' }, updatedAt: 1_700_000_060_000 } },
+        { seq: 2, event: { kind: 'usage', used: 250, size: 1000, cost: { amount: 0.5, currency: 'USD' }, markers: [{ tokens: 800, kind: 'auto_compact' }], updatedAt: 1_700_000_060_000 } },
       ],
       status: 'idle',
       controlMode: 'transcript',
@@ -654,6 +654,8 @@ describe('context usage', () => {
       used: 250,
       size: 1000,
       cost: { amount: 0.5, currency: 'USD' },
+      subscription: false,
+      markers: [{ tokens: 800, kind: 'auto_compact' }],
       updatedAt: 1_700_000_060_000,
     });
   });

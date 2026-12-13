@@ -158,6 +158,12 @@ export interface AuthMethod {
   description?: string;
 }
 
+// A context gauge point the agent reports with usage: a compaction threshold
+// ('auto_compact', 'compaction_speculation') or an extension's mark (omp's
+// self-compact plugin: 'soft_breakpoint', 'self_compact_min'). Other kinds
+// may appear and are drawn with a default style.
+export type ContextMarker = { tokens: number; kind: string; label?: string };
+
 export type SessionEvent =
   | { kind: 'user_message'; text?: string; blocks?: PromptBlock[] }
   // parentId (when present) is the toolCallId of the tool call that spawned the
@@ -210,7 +216,7 @@ export type SessionEvent =
   | { kind: 'aside_started'; asideId: string; question: string }
   | { kind: 'aside_event'; asideId: string; event: SessionEvent }
   | { kind: 'aside_completed'; asideId: string; stopReason?: string; error?: string }
-  | { kind: 'usage'; used: number; size: number; cost?: { amount: number; currency: string } | null; subscription?: boolean; updatedAt?: number }
+  | { kind: 'usage'; used: number; size: number; cost?: { amount: number; currency: string } | null; subscription?: boolean; markers?: ContextMarker[]; updatedAt?: number }
   | { kind: 'control_state'; mode: ControlMode }
   | { kind: 'prompt_queued'; promptId: string; blocks: PromptBlock[]; queuedAt: string; position: number }
   | { kind: 'prompt_started'; promptId: string; blocks: PromptBlock[]; queuedAt: string }

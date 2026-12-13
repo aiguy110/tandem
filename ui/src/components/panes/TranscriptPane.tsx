@@ -4,7 +4,7 @@ import { LOCAL_HOST_ID, isLocalHost, subagentActive, subagentPeer, useStore } fr
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, AuthMethod, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, AuthMethod, ContextMarker, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressRef, agentHostLabel, sessionRef, sessionRoute, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
@@ -2262,6 +2262,26 @@ function compactTokens(value: number): string {
   return `${scaled >= 100 || Number.isInteger(scaled) ? scaled.toFixed(0) : scaled.toFixed(1)}${unit.suffix}`;
 }
 
+// Marker kinds with their own tick style and tooltip wording; other kinds get
+// the default tick and their reported label (or kind).
+const MARKER_KINDS: Record<string, string> = {
+  auto_compact: 'Auto-compact',
+  compaction_speculation: 'Compaction summary starts',
+  soft_breakpoint: 'Soft breakpoint',
+  self_compact_min: 'self_compact allowed',
+};
+// Crossing any of these means the context is due for compaction soon; the
+// fill turns amber.
+const WARN_MARKER_KINDS: Record<string, true> = { soft_breakpoint: true, compaction_speculation: true, auto_compact: true };
+
+function markerClass(marker: ContextMarker): string {
+  return Object.hasOwn(MARKER_KINDS, marker.kind) ? `usage-meter-mark usage-meter-mark-${marker.kind}` : 'usage-meter-mark';
+}
+
+function markerLabel(marker: ContextMarker): string {
+  return marker.label || (Object.hasOwn(MARKER_KINDS, marker.kind) ? MARKER_KINDS[marker.kind] : marker.kind);
+}
+
 function UsageMeter({ usage }: { usage: NonNullable<SessionView['usage']> }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -2286,7 +2306,10 @@ function UsageMeter({ usage }: { usage: NonNullable<SessionView['usage']> }) {
     : usage.subscription
       ? ' · billed by subscription'
       : '';
-  const title = `${usage.used.toLocaleString()} of ${usage.size.toLocaleString()} tokens · updated ${relativeTime}${costNote}`;
+  const markers = [...usage.markers].sort((a, b) => a.tokens - b.tokens);
+  const warn = markers.some((marker) => Object.hasOwn(WARN_MARKER_KINDS, marker.kind) && usage.used >= marker.tokens);
+  const title = `${usage.used.toLocaleString()} of ${usage.size.toLocaleString()} tokens · updated ${relativeTime}${costNote}`
+    + markers.map((marker) => `\n${compactTokens(marker.tokens)} · ${markerLabel(marker)}`).join('');
   // The label is drawn twice (over the empty and the filled track), so it is
   // built once as nodes. A subscription strikes the amount through and tags
   // it: the agent priced the tokens, but nothing is billed per token. One
@@ -2353,7 +2376,15 @@ function UsageMeter({ usage }: { usage: NonNullable<SessionView['usage']> }) {
       aria-valuenow={usage.used}
       title={title}
     >
-      <div className="usage-meter-fill" style={{ width: `${fill}%` }} />
+      <div className={warn ? 'usage-meter-fill usage-meter-fill-warn' : 'usage-meter-fill'} style={{ width: `${fill}%` }} />
+      {markers.map((marker, index) => (
+        <span
+          key={`${marker.kind}-${marker.tokens}-${index}`}
+          className={markerClass(marker)}
+          data-kind={marker.kind}
+          style={{ left: `${(marker.tokens / usage.size) * 100}%` }}
+        />
+      ))}
       <span className="usage-meter-label usage-meter-label-empty">{label}</span>
       <span className="usage-meter-label usage-meter-label-filled" style={{ clipPath: `inset(0 ${100 - fill}% 0 0)` }}>{label}</span>
     </div>

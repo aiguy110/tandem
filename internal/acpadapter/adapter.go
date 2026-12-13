@@ -1082,6 +1082,10 @@ const (
 	internalError  = -32603
 )
 
+// maxContextMarkers caps the gauge markers kept from one usage_update; each
+// one is persisted with every usage event.
+const maxContextMarkers = 32
+
 type rpcCodedError interface{ JSONRPCCode() int }
 
 func (a *Adapter) handleServiceRequest(ctx context.Context, req acp.Request) {
@@ -1596,6 +1600,13 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			Meta struct {
 				Omp struct {
 					UsingSubscription bool `json:"usingSubscription"`
+					// Context gauge markers: compaction thresholds and
+					// extension-set points (e.g. self-compact breakpoints).
+					ContextMarkers []struct {
+						Tokens float64 `json:"tokens"`
+						Kind   string  `json:"kind"`
+						Label  string  `json:"label"`
+					} `json:"contextMarkers"`
 				} `json:"omp"`
 			} `json:"_meta"`
 		}
@@ -1605,6 +1616,24 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		ev := map[string]any{"kind": "usage", "used": usage.Used, "size": usage.Size}
 		if usage.Meta.Omp.UsingSubscription {
 			ev["subscription"] = true
+		}
+		var markers []map[string]any
+		for _, m := range usage.Meta.Omp.ContextMarkers {
+			if len(markers) == maxContextMarkers {
+				slog.Warn("acp usage_update context markers truncated", "session", a.cfg.SessionID, "count", len(usage.Meta.Omp.ContextMarkers), "max", maxContextMarkers)
+				break
+			}
+			if m.Tokens <= 0 || m.Tokens > usage.Size || m.Kind == "" {
+				continue
+			}
+			marker := map[string]any{"tokens": m.Tokens, "kind": m.Kind}
+			if m.Label != "" {
+				marker["label"] = m.Label
+			}
+			markers = append(markers, marker)
+		}
+		if len(markers) > 0 {
+			ev["markers"] = markers
 		}
 		if string(usage.Cost) == "null" {
 			ev["cost"] = nil

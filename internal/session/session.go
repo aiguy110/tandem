@@ -409,6 +409,7 @@ type usagePayload struct {
 	Size         float64         `json:"size"`
 	Cost         json.RawMessage `json:"cost,omitempty"`
 	Subscription bool            `json:"subscription,omitempty"`
+	Markers      json.RawMessage `json:"markers,omitempty"`
 	UpdatedAt    int64           `json:"updatedAt"`
 }
 

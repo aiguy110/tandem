@@ -85,6 +85,7 @@ import type {
   WorkspaceDiff,
   WorkspaceEntry,
   ClientDiag,
+  ContextMarker,
 } from './wire';
 import { MAX_CLIENT_MESSAGE_BYTES } from './wire';
 
@@ -297,7 +298,9 @@ export interface SessionView {
   // which never do) — the picker bar hides itself in that case.
   sessionConfig: { modes: SessionModeState | null; configOptions: SessionConfigOption[] } | null;
   // subscription: the cost is notional (the model bills a subscription), not spend.
-  usage: { used: number; size: number; cost?: { amount: number; currency: string } | null; subscription: boolean; updatedAt: number } | null;
+  // markers: agent-reported context gauge points (compaction thresholds,
+  // self-compact breakpoints), each 0 < tokens <= size.
+  usage: { used: number; size: number; cost?: { amount: number; currency: string } | null; subscription: boolean; markers: ContextMarker[]; updatedAt: number } | null;
   // Agent messaging: open outbound asks this agent is waiting on, and inbound
   // asks it has not answered yet (both daemon-owned, from the agent summary).
   waitingOn: AgentWaitingOn[];
@@ -1887,7 +1890,7 @@ export const useStore = create<StoreState>((set, get, api) => {
                 : prev.steeringSupport,
             usage:
               lastUsage && lastUsage.event.kind === 'usage'
-                ? { used: lastUsage.event.used, size: lastUsage.event.size, cost: lastUsage.event.cost, subscription: lastUsage.event.subscription === true, updatedAt: usageUpdatedAt(lastUsage.event) }
+                ? usageView(lastUsage.event)
                 : prev.usage,
             // Pane-change subscriptions replay the still-pending request while
             // the user holds the wheel. Keep it acknowledged in that case.
@@ -3461,6 +3464,17 @@ function usageUpdatedAt(event: Extract<WireEvent, { kind: 'usage' }>): number {
   return typeof event.updatedAt === 'number' && event.updatedAt > 0 ? event.updatedAt : Date.now();
 }
 
+function usageView(event: Extract<WireEvent, { kind: 'usage' }>): NonNullable<SessionView['usage']> {
+  return {
+    used: event.used,
+    size: event.size,
+    cost: event.cost,
+    subscription: event.subscription === true,
+    markers: event.markers ?? [],
+    updatedAt: usageUpdatedAt(event),
+  };
+}
+
 function applyEventToView(v: SessionView, event: WireEvent): void {
   if (event.kind === 'status') v.status = event.status;
   if (event.kind === 'permission_request') {
@@ -3501,7 +3515,7 @@ function applyEventToView(v: SessionView, event: WireEvent): void {
   if (event.kind === 'prompt_capabilities') v.imagePromptSupport = event.image;
   if (event.kind === 'aside_capabilities') v.asideSupport = event.fork;
   if (event.kind === 'steering_capabilities') v.steeringSupport = event.supported;
-  if (event.kind === 'usage') v.usage = { used: event.used, size: event.size, cost: event.cost, subscription: event.subscription === true, updatedAt: usageUpdatedAt(event) };
+  if (event.kind === 'usage') v.usage = usageView(event);
   if (event.kind === 'control_state') v.controlMode = event.mode;
   if (event.kind === 'audio_preference') {
     v.audioOnTurnEnd = event.enabled;

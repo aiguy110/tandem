@@ -573,10 +573,11 @@ func TestUsageTimestampAdvancesOnlyOnChange(t *testing.T) {
 	}
 }
 
-// Stamping re-encodes the payload; the subscription flag must survive it.
-func TestUsageStampKeepsSubscription(t *testing.T) {
+// Stamping re-encodes the payload; the subscription flag and context markers
+// must survive it.
+func TestUsageStampKeepsSubscriptionAndMarkers(t *testing.T) {
 	s, _, _ := testSession(t)
-	ev, err := eventlog.ParseNormalized([]byte(`{"kind":"usage","used":10,"size":100,"cost":{"amount":1.5,"currency":"USD"},"subscription":true}`))
+	ev, err := eventlog.ParseNormalized([]byte(`{"kind":"usage","used":10,"size":100,"cost":{"amount":1.5,"currency":"USD"},"subscription":true,"markers":[{"tokens":80,"kind":"auto_compact"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,6 +587,9 @@ func TestUsageStampKeepsSubscription(t *testing.T) {
 	}
 	if !decodeUsage(t, logged.Event).Subscription {
 		t.Fatalf("subscription was dropped: %s", logged.Event.Payload)
+	}
+	if got := string(decodeUsage(t, logged.Event).Markers); got != `[{"tokens":80,"kind":"auto_compact"}]` {
+		t.Fatalf("markers = %s", got)
 	}
 }
 
