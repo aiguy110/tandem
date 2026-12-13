@@ -384,7 +384,9 @@ The building blocks:
 | Dashboards (planned) | Showing a paddler's collections to the user. |
 
 **Cookbook.** The recipes live as skill markdown, so any agent can learn them without
-reading daemon code: `~/.agents/skills/tandem/references/cookbook.md` (to be written). Each
+reading daemon code. The cookbook ships with Tandem's bundled `tandem` skill
+(`internal/agentskills/tandem/references/cookbook.md`, installed under
+`~/.agents/skills/tandem/`). Each
 recipe names the substrates, the collection shapes, the charter text, and the failure
 modes. The first recipes:
 
