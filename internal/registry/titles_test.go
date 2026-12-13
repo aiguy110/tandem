@@ -128,6 +128,30 @@ func TestInboundAgentMessageTitlesGeneratedName(t *testing.T) {
 	}
 }
 
+func TestPaddlerSessionSlugNameIsAutoTitled(t *testing.T) {
+	r, _, f, _, changed := titled(t, 0, "quick-send-titles")
+	repo := gitRepo(t)
+	paddler := agentadapter.PaddlerSpec{Slug: "tandem-dev", Primary: true}
+	s, err := r.SpawnPaddler(context.Background(), PaddlerSpawn{Repo: repo, Paddler: paddler})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := r.SpawnPaddler(context.Background(), PaddlerSpawn{Repo: repo, Paddler: paddler, Name: "chosen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	promptAndWait(t, f, s, "titles are missing on quick send")
+	waitChanged(t, changed)
+	if got := s.DisplayName(); got != "quick-send-titles" {
+		t.Fatalf("display name = %q", got)
+	}
+	promptAndWait(t, f, named, "titles are missing on quick send")
+	time.Sleep(50 * time.Millisecond)
+	if got := named.DisplayName(); got != "chosen" {
+		t.Fatalf("explicitly named paddler session renamed to %q", got)
+	}
+}
+
 func TestAutoTitleLeavesChosenNamesAlone(t *testing.T) {
 	r, _, f, titler, _ := titled(t, 1, "dark-mode-toggle")
 	spec := existing(t.TempDir())

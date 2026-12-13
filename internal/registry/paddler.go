@@ -61,7 +61,8 @@ type PaddlerSpawn struct {
 	PermissionMode string
 	Paddler        agentadapter.PaddlerSpec
 	Task           string
-	// Name is the session's display name; empty names it after the slug.
+	// Name is the session's display name; empty names it after the slug as
+	// a placeholder the auto-titler replaces from the first prompt.
 	Name string
 }
 
@@ -71,8 +72,9 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 	if req.Repo == "" || req.Paddler.Slug == "" {
 		return nil, errors.New("paddler spawn needs a repo and a slug")
 	}
-	name := req.Paddler.Slug
+	name, nameSource := req.Paddler.Slug, store.NameGenerated
 	if req.Name != "" {
+		nameSource = store.NameFixed
 		if r.nameTaken(req.Name) {
 			return nil, fmt.Errorf("an agent named %q already exists", req.Name)
 		}
@@ -122,7 +124,7 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 		spec.SessionConfig = config
 	}
 	slog.Info("spawning paddler session", "paddler", ident.Slug, "primary", ident.Primary, "repo", req.Repo, "profile", profileRef, "permission_mode", req.PermissionMode, "context_bytes", len(ident.Context))
-	s, err := r.Spawn(ctx, spec)
+	s, err := r.spawn(ctx, spec, nameSource)
 	if err != nil {
 		slog.Warn("paddler session spawn failed", "paddler", ident.Slug, "repo", req.Repo, "error", err)
 		return nil, err

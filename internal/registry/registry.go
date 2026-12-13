@@ -1150,6 +1150,16 @@ func expand(args []string, id, name, cwd, externalSessionID string) []string {
 }
 
 func (r *Registry) Spawn(ctx context.Context, spec agentadapter.Spec) (*session.Session, error) {
+	nameSource := store.NameGenerated
+	if spec.Name != "" {
+		nameSource = store.NameFixed
+	}
+	return r.spawn(ctx, spec, nameSource)
+}
+
+// spawn starts spec; nameSource is how a non-empty spec.Name was chosen
+// (store.NameGenerated marks it a placeholder the auto-titler may replace).
+func (r *Registry) spawn(ctx context.Context, spec agentadapter.Spec, nameSource string) (*session.Session, error) {
 	var err error
 	spec, err = r.resolve(spec)
 	if err != nil {
@@ -1172,10 +1182,7 @@ func (r *Registry) Spawn(ctx context.Context, spec agentadapter.Spec) (*session.
 			return nil, err
 		}
 	}
-	nameSource := store.NameGenerated
-	if spec.Name != "" {
-		nameSource = store.NameFixed
-	} else if handoff.SourceSessionID != "" {
+	if spec.Name == "" && handoff.SourceSessionID != "" {
 		spec.Name, nameSource = handoffName(handoff, spec.Agent)
 	}
 	name := r.nextName(spec.Name)
