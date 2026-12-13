@@ -1073,6 +1073,25 @@ func TestCompactionUpdatesNormalizeLifecycleAndSummary(t *testing.T) {
 	}
 }
 
+func TestUsageUpdateCarriesSubscriptionBilling(t *testing.T) {
+	a := newUpdateAdapter(nil)
+	for _, tc := range []struct {
+		update string
+		want   any
+	}{
+		{`{"sessionUpdate":"usage_update","used":10,"size":100,"cost":{"amount":1.5,"currency":"USD"},"_meta":{"omp":{"usingSubscription":true}}}`, true},
+		{`{"sessionUpdate":"usage_update","used":10,"size":100,"cost":{"amount":1.5,"currency":"USD"},"_meta":{"omp":{"usingSubscription":false}}}`, nil},
+		{`{"sessionUpdate":"usage_update","used":10,"size":100}`, nil},
+	} {
+		if err := a.handleUpdate(json.RawMessage(`{"sessionId":"s1","update":` + tc.update + `}`)); err != nil {
+			t.Fatal(err)
+		}
+		if got := waitEvent(t, a, "usage", nil); got["subscription"] != tc.want {
+			t.Fatalf("%s: subscription = %#v, want %#v", tc.update, got["subscription"], tc.want)
+		}
+	}
+}
+
 func TestStartForkPassesForkPointAndSuppressesReplay(t *testing.T) {
 	a := startMock(t, func(cfg *AdapterConfig) {
 		cfg.Fork = &ForkPoint{SessionID: "sess_source", MessageID: "msg_42"}

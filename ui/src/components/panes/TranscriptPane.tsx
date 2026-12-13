@@ -2278,18 +2278,98 @@ function UsageMeter({ usage }: { usage: NonNullable<SessionView['usage']> }) {
       : ageSeconds < 86_400
         ? `${Math.floor(ageSeconds / 3_600)}h ago`
         : `${Math.floor(ageSeconds / 86_400)}d ago`;
-  const label = `${compactTokens(usage.used)}/${compactTokens(usage.size)} (${percentage}%) · ${relativeTime}`;
-  const title = usage.cost
-    ? `${usage.used.toLocaleString()} of ${usage.size.toLocaleString()} tokens · updated ${relativeTime} · ${usage.cost.amount} ${usage.cost.currency} cumulative`
-    : `${usage.used.toLocaleString()} of ${usage.size.toLocaleString()} tokens · updated ${relativeTime}`;
+  const cost = usage.cost ? formatCost(usage.cost) : null;
+  const costNote = cost
+    ? usage.subscription
+      ? ` · ${cost} at API prices, not billed (subscription)`
+      : ` · ${cost} spent`
+    : usage.subscription
+      ? ' · billed by subscription'
+      : '';
+  const title = `${usage.used.toLocaleString()} of ${usage.size.toLocaleString()} tokens · updated ${relativeTime}${costNote}`;
+  // The label is drawn twice (over the empty and the filled track), so it is
+  // built once as nodes. A subscription strikes the amount through and tags
+  // it: the agent priced the tokens, but nothing is billed per token. One
+  // wrapping span keeps the flex label from trimming the separators' spaces.
+  const label = (
+    <span>
+      {compactTokens(usage.used)}/{compactTokens(usage.size)} ({percentage}%)
+      {cost && (
+        <>
+          {' · '}
+          <span className={usage.subscription ? 'usage-meter-cost usage-meter-cost-notional' : 'usage-meter-cost'}>{cost}</span>
+          {usage.subscription && <span className="usage-meter-sub">sub</span>}
+        </>
+      )}
+      {!cost && usage.subscription && <>{' · '}<span className="usage-meter-sub">sub</span></>}
+      {' · '}{relativeTime}
+    </span>
+  );
+
+  // The meter shares the config bar's row at a fixed width; when it would not
+  // fit after the last control it wraps and spans its own row. Measured from
+  // the preceding control (not the meter's own position) so the full-row width
+  // cannot keep it wrapped once space frees up.
+  const meterRef = useRef<HTMLDivElement>(null);
+  const [ownRow, setOwnRow] = useState(false);
+  useLayoutEffect(() => {
+    const meter = meterRef.current;
+    const bar = meter?.parentElement;
+    if (!meter || !bar || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const previous = meter.previousElementSibling;
+      if (!previous) {
+        setOwnRow(true);
+        return;
+      }
+      const style = getComputedStyle(bar);
+      const contentRight = bar.getBoundingClientRect().right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
+      const gap = parseFloat(style.columnGap) || 0;
+      setOwnRow(previous.getBoundingClientRect().right + gap + USAGE_METER_WIDTH > contentRight);
+    };
+    const resize = new ResizeObserver(measure);
+    const observeBar = () => {
+      resize.disconnect();
+      resize.observe(bar);
+      for (const child of bar.children) if (child !== meter) resize.observe(child);
+    };
+    const mutation = new MutationObserver(observeBar);
+    mutation.observe(bar, { childList: true });
+    observeBar();
+    return () => {
+      mutation.disconnect();
+      resize.disconnect();
+    };
+  }, []);
 
   return (
-    <div className="usage-meter" role="meter" aria-label="Context window usage" aria-valuemin={0} aria-valuemax={usage.size} aria-valuenow={usage.used} title={title}>
+    <div
+      ref={meterRef}
+      className={ownRow ? 'usage-meter usage-meter-own-row' : 'usage-meter'}
+      role="meter"
+      aria-label="Context window usage"
+      aria-valuemin={0}
+      aria-valuemax={usage.size}
+      aria-valuenow={usage.used}
+      title={title}
+    >
       <div className="usage-meter-fill" style={{ width: `${fill}%` }} />
       <span className="usage-meter-label usage-meter-label-empty">{label}</span>
       <span className="usage-meter-label usage-meter-label-filled" style={{ clipPath: `inset(0 ${100 - fill}% 0 0)` }}>{label}</span>
     </div>
   );
+}
+
+// Matches `.usage-meter { width }` in styles.css.
+const USAGE_METER_WIDTH = 347;
+
+// ACP names the currency as free text; Intl rejects anything but an ISO 4217 code.
+function formatCost(cost: { amount: number; currency: string }): string {
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: cost.currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(cost.amount);
+  } catch {
+    return `${cost.amount.toFixed(2)} ${cost.currency}`;
+  }
 }
 
 function SessionConfigBar({ sessionId, sessionConfig, usage }: { sessionId: string; sessionConfig: SessionView['sessionConfig']; usage: SessionView['usage'] }) {

@@ -573,6 +573,22 @@ func TestUsageTimestampAdvancesOnlyOnChange(t *testing.T) {
 	}
 }
 
+// Stamping re-encodes the payload; the subscription flag must survive it.
+func TestUsageStampKeepsSubscription(t *testing.T) {
+	s, _, _ := testSession(t)
+	ev, err := eventlog.ParseNormalized([]byte(`{"kind":"usage","used":10,"size":100,"cost":{"amount":1.5,"currency":"USD"},"subscription":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged, err := s.append(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !decodeUsage(t, logged.Event).Subscription {
+		t.Fatalf("subscription was dropped: %s", logged.Event.Payload)
+	}
+}
+
 // A daemon restart re-seeds the cached usage from SQLite, so re-reported
 // identical usage after the restart still shows its original age.
 func TestUsageTimestampSurvivesRestart(t *testing.T) {

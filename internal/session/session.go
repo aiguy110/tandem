@@ -404,11 +404,12 @@ func (s *Session) emit(ev eventlog.Event) {
 // is persisted with the event so every client (and every reconnect) reads the
 // same age instead of stamping its own arrival time.
 type usagePayload struct {
-	Kind      string          `json:"kind"`
-	Used      float64         `json:"used"`
-	Size      float64         `json:"size"`
-	Cost      json.RawMessage `json:"cost,omitempty"`
-	UpdatedAt int64           `json:"updatedAt"`
+	Kind         string          `json:"kind"`
+	Used         float64         `json:"used"`
+	Size         float64         `json:"size"`
+	Cost         json.RawMessage `json:"cost,omitempty"`
+	Subscription bool            `json:"subscription,omitempty"`
+	UpdatedAt    int64           `json:"updatedAt"`
 }
 
 // stampUsage attaches updatedAt to a usage event. Agents re-report usage on

@@ -1592,11 +1592,20 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			Used float64         `json:"used"`
 			Size float64         `json:"size"`
 			Cost json.RawMessage `json:"cost"`
+			// omp marks subscription billing, where cost is notional rather than spend.
+			Meta struct {
+				Omp struct {
+					UsingSubscription bool `json:"usingSubscription"`
+				} `json:"omp"`
+			} `json:"_meta"`
 		}
 		if err := json.Unmarshal(note.Update, &usage); err != nil || usage.Used < 0 || usage.Size <= 0 {
 			return errors.New("acp: malformed usage_update")
 		}
 		ev := map[string]any{"kind": "usage", "used": usage.Used, "size": usage.Size}
+		if usage.Meta.Omp.UsingSubscription {
+			ev["subscription"] = true
+		}
 		if string(usage.Cost) == "null" {
 			ev["cost"] = nil
 		} else if len(usage.Cost) != 0 {
