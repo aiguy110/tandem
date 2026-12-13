@@ -96,7 +96,7 @@ directly on the `update` object — they are *not* nested under a `toolCall`/`pl
 | `tool_call_update` | ToolCallUpdate | `toolCallId` (only required), any of the above |
 | `plan` | Plan | `entries: PlanEntry[]` |
 | `plan_update` / `plan_removed` | (1.2.x) | incremental plan changes |
-| `usage_update` | UsageUpdate | `used`, `size`, `cost?` |
+| `usage_update` | UsageUpdate | `used`, `size`, `cost?`; omp adds `_meta.omp.usingSubscription` |
 | `compaction_update` | CompactionUpdate (unstable) | `compactionId`, `status`, `summary?`, `error?`, `_meta.contextCompaction?` |
 | `compaction_summary_chunk` | CompactionSummaryChunk (unstable) | `compactionId`, `content` |
 | `subagent_update` | SubagentUpdate (unstable) | `sessionId` (the child), `title?`, `description?`, `state?`, `capabilities?`, `cwd?` |

@@ -1208,12 +1208,18 @@ body.dock-resizing .app { transition: none; }
 .model-picker-default { color: var(--text-dim); }
 .model-picker-empty { padding: 9px 7px; color: var(--text-faint); font-size: var(--fs-xs); }
 .usage-meter {
-  position: relative; width: 231px; height: 22px; margin-left: auto; overflow: hidden;
+  position: relative; width: 347px; max-width: 100%; height: 22px; margin-left: auto; overflow: hidden;
   border: 1px solid var(--border-strong); border-radius: var(--r-sm);
   background: var(--surface-2); font-family: var(--font-mono); font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums; flex: 0 0 auto;
 }
+.usage-meter-own-row { flex: 1 1 100%; width: auto; margin-left: 0; }
 .usage-meter-fill { position: absolute; inset: 0 auto 0 0; background: var(--agent); }
+.usage-meter-cost-notional { text-decoration: line-through; opacity: .75; }
+.usage-meter-sub {
+  margin-left: 4px; padding: 0 3px; border: 1px solid currentColor; border-radius: 3px;
+  font-size: .85em; line-height: 1.2; text-transform: uppercase; letter-spacing: .4px;
+}
 .usage-meter-label {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   white-space: nowrap; pointer-events: none;

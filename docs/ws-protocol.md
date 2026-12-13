@@ -782,7 +782,9 @@ to ACP's inline `{type:'image', mimeType, data:<base64>}` block. The ACP
 `{kind:'prompt_capabilities', image:boolean}` event. An image prompt is rejected
 before logging a user message or starting a turn when that capability is false.
 
-Context usage is a durable `{kind:'usage', used, size, cost?, updatedAt}` event.
+Context usage is a durable `{kind:'usage', used, size, cost?, subscription?, updatedAt}` event.
+`subscription: true` means the agent bills the active model through a subscription
+(omp's `usage_update` `_meta.omp.usingSubscription`), so `cost` is notional, not spend.
 `updatedAt` is daemon-owned (epoch ms): the daemon only advances it when the
 agent reports *different* totals, so re-reported identical usage (turn
 boundaries, resumes, idle pings) leaves the "updated Xm ago" age alone. Because

@@ -296,7 +296,8 @@ export interface SessionView {
   // session_config event. Null until the ACP agent reports it (or for pty sessions,
   // which never do) — the picker bar hides itself in that case.
   sessionConfig: { modes: SessionModeState | null; configOptions: SessionConfigOption[] } | null;
-  usage: { used: number; size: number; cost?: { amount: number; currency: string } | null; updatedAt: number } | null;
+  // subscription: the cost is notional (the model bills a subscription), not spend.
+  usage: { used: number; size: number; cost?: { amount: number; currency: string } | null; subscription: boolean; updatedAt: number } | null;
   // Agent messaging: open outbound asks this agent is waiting on, and inbound
   // asks it has not answered yet (both daemon-owned, from the agent summary).
   waitingOn: AgentWaitingOn[];
@@ -1886,7 +1887,7 @@ export const useStore = create<StoreState>((set, get, api) => {
                 : prev.steeringSupport,
             usage:
               lastUsage && lastUsage.event.kind === 'usage'
-                ? { used: lastUsage.event.used, size: lastUsage.event.size, cost: lastUsage.event.cost, updatedAt: usageUpdatedAt(lastUsage.event) }
+                ? { used: lastUsage.event.used, size: lastUsage.event.size, cost: lastUsage.event.cost, subscription: lastUsage.event.subscription === true, updatedAt: usageUpdatedAt(lastUsage.event) }
                 : prev.usage,
             // Pane-change subscriptions replay the still-pending request while
             // the user holds the wheel. Keep it acknowledged in that case.
@@ -3500,7 +3501,7 @@ function applyEventToView(v: SessionView, event: WireEvent): void {
   if (event.kind === 'prompt_capabilities') v.imagePromptSupport = event.image;
   if (event.kind === 'aside_capabilities') v.asideSupport = event.fork;
   if (event.kind === 'steering_capabilities') v.steeringSupport = event.supported;
-  if (event.kind === 'usage') v.usage = { used: event.used, size: event.size, cost: event.cost, updatedAt: usageUpdatedAt(event) };
+  if (event.kind === 'usage') v.usage = { used: event.used, size: event.size, cost: event.cost, subscription: event.subscription === true, updatedAt: usageUpdatedAt(event) };
   if (event.kind === 'control_state') v.controlMode = event.mode;
   if (event.kind === 'audio_preference') {
     v.audioOnTurnEnd = event.enabled;
