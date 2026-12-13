@@ -420,19 +420,27 @@ to agents on other hosts.
 
 An agent blocked on something only the user can do or decide (an expired AWS SSO
 token, a decision that is theirs, a physical action) calls `request_attention(title,
-message?)` on the `tandem-control` MCP server, which every ACP agent gets whether or not
-browser tools are enabled. It posts `{sessionId, title, message}` to the daemon's
+message?, key?)` on the `tandem-control` MCP server, which every ACP agent gets whether
+or not browser tools are enabled. It posts `{sessionId, key, title, message}` to the daemon's
 `POST /internal/attention` (bearer-token authed) and returns at once; the agent should
 carry on with independent work or end its turn rather than wait. It is not for routine
 progress, end-of-turn summaries, or questions the agent can answer itself.
 
-The daemon raises one notification card per session, id `attention:<sessionId>`,
-severity `attention`, with *Open session* (`ui:focus-session:<sessionId>`) and *Dismiss*.
-Titles are cut to 80 characters and messages to two sentences and 200 characters. A
-second call replaces the card. The card clears when the user dismisses it, sends that
-session a prompt, steer, or aside from the UI (directly or through a federation parent),
-or closes the session. Agent messages and orchestration prompts do not clear it. Cards
-live in the daemon's in-memory notification center, so a daemon restart drops them.
+The daemon raises a notification card with severity `attention`, *Open session*
+(`ui:focus-session:<sessionId>`) and *Dismiss*. Titles are cut to 80 characters and
+messages to two sentences and 200 characters. The optional `key` is a short slug
+(lowercase letters, digits, `-` and `_`, at most 40 characters) naming the card among
+the session's cards: a call with a key that is already up replaces that card, and
+different keys show separate cards. A call without a key has id `attention:<sessionId>`;
+a keyed card has id `attention:<sessionId>:<key>`. A session can have at most 5 cards; a
+call with a sixth new key is rejected with an error, while replacing an existing key
+always works.
+
+Dismissing a card clears just that card. Sending the session a prompt, steer, or aside
+from the UI (directly or through a federation parent), or closing it, clears all of its
+cards. Agent messages and orchestration prompts do not clear them. Open cards are saved
+in the daemon's database, so they come back after a daemon restart for sessions that
+were restored; cards of sessions that did not come back are deleted.
 
 ## Browser protocol
 

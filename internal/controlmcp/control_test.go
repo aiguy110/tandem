@@ -180,7 +180,7 @@ func TestRequestAttentionListedAndPostsSessionCard(t *testing.T) {
 	}))
 	defer server.Close()
 	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" +
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"request_attention","arguments":{"title":"AWS SSO expired","message":"Run aws sso login."}}}` + "\n")
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"request_attention","arguments":{"key":"aws-sso","title":"AWS SSO expired","message":"Run aws sso login."}}}` + "\n")
 	var out strings.Builder
 	// Browser tools are off: request_attention is listed regardless.
 	if err := Run(context.Background(), in, &out, Config{ControlURL: server.URL, Token: "secret", SessionID: "api-58"}); err != nil {
@@ -213,7 +213,7 @@ func TestRequestAttentionListedAndPostsSessionCard(t *testing.T) {
 	}
 	got := <-posts
 	if got.path != "/internal/attention" || got.auth != "Bearer secret" ||
-		got.body["sessionId"] != "api-58" || got.body["title"] != "AWS SSO expired" || got.body["message"] != "Run aws sso login." {
+		got.body["sessionId"] != "api-58" || got.body["key"] != "aws-sso" || got.body["title"] != "AWS SSO expired" || got.body["message"] != "Run aws sso login." {
 		t.Fatalf("daemon got %+v", got)
 	}
 }

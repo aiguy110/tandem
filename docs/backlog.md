@@ -207,17 +207,6 @@ they saw, but neither side learns that the revision was lost.
 `paddler_proposal_resolve` carries the revision it was based on, and the daemon rejects
 a stale one unless the user chose to keep their own edits.
 
-### Attention cards do not survive a daemon restart
-
-**What.** `request_attention` cards live in the in-memory notification center
-(`internal/attention`, `notifications.New()` in the daemon), so a restart or redeploy
-drops them. The agent has already moved on, so nobody re-raises the request.
-
-**Cost.** Persist open cards (session id, title, message, created) in SQLite. Restore
-them at startup for sessions that are still open, and delete them on dismiss, prompt, or
-session close. This is likely folded into the attention queue below rather than built on
-its own.
-
 ### Attention queue and briefings need a design pass
 
 **What.** `docs/orchestration.md`, "Attention queue and briefings", describes one ranked

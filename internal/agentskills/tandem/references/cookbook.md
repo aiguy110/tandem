@@ -355,12 +355,14 @@ wake:
    `delegations` (stale `open`), `attention` (`state: open`, `orderBy: "-rank"`).
 2. Write the briefing as the turn's reply; Tandem already notifies on a
    completed turn. Keep it short, ranked, with links.
-3. Decision needed now: `request_attention {title: "Approve turnstile-dev paddler", message: "Broker has a parked request for it."}`.
+3. Decision needed now: `request_attention {key: "turnstile-dev-approval", title: "Approve turnstile-dev paddler", message: "Broker has a parked request for it."}`.
    It returns at once; do not wait or poll.
 
-**Limits.** One card per session; calling again replaces it. Cards are not
-persisted across a daemon restart, so anything important also stays in a
-collection until resolved. Title at most 80 characters, message at most 200.
+**Limits.** At most 5 cards per session: give each need its own `key` (for
+example `deploy-approval`), and call again with that key to replace it. The
+user's next prompt to the session clears all of its cards, so anything still
+unresolved after that also stays in a collection. Cards survive a daemon
+restart. Title at most 80 characters, message at most 200.
 
 **Direction.** The ranked attention list is expected to become an enhancement
 to the UI's notifications rail, not a separate surface. Until then, the

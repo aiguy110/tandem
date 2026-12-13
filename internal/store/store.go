@@ -763,6 +763,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		// One claim per paddler became one per lane (per-thread paddlers).
 		{`DROP INDEX IF EXISTS orchestration_inbox_claimed;
 CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_inbox(slug, lane) WHERE claimed = 1;`, "orchestration inbox lane claims"},
+		{attentionSchema, "attention cards table"},
 	} {
 		if _, err := db.Exec(migration.sql); err != nil && !isDuplicateColumn(err) {
 			db.Close()

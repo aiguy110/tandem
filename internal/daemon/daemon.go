@@ -581,8 +581,11 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	// Every session, restored ones included, feeds the bus.
 	agents.OnSessionStarted(orchService.Watch)
-	attentionService := attention.New(attention.Options{Token: token, Center: notificationCenter,
+	attentionService, err := attention.New(attention.Options{Token: token, Center: notificationCenter, Store: db,
 		SessionExists: func(id string) bool { return agents.Get(id) != nil }})
+	if err != nil {
+		return err
+	}
 	agents.OnSessionClosed(attentionService.SessionClosed)
 	artifactRepo, err := artifacts.OpenRepo(filepath.Join(cfg.Home, "artifacts.git"))
 	if err != nil {
@@ -915,6 +918,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			return
 		case <-restored:
 		}
+		// Saved attention cards come back for the sessions that did.
+		attentionService.Restore()
 		for _, summary := range agents.List() {
 			reconcileOrphanedSecrets(summary.ID, db.EventsOfKinds, func(sessionID, requestID string) {
 				pushAgentEvent(agents, sessionID, map[string]any{"kind": "secret_resolved", "requestId": requestID, "granted": false})

@@ -459,9 +459,11 @@ and `resume` through `system_notification_action`. Card titles are at most 80
 characters, and messages are at most two sentences and 200 characters.
 
 An agent's `request_attention` call (see [agent messaging](agent-messaging.md#asking-the-human-for-attention-request_attention))
-posts `attention:<sessionId>`, one card per session, with buttons
-`ui:focus-session:<sessionId>` and `dismiss`. It clears on the user's next prompt to that
-session or when the session closes.
+posts `attention:<sessionId>`, or `attention:<sessionId>:<key>` when the call names a
+key (up to 5 cards per session), with buttons `ui:focus-session:<sessionId>` and
+`dismiss`. Dismiss clears that card; the user's next prompt to that session, or closing
+it, clears all of the session's cards. Cards are saved and shown again after a daemon
+restart.
 
 Transcript events produced by orchestration:
 

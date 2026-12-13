@@ -162,6 +162,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 			s.result(req.ID, toolText("The human took the wheel, completed the step, and handed control back. You may continue."))
 		case AttentionTool:
 			var args struct {
+				Key     string `json:"key"`
 				Title   string `json:"title"`
 				Message string `json:"message"`
 			}
@@ -170,11 +171,11 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				return
 			}
 			var result map[string]any
-			if err := s.daemonJSON(ctx, http.MethodPost, attention.Path, "", attention.Request{SessionID: s.cfg.SessionID, Title: args.Title, Message: args.Message}, &result); err != nil {
+			if err := s.daemonJSON(ctx, http.MethodPost, attention.Path, "", attention.Request{SessionID: s.cfg.SessionID, Key: args.Key, Title: args.Title, Message: args.Message}, &result); err != nil {
 				s.rpcError(req.ID, -32603, err.Error())
 				return
 			}
-			s.result(req.ID, toolText("The user was notified with a card linking to this session. Do not wait for a reply here: continue any work that does not depend on them, or end your turn. Their next prompt to this session clears the card; calling request_attention again replaces it."))
+			s.result(req.ID, toolText("The user was notified with a card linking to this session. Do not wait for a reply here: continue any work that does not depend on them, or end your turn. Their next prompt to this session clears all of its cards; calling request_attention again with the same key replaces this card."))
 		case SecretRequestTool:
 			var args secretRequestArgs
 			if json.Unmarshal(p.Arguments, &args) != nil {
@@ -267,8 +268,10 @@ func attentionDeclaration() map[string]any {
 		"description": "Raise a notification card asking the user to come to this session, then return immediately (it does not wait for them). " +
 			"Use it only when you are blocked on something only the human can do or decide: expired credentials or an SSO login (e.g. `aws sso login`), " +
 			"a decision or approval that is theirs to make, or a physical action. Do not use it for routine progress, end-of-turn summaries, " +
-			"or questions you can answer yourself. One card per session: a second call replaces the first, and the user's next prompt clears it.",
+			"or questions you can answer yourself. A call with the same key (or no key) replaces that card; different keys show separate cards, at most 5 per session. " +
+			"The user's next prompt to this session clears all of its cards. Cards survive a Tandem daemon restart.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"key":     map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$", "description": "Optional short slug naming this card, e.g. \"aws-sso\", so separate needs get separate cards. Omit it for a single card per session."},
 			"title":   map[string]any{"type": "string", "maxLength": 80, "description": "What you need, at most 80 characters, e.g. \"AWS SSO token expired\"."},
 			"message": map[string]any{"type": "string", "maxLength": 200, "description": "Optional detail, at most two sentences (200 characters), e.g. which command to run."},
 		}, "required": []string{"title"}},
