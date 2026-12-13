@@ -1,10 +1,11 @@
 # Proactive orchestration for Tandem
 
-**Status: accepted (2026-12-08); cleanup and paddlers implemented.** This supersedes
-decision D5 ("human-as-conductor") in [`decisions.md`](decisions.md); see D18. D5 deferred a supervisor
-agent because it "adds magic and failure modes". This design adds one, but only as a client
-of explicit, inspectable substrates: paddlers, inboxes, triggers, tickets. Those
-substrates are useful without the broker.
+**Status: accepted (2026-12-08); cleanup, paddlers, and the event bus implemented.** This
+supersedes decision D5 ("human-as-conductor") in [`decisions.md`](decisions.md); see D18. D5 deferred a
+supervisor agent because it "adds magic and failure modes". This design adds one, but only
+as a paddler built on explicit, inspectable substrates: paddlers, links, inboxes,
+triggers, timers, and collections. Those substrates are useful without the broker, and
+the broker needs no daemon code of its own.
 
 Paddlers (the user's partners in the tandem) were called identities before v0.47.0. On
 its first start, v0.47.0 renames the database tables, rewrites stored references, and
@@ -116,8 +117,8 @@ The two arrive separately, so neither depends on the other.
 
 - One session works in one repo, and its cwd is a worktree of that repo. The repo is
   fixed when the session is spawned, because ACP sets the cwd at `session/new`.
-- The repo is picked from whatever caused the spawn: the ticket's repo, the repo of the
-  script that woke the paddler, or the message's context. If none applies, the paddler's
+- The repo is picked from whatever caused the spawn: the repo of the script that woke the
+  paddler, or the message's context. If none applies, the paddler's
   default repo is used, then its first workspace, then its home repo (home-base, or the
   repo that declares it).
 - Tandem injects the charter and memory snapshot. Claude and omp receive them as an
@@ -295,7 +296,6 @@ The full bus design includes these producers:
 - a turn ends
 - a message is received
 - a script reports
-- a ticket changes
 - a timer fires
 - an inbound webhook arrives
 - CI/PR status changes, via scripts
@@ -363,63 +363,69 @@ Run any candidate against labelled real events and record its decisions without 
 them, before it is allowed to gate a wake. The same model could also rank the attention
 queue.
 
-## Tickets
+## Patterns, not features
 
-A ticket is an **open commitment**, not a dev task. Its columns:
+Work tracking, attention lists, briefings, and the broker are **patterns** that paddlers
+build from the shipped substrates, not daemon features. Tandem has no ticket model, no
+broker toggle, and no broker panel, and none are planned. A new need gets a new recipe
+before it gets new daemon code; daemon code is added only when a recipe cannot be built
+or cannot be made safe from the substrates.
 
-| Column | Meaning |
+The building blocks:
+
+| Substrate | What a pattern uses it for |
 |---|---|
-| Inbox | Captured, not yet triaged. |
-| Next | Ready, unowned. |
-| Doing | Owned now by the user, a session, or a paddler. |
-| Waiting | Blocked, with a typed reason: *on user*, *on external party*, or *until date*. |
-| Done | — |
+| Paddler (charter, memory, per-thread sessions) | The role: who owns the work and how it behaves. |
+| Collections | Durable, queryable records: work items, delegations, routing tables. |
+| Links and asks with `expectsReply` | Delegating to another paddler or session and getting the answer back. |
+| Triggers, timers, standing intents | Waking up on events, deadlines, and follow-ups. |
+| Notification cards (`request_attention`) | Asking the user for a decision. |
+| Automation scripts | Polling outside systems (Jira, CI, mail) and waking a paddler. |
+| Dashboards (planned) | Showing a paddler's collections to the user. |
 
-- **Attachments** are typed links: session, paddler, artifact, URL, file, script run, PR.
-- **Boards** are filtered views over one model (by area: Tandem, property, family), not
-  separate workflows. Software-development steps (review, CI gate) are an optional
-  template, along with Hermes-style circuit breakers that escalate repeated blocks back to
-  Inbox.
-- **Storage.** Tickets are stored by the daemon and exposed to agents over MCP, so
-  sessions update their own tickets.
-- **Feeds.** "Waiting on user" feeds the attention queue. "Waiting until date" feeds timers
-  and the calendar.
-- **Calendar.** Time-boxing on a calendar is for the user's attention (review blocks,
-  decisions), not for agents. Sync with the user's real calendar rather than building a
-  standalone one.
+**Cookbook.** The recipes live as skill markdown, so any agent can learn them without
+reading daemon code: `~/.agents/skills/tandem/references/cookbook.md` (to be written). Each
+recipe names the substrates, the collection shapes, the charter text, and the failure
+modes. The first recipes:
 
-## Attention queue and briefings
-
-There is one ranked "needs you" list: pending approvals, tickets waiting on the user,
-paddler escalations, and fired intents marked for the user. A morning briefing and an
-end-of-day digest summarize the list, what moved, and what is scheduled. Routing
-preferences, borrowed from dots ("progress here, decisions there"), pick the channel for
-each kind of item.
+- **Work tracking.** A paddler keeps open commitments in a collection, one record per item,
+  with a status (for example inbox, next, doing, waiting, done), an owner, a typed waiting
+  reason (*on user*, *on external party*, *until date*), and links to sessions, artifacts,
+  URLs, and PRs. "Until date" items set timers. Boards are queries over the collection.
+  The record shape belongs to the paddler, so each area can track work differently.
+- **Attention list and briefings.** A paddler gathers what needs the user (items waiting
+  on them, escalations, fired intents) and posts a morning briefing and an end-of-day
+  digest on a timer. Decisions go to the user as notification cards.
+- **Delegation ledger.** One record per delegated request: who asked, who it went to, the
+  thread, and its state. A timer chases replies that do not arrive.
+- **Broker.** Below.
 
 ## Broker
 
-The broker is a paddler whose home is home-base and whose workspaces are all repos.
-No special repo is needed.
+The broker is a paddler whose home is home-base and whose workspaces are all repos. It is
+a charter, not a feature: everything it does goes through links, collections, timers,
+and the MCP tools every paddler has.
 
-- **Managed agents.** "Managed by broker" is a context-menu toggle on a session or
-  paddler. It grants a link bundle carrying a permission level:
-  - *observe*: read state and summaries
-  - *steer*: prompt, stop, spawn
-  - *approve*: answer permission requests. Off by default; the broker sends those requests
-    to the user.
-- **Shape and UI.** The broker talks to each managed agent one-to-one, and managed agents
-  do not see each other. The UI is a broker panel listing managed agents, their level, and
-  the broker's last action, plus a managed badge in the agent rail. It is not a group
-  channel, even though the link machinery is reused.
-- **Input.** The broker reads short state summaries, not transcripts: ticket, status, a
-  one-line summary of the last turn, and the blocker. Summaries come from Tandem's
-  shared language-model endpoint (`tandem setup`), so they work for every harness.
-- **Audit.** Every broker action is recorded with its reason and can be undone where
-  possible.
-- **Quota.** Tandem already detects per-session rate limits and can auto-continue a
-  session after the reset (`internal/session/rate_limit.go`). The broker lifts this to the
-  account level: when one session hits the limit, it holds new starts for that account
-  until the reset, and can queue tickets to start at the reset.
+- **Routing.** A request belongs to an existing paddler when one owns the area. The broker
+  finds it in `messages_directory`, asks for a link with `messages_request_link` if it has
+  none, and sends the request with `expectsReply`. Paddler-to-paddler links persist, so the
+  user approves each pairing once.
+- **Repos with no paddler.** The broker offers to create one. If the user agrees, it
+  proposes a paddler stored in that repo (`home` set to the repo), parks the request in its
+  delegation ledger, and checks the directory on a timer until the user approves the
+  proposal. If the user declines, it handles the request itself or says which repo needs a
+  session.
+- **Supervision.** The control the broker has over another agent is the link the user
+  grants. A link lets the broker message an agent; it cannot answer that agent's
+  permission requests, which still come to the user. Which agents the broker watches, and
+  what it last did for each, are records in its collections.
+- **Summaries.** The broker reads the state agents report back over their links, not
+  their transcripts.
+- **Audit.** Every message the broker sends is in the message log, its reasoning is in its
+  session transcripts, and charter and memory edits are git commits in its home.
+- **Quota.** Tandem detects per-session rate limits and can auto-continue a session after
+  the reset (`internal/session/rate_limit.go`). Holding or queuing work across an account
+  is a broker recipe, not daemon logic.
 
 ## Stale session and worktree cleanup
 
@@ -447,17 +453,18 @@ removed. Protocol: [`ws-protocol.md`](ws-protocol.md).
 - **Channels.** The user becomes an addressable endpoint on the same message envelope
   ("human endpoints such as Telegram" in [`agent-messaging.md`](agent-messaging.md)). Replies route back by fixed
   rules; the model does not choose the channel. Unknown senders go through a pairing flow.
+  Planning notes, including Gemini, Telegram, and ntfy: [`channels.md`](channels.md).
 - **Voice.** A full-duplex voice model sits *in front of* the broker as a receptionist,
-  not *as* the broker. Its tools: read the board, dictate a ticket, relay to the broker,
-  read out and answer pending approvals. Realtime models trade reasoning depth for
-  latency.
+  not *as* the broker. Its tools: read the user's open work, add a work item, relay to the
+  broker, read out and answer pending approvals. Realtime models trade reasoning depth
+  for latency.
 
 ## Step 3 design
 
 Decided 2026-12-09. The first cut covers the bus, four producers (session idle and
 `requires_action`, turn end, message received, script report), triggers, timers, keyword
-standing intents, and script wake moving onto the bus. Inbound webhooks and the CI/PR and
-ticket-change producers come with step 4.
+standing intents, and script wake moving onto the bus. Inbound webhooks and a CI/PR
+producer come later.
 
 ### Events
 
@@ -604,16 +611,24 @@ in the paddler's menu.
 
 1. Stale session and worktree cleanup — shipped in v0.39.0.
 2. Paddlers, with references renamed (`@session:`, `@paddler:`, `@new-repo-session:`) — shipped in v0.41.0.
-3. Event bus, inboxes, timers, and keyword standing intents. Script wake moves onto the bus.
-4. Tickets, plus the attention queue and briefings.
-5. The broker as a paddler, starting at *observe*.
-6. Channels.
-7. Voice. Cost per ticket and semantic intent matching follow when there is data.
+3. Event bus, inboxes, timers, keyword standing intents, and collections. Script wake moves
+   onto the bus — shipped.
+4. The cookbook: work tracking, attention list and briefings, delegation ledger, broker.
+   The broker paddler is the first user of these recipes.
+5. Dashboards over paddler collections.
+6. Channels ([`channels.md`](channels.md)).
+7. Voice. Semantic intent matching follows when there is data.
 
 ## Settled
 
-- **Ticket sync (2026-12-09).** Work tracking is in Jira, not GitHub issues. The first
-  version has no sync in either direction; a Jira bridge via `twg` may follow.
+- **No first-class tickets (2026-12-13).** Ticket systems are built from paddler
+  collections (the work-tracking recipe), so the daemon has no ticket model and no ticket
+  events.
+- **The broker is a recipe (2026-12-13).** The daemon has no managed toggle, permission
+  levels, broker panel, broker audit log, or account-level quota hold. Gaps are filled by
+  recipes first, and by daemon code only when a recipe cannot work.
+- **Work-tracking sync (2026-12-09).** Work tracking is in Jira, not GitHub issues. The
+  first version has no sync in either direction; a Jira bridge via `twg` may follow.
 - **Intent matching (2026-12-09).** The first version uses keyword matching only. A
   semantic matcher, and whether it may use a hosted model, is deferred.
 - **Codex system prompt (2026-12-09).** Codex is the only other harness that matters.

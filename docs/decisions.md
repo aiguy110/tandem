@@ -265,12 +265,12 @@ checked-in generated header exposes both the source package version and schema d
 inspectable substrates: long-lived, opt-in **paddlers** (scope, git-backed charter and
 memory, permissions, inbox, timers, standing intents, audit log) that start short-lived
 sessions; a daemon **event bus** with triggers, durable deduplicated delivery, and loop
-guards; keyword-matched **standing intents**; **tickets** as open commitments feeding an
-attention queue and briefings; and a **broker** that is itself a paddler, managing opted-in
-sessions and paddlers at an explicit level (*observe* / *steer* / *approve*, the last off
-by default) through human-granted links. Every capability an agent proposes (paddlers,
-grants) still requires human approval. Full design and rollout order:
-[`orchestration.md`](orchestration.md).
+guards; keyword-matched **standing intents**; paddler-owned **collections**; and a
+**broker** that is itself a paddler, working only through human-granted links. Work
+tracking, attention lists, briefings, and the broker are recipes built from these
+substrates and documented as a cookbook, not daemon features; there is no first-class
+ticket model. Every capability an agent proposes (paddlers, grants, links) still requires
+human approval. Full design and rollout order: [`orchestration.md`](orchestration.md).
 
 **Why:** D5 deferred a supervisor agent because it adds magic and failure modes. Putting
 the broker on top of substrates that are useful without it (and legible in the UI) keeps
@@ -282,4 +282,6 @@ contexts stay disposable.
 **Alternatives:** Keep human-as-conductor only (D5; leaves Tandem passive); a monolithic
 supervisor agent reading transcripts and acting freely (opaque, unbounded, hard to audit);
 peer-to-peer agent coordination without a hub (links already allow it, but none of the
-surveyed products ships it, and it is harder to supervise).
+surveyed products ships it, and it is harder to supervise); first-class tickets and a
+dedicated broker panel in the daemon (rejected 2026-12-13: each area tracks work
+differently, and collections already give paddlers durable, queryable records).
