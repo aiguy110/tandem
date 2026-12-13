@@ -699,7 +699,7 @@ func (s *Session) steerLocked(ctx context.Context, blocks []agentadapter.PromptB
 	if ev == nil {
 		// Only text the user typed; a relayed agent message carries its own
 		// reply instructions.
-		outbound = s.withSessionMentionNote(outbound)
+		outbound = s.WithSessionMentionNote(outbound)
 	}
 	record := func() {
 		if ev != nil {
@@ -965,7 +965,7 @@ func (s *Session) executePrompt(ctx context.Context, blocks []agentadapter.Promp
 	slog.Info("agent prompt started", "session_id", s.ID, "adapter_epoch", epoch, "blocks", len(blocks))
 	outbound := flattenQuoteBlocks(blocks)
 	if override == nil {
-		outbound = s.withSessionMentionNote(outbound)
+		outbound = s.WithSessionMentionNote(outbound)
 	}
 	outbound = s.withPromptNotes(outbound)
 	outbound = s.withPaddlerNote(outbound)

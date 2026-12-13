@@ -48,11 +48,11 @@ func SessionMentionRefs(text string) []string {
 	return refs
 }
 
-// withSessionMentionNote returns blocks with sessionMentionNote appended when any
+// WithSessionMentionNote returns blocks with sessionMentionNote appended when any
 // text block mentions an agent, and tells OnSessionMention listeners which
 // agents the user mentioned. The transcript keeps the user's original blocks;
 // only what the adapter receives changes.
-func (s *Session) withSessionMentionNote(blocks []agentadapter.PromptBlock) []agentadapter.PromptBlock {
+func (s *Session) WithSessionMentionNote(blocks []agentadapter.PromptBlock) []agentadapter.PromptBlock {
 	mentioned := false
 	var refs []string
 	seen := map[string]bool{}
