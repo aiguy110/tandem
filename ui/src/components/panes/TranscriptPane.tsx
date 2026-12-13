@@ -15,6 +15,7 @@ import { CURRENT_SESSION_TOKEN } from '../../quickSend';
 import { usesSoftKeyboard } from '../../mobile';
 import { PermissionRequestDetails } from '../PermissionRequest';
 import { usePresence, useUpdateFlash } from '../../transitions';
+import { AttachmentMenu } from '../AttachmentMenu';
 import { getRenderedSeqs, getState, play, prefetchClip, reconcileDaemonPosition, renderClip, restoreLocalPosition, seedDurations, setPlaylist, useEngineState } from '../../audio/engine';
 import { GlobalAudioPlayer } from '../audio/GlobalAudioPlayer';
 import { InlineAudioBar } from '../audio/InlineAudioBar';
@@ -3429,8 +3430,6 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
   // the native selection across that controlled-value update; otherwise some
   // browsers collapse it to the end while the user is typing mid-prompt.
   const pendingSelectionRef = useRef<{ value: string; start: number; end: number } | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const photoRef = useRef<HTMLInputElement>(null);
   const attachments = useStore((s) => s.draftAttachments[sessionId] ?? []);
   const setAttachments = (update: DraftAttachment[] | ((current: DraftAttachment[]) => DraftAttachment[])) => {
     useStore.setState((state) => {
@@ -3449,8 +3448,6 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     }
   }, [promptRecoveryId, promptUnconfirmed]);
 
-  const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
-  const { mounted: attachmentMenuMounted, closing: attachmentMenuClosing } = usePresence(attachmentMenuOpen);
   const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
@@ -3823,27 +3820,6 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
         </div>
       )}
       <div className="prompt-main">
-        <input
-          ref={fileRef}
-          className="visually-hidden"
-          type="file"
-          multiple
-          onChange={(e) => {
-            addFiles(Array.from(e.target.files ?? []));
-            e.target.value = '';
-          }}
-        />
-        <input
-          ref={photoRef}
-          className="visually-hidden"
-          type="file"
-          accept="image/*"
-          multiple
-          onChange={(e) => {
-            addFiles(Array.from(e.target.files ?? []));
-            e.target.value = '';
-          }}
-        />
         <div className="prompt-text-wrap">
           <div className="prompt-text-highlight" ref={highlightRef} aria-hidden="true"><SkillText text={text} commands={commands} asideSupport={asideSupport} />{/* A trailing newline renders no line box in pre-wrap, leaving this layer a line shorter than the textarea so it can't follow its scroll. */}{text.endsWith('\n') ? '\u200b' : null}</div>
           <textarea
@@ -3906,32 +3882,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
           />
         </div>
         <div className={`prompt-actions${working ? ' working' : ''}${working && !subagent && steeringSupport === true ? ' has-steering' : ''}`}>
-          <div className="attachment-menu-wrap">
-            <button
-              type="button"
-              className="btn attach-btn"
-              disabled={imageSupport !== true}
-              onClick={() => setAttachmentMenuOpen((open) => !open)}
-              title="Add an attachment"
-              aria-label="Add an attachment"
-              aria-expanded={attachmentMenuOpen}
-              aria-haspopup="menu"
-            >
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M8 3v10M3 8h10" />
-              </svg>
-            </button>
-            {attachmentMenuMounted && (
-              <div className={`attachment-menu${attachmentMenuClosing ? ' closing' : ''}`} role="menu">
-                <button type="button" role="menuitem" onClick={() => { setAttachmentMenuOpen(false); photoRef.current?.click(); }}>
-                  Photo gallery
-                </button>
-                <button type="button" role="menuitem" onClick={() => { setAttachmentMenuOpen(false); fileRef.current?.click(); }}>
-                  Files
-                </button>
-              </div>
-            )}
-          </div>
+          <AttachmentMenu onFiles={addFiles} disabled={imageSupport !== true} />
           {working && (!subagent || subagent.canCancel) && (
               <button className="btn stop-btn" onClick={() => interrupt(sessionId)} title={subagent ? "Stop this subagent's current run" : 'Stop current turn; queued prompts will continue'} aria-label={subagent ? 'Stop subagent' : 'Stop current turn'}>
               <span className="stop-btn-icon" aria-hidden="true" />

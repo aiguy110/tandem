@@ -4,6 +4,7 @@ import { readableHosts, sessionRef } from '../messaging';
 import type { QuickSendAttachment } from '../wire';
 import { prettyBinding, loadBindings } from '../commands/keymap';
 import { useMentionCompletion } from './panes/TranscriptPane';
+import { AttachmentMenu } from './AttachmentMenu';
 import {
   encodeQuickSendFile,
   expandCurrentSession,
@@ -38,6 +39,8 @@ function usePreviews(files: File[]): Map<File, string> {
 }
 
 const STATUS_CHIP: Record<QuickSendStatus, string> = { sending: 'pending', queued: 'running', delivered: 'done', failed: 'error' };
+// Recent sends listed before “Show more”.
+const RECENT_SENDS_SHOWN = 3;
 
 function sentAgo(at: number): string {
   const s = Math.max(0, Math.round((Date.now() - at) / 1000));
@@ -63,7 +66,7 @@ export function QuickSendModal() {
   const [text, setTextState] = useState(draft);
   const [files, setFilesState] = useState<File[]>(draftFiles);
   const [dragging, setDragging] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
+  const [showAllSends, setShowAllSends] = useState(false);
   const previews = usePreviews(files);
   const [query, setQuery] = useState('');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -271,17 +274,6 @@ export function QuickSendModal() {
           />
           {mention.popup}
         </div>
-        <input
-          ref={fileRef}
-          className="visually-hidden"
-          type="file"
-          multiple
-          aria-label="Attach files"
-          onChange={(e) => {
-            addFiles(Array.from(e.target.files ?? []));
-            e.target.value = '';
-          }}
-        />
         {files.length > 0 && (
           <div className="prompt-attachments quick-send-attachments" aria-label="Attachments">
             {files.map((file, index) => (
@@ -297,9 +289,19 @@ export function QuickSendModal() {
           </div>
         )}
         {error && <div className="quick-send-error" role="alert">{error}</div>}
+        <div className="foot">
+          <span><span className="kbd">↵</span>send</span>
+          <span><span className="kbd">⇧↵</span>newline</span>
+          <span><span className="kbd">Tab</span>next paddler</span>
+          <span><span className="kbd">{prettyBinding(loadBindings()['quick.send'])}</span>open from anywhere</span>
+          <AttachmentMenu onFiles={addFiles} className="quick-send-attach" />
+          <button type="button" className="btn primary quick-send-submit" disabled={!canSend} onClick={() => void send()}>
+            {sending ? 'Sending…' : 'Send'}
+          </button>
+        </div>
         {quickSends.length > 0 && (
           <div className="quick-send-recent" aria-label="Recent sends">
-            {quickSends.map((record) => (
+            {(showAllSends ? quickSends : quickSends.slice(0, RECENT_SENDS_SHOWN)).map((record) => (
               <div key={record.id} className="quick-send-record" title={record.error ?? record.preview}>
                 <span className={`chip ${STATUS_CHIP[record.status]}`}>{record.status}</span>
                 <span className="quick-send-record-target">{record.name}</span>
@@ -307,22 +309,13 @@ export function QuickSendModal() {
                 <span className="sub">{sentAgo(record.at)}</span>
               </div>
             ))}
+            {quickSends.length > RECENT_SENDS_SHOWN && (
+              <button type="button" className="btn ghost quick-send-more" onClick={() => setShowAllSends((all) => !all)}>
+                {showAllSends ? 'Show less' : `Show ${quickSends.length - RECENT_SENDS_SHOWN} more`}
+              </button>
+            )}
           </div>
         )}
-        <div className="foot">
-          <span><span className="kbd">↵</span>send</span>
-          <span><span className="kbd">⇧↵</span>newline</span>
-          <span><span className="kbd">Tab</span>next paddler</span>
-          <span><span className="kbd">{prettyBinding(loadBindings()['quick.send'])}</span>open from anywhere</span>
-          <button type="button" className="btn attach-btn quick-send-attach" onClick={() => fileRef.current?.click()} title="Attach files" aria-label="Add an attachment">
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M8 3v10M3 8h10" />
-            </svg>
-          </button>
-          <button type="button" className="btn primary quick-send-submit" disabled={!canSend} onClick={() => void send()}>
-            {sending ? 'Sending…' : 'Send'}
-          </button>
-        </div>
       </div>
     </div>
   );

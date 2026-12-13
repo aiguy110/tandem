@@ -101,6 +101,30 @@ it('sends attached files inline, even without text', async () => {
   expect(useStore.getState().modal).toBe('none');
 });
 
+it('lists three recent sends until asked for more', () => {
+  const records = Array.from({ length: 5 }, (_, i) => ({ id: `q${i}`, key: 'local/visa', name: 'Visa', hostLabel: 'local', preview: `note ${i}`, at: Date.now(), status: 'delivered' as const }));
+  setup();
+  act(() => useStore.setState({ quickSends: records }));
+  const shown = () => screen.getByLabelText('Recent sends').querySelectorAll('.quick-send-record').length;
+  expect(shown()).toBe(3);
+  fireEvent.click(screen.getByRole('button', { name: 'Show 2 more' }));
+  expect(shown()).toBe(5);
+  fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+  expect(shown()).toBe(3);
+});
+
+it('offers the photo gallery and files from the attachment menu', () => {
+  setup();
+  fireEvent.click(screen.getByRole('button', { name: 'Add an attachment' }));
+  expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Photo gallery', 'Files']);
+  expect(screen.getByLabelText('Attach photos').getAttribute('accept')).toBe('image/*');
+  const photo = new File(['x'], 'shot.png', { type: 'image/png' });
+  fireEvent.change(screen.getByLabelText('Attach photos'), { target: { files: [photo] } });
+  expect(screen.getByText('shot.png')).toBeTruthy();
+  // The draft outlives the modal; leave it empty for the next test.
+  fireEvent.click(screen.getByRole('button', { name: 'Remove shot.png' }));
+});
+
 it('refuses attachments over the image limit', () => {
   setup();
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: '' } });
