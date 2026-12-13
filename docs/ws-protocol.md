@@ -361,7 +361,7 @@ Queues user text in a paddler's inbox ([`orchestration.md`](orchestration.md),
 
 | Request `t` | Fields | Result |
 |---|---|---|
-| `quick_send` | `id` (client-generated, idempotency key), `slug`, `text`, optional `hostId` | `{t:'ack', corrId, ok:true, id, slug, state}` once committed; `state` is the item's inbox state (`pending`, `done`, `failed`, `discarded`) so a resend learns the outcome |
+| `quick_send` | `id` (client-generated, idempotency key), `slug`, `text`, optional `attachments` (`[{name, mimeType, dataB64}]`; text or an attachment is required; limits in `docs/orchestration.md`), optional `hostId` | `{t:'ack', corrId, ok:true, id, slug, state}` once committed; `state` is the item's inbox state (`pending`, `done`, `failed`, `discarded`) so a resend learns the outcome |
 | `get_quick_send` | — | `{t:'quick_send_prefs', default?, recent?}` |
 | `set_quick_send_default` | `target` (`"<hostId>/<slug>"`, empty clears) | Ack; broadcasts `quick_send_prefs` |
 | `quick_send_used` | `target` | Ack; broadcasts `quick_send_prefs` |

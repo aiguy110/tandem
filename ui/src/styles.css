@@ -1848,7 +1848,9 @@ body.dock-resizing .app { transition: none; }
 .quick-send-record-target { color: var(--text-dim); white-space: nowrap; }
 .quick-send-record-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .quick-send-record .sub { color: var(--text-faint); white-space: nowrap; }
-.quick-send-modal .foot .quick-send-submit { margin-left: auto; }
+.quick-send-modal .foot .quick-send-attach { margin-left: auto; }
+.quick-send-modal.dragging { outline: 2px dashed var(--agent); outline-offset: -4px; }
+.quick-send-attachments { padding: 0 16px 8px; }
 /* components/Toast.tsx */
 .toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 120; padding: 8px 16px; border-radius: var(--r-md); background: var(--surface-3); color: var(--text); border: 1px solid var(--border-strong); box-shadow: var(--shadow); font-size: var(--fs-sm); cursor: default; }
 

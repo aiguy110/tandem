@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,17 +16,17 @@ func TestQuickSendQueuesOnceAndRefusesUnavailablePaddlers(t *testing.T) {
 	h := newHarness(t)
 	h.paddler("visa", "active")
 	h.paddler("gone", "archived")
-	if inserted, err := h.svc.QuickSend("visa", "qs-1", "hello"); err != nil || !inserted {
+	if inserted, err := h.svc.QuickSend("visa", "qs-1", "hello", nil); err != nil || !inserted {
 		t.Fatalf("first send: %v %v", inserted, err)
 	}
-	if inserted, err := h.svc.QuickSend("visa", "qs-1", "hello"); err != nil || inserted {
+	if inserted, err := h.svc.QuickSend("visa", "qs-1", "hello", nil); err != nil || inserted {
 		t.Fatalf("resend: %v %v", inserted, err)
 	}
 	if h.wakes != 1 {
 		t.Fatalf("inbox wakes = %d, want 1", h.wakes)
 	}
 	for _, slug := range []string{"gone", "missing", "../x"} {
-		if _, err := h.svc.QuickSend(slug, "qs-"+strings.Trim(slug, "./"), "hello"); !errors.Is(err, ErrPaddlerUnavailable) {
+		if _, err := h.svc.QuickSend(slug, "qs-"+strings.Trim(slug, "./"), "hello", nil); !errors.Is(err, ErrPaddlerUnavailable) {
 			t.Fatalf("send to %q: err = %v", slug, err)
 		}
 	}
@@ -37,7 +39,7 @@ func TestQuickSendIsDeliveredAsTheUsersMessage(t *testing.T) {
 	h.svc.Watch(sess)
 	adapter.setReply("NO_REPLY")
 	const text = "renew my passport, see @session:local/primary"
-	if _, err := h.svc.QuickSend("visa", "qs-1", text); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-1", text, nil); err != nil {
 		t.Fatal(err)
 	}
 	claim := h.claim(store.QuickSendKind)
@@ -78,5 +80,91 @@ func TestQuickSendIsDeliveredAsTheUsersMessage(t *testing.T) {
 	}
 	if state, err := h.db.QuickSendState("qs-1"); err != nil || state != "done" {
 		t.Fatalf("state = %q, %v", state, err)
+	}
+}
+
+func TestQuickSendAttachmentsBecomeImagesAndWorkspaceFiles(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	sess, adapter := h.session("primary", "visa")
+	adapter.image = true
+	h.svc.Watch(sess)
+	adapter.setReply("ok")
+	files := []QuickSendAttachment{
+		{Name: "scan.png", MIMEType: "image/png", Data: []byte("png-bytes")},
+		{Name: "notes.txt", MIMEType: "text/plain", Data: []byte("notes")},
+	}
+	if _, err := h.svc.QuickSend("visa", "qs-1", "", files); err != nil {
+		t.Fatal(err)
+	}
+	// A resend after a lost ack must not disturb the admitted item's files.
+	if inserted, err := h.svc.QuickSend("visa", "qs-1", "", files); err != nil || inserted {
+		t.Fatalf("resend: %v %v", inserted, err)
+	}
+	claim := h.claim(store.QuickSendKind)
+	if retry, err := h.svc.ConsumeInboxItem(context.Background(), claim.Item); retry || err != nil {
+		t.Fatalf("consume: retry=%v err=%v", retry, err)
+	}
+	h.finish(claim)
+	adapter.mu.Lock()
+	blocks := adapter.prompts[0]
+	adapter.mu.Unlock()
+	if blocks[0].Type != "image" || blocks[0].AssetID != "asset-9" || blocks[0].Name != "scan.png" {
+		t.Fatalf("first block = %+v", blocks[0])
+	}
+	if string(h.uploads["primary/notes.txt"]) != "notes" || len(h.uploads) != 1 {
+		t.Fatalf("uploads = %v", h.uploads)
+	}
+	if text := adapter.promptTexts()[0]; !strings.Contains(text, "uploaded these files into your workspace: primary/notes.txt") {
+		t.Fatalf("prompt = %q", text)
+	}
+	if _, err := os.Stat(filepath.Join(h.stagingDir, "qs-1")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staging left behind: %v", err)
+	}
+}
+
+func TestQuickSendImagesAreFilesForSessionsWithoutImageSupport(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	sess, adapter := h.session("primary", "visa")
+	h.svc.Watch(sess)
+	adapter.setReply("ok")
+	if _, err := h.svc.QuickSend("visa", "qs-1", "look", []QuickSendAttachment{{Name: "scan.png", MIMEType: "image/png", Data: []byte("png")}}); err != nil {
+		t.Fatal(err)
+	}
+	claim := h.claim(store.QuickSendKind)
+	if retry, err := h.svc.ConsumeInboxItem(context.Background(), claim.Item); retry || err != nil {
+		t.Fatalf("consume: retry=%v err=%v", retry, err)
+	}
+	h.finish(claim)
+	if string(h.uploads["primary/scan.png"]) != "png" {
+		t.Fatalf("uploads = %v", h.uploads)
+	}
+	if text := adapter.promptTexts()[0]; !strings.HasPrefix(text, "look") || !strings.Contains(text, "primary/scan.png") {
+		t.Fatalf("prompt = %q", text)
+	}
+}
+
+func TestQuickSendStagingSweptOnStart(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	if _, err := h.svc.QuickSend("visa", "qs-live", "", []QuickSendAttachment{{Name: "a.txt", Data: []byte("a")}}); err != nil {
+		t.Fatal(err)
+	}
+	// Staging whose item is unknown and old, as after a crash before admission.
+	orphan := filepath.Join(h.stagingDir, "qs-orphan")
+	if err := os.MkdirAll(orphan, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := h.clock.Now().Add(-2 * staleStagingAge)
+	if err := os.Chtimes(orphan, old, old); err != nil {
+		t.Fatal(err)
+	}
+	h.newService().sweepQuickSendStaging()
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("orphan staging kept: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(h.stagingDir, "qs-live", "0")); err != nil {
+		t.Fatalf("pending item's staging removed: %v", err)
 	}
 }

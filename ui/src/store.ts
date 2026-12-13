@@ -18,6 +18,7 @@ import { NEW_REPO_SESSION_PREFIX } from './newRepoSession';
 import { NEW_PADDLER_SESSION_PREFIX } from './newPaddlerSession';
 import { QUICK_SEND_HISTORY, quickSendStatus, type QuickSendPrefs, type QuickSendRecord, type QuickSendTarget } from './quickSend';
 import type {
+  QuickSendAttachment,
   SessionStatus,
   SessionSummary,
   SubagentInfo,
@@ -687,7 +688,7 @@ export interface StoreState {
   cancelTimer: (id: string) => Promise<AckResult>;
   cancelIntent: (id: string) => Promise<AckResult>;
   // Queues text in a paddler's inbox; resolves with the daemon's ack.
-  quickSend: (target: QuickSendTarget, text: string) => Promise<AckResult>;
+  quickSend: (target: QuickSendTarget, text: string, attachments?: QuickSendAttachment[]) => Promise<AckResult>;
   // key "" clears the default.
   setQuickSendDefault: (key: string) => Promise<AckResult>;
   showToast: (text: string) => void;
@@ -2996,11 +2997,17 @@ export const useStore = create<StoreState>((set, get, api) => {
     actOnTrigger: (id, action) => sendOrchestrationCommand({ t: 'trigger_action', id, action }),
     cancelTimer: (id) => sendOrchestrationCommand({ t: 'timer_cancel', id }),
     cancelIntent: (id) => sendOrchestrationCommand({ t: 'intent_cancel', id }),
-    quickSend: (target, text) => new Promise<AckResult>((resolve) => {
+    quickSend: (target, text, attachments = []) => new Promise<AckResult>((resolve) => {
       const id = crypto.randomUUID();
       const corrId = nextCorr();
-      const command: ClientMsg = { t: 'quick_send', id, slug: target.slug, text, ...(isLocalHost(target.hostId) ? {} : { hostId: target.hostId }), corrId };
-      const record: QuickSendRecord = { id, key: target.key, name: target.name, hostLabel: target.hostLabel, preview: text.slice(0, 200), at: Date.now(), status: 'sending' };
+      const command: ClientMsg = {
+        t: 'quick_send', id, slug: target.slug, text,
+        ...(attachments.length ? { attachments } : {}),
+        ...(isLocalHost(target.hostId) ? {} : { hostId: target.hostId }), corrId,
+      };
+      const files = attachments.length ? `[${attachments.map((a) => a.name).join(', ')}]` : '';
+      const preview = [text.trim(), files].filter(Boolean).join(' ').slice(0, 200);
+      const record: QuickSendRecord = { id, key: target.key, name: target.name, hostLabel: target.hostLabel, preview, at: Date.now(), status: 'sending' };
       set((st) => ({ quickSends: saveQuickSends([record, ...st.quickSends]) }));
       const finish = (result: AckResult) => {
         const status = result.error ? 'failed' as const : quickSendStatus(result.state);

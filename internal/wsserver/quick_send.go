@@ -1,11 +1,15 @@
 package wsserver
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
 
+	"github.com/aiguy110/tandem/internal/assets"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -13,7 +17,7 @@ import (
 // send"): queueing a user message in a local paddler's inbox, and this
 // daemon's record of the user's targets.
 type QuickSend interface {
-	QuickSend(slug, id, text string) (inserted bool, err error)
+	QuickSend(slug, id, text string, files []orchestration.QuickSendAttachment) (inserted bool, err error)
 	QuickSendState(id string) (string, error)
 	QuickSendPrefs() (store.QuickSendPrefs, error)
 	SetQuickSendDefault(target string) error
@@ -23,7 +27,49 @@ type QuickSend interface {
 const (
 	maxQuickSendText   = 64 << 10
 	maxQuickSendTarget = 256
+	// Attached files travel inline in the message, under the WS read limit.
+	maxQuickSendFiles     = 10
+	maxQuickSendFileBytes = 20 << 20
+	maxQuickSendFileName  = 255
 )
+
+// quickSendAttachment is one file attached to a quick_send.
+type quickSendAttachment struct {
+	Name     string `json:"name"`
+	MIMEType string `json:"mimeType,omitempty"`
+	DataB64  string `json:"dataB64"`
+}
+
+// decodeQuickSendFiles validates and decodes a quick_send's attachments.
+func decodeQuickSendFiles(in []quickSendAttachment) ([]orchestration.QuickSendAttachment, error) {
+	if len(in) > maxQuickSendFiles {
+		return nil, fmt.Errorf("quick send takes at most %d attachments", maxQuickSendFiles)
+	}
+	files := make([]orchestration.QuickSendAttachment, 0, len(in))
+	total, images := 0, 0
+	for _, a := range in {
+		if strings.TrimSpace(a.Name) == "" || len(a.Name) > maxQuickSendFileName {
+			return nil, errors.New("attachment name must be 1-255 bytes")
+		}
+		data, err := base64.StdEncoding.DecodeString(a.DataB64)
+		if err != nil {
+			return nil, fmt.Errorf("attachment %q is not valid base64", a.Name)
+		}
+		if total += len(data); total > maxQuickSendFileBytes {
+			return nil, errors.New("quick-send attachments are limited to 20 MiB in total")
+		}
+		if assets.IsPromptImageMIME(a.MIMEType) {
+			if images++; images > assets.MaxPromptImages {
+				return nil, fmt.Errorf("quick send takes at most %d images", assets.MaxPromptImages)
+			}
+			if len(data) > assets.MaxAssetBytes {
+				return nil, fmt.Errorf("image %q exceeds the 10 MiB limit", a.Name)
+			}
+		}
+		files = append(files, orchestration.QuickSendAttachment{Name: a.Name, MIMEType: a.MIMEType, Data: data})
+	}
+	return files, nil
+}
 
 var quickSendIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
@@ -48,15 +94,21 @@ func (c *connection) handleQuickSend(m clientMessage) {
 		case m.Slug == "":
 			c.commandError(m, errors.New("slug is required"))
 			return
-		case strings.TrimSpace(m.Text) == "":
-			c.commandError(m, errors.New("text is required"))
+		case strings.TrimSpace(m.Text) == "" && len(m.Attachments) == 0:
+			c.commandError(m, errors.New("text or an attachment is required"))
 			return
 		case len(m.Text) > maxQuickSendText:
 			c.commandError(m, errors.New("quick-send text is limited to 64 KiB"))
 			return
 		}
 		log = log.With("event_id", m.ID, "paddler", m.Slug)
-		inserted, err := svc.QuickSend(m.Slug, m.ID, m.Text)
+		files, err := decodeQuickSendFiles(m.Attachments)
+		if err != nil {
+			log.Warn("quick send attachments rejected", "attachments", len(m.Attachments), "error", err)
+			c.commandError(m, err)
+			return
+		}
+		inserted, err := svc.QuickSend(m.Slug, m.ID, m.Text, files)
 		if err != nil {
 			log.Warn("quick send rejected", "error", err)
 			c.commandError(m, err)

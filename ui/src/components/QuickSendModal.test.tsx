@@ -82,3 +82,30 @@ it('keeps the draft and shows the error when the daemon refuses', async () => {
   expect((input as HTMLTextAreaElement).value).toBe('hello');
   expect(useStore.getState().modal).toBe('quick-send');
 });
+
+it('sends attached files inline, even without text', async () => {
+  const { messages } = setup();
+  fireEvent.change(screen.getByLabelText('Message'), { target: { value: '' } });
+  const file = new File(['hello log'], 'run.log', { type: 'text/plain' });
+  fireEvent.change(screen.getByLabelText('Attach files'), { target: { files: [file] } });
+  expect(screen.getByText('run.log')).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const send = messages().find((m) => m.t === 'quick_send');
+  expect(send).toMatchObject({ slug: 'visa', text: '', attachments: [{ name: 'run.log', mimeType: 'text/plain', dataB64: btoa('hello log') }] });
+  if (send?.t !== 'quick_send') throw new Error('no quick_send');
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: send.corrId, ok: true, state: 'pending' }));
+  expect(useStore.getState().quickSends[0].preview).toBe('[run.log]');
+  expect(useStore.getState().modal).toBe('none');
+});
+
+it('refuses attachments over the image limit', () => {
+  setup();
+  fireEvent.change(screen.getByLabelText('Message'), { target: { value: '' } });
+  const images = Array.from({ length: 5 }, (_, i) => new File(['x'], `${i}.png`, { type: 'image/png' }));
+  fireEvent.change(screen.getByLabelText('Attach files'), { target: { files: images } });
+  expect(screen.getByRole('alert').textContent).toBe('Quick send takes at most 4 images.');
+  expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true);
+});

@@ -593,6 +593,8 @@ type clientMessage struct {
 	Cursor     string `json:"cursor,omitempty"`
 	// Target is a quick-send target key, "<hostId>/<slug>".
 	Target string `json:"target,omitempty"`
+	// Attachments are quick_send's attached files, inline.
+	Attachments []quickSendAttachment `json:"attachments,omitempty"`
 	// TriggerSpec is trigger_resolve's "spec" (the user's edit), which
 	// shares its key with spawn_agent's Spec; see UnmarshalJSON.
 	TriggerSpec json.RawMessage `json:"-"`

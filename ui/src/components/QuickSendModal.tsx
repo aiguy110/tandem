@@ -1,18 +1,41 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LOCAL_HOST_ID, isLocalHost, useStore } from '../store';
 import { readableHosts, sessionRef } from '../messaging';
+import type { QuickSendAttachment } from '../wire';
 import { prettyBinding, loadBindings } from '../commands/keymap';
 import { useMentionCompletion } from './panes/TranscriptPane';
 import {
+  encodeQuickSendFile,
   expandCurrentSession,
   filterQuickSendTargets,
+  isPromptImage,
   orderQuickSendTargets,
+  quickSendFilesError,
   quickSendTargets,
   type QuickSendStatus,
 } from '../quickSend';
 
 // The unsent draft outlives the modal, so an accidental Escape loses nothing.
 let draft = '';
+let draftFiles: File[] = [];
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Image thumbnails for attached files, revoked when the list changes.
+function usePreviews(files: File[]): Map<File, string> {
+  const previews = useMemo(() => {
+    const map = new Map<File, string>();
+    if (typeof URL.createObjectURL !== 'function') return map;
+    for (const file of files) if (isPromptImage(file)) map.set(file, URL.createObjectURL(file));
+    return map;
+  }, [files]);
+  useEffect(() => () => previews.forEach((url) => URL.revokeObjectURL(url)), [previews]);
+  return previews;
+}
 
 const STATUS_CHIP: Record<QuickSendStatus, string> = { sending: 'pending', queued: 'running', delivered: 'done', failed: 'error' };
 
@@ -38,6 +61,10 @@ export function QuickSendModal() {
   const showToast = useStore((s) => s.showToast);
   const focused = useStore((s) => (s.focusedId ? s.sessions[s.focusedId] : undefined));
   const [text, setTextState] = useState(draft);
+  const [files, setFilesState] = useState<File[]>(draftFiles);
+  const [dragging, setDragging] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const previews = usePreviews(files);
   const [query, setQuery] = useState('');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +76,25 @@ export function QuickSendModal() {
     setTextState(next);
     setError(null);
   };
-
+  const setFiles = (next: File[]) => {
+    draftFiles = next;
+    setFilesState(next);
+  };
+  const addFiles = (added: File[]) => {
+    if (added.length === 0) return;
+    const next = [...files, ...added];
+    const problem = quickSendFilesError(next);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setFiles(next);
+    setError(null);
+  };
+  const removeFile = (file: File) => {
+    setFiles(files.filter((candidate) => candidate !== file));
+    setError(null);
+  };
   useEffect(() => {
     inputRef.current?.focus();
     // The local list arrives on connect; federated hosts' are read on open.
@@ -61,6 +106,7 @@ export function QuickSendModal() {
   const ordered = useMemo(() => orderQuickSendTargets(quickSendTargets(hosts, paddlersByHost), prefs), [hosts, paddlersByHost, prefs]);
   const targets = useMemo(() => filterQuickSendTargets(query, ordered), [query, ordered]);
   const target = targets.find((candidate) => candidate.key === selectedKey) ?? targets[0];
+  const canSend = !!target && (text.trim() !== '' || files.length > 0) && !sending;
   const currentSession = useMemo(() => (focused ? { ref: sessionRef(focused, hosts), name: focused.name || focused.id } : null), [focused, hosts]);
   const mention = useMentionCompletion({
     sessionId: '',
@@ -79,7 +125,7 @@ export function QuickSendModal() {
   };
 
   const send = async () => {
-    if (!target || !text.trim() || sending) return;
+    if (!target || !canSend) return;
     let body: string;
     try {
       // `@current-session` means the session focused now, not at opening.
@@ -91,13 +137,24 @@ export function QuickSendModal() {
       return;
     }
     setSending(true);
-    const result = await quickSend(target, body);
+    let attachments: QuickSendAttachment[] = [];
+    if (files.length > 0) {
+      try {
+        attachments = await Promise.all(files.map(encodeQuickSendFile));
+      } catch (err) {
+        setSending(false);
+        setError((err as Error).message);
+        return;
+      }
+    }
+    const result = await quickSend(target, body, attachments);
     setSending(false);
     if (result.error) {
       setError(result.error);
       return;
     }
     draft = '';
+    draftFiles = [];
     showToast(`Queued for ${target.name}`);
     close();
   };
@@ -112,12 +169,21 @@ export function QuickSendModal() {
   return (
     <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div
-        className="modal quick-send-modal"
+        className={`modal quick-send-modal${dragging ? ' dragging' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="quick-send-title"
         onKeyDown={(e) => {
           if (e.key === 'Escape' && !e.defaultPrevented) close();
+        }}
+        onDragEnter={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true); } }}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false); }}
+        onDrop={(e) => {
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          setDragging(false);
+          addFiles(Array.from(e.dataTransfer.files));
         }}
       >
         <div className="quick-send-head">
@@ -180,8 +246,14 @@ export function QuickSendModal() {
             ref={inputRef}
             rows={4}
             value={text}
-            placeholder={target ? `Message ${target.name}… (@ to mention a session or paddler)` : 'Pick a paddler first'}
+            placeholder={target ? `Message ${target.name}… (@ to mention a session or paddler; paste or drop files to attach)` : 'Pick a paddler first'}
             aria-label="Message"
+            onPaste={(e) => {
+              const pasted = Array.from(e.clipboardData.files);
+              if (pasted.length === 0) return;
+              e.preventDefault();
+              addFiles(pasted);
+            }}
             onChange={(e) => {
               setText(e.target.value);
               mention.updateCaret(e.target);
@@ -198,6 +270,31 @@ export function QuickSendModal() {
           />
           {mention.popup}
         </div>
+        <input
+          ref={fileRef}
+          className="visually-hidden"
+          type="file"
+          multiple
+          aria-label="Attach files"
+          onChange={(e) => {
+            addFiles(Array.from(e.target.files ?? []));
+            e.target.value = '';
+          }}
+        />
+        {files.length > 0 && (
+          <div className="prompt-attachments quick-send-attachments" aria-label="Attachments">
+            {files.map((file, index) => (
+              <div className="prompt-attachment" key={`${index}-${file.name}`}>
+                {previews.get(file) ? <img src={previews.get(file)} alt="" /> : <span className="attachment-file-icon" aria-hidden="true">▤</span>}
+                <div className="attachment-meta">
+                  <span title={file.name}>{file.name}</span>
+                  <small>{formatSize(file.size)}</small>
+                </div>
+                <button type="button" onClick={() => removeFile(file)} title={`Remove ${file.name}`} aria-label={`Remove ${file.name}`}>×</button>
+              </div>
+            ))}
+          </div>
+        )}
         {error && <div className="quick-send-error" role="alert">{error}</div>}
         {quickSends.length > 0 && (
           <div className="quick-send-recent" aria-label="Recent sends">
@@ -216,7 +313,12 @@ export function QuickSendModal() {
           <span><span className="kbd">⇧↵</span>newline</span>
           <span><span className="kbd">Tab</span>next paddler</span>
           <span><span className="kbd">{prettyBinding(loadBindings()['quick.send'])}</span>open from anywhere</span>
-          <button type="button" className="btn primary quick-send-submit" disabled={!target || !text.trim() || sending} onClick={() => void send()}>
+          <button type="button" className="btn attach-btn quick-send-attach" onClick={() => fileRef.current?.click()} title="Attach files" aria-label="Add an attachment">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 3v10M3 8h10" />
+            </svg>
+          </button>
+          <button type="button" className="btn primary quick-send-submit" disabled={!canSend} onClick={() => void send()}>
             {sending ? 'Sending…' : 'Send'}
           </button>
         </div>

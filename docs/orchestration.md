@@ -278,7 +278,17 @@ literal `@current-session` is expanded by the browser at send time to the sessio
 focused then. The target picker lists paddlers on every readable federated host, with
 the user's default first and the rest by most recent use; the default and recent-use
 order are stored on the daemon the browser is connected to. Quick sends to another
-host require `operate` access. Attachments are not supported yet.
+host require `operate` access.
+
+Files can be attached (picker, paste, or drop; at most 10 files and 20 MiB in
+total, of which at most 4 PNG/JPEG/GIF/WebP images of 10 MiB each). They
+travel inline in `quick_send` and are staged under `$TANDEM_HOME/quick-send/<id>/`
+until the item settles, since the session that receives them is only known at
+delivery. A session that takes images then gets them as image blocks (kept as
+workspace files as well when its workspace configures an upload directory);
+other files, and images for sessions without image support, are saved into the
+session's workspace and named in a note, as the prompt bar does. Staging no
+pending item owns is swept when the daemon starts.
 
 The full bus design includes these producers:
 - a session goes idle or reaches `requires_action`

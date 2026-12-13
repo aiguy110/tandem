@@ -41,25 +41,42 @@ const quickSendNote = "[Tandem note — not shown to the user: the user sent thi
 
 // quickSendPayload is a quick-send inbox item's event payload.
 type quickSendPayload struct {
-	Text string `json:"text"`
+	Text        string          `json:"text"`
+	Attachments []quickSendFile `json:"attachments,omitempty"`
 }
 
-// QuickSend queues text from the user in paddler slug's inbox under the
-// browser-chosen id. A repeated id is a no-op (inserted is false). Quick
-// sends are not bus events: no trigger or intent matches them.
-func (s *Service) QuickSend(slug, id, text string) (inserted bool, err error) {
+// QuickSend queues text and attached files from the user in paddler slug's
+// inbox under the browser-chosen id. A repeated id is a no-op (inserted is
+// false). Files are staged on disk until the item settles. Quick sends are
+// not bus events: no trigger or intent matches them.
+func (s *Service) QuickSend(slug, id, text string, files []QuickSendAttachment) (inserted bool, err error) {
 	if !slugPattern.MatchString(slug) {
 		return false, ErrPaddlerUnavailable
 	}
-	payload, _ := json.Marshal(quickSendPayload{Text: text})
+	p := quickSendPayload{Text: text}
+	staged := false
+	if len(files) > 0 {
+		if staged, err = s.stageQuickSend(id, files); err != nil {
+			slog.Warn("quick-send attachments not staged", "event_id", id, "paddler", slug, "files", len(files), "error", err)
+			return false, err
+		}
+		for _, f := range files {
+			p.Attachments = append(p.Attachments, quickSendFile{Name: f.Name, MIMEType: f.MIMEType, Size: len(f.Data)})
+		}
+	}
+	payload, _ := json.Marshal(p)
 	inserted, err = s.opts.Store.AdmitPaddlerEvent(store.PaddlerInboxItem{ID: id, Slug: slug, Kind: store.QuickSendKind, Payload: string(payload)})
+	if staged && (err != nil || !inserted) {
+		// Only a newly admitted item owns the files this call staged.
+		s.removeStaging(id)
+	}
 	if errors.Is(err, store.ErrPaddlerInboxGone) {
 		return false, ErrPaddlerUnavailable
 	}
 	if err != nil {
 		return false, err
 	}
-	slog.Info("quick send queued", "event_id", id, "paddler", slug, "inserted", inserted, "bytes", len(text))
+	slog.Info("quick send queued", "event_id", id, "paddler", slug, "inserted", inserted, "bytes", len(text), "attachments", len(files))
 	if inserted && s.opts.InboxWake != nil {
 		s.opts.InboxWake()
 	}
@@ -69,17 +86,24 @@ func (s *Service) QuickSend(slug, id, text string) (inserted bool, err error) {
 // ConsumeInboxItem presents a non-message inbox item to the paddler session
 // for its lane as one prompt. A turn whose final reply is exactly NO_REPLY is
 // quiet. Only failures known to precede the turn are retried.
-func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxItem) (bool, error) {
+func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxItem) (retry bool, err error) {
 	quick := item.Kind == store.QuickSendKind
+	if quick {
+		defer func() {
+			if !retry {
+				s.removeStaging(item.ID)
+			}
+		}()
+	}
 	var text string
 	var chain []string
-	var err error
+	var files []quickSendFile
 	if quick {
 		var p quickSendPayload
-		if err = json.Unmarshal([]byte(item.Payload), &p); err == nil && strings.TrimSpace(p.Text) == "" {
-			err = errors.New("quick send has no text")
+		if err = json.Unmarshal([]byte(item.Payload), &p); err == nil && strings.TrimSpace(p.Text) == "" && len(p.Attachments) == 0 {
+			err = errors.New("quick send is empty")
 		}
-		text = p.Text
+		text, files = p.Text, p.Attachments
 	} else {
 		text, chain, err = inboxPrompt(item)
 	}
@@ -94,7 +118,20 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 	if err != nil || sess == nil {
 		return true, errBeforeTurn
 	}
-	blocks := []agentadapter.PromptBlock{{Type: "text", Text: text}}
+	var blocks []agentadapter.PromptBlock
+	if strings.TrimSpace(text) != "" {
+		blocks = append(blocks, agentadapter.PromptBlock{Type: "text", Text: text})
+	}
+	if len(files) > 0 {
+		attached, err := s.quickSendBlocks(item.ID, sess.ID, sess.Capabilities().Image, files)
+		if err != nil {
+			// Staged files are gone or the workspace refused them; retrying
+			// would not change that.
+			slog.Warn("quick-send attachments not delivered", "event_id", item.ID, "paddler", item.Slug, "session_id", sess.ID, "error", err)
+			return false, err
+		}
+		blocks = append(blocks, attached...)
+	}
 	marker := map[string]any{"source": item.Kind, "eventId": item.ID}
 	recorded := promptEvent(text, blocks, marker)
 	if quick {

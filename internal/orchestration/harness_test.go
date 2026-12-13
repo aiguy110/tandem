@@ -3,12 +3,14 @@ package orchestration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/session"
@@ -31,6 +33,8 @@ type fakeAdapter struct {
 	done   chan struct{}
 	once   sync.Once
 
+	image bool // advertises image prompts
+
 	mu      sync.Mutex
 	reply   string
 	prompts [][]agentadapter.PromptBlock
@@ -45,9 +49,11 @@ func event(payload map[string]any) eventlog.Event {
 	return eventlog.Event{Kind: payload["kind"].(string), Payload: data}
 }
 
-func (f *fakeAdapter) Capabilities() agentadapter.Capabilities { return agentadapter.Capabilities{} }
-func (f *fakeAdapter) Events() <-chan eventlog.Event           { return f.events }
-func (f *fakeAdapter) Done() <-chan struct{}                   { return f.done }
+func (f *fakeAdapter) Capabilities() agentadapter.Capabilities {
+	return agentadapter.Capabilities{Image: f.image}
+}
+func (f *fakeAdapter) Events() <-chan eventlog.Event { return f.events }
+func (f *fakeAdapter) Done() <-chan struct{}         { return f.done }
 func (f *fakeAdapter) Prompt(_ context.Context, blocks []agentadapter.PromptBlock) (string, error) {
 	f.mu.Lock()
 	f.prompts = append(f.prompts, blocks)
@@ -130,6 +136,10 @@ type harness struct {
 	center   *notifications.Center
 	svc      *Service
 	wakes    int
+	// stagingDir stages quick-send attachments; uploads records files saved
+	// into session workspaces as "<session>/<name>".
+	stagingDir string
+	uploads    map[string][]byte
 }
 
 func newHarness(t *testing.T) *harness {
@@ -141,7 +151,7 @@ func newHarness(t *testing.T) *harness {
 	t.Cleanup(func() { _ = db.Close() })
 	h := &harness{t: t, db: db, clock: &testClock{t: time.Now().Truncate(time.Second)},
 		sessions: &fakeSessions{sessions: map[string]*session.Session{}, idents: map[string]*agentadapter.PaddlerSpec{}},
-		center:   notifications.New()}
+		center:   notifications.New(), stagingDir: filepath.Join(t.TempDir(), "quick-send"), uploads: map[string][]byte{}}
 	h.svc = h.newService()
 	return h
 }
@@ -149,7 +159,17 @@ func newHarness(t *testing.T) *harness {
 // newService is a service on the harness's store, as after a restart.
 func (h *harness) newService() *Service {
 	return New(Options{Store: h.db, Sessions: h.sessions, Paddlers: &fakePaddlers{db: h.db, sessions: h.sessions},
-		Notifications: h.center, Token: "tok", Now: h.clock.Now, InboxWake: func() { h.wakes++ }})
+		Notifications: h.center, Token: "tok", Now: h.clock.Now, InboxWake: func() { h.wakes++ },
+		QuickSendDir: h.stagingDir,
+		PutAsset: func(_ string, data []byte, mime string) (assets.Stored, error) {
+			return assets.Stored{AssetID: fmt.Sprintf("asset-%d", len(data)), MIMEType: mime, Size: int64(len(data))}, nil
+		},
+		SaveUpload: func(sessionID, name string, data []byte) (string, error) {
+			path := sessionID + "/" + name
+			h.uploads[path] = data
+			return path, nil
+		},
+		HasUploadDirectory: func(string) (bool, error) { return false, nil }})
 }
 
 func (h *harness) paddler(slug, status string) {

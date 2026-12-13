@@ -1,6 +1,6 @@
 // Quick send (docs/orchestration.md, "Quick send"): a user message queued in
 // a standing paddler's inbox from anywhere in the UI.
-import type { FederationHost, PaddlerView } from './wire';
+import type { FederationHost, PaddlerView, QuickSendAttachment } from './wire';
 import { LOCAL_HOST_ID, isLocalHost } from './store';
 import type { HostPaddlers } from './store';
 import { hostRefLabel, readableHosts } from './messaging';
@@ -99,4 +99,36 @@ export function quickSendStatus(state: string | undefined): QuickSendStatus {
     default:
       return 'queued';
   }
+}
+
+// Attached files travel inline in quick_send; the daemon enforces the same
+// limits (internal/wsserver/quick_send.go).
+export const QUICK_SEND_MAX_FILES = 10;
+export const QUICK_SEND_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+export const QUICK_SEND_MAX_IMAGES = 4;
+export const QUICK_SEND_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const PROMPT_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+export const isPromptImage = (file: File) => PROMPT_IMAGE_TYPES.has(file.type);
+
+// Why files cannot be attached, or null when they all fit.
+export function quickSendFilesError(files: File[]): string | null {
+  if (files.length > QUICK_SEND_MAX_FILES) return `Quick send takes at most ${QUICK_SEND_MAX_FILES} attachments.`;
+  if (files.reduce((sum, file) => sum + file.size, 0) > QUICK_SEND_MAX_TOTAL_BYTES) return 'Attachments are limited to 20 MB in total.';
+  const images = files.filter(isPromptImage);
+  if (images.length > QUICK_SEND_MAX_IMAGES) return `Quick send takes at most ${QUICK_SEND_MAX_IMAGES} images.`;
+  const large = images.find((file) => file.size > QUICK_SEND_MAX_IMAGE_BYTES);
+  return large ? `${large.name} is larger than 10 MB.` : null;
+}
+
+export function encodeQuickSendFile(file: File): Promise<QuickSendAttachment> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error(`Could not read ${file.name}`));
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve({ name: file.name, mimeType: file.type, dataB64: url.slice(url.indexOf(',') + 1) });
+    };
+    reader.readAsDataURL(file);
+  });
 }

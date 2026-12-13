@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
@@ -61,8 +62,18 @@ type Options struct {
 	// RunPaddler returns the paddler a running automation script acts for
 	// (its wake.agentProfile paddler:<slug>), "" for none or an unknown run.
 	RunPaddler func(runID string) string
-	Token      string
-	Now        func() time.Time
+	// QuickSendDir stages quick-send attachments until they are delivered;
+	// "" refuses attachments.
+	QuickSendDir string
+	// PutAsset stores an image as a prompt asset of a session.
+	PutAsset func(sessionID string, data []byte, mimeType string) (assets.Stored, error)
+	// SaveUpload saves a file into a session's workspace, returning its path.
+	SaveUpload func(sessionID, name string, data []byte) (string, error)
+	// HasUploadDirectory reports whether a session's workspace configures a
+	// dedicated upload directory, where images are kept as files as well.
+	HasUploadDirectory func(sessionID string) (bool, error)
+	Token              string
+	Now                func() time.Time
 }
 
 type Service struct {
@@ -79,6 +90,8 @@ type Service struct {
 	chains        map[string][]string
 	sessionChains map[string]sessionChain
 	notifySeq     int
+	// staged caches quick-send attachments materialized for a session.
+	staged map[string]stagedPrompt
 }
 
 type sessionChain struct {
@@ -99,7 +112,7 @@ func New(opts Options) *Service {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &Service{opts: opts, kick: make(chan struct{}, 1), done: make(chan struct{}), chains: map[string][]string{}, sessionChains: map[string]sessionChain{}}
+	return &Service{opts: opts, kick: make(chan struct{}, 1), done: make(chan struct{}), chains: map[string][]string{}, sessionChains: map[string]sessionChain{}, staged: map[string]stagedPrompt{}}
 }
 
 // Start re-raises escalation cards and starts the service goroutine, which
@@ -120,6 +133,7 @@ func (s *Service) Start(ctx context.Context) error {
 	for _, t := range escalated {
 		s.raiseEscalation(t)
 	}
+	s.sweepQuickSendStaging()
 	slog.Info("orchestration started", "escalated_triggers", len(escalated))
 	go s.run(ctx)
 	return nil

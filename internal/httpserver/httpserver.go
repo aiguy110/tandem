@@ -216,7 +216,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request, sessionID strin
 	}
 	name := uploadName(r.Header.Get("X-File-Name"))
 	result := map[string]any{}
-	isImage := isImageMIME(r.Header.Get("Content-Type"))
+	isImage := assets.IsPromptImageMIME(r.Header.Get("Content-Type"))
 	storeImage := h.opts.Assets != nil && isImage && (h.opts.Uploads == nil || r.Header.Get("X-Store-Image-Asset") == "true")
 	saveUpload := h.opts.Uploads != nil
 	if storeImage {
@@ -255,11 +255,6 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request, sessionID strin
 		result["asset"] = map[string]any{"assetId": stored.AssetID, "mimeType": stored.MIMEType, "size": stored.Size, "name": name}
 	}
 	writeJSON(w, http.StatusCreated, result)
-}
-
-func isImageMIME(raw string) bool {
-	value := strings.ToLower(strings.TrimSpace(strings.SplitN(raw, ";", 2)[0]))
-	return value == "image/png" || value == "image/jpeg" || value == "image/gif" || value == "image/webp"
 }
 
 func uploadName(raw string) string {
@@ -312,7 +307,7 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request, sessionID, as
 	w.Header().Set("Content-Length", fmt.Sprint(stored.Size))
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if !isImageMIME(stored.MIMEType) {
+	if !assets.IsPromptImageMIME(stored.MIMEType) {
 		// HTML artifacts are agent-authored: the UI renders them in a
 		// sandboxed iframe, and they must never run on the daemon's origin.
 		w.Header().Set("Content-Security-Policy", "sandbox")

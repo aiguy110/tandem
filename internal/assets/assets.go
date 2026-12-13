@@ -33,6 +33,13 @@ const (
 
 var validID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
+// IsPromptImageMIME reports whether a declared MIME type (parameters
+// ignored) is one of the image formats a prompt can carry as an asset.
+func IsPromptImageMIME(raw string) bool {
+	value := strings.ToLower(strings.TrimSpace(strings.SplitN(raw, ";", 2)[0]))
+	return value == "image/png" || value == "image/jpeg" || value == "image/gif" || value == "image/webp"
+}
+
 type UnsupportedError struct{ Message string }
 
 func (e *UnsupportedError) Error() string { return e.Message }

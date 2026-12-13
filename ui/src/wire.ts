@@ -995,6 +995,13 @@ export interface ClientDiag {
   detail?: string;
 }
 
+// A file attached to a quick_send, inline.
+export interface QuickSendAttachment {
+  name: string;
+  mimeType: string;
+  dataB64: string;
+}
+
 export type ClientMsg =
   | { t: 'ping'; corrId: string }
   | { t: 'client_diag'; diag: ClientDiag }
@@ -1069,7 +1076,7 @@ export type ClientMsg =
   | { t: 'paddler_promote'; sessionId: string; hostId?: string; corrId?: string }
   | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   | { t: 'list_orchestration'; corrId?: string }
-  | { t: 'quick_send'; id: string; slug: string; text: string; hostId?: string; corrId?: string }
+  | { t: 'quick_send'; id: string; slug: string; text: string; attachments?: QuickSendAttachment[]; hostId?: string; corrId?: string }
   | { t: 'get_quick_send'; corrId?: string }
   | { t: 'set_quick_send_default'; target: string; corrId?: string }
   | { t: 'quick_send_used'; target: string; corrId?: string }

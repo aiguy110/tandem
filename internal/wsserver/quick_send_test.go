@@ -1,22 +1,27 @@
 package wsserver
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
+	"github.com/aiguy110/tandem/internal/assets"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
 type fakeQuickSend struct {
 	queued map[string]string
+	files  map[string][]orchestration.QuickSendAttachment
 	prefs  store.QuickSendPrefs
 }
 
-func (f *fakeQuickSend) QuickSend(slug, id, text string) (bool, error) {
+func (f *fakeQuickSend) QuickSend(slug, id, text string, files []orchestration.QuickSendAttachment) (bool, error) {
 	if _, ok := f.queued[id]; ok {
 		return false, nil
 	}
 	f.queued[id] = slug + ":" + text
+	f.files[id] = files
 	return true, nil
 }
 func (f *fakeQuickSend) QuickSendState(string) (string, error)         { return "done", nil }
@@ -31,15 +36,25 @@ func (f *fakeQuickSend) NoteQuickSendUsed(target string) error {
 }
 
 func TestQuickSendCommands(t *testing.T) {
-	qs := &fakeQuickSend{queued: map[string]string{}, prefs: store.QuickSendPrefs{Recent: map[string]int64{}}}
+	qs := &fakeQuickSend{queued: map[string]string{}, files: map[string][]orchestration.QuickSendAttachment{}, prefs: store.QuickSendPrefs{Recent: map[string]int64{}}}
 	_, _, _, _, url := setupWSOptions(t, 0, nil, func(o *Options) { o.QuickSend = qs })
 	c := dial(t, url)
 
+	file := func(name, mime, data string) map[string]any {
+		return map[string]any{"name": name, "mimeType": mime, "dataB64": base64.StdEncoding.EncodeToString([]byte(data))}
+	}
+	images := []any{}
+	for i := 0; i <= assets.MaxPromptImages; i++ {
+		images = append(images, file("i.png", "image/png", "x"))
+	}
 	for _, bad := range []map[string]any{
 		{"id": "has space", "slug": "visa", "text": "hi"},
 		{"id": "qs-1", "slug": "", "text": "hi"},
 		{"id": "qs-1", "slug": "visa", "text": "  \n"},
 		{"id": "qs-1", "slug": "visa", "text": strings.Repeat("x", maxQuickSendText+1)},
+		{"id": "qs-1", "slug": "visa", "text": "hi", "attachments": []any{map[string]any{"name": "a.txt", "dataB64": "not base64!"}}},
+		{"id": "qs-1", "slug": "visa", "text": "hi", "attachments": []any{file("", "text/plain", "x")}},
+		{"id": "qs-1", "slug": "visa", "text": "hi", "attachments": images},
 	} {
 		bad["t"], bad["corrId"] = "quick_send", "bad"
 		send(t, c, bad)
@@ -49,6 +64,15 @@ func TestQuickSendCommands(t *testing.T) {
 	}
 	if len(qs.queued) != 0 {
 		t.Fatalf("invalid sends queued: %v", qs.queued)
+	}
+
+	// Attachments alone are a message.
+	send(t, c, map[string]any{"t": "quick_send", "corrId": "f1", "id": "qs-files", "slug": "visa", "text": "", "attachments": []any{file("log.txt", "text/plain", "boom")}})
+	if got := recv(t, c); got["ok"] != true {
+		t.Fatalf("attachment-only ack = %#v", got)
+	}
+	if got := qs.files["qs-files"]; len(got) != 1 || got[0].Name != "log.txt" || string(got[0].Data) != "boom" || got[0].MIMEType != "text/plain" {
+		t.Fatalf("files = %+v", got)
 	}
 
 	send(t, c, map[string]any{"t": "quick_send", "corrId": "q1", "id": "qs-1", "slug": "visa", "text": "hi"})
