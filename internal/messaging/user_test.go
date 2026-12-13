@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -184,6 +185,23 @@ func TestOwnerMessagesShowAsCardsUntilRead(t *testing.T) {
 		t.Fatalf("send: %d %v", code, out)
 	}
 	gone("the user writing to bob")
+}
+
+// The channel CLI's default target is the endpoint ID "paddler:broker", which
+// must resolve to the local paddler rather than parse as "<host>/<slug>".
+func TestChannelAcceptsPaddlerEndpointID(t *testing.T) {
+	h := newTestHost(t, "hostA", hostOpts{})
+	for i, to := range []string{PaddlerEndpointID("broker"), "@paddler:hostA/broker"} {
+		code, created := channelCall(t, h, "tok", http.MethodPost, ChannelAdminPath, map[string]any{"name": fmt.Sprint("c", i), "allowedTo": []string{to}})
+		ch, _ := created["channel"].(map[string]any)
+		allowed, _ := ch["allowedTo"].([]any)
+		if code != http.StatusOK || len(allowed) != 1 || allowed[0] != PaddlerEndpointID("broker") {
+			t.Fatalf("create with %q: %d %v", to, code, created)
+		}
+	}
+	if code, _ := channelCall(t, h, "tok", http.MethodPost, ChannelAdminPath, map[string]any{"name": "remote", "allowedTo": []string{"@paddler:hostB/broker"}}); code != http.StatusBadRequest {
+		t.Fatalf("remote paddler accepted: %d", code)
+	}
 }
 
 func TestChannelCredentialsAreSeparateFromDaemonToken(t *testing.T) {

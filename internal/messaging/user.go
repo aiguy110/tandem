@@ -264,6 +264,11 @@ func (s *Service) localEndpoint(to string) (string, error) {
 		return err == nil && id == self
 	}
 	if kind, host, name, ok := parseRef(to); ok {
+		if name == "" && !strings.Contains(to, "/") && kind != refSession {
+			// "paddler:<slug>" / "user:<handle>" is a local endpoint ID, not a
+			// "<host>/<name>" reference (the channel CLI's default target is one).
+			host, name = "", host
+		}
 		if name == "" || !onSelf(host) {
 			return "", fmt.Errorf("%q is not an agent on this host", to)
 		}
