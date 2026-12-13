@@ -120,7 +120,7 @@ func (s *Service) remindAgent(sess *session.Session, obs []store.AgentMsgObligat
 	for _, ob := range obs {
 		fmt.Fprintf(&b, "- request %s from %s\n", ob.RequestID, s.Ref(Address{Host: ob.AskerHost, Agent: ob.AskerAgent, Name: ob.AskerName}))
 	}
-	b.WriteString("Answer with messages_send(to, body). If you cannot answer yet, send a short status update now and follow up when you can; you may send as many messages as the conversation needs.")
+	b.WriteString("Answer with messages_send(to, body), which closes the request. If you cannot answer yet, send a short status update now with messages_send(to, body, progress=true), which keeps the request open, and answer when you can; you may send as many messages as the conversation needs.")
 	env := Envelope{
 		ID: newID("msg_"), ThreadID: obs[0].ThreadID, Kind: KindSystem, RequestID: obs[0].RequestID,
 		From: s.systemAddress(), To: s.addressOf(sess), Body: b.String(), SentAt: s.now().UTC().Format(time.RFC3339),

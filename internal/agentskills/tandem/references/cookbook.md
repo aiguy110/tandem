@@ -206,8 +206,9 @@ chases, summary}.
 
 **Failure modes.**
 
-- Any message from the delegate closes your open ask to it, including "working
-  on it". The ledger, not the ask, decides whether the work is answered; keep
+- Any message from the delegate closes your open ask to it, except a status
+  update it sends with `progress: true` (that keeps the ask and its deadline
+  open). The ledger, not the ask, decides whether the work is answered; keep
   the chase timer until the record says so.
 - `recipient_gone`, `undeliverable`, or `no_link`: mark `failed` (or
   `awaiting-link`), then route again (recipe 3).

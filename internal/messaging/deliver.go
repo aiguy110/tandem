@@ -191,8 +191,9 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 	if plan.closeAs != "" {
 		s.closeRequest(env.RequestID, plan.closeAs)
 	}
-	if env.Kind != KindSystem {
-		// Any message from the agent this one asked answers its asks.
+	if env.Kind != KindSystem && !env.Progress {
+		// Any message but a progress update from the agent this one asked
+		// answers its asks.
 		s.closeRequestsTo(to, env.From, "replied")
 	}
 	return Result{ID: env.ID, Status: status}
@@ -227,6 +228,9 @@ func (s *Service) planDelivery(env Envelope, log *slog.Logger) (deliveryPlan, *R
 	}
 	plan := deliveryPlan{mode: DeliverySteer}
 	to := env.To.Agent
+	if env.Progress && env.Kind != KindReply {
+		return deny(ErrInvalid, "only a reply can be a progress update")
+	}
 	switch env.Kind {
 	case KindSend, KindAsk:
 		var rej *Result
@@ -238,6 +242,9 @@ func (s *Service) planDelivery(env Envelope, log *slog.Logger) (deliveryPlan, *R
 		req, err := s.openRequestFrom(env)
 		if err != nil {
 			return deny(ErrHostUnreachable, "request lookup failed")
+		}
+		if req == nil && env.Progress {
+			return deny(ErrUnknownRequest, "request "+env.RequestID+" is no longer open")
 		}
 		if req == nil {
 			// A later message may already have closed this ask; then the
@@ -253,6 +260,8 @@ func (s *Service) planDelivery(env Envelope, log *slog.Logger) (deliveryPlan, *R
 				}
 				return deliveryPlan{}, rej
 			}
+		} else if env.Progress {
+			log.Info("agent progress update on an open request", "request_id", env.RequestID)
 		} else if env.Kind == KindDecline {
 			plan.closeAs = "declined"
 		} else {
@@ -463,6 +472,9 @@ func (s *Service) promptText(env Envelope) string {
 	if env.ThreadID != "" {
 		b.WriteString(` thread-id="` + cleanLabel(env.ThreadID) + `"`)
 	}
+	if env.Progress {
+		b.WriteString(` progress="true"`)
+	}
 	if env.System != nil && env.System.Event != "" {
 		b.WriteString(` event="` + cleanLabel(env.System.Event) + `"`)
 	}
@@ -485,6 +497,9 @@ func (s *Service) promptText(env Envelope) string {
 	}
 	if env.Kind == KindAsk {
 		b.WriteString(" It expects an answer.")
+	}
+	if env.Progress {
+		fmt.Fprintf(&b, " It is a progress update on your request %s, which is still open: the answer is still to come.", cleanLabel(env.RequestID))
 	}
 	fmt.Fprintf(&b, " Respond with messages_send(to=%q, threadId=%q, …); you may send as many messages as the conversation needs.", s.Ref(env.From), env.ThreadID)
 	return b.String()

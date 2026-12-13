@@ -218,10 +218,18 @@ reciprocal links.
 - Any message from the asked agent (send, ask, reply or decline) closes all the asker's
   open requests to it; any message the asked agent sends to the asker closes all its
   obligations to it. The conversation itself never closes: either side keeps sending.
+- The exception is a progress update: `messages_send` with `progress: true` from the
+  asked agent travels as a `reply` to the oldest open ask (envelope `progress: true`, no
+  link needed) and closes nothing on either side; the asker's deadline is unchanged.
+  The asker sees it with `progress="true"` and a note that its request is still open.
+  `progress` is rejected (`invalid`) when the recipient has no ask open with the sender,
+  and when combined with `expectsReply`. A host that predates the flag treats a progress
+  update as an ordinary reply and closes the ask.
 - The recipient host records an **obligation** per inbound ask. A paddler inbox
   ask is armed for its actual delivery turn, not while it is waiting in the inbox.
   When the recipient's turn ends with an obligation still open, it enqueues one
-  `reply_reminder` prompt suggesting a status update. Nothing more happens if
+  `reply_reminder` prompt suggesting a status update with `progress: true` (which keeps
+  the ask open) or an answer (which closes it). Nothing more happens if
   that turn also ends unanswered: the obligation stays open so the agent can
   still answer, and lapses silently after 24 hours (`MaxAskTimeoutSec`). Inbox
   waiting does not extend the asker's deadline. An ask may still be shown after
@@ -338,7 +346,7 @@ Declared for every ACP agent (`tandem mcp-messages`), bridging to
 | Tool | Arguments | Result |
 |---|---|---|
 | `messages_directory` | `query?` | `{agents: entries}`; each has `ref`, pass it as `to` |
-| `messages_send` | `to`, `body`, `threadId?`, `expectsReply?`, `timeoutMinutes?` | `{ref, id, threadId, requestId?, status}` |
+| `messages_send` | `to`, `body`, `threadId?`, `expectsReply?`, `timeoutMinutes?`, `progress?` | `{ref, id, threadId, requestId?, status}` |
 | `messages_request_link` | `to`, `reason` | `{status: "approved"\|"denied"\|"pending", ref, note?}` (blocks, see below) |
 | `messages_set_card` | `card` | `{}` |
 

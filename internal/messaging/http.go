@@ -37,6 +37,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ThreadID       string `json:"threadId"`
 		TimeoutMinutes int    `json:"timeoutMinutes"`
 		ExpectsReply   bool   `json:"expectsReply"`
+		Progress       bool   `json:"progress"`
 		RequestID      string `json:"requestId"`
 		Reason         string `json:"reason"`
 		Card           string `json:"card"`
@@ -56,7 +57,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		entries, err = s.Directory(r.Context(), req.SessionID, req.Query)
 		value = map[string]any{"agents": nonNil(entries)}
 	case "send":
-		value, err = s.SendMessage(r.Context(), req.SessionID, req.To, req.Body, req.ThreadID, req.ExpectsReply, req.TimeoutMinutes)
+		value, err = s.SendMessage(r.Context(), req.SessionID, req.To, req.Body, req.ThreadID, req.ExpectsReply, req.Progress, req.TimeoutMinutes)
 	// ask, reply and decline are no longer offered to agents; they remain for
 	// agents whose tool list predates that.
 	case "ask":

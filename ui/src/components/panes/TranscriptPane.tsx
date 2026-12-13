@@ -1676,7 +1676,7 @@ function AgentMessageCard({ item, enterClass, onOpenPeer }: { item: Extract<Item
   const peer = direction === 'in' ? envelope.from : envelope.to;
   const peerSession = findAgentByAddress(sessions, hosts, peer);
   const peerRef = peerSession ? sessionRef(peerSession, hosts) : addressRef(hosts, peer);
-  const kind = envelope.kind === 'system' && envelope.system?.event ? `system · ${envelope.system.event}` : envelope.kind;
+  const kind = envelope.kind === 'system' && envelope.system?.event ? `system · ${envelope.system.event}` : envelope.progress ? 'progress' : envelope.kind;
   return (
     <section
       className={`agent-msg ${direction} kind-${envelope.kind}${item.error ? ' failed' : ''}${enterClass}`}

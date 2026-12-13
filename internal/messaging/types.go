@@ -141,6 +141,8 @@ type Envelope struct {
 	SentAt     string      `json:"sentAt"`
 	TimeoutSec int         `json:"timeoutSec,omitempty"`
 	System     *SystemInfo `json:"system,omitempty"`
+	// Progress marks a reply as an interim update: the ask stays open.
+	Progress bool `json:"progress,omitempty"`
 }
 
 // Result is the outcome of delivering one envelope. Status is one of

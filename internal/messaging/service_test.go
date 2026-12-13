@@ -683,7 +683,7 @@ func TestAnswerToAskerOnUnlistedHost(t *testing.T) {
 			if _, err := b.svc.resolve(ctx, b.svc.opts.Sessions.Get("bob"), "@session:hostA/alice"); err == nil {
 				t.Fatal("hostA should not be resolvable from hostB")
 			}
-			res, err := b.svc.SendMessage(ctx, "bob", to, "answer", ask.ThreadID, true, 0)
+			res, err := b.svc.SendMessage(ctx, "bob", to, "answer", ask.ThreadID, true, false, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1152,4 +1152,61 @@ func TestLateReplyAfterAskClosedUsesLink(t *testing.T) {
 		t.Fatalf("with a link: %+v", res)
 	}
 	eventually(t, "alice receives the late answer", func() bool { return sawText(aliceAd, "late answer") })
+}
+
+// A progress update from the asked agent reaches the asker but leaves the ask
+// open on both sides; a later normal message answers and closes it.
+func TestProgressUpdateKeepsAskOpen(t *testing.T) {
+	h := newTestHost(t, "hostA", hostOpts{})
+	_, aliceAd := h.addSession("alice", "alice")
+	_, bobAd := h.addSession("bob", "bob")
+	h.link(h.addr("alice"), "bob")
+	ctx := context.Background()
+
+	// No ask open yet: a progress update has nothing to report on.
+	if _, err := h.svc.SendMessage(ctx, "bob", "@alice", "working", "", false, true, 0); rejectionCode(err) != ErrInvalid {
+		t.Fatalf("progress without an open ask: %v", err)
+	}
+	ask, err := h.svc.Ask(ctx, "alice", "@bob", "long job?", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "bob to receive the ask", func() bool { return len(bobAd.promptTexts()) == 1 })
+	aliceAd.release()
+	if _, err := h.svc.SendMessage(ctx, "bob", "@alice", "working", "", true, true, 0); rejectionCode(err) != ErrInvalid {
+		t.Fatalf("progress with expectsReply: %v", err)
+	}
+
+	res, err := h.svc.SendMessage(ctx, "bob", "@alice", "still working on it", "", false, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RequestID != ask.RequestID {
+		t.Fatalf("progress not tied to the ask: %+v", res)
+	}
+	eventually(t, "alice to receive the progress update", func() bool {
+		for _, p := range aliceAd.promptTexts() {
+			if strings.Contains(p, `progress="true"`) && strings.Contains(p, "still working on it") && strings.Contains(p, "still open") {
+				return true
+			}
+		}
+		return false
+	})
+	if waiting, _ := h.svc.SummaryState("alice"); len(waiting) != 1 || waiting[0].RequestID != ask.RequestID {
+		t.Fatalf("waitingOn after progress = %+v", waiting)
+	}
+	if _, asks := h.svc.SummaryState("bob"); asks != 1 {
+		t.Fatalf("bob openAsks after progress = %d", asks)
+	}
+
+	if _, err := h.svc.SendMessage(ctx, "bob", "@alice", "done: 42", "", false, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "alice to receive the answer", func() bool { return sawText(aliceAd, "done: 42") })
+	if waiting, _ := h.svc.SummaryState("alice"); len(waiting) != 0 {
+		t.Fatalf("waitingOn after answer = %+v", waiting)
+	}
+	if _, asks := h.svc.SummaryState("bob"); asks != 0 {
+		t.Fatalf("bob openAsks after answer = %d", asks)
+	}
 }

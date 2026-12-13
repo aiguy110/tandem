@@ -80,6 +80,8 @@ export interface AgentEnvelope {
   sentAt: string;
   timeoutSec?: number;
   system?: { event: string };
+  // A reply that is an interim update: the ask stays open.
+  progress?: boolean;
 }
 export type AgentLinkDelivery = 'steer' | 'queue';
 // A directed grant from -> to, stored on the recipient's host. `to` is the

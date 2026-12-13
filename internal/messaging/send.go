@@ -53,7 +53,7 @@ func (s *Service) Send(ctx context.Context, sessionID, to, body, threadID string
 		dest = Address{Host: ob.AskerHost, Agent: ob.AskerAgent, Name: ob.AskerName}
 	}
 	if ob := s.openObligationFrom(sess.ID, dest); ob != nil {
-		res, err := s.answer(ctx, sessionID, ob.RequestID, KindReply, body)
+		res, err := s.answer(ctx, sessionID, ob.RequestID, KindReply, body, false)
 		var rej *Rejection
 		if err == nil || !errors.As(err, &rej) || rej.Code != ErrUnknownRequest {
 			if err == nil {
@@ -79,7 +79,17 @@ func (s *Service) Send(ctx context.Context, sessionID, to, body, threadID string
 // an ask (tracked as waitingOn, with a timeout). An ask needs a link to the
 // recipient; without one it still answers an ask the recipient has open,
 // as a reply.
-func (s *Service) SendMessage(ctx context.Context, sessionID, to, body, threadID string, expectsReply bool, timeoutMinutes int) (SendResult, error) {
+//
+// With progress the message is an interim update on an ask the recipient has
+// open with the sender: it travels tied to that ask, like an answer, but
+// leaves it open on both sides.
+func (s *Service) SendMessage(ctx context.Context, sessionID, to, body, threadID string, expectsReply, progress bool, timeoutMinutes int) (SendResult, error) {
+	if progress {
+		if expectsReply {
+			return SendResult{}, &Rejection{Code: ErrInvalid, Message: "progress and expectsReply cannot be combined: a progress update answers an ask, it does not open one"}
+		}
+		return s.sendProgress(ctx, sessionID, to, body)
+	}
 	if !expectsReply {
 		return s.Send(ctx, sessionID, to, body, threadID)
 	}
@@ -106,6 +116,26 @@ func (s *Service) SendMessage(ctx context.Context, sessionID, to, body, threadID
 	}
 	slog.Info("agent ask without a link answers an open ask instead", "session_id", sess.ID, "to", dest.String())
 	return s.Send(ctx, sessionID, to, body, threadID)
+}
+
+// sendProgress sends body as a progress update on the oldest ask the
+// recipient has open with the calling agent.
+func (s *Service) sendProgress(ctx context.Context, sessionID, to, body string) (SendResult, error) {
+	sess, err := s.liveSession(sessionID)
+	if err != nil {
+		return SendResult{}, err
+	}
+	var ob *store.AgentMsgObligation
+	if dest, rerr := s.resolve(ctx, sess, to); rerr == nil {
+		ob = s.openObligationFrom(sess.ID, dest)
+	} else {
+		ob = s.openObligationNamed(sess.ID, to)
+	}
+	if ob == nil {
+		slog.Warn("agent progress update rejected: no open ask", "session_id", sess.ID, "to", to)
+		return SendResult{}, &Rejection{Code: ErrInvalid, Message: "progress is only for an update on an ask " + to + " has open with you; it has none, so send a normal message"}
+	}
+	return s.answer(ctx, sessionID, ob.RequestID, KindReply, body, true)
 }
 
 // openObligationFrom returns the oldest ask peer has open with a local
@@ -230,15 +260,17 @@ func (s *Service) nextThread(sessionID, threadID string) (string, int) {
 
 // Reply answers an inbound ask.
 func (s *Service) Reply(ctx context.Context, sessionID, requestID, body string) (SendResult, error) {
-	return s.answer(ctx, sessionID, requestID, KindReply, body)
+	return s.answer(ctx, sessionID, requestID, KindReply, body, false)
 }
 
 // Decline refuses an inbound ask, with a reason.
 func (s *Service) Decline(ctx context.Context, sessionID, requestID, reason string) (SendResult, error) {
-	return s.answer(ctx, sessionID, requestID, KindDecline, reason)
+	return s.answer(ctx, sessionID, requestID, KindDecline, reason, false)
 }
 
-func (s *Service) answer(ctx context.Context, sessionID, requestID, kind, body string) (SendResult, error) {
+// answer sends a reply or decline to an inbound ask and closes it; with
+// progress it sends an interim reply and the ask stays open.
+func (s *Service) answer(ctx context.Context, sessionID, requestID, kind, body string, progress bool) (SendResult, error) {
 	sess, err := s.liveSession(sessionID)
 	if err != nil {
 		return SendResult{}, err
@@ -251,7 +283,7 @@ func (s *Service) answer(ctx context.Context, sessionID, requestID, kind, body s
 		return SendResult{}, &Rejection{Code: ErrUnknownRequest, Message: "you have no open request " + requestID + " to answer"}
 	}
 	env := Envelope{
-		ThreadID: ob.ThreadID, Kind: kind, RequestID: requestID, Hop: ob.Hop + 1, Body: body,
+		ThreadID: ob.ThreadID, Kind: kind, RequestID: requestID, Hop: ob.Hop + 1, Body: body, Progress: progress,
 		From: s.addressFor(sess, ob.Session), To: Address{Host: ob.AskerHost, Agent: ob.AskerAgent, Name: ob.AskerName},
 	}
 	res, err := s.sendFrom(ctx, sess, env)
@@ -264,7 +296,11 @@ func (s *Service) answer(ctx context.Context, sessionID, requestID, kind, body s
 		}
 		return SendResult{}, err
 	}
-	s.closeObligation(requestID)
+	if progress {
+		slog.Info("agent progress update sent; request stays open", "session_id", sess.ID, "request_id", requestID)
+	} else {
+		s.closeObligation(requestID)
+	}
 	return SendResult{Ref: s.Ref(env.To), ID: res.ID, ThreadID: ob.ThreadID, RequestID: requestID, Status: res.Status}, nil
 }
 
