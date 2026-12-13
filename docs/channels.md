@@ -5,6 +5,18 @@ about letting the user talk to Tandem (in practice, to the broker paddler) from 
 by voice or chat, and what Tandem needs to support it. The design principles are in
 [`orchestration.md`](orchestration.md#channels-and-voice-later).
 
+## Order
+
+1. The user as a message endpoint in the daemon (below). Every channel, and the web UI,
+   uses it.
+2. A Gemini spike: a small server on outpost with single-user OAuth, a `send` tool, and a
+   read-only `check_replies` tool, used to answer the open questions below.
+3. Telegram.
+
+The Tandem web UI already works on the user's phone, so a channel is not needed just to
+reach Tandem from a phone. Channels add what the UI cannot: hands-free voice (Gemini),
+push notifications, and other people.
+
 ## What every channel needs from Tandem
 
 - **The user as an endpoint.** The user gets an address on the message envelope
@@ -108,6 +120,14 @@ approve or deny), and replies attached to a specific earlier message, which map 
 onto threads. The bot can push replies as soon as they arrive. It runs as a small adapter
 holding the bot token, polling or taking webhooks, and sending to the broker through the
 same narrow credential. Pairing is by Telegram user ID.
+
+What Telegram adds for this user, given that the web UI already runs on their phone:
+
+- **Push notifications** when a reply or a decision is waiting.
+- **Other people (aspiration).** Sharing a channel with someone who does not use the
+  Tandem UI, for example the user's wife, so she can ask the broker or a paddler for
+  something and get the answer back. This needs per-person pairing, an endpoint per
+  person, and limits on which paddlers each person can reach; none of it is designed yet.
 
 ## ntfy
 

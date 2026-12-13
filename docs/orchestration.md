@@ -400,6 +400,12 @@ modes. The first recipes:
   thread, and its state. A timer chases replies that do not arrive.
 - **Broker.** Below.
 
+**Attention queue.** The ranked "needs you" list is not a separate surface or a daemon
+model. It is expected to become an enhancement to the notifications rail, which already
+collects `request_attention` cards, paddler and trigger proposals, MCP authorization and
+secret requests, and release notices: ranking, grouping, and snoozing what is there.
+Paddlers feed it through notification cards.
+
 ## Broker
 
 The broker is a paddler whose home is home-base and whose workspaces are all repos. It is
@@ -616,7 +622,8 @@ in the paddler's menu.
 4. The cookbook: work tracking, attention list and briefings, delegation ledger, broker.
    The broker paddler is the first user of these recipes.
 5. Dashboards over paddler collections.
-6. Channels ([`channels.md`](channels.md)).
+6. Channels ([`channels.md`](channels.md)): the user as a message endpoint, then a Gemini spike,
+   then Telegram.
 7. Voice. Semantic intent matching follows when there is data.
 
 ## Settled
