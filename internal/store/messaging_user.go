@@ -128,6 +128,16 @@ func (s *Store) UserMessages(handle string, after int64, threadID string, limit 
 		q += ` LIMIT ?`
 		args = append(args, limit)
 	}
+	return s.queryUserMessages(q, args...)
+}
+
+// UserMessagesSince lists a user's messages in one direction at or after
+// atMs (unix milliseconds), oldest first.
+func (s *Store) UserMessagesSince(handle, direction string, atMs int64) ([]UserMessage, error) {
+	return s.queryUserMessages(`SELECT `+userMessageColumns+` FROM agent_msg_user_messages WHERE handle = ? AND direction = ? AND at >= ? ORDER BY seq`, handle, direction, atMs)
+}
+
+func (s *Store) queryUserMessages(q string, args ...any) ([]UserMessage, error) {
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -140,6 +150,26 @@ func (s *Store) UserMessages(handle string, after int64, threadID string, limit 
 			return nil, err
 		}
 		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// UserCursorsWithPrefix returns a user's read positions whose channel
+// starts with prefix, by channel.
+func (s *Store) UserCursorsWithPrefix(handle, prefix string) (map[string]int64, error) {
+	rows, err := s.db.Query(`SELECT channel, seq FROM agent_msg_user_cursors WHERE handle = ? AND substr(channel, 1, ?) = ?`, handle, len(prefix), prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var channel string
+		var seq int64
+		if err := rows.Scan(&channel, &seq); err != nil {
+			return nil, err
+		}
+		out[channel] = seq
 	}
 	return out, rows.Err()
 }

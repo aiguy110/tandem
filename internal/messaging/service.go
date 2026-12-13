@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/federation"
+	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -71,6 +72,9 @@ type Options struct {
 	OnStateChanged func()
 	// Token authenticates the agent-facing HTTP bridge (ServeHTTP).
 	Token string
+	// Notifications, when set, shows messages to the owner as cards (see
+	// user_cards.go).
+	Notifications *notifications.Center
 }
 
 // Service routes agent messages for one daemon.
@@ -112,6 +116,8 @@ type Service struct {
 	inboxWake func()
 	// users wakes channels waiting for a user's next message.
 	users userWaiters
+	// cards are the owner's unread-message cards.
+	cards userCards
 	// accepted observes every ordinary message this host accepted (see
 	// SetMessageObserver).
 	accepted func(env Envelope, fromLocal bool)

@@ -14,6 +14,7 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
+	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -304,6 +305,9 @@ type testHost struct {
 	svc      *Service
 	clock    *fakeClock
 	adapters map[string]*fakeAdapter
+	// center is the current service's notifications; each restart starts
+	// an empty one, as a daemon restart would.
+	center *notifications.Center
 
 	summaryChanges int32
 	linkChanges    []string
@@ -341,7 +345,7 @@ func newTestHost(t *testing.T, id string, o hostOpts) *testHost {
 
 func (h *testHost) newService(net *testNet) *Service {
 	opts := Options{
-		Store: h.db, Sessions: h.sessions, SelfID: h.id, LocalName: strings.ToUpper(h.id), Now: h.clock.Now, Token: "tok",
+		Store: h.db, Sessions: h.sessions, SelfID: h.id, LocalName: strings.ToUpper(h.id), Now: h.clock.Now, Token: "tok", Notifications: notifications.New(),
 		OnSummaryChange: func() { atomic.AddInt32(&h.summaryChanges, 1) },
 		OnLinksChanged:  func(id string) { h.mu.Lock(); h.linkChanges = append(h.linkChanges, id); h.mu.Unlock() },
 	}
@@ -352,6 +356,7 @@ func (h *testHost) newService(net *testNet) *Service {
 	if err != nil {
 		h.t.Fatal(err)
 	}
+	h.center = opts.Notifications
 	return svc
 }
 

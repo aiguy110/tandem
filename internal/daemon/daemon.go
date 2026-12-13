@@ -469,7 +469,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 	}
 	messagingService, err := messaging.New(messaging.Options{
-		Store: db, Sessions: agents, Federation: federationService, LocalName: federationName, Token: token,
+		Store: db, Sessions: agents, Federation: federationService, LocalName: federationName, Token: token, Notifications: notificationCenter,
 		OnSummaryChange: func() {
 			if h := wsHandler.Load(); h != nil {
 				h.BroadcastAgents()
@@ -801,6 +801,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		if attention.IsNotification(id) {
 			return attentionService.HandleAction(actionCtx, id, action)
 		}
+		if messaging.IsUserMessageNotification(id) {
+			return messagingService.HandleUserCardAction(actionCtx, id, action)
+		}
 		if orchestration.IsNotification(id) {
 			return orchService.HandleNotificationAction(actionCtx, id, action)
 		}
@@ -819,7 +822,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}, ResolveBrowserInstance: func(resolveCtx context.Context, sessionID, requestID string, granted bool, savedProfileID string, always bool) error {
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
-	}, History: historyLifecycle, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction, OnUserPrompt: attentionService.UserPrompted, AgentDistributions: agentUpdateService.Catalog, InstallAgentDistribution: agentUpdateService.InstallVersion,
+	}, History: historyLifecycle, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction, OnUserPrompt: func(sessionID string) {
+		attentionService.UserPrompted(sessionID)
+		messagingService.UserPrompted(sessionID)
+	}, AgentDistributions: agentUpdateService.Catalog, InstallAgentDistribution: agentUpdateService.InstallVersion,
 		ACPForkRebaseProfile: rebaseProfile,
 		SetACPForkRebaseProfile: func(ref string) (string, error) {
 			ref = strings.TrimSpace(ref)
@@ -921,6 +927,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		// Saved attention cards come back for the sessions that did.
 		attentionService.Restore()
+		messagingService.RestoreUserCards()
 		for _, summary := range agents.List() {
 			reconcileOrphanedSecrets(summary.ID, db.EventsOfKinds, func(sessionID, requestID string) {
 				pushAgentEvent(agents, sessionID, map[string]any{"kind": "secret_resolved", "requestId": requestID, "granted": false})

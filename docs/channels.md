@@ -8,8 +8,8 @@ by voice or chat, and what Tandem needs to support it. The design principles are
 ## Order
 
 1. The user as a message endpoint in the daemon. **Built**: see
-   [The user as an endpoint](agent-messaging.md#the-user-as-an-endpoint). The web UI does
-   not show this conversation yet.
+   [The user as an endpoint](agent-messaging.md#the-user-as-an-endpoint). The web UI shows
+   agents' messages to the user as notification cards; it has no conversation view yet.
 2. A Gemini spike: a small server on outpost with single-user OAuth, a `send` tool, and a
    read-only `check_replies` tool, used to answer the open questions below.
 3. Telegram.

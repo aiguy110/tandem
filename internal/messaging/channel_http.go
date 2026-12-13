@@ -131,6 +131,9 @@ func (s *Service) ServeChannel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": ErrHostUnreachable + ": cursor update failed"})
 			return
 		}
+		if ch.Handle == OwnerHandle {
+			s.markUserReadThrough(cursor, "channel_read")
+		}
 		writeJSON(w, http.StatusOK, map[string]int64{"cursor": cursor})
 	}
 }

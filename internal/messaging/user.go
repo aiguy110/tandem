@@ -109,10 +109,11 @@ func (s *Service) admitUserMessage(env Envelope, handle string, log *slog.Logger
 		return *rej
 	}
 	now := ms(s.now())
-	seq, inserted, err := s.st.AdmitUserMessage(store.UserMessage{
+	msg := store.UserMessage{
 		ID: env.ID, Handle: handle, Direction: "in", ThreadID: env.ThreadID, PeerHost: env.From.Host, PeerAgent: env.From.Agent,
 		PeerName: env.From.Name, Kind: env.Kind, RequestID: env.RequestID, Body: env.Body, At: now,
-	}, store.AgentMsgInbound{
+	}
+	seq, inserted, err := s.st.AdmitUserMessage(msg, store.AgentMsgInbound{
 		ID: env.ID, ToSession: to, LinkID: plan.linkID, FromHost: env.From.Host, FromAgent: env.From.Agent,
 		Kind: env.Kind, Status: StatusQueued, ReceivedAt: now,
 	}, env.Hop)
@@ -128,6 +129,8 @@ func (s *Service) admitUserMessage(env Envelope, handle string, log *slog.Logger
 	} else {
 		log.Info("user message stored", "seq", seq, "thread_id", env.ThreadID)
 		s.users.signal(handle)
+		msg.Seq = seq
+		s.noteUserMessage(msg)
 	}
 	return Result{ID: env.ID, Status: StatusQueued}
 }
@@ -216,6 +219,9 @@ func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed 
 		s.users.signal(handle)
 	}
 	log.Info("user message sent", "status", res.Status, "seq", seq)
+	if handle == OwnerHandle {
+		s.markUserPeerRead(dest.Host, dest.Agent, "user_sent")
+	}
 	return UserSendResult{ID: env.ID, Seq: seq, To: s.Ref(dest), ThreadID: threadID, Status: res.Status}, nil
 }
 

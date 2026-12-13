@@ -465,6 +465,11 @@ key (up to 5 cards per session), with buttons `ui:focus-session:<sessionId>` and
 it, clears all of the session's cards. Cards are saved and shown again after a daemon
 restart.
 
+A message an agent sends to the owner's user endpoint posts `usermsg:<host>/<agent>`, one
+card per sending agent, with `ui:focus-session:<sessionId>` (or
+`ui:open-paddler:<slug>`) for an agent on this host and `dismiss` ("Mark read"). See
+[The user as an endpoint](agent-messaging.md#the-user-as-an-endpoint) for what clears it.
+
 Transcript events produced by orchestration:
 
 - A prompt that orchestration queues (a non-message paddler inbox item, or a trigger's

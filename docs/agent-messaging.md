@@ -391,6 +391,13 @@ The user can send and receive messages like an agent, from outside a session. A 
   person.
 - **Storage.** Every message to or from the user is stored with an increasing sequence
   number and its thread. Each channel keeps its own read position.
+- **Web UI cards.** A message to the owner shows a card in the notifications rail, one per
+  agent ("3 messages from broker") with the latest message as its text. The card is marked
+  as needing attention when one of the messages is an ask. It has **Open session** (or
+  **Open paddler**) for an agent on this host, and **Mark read**. The card goes away when
+  the user marks it read, prompts that agent's session, writes to that agent from a
+  channel, or a channel acknowledges reading past those messages. Unread messages from the
+  last 7 days come back as cards after a daemon restart.
 
 ### Channel credentials
 
@@ -413,8 +420,8 @@ work there either.
 The daemon-token admin API behind the CLI is `/internal/channels`: `GET` lists, `POST
 {name, user?, allowedTo}` creates, `DELETE ?name=` revokes.
 
-Not built yet: a view of the user's conversation in the web UI, and sending from the user
-to agents on other hosts.
+Not built yet: a conversation view in the web UI, and sending from the user to agents on
+other hosts.
 
 ## Asking the human for attention (`request_attention`)
 

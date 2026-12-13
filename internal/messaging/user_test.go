@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiguy110/tandem/internal/notifications"
 )
 
 func channelCall(t *testing.T, h *testHost, token, method, path string, body any) (int, map[string]any) {
@@ -105,6 +107,83 @@ func TestUserEndpointRoundTripThroughChannel(t *testing.T) {
 	if _, out := channelCall(t, h, token, http.MethodGet, ChannelPath+"messages", nil); len(out["messages"].([]any)) != 0 {
 		t.Fatalf("read after ack = %v", out)
 	}
+}
+
+func TestOwnerMessagesShowAsCardsUntilRead(t *testing.T) {
+	h := newTestHost(t, "hostA", hostOpts{})
+	h.addSession("bob", "bob")
+	ctx := context.Background()
+	_, created := channelCall(t, h, "tok", http.MethodPost, ChannelAdminPath, map[string]any{"name": "gemini", "allowedTo": []string{"@session:hostA/bob"}})
+	token, _ := created["token"].(string)
+	if code, out := channelCall(t, h, token, http.MethodPost, ChannelPath+"send", map[string]any{"body": "hi"}); code != http.StatusOK {
+		t.Fatalf("send: %d %v", code, out)
+	}
+	const id = UserCardPrefix + "hostA/bob"
+	card := func() (notifications.Notification, bool) {
+		for _, n := range h.center.List() {
+			if n.ID == id {
+				return n, true
+			}
+		}
+		return notifications.Notification{}, false
+	}
+	bobSends := func(body string) {
+		t.Helper()
+		if _, err := h.svc.Send(ctx, "bob", "@user:hostA/owner", body, ""); err != nil {
+			t.Fatal(err)
+		}
+		want := strings.Join(strings.Fields(body), " ")
+		eventually(t, "bob's card to show "+want, func() bool { n, _ := card(); return n.Message == want })
+	}
+	gone := func(what string) {
+		t.Helper()
+		if n, ok := card(); ok {
+			t.Fatalf("card left after %s: %+v", what, n)
+		}
+	}
+
+	bobSends("first")
+	bobSends("second\n  line")
+	n, _ := card()
+	if n.Title != "2 messages from bob" || n.Message != "second line" || n.Severity != "success" ||
+		len(n.Actions) != 2 || n.Actions[0].ID != "ui:focus-session:bob" || n.Actions[1].ID != "dismiss" {
+		t.Fatalf("card = %+v", n)
+	}
+
+	h.restart(nil)
+	h.svc.RestoreUserCards()
+	if n, ok := card(); !ok || n.Title != "2 messages from bob" {
+		t.Fatalf("restored card = %+v, %v", n, ok)
+	}
+	if _, err := h.svc.HandleUserCardAction(ctx, id, "dismiss"); err != nil {
+		t.Fatal(err)
+	}
+	gone("dismiss")
+	h.restart(nil)
+	h.svc.RestoreUserCards()
+	gone("dismiss and restart")
+
+	bobSends("third")
+	if n, _ := card(); n.Title != "Message from bob" {
+		t.Fatalf("card after dismiss = %+v", n)
+	}
+	h.svc.UserPrompted("bob")
+	gone("prompting bob")
+
+	bobSends("fourth")
+	_, page := channelCall(t, h, token, http.MethodGet, ChannelPath+"messages", nil)
+	msgs := page["messages"].([]any)
+	last := msgs[len(msgs)-1].(map[string]any)
+	if code, out := channelCall(t, h, token, http.MethodPost, ChannelPath+"ack", map[string]any{"seq": last["seq"]}); code != http.StatusOK {
+		t.Fatalf("ack: %d %v", code, out)
+	}
+	gone("a channel read")
+
+	bobSends("fifth")
+	if code, out := channelCall(t, h, token, http.MethodPost, ChannelPath+"send", map[string]any{"body": "thanks"}); code != http.StatusOK {
+		t.Fatalf("send: %d %v", code, out)
+	}
+	gone("the user writing to bob")
 }
 
 func TestChannelCredentialsAreSeparateFromDaemonToken(t *testing.T) {
