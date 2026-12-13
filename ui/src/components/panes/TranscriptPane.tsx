@@ -11,6 +11,7 @@ import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } fr
 import { parseNewPaddlerSessionQuery, NEW_PADDLER_SESSION_PREFIX } from '../../newPaddlerSession';
 import { renderMarkdown } from '../../markdown';
 import { fuzzyFilter, fuzzyFilterFields } from '../../fuzzy';
+import { CURRENT_SESSION_TOKEN } from '../../quickSend';
 import { usesSoftKeyboard } from '../../mobile';
 import { PermissionRequestDetails } from '../PermissionRequest';
 import { usePresence, useUpdateFlash } from '../../transitions';
@@ -2836,15 +2837,19 @@ function paddlerDetail(paddler: PaddlerView): string {
 // Completion for a text field's `/command`, `@file`, `@session:`, `@paddler:`,
 // `@new-repo-session:` and `@new-paddler-session:` tokens. The prompt composer
 // and annotation comments share it; comments omit `commands`, since a slash
-// command only runs from the prompt.
-function useMentionCompletion({ sessionId, text, setText, inputRef, commands, popupClassName = 'slash-popup' }: {
+// command only runs from the prompt. The quick-send composer (`quickSend`) has
+// no session of its own: it completes only `@session:` and `@paddler:`, plus
+// an `@current-session` row naming the focused session.
+export function useMentionCompletion({ sessionId, text, setText, inputRef, commands, popupClassName = 'slash-popup', quickSend }: {
   sessionId: string;
   text: string;
   setText: (text: string) => void;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   commands?: SlashCommand[];
   popupClassName?: string;
+  quickSend?: { currentSession: { ref: string; name: string } | null };
 }) {
+  const restricted = quickSend !== undefined;
   const listWorkspaceEntries = useStore((s) => s.listWorkspaceEntries);
   const listNewRepoSessionTargets = useStore((s) => s.listNewRepoSessionTargets);
   const refreshPaddlers = useStore((s) => s.refreshPaddlers);
@@ -2856,21 +2861,27 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
   const slashEnabled = commands !== undefined;
   const slash = useMemo(() => (slashEnabled ? findSlashToken(text, caret) : null), [slashEnabled, text, caret]);
   const file = useMemo(() => findFileToken(text, caret), [text, caret]);
-  const fileRequest = useMemo(() => file ? fileCompletionRequest(file.query) : null, [file]);
+  // Files and new sessions are relative to a session the quick-send
+  // composer does not have.
+  const fileRequest = useMemo(() => file && !restricted ? fileCompletionRequest(file.query) : null, [file, restricted]);
   const commandMatches = useMemo(() => (slash && commands ? fuzzyFilter(slash.query, commands, (c) => c.name).slice(0, 8) : []), [slash, commands]);
   const fileMatches = useMemo(() => (fileRequest && fileEntriesDir === fileRequest.dir
     ? fuzzyFilter(fileRequest.filter, fileEntries, (entry) => entry.path).slice(0, 8)
     : []), [fileEntries, fileEntriesDir, fileRequest]);
   const agentToken = useMemo(() => findSessionToken(text, caret), [text, caret]);
-  const newRepoSessionToken = useMemo(() => findNewRepoSessionToken(text, caret), [text, caret]);
+  const newRepoSessionToken = useMemo(() => (restricted ? null : findNewRepoSessionToken(text, caret)), [restricted, text, caret]);
   const paddlerToken = useMemo(() => findPaddlerToken(text, caret), [text, caret]);
-  const newPaddlerSessionToken = useMemo(() => findNewPaddlerSessionToken(text, caret), [text, caret]);
+  const newPaddlerSessionToken = useMemo(() => (restricted ? null : findNewPaddlerSessionToken(text, caret)), [restricted, text, caret]);
   // `@`, `@a`, `@ag`, `@r`… also offers the reference prefixes, so each is
   // discoverable from the file picker.
   const agentHint = !!file && !agentToken && SESSION_MENTION_PREFIX.slice(1).startsWith(file.query);
-  const newRepoSessionHint = !!file && NEW_REPO_SESSION_PREFIX.slice(1).startsWith(file.query);
+  const newRepoSessionHint = !!file && !restricted && NEW_REPO_SESSION_PREFIX.slice(1).startsWith(file.query);
   const paddlerHint = !!file && PADDLER_MENTION_PREFIX.slice(1).startsWith(file.query);
-  const newPaddlerSessionHint = !!file && NEW_PADDLER_SESSION_PREFIX.slice(1).startsWith(file.query);
+  const newPaddlerSessionHint = !!file && !restricted && NEW_PADDLER_SESSION_PREFIX.slice(1).startsWith(file.query);
+  const currentSession = quickSend?.currentSession;
+  const currentSessionMatch = !!file && !!currentSession && CURRENT_SESSION_TOKEN.slice(1).startsWith(file.query)
+    ? [{ kind: 'reference' as const, key: 'current-session', insertion: `${currentSession.ref} `, name: `${CURRENT_SESSION_TOKEN} — ${currentSession.name}`, hint: '', desc: 'the focused session' }]
+    : [];
   // Read straight from the store (like the peer-card navigation) so the
   // field does not re-render on every other agent's events.
   const agentCandidates = useMemo(() => {
@@ -3018,6 +3029,7 @@ function useMentionCompletion({ sessionId, text, setText, inputRef, commands, po
             ? agentMatches.map((candidate) => ({ kind: 'agent' as const, candidate }))
             : file
               ? [
+                ...currentSessionMatch,
                 ...mentionHints,
                 ...fileMatches.map((entry) => ({ kind: 'file' as const, entry })),
               ]

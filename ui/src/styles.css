@@ -1826,6 +1826,32 @@ body.dock-resizing .app { transition: none; }
   .card-body-wrap, .card-body { transition-duration: 1ms; }
 }
 
+/* Quick send (components/QuickSendModal.tsx); the mention popup may extend
+   past the modal's bottom edge. */
+.quick-send-modal { overflow: visible; }
+.quick-send-head { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.quick-send-head .primary { font-size: var(--fs-sm); color: var(--text-dim); white-space: nowrap; }
+.quick-send-filter { flex: 1; min-width: 0; background: transparent; border: none; color: var(--text); font-size: var(--fs-md); outline: none; }
+.modal .quick-send-targets { max-height: 26vh; }
+.quick-send-targets .row .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-send-default { font-size: var(--fs-xs); padding: 1px 8px; opacity: .55; }
+.row:hover .quick-send-default, .row.sel .quick-send-default, .quick-send-default.on { opacity: 1; }
+.quick-send-default.on { color: var(--warn); }
+.quick-send-input { padding: 10px 16px; border-top: 1px solid var(--border); }
+.quick-send-input textarea { width: 100%; resize: vertical; min-height: 72px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-md); padding: 8px 10px; font: inherit; font-size: var(--fs-sm); outline: none; }
+.quick-send-input textarea:focus { border-color: var(--agent); }
+.quick-send-input > .mention-popup { left: 16px; right: 16px; }
+.quick-send-note, .quick-send-error { padding: 4px 16px 8px; font-size: var(--fs-xs); color: var(--text-faint); }
+.quick-send-error { color: var(--err); }
+.quick-send-recent { max-height: 22vh; overflow-y: auto; border-top: 1px solid var(--border); padding: 6px 0; }
+.quick-send-record { display: flex; align-items: center; gap: 8px; padding: 3px 16px; font-size: var(--fs-xs); }
+.quick-send-record-target { color: var(--text-dim); white-space: nowrap; }
+.quick-send-record-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.quick-send-record .sub { color: var(--text-faint); white-space: nowrap; }
+.quick-send-modal .foot .quick-send-submit { margin-left: auto; }
+/* components/Toast.tsx */
+.toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 120; padding: 8px 16px; border-radius: var(--r-md); background: var(--surface-3); color: var(--text); border: 1px solid var(--border-strong); box-shadow: var(--shadow); font-size: var(--fs-sm); cursor: default; }
+
 /* Appearance modal (components/AppearanceModal.tsx). */
 .appearance-modal { width: min(520px, 94vw); }
 .appearance-section { padding: 12px 16px; border-bottom: 1px solid var(--border); }

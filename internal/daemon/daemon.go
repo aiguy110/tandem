@@ -512,6 +512,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			return false, fmt.Errorf("unknown paddler inbox item kind %q", item.Kind)
 		},
 		OnChange: schedulePaddlerBroadcast,
+		OnSettled: func(item store.PaddlerInboxItem, outcome string) {
+			if item.Kind != store.QuickSendKind {
+				return
+			}
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastQuickSendStatus(item.ID, item.Slug, outcome)
+			}
+		},
 	})
 	messagingService.SetInboxWake(func() {
 		schedulePaddlerBroadcast()
@@ -818,7 +826,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slog.Info("ACP fork rebase profile changed", "profile", stored)
 			agentUpdateService.RebaseProfileChanged()
 			return stored, nil
-		}, Federation: federationService, Messaging: messagingService, Paddlers: paddlerService, Orchestration: orchService, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
+		}, Federation: federationService, Messaging: messagingService, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	wsHandler.Store(handler)
 	defer handler.Close()
 	// Agents restore in the background so the UI is served immediately; a

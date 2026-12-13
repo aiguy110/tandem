@@ -26,6 +26,8 @@ import { FleetView } from './components/FleetView';
 import { HostMetricsModal } from './components/HostMetricsModal';
 import { AudioEngineRoot } from './components/audio/AudioEngineRoot';
 import { AppearanceModal } from './components/AppearanceModal';
+import { QuickSendModal } from './components/QuickSendModal';
+import { Toast } from './components/Toast';
 import { uiScale } from './appearance';
 import { useValuePresence } from './transitions';
 import { ArtifactPage } from './components/ArtifactView';
@@ -128,6 +130,7 @@ export function App() {
         </div>
       )}
       <ModalHost modal={modal} />
+      <Toast />
       {artifactRoute && <ArtifactPage key={`${artifactRoute.sessionId}/${artifactRoute.artifactId}`} route={artifactRoute} />}
     </>
   );
@@ -157,6 +160,7 @@ function ModalHost({ modal }: { modal: string }) {
       {rendered === 'orchestration' && <OrchestrationModal />}
       {rendered === 'trigger-proposal' && <TriggerProposalModal />}
       {rendered === 'appearance' && <AppearanceModal />}
+      {rendered === 'quick-send' && <QuickSendModal />}
       {rendered === 'artifacts' && <ArtifactsGallery />}
     </div>
   );

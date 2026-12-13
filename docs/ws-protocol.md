@@ -354,6 +354,27 @@ of the home to its state before `sha`, without reverting other repo paths.
 Approving a promotion attaches the proposer session as the paddler's
 primary. Only browser operators can approve or deny proposals.
 
+### Quick send
+
+Queues user text in a paddler's inbox ([`orchestration.md`](orchestration.md),
+"Quick send"). Requests take `corrId`.
+
+| Request `t` | Fields | Result |
+|---|---|---|
+| `quick_send` | `id` (client-generated, idempotency key), `slug`, `text`, optional `hostId` | `{t:'ack', corrId, ok:true, id, slug, state}` once committed; `state` is the item's inbox state (`pending`, `done`, `failed`, `discarded`) so a resend learns the outcome |
+| `get_quick_send` | — | `{t:'quick_send_prefs', default?, recent?}` |
+| `set_quick_send_default` | `target` (`"<hostId>/<slug>"`, empty clears) | Ack; broadcasts `quick_send_prefs` |
+| `quick_send_used` | `target` | Ack; broadcasts `quick_send_prefs` |
+
+`quick_send` with a `hostId` is forwarded to that host and requires federation
+`operate` access. Preferences belong to the browsed daemon: `get_quick_send`,
+`set_quick_send_default`, and `quick_send_used` are refused when relayed from
+another host, and `recent` maps target keys to the last-use time in Unix
+milliseconds. When an inbox item settles the daemon broadcasts
+`{t:'quick_send_status', id, slug, outcome}`, with `outcome` one of `done`,
+`failed`, `retry`, `paused`, or `discarded`; a parent relays a child's status
+with `hostId` set.
+
 ### Orchestration: triggers, schedules, timers, and standing intents
 
 The event bus, triggers, paddler timers, and standing intents

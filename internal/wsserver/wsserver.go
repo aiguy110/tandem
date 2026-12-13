@@ -126,6 +126,9 @@ type Options struct {
 	// Orchestration serves triggers, timers and intents; nil answers those
 	// commands with an error.
 	Orchestration Orchestration
+	// QuickSend serves the quick-send commands; nil answers them with an
+	// error.
+	QuickSend QuickSend
 	// MCPAuth serves the MCP server sign-in commands; nil answers them with
 	// an error.
 	MCPAuth MCPAuth
@@ -588,6 +591,8 @@ type clientMessage struct {
 	// list_collections: a paddler's collection and page cursor.
 	Collection string `json:"collection,omitempty"`
 	Cursor     string `json:"cursor,omitempty"`
+	// Target is a quick-send target key, "<hostId>/<slug>".
+	Target string `json:"target,omitempty"`
 	// TriggerSpec is trigger_resolve's "spec" (the user's edit), which
 	// shares its key with spawn_agent's Spec; see UnmarshalJSON.
 	TriggerSpec json.RawMessage `json:"-"`
@@ -2250,6 +2255,8 @@ func (c *connection) handle(m clientMessage) {
 		c.handlePaddlers(m)
 	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel", "list_collections":
 		c.handleOrchestration(m)
+	case "quick_send", "get_quick_send", "set_quick_send_default", "quick_send_used":
+		c.handleQuickSend(m)
 	case "list_cleanup":
 		// Inspecting every worktree runs git many times; keep it off the read loop.
 		go c.listCleanup(m)

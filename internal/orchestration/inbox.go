@@ -27,17 +27,62 @@ var errBeforeTurn = errors.New("paddler inbox turn could not start")
 // HandlesInboxKind reports whether ConsumeInboxItem presents this kind.
 func HandlesInboxKind(kind string) bool {
 	switch kind {
-	case InboxTriggerFired, InboxIntentFired, KindTimerFired, KindScriptReported:
+	case InboxTriggerFired, InboxIntentFired, KindTimerFired, KindScriptReported, store.QuickSendKind:
 		return true
 	}
 	return false
+}
+
+// quickSendNote tells the paddler, and not the user, where a quick-send
+// message came from: the user is not necessarily looking at its session.
+const quickSendNote = "[Tandem note — not shown to the user: the user sent this message with Tandem's quick send, " +
+	"from elsewhere in the Tandem UI. They may not be watching this session; if you need them, ask for their attention " +
+	"(e.g. the tandem-control `request_attention` tool) rather than only replying here.]"
+
+// quickSendPayload is a quick-send inbox item's event payload.
+type quickSendPayload struct {
+	Text string `json:"text"`
+}
+
+// QuickSend queues text from the user in paddler slug's inbox under the
+// browser-chosen id. A repeated id is a no-op (inserted is false). Quick
+// sends are not bus events: no trigger or intent matches them.
+func (s *Service) QuickSend(slug, id, text string) (inserted bool, err error) {
+	if !slugPattern.MatchString(slug) {
+		return false, ErrPaddlerUnavailable
+	}
+	payload, _ := json.Marshal(quickSendPayload{Text: text})
+	inserted, err = s.opts.Store.AdmitPaddlerEvent(store.PaddlerInboxItem{ID: id, Slug: slug, Kind: store.QuickSendKind, Payload: string(payload)})
+	if errors.Is(err, store.ErrPaddlerInboxGone) {
+		return false, ErrPaddlerUnavailable
+	}
+	if err != nil {
+		return false, err
+	}
+	slog.Info("quick send queued", "event_id", id, "paddler", slug, "inserted", inserted, "bytes", len(text))
+	if inserted && s.opts.InboxWake != nil {
+		s.opts.InboxWake()
+	}
+	return inserted, nil
 }
 
 // ConsumeInboxItem presents a non-message inbox item to the paddler session
 // for its lane as one prompt. A turn whose final reply is exactly NO_REPLY is
 // quiet. Only failures known to precede the turn are retried.
 func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxItem) (bool, error) {
-	text, chain, err := inboxPrompt(item)
+	quick := item.Kind == store.QuickSendKind
+	var text string
+	var chain []string
+	var err error
+	if quick {
+		var p quickSendPayload
+		if err = json.Unmarshal([]byte(item.Payload), &p); err == nil && strings.TrimSpace(p.Text) == "" {
+			err = errors.New("quick send has no text")
+		}
+		text = p.Text
+	} else {
+		text, chain, err = inboxPrompt(item)
+	}
 	if err != nil {
 		slog.Warn("paddler inbox item unreadable", "event_id", item.ID, "kind", item.Kind, "paddler", item.Slug, "error", err)
 		return false, err
@@ -51,7 +96,14 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 	}
 	blocks := []agentadapter.PromptBlock{{Type: "text", Text: text}}
 	marker := map[string]any{"source": item.Kind, "eventId": item.ID}
-	receipt, err := sess.EnqueuePromptWithStart(ctx, blocks, promptEvent(text, blocks, marker), func(promptID string) error {
+	recorded := promptEvent(text, blocks, marker)
+	if quick {
+		// The transcript shows what the user wrote. The agent also gets the
+		// mention note (linking any @session:/@paddler: it names, as a typed
+		// prompt would) and the quick-send note.
+		blocks = append(sess.WithSessionMentionNote(blocks), agentadapter.PromptBlock{Type: "text", Text: "\n\n" + quickSendNote})
+	}
+	receipt, err := sess.EnqueuePromptWithStart(ctx, blocks, recorded, func(promptID string) error {
 		return s.startInboxTurn(ctx, item, sess, promptID, chain)
 	})
 	if err != nil {
@@ -88,7 +140,10 @@ func (s *Service) startInboxTurn(ctx context.Context, item store.PaddlerInboxIte
 			return errBeforeTurn
 		}
 	}
-	sess.ArmQuietTurn(promptID)
+	if item.Kind != store.QuickSendKind {
+		// The user asked for something; only bus wakes may end quietly.
+		sess.ArmQuietTurn(promptID)
+	}
 	s.startChain(sess.ID, promptID, chain)
 	return nil
 }

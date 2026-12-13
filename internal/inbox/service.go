@@ -22,6 +22,9 @@ type Options struct {
 	Store    *store.Store
 	Consume  func(context.Context, store.PaddlerInboxItem) (retry bool, err error)
 	OnChange func()
+	// OnSettled, when set, receives each attempt's recorded outcome: done,
+	// failed, retry, paused or discarded.
+	OnSettled func(item store.PaddlerInboxItem, outcome string)
 }
 
 type Service struct {
@@ -166,6 +169,9 @@ func (s *Service) consume(ctx context.Context, claim *store.PaddlerInboxClaim) {
 		log.Warn("paddler inbox attempt failed", "outcome", outcome, "error_type", fmt.Sprintf("%T", deliveryErr))
 	default:
 		log.Info("paddler inbox attempt settled", "outcome", outcome)
+	}
+	if s.opts.OnSettled != nil {
+		s.opts.OnSettled(item, outcome)
 	}
 	s.changed()
 }

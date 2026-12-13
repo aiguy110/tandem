@@ -1069,6 +1069,10 @@ export type ClientMsg =
   | { t: 'paddler_promote'; sessionId: string; hostId?: string; corrId?: string }
   | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   | { t: 'list_orchestration'; corrId?: string }
+  | { t: 'quick_send'; id: string; slug: string; text: string; hostId?: string; corrId?: string }
+  | { t: 'get_quick_send'; corrId?: string }
+  | { t: 'set_quick_send_default'; target: string; corrId?: string }
+  | { t: 'quick_send_used'; target: string; corrId?: string }
   // spec replaces the proposed spec when approving (the user's edit).
   | { t: 'trigger_resolve'; id: string; approve: boolean; spec?: TriggerSpec; corrId?: string }
   | { t: 'trigger_action'; id: string; action: TriggerActionVerb; corrId?: string }
@@ -1166,7 +1170,7 @@ export type ServerMsg =
   | { t: 'prompt_queue'; sessionId: string; queuedPrompts: QueuedPrompt[] }
   | { t: 'annotations'; sessionId: string; annotations: Annotation[] }
   | { t: 'event'; sessionId: string; seq: number; event: WireEvent }
-  | { t: 'ack'; corrId?: string; ok?: boolean; sessionId?: string; error?: string; promptId?: string; disposition?: 'started' | 'queued' | 'steered'; position?: number; cleared?: number }
+  | { t: 'ack'; corrId?: string; ok?: boolean; sessionId?: string; error?: string; promptId?: string; disposition?: 'started' | 'queued' | 'steered'; position?: number; cleared?: number; state?: string }
   | { t: 'spawn_progress'; corrId?: string; phase: string }
   // A phase of the `@new-repo-session:` spawns a prompt asked for; resent
   // periodically while it lasts.
@@ -1199,6 +1203,11 @@ export type ServerMsg =
   | { t: 'paddlers'; corrId?: string; hostId?: string; paddlers: PaddlerView[]; available: AvailablePaddler[]; proposals: PaddlerProposal[] }
   // A reply to list_orchestration (corrId) or the daemon's change broadcast (none).
   | { t: 'orchestration'; corrId?: string; triggers: TriggerView[]; timers: TimerView[]; intents: IntentView[]; schedules?: ScheduleView[] }
+  // Quick-send target preferences of the daemon sending it; hostId set = a
+  // federated host's, which this browser ignores.
+  | { t: 'quick_send_prefs'; corrId?: string; hostId?: string; default?: string; recent?: Record<string, number> }
+  // outcome: done | failed | retry | paused | discarded.
+  | { t: 'quick_send_status'; hostId?: string; id: string; slug: string; outcome: string }
   | { t: 'paddler_files'; corrId: string; hostId?: string; slug: string; paddlerMd: string; memoryMd: string }
   | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)

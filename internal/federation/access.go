@@ -235,6 +235,8 @@ var commandLevels = map[string]Level{
 	"update_annotation":         LevelOperate,
 	"delete_annotation":         LevelOperate,
 	"clear_annotations":         LevelOperate,
+	// A user message to a paddler: like a prompt, it drives what exists.
+	"quick_send": LevelOperate,
 
 	"paddler_create":           LevelAdmin,
 	"paddler_register":         LevelAdmin,

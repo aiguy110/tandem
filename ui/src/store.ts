@@ -16,6 +16,7 @@ import { loadSpawnCache, saveSpawnCache, type DirsStatus, type HostProfiles } fr
 import { controllableHosts, findAgentByAddress, readableHosts, sessionRoute } from './messaging';
 import { NEW_REPO_SESSION_PREFIX } from './newRepoSession';
 import { NEW_PADDLER_SESSION_PREFIX } from './newPaddlerSession';
+import { QUICK_SEND_HISTORY, quickSendStatus, type QuickSendPrefs, type QuickSendRecord, type QuickSendTarget } from './quickSend';
 import type {
   SessionStatus,
   SessionSummary,
@@ -365,7 +366,7 @@ export interface DraftAttachment {
 }
 
 export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
-  | 'paddler-new' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal';
+  | 'paddler-new' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal' | 'quick-send';
 
 // This daemon's triggers, timers, standing intents, and paddler.md schedules
 // (docs/orchestration.md, "Step 3 design"), as last listed or broadcast. Local host only.
@@ -409,6 +410,8 @@ export interface AckResult {
   disposition?: 'started' | 'queued' | 'steered';
   position?: number;
   cleared?: number;
+  // quick_send: the message's inbox state.
+  state?: string;
 }
 
 export interface PromptProgress { corrId: string; phase: string; startedAt: number }
@@ -525,6 +528,12 @@ export interface StoreState {
   orchestrationView: OrchestrationView | null;
   // The proposed trigger the review modal shows.
   triggerProposalId: string | null;
+  // Quick send (docs/orchestration.md, "Quick send"): this daemon's target
+  // preferences (null until listed) and this browser's sends, newest first.
+  quickSendPrefs: QuickSendPrefs | null;
+  quickSends: QuickSendRecord[];
+  // A transient confirmation; id distinguishes repeats of the same text.
+  toast: { id: number; text: string } | null;
 
   // actions
   boot: () => void;
@@ -677,6 +686,12 @@ export interface StoreState {
   actOnTrigger: (id: string, action: TriggerActionVerb) => Promise<AckResult>;
   cancelTimer: (id: string) => Promise<AckResult>;
   cancelIntent: (id: string) => Promise<AckResult>;
+  // Queues text in a paddler's inbox; resolves with the daemon's ack.
+  quickSend: (target: QuickSendTarget, text: string) => Promise<AckResult>;
+  // key "" clears the default.
+  setQuickSendDefault: (key: string) => Promise<AckResult>;
+  showToast: (text: string) => void;
+  dismissToast: (id: number) => void;
   // Runs a notification action the browser handles itself (`ui:` ids); never
   // sent to the daemon. hostId is the host that raised the notification.
   runNotificationUiAction: (action: string, hostId?: string) => AckResult;
@@ -713,6 +728,33 @@ export interface StoreState {
   setBrowserWindow: (sessionId: string, browserId: string, window: BrowserWindowMode) => Promise<AckResult>;
   // profileId '' is a fresh profile.
   setBrowserGrant: (sessionId: string, profileId: string, enabled: boolean) => Promise<AckResult>;
+}
+
+// This browser's recent quick sends survive a reload; statuses settled while
+// it was closed stay as last seen.
+const QUICK_SEND_STORAGE_KEY = 'tandem.quickSends';
+
+function loadQuickSends(): QuickSendRecord[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(QUICK_SEND_STORAGE_KEY) ?? '[]');
+    if (!Array.isArray(saved)) return [];
+    // A send whose ack never arrived before the page closed.
+    return (saved as QuickSendRecord[]).slice(0, QUICK_SEND_HISTORY).map((record) => (record.status === 'sending'
+      ? { ...record, status: 'failed', error: 'The page closed before the daemon confirmed this message; it may still have been queued.' }
+      : record));
+  } catch {
+    return [];
+  }
+}
+
+function saveQuickSends(records: QuickSendRecord[]): QuickSendRecord[] {
+  const kept = records.slice(0, QUICK_SEND_HISTORY);
+  try {
+    localStorage.setItem(QUICK_SEND_STORAGE_KEY, JSON.stringify(kept));
+  } catch (error) {
+    console.warn('Could not save recent quick sends', error);
+  }
+  return kept;
 }
 
 // ---- ack correlation (spawn/close want structured results) ----
@@ -1507,6 +1549,22 @@ export const useStore = create<StoreState>((set, get, api) => {
         }));
         return;
       }
+      case 'quick_send_prefs': {
+        // Preferences live on the daemon this browser talks to; a federated
+        // host's broadcast is for its own browsers.
+        if (msg.hostId) return;
+        set({ quickSendPrefs: { default: msg.default ?? '', recent: msg.recent ?? {} } });
+        return;
+      }
+      case 'quick_send_status': {
+        // retry and paused leave the message queued.
+        const status = quickSendStatus(msg.outcome);
+        set((st) => {
+          if (!st.quickSends.some((record) => record.id === msg.id)) return st;
+          return { quickSends: saveQuickSends(st.quickSends.map((record) => (record.id === msg.id ? { ...record, status, error: undefined } : record))) };
+        });
+        return;
+      }
       case 'orchestration': {
         if (msg.corrId) pendingOrchestrationLists.delete(msg.corrId);
         set({ orchestration: { triggers: msg.triggers ?? [], timers: msg.timers ?? [], intents: msg.intents ?? [], schedules: msg.schedules ?? [] }, orchestrationError: null });
@@ -1664,6 +1722,7 @@ export const useStore = create<StoreState>((set, get, api) => {
             disposition: msg.disposition,
             position: msg.position,
             cleared: msg.cleared,
+            state: msg.state,
           });
           pendingAcks.delete(msg.corrId);
         }
@@ -2044,6 +2103,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       get().refreshMessagingState(LOCAL_HOST_ID);
       get().refreshPaddlers(LOCAL_HOST_ID);
       get().refreshOrchestration();
+      client.send({ t: 'get_quick_send' });
       for (const host of readableHosts(get().hosts)) if (!isLocalHost(host.id)) get().refreshMessagingState(host.id);
       // Warm the spawn palette so pressing C opens it populated.
       get().refreshHostDirs(LOCAL_HOST_ID);
@@ -2120,6 +2180,9 @@ export const useStore = create<StoreState>((set, get, api) => {
     paddlerTarget: null,
     orchestration: null,
     orchestrationError: null,
+    quickSendPrefs: null,
+    quickSends: loadQuickSends(),
+    toast: null,
     orchestrationView: null,
     triggerProposalId: null,
 
@@ -2933,6 +2996,48 @@ export const useStore = create<StoreState>((set, get, api) => {
     actOnTrigger: (id, action) => sendOrchestrationCommand({ t: 'trigger_action', id, action }),
     cancelTimer: (id) => sendOrchestrationCommand({ t: 'timer_cancel', id }),
     cancelIntent: (id) => sendOrchestrationCommand({ t: 'intent_cancel', id }),
+    quickSend: (target, text) => new Promise<AckResult>((resolve) => {
+      const id = crypto.randomUUID();
+      const corrId = nextCorr();
+      const command: ClientMsg = { t: 'quick_send', id, slug: target.slug, text, ...(isLocalHost(target.hostId) ? {} : { hostId: target.hostId }), corrId };
+      const record: QuickSendRecord = { id, key: target.key, name: target.name, hostLabel: target.hostLabel, preview: text.slice(0, 200), at: Date.now(), status: 'sending' };
+      set((st) => ({ quickSends: saveQuickSends([record, ...st.quickSends]) }));
+      const finish = (result: AckResult) => {
+        const status = result.error ? 'failed' as const : quickSendStatus(result.state);
+        set((st) => ({ quickSends: saveQuickSends(st.quickSends.map((r) => (r.id === id ? { ...r, status, error: result.error } : r))) }));
+        if (result.error) console.warn('Quick send failed', { id, target: target.key, error: result.error });
+        else client.send({ t: 'quick_send_used', target: target.key });
+        resolve(result);
+      };
+      // Acks are connection-scoped and the id makes a resend idempotent, so
+      // an unconfirmed send is repeated before giving up.
+      let resends = 0;
+      const check = () => {
+        if (!pendingAcks.has(corrId)) return;
+        if (resends < 2) {
+          resends++;
+          console.info('Resending unconfirmed quick send', { id, resends });
+          client.send(command);
+          timer = window.setTimeout(check, PROMPT_ACK_TIMEOUT_MS);
+          return;
+        }
+        pendingAcks.delete(corrId);
+        finish({ error: 'The daemon did not confirm this message; it may still have been queued.' });
+      };
+      let timer = window.setTimeout(check, PROMPT_ACK_TIMEOUT_MS);
+      pendingAcks.set(corrId, (result) => {
+        window.clearTimeout(timer);
+        finish(result);
+      });
+      client.send(command);
+    }),
+    setQuickSendDefault: (key) => new Promise<AckResult>((resolve) => {
+      const corrId = nextCorr();
+      pendingAcks.set(corrId, resolve);
+      client.send({ t: 'set_quick_send_default', target: key, corrId });
+    }),
+    showToast: (text) => set({ toast: { id: Date.now(), text } }),
+    dismissToast: (id) => set((st) => (st.toast?.id === id ? { toast: null } : st)),
     runNotificationUiAction: (action, hostId) => {
       if (action === OPEN_ADAPTERS_ACTION) {
         // Scoped to the host that raised it: that daemon owns the profile

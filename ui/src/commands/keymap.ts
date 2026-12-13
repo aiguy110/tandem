@@ -21,6 +21,8 @@ export const DEFAULT_BINDINGS: Record<string, Binding> = {
   'agent.spawn.sibling': 'shift+c',
   'agent.resume': 'shift+r',
   'palette.open': 'mod+k',
+  // A modifier chord, so it works while typing in a prompt.
+  'quick.send': 'mod+shift+s',
   'nav.goToAgent': 'g a',
   'nav.next': 'j',
   'nav.prev': 'k',
