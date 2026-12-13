@@ -263,7 +263,7 @@ archiving discards unfinished inbox work. Direct session messages retain their e
 delivery modes.
 
 **Quick send.** The user can queue a message for any registered paddler without
-opening a session: `mod+shift+s`, the ConductorBar's "⚡ Send" button, or the
+opening a session: `mod+shift+s`, the ConductorBar's send (paper plane) button, or the
 "Quick send to a paddler…" palette command opens a composer. The text is committed to
 the paddler's inbox as a `quick_send` item, keyed by a browser-generated ID so a resend
 is idempotent, and acknowledged as `queued`. When the inbox reaches it, it is delivered
