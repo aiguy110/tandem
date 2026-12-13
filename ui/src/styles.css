@@ -1214,24 +1214,34 @@ body.dock-resizing .app { transition: none; }
   font-variant-numeric: tabular-nums; flex: 0 0 auto;
 }
 .usage-meter-own-row { flex: 1 1 100%; width: auto; margin-left: 0; }
-.usage-meter-fill { position: absolute; inset: 0 auto 0 0; background: var(--agent); }
-.usage-meter-fill-warn { background: var(--warn); }
-/* Context markers: thin ticks under the label, centred on their token count. */
+.usage-meter { --meter-fill: var(--agent); }
+.usage-meter:has(.usage-meter-fill-warn) { --meter-fill: var(--warn); }
+.usage-meter-fill { position: absolute; inset: 0 auto 0 0; background: var(--meter-fill); }
+/* Context markers: 1px notches at the top and bottom edges, centred on their
+   token count, leaving the label's band clear. */
 .usage-meter-mark {
-  position: absolute; top: 0; bottom: 0; width: 0; margin-left: -1px;
-  border-left: 2px solid var(--text-faint); pointer-events: none;
+  --mark: var(--text-faint);
+  position: absolute; top: 0; bottom: 0; width: 1px; pointer-events: none; opacity: .7;
+  background: linear-gradient(var(--mark) 0 5px, transparent 5px calc(100% - 5px), var(--mark) calc(100% - 5px));
 }
-.usage-meter-mark-soft_breakpoint { border-left: 1px dashed var(--warn); margin-left: 0; }
-.usage-meter-mark-self_compact_min { top: 60%; border-left-color: var(--text-dim); }
-.usage-meter-mark-compaction_speculation { border-left-color: var(--warn); }
-.usage-meter-mark-auto_compact { border-left-color: var(--err); }
+.usage-meter-mark-soft_breakpoint { --mark: var(--warn); opacity: .55; }
+.usage-meter-mark-self_compact_min { background: linear-gradient(transparent calc(100% - 5px), var(--mark) calc(100% - 5px)); }
+.usage-meter-mark-compaction_speculation { --mark: var(--warn); }
+.usage-meter-mark-auto_compact { --mark: var(--err); }
 .usage-meter-cost-notional { text-decoration: line-through; opacity: .75; }
 .usage-meter-label {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   white-space: nowrap; pointer-events: none;
 }
-.usage-meter-label-empty { color: var(--text); }
-.usage-meter-label-filled { color: var(--surface); }
+/* A halo in the track colour behind each label keeps it readable over marks. */
+.usage-meter-label-empty {
+  color: var(--text);
+  text-shadow: -1px 0 var(--surface-2), 1px 0 var(--surface-2), 0 -1px var(--surface-2), 0 1px var(--surface-2);
+}
+.usage-meter-label-filled {
+  color: var(--surface);
+  text-shadow: -1px 0 var(--meter-fill), 1px 0 var(--meter-fill), 0 -1px var(--meter-fill), 0 1px var(--meter-fill);
+}
 
 /* ---- approvals rail ---- */
 .appr {
