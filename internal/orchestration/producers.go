@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/session"
@@ -23,6 +24,10 @@ func (s *Service) Watch(sess *session.Session) {
 	sess.SetPromptNoteSource(s.promptNotes)
 	var mu sync.Mutex
 	last := sess.Status()
+	// limitID is the rate-limit incident already seen. Seeding it with the
+	// incident the session restored keeps later transitions of an incident
+	// detected before a restart from publishing again.
+	limitID := latestRateLimitID(sess)
 	unsubEvent := sess.OnEvent(func(le eventlog.LoggedEvent) {
 		switch le.Event.Kind {
 		case "status":
@@ -53,6 +58,35 @@ func (s *Service) Watch(sess *session.Session) {
 				ev.Text += " " + payload.Title
 				return ev, true
 			}})
+		case "rate_limit":
+			var payload struct {
+				ID, Harness, State string
+				ResetAt            int64
+				Enabled            bool
+			}
+			// Detection logs a pending state with a new incident ID; toggling
+			// auto-continue, the reset firing and a manual prompt log later
+			// states of the same incident.
+			if json.Unmarshal(le.Event.Payload, &payload) != nil || payload.ID == "" || payload.State != "pending" {
+				return
+			}
+			mu.Lock()
+			seen := payload.ID == limitID
+			limitID = payload.ID
+			mu.Unlock()
+			if seen {
+				return
+			}
+			resetAt := ""
+			if payload.ResetAt > 0 {
+				resetAt = time.UnixMilli(payload.ResetAt).UTC().Format(time.RFC3339)
+			}
+			extra := map[string]string{"harness": payload.Harness, "resetAt": resetAt, "autoContinue": strconv.FormatBool(payload.Enabled)}
+			s.enqueue(publication{build: func() (Event, bool) {
+				ev := s.sessionEvent(sess, KindRateLimited, sess.ID+":ratelimit:"+payload.ID, extra, s.currentChain(sess.ID))
+				ev.Text += " " + payload.Harness
+				return ev, true
+			}})
 		}
 	})
 	// Turn-end callbacks run on the prompt-queue goroutine: only enqueue.
@@ -74,6 +108,52 @@ func (s *Service) Watch(sess *session.Session) {
 		unsubTurn()
 		s.forgetSession(sess.ID)
 	}()
+}
+
+// latestRateLimitID is the incident ID of the session's last logged
+// rate_limit event, "" for none.
+func latestRateLimitID(sess *session.Session) string {
+	logged, ok, err := sess.Log.LatestOfKind("rate_limit")
+	if err != nil || !ok {
+		return ""
+	}
+	var payload struct{ ID string }
+	_ = json.Unmarshal(logged.Event.Payload, &payload)
+	return payload.ID
+}
+
+// Proposal kinds, the proposal field of proposal_decided.
+const (
+	ProposalPaddler = "paddler"
+	ProposalTrigger = "trigger"
+)
+
+// ProposalDecision is the user's recorded decision on a paddler or trigger
+// proposal.
+type ProposalDecision struct {
+	Proposal string // ProposalPaddler or ProposalTrigger
+	ID       string
+	// Name is the paddler slug or the trigger name.
+	Name            string
+	Approved        bool
+	ProposerSession string
+	// ProposerPaddler is the proposer session's paddler, "" for none.
+	ProposerPaddler string
+}
+
+// PublishProposalDecision publishes proposal_decided. Call it only once the
+// decision is recorded.
+func (s *Service) PublishProposalDecision(d ProposalDecision) {
+	outcome := "denied"
+	if d.Approved {
+		outcome = "approved"
+	}
+	ev := Event{Kind: KindProposalDecided, ID: "proposal:" + d.ID, At: s.now(),
+		Fields: map[string]string{"proposal": d.Proposal, "proposalId": d.ID, "name": d.Name, "outcome": outcome,
+			"proposerSession": d.ProposerSession, "proposerPaddler": d.ProposerPaddler},
+		Text:  d.Name + " " + outcome,
+		Scope: Scope{SessionID: d.ProposerSession, Paddler: d.ProposerPaddler}}
+	s.enqueue(publication{build: func() (Event, bool) { return ev, true }})
 }
 
 // sessionEvent builds a session event with its common fields.

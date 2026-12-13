@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -111,10 +112,17 @@ func (s *Service) Resolve(ctx context.Context, id string, approve bool, paddlerM
 	if p.Status != "pending" {
 		return errors.New("paddler proposal has already been resolved")
 	}
+	// The proposer's paddler as it was when it proposed: approving a promote
+	// proposal makes the session the new paddler's.
+	decision := orchestration.ProposalDecision{Proposal: orchestration.ProposalPaddler, ID: p.ID, Name: p.Slug, Approved: approve, ProposerSession: p.ProposerSession}
+	if ident := s.opts.Sessions.SessionPaddler(p.ProposerSession); ident != nil {
+		decision.ProposerPaddler = ident.Slug
+	}
 	if !approve {
 		if _, err := s.opts.Store.ResolvePaddlerProposal(id, "denied", p.PaddlerMd, p.MemoryMd); err != nil {
 			return err
 		}
+		s.proposalDecided(decision)
 		return s.audit(p.Slug, "user", "deny", p.ID)
 	}
 	if p.Promote {
@@ -141,6 +149,7 @@ func (s *Service) Resolve(ctx context.Context, id string, approve bool, paddlerM
 	if err := s.opts.Store.ApprovePaddlerProposal(*p, h.dir); err != nil {
 		return err
 	}
+	s.proposalDecided(decision)
 	if p.Promote && s.opts.Sessions.Get(p.ProposerSession) == nil {
 		// A browser close can remove the session from the registry before
 		// CloseSession marks the record. Clear any pointer to that session.
@@ -148,6 +157,12 @@ func (s *Service) Resolve(ctx context.Context, id string, approve bool, paddlerM
 	}
 	slog.Info("paddler proposal approved", "paddler", p.Slug, "proposal_id", p.ID, "session_id", p.ProposerSession, "promote", p.Promote)
 	return s.applyWake(p.Slug, p.PaddlerMd)
+}
+
+func (s *Service) proposalDecided(d orchestration.ProposalDecision) {
+	if s.opts.ProposalDecided != nil {
+		s.opts.ProposalDecided(d)
+	}
 }
 
 const promotePrompt = `The user asked to make this session a standing Tandem paddler. Read the tandem skill (~/.agents/skills/tandem) first if you have not. Draft a role that can continue this work in fresh sessions. Use the tandem-paddlers MCP tool paddlers_propose with promote: true, a short stable slug, complete paddlerMd text (YAML frontmatter enclosed in --- lines followed by the charter), and memoryMd containing only durable context and what future sessions need to know. If the role should wake on a schedule or on events, declare them in the frontmatter's wake: block; they go live on approval. Omit home to keep it in home-base, or pass an absolute repository path for a project-specific role. The human reviews the draft in the approvals rail; when they ask for changes, call paddlers_propose again with the returned proposalId instead of asking them to edit it. Do not write the files directly or request approval with other tools.`

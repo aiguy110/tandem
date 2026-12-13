@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/workspace"
 )
 
 func TestTriggerDebounceCoalescesAndSurvivesRestart(t *testing.T) {
@@ -432,5 +435,130 @@ func TestResolveTriggerApprovesEditedSpec(t *testing.T) {
 	}
 	if err := h.svc.ResolveTrigger(context.Background(), id, false, nil); err == nil {
 		t.Fatal("resolved an already approved trigger")
+	}
+}
+
+// queued builds the publications waiting for the service goroutine and
+// returns the events of kind.
+func (h *harness) queued(kind string) []Event {
+	h.svc.mu.Lock()
+	pending := append([]publication(nil), h.svc.queue...)
+	h.svc.mu.Unlock()
+	var out []Event
+	for _, p := range pending {
+		if ev, ok := p.build(); ok && ev.Kind == kind {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func TestTriggerProposalDecisionsReachTheProposer(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	h.session("primary", "visa")
+	propose := func(name string) string {
+		out, err := h.svc.tool("triggers_propose", toolRequest{SessionID: "primary", Name: name, Match: json.RawMessage(`{"kind":"turn_ended"}`), Action: json.RawMessage(`{"type":"wake_paddler","slug":"visa"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(map[string]any)["triggerId"].(string)
+	}
+	approved, denied := propose("keep"), propose("drop")
+	approvedIntent := h.intent("visa", IntentInject, Match{Kind: KindProposalDecided, Fields: map[string]string{"proposalId": approved}}, 1, 0, time.Hour)
+	deniedIntent := h.intent("visa", IntentInject, Match{Kind: KindProposalDecided, Fields: map[string]string{"proposalId": denied, "outcome": "denied"}}, 1, 0, time.Hour)
+	if err := h.svc.ResolveTrigger(context.Background(), approved, true, &TriggerSpec{Name: "kept", Match: Match{Kind: KindTurnEnded}, Action: TriggerAction{Type: ActionWakePaddler, Slug: "visa"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.ResolveTrigger(context.Background(), denied, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.ResolveTrigger(context.Background(), denied, false, nil); err == nil {
+		t.Fatal("resolved a trigger proposal twice")
+	}
+	events := h.queued(KindProposalDecided)
+	if len(events) != 2 {
+		t.Fatalf("proposal_decided events = %+v", events)
+	}
+	want := []map[string]string{
+		{"proposal": "trigger", "proposalId": approved, "name": "kept", "outcome": "approved", "proposerSession": "primary", "proposerPaddler": "visa"},
+		{"proposal": "trigger", "proposalId": denied, "name": "drop", "outcome": "denied", "proposerSession": "primary", "proposerPaddler": "visa"},
+	}
+	for i, ev := range events {
+		if ev.ID != "proposal:"+want[i]["proposalId"] || ev.Scope != (Scope{SessionID: "primary", Paddler: "visa"}) {
+			t.Fatalf("event %d = %+v", i, ev)
+		}
+		for k, v := range want[i] {
+			if ev.Fields[k] != v {
+				t.Fatalf("event %d field %s = %q, want %q", i, k, ev.Fields[k], v)
+			}
+		}
+	}
+	h.svc.drain()
+	for _, id := range []string{approvedIntent, deniedIntent} {
+		if in := h.intentRow(id); in.Fires != 1 || in.Status != "done" {
+			t.Fatalf("intent %s = %+v", id, in)
+		}
+	}
+	notes, err := h.db.TakeOrchestrationNotes("visa")
+	if err != nil || len(notes) != 2 || !strings.Contains(notes[0].Text, `trigger proposal "kept" (`+approved+`) approved`) {
+		t.Fatalf("notes = %+v err=%v", notes, err)
+	}
+}
+
+func TestRateLimitPublishesOncePerIncident(t *testing.T) {
+	h := newHarness(t)
+	log, err := eventlog.New("limited", h.db, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newFakeAdapter()
+	sess, err := session.New("limited", "limited-name", agentadapter.Spec{Harness: "claude", Workspace: workspace.Workspace{Repo: "/repos/limited"}}, a, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sess.Dispose(context.Background()) })
+	h.sessions.mu.Lock()
+	h.sessions.sessions[sess.ID] = sess
+	h.sessions.mu.Unlock()
+	h.svc.Watch(sess)
+	a.events <- event(map[string]any{"kind": "message_chunk", "text": "You've hit your session limit · resets 3pm (UTC)"})
+	eventually(t, "the rate limit to publish", func() bool { return len(h.queued(KindRateLimited)) == 1 })
+	ev := h.queued(KindRateLimited)[0]
+	logged, ok, err := log.LatestOfKind("rate_limit")
+	if err != nil || !ok {
+		t.Fatalf("rate_limit event: ok=%v err=%v", ok, err)
+	}
+	var state struct {
+		ID      string
+		ResetAt int64
+	}
+	if err := json.Unmarshal(logged.Event.Payload, &state); err != nil {
+		t.Fatal(err)
+	}
+	reset := time.UnixMilli(state.ResetAt).UTC()
+	if ev.ID != "limited:ratelimit:"+state.ID || ev.Fields["harness"] != "claude" || ev.Fields["resetAt"] != reset.Format(time.RFC3339) ||
+		reset.Hour() != 15 || ev.Fields["autoContinue"] != "false" || ev.Fields["sessionId"] != "limited" || ev.Scope.SessionID != "limited" {
+		t.Fatalf("rate_limited = %+v", ev)
+	}
+
+	// Later states of the same incident publish nothing, also to a watch
+	// started after a restart.
+	if err := sess.SetRateLimitAutoContinue(true, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.Watch(sess)
+	if err := sess.SetRateLimitAutoContinue(false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.EnqueuePrompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: "go on"}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the manual prompt to supersede the limit", func() bool {
+		logged, _, _ := log.LatestOfKind("rate_limit")
+		return strings.Contains(string(logged.Event.Payload), `"superseded"`)
+	})
+	if got := h.queued(KindRateLimited); len(got) != 1 {
+		t.Fatalf("rate_limited events = %+v", got)
 	}
 }

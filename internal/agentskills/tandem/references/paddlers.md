@@ -24,6 +24,9 @@ user's approvals rail. You cannot approve it.
   the user approves or denies it. When the user asks for changes, do this rather
   than asking them to edit the draft in the card.
 
+To hear the decision, `intent_create` on `proposal_decided` with
+`fields: {proposalId: "<id>"}`; it fires once the user approves or denies.
+
 Do not write the files yourself, and do not ask for approval through other tools.
 
 ## paddler.md
@@ -109,6 +112,8 @@ inside Tandem". For changes outside Tandem (Jira, GitHub, CI), see
 | `script_reported` | `repo`, `script`, `outcome`, `wake` |
 | `timer_fired` | `paddler`, `timerId` |
 | `collection_changed` | `paddler`, `collection`, `docId`, `op` (`created`, `updated`, `deleted`) |
+| `proposal_decided` | `proposal` (`paddler`, `trigger`), `proposalId`, `name`, `outcome` (`approved`, `denied`), `proposerSession`, `proposerPaddler` |
+| `rate_limited` | `sessionId`, `sessionName`, `repo`, `paddler`, `harness`, `resetAt` (RFC 3339 UTC or empty), `autoContinue` (`true`, `false`) |
 
 `fields` match exactly. `keywords` is a list of groups: any group matches when
 all of its terms appear as whole words. `scope` is `own` (the default for an

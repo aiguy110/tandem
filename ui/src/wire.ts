@@ -895,7 +895,7 @@ export interface PaddlerCreateInput {
 }
 
 // Proactive orchestration (docs/orchestration.md, "Step 3 design"). Local host only.
-export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired' | 'collection_changed';
+export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired' | 'collection_changed' | 'proposal_decided' | 'rate_limited';
 
 export interface OrchMatch {
   kind: OrchEventKind;

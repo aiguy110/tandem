@@ -431,9 +431,9 @@ and the MCP tools every paddler has.
   their transcripts.
 - **Audit.** Every message the broker sends is in the message log, its reasoning is in its
   session transcripts, and charter and memory edits are git commits in its home.
-- **Quota.** Tandem detects per-session rate limits and can auto-continue a session after
-  the reset (`internal/session/rate_limit.go`). Holding or queuing work across an account
-  is a broker recipe, not daemon logic.
+- **Quota.** Tandem detects per-session rate limits, publishes `rate_limited`, and can
+  auto-continue a session after the reset (`internal/session/rate_limit.go`). Holding or
+  queuing work across an account is a broker recipe, not daemon logic.
 
 ## Stale session and worktree cleanup
 
@@ -489,6 +489,14 @@ publishing the same event twice is a no-op.
 | `script_reported` | run ID | `repo`, `script`, `outcome`, `wake` | script name, report context (first 4 KiB) |
 | `timer_fired` | timer ID | `paddler`, `timerId` | timer note |
 | `collection_changed` | `col:<paddler>:<collection>:<doc>:<revision>:<ms>:<op>` | `paddler`, `collection`, `docId`, `op` | collection name, document ID |
+| `proposal_decided` | `proposal:<proposalId>` | `proposal` (`paddler` or `trigger`), `proposalId`, `name`, `outcome` (`approved` or `denied`), `proposerSession`, `proposerPaddler` | paddler slug or trigger name, outcome |
+| `rate_limited` | `<session>:ratelimit:<limitId>` | session fields, plus `harness`, `resetAt` (RFC 3339 UTC, empty if unknown), `autoContinue` | session name, harness |
+
+`proposal_decided` is published once the user's approval or denial of a paddler or
+trigger proposal is recorded; it is about the proposing session and its paddler, so a
+paddler's `own` scope matches its own proposals. `rate_limited` is published once per
+rate-limit incident Tandem detects in a session; turning auto-continue on or off, the
+reset prompt and a manual prompt do not publish it again.
 
 An event is journaled in `orchestration_events` only when some trigger or intent matches
 it, and its deliveries are written in the same transaction. An event nothing matches is
@@ -529,7 +537,7 @@ is a paddler slug or `user`.
   at once with status `proposed`. The proposal appears in the notifications rail. The user
   can review it, edit the spec, and approve or deny it. Statuses are
   `proposed → active ⇄ paused`, plus `escalated`. Denied proposals are deleted. Nothing
-  fires until a human approves.
+  fires until a human approves. Either decision publishes `proposal_decided`.
 - **Debounce.** Uses a trailing window, 30 s by default. Matches inside the window
   coalesce into one fire that lists up to 20 event summaries and a total count. Pending
   fires are durable.

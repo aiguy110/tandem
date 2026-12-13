@@ -539,7 +539,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				h.BroadcastPaddlerSessionClosed(sessionID)
 			}
 		},
-		ApplyWake: func(slug string, w orchestration.Wake) error { return orchService.ApplyWake(slug, w) },
+		ApplyWake:       func(slug string, w orchestration.Wake) error { return orchService.ApplyWake(slug, w) },
+		ProposalDecided: func(d orchestration.ProposalDecision) { orchService.PublishProposalDecision(d) },
 	})
 	messagingService.SetPaddlers(paddlerService)
 	paddlerService.MigrateLegacyHomes(ctx)

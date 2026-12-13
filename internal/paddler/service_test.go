@@ -758,3 +758,70 @@ func TestMentionedSessionHoldsItsThreadUnderAnyPolicy(t *testing.T) {
 		t.Fatalf("unknown paddler: %v", err)
 	}
 }
+
+func TestResolvePublishesProposalDecisionToProposerIntents(t *testing.T) {
+	svc, fs := testService(t)
+	createRelease(t, svc, "", "")
+	orch := orchestration.New(orchestration.Options{Store: svc.opts.Store, Sessions: fs})
+	if err := orch.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var decisions []orchestration.ProposalDecision
+	svc.opts.ProposalDecided = func(d orchestration.ProposalDecision) {
+		decisions = append(decisions, d)
+		orch.PublishProposalDecision(d)
+	}
+	proposer, err := fs.open("proposer", agentadapter.Spec{Agent: "claude", Paddler: &agentadapter.PaddlerSpec{Slug: "release", Primary: true}}, newAdapter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{Slug: "nac", PaddlerMd: "---\nname: NAC\n---\nCharter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied, err := svc.Propose(t.Context(), proposer.ID, ProposalRequest{Slug: "ops", PaddlerMd: "---\nname: Ops\n---\nCharter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{approved.ProposalID, denied.ProposalID} {
+		match := fmt.Sprintf(`{"kind":"proposal_decided","fields":{"proposalId":%q},"scope":"own"}`, id)
+		if err := svc.opts.Store.AddOrchestrationIntent(store.OrchIntent{ID: "int-" + id, Slug: "release", Description: "proposal " + id, Match: match, Action: orchestration.IntentInject,
+			MaxFires: 1, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}, 50); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.Resolve(t.Context(), approved.ProposalID, true, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Resolve(t.Context(), denied.ProposalID, false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Resolve(t.Context(), denied.ProposalID, false, nil, nil); err == nil {
+		t.Fatal("resolved a proposal twice")
+	}
+	want := []orchestration.ProposalDecision{
+		{Proposal: orchestration.ProposalPaddler, ID: approved.ProposalID, Name: "nac", Approved: true, ProposerSession: "proposer", ProposerPaddler: "release"},
+		{Proposal: orchestration.ProposalPaddler, ID: denied.ProposalID, Name: "ops", Approved: false, ProposerSession: "proposer", ProposerPaddler: "release"},
+	}
+	if !reflect.DeepEqual(decisions, want) {
+		t.Fatalf("decisions = %+v, want %+v", decisions, want)
+	}
+	var notes []store.OrchNote
+	deadline := time.Now().Add(5 * time.Second)
+	for len(notes) < 2 && time.Now().Before(deadline) {
+		taken, err := svc.opts.Store.TakeOrchestrationNotes("release")
+		if err != nil {
+			t.Fatal(err)
+		}
+		notes = append(notes, taken...)
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := map[string]string{}
+	for _, n := range notes {
+		got[n.IntentID] = n.Text
+	}
+	if len(notes) != 2 || !strings.Contains(got["int-"+approved.ProposalID], `"nac"`) || !strings.Contains(got["int-"+approved.ProposalID], "approved") ||
+		!strings.Contains(got["int-"+denied.ProposalID], "denied") {
+		t.Fatalf("intent notes = %+v", notes)
+	}
+}

@@ -53,6 +53,9 @@ type Options struct {
 	// after a human approves or saves paddler.md (and with an empty policy
 	// on archive), never on files read from disk at startup.
 	ApplyWake func(slug string, w orchestration.Wake) error
+	// ProposalDecided is called once the user's decision on a paddler
+	// proposal is recorded.
+	ProposalDecided func(orchestration.ProposalDecision)
 }
 
 type Service struct {

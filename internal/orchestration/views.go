@@ -180,12 +180,17 @@ func (s *Service) ResolveTrigger(_ context.Context, id string, approve bool, spe
 		return errors.New("no pending trigger proposal with that id")
 	}
 	log := slog.With("trigger_id", id, "trigger", t.Name, "owner", t.Owner)
+	decision := ProposalDecision{Proposal: ProposalTrigger, ID: id, Name: t.Name, Approved: approve, ProposerSession: t.ProposerSession}
+	if t.Owner != OwnerUser {
+		decision.ProposerPaddler = t.Owner
+	}
 	if !approve {
 		if ok, err := s.opts.Store.DeleteOrchestrationTrigger(id, true); err != nil || !ok {
 			return firstErr(err, "the trigger proposal was already resolved")
 		}
 		log.Info("trigger proposal denied")
 		s.changed()
+		s.PublishProposalDecision(decision)
 		return nil
 	}
 	final := TriggerSpec{}
@@ -208,6 +213,8 @@ func (s *Service) ResolveTrigger(_ context.Context, id string, approve bool, spe
 	}
 	log.Info("trigger proposal approved", "edited", spec != nil, "action", final.Action.Type, "event_kind", final.Match.Kind)
 	s.changed()
+	decision.Name = final.Name
+	s.PublishProposalDecision(decision)
 	return nil
 }
 
