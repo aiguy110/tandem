@@ -189,6 +189,10 @@ CREATE TABLE IF NOT EXISTS history_entry_chunks (
         hash    TEXT NOT NULL,
         PRIMARY KEY (entryId, model, chunk)
       ) WITHOUT ROWID;
+-- DeleteUnusedVectors probes chunks by (model, hash) once per vector; without
+-- this index that probe is a full scan, so the sweep goes quadratic and holds
+-- the single SQLite connection for minutes.
+CREATE INDEX IF NOT EXISTS history_entry_chunks_hash ON history_entry_chunks(model, hash);
 CREATE TRIGGER IF NOT EXISTS history_entry_chunks_au AFTER UPDATE OF text, class ON history_entries
       WHEN old.text IS NOT new.text OR old.class IS NOT new.class BEGIN
         DELETE FROM history_entry_chunks WHERE entryId = old.id;

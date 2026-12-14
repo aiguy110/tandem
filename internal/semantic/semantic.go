@@ -174,10 +174,13 @@ func (x *Indexer) Run(ctx context.Context) {
 			continue
 		}
 		if dirty {
-			if removed, err := x.opts.Store.DeleteUnusedVectors(x.opts.Model); err != nil {
-				log.Warn("delete unused vectors failed", "error", err)
-			} else if removed > 0 {
-				log.Info("deleted unused vectors", "count", removed)
+			sweepStart := time.Now()
+			removed, err := x.opts.Store.DeleteUnusedVectors(x.opts.Model)
+			elapsed := time.Since(sweepStart)
+			if err != nil {
+				log.Warn("delete unused vectors failed", "error", err, "elapsed_ms", elapsed.Milliseconds())
+			} else if removed > 0 || elapsed > time.Second {
+				log.Info("deleted unused vectors", "count", removed, "elapsed_ms", elapsed.Milliseconds())
 			}
 			x.reloadLogged(log)
 			lastReload = time.Now()
