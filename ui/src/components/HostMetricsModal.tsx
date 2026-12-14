@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../store';
-import type { HostMetric } from '../wire';
+import type { EmbeddingStatus, HostMetric } from '../wire';
 
 // Sparklines are ~100 units wide; more history points only cost bandwidth.
 const HISTORY_POINTS = 720;
@@ -15,6 +15,33 @@ function Sparkline({ times, values, color }: { times: number[]; values: number[]
   return <svg className="metric-chart" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><polyline points={points} fill="none" stroke={color} strokeWidth="1.4" vectorEffect="non-scaling-stroke" /></svg>;
 }
 
+function duration(seconds: number): string {
+  if (seconds < 60) return `${Math.max(1, Math.round(seconds))}s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+const EMBEDDING_STATE: Record<EmbeddingStatus['state'], string> = { disabled: 'off', idle: 'caught up', indexing: 'indexing', waiting: 'waiting to retry' };
+
+// The semantic-search backfill, which may run on this host's CPU for a while.
+function EmbeddingProgress({ status }: { status: EmbeddingStatus }) {
+  const total = status.total ?? 0;
+  const embedded = status.embedded ?? 0;
+  const done = pct(embedded, total);
+  const facts = [
+    `${embedded.toLocaleString()} / ${total.toLocaleString()} entries`,
+    status.state === 'indexing' && status.entriesPerSecond ? `${status.entriesPerSecond.toFixed(1)} entries/s` : '',
+    status.state === 'indexing' && status.etaSeconds ? `about ${duration(status.etaSeconds)} left` : '',
+    status.provider ? `on ${status.provider}` : '',
+  ].filter(Boolean);
+  return <section className="embedding-progress" aria-label="Semantic search index">
+    <div className="metric-heading"><strong>Semantic search index</strong><span>{EMBEDDING_STATE[status.state]}{total > 0 ? ` · ${done.toFixed(done < 100 ? 1 : 0)}%` : ''}</span></div>
+    <div className="embedding-bar" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={embedded}><div style={{ width: `${done}%` }} /></div>
+    <div className="metric-detail">{facts.join(' · ')}</div>
+    {status.error && <div className="embedding-error">{status.error}{status.retryAt ? ` · retrying at ${new Date(status.retryAt).toLocaleTimeString()}` : ''}</div>}
+  </section>;
+}
+
 const TICK_COUNT = 5;
 function TimeAxis({ start, end }: { start: number; end: number }) {
   const fmt = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -25,9 +52,19 @@ export function HostMetricsModal() {
   const hostId = useStore((s) => s.hostMetricsHostId) ?? 'local';
   const host = useStore((s) => s.hosts.find((item) => item.id === hostId));
   const fetchMetrics = useStore((s) => s.fetchHostMetrics);
+  const fetchEmbeddingStatus = useStore((s) => s.fetchEmbeddingStatus);
   const setModal = useStore((s) => s.setModal);
   const [metrics, setMetrics] = useState<HostMetric[]>([]);
   const [error, setError] = useState('');
+  const [embedding, setEmbedding] = useState<EmbeddingStatus | null>(null);
+  useEffect(() => {
+    // A host without the command (older version) answers with an error ack;
+    // the section then stays hidden.
+    let active = true;
+    const load = () => void fetchEmbeddingStatus(hostId).then((status) => { if (active) setEmbedding(status); }, () => { if (active) setEmbedding(null); });
+    load(); const timer = window.setInterval(load, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [fetchEmbeddingStatus, hostId]);
   useEffect(() => {
     // Load a downsampled 24h history once, then poll only for newer samples:
     // re-fetching the full history every tick is megabytes per poll, which
@@ -66,6 +103,7 @@ export function HostMetricsModal() {
       {error && <div className="modal-err">{error}</div>}
       <div className="host-metrics-grid">{rows.map((row) => <section key={row.name}><div className="metric-heading"><strong>{row.name}</strong><span>{row.value.toFixed(1)}%</span></div><div className="metric-detail">{row.detail}</div><Sparkline times={times} values={row.series} color={row.color} /><TimeAxis start={times[0]} end={times[times.length - 1]} /></section>)}</div>
       {!error && !latest && <div className="host-metrics-empty">Waiting for the first sample…</div>}
+      {embedding && embedding.state !== 'disabled' && <EmbeddingProgress status={embedding} />}
       <div className="foot host-metrics-foot"><span>{metrics.length} samples{latest ? ` · updated ${new Date(latest.ts).toLocaleTimeString()}` : ''}</span><button type="button" onClick={() => setModal('none')}>Close</button></div>
     </div>
   </div>;

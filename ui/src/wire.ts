@@ -539,6 +539,22 @@ export interface SessionSearchHit {
   // Title of the subagent whose transcript matched, when the hit is in a
   // child of the listed session rather than the session itself.
   subagent?: string;
+  // Found by meaning (semantic search) rather than by its words.
+  semantic?: boolean;
+}
+// Progress of a host's semantic-search embedding backfill.
+export interface EmbeddingStatus {
+  // 'disabled' when the host has semantic search off.
+  state: 'disabled' | 'idle' | 'indexing' | 'waiting';
+  model?: string;
+  provider?: string;
+  total?: number;
+  embedded?: number;
+  entriesPerSecond?: number;
+  etaSeconds?: number;
+  error?: string;
+  retryAt?: string;
+  updatedAt?: string;
 }
 export interface SessionSearchResult {
   session: ResumableSession;
@@ -1167,6 +1183,7 @@ export type ClientMsg =
   | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number; hostId?: string; corrId?: string }
   | { t: 'refresh_history'; agent: string; reindex?: boolean; corrId?: string }
   | { t: 'history_status'; agent?: string; corrId?: string }
+  | { t: 'embedding_status'; hostId?: string; corrId?: string }
   | { t: 'resume_session'; externalSessionId: string; source: ResumableSession['source']; agent: string; cwd?: string; hostId?: string; corrId?: string }
   | { t: 'enter_terminal'; sessionId: string; interrupt?: boolean; corrId?: string }
   | { t: 'leave_terminal'; sessionId: string; corrId?: string }
@@ -1233,6 +1250,7 @@ export type ServerMsg =
   | { t: 'agent_catalog'; corrId?: string; catalog: AgentCatalog; hostId?: string }
   | { t: 'hosts'; corrId?: string; hosts: FederationHost[] }
   | { t: 'host_metrics'; corrId?: string; hostId?: string; metrics: HostMetric[]; error?: string }
+  | { t: 'embedding_status'; corrId?: string; status: EmbeddingStatus }
   | { t: 'artifacts'; corrId?: string; hostId?: string; artifacts?: GalleryArtifact[]; error?: string }
   | { t: 'artifact_revisions'; corrId?: string; hostId?: string; artifactId?: string; revisions?: ArtifactRevisionInfo[]; error?: string }
   | { t: 'attention_feed'; corrId?: string; items: AttentionItem[] }

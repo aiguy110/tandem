@@ -107,8 +107,10 @@ type Options struct {
 	ResolveBrowserInstance func(ctx context.Context, sessionID, requestID string, granted bool, savedProfileID string, always bool) error
 	// DismissTakeover clears an agent's browser takeover request without the
 	// human taking the wheel, e.g. when the browser it referred to is gone.
-	DismissTakeover          func(sessionID, reqID string) error
-	History                  HistoryLifecycle
+	DismissTakeover func(sessionID, reqID string) error
+	History         HistoryLifecycle
+	// Semantic is nil when semantic history search is disabled.
+	Semantic                 SemanticIndex
 	HostMetrics              HostMetrics
 	Automation               AutomationStore
 	Notifications            *notifications.Center
@@ -190,7 +192,7 @@ type Federation interface {
 // Inference is the part of inference.Router that answers remote requests.
 type Inference interface {
 	SharedModels(origin string) []inference.Model
-	ServeEmbed(ctx context.Context, origin, model string, texts []string) ([][]float32, error)
+	ServeEmbed(ctx context.Context, origin, model string, texts []string) ([][]float32, string, error)
 }
 
 type FederationEvents interface {
@@ -1237,7 +1239,7 @@ func (c *connection) handleInference(m clientMessage) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	vectors, err := svc.ServeEmbed(ctx, m.FederationOrigin, m.Model, m.Texts)
+	vectors, provider, err := svc.ServeEmbed(ctx, m.FederationOrigin, m.Model, m.Texts)
 	if err != nil {
 		reply(map[string]any{"model": m.Model, "error": err.Error()})
 		return
@@ -1246,7 +1248,7 @@ func (c *connection) handleInference(m clientMessage) {
 	for i, v := range vectors {
 		encoded[i] = inference.EncodeVector(v)
 	}
-	reply(map[string]any{"model": m.Model, "vectors": encoded})
+	reply(map[string]any{"model": m.Model, "vectors": encoded, "provider": provider})
 }
 
 // handleArtifacts serves the artifacts gallery (the latest revision of every
@@ -1798,6 +1800,13 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		c.send(withCorr(map[string]any{"t": "history_refresh", "agent": m.Agent, "reindex": m.Reindex, "scheduled": scheduled}, m.CorrID))
+	case "embedding_status":
+		if c.server.opts.Semantic == nil {
+			c.send(withCorr(embeddingStatusEnvelope(nil), m.CorrID))
+			return
+		}
+		status := c.server.opts.Semantic.Status()
+		c.send(withCorr(embeddingStatusEnvelope(&status), m.CorrID))
 	case "history_status":
 		if c.server.opts.History == nil {
 			c.send(withCorr(map[string]any{"t": "history_status", "agents": []any{}}, m.CorrID))
@@ -2682,7 +2691,7 @@ func (c *connection) handle(m clientMessage) {
 // idempotent snapshots, so reordering them is harmless.
 var asyncForwards = map[string]bool{
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
-	"list_sessions": true, "search_sessions": true, "history_status": true,
+	"list_sessions": true, "search_sessions": true, "history_status": true, "embedding_status": true,
 	"get_messaging_state": true, "list_agent_links": true, "new_repo_session_targets": true,
 	"list_system_notifications": true,
 	"list_attention":            true,

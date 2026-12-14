@@ -317,12 +317,16 @@ type Settings struct {
 // (docs/inference.md).
 type InferenceSettings struct {
 	Embeddings []EmbeddingProvider `yaml:"embeddings,omitempty"`
+	// SemanticSearch, when false, turns off the session-search embedding
+	// index and the builtin CPU embedder. TANDEM_SEMANTIC_SEARCH overrides it.
+	SemanticSearch *bool `yaml:"semanticSearch,omitempty"`
 }
 
 // EmbeddingProvider is one OpenAI-compatible embeddings endpoint. Model is the
 // fleet-wide model ID callers ask for; EndpointModel, when set, is the name
 // sent to the endpoint instead. ShareWith lists the hosts (host-ID globs, "*",
 // or "ancestors") that may use it over federation; empty keeps it local.
+// Several providers may declare one model; they are tried in order.
 type EmbeddingProvider struct {
 	Model         string   `yaml:"model" json:"model"`
 	Endpoint      string   `yaml:"endpoint" json:"endpoint"`
@@ -333,21 +337,26 @@ type EmbeddingProvider struct {
 
 // InferenceConfig is the resolved inference block.
 type InferenceConfig struct {
-	Embeddings []EmbeddingProvider `json:"embeddings,omitempty"`
+	Embeddings     []EmbeddingProvider `json:"embeddings,omitempty"`
+	SemanticSearch bool                `json:"semanticSearch"`
 }
 
-func resolveInference(s InferenceSettings) (InferenceConfig, error) {
-	seen := map[string]bool{}
-	out := InferenceConfig{}
+func resolveInference(env map[string]string, s InferenceSettings) (InferenceConfig, error) {
+	out := InferenceConfig{SemanticSearch: s.SemanticSearch == nil || *s.SemanticSearch}
+	switch raw := strings.TrimSpace(env["TANDEM_SEMANTIC_SEARCH"]); {
+	case raw == "":
+	case strings.EqualFold(raw, "off") || raw == "0" || strings.EqualFold(raw, "false"):
+		out.SemanticSearch = false
+	case strings.EqualFold(raw, "on") || raw == "1" || strings.EqualFold(raw, "true"):
+		out.SemanticSearch = true
+	default:
+		return InferenceConfig{}, fmt.Errorf("TANDEM_SEMANTIC_SEARCH must be on or off, got %q", raw)
+	}
 	for i, p := range s.Embeddings {
 		p.Model, p.Endpoint, p.EndpointModel = strings.TrimSpace(p.Model), strings.TrimSpace(p.Endpoint), strings.TrimSpace(p.EndpointModel)
 		if p.Model == "" {
 			return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: model is required", i)
 		}
-		if seen[p.Model] {
-			return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: model %q is declared twice", i, p.Model)
-		}
-		seen[p.Model] = true
 		if u, err := url.Parse(p.Endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: endpoint must be an absolute HTTP(S) URL: %q", i, p.Endpoint)
 		}
@@ -800,7 +809,7 @@ func LoadWithOptions(o Options) (Config, error) {
 		return Config{}, err
 	}
 
-	inference, err := resolveInference(settings.Inference)
+	inference, err := resolveInference(env, settings.Inference)
 	if err != nil {
 		return Config{}, err
 	}

@@ -40,7 +40,11 @@ Each daemon has one `inference.Router`:
 2. Otherwise it asks connected hosts which models they share with it
    (`list_inference_models`, cached for a minute) and sends the batch to the
    nearest host (fewest hops) offering exactly `model` (`inference_embed`).
-3. With no provider anywhere, it fails with `ErrModelUnavailable`.
+3. Otherwise it uses this host's builtin CPU provider for `model`, if any.
+4. With no provider anywhere, it fails with `ErrModelUnavailable`.
+
+A provider that fails is skipped for 30 seconds, so a GPU box going offline
+falls through to the next choice instead of stalling every batch.
 
 Remote requests travel as ordinary federation commands, so they reuse the
 tunnel's routing through intermediate hosts, origin attribution, and
@@ -63,6 +67,33 @@ parent's model needs that grant.
 - Vectors cross the tunnel as base64 little-endian float32, one string per
   input, in input order.
 - Remote calls time out after 2 minutes.
+
+## Builtin CPU embedder
+
+When semantic search is on, each daemon registers a builtin provider for
+`embeddinggemma-300m`: EmbeddingGemma 300M in fp32, run by a Bun sidecar
+(`runtime/embedder`) that starts on first use. The model is downloaded once
+under `$TANDEM_HOME`. It is the last resort: a configured endpoint or a shared
+host is always tried first. The builtin provider is never shared with other
+hosts.
+
+## Semantic session search
+
+Each host embeds its own history index; vectors never move between hosts.
+A background indexer splits each history entry's prose into chunks (at most
+8 per entry), embeds them in batches through the router, and stores the
+vectors content-addressed by model and chunk text, so re-importing a
+transcript reuses existing vectors. `search_sessions` then fuses full-text and
+semantic hits with reciprocal-rank fusion; the Resume palette marks hits found
+only by meaning with "similar meaning". If the query cannot be embedded within
+3 seconds, search returns full-text results alone.
+
+The first backfill on a CPU-only host can take a while. Its progress (entries
+embedded out of total, rate, ETA, provider, and the last error) is shown in
+the host's utilization modal, polled with `embedding_status`.
+
+`settings.inference.semanticSearch: false` or `TANDEM_SEMANTIC_SEARCH=off`
+turns the indexer and the builtin embedder off. It is on by default.
 
 ## Privacy
 

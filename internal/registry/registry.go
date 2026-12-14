@@ -110,6 +110,9 @@ type Registry struct {
 	// see SetMessaging.
 	messagingMu sync.RWMutex
 	messaging   MessagingHooks
+	// semantic adds meaning-based hits to SearchSessions; see SetSemantic.
+	// Guarded by messagingMu.
+	semantic SemanticSearcher
 	// closeHooks run after a session is closed by a user; see OnSessionClosed.
 	// Guarded by messagingMu.
 	closeHooks []func(sessionID string)
@@ -263,6 +266,19 @@ type MessagingHooks interface {
 	SessionClosed(sessionID string)
 }
 
+// SemanticSearcher finds history entries similar in meaning to a query, best
+// first.
+type SemanticSearcher interface {
+	Search(ctx context.Context, query string, limit int) ([]store.HistorySearchHit, error)
+}
+
+// SetSemantic installs the semantic history search fused into SearchSessions.
+func (r *Registry) SetSemantic(s SemanticSearcher) {
+	r.messagingMu.Lock()
+	r.semantic = s
+	r.messagingMu.Unlock()
+}
+
 // SetMessaging installs the agent-messaging hooks. Call it before restoring
 // agents so every session is watched.
 func (r *Registry) SetMessaging(m MessagingHooks) {
@@ -371,6 +387,8 @@ type SessionSearchHit struct {
 	// Subagent titles the subagent whose transcript matched when the hit
 	// is in a child of the listed session rather than in the session itself.
 	Subagent string `json:"subagent,omitempty"`
+	// Semantic marks a hit found by meaning; its excerpt has no highlights.
+	Semantic bool `json:"semantic,omitempty"`
 }
 
 type SessionSearchResult struct {
@@ -2132,9 +2150,22 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 	} else if maxHitsPerSession > 5 {
 		maxHitsPerSession = 5
 	}
-	raw, err := r.store.SearchHistory(query, min(limit*maxHitsPerSession*2, 100))
+	rawLimit := min(limit*maxHitsPerSession*2, 100)
+	raw, err := r.store.SearchHistory(query, rawLimit)
 	if err != nil {
 		return nil, err
+	}
+	r.messagingMu.RLock()
+	semantic := r.semantic
+	r.messagingMu.RUnlock()
+	if semantic != nil {
+		similar, err := semantic.Search(ctx, query, rawLimit)
+		if err != nil {
+			// Full-text results stand alone when the embedder is slow or down.
+			slog.Warn("semantic history search failed", "error", err)
+		} else {
+			raw = fuseHits(raw, similar, rawLimit)
+		}
 	}
 	if len(raw) == 0 {
 		return []SessionSearchResult{}, nil
@@ -2220,6 +2251,7 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 		group.Hits = append(group.Hits, SessionSearchHit{
 			EntryID: hit.ExternalID, Role: hit.Role, Kind: hit.Kind, Timestamp: timestamp,
 			Match: hit.Match, Before: hit.Before, After: hit.After, Subagent: subagent,
+			Semantic: hit.Semantic,
 		})
 		if hit.Score < group.Score {
 			group.Score = hit.Score
@@ -2230,6 +2262,45 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 		results = append(results, *grouped[groupKey])
 	}
 	return results, nil
+}
+
+// rrfK is the reciprocal-rank-fusion constant; 60 is the customary value.
+const rrfK = 60
+
+// fuseHits merges full-text and semantic hit lists by reciprocal rank
+// fusion. An entry found by both keeps its highlighted full-text hit. Score
+// becomes the negated fused score so lower stays better.
+func fuseHits(text, similar []store.HistorySearchHit, limit int) []store.HistorySearchHit {
+	if len(similar) == 0 {
+		return text
+	}
+	scores := make(map[int64]float64, len(text)+len(similar))
+	hits := make(map[int64]store.HistorySearchHit, len(text)+len(similar))
+	for rank, hit := range text {
+		scores[hit.EntryID] += 1 / float64(rrfK+rank+1)
+		hits[hit.EntryID] = hit
+	}
+	for rank, hit := range similar {
+		scores[hit.EntryID] += 1 / float64(rrfK+rank+1)
+		if _, found := hits[hit.EntryID]; !found {
+			hits[hit.EntryID] = hit
+		}
+	}
+	fused := make([]store.HistorySearchHit, 0, len(hits))
+	for id, hit := range hits {
+		hit.Score = -scores[id]
+		fused = append(fused, hit)
+	}
+	sort.SliceStable(fused, func(i, j int) bool {
+		if fused[i].Score != fused[j].Score {
+			return fused[i].Score < fused[j].Score
+		}
+		return fused[i].EntryID > fused[j].EntryID
+	})
+	if len(fused) > limit {
+		fused = fused[:limit]
+	}
+	return fused
 }
 
 // attributeRepo fills in a session's source repository from its working

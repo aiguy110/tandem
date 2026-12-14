@@ -56,6 +56,9 @@ var transformersPin = pin{spec: "@huggingface/transformers@4.3.2", dist: filepat
 // SluggerScript is the sidecar entry point relative to RuntimeRoot.
 var SluggerScript = filepath.Join("slugger", "server.ts")
 
+// EmbedderScript is the embeddings sidecar entry point relative to RuntimeRoot.
+var EmbedderScript = filepath.Join("embedder", "server.ts")
+
 // installMu serializes all installs into the shared RuntimeRoot node_modules;
 // concurrent installs into the same node_modules can corrupt it.
 var installMu installLock
@@ -975,6 +978,16 @@ func stageFile(path string, contents []byte, mode os.FileMode) error {
 // EnsureSlugger provisions Bun, transformers.js and the embedded session-title
 // sidecar script, returning the bun executable and the script's path.
 func EnsureSlugger(ctx context.Context, cfg config.Config, log io.Writer) (bun, script string, err error) {
+	return ensureTransformersSidecar(ctx, cfg, log, SluggerScript, tandem.RuntimeSluggerServer)
+}
+
+// EnsureEmbedder provisions Bun, transformers.js and the embedded embeddings
+// sidecar script, returning the bun executable and the script's path.
+func EnsureEmbedder(ctx context.Context, cfg config.Config, log io.Writer) (bun, script string, err error) {
+	return ensureTransformersSidecar(ctx, cfg, log, EmbedderScript, tandem.RuntimeEmbedderServer)
+}
+
+func ensureTransformersSidecar(ctx context.Context, cfg config.Config, log io.Writer, rel string, source []byte) (bun, script string, err error) {
 	installMu.Lock()
 	defer installMu.Unlock()
 	bun, err = resolveBun(ctx, cfg, log)
@@ -992,9 +1005,9 @@ func EnsureSlugger(ctx context.Context, cfg config.Config, log io.Writer) (bun, 
 			return "", "", fmt.Errorf("provision transformers.js: install completed without required module")
 		}
 	}
-	script = filepath.Join(cfg.RuntimeRoot, SluggerScript)
-	if err := stageFile(script, tandem.RuntimeSluggerServer, 0o644); err != nil {
-		return "", "", fmt.Errorf("stage slugger: %w", err)
+	script = filepath.Join(cfg.RuntimeRoot, rel)
+	if err := stageFile(script, source, 0o644); err != nil {
+		return "", "", fmt.Errorf("stage %s: %w", rel, err)
 	}
 	return bun, script, nil
 }

@@ -192,7 +192,13 @@ otherwise. The response also reports each adapter's enumeration support.
 index. Its correlated `session_search` response groups up to `maxHitsPerSession` excerpts
 under each resumable session, including structured highlight ranges and adjacent-entry
 context. User input is tokenized server-side and is never passed through as raw FTS
-`MATCH` syntax.
+`MATCH` syntax. When semantic search is on (see [`inference.md`](inference.md)), entries
+matched by meaning are fused in with `semantic: true` on the hit.
+
+`embedding_status {hostId?}` returns `{t:"embedding_status", status}` with the semantic
+indexer's progress: `state` (`idle`, `indexing`, `waiting`, or `disabled`), `model`,
+`provider`, `total`, `embedded`, `entriesPerSecond`, `etaSeconds`, `error`, `retryAt`, and
+`updatedAt`.
 
 `resume_session` focuses an already-live session, restores a closed Tandem session
 (reattaching its worktree when necessary), or imports an external session. `agent` and

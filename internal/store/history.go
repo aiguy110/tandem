@@ -105,9 +105,11 @@ type HistorySearchHit struct {
 	Kind       string
 	Timestamp  *int64
 	Score      float64
-	Match      HistoryExcerpt
-	Before     *HistoryExcerpt
-	After      *HistoryExcerpt
+	// Semantic marks a hit found by meaning rather than by its words.
+	Semantic bool
+	Match    HistoryExcerpt
+	Before   *HistoryExcerpt
+	After    *HistoryExcerpt
 }
 
 // HistorySessions returns normalized sessions for catalog integration without

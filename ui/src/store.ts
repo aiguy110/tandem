@@ -65,6 +65,7 @@ import type {
   McpServerStatus,
   FederationHost,
   HostMetric,
+  EmbeddingStatus,
   GalleryArtifact,
   ArtifactRevisionInfo,
   Profile,
@@ -562,6 +563,7 @@ export interface StoreState {
   // Opens the ACP adapter manager scoped to a host (omitted/local = this host).
   openAdapters: (hostId?: string) => void;
   fetchHostMetrics: (hostId: string, since?: number, maxPoints?: number) => Promise<HostMetric[]>;
+  fetchEmbeddingStatus: (hostId: string) => Promise<EmbeddingStatus>;
   // One host's published artifacts, newest first (the artifacts gallery).
   listArtifacts: (hostId: string) => Promise<GalleryArtifact[]>;
   // One artifact's revisions, newest first, from the host owning the session.
@@ -930,6 +932,7 @@ const pendingAgentDistributions = new Map<string, { resolve: (result: AgentDistr
 const pendingMcpServers = new Map<string, { resolve: (servers: McpServerStatus[]) => void; reject: (error: Error) => void }>();
 const pendingMcpAuth = new Map<string, { resolve: (url: string) => void; reject: (error: Error) => void }>();
 const pendingHostMetrics = new Map<string, { resolve: (metrics: HostMetric[]) => void; reject: (error: Error) => void }>();
+const pendingEmbeddingStatus = new Map<string, { resolve: (status: EmbeddingStatus) => void; reject: (error: Error) => void }>();
 const pendingArtifactRevisions = new Map<string, { resolve: (revisions: ArtifactRevisionInfo[]) => void; reject: (error: Error) => void }>();
 const pendingArtifacts = new Map<string, { resolve: (artifacts: GalleryArtifact[]) => void; reject: (error: Error) => void }>();
 
@@ -1367,6 +1370,14 @@ export const useStore = create<StoreState>((set, get, api) => {
 		}
 		return;
       }
+      case 'embedding_status': {
+        const pending = msg.corrId ? pendingEmbeddingStatus.get(msg.corrId) : undefined;
+        if (pending && msg.corrId) {
+          pendingEmbeddingStatus.delete(msg.corrId);
+          pending.resolve(msg.status);
+        }
+        return;
+      }
       case 'artifact_revisions': {
         const pending = msg.corrId ? pendingArtifactRevisions.get(msg.corrId) : undefined;
         if (pending && msg.corrId) {
@@ -1681,6 +1692,12 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (pagesPending && msg.corrId) {
           pendingBrowserPages.delete(msg.corrId);
           pagesPending.reject(new Error(msg.error ?? 'browser tabs unavailable'));
+          return;
+        }
+        const embeddingPending = msg.corrId ? pendingEmbeddingStatus.get(msg.corrId) : undefined;
+        if (embeddingPending && msg.corrId) {
+          pendingEmbeddingStatus.delete(msg.corrId);
+          embeddingPending.reject(new Error(msg.error ?? 'embedding status unavailable'));
           return;
         }
         // An older host answers unknown cleanup requests with an error ack.
@@ -2434,6 +2451,11 @@ export const useStore = create<StoreState>((set, get, api) => {
       client.send(isLocalHost(hostId)
         ? { t: 'list_host_metrics', sinceSeq: since, limit: 20000, maxPoints, corrId }
         : { t: 'list_host_metrics', hostId, sinceSeq: since, limit: 20000, maxPoints, corrId });
+    }),
+    fetchEmbeddingStatus: (hostId) => new Promise((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingEmbeddingStatus.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'embedding_status', corrId } : { t: 'embedding_status', hostId, corrId });
     }),
     listArtifactRevisions: (sessionId, artifactId) => new Promise((resolve, reject) => {
       const corrId = nextCorr();
