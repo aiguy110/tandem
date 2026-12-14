@@ -158,15 +158,8 @@ func (s *Service) openObligationFrom(sessionID string, peer Address) *store.Agen
 // string to names, matched against the obligation itself rather than the
 // federation view. Nil when none matches.
 func (s *Service) openObligationNamed(sessionID, to string) *store.AgentMsgObligation {
-	kind, hostSel, agentSel, ok := parseRef(to)
+	sel, ok := parsePeerSel(to)
 	if !ok {
-		addr, ok := ParseAddress(to)
-		if !ok {
-			return nil
-		}
-		hostSel, agentSel = addr.Host, addr.Agent
-	}
-	if hostSel == "" || agentSel == "" {
 		return nil
 	}
 	obs, err := s.sessionObligations(sessionID)
@@ -176,20 +169,7 @@ func (s *Service) openObligationNamed(sessionID, to string) *store.AgentMsgOblig
 	}
 	names := s.hostNames()
 	for _, ob := range obs {
-		if !strings.EqualFold(ob.AskerHost, hostSel) && !strings.EqualFold(names[ob.AskerHost], hostSel) {
-			continue
-		}
-		agent, name := ob.AskerAgent, ob.AskerName
-		if ok {
-			slug, isPaddler := paddlerSlug(agent)
-			if isPaddler != (kind == refPaddler) {
-				continue
-			}
-			if isPaddler {
-				agent, name = slug, ""
-			}
-		}
-		if strings.EqualFold(agent, agentSel) || (name != "" && strings.EqualFold(name, agentSel)) {
+		if sel.names(names, Address{Host: ob.AskerHost, Agent: ob.AskerAgent, Name: ob.AskerName}) {
 			return &ob
 		}
 	}

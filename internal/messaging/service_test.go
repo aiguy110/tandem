@@ -662,8 +662,9 @@ func TestCrossHostAskReplyAndSameHostBypassesFederation(t *testing.T) {
 }
 
 // An asker whose host is missing from the answerer's federation view (one-way
-// federation) can't be resolved by reference, but messages_send to it still
-// answers its open ask, by ID-style address and by the canonical reference.
+// federation), and that holds no link there either, can't be resolved by
+// reference, but messages_send to it still answers its open ask, by ID-style
+// address and by the canonical reference.
 func TestAnswerToAskerOnUnlistedHost(t *testing.T) {
 	for _, to := range []string{"hostA~alice", "@session:hostA/alice"} {
 		t.Run(to, func(t *testing.T) {
@@ -680,6 +681,11 @@ func TestAnswerToAskerOnUnlistedHost(t *testing.T) {
 				t.Fatal(err)
 			}
 			eventually(t, "bob to receive", func() bool { return len(bobAd.promptTexts()) == 1 })
+			// A link from alice would resolve her reference (see
+			// TestResolveLinkedPeerOnHiddenHost); the ask alone must suffice.
+			if err := b.svc.DeleteLink("bob", a.addr("alice")); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := b.svc.resolve(ctx, b.svc.opts.Sessions.Get("bob"), "@session:hostA/alice"); err == nil {
 				t.Fatal("hostA should not be resolvable from hostB")
 			}

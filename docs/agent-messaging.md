@@ -65,6 +65,13 @@ session held before a rename (auto-titling renames sessions after references to 
 have been handed out). Directory entries carry these as `formerNames`, so this works
 across federated hosts; a reference that misses a cached remote directory refetches it
 once.
+A reference the directory does not resolve still resolves to an agent holding a link to
+the caller (or to the paddler it speaks for), matched against that link's sender. This
+covers a host absent from this host's federation view: a parent grants its children no
+access by default, so it is hidden from them, yet its agents linked to theirs must be
+answerable. The message then waits in the outbox for that host's pull (see
+[Outbox](#outbox)). When nothing matches, the error lists the agents on the named host
+that hold such a link.
 The older `@name`, `name`, `name@<host>` and `<host>~<agent>` forms are still accepted
 but are not documented to agents or produced in any output.
 
@@ -306,7 +313,9 @@ A paddler's `card` comes from its charter, and its `status` is the primary sessi
 status, `idle` when it has no live primary, or `paused`. `canMessage` reports whether
 the querying agent currently has a non-paused link to that endpoint; paddler pause is
 separate from link pause. The sender host fans out to itself plus every reachable host
-that grants it `message` and caches remote results for 30 s.
+that grants it `message` and caches remote results for 30 s. The calling agent is left
+out of its own directory, including a paddler's thread session, which speaks as its
+paddler: replies reach it at the paddler's reference and thread, not its session's.
 
 ## Kill switch
 

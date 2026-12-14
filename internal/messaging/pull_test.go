@@ -136,6 +136,53 @@ func TestChildResponsesReachParentByPull(t *testing.T) {
 	_ = ask
 }
 
+// A parent grants its children no access by default, so it is absent from a
+// child's federation view and directory. An agent on the parent that is linked
+// both ways with one on the child (as a mention or spawn links them) must
+// still be answerable by the reference the child renders for it in the
+// delivered prompt: the child resolves it from its link and the parent pulls.
+func TestChildMessagesHiddenParentByReferenceOverLink(t *testing.T) {
+	parent, child := startParentChild(t, nil)
+	aliceAd := parent.addSession("alice", "alice")
+	bobAd := child.addSession("bob", "bob")
+	ctx := context.Background()
+	if _, ok := child.svc.remoteHost(parent.fed.SelfID()); ok {
+		t.Fatal("precondition: the child should not be able to see the parent")
+	}
+	if err := parent.svc.SetLink("alice", LinkInput{From: child.addr("bob")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.svc.SetLink("bob", LinkInput{From: parent.addr("alice")}); err != nil {
+		t.Fatal(err)
+	}
+
+	sent, err := parent.svc.Send(ctx, "alice", child.addr("bob").String(), "report back when done", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "bob prompted", func() bool { return len(bobAd.promptTexts()) == 1 })
+	ref := "@session:" + parent.fed.SelfID() + "/alice"
+	if want := `messages_send(to="` + ref + `"`; !strings.Contains(bobAd.promptTexts()[0], want) {
+		t.Fatalf("prompt does not tell bob to answer with %s:\n%s", want, bobAd.promptTexts()[0])
+	}
+	res, err := child.svc.Send(ctx, "bob", ref, "the report", sent.ThreadID)
+	if err != nil || res.Status != StatusPending {
+		t.Fatalf("send to the hidden parent = %+v, %v", res, err)
+	}
+	eventually(t, "alice receives the report by pull", func() bool { return sawText(aliceAd, "the report") })
+	eventually(t, "report acknowledged", func() bool {
+		row, err := child.db.AgentMsgOutbox(res.ID)
+		return err == nil && row != nil && row.Status == "delivered"
+	})
+
+	// An agent there with no link to bob stays unresolvable; the error names
+	// the agents there that bob can reach.
+	_, err = child.svc.Send(ctx, "bob", "@session:"+parent.fed.SelfID()+"/carol", "hello", "")
+	if rejectionCode(err) != ErrInvalid || !strings.Contains(err.Error(), ref) {
+		t.Fatalf("send to an unlinked agent on the hidden parent: %v", err)
+	}
+}
+
 // Responses are held for pull when a push is denied; a send or ask is not,
 // unless the recipient holds a link to the sender (see
 // TestSendOverReverseLinkIsHeldAndPulled).
