@@ -160,6 +160,27 @@ func TestDevelopmentPlaceholderDoesNotPromoteQueryToken(t *testing.T) {
 	}
 }
 
+func TestArtifactRevisionFetchDoesNotRequireAPublishingSession(t *testing.T) {
+	h := New(Options{
+		Token:       "token",
+		AgentExists: func(string) bool { return false },
+		ArtifactContent: func(_ context.Context, publisher, id, revision string) ([]byte, error) {
+			if publisher == "run-one" && id == "art-one" && revision == "rev-one" {
+				return []byte("<p>dashboard</p>"), nil
+			}
+			return nil, errors.New("no such revision")
+		},
+	})
+	path := "/api/agents/run-one/artifacts/art-one/rev-one"
+	if w := request(t, h, http.MethodGet, path, nil, nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated artifact read = %d", w.Code)
+	}
+	w := request(t, h, http.MethodGet, path, nil, map[string]string{"Authorization": "Bearer token"})
+	if w.Code != http.StatusOK || w.Body.String() != "<p>dashboard</p>" || w.Header().Get("Content-Security-Policy") != "sandbox" {
+		t.Fatalf("artifact read = %d %s %v", w.Code, w.Body.String(), w.Header())
+	}
+}
+
 func TestAssetBearerAuthenticationAndRoutes(t *testing.T) {
 	id := strings.Repeat("a", 64)
 	store := &fakeAssets{
