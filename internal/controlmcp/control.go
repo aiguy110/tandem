@@ -177,7 +177,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				s.rpcError(req.ID, -32603, err.Error())
 				return
 			}
-			s.result(req.ID, toolText("The user was notified with a card linking to this session. Do not wait for a reply here: continue any work that does not depend on them, or end your turn. Their next prompt to this session clears all of its cards; calling request_attention again with the same key replaces this card."))
+			s.result(req.ID, toolText("The user was notified with a card linking to this session, and your message is shown in full at the bottom of this session. Do not wait for a reply here: continue any work that does not depend on them, or end your turn. Their next prompt to this session clears all of its cards; calling request_attention again with the same key replaces this card."))
 		case AttentionListTool:
 			var args struct {
 				State    string `json:"state"`
@@ -310,7 +310,7 @@ func attentionDeclaration() map[string]any {
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"key":     map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$", "description": "Optional short slug naming this card, e.g. \"aws-sso\", so separate needs get separate cards. Omit it for a single card per session."},
 			"title":   map[string]any{"type": "string", "maxLength": 80, "description": "What you need, at most 80 characters, e.g. \"AWS SSO token expired\"."},
-			"message": map[string]any{"type": "string", "maxLength": 200, "description": "Optional detail, at most two sentences (200 characters), e.g. which command to run."},
+			"message": map[string]any{"type": "string", "maxLength": 4000, "description": "Optional detail in markdown, at most 4000 characters: the question or the step you need, with enough context to answer it (e.g. who asked, the options). It is shown in full in a panel at the bottom of this session; the card itself shows only its first two sentences (200 characters)."},
 		}, "required": []string{"title"}},
 	}
 }

@@ -88,7 +88,7 @@ func post(s *Service, auth, body string) *httptest.ResponseRecorder {
 
 func TestRaiseShowsCardWithFocusAndDismiss(t *testing.T) {
 	s, center := newService(t)
-	rec := post(s, "Bearer tok", `{"sessionId":"s1","title":"  AWS SSO   expired ","message":"Run aws sso login. Then tell me. Extra sentence."}`)
+	rec := post(s, "Bearer tok", `{"sessionId":"s1","title":"  AWS SSO   expired ","message":"Run aws sso login. Then tell me. Extra sentence.\n\n- keep\n- layout\n"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
@@ -110,9 +110,13 @@ func TestRaiseShowsCardWithFocusAndDismiss(t *testing.T) {
 	}
 	var details struct {
 		Actions []notifications.Action `json:"actions"`
+		Body    string                 `json:"body"`
 	}
 	if err := json.Unmarshal(item.Details, &details); err != nil {
 		t.Fatal(err)
+	}
+	if details.Body != "Run aws sso login. Then tell me. Extra sentence.\n\n- keep\n- layout" {
+		t.Fatalf("feed body = %q", details.Body)
 	}
 	if len(details.Actions) != 2 || details.Actions[0] != n.Actions[0] || details.Actions[1] != n.Actions[1] {
 		t.Fatalf("feed actions = %+v", details.Actions)

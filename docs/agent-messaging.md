@@ -446,8 +446,12 @@ carry on with independent work or end its turn rather than wait. It is not for r
 progress, end-of-turn summaries, or questions the agent can answer itself.
 
 The daemon raises a notification card with severity `attention`, *Open session*
-(`ui:focus-session:<sessionId>`) and *Dismiss*. Titles are cut to 80 characters and
-messages to two sentences and 200 characters. The optional `key` is a short slug
+(`ui:focus-session:<sessionId>`) and *Dismiss*. Titles are cut to 80 characters. The
+card shows the message cut to two sentences and 200 characters; the full message
+(markdown, at most 4000 characters, kept in the item's `details.body`) is rendered in a
+yellow *Attention requested* panel at the bottom of the session's transcript, followed by
+Tandem's note that the user's next message to the session clears the request. The
+optional `key` is a short slug
 (lowercase letters, digits, `-` and `_`, at most 40 characters) naming the card among
 the session's cards: a call with a key that is already up replaces that card, and
 different keys show separate cards. A call without a key has id `attention:<sessionId>`;

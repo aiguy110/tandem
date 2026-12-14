@@ -7,7 +7,10 @@ not wait for the user.
 - Use it when you are blocked on the human and they may not be watching: an
   expired SSO token, a login only they can do, a decision you cannot make.
 - `title`: at most 80 characters, what you need ("AWS SSO token expired").
-  `message`: optional, at most two sentences (which command to run).
+  `message`: optional markdown, at most 4000 characters. Put the actual
+  question in it, with what the user needs to answer it (who asked, the
+  options). The card shows only its first two sentences; the full message
+  is shown in a panel at the bottom of your session.
 - `key`: optional short slug (`aws-sso`, `deploy-approval`; lowercase letters,
   digits, `-`, `_`, at most 40 characters). Calling again with the same key, or
   again without one, replaces that card; different keys show separate cards.

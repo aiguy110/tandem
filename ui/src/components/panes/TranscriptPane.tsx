@@ -4,7 +4,7 @@ import { LOCAL_HOST_ID, isLocalHost, subagentActive, subagentPeer, useStore } fr
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, AuthMethod, ContextMarker, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, AttentionItem, AuthMethod, ContextMarker, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressRef, agentHostLabel, sessionRef, sessionRoute, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
@@ -672,6 +672,11 @@ export function TranscriptPane() {
   const setRateLimitAutoContinue = useStore((s) => s.setRateLimitAutoContinue);
   const forkSession = useStore((s) => s.forkSession);
   const annotations = useStore((s) => (agent ? s.annotations[agent.id] : undefined)) ?? [];
+  const attentionItems = useStore((s) => s.attentionItems);
+  const attentionRequests = useMemo(
+    () => (agent ? attentionItems.filter((item) => item.kind === 'request_attention' && item.subject === agent.id && !item.resolvedAt) : []),
+    [attentionItems, agent?.id],
+  );
   const addAnnotation = useStore((s) => s.addAnnotation);
   const updateAnnotation = useStore((s) => s.updateAnnotation);
   const removeAnnotation = useStore((s) => s.removeAnnotation);
@@ -1121,6 +1126,7 @@ export function TranscriptPane() {
           />
         )}
         {taskList && <TaskList key={agent.id} item={taskList} sessionId={agent.id} />}
+        {attentionRequests.length > 0 && <AttentionPanel sessionId={agent.id} requests={attentionRequests} />}
       </div>
       {audioPlaylist.length > 0 && <GlobalAudioPlayer sessionId={agent.id} />}
       {agent.subagent?.canSendToParent && <SubagentParentBar sessionId={agent.id} canSendText={agent.subagent.canPrompt} />}
@@ -1375,6 +1381,45 @@ function AnnotationTray({
         );
       })}
       </div>}
+    </div>
+  );
+}
+
+// The session's open request_attention items, docked at the bottom of the
+// transcript. The rail card shows only a title and a short summary; this panel
+// shows the agent's full markdown message, then Tandem's note on how the
+// request clears. Collapsible like the annotation tray, expanded by default.
+const attentionPanelExpanded = new Map<string, boolean>();
+
+function AttentionPanel({ sessionId, requests }: { sessionId: string; requests: AttentionItem[] }) {
+  const [expanded, setExpanded] = useState(() => attentionPanelExpanded.get(sessionId) ?? true);
+  const toggle = () => {
+    attentionPanelExpanded.set(sessionId, !expanded);
+    setExpanded(!expanded);
+  };
+  const label = requests.length === 1 ? 'Attention requested' : `Attention requested (${requests.length})`;
+  return (
+    <div className={`attention-panel${expanded ? ' open' : ''}`}>
+      <button type="button" className="attention-panel-header" aria-expanded={expanded} onClick={toggle}>
+        <span className="task-list-chevron" aria-hidden="true">›</span>
+        <span>{label}</span>
+      </button>
+      {expanded && (
+        <div className="attention-panel-body">
+          {requests.map((request) => {
+            const body = (request.details as { body?: string } | undefined)?.body || request.message || '';
+            return (
+              <div className="attention-request" key={request.id}>
+                <div className="attention-request-title">{request.title}</div>
+                {body && <div className="attention-request-body markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }} onClick={handleCodeCopyClick} />}
+              </div>
+            );
+          })}
+          <div className="attention-panel-note">
+            Tandem: your next message to this session (prompt, steer, or aside) clears {requests.length === 1 ? 'this request' : 'these requests'}. Reply below; a queued reply reaches the agent after its current turn.
+          </div>
+        </div>
+      )}
     </div>
   );
 }

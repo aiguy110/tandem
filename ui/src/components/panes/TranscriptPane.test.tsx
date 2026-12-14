@@ -1639,6 +1639,29 @@ describe('TranscriptPane annotations', () => {
     expect(view.getByText('Clarify this.')).toBeTruthy();
   });
 
+  it("shows the session's open attention requests as rendered markdown with the clearing note", () => {
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': agent() },
+      order: ['session-1'],
+      focusedId: 'session-1',
+      attentionItems: [
+        { id: 'attention:session-1:kit', kind: 'request_attention', subject: 'session-1', title: 'OK to add Kit actions?', message: 'Short summary.', severity: 'attention', blocking: true, raisedAt: 1, details: { actions: [], body: 'Paddler **diorama** asks:\n\n- add `exhibit action`' } },
+        { id: 'attention:other', kind: 'request_attention', subject: 'session-2', title: 'Not this session', severity: 'attention', blocking: true, raisedAt: 1 },
+      ],
+    }, true);
+
+    const view = render(<TranscriptPane />);
+    const panel = view.container.querySelector('.attention-panel')!;
+    expect(panel.querySelector('strong')?.textContent).toBe('diorama');
+    expect(panel.querySelector('li code')?.textContent).toBe('exhibit action');
+    expect(view.queryByText('Not this session')).toBeNull();
+    expect(panel.querySelector('.attention-panel-note')?.textContent).toContain('clears this request');
+
+    fireEvent.click(view.getByRole('button', { name: 'Attention requested' }));
+    expect(view.queryByText('OK to add Kit actions?')).toBeNull();
+  });
+
   it('offers the comment action when native selection emits selectionchange', async () => {
     vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }));
     vi.stubGlobal('PointerEvent', MouseEvent);
