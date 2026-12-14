@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/workspace"
@@ -171,6 +173,67 @@ func TestPhase17CatalogAndResumePaths(t *testing.T) {
 	rec, _ := db.Session(imported.ID)
 	if imported.ID == live.ID || rec == nil || rec.ExternalSessionID == nil || *rec.ExternalSessionID != "sess_external" {
 		t.Fatalf("bad import %#v", rec)
+	}
+}
+
+// A managed launch names the legacy shared node_modules entry point, which a
+// lockfile-managed install never populates; the catalog must probe the
+// installed distribution sessions actually run.
+func TestCatalogProbesTheInstalledManagedDistribution(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	mock, err := os.ReadFile(filepath.Join("..", "acpadapter", "testdata", "mock-acp-agent.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeRoot := t.TempDir()
+	rel := filepath.Join("node_modules", "@agentclientprotocol", "codex-acp", "dist")
+	installed := filepath.Join(runtimeRoot, "agents", "codex", "2.15.0")
+	if err := os.MkdirAll(filepath.Join(installed, rel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installed, rel, "package.json"), []byte(`{"type":"module"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installed, rel, "index.js"), mock, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lock, _ := json.Marshal(runtimeinstall.Lockfile{Version: 1, Agents: map[string]runtimeinstall.LockedAgent{
+		"codex": {Package: "@agentclientprotocol/codex-acp", Version: "2.15.0", Path: installed},
+	}})
+	if err := os.WriteFile(filepath.Join(runtimeRoot, "agents.lock.json"), lock, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	db, err := store.Open(filepath.Join(home, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := config.Launch{Cmd: node, Args: []string{filepath.Join(runtimeRoot, rel, "index.js")}}
+	cfg := config.Config{Home: home, RuntimeRoot: runtimeRoot, WorktreesDir: filepath.Join(home, "worktrees"), ACP: config.ACPConfig{Default: "codex", Agents: map[string]config.Launch{"codex": launch}}, Agents: map[string]config.Agent{"codex": {ACP: &launch}}, Harnesses: map[string]config.Harness{}}
+	r, err := New(Options{Store: db, Config: cfg, Factory: &phaseFactory{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.DisposeAll(context.Background()); _ = db.Close() })
+	catalog, err := r.ResumeCatalog(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Adapters) != 1 || !catalog.Adapters[0].SupportsList {
+		t.Fatalf("adapters %#v", catalog.Adapters)
+	}
+	listed := false
+	for _, s := range catalog.Sessions {
+		listed = listed || (s.Source == "acp" && s.ExternalSessionID == "sess_mock")
+	}
+	if !listed {
+		t.Fatalf("installed distribution's sessions missing: %#v", catalog.Sessions)
+	}
+	if launch.Args[0] != filepath.Join(runtimeRoot, rel, "index.js") {
+		t.Fatal("probe rewrote the configured launch")
 	}
 }
 

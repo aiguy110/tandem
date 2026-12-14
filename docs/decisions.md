@@ -216,7 +216,8 @@ of proxy/serve logs.
 
 **Choice:** Agent implementations are data, not adapter subclasses. Tandem loads the
 checked-in `config.yml.example` catalog and overlays `agents` and `profiles` from
-`$TANDEM_HOME/config.yml`. Even the shipped Claude, Codex, and Pi definitions live in YAML.
+`$TANDEM_HOME/config.yml`. Even the shipped Claude and Codex definitions live in YAML. (A
+shipped Pi definition existed until 2026-12; pi is now custom-config only.)
 Each agent may declare an ACP command and/or a direct-terminal
 command, including argument arrays and scoped environment variables. Profiles reference an
 agent and append reusable ACP or terminal arguments.

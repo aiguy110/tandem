@@ -1657,6 +1657,7 @@ body.dock-resizing .app { transition: none; }
 .btn.success { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
 .rail-close-error { margin: 8px; padding: 7px; border: 1px solid var(--err); border-radius: var(--r-sm); color: var(--err); background: var(--err-soft); font-size: var(--fs-xs); }
 .modal-err { padding: 8px 16px; color: var(--err); background: var(--err-soft); font-size: var(--fs-sm); border-top: 1px solid var(--err); }
+.modal-warn { padding: 8px 16px; color: var(--warn); background: var(--warn-soft); font-size: var(--fs-sm); border-top: 1px solid var(--warn); }
 
 /* ---- token screen ---- */
 .token-screen { height: 100%; display: flex; align-items: center; justify-content: center; }

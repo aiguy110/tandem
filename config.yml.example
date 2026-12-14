@@ -44,27 +44,6 @@ agents:
       startArgs: []
       resumeArgs: [resume, "{sessionId}"]
 
-  pi:
-    name: Pi
-    history:
-      parser: "{runtimeRoot}/history/importers/pi.ts"
-      resume: auto
-      watch: ["{userHome}/.pi/agent/sessions"]
-    acp:
-      command: "{bun}"
-      args:
-        - "{runtimeRoot}/node_modules/pi-acp/dist/index.js"
-      env:
-        # pi-acp accepts but ignores session/new mcpServers (pi has no MCP
-        # client), so pi is launched through a wrapper that loads Tandem's MCP
-        # bridge extension. The daemon hands the bridge the session's servers
-        # via TANDEM_MCP_SERVERS_FILE; set TANDEM_PI_COMMAND to override `pi`.
-        PI_ACP_PI_COMMAND: "{runtimeRoot}/pi/tandem-pi"
-    terminal:
-      command: pi
-      startArgs: []
-      resumeArgs: [--session, "{sessionId}"]
-
   omp:
     name: Oh My Pi
     history:
@@ -73,7 +52,7 @@ agents:
       watch: ["{userHome}/.omp/agent/sessions"]
     acp:
       # oh-my-pi ships its own ACP server (`omp acp`) with a native MCP client,
-      # so unlike pi it needs no bridge package or MCP wrapper. Tandem installs
+      # so it needs no bridge package or MCP wrapper. Tandem installs
       # and version-manages @oh-my-pi/pi-coding-agent like the other ACP
       # packages and runs it on its Bun runtime; models/providers come from
       # ~/.omp/agent (config.yml, models.yml). The terminal launch below still
@@ -130,7 +109,7 @@ agents:
 # To remove a shipped agent you do not use, disable it by id in your home
 # config.yml:
 #
-#  pi:
+#  opencode:
 #    enabled: false
 
 harnesses: {}
@@ -179,14 +158,14 @@ harnesses: {}
 # TANDEM_NO_UPDATE_CHECK skips it along with the update checks.
 #
 # acpForks:
-#   pi:
-#     repo: https://github.com/you/pi-acp      # fork remote (http/https)
+#   codex:
+#     repo: https://github.com/you/codex-acp   # fork remote (http/https)
 #     ref: tandem                              # branch carrying the fork's commits
 #     commit: 52f61f3850a883b9b5a3bb3245908bd5  # exact tree installed
-#     upstreamPackage: pi-acp                   # npm package watched for releases
-#     upstreamVersion: 0.0.33                   # release the fork is rebased onto
-#     upstreamRepo: https://github.com/svkozak/pi-acp  # for upstreaming checks
-#     reason: Emits ACP usage_update so Tandem can show pi context usage
+#     upstreamPackage: '@agentclientprotocol/codex-acp'  # npm package watched for releases
+#     upstreamVersion: 2.15.0                   # release the fork is rebased onto
+#     upstreamRepo: https://github.com/agentclientprotocol/codex-acp  # for upstreaming checks
+#     reason: Emits ACP usage_update so Tandem can show Codex context usage
 #     upstreamPrs: [114]      # PRs that would make the fork unnecessary
 #     clone: ""               # optional; defaults to <runtimeRoot>/forks/<agent>
 #     packageDir: ""          # optional; npm package path in a monorepo (bun

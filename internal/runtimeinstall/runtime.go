@@ -39,9 +39,6 @@ type pin struct {
 var agentPins = map[string]pin{
 	"claude": {packageName: "@agentclientprotocol/claude-agent-acp", spec: "@agentclientprotocol/claude-agent-acp@^0.70.0", dist: filepath.Join("node_modules", "@agentclientprotocol", "claude-agent-acp", "dist", "index.js")},
 	"codex":  {packageName: "@agentclientprotocol/codex-acp", spec: "@agentclientprotocol/codex-acp@^1.8.0", dist: filepath.Join("node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")},
-	// NOTE: tilde, not caret. npm reads ^0.0.x as exactly 0.0.x, so a caret here
-	// would make this range a single version and the update check inert.
-	"pi": {packageName: "pi-acp", spec: "pi-acp@~0.0.33", dist: filepath.Join("node_modules", "pi-acp", "dist", "index.js")},
 	// Oh My Pi is its own ACP server (`omp acp`), so the managed package is the
 	// agent itself. It requires Bun, which is why Tandem's runtime is Bun.
 	"omp": {packageName: "@oh-my-pi/pi-coding-agent", spec: "@oh-my-pi/pi-coding-agent@^19.4.9", dist: filepath.Join("node_modules", "@oh-my-pi", "pi-coding-agent", "dist", "cli.js")},
@@ -280,6 +277,26 @@ func bunAdd(ctx context.Context, cfg config.Config, bun, dir, spec string, log i
 func ManagedLaunch(agent string, args []string) bool {
 	p, ok := agentPins[agent]
 	return ok && len(args) > 0 && strings.HasSuffix(filepath.ToSlash(args[0]), "/"+filepath.ToSlash(p.dist))
+}
+
+// InstalledEntryPoint returns the ACP entry point of agent's distribution
+// recorded in the lockfile, if it is installed. Unlike EnsureManaged it never
+// installs, builds, or contacts a registry, so read-only callers (the resume
+// catalog's session/list probe) can run the build sessions use.
+func InstalledEntryPoint(cfg config.Config, agent string) (string, bool) {
+	p, ok := agentPins[agent]
+	if !ok {
+		return "", false
+	}
+	l, err := ReadLock(cfg.RuntimeRoot)
+	if err != nil {
+		return "", false
+	}
+	locked := l.Agents[agent]
+	if locked.Path == "" || !distExists(locked.Path, p.dist) {
+		return "", false
+	}
+	return filepath.Join(locked.Path, p.dist), true
 }
 
 func EntryPoint(agent string, d *agentadapter.Distribution) (string, bool) {
@@ -919,30 +936,6 @@ func install(ctx context.Context, cfg config.Config, bun, spec string, log io.Wr
 	// Each package is recorded in the RuntimeRoot package.json so a later
 	// install of another agent's package does not prune this one.
 	return bunAdd(ctx, cfg, bun, cfg.RuntimeRoot, spec, log)
-}
-
-// agentSupportFiles are embedded helper files ACP agent launches reference
-// from RuntimeRoot (see the pi entry in config.yml.example).
-var agentSupportFiles = []struct {
-	rel      string
-	contents []byte
-	mode     os.FileMode
-}{
-	{filepath.Join("pi", "mcp-bridge.ts"), tandem.RuntimePiMCPBridge, 0o644},
-	{filepath.Join("pi", "tandem-pi"), tandem.RuntimePiWrapper, 0o755},
-}
-
-// StageAgentSupport writes the embedded agent helper files into RuntimeRoot.
-// Files already matching the embedded copy are left untouched; changed ones are
-// replaced atomically so a concurrently launching agent never execs or loads a
-// partially written file.
-func StageAgentSupport(cfg config.Config) error {
-	for _, f := range agentSupportFiles {
-		if err := stageFile(filepath.Join(cfg.RuntimeRoot, f.rel), f.contents, f.mode); err != nil {
-			return fmt.Errorf("stage agent support %s: %w", f.rel, err)
-		}
-	}
-	return nil
 }
 
 // stageFile writes contents to path atomically unless it already holds them

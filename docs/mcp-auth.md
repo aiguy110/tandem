@@ -44,8 +44,8 @@ Implementation: `internal/mcpauth`.
    server rejects (`invalid_grant`) drops the token and raises a "sign-in
    expired" notification.
 
-The access token therefore never enters an agent process, its MCP config file
-(`TANDEM_MCP_SERVERS_FILE`), or a transcript, and long sessions outlive their
+The access token therefore never enters an agent process, its MCP server
+config, or a transcript, and long sessions outlive their
 token.
 
 ## Sessions started before sign-in

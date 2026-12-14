@@ -2357,7 +2357,19 @@ func (r *Registry) externalSessions(ctx context.Context) ([]ResumableSession, []
 	results := make(chan result, len(probes))
 	for _, p := range probes {
 		go func(p probe) {
-			supported, sessions := acpadapter.ProbeSessions(ctx, acp.Config{Command: p.launch.Cmd, Args: p.launch.Args, Env: envList(p.launch.Env)})
+			args := p.launch.Args
+			// A managed launch names the legacy shared node_modules entry
+			// point; sessions run the lockfile's installed distribution
+			// instead, so the probe must too. Probing never installs.
+			if runtimeinstall.ManagedLaunch(p.agent, args) {
+				if entry, ok := runtimeinstall.InstalledEntryPoint(r.config, p.agent); ok {
+					args = append([]string{entry}, args[1:]...)
+				}
+			}
+			supported, sessions := acpadapter.ProbeSessions(ctx, acp.Config{Command: p.launch.Cmd, Args: args, Env: envList(p.launch.Env)})
+			if !supported {
+				slog.Info("ACP agent does not list sessions", "agent", p.agent, "command", p.launch.Cmd, "args", args)
+			}
 			results <- result{p.agent, supported, sessions}
 		}(p)
 	}

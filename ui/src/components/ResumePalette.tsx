@@ -216,7 +216,8 @@ export function ResumePalette() {
     }
   };
 
-  const unsupported = catalog?.adapters.filter((a) => !a.supportsList).map((a) => a.agent) ?? [];
+  // The catalog concatenates every host's adapters, so one agent can repeat.
+  const unsupported = [...new Set(catalog?.adapters.filter((a) => !a.supportsList).map((a) => a.agent))];
   let rowIndex = -1;
 
   return (
@@ -308,7 +309,7 @@ export function ResumePalette() {
         </div>
         {error && <div className="modal-err">{error}</div>}
         {unsupported.length > 0 && (
-          <div className="modal-err">Configured agents without ACP session listing: {unsupported.join(', ')}. Imported and Tandem-owned sessions still appear.</div>
+          <div className="modal-warn">Configured agents without ACP session listing: {unsupported.join(', ')}. Imported and Tandem-owned sessions still appear.</div>
         )}
         <div className="foot">
           <span><span className="kbd">↵</span> {flat[sel]?.liveAgentId ? 'focus' : 'resume'}</span>

@@ -111,33 +111,6 @@
           "/fixtures/user/.local/share/opencode"
         ]
       }
-    },
-    "pi": {
-      "name": "Pi",
-      "acp": {
-        "cmd": "/fixtures/bin/bun",
-        "args": [
-          "/fixtures/tandem/runtime/node_modules/pi-acp/dist/index.js"
-        ],
-        "env": {
-          "PI_ACP_PI_COMMAND": "/fixtures/tandem/runtime/pi/tandem-pi"
-        }
-      },
-      "terminal": {
-        "cmd": "pi",
-        "args": [
-          "--session",
-          "{sessionId}"
-        ]
-      },
-      "history": {
-        "parser": "/fixtures/tandem/runtime/history/importers/pi.ts",
-        "resume": "auto",
-        "enabled": true,
-        "watch": [
-          "/fixtures/user/.pi/agent/sessions"
-        ]
-      }
     }
   },
   "harnesses": {

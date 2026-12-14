@@ -64,7 +64,6 @@ var harnessLimitParsers = map[string]harnessLimits{
 	"claude": {transcript: []limitParser{parseClaudeLimit}, failure: []limitParser{parseClaudeLimit, parseDurationLimit}},
 	"codex":  {transcript: []limitParser{parseCodexLimit}, failure: []limitParser{parseCodexLimit, parseDurationLimit}},
 	"gemini": {failure: []limitParser{parseDurationLimit}},
-	"pi":     {failure: []limitParser{parseDurationLimit}},
 	"omp":    {failure: []limitParser{parseDurationLimit}},
 }
 

@@ -35,6 +35,9 @@ var RuntimeHistoryImporterClaude []byte
 //go:embed runtime/history/importers/codex.ts
 var RuntimeHistoryImporterCodex []byte
 
+// pi.ts parses the Pi session format omp.ts reuses; a custom `pi` agent entry
+// can also name it as its history parser.
+//
 //go:embed runtime/history/importers/pi.ts
 var RuntimeHistoryImporterPi []byte
 
@@ -46,15 +49,6 @@ var RuntimeHistoryImporterOpenCode []byte
 
 //go:embed runtime/tsconfig.json
 var RuntimeTSConfig []byte
-
-// Pi MCP bridge: pi has no MCP client, so Tandem launches pi through a wrapper
-// that loads an extension exposing the session's MCP servers as pi tools.
-//
-//go:embed runtime/pi/mcp-bridge.ts
-var RuntimePiMCPBridge []byte
-
-//go:embed runtime/pi/tandem-pi
-var RuntimePiWrapper []byte
 
 // RuntimeSluggerServer is the session-title model sidecar autotitle runs on Bun.
 //

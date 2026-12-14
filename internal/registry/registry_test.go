@@ -144,14 +144,14 @@ func TestSpawnOptionsUsesSelectedManagedDistribution(t *testing.T) {
 	r, _, cfg := setup(t, f)
 	// The shipped launch names the legacy shared node_modules tree; spawning
 	// replaces it with the distribution the lockfile selects.
-	legacy := filepath.Join(cfg.RuntimeRoot, "node_modules", "pi-acp", "dist", "index.js")
-	r.config.Agents["pi"] = config.Agent{ACP: &config.Launch{Cmd: "bun", Args: []string{legacy}}}
-	entry := writePiDist(t, cfg.RuntimeRoot, "0.0.33", nil)
+	legacy := filepath.Join(cfg.RuntimeRoot, "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
+	r.config.Agents["codex"] = config.Agent{ACP: &config.Launch{Cmd: "bun", Args: []string{legacy}}}
+	entry := writeCodexDist(t, cfg.RuntimeRoot, "0.0.33", nil)
 
-	if _, err := r.SpawnOptions(context.Background(), "pi", "", nil, t.TempDir()); err != nil {
+	if _, err := r.SpawnOptions(context.Background(), "codex", "", nil, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	req := f.requests["spawn-options-pi"]
+	req := f.requests["spawn-options-codex"]
 	if req.Spec.ResolvedLaunch == nil || req.Spec.ResolvedLaunch.Distribution == nil {
 		t.Fatalf("spawn-options request did not pin a managed distribution: %+v", req.Spec)
 	}
@@ -805,12 +805,12 @@ func TestCloseForceRemovesDurableOrphanWithoutLiveSession(t *testing.T) {
 	}
 }
 
-// writePiDist lays down a lockfile entry and the dist file EnsureManaged probes,
+// writeCodexDist lays down a lockfile entry and the dist file EnsureManaged probes,
 // so it resolves from the lockfile without shelling out to npm.
-func writePiDist(t *testing.T, runtimeRoot, version string, fork *runtimeinstall.LockedFork) string {
+func writeCodexDist(t *testing.T, runtimeRoot, version string, fork *runtimeinstall.LockedFork) string {
 	t.Helper()
-	root := filepath.Join(runtimeRoot, "agents", "pi", version)
-	dist := filepath.Join(root, "node_modules", "pi-acp", "dist", "index.js")
+	root := filepath.Join(runtimeRoot, "agents", "codex", version)
+	dist := filepath.Join(root, "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
 	if err := os.MkdirAll(filepath.Dir(dist), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -818,7 +818,7 @@ func writePiDist(t *testing.T, runtimeRoot, version string, fork *runtimeinstall
 		t.Fatal(err)
 	}
 	lock := runtimeinstall.Lockfile{Version: 1, Agents: map[string]runtimeinstall.LockedAgent{
-		"pi": {Package: "pi-acp", Constraint: "~0.0.33", Version: version, Path: root, Fork: fork},
+		"codex": {Package: "codex-acp", Constraint: "~0.0.33", Version: version, Path: root, Fork: fork},
 	}}
 	raw, err := json.MarshalIndent(lock, "", "  ")
 	if err != nil {
@@ -833,24 +833,24 @@ func writePiDist(t *testing.T, runtimeRoot, version string, fork *runtimeinstall
 	return dist
 }
 
-func piSpecPinnedTo(dir, version, entry string) agentadapter.Spec {
+func codexSpecPinnedTo(dir, version, entry string) agentadapter.Spec {
 	spec := existing(dir)
-	spec.Agent = "pi"
+	spec.Agent = "codex"
 	spec.ResolvedLaunch = &agentadapter.ResolvedLaunch{
 		ACP:          &agentadapter.Launch{Cmd: "node", Args: []string{entry}},
-		Distribution: &agentadapter.Distribution{Source: "npm", Package: "pi-acp", Version: version, Path: filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(entry))))},
+		Distribution: &agentadapter.Distribution{Source: "npm", Package: "codex-acp", Version: version, Path: filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(entry)))))},
 	}
 	return spec
 }
 
 func TestRefreshDistributionRepinsWhenTheResolutionMoved(t *testing.T) {
 	r, _, cfg := setup(t, &fakeFactory{})
-	// The runtime now resolves pi to a fork build, while the session is still
+	// The runtime now resolves codex to a fork build, while the session is still
 	// pinned to the published version it was spawned on.
-	forkEntry := writePiDist(t, cfg.RuntimeRoot, "0.0.33+fork.abc123def456",
-		&runtimeinstall.LockedFork{Repo: "https://github.com/me/pi-acp", Ref: "tandem", Commit: "abc123def456", UpstreamVersion: "0.0.33"})
-	oldEntry := filepath.Join(cfg.RuntimeRoot, "agents", "pi", "0.0.31", "node_modules", "pi-acp", "dist", "index.js")
-	spec := piSpecPinnedTo(t.TempDir(), "0.0.31", oldEntry)
+	forkEntry := writeCodexDist(t, cfg.RuntimeRoot, "0.0.33+fork.abc123def456",
+		&runtimeinstall.LockedFork{Repo: "https://github.com/me/codex-acp", Ref: "tandem", Commit: "abc123def456", UpstreamVersion: "0.0.33"})
+	oldEntry := filepath.Join(cfg.RuntimeRoot, "agents", "codex", "0.0.31", "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
+	spec := codexSpecPinnedTo(t.TempDir(), "0.0.31", oldEntry)
 
 	from := r.refreshDistribution(context.Background(), "agent-1", &spec, "harness_restart")
 	if from != "0.0.31" {
@@ -866,8 +866,8 @@ func TestRefreshDistributionRepinsWhenTheResolutionMoved(t *testing.T) {
 
 func TestRefreshDistributionIsANoopWhenAlreadyCurrent(t *testing.T) {
 	r, _, cfg := setup(t, &fakeFactory{})
-	entry := writePiDist(t, cfg.RuntimeRoot, "0.0.33", nil)
-	spec := piSpecPinnedTo(t.TempDir(), "0.0.33", entry)
+	entry := writeCodexDist(t, cfg.RuntimeRoot, "0.0.33", nil)
+	spec := codexSpecPinnedTo(t.TempDir(), "0.0.33", entry)
 
 	if from := r.refreshDistribution(context.Background(), "agent-1", &spec, "harness_restart"); from != "" {
 		t.Fatalf("expected no repin, got %q", from)
@@ -891,7 +891,7 @@ func TestRefreshDistributionLeavesUnmanagedAndMalformedSpecsAlone(t *testing.T) 
 	}
 	// A spec with nothing to rewrite must not panic.
 	bare := existing(t.TempDir())
-	bare.Agent = "pi"
+	bare.Agent = "codex"
 	if from := r.refreshDistribution(context.Background(), "agent-1", &bare, "harness_restart"); from != "" {
 		t.Fatalf("bare spec was repinned: %q", from)
 	}
@@ -901,13 +901,13 @@ func TestRestartHarnessAdoptsANewDistributionAndPersistsIt(t *testing.T) {
 	f := &fakeFactory{}
 	r, db, cfg := setup(t, f)
 	dir := t.TempDir()
-	oldEntry := filepath.Join(cfg.RuntimeRoot, "agents", "pi", "0.0.31", "node_modules", "pi-acp", "dist", "index.js")
-	s, err := r.Spawn(context.Background(), piSpecPinnedTo(dir, "0.0.31", oldEntry))
+	oldEntry := filepath.Join(cfg.RuntimeRoot, "agents", "codex", "0.0.31", "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
+	s, err := r.Spawn(context.Background(), codexSpecPinnedTo(dir, "0.0.31", oldEntry))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The operator installs a newer adapter after this session was spawned.
-	newEntry := writePiDist(t, cfg.RuntimeRoot, "0.0.33", nil)
+	newEntry := writeCodexDist(t, cfg.RuntimeRoot, "0.0.33", nil)
 
 	if err := r.RestartHarness(context.Background(), s.ID); err != nil {
 		t.Fatal(err)
@@ -936,19 +936,19 @@ func TestRestartHarnessAdoptsANewDistributionAndPersistsIt(t *testing.T) {
 	}
 }
 
-// restoreBehindNewerPiDist spawns a pi session pinned to 0.0.31, makes 0.0.33
+// restoreBehindNewerCodexDist spawns a codex session pinned to 0.0.31, makes 0.0.33
 // the current build, records the status the daemon stopped with, and restores
 // the session into a fresh registry, as a daemon restart would.
-func restoreBehindNewerPiDist(t *testing.T, f *fakeFactory, status string) (restored *Registry, db *store.Store, id, oldEntry, newEntry string) {
+func restoreBehindNewerCodexDist(t *testing.T, f *fakeFactory, status string) (restored *Registry, db *store.Store, id, oldEntry, newEntry string) {
 	t.Helper()
 	r, db, cfg := setup(t, f)
-	oldEntry = filepath.Join(cfg.RuntimeRoot, "agents", "pi", "0.0.31", "node_modules", "pi-acp", "dist", "index.js")
-	s, err := r.Spawn(context.Background(), piSpecPinnedTo(t.TempDir(), "0.0.31", oldEntry))
+	oldEntry = filepath.Join(cfg.RuntimeRoot, "agents", "codex", "0.0.31", "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
+	s, err := r.Spawn(context.Background(), codexSpecPinnedTo(t.TempDir(), "0.0.31", oldEntry))
 	if err != nil {
 		t.Fatal(err)
 	}
 	id = s.ID
-	newEntry = writePiDist(t, cfg.RuntimeRoot, "0.0.33", nil)
+	newEntry = writeCodexDist(t, cfg.RuntimeRoot, "0.0.33", nil)
 	r.DisposeAll(context.Background())
 	if err := db.SetStatus(id, status); err != nil {
 		t.Fatal(err)
@@ -1008,7 +1008,7 @@ func persistedVersion(t *testing.T, db *store.Store, id string) string {
 // its first harness start after the restart moves it onto the current build.
 func TestRestoreMovesIdleAgentOntoTheCurrentBuildWhenItStarts(t *testing.T) {
 	f := &fakeFactory{}
-	r, db, id, _, newEntry := restoreBehindNewerPiDist(t, f, "idle")
+	r, db, id, _, newEntry := restoreBehindNewerCodexDist(t, f, "idle")
 	if got := buildOf(t, r, id); !got.Outdated || !got.UpdatesOnWake || got.Pinned != "0.0.31" || got.Current != "0.0.33" {
 		t.Fatalf("before wake build=%+v, want outdated 0.0.31→0.0.33 updating on wake", got)
 	}
@@ -1028,7 +1028,7 @@ func TestRestoreMovesIdleAgentOntoTheCurrentBuildWhenItStarts(t *testing.T) {
 // flagged, and moves when the operator restarts its harness.
 func TestRestoreKeepsBusyAgentOnItsPinnedBuild(t *testing.T) {
 	f := &fakeFactory{}
-	r, db, id, oldEntry, newEntry := restoreBehindNewerPiDist(t, f, "working")
+	r, db, id, oldEntry, newEntry := restoreBehindNewerCodexDist(t, f, "working")
 
 	if got := wakeAndLaunchedEntry(t, r, f, id); got != oldEntry {
 		t.Fatalf("busy agent woke on %q; it must stay pinned to %q", got, oldEntry)
@@ -1058,7 +1058,7 @@ func TestRestoreKeepsBusyAgentOnItsPinnedBuild(t *testing.T) {
 // session must not fail the prompt that woke it.
 func TestRestoreFallsBackToThePinnedBuildWhenTheCurrentOneFailsToStart(t *testing.T) {
 	f := &fakeFactory{}
-	r, db, id, oldEntry, newEntry := restoreBehindNewerPiDist(t, f, "idle")
+	r, db, id, oldEntry, newEntry := restoreBehindNewerCodexDist(t, f, "idle")
 	f.mu.Lock()
 	f.failEntry = newEntry
 	f.mu.Unlock()
@@ -1077,11 +1077,11 @@ func TestRestoreFallsBackToThePinnedBuildWhenTheCurrentOneFailsToStart(t *testin
 func TestSummaryFlagsASessionBehindARepinnedFork(t *testing.T) {
 	r, _, cfg := setup(t, &fakeFactory{})
 	const forkConfig = `acpForks:
-  pi:
-    repo: https://github.com/me/pi-acp
+  codex:
+    repo: https://github.com/me/codex-acp
     ref: tandem
     commit: %s
-    upstreamPackage: pi-acp
+    upstreamPackage: codex-acp
     upstreamVersion: 0.0.33
 `
 	writeFork := func(commit string) {
@@ -1092,9 +1092,9 @@ func TestSummaryFlagsASessionBehindARepinnedFork(t *testing.T) {
 	}
 	const pinnedCommit = "cda8601c56e2aa0000000000000000000000abcd"
 	writeFork(pinnedCommit)
-	entry := writePiDist(t, cfg.RuntimeRoot, "0.0.33+fork.cda8601c56e2",
-		&runtimeinstall.LockedFork{Repo: "https://github.com/me/pi-acp", Ref: "tandem", Commit: pinnedCommit, UpstreamVersion: "0.0.33"})
-	s, err := r.Spawn(context.Background(), piSpecPinnedTo(t.TempDir(), "0.0.33+fork.cda8601c56e2", entry))
+	entry := writeCodexDist(t, cfg.RuntimeRoot, "0.0.33+fork.cda8601c56e2",
+		&runtimeinstall.LockedFork{Repo: "https://github.com/me/codex-acp", Ref: "tandem", Commit: pinnedCommit, UpstreamVersion: "0.0.33"})
+	s, err := r.Spawn(context.Background(), codexSpecPinnedTo(t.TempDir(), "0.0.33+fork.cda8601c56e2", entry))
 	if err != nil {
 		t.Fatal(err)
 	}

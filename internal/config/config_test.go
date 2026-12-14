@@ -37,7 +37,7 @@ func TestDefaultsAndEnvironment(t *testing.T) {
 		"TANDEM_CHROMIUM_EXECUTABLE": "/fixtures/bin/chromium",
 		"STEEL_BASE_URL":             "https://steel.invalid", "STEEL_API_KEY": "secret", "STEEL_SESSION_OPTIONS": `{"width":1280}`,
 		"TANDEM_ACP_CMD": `["mock","--stdio"]`, "TANDEM_ACP_CMD_CODEX": "codex-custom --acp",
-		"TANDEM_RESUME_CMD_PI": `["pi-custom","--session","{sessionId}"]`,
+		"TANDEM_RESUME_CMD_OMP": `["omp-custom","--resume","{sessionId}"]`,
 	})
 	c, err := LoadWithOptions(o)
 	if err != nil {
@@ -46,7 +46,7 @@ func TestDefaultsAndEnvironment(t *testing.T) {
 	if c.Host != "0.0.0.0" || c.Port != 8123 || c.DirScanDepth != 3 || c.UIDir != "/ui" {
 		t.Fatalf("environment not applied: %+v", c)
 	}
-	if c.ACP.Default != "claude" || c.SetupAgent != "omp" || len(c.Agents) != 5 || c.Agents["claude"].Name != "Claude" ||
+	if c.ACP.Default != "claude" || c.SetupAgent != "omp" || len(c.Agents) != 4 || c.Agents["claude"].Name != "Claude" ||
 		c.Agents["opencode"].Name != "OpenCode" || c.Agents["omp"].Name != "Oh My Pi" {
 		t.Fatalf("shipped catalog not loaded: %+v", c.Agents)
 	}
@@ -56,7 +56,7 @@ func TestDefaultsAndEnvironment(t *testing.T) {
 	if omp := c.Agents["omp"]; omp.ACP == nil || omp.ACP.Cmd != "/fixtures/bin/bun" || len(omp.ACP.Args) != 2 || omp.ACP.Args[1] != "acp" {
 		t.Fatalf("omp launches its built-in ACP server on bun: %+v", omp.ACP)
 	}
-	if c.Agents["codex"].ACP.Cmd != "codex-custom" || c.Agents["pi"].Terminal.Cmd != "pi-custom" {
+	if c.Agents["codex"].ACP.Cmd != "codex-custom" || c.Agents["omp"].Terminal.Cmd != "omp-custom" {
 		t.Fatalf("legacy overrides missing: %+v", c.Agents)
 	}
 	if c.ACP.Override == nil || c.ACP.Override.Cmd != "mock" {

@@ -6,7 +6,7 @@ Branch: `tandem/master/galileo-412`.
 
 Make "session" the consistent name for the thing in the left dock, all the way
 through the app and the code. The win is disambiguation: **"agent" currently
-means two things** — the dock row, and the harness (`claude`/`codex`/`pi`) behind
+means two things** — the dock row, and the harness (`claude`/`codex`/`omp`) behind
 it. After the rename, "agent" means *only* the harness.
 
 Three senses must stay separate. This is the whole point; get it wrong and the

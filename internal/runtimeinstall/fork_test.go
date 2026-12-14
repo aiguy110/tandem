@@ -26,34 +26,34 @@ func forkedHome(t *testing.T, agent string, body string) config.Config {
 	return config.Config{Home: home, RuntimeRoot: t.TempDir()}
 }
 
-const piForkConfig = `acpForks:
-  pi:
-    repo: https://github.com/me/pi-acp
+const codexForkConfig = `acpForks:
+  codex:
+    repo: https://github.com/me/codex-acp
     ref: tandem
     commit: 52f61f3850a883b9b5a3bb3245908bd5d95b7d43
-    upstreamPackage: pi-acp
+    upstreamPackage: codex-acp
     upstreamVersion: 0.0.33
     reason: Emits usage_update
 `
 
 func TestForkForOnlyAppliesToManagedAgents(t *testing.T) {
-	cfg := forkedHome(t, "pi", piForkConfig)
-	if _, ok, err := ForkFor(cfg, "pi"); err != nil || !ok {
-		t.Fatalf("expected pi fork, ok=%v err=%v", ok, err)
+	cfg := forkedHome(t, "codex", codexForkConfig)
+	if _, ok, err := ForkFor(cfg, "codex"); err != nil || !ok {
+		t.Fatalf("expected codex fork, ok=%v err=%v", ok, err)
 	}
 	// An unmanaged agent launches an arbitrary command, so a fork record for it
 	// would have nothing to install.
 	if _, ok, err := ForkFor(cfg, "some-custom-agent"); err != nil || ok {
 		t.Fatalf("expected no fork for unmanaged agent, ok=%v err=%v", ok, err)
 	}
-	if _, ok, err := ForkFor(cfg, "codex"); err != nil || ok {
+	if _, ok, err := ForkFor(cfg, "claude"); err != nil || ok {
 		t.Fatalf("expected no fork for untracked managed agent, ok=%v err=%v", ok, err)
 	}
 }
 
 func TestForkLockCurrentDetectsRepin(t *testing.T) {
 	root := t.TempDir()
-	dist := agentPins["pi"].dist
+	dist := agentPins["codex"].dist
 	path := filepath.Join(root, dist)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func TestForkLockCurrentDetectsRepin(t *testing.T) {
 	if err := os.WriteFile(path, []byte("stub"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fork := config.ACPFork{Repo: "https://github.com/me/pi-acp", Ref: "tandem", Commit: "aaaaaaa", UpstreamPackage: "pi-acp", UpstreamVersion: "0.0.33"}
+	fork := config.ACPFork{Repo: "https://github.com/me/codex-acp", Ref: "tandem", Commit: "aaaaaaa", UpstreamPackage: "codex-acp", UpstreamVersion: "0.0.33"}
 	locked := LockedAgent{Path: root, Fork: &LockedFork{Repo: fork.Repo, Ref: fork.Ref, Commit: fork.Commit}}
 
 	if !forkLockCurrent(locked, fork, dist) {
@@ -75,7 +75,7 @@ func TestForkLockCurrentDetectsRepin(t *testing.T) {
 	}
 	// Re-pointed at a different fork remote: must reinstall.
 	moved := fork
-	moved.Repo = "https://github.com/other/pi-acp"
+	moved.Repo = "https://github.com/other/codex-acp"
 	if forkLockCurrent(locked, moved, dist) {
 		t.Fatal("a new repo must invalidate the lock")
 	}
@@ -89,7 +89,7 @@ func TestForkLockCurrentDetectsRepin(t *testing.T) {
 	}
 	// Same commit, corrected build recipe: must rebuild.
 	rerecipe := fork
-	rerecipe.PackageDir, rerecipe.BuildScript = "packages/pi-acp", config.ForkBuildNone
+	rerecipe.PackageDir, rerecipe.BuildScript = "packages/codex-acp", config.ForkBuildNone
 	if forkLockCurrent(locked, rerecipe, dist) {
 		t.Fatal("a new build recipe must invalidate the lock")
 	}
@@ -343,10 +343,10 @@ func TestForkBuildDoesNotBlockOtherAgents(t *testing.T) {
 }
 
 func TestInstallUpdateRefusesToOverwriteTrackedFork(t *testing.T) {
-	cfg := forkedHome(t, "pi", piForkConfig)
-	l := Lockfile{Version: 1, Agents: map[string]LockedAgent{"pi": {
-		Package: "pi-acp", Version: "0.0.33+fork.52f61f3850a8", Path: filepath.Join(cfg.RuntimeRoot, "x"),
-		Fork: &LockedFork{Repo: "https://github.com/me/pi-acp", Ref: "tandem", Commit: "52f61f3850a883b9b5a3bb3245908bd5d95b7d43"},
+	cfg := forkedHome(t, "codex", codexForkConfig)
+	l := Lockfile{Version: 1, Agents: map[string]LockedAgent{"codex": {
+		Package: "codex-acp", Version: "0.0.33+fork.52f61f3850a8", Path: filepath.Join(cfg.RuntimeRoot, "x"),
+		Fork: &LockedFork{Repo: "https://github.com/me/codex-acp", Ref: "tandem", Commit: "52f61f3850a883b9b5a3bb3245908bd5d95b7d43"},
 	}}}
 	if err := writeLock(cfg.RuntimeRoot, l); err != nil {
 		t.Fatal(err)
@@ -354,19 +354,19 @@ func TestInstallUpdateRefusesToOverwriteTrackedFork(t *testing.T) {
 	// PATH is empty so reaching bun at all would fail differently; the guard must
 	// trip before any install work.
 	t.Setenv("PATH", "")
-	_, err := InstallUpdate(context.Background(), cfg, "pi", "0.0.34", os.Stderr)
+	_, err := InstallUpdate(context.Background(), cfg, "codex", "0.0.34", os.Stderr)
 	if err == nil {
 		t.Fatal("expected InstallUpdate to refuse a fork-tracked agent")
 	}
-	if want := "tandem acp upstream pi"; !strings.Contains(err.Error(), want) {
+	if want := "tandem acp upstream codex"; !strings.Contains(err.Error(), want) {
 		t.Fatalf("error should point at the retire command, got: %v", err)
 	}
 }
 
 func TestReturnToUpstreamRequiresTracking(t *testing.T) {
-	cfg := forkedHome(t, "pi", "settings:\n  port: 1\n")
+	cfg := forkedHome(t, "codex", "settings:\n  port: 1\n")
 	t.Setenv("PATH", "")
-	if _, err := ReturnToUpstream(context.Background(), cfg, "pi", "0.0.33", os.Stderr); err == nil {
+	if _, err := ReturnToUpstream(context.Background(), cfg, "codex", "0.0.33", os.Stderr); err == nil {
 		t.Fatal("expected an error for an agent with no fork record")
 	}
 	if _, err := ReturnToUpstream(context.Background(), cfg, "not-an-agent", "", os.Stderr); err == nil {
@@ -375,10 +375,10 @@ func TestReturnToUpstreamRequiresTracking(t *testing.T) {
 }
 
 func TestReturnToUpstreamRestoresForkWhenInstallFails(t *testing.T) {
-	cfg := forkedHome(t, "pi", piForkConfig)
+	cfg := forkedHome(t, "codex", codexForkConfig)
 	// No bun on PATH, so the install inside ReturnToUpstream cannot succeed.
 	t.Setenv("PATH", "")
-	if _, err := ReturnToUpstream(context.Background(), cfg, "pi", "0.0.33", os.Stderr); err == nil {
+	if _, err := ReturnToUpstream(context.Background(), cfg, "codex", "0.0.33", os.Stderr); err == nil {
 		t.Fatal("expected the install to fail")
 	}
 	// The record must still be there: a failed retirement may not leave the agent
@@ -387,7 +387,7 @@ func TestReturnToUpstreamRestoresForkWhenInstallFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := forks["pi"]; !ok {
+	if _, ok := forks["codex"]; !ok {
 		t.Fatalf("fork tracking was not restored after a failed install: %+v", forks)
 	}
 }
@@ -420,13 +420,13 @@ func TestEnsureForkCloneSetsUpstreamRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Config{Home: t.TempDir(), RuntimeRoot: t.TempDir()}
-	fork := config.ACPFork{Repo: origin, Ref: "tandem", Commit: "aaaaaaa", UpstreamPackage: "pi-acp", UpstreamVersion: "0.0.33", UpstreamRepo: upstream}
+	fork := config.ACPFork{Repo: origin, Ref: "tandem", Commit: "aaaaaaa", UpstreamPackage: "codex-acp", UpstreamVersion: "0.0.33", UpstreamRepo: upstream}
 
-	dir, err := EnsureForkClone(context.Background(), cfg, "pi", fork, os.Stderr)
+	dir, err := EnsureForkClone(context.Background(), cfg, "codex", fork, os.Stderr)
 	if err != nil {
 		t.Fatalf("clone: %v", err)
 	}
-	if want := filepath.Join(cfg.RuntimeRoot, "forks", "pi"); dir != want {
+	if want := filepath.Join(cfg.RuntimeRoot, "forks", "codex"); dir != want {
 		t.Fatalf("clone dir = %q want %q", dir, want)
 	}
 	got, err := gitOutput(context.Background(), dir, "remote", "get-url", "upstream")
@@ -434,7 +434,7 @@ func TestEnsureForkCloneSetsUpstreamRemote(t *testing.T) {
 		t.Fatalf("upstream remote = %q err=%v", got, err)
 	}
 	// Idempotent: a second call reuses the clone and leaves the remote alone.
-	if _, err := EnsureForkClone(context.Background(), cfg, "pi", fork, os.Stderr); err != nil {
+	if _, err := EnsureForkClone(context.Background(), cfg, "codex", fork, os.Stderr); err != nil {
 		t.Fatalf("second EnsureForkClone: %v", err)
 	}
 	// Re-pointing upstream in config updates the existing clone's remote.
@@ -443,7 +443,7 @@ func TestEnsureForkCloneSetsUpstreamRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 	fork.UpstreamRepo = moved
-	if _, err := EnsureForkClone(context.Background(), cfg, "pi", fork, os.Stderr); err != nil {
+	if _, err := EnsureForkClone(context.Background(), cfg, "codex", fork, os.Stderr); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := gitOutput(context.Background(), dir, "remote", "get-url", "upstream"); err != nil || strings.TrimSpace(got) != moved {
@@ -464,22 +464,22 @@ func writeDist(t *testing.T, root, agent string) {
 }
 
 func TestCurrentDistributionFollowsTheForkRecord(t *testing.T) {
-	cfg := forkedHome(t, "pi", piForkConfig)
-	fork, _, err := ForkFor(cfg, "pi")
+	cfg := forkedHome(t, "codex", codexForkConfig)
+	fork, _, err := ForkFor(cfg, "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
 	built := fork.DistributionVersion()
-	root := filepath.Join(cfg.RuntimeRoot, "agents", "pi", built)
-	writeDist(t, root, "pi")
+	root := filepath.Join(cfg.RuntimeRoot, "agents", "codex", built)
+	writeDist(t, root, "codex")
 	if err := writeLock(cfg.RuntimeRoot, Lockfile{Version: 1, Agents: map[string]LockedAgent{
-		"pi": {Package: "pi-acp", Version: built, Path: root, Fork: &LockedFork{Repo: fork.Repo, Ref: fork.Ref, Commit: fork.Commit, UpstreamVersion: fork.UpstreamVersion}},
+		"codex": {Package: "codex-acp", Version: built, Path: root, Fork: &LockedFork{Repo: fork.Repo, Ref: fork.Ref, Commit: fork.Commit, UpstreamVersion: fork.UpstreamVersion}},
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	pinned := &agentadapter.Distribution{Source: "fork", Package: "pi-acp", Version: built, Path: root}
+	pinned := &agentadapter.Distribution{Source: "fork", Package: "codex-acp", Version: built, Path: root}
 
-	current, ok, err := CurrentDistribution(cfg, "pi")
+	current, ok, err := CurrentDistribution(cfg, "codex")
 	if err != nil || !ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
@@ -491,11 +491,11 @@ func TestCurrentDistributionFollowsTheForkRecord(t *testing.T) {
 	}
 
 	// The operator re-pins the fork; nothing has built the new commit yet.
-	repinned := strings.Replace(piForkConfig, fork.Commit, "67b5fed39334aa0000000000000000000000abcd", 1)
+	repinned := strings.Replace(codexForkConfig, fork.Commit, "67b5fed39334aa0000000000000000000000abcd", 1)
 	if err := os.WriteFile(config.ConfigFilePath(cfg.Home), []byte(repinned), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	current, ok, err = CurrentDistribution(cfg, "pi")
+	current, ok, err = CurrentDistribution(cfg, "codex")
 	if err != nil || !ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
@@ -509,19 +509,19 @@ func TestCurrentDistributionFollowsTheForkRecord(t *testing.T) {
 
 func TestCurrentDistributionReadsThePublishedLockEntry(t *testing.T) {
 	cfg := config.Config{Home: t.TempDir(), RuntimeRoot: t.TempDir()}
-	root := filepath.Join(cfg.RuntimeRoot, "agents", "pi", "0.0.34")
+	root := filepath.Join(cfg.RuntimeRoot, "agents", "codex", "0.0.34")
 	if err := writeLock(cfg.RuntimeRoot, Lockfile{Version: 1, Agents: map[string]LockedAgent{
-		"pi": {Package: "pi-acp", Version: "0.0.34", Path: root},
+		"codex": {Package: "codex-acp", Version: "0.0.34", Path: root},
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	// Without the installed tree EnsureManaged would ask the registry, which
 	// this check must not do, so the current build is unknown.
-	if _, ok, err := CurrentDistribution(cfg, "pi"); err != nil || ok {
+	if _, ok, err := CurrentDistribution(cfg, "codex"); err != nil || ok {
 		t.Fatalf("missing dist: ok=%v err=%v", ok, err)
 	}
-	writeDist(t, root, "pi")
-	current, ok, err := CurrentDistribution(cfg, "pi")
+	writeDist(t, root, "codex")
+	current, ok, err := CurrentDistribution(cfg, "codex")
 	if err != nil || !ok || current.Version != "0.0.34" || !current.Installed {
 		t.Fatalf("current=%+v ok=%v err=%v", current, ok, err)
 	}

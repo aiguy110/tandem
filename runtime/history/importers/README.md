@@ -25,6 +25,9 @@ Supported roots and overrides:
 | oh-my-pi | `~/.omp/agent/sessions` | — | `--root` |
 | OpenCode | platform data root | `OPENCODE_DB`, `XDG_DATA_HOME` | `--database`, `--root` |
 
+Pi is not a shipped agent; its importer serves a custom `pi` entry in
+`config.yml` (`history.parser`) and supplies the JSONL parser oh-my-pi reuses.
+
 Pi's JSONL is a tree rather than a single linear chat. The importer indexes all
 nodes, including nodes on abandoned branches, because an old branch can contain
 the only occurrence of a useful search term. The normalized entry keeps Pi's

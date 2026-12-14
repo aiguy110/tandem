@@ -65,7 +65,7 @@ interface SpawnSpec {
 
 Tandem loads its shipped catalog from the repository's `config.yml.example`, then overlays
 an optional `$TANDEM_HOME/config.yml` (normally `~/.tandem/config.yml`). The shipped file
-declares Claude, Codex, Pi, Oh My Pi, and OpenCode using the same schema available to
+declares Claude, Codex, Oh My Pi, and OpenCode using the same schema available to
 users; there are no agent-specific definitions in daemon code. Oh My Pi (`omp`) is
 launched through its built-in `omp acp` server, which consumes session `mcpServers`
 natively; Tandem installs and version-manages `@oh-my-pi/pi-coding-agent` like the ACP
@@ -74,14 +74,16 @@ the Terminal launch still expects an `omp` on PATH. Its ACP launch sets `PI_INTE
 tool call carries the model's short intent (`_meta.intent`), shown above the command in the transcript. User definitions with the same id override their
 fields, and environment-variable launch overrides remain supported for backwards
 compatibility. Setting `enabled: false` on an agent id (for example
-`agents: {pi: {enabled: false}}`) removes that shipped agent from the catalog. Copy `config.yml.example` to `~/.tandem/config.yml` to start from a fully
+`agents: {opencode: {enabled: false}}`) removes that shipped agent from the catalog. Copy `config.yml.example` to `~/.tandem/config.yml` to start from a fully
 editable catalog, or keep the home file small and override only selected fields.
 The `{bun}` placeholder (with `{node}` kept as an alias for older definitions) expands to
 Tandem's Bun runtime: by default a pinned Bun Tandem downloads into `$TANDEM_HOME/bun`, or
 with `settings.bun.mode: system` / `TANDEM_BUN_CMD`, a Bun from the host.
 
 An **agent definition** describes how to start the same tool through ACP and directly in a
-terminal. A **profile** gives that definition a reusable set of extra arguments:
+terminal. A **profile** gives that definition a reusable set of extra arguments. Agents
+Tandem does not ship, such as pi through a self-installed `pi-acp`, are added the same way
+(pi has no MCP client, so it gets no Tandem MCP tools):
 
 ```yaml
 agents:
@@ -117,8 +119,8 @@ configured child process.
 
 The spawn palette lists definitions and profiles from the normalized catalog. Selecting a
 profile retains its own display name while resolving its referenced agent's ACP or terminal
-command. Persisted specs naming `claude`, `codex`, or `pi` resolve through the built-ins
-exactly as before.
+command. Persisted specs naming `claude` or `codex` resolve through the built-ins
+exactly as before; specs naming `pi` need a `pi` entry in the user's config.
 
 ## Surfaces
 
@@ -320,7 +322,7 @@ agent's `SpawnSpec` + ACP `sessionId` (and its worktree/branch). On daemon resta
 
 ## Managed ACP adapter updates
 
-Tandem-managed Claude, Codex, and Pi ACP bridge packages are installed into
+Tandem-managed Claude and Codex ACP bridge packages are installed into
 immutable version directories under `$TANDEM_HOME/runtime/agents/`. The daemon
 periodically resolves the newest package version allowed by the compatibility
 range shipped with Tandem and surfaces an `Update available` notification in

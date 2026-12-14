@@ -123,7 +123,7 @@ The two arrive separately, so neither depends on the other.
   repo that declares it).
 - Tandem injects the charter and memory snapshot. Claude and omp receive them as an
   appended system prompt (`_meta.systemPrompt.append` at
-  `session/new`, re-sent on resume; omp through Tandem's fork). Other adapters (codex, pi)
+  `session/new`, re-sent on resume; omp through Tandem's fork). Other adapters (e.g. codex)
   get an agent-only preamble on the first turn, re-sent on the first turn after a
   compaction the adapter reports. A compaction that the adapter does not report can drop
   the preamble until the next session.
