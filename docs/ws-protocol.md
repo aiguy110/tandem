@@ -706,6 +706,8 @@ type ClientMsg =
   | { t: 'shell_close'; sessionId: string }
   | { t: 'set_audio_position'; sessionId: string; seq: number; positionMs: number } // seq: 0 clears (see below)
   | { t: 'render_message_audio'; sessionId: string; seq: number }        // federation-only, see below
+  | { t: 'list_inference_models' }                                       // federation-only, docs/inference.md
+  | { t: 'inference_embed'; model: string; texts: string[] }             // federation-only, docs/inference.md
   | { t: 'get_asset'; sessionId: string; assetId: string };              // federation-only, see below
 
 type PromptBlock =
@@ -771,6 +773,9 @@ type ServerMsg =
       agentWaiting?: boolean }                                        // an agent tool call is blocked on the user's control
   | { t: 'message_audio'; sessionId: string; seq: number;                 // reply to render_message_audio
       mimeType?: string; data?: string; error?: string }                // data: base64 clip bytes
+  | { t: 'inference_models'; models?: { kind: 'embedding'; id: string }[]; error?: string } // models shared with the requester
+  | { t: 'inference_embeddings'; model: string; vectors?: string[];      // reply to inference_embed; one per text, in order:
+      error?: string }                                                  // base64 little-endian float32
   | { t: 'asset'; sessionId: string; assetId: string;                   // reply to get_asset
       mimeType?: string; data?: string; error?: string };               // data: base64 image bytes
 
