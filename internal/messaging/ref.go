@@ -149,6 +149,53 @@ func matchHost(t hostNameTable, sel string) (string, error) {
 	return "", &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("host name %q is ambiguous; use @session:<host-id>/<agent> with one of these host IDs: %s", sel, strings.Join(ids, ", "))}
 }
 
+// peerSel is a recipient string matched against a peer a session's own
+// records name (an open ask's asker, a link's sender) instead of against the
+// federation view, so a peer on a host absent from that view (one-way
+// federation) can still be named. kind is 0 for a raw "<host>~<agent>".
+type peerSel struct {
+	kind        refKind
+	host, agent string
+}
+
+// parsePeerSel parses a canonical reference or a raw address.
+func parsePeerSel(to string) (peerSel, bool) {
+	kind, host, agent, ok := parseRef(to)
+	if !ok {
+		addr, ok := ParseAddress(to)
+		if !ok {
+			return peerSel{}, false
+		}
+		host, agent = addr.Host, addr.Agent
+	}
+	return peerSel{kind: kind, host: host, agent: agent}, host != "" && agent != ""
+}
+
+// onHost reports whether p's <host> names host: its node ID or the name this
+// host shows for it.
+func (p peerSel) onHost(t hostNameTable, host string) bool {
+	return strings.EqualFold(host, p.host) || strings.EqualFold(t[host], p.host)
+}
+
+// names reports whether p names a: on its host, an agent ID or display name,
+// or for an @paddler: reference the paddler's slug.
+func (p peerSel) names(t hostNameTable, a Address) bool {
+	if !p.onHost(t, a.Host) {
+		return false
+	}
+	agent, name := a.Agent, a.Name
+	if p.kind != 0 {
+		slug, isPaddler := paddlerSlug(agent)
+		if isPaddler != (p.kind == refPaddler) {
+			return false
+		}
+		if isPaddler {
+			agent, name = slug, ""
+		}
+	}
+	return strings.EqualFold(agent, p.agent) || (name != "" && strings.EqualFold(name, p.agent))
+}
+
 // candidateRefs lists references for entries a caller must choose between.
 // Where two share a name the session ID is used so every reference is unique.
 func candidateRefs(t hostNameTable, entries []DirectoryEntry) string {

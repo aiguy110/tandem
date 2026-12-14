@@ -3,6 +3,7 @@ package messaging
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -186,6 +187,12 @@ func (s *Service) Directory(ctx context.Context, sessionID, query string) ([]Dir
 	names := s.hostNames()
 	out := entries[:0]
 	for _, e := range entries {
+		// A paddler's thread session speaks as the paddler, so LocalDirectory
+		// (which knows only the paddler's primary) still lists it; it is the
+		// caller, and its session reference is not where replies reach it.
+		if e.Address.Host == requester.Host && e.Address.Agent == sess.ID {
+			continue
+		}
 		e.Ref = refFor(names, e.Address)
 		if matchesQuery(e, query) {
 			out = append(out, e)
@@ -343,7 +350,7 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 		hostID, err = s.selfID(), nil
 	}
 	if err != nil {
-		return Address{}, err
+		return s.resolveLinkPeer(sess, raw, err)
 	}
 	if kind == refUser {
 		// Users are not listed; the recipient's host checks the handle
@@ -372,13 +379,77 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 	switch len(matches) {
 	case 0:
 		if kind == refPaddler {
-			return Address{}, &Rejection{Code: ErrRecipientGone, Message: fmt.Sprintf("no listed paddler %q on host %q; use messages_directory to find paddlers", agentSel, hostSel)}
+			return s.resolveLinkPeer(sess, raw, &Rejection{Code: ErrRecipientGone, Message: fmt.Sprintf("no listed paddler %q on host %q; use messages_directory to find paddlers", agentSel, hostSel)})
 		}
-		return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("no listed agent %q on host %q; use messages_directory to find agents", agentSel, hostSel)}
+		return s.resolveLinkPeer(sess, raw, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("no listed agent %q on host %q; use messages_directory to find agents", agentSel, hostSel)})
 	case 1:
 		return matches[0].Address, nil
 	}
 	return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is ambiguous; use one of: %s", raw, candidateRefs(names, matches))}
+}
+
+// resolveLinkPeer resolves a reference the directory could not, from the
+// links granting remote agents access to the calling session (or the paddler
+// it speaks for). A link records its sender's address, so that agent stays
+// addressable when its host is absent from this host's federation view: a
+// parent grants its children no access by default and so is hidden from
+// them. A message to it is held for pull (see linkedBack), and the sender's
+// host polls this one because of its own link the other way. miss is the
+// directory's rejection, returned when no link matches; it then lists the
+// linked agents on the named host, if any.
+func (s *Service) resolveLinkPeer(sess *session.Session, raw string, miss error) (Address, error) {
+	sel, ok := parsePeerSel(raw)
+	if !ok {
+		return Address{}, miss
+	}
+	log := slog.With("session_id", sess.ID, "ref", raw)
+	self := s.selfID()
+	names := s.hostNames()
+	seen := map[string]bool{}
+	var found, onHost []Address
+	for _, ep := range s.endpointIDs(sess.ID) {
+		links, err := s.st.AgentMsgLinks(ep)
+		if err != nil {
+			log.Warn("agent link lookup for a reference failed", "endpoint", ep, "error", err)
+			continue
+		}
+		for _, l := range links {
+			peer := Address{Host: l.FromHost, Agent: l.FromAgent, Name: l.FromName}
+			if peer.Host == self || seen[peer.String()] || !sel.onHost(names, peer.Host) {
+				continue
+			}
+			seen[peer.String()] = true
+			if sel.names(names, peer) {
+				found = append(found, peer)
+			} else {
+				onHost = append(onHost, peer)
+			}
+		}
+	}
+	switch len(found) {
+	case 1:
+		_, inView := names[found[0].Host]
+		log.Info("agent reference resolved from a link: the agent is not listed in this host's directory", "peer", found[0].String(), "host_in_federation_view", inView, "directory_miss", miss.Error())
+		return found[0], nil
+	case 0:
+	default:
+		refs := make([]string, len(found))
+		for i, a := range found {
+			refs[i] = a.String()
+		}
+		log.Warn("agent reference matches several linked agents", "peers", refs)
+		return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is ambiguous; use one of: %s", raw, strings.Join(refs, ", "))}
+	}
+	log.Info("agent reference not resolved", "error", miss.Error(), "linked_on_host", len(onHost))
+	var rej *Rejection
+	if len(onHost) == 0 || !errors.As(miss, &rej) {
+		return Address{}, miss
+	}
+	refs := make([]string, len(onHost))
+	for i, a := range onHost {
+		refs[i] = refFor(names, a)
+	}
+	return Address{}, &Rejection{Code: rej.Code, Message: rej.Message + "; agents there that may message you: " + strings.Join(refs, ", ")}
 }
 
 // matchRef finds the directory entries a reference names on hostID. A

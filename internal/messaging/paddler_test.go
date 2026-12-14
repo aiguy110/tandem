@@ -27,6 +27,7 @@ type fakePaddlers struct {
 	host     *testHost
 	sessions *testSessions
 	endpoint PaddlerEndpoint
+	threads  map[string]bool         // per-thread sessions speaking for the paddler
 	start    func() *session.Session // invoked when SessionFor finds no live primary
 }
 
@@ -52,7 +53,7 @@ func setupPaddler(h *testHost) *fakePaddlers {
 func (f *fakePaddlers) PaddlerOfSession(id string) (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.endpoint.Slug, id == f.endpoint.PrimarySession && f.endpoint.Status != "archived" && f.sessions.Get(id) != nil
+	return f.endpoint.Slug, (id == f.endpoint.PrimarySession || f.threads[id]) && f.endpoint.Status != "archived" && f.sessions.Get(id) != nil
 }
 
 func (f *fakePaddlers) LiveSession(slug, _ string) *session.Session {
@@ -99,6 +100,15 @@ func (f *fakePaddlers) primary(sess *session.Session) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.endpoint.PrimarySession = sess.ID
+}
+
+func (f *fakePaddlers) thread(sess *session.Session) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.threads == nil {
+		f.threads = map[string]bool{}
+	}
+	f.threads[sess.ID] = true
 }
 
 func (f *fakePaddlers) status(status string) {
@@ -152,6 +162,31 @@ func TestPaddlerReference(t *testing.T) {
 	}
 	if kind, _, slug, ok := parseRef("@identity:renamed-host/release-manager"); !ok || kind != refPaddler || slug != paddlerTestSlug {
 		t.Fatalf("legacy parseRef = (%v, %q, %v)", kind, slug, ok)
+	}
+}
+
+// A per-thread paddler's session speaks as the paddler. Its directory must not
+// list the session itself: that reference does not reach it (links and
+// replies are keyed to the paddler), so an agent handing it out as its own
+// address strands the answers.
+func TestPaddlerThreadSessionIsNotListedToItself(t *testing.T) {
+	h := newTestHost(t, "local", hostOpts{})
+	ids := setupPaddler(h)
+	primary, _ := h.addSession("primary", "Primary")
+	ids.primary(primary)
+	thread, _ := h.addSession("thread", "semantic-search-ux")
+	ids.thread(thread)
+	h.addSession("other", "other")
+	entries, err := h.svc.Directory(context.Background(), thread.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agents []string
+	for _, e := range entries {
+		agents = append(agents, e.Address.Agent)
+	}
+	if !slices.Equal(agents, []string{"other"}) {
+		t.Fatalf("directory for the paddler's thread session lists %v, want only [other]", agents)
 	}
 }
 

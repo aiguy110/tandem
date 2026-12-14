@@ -152,6 +152,34 @@ func TestResolveSessionReference(t *testing.T) {
 	}
 }
 
+// A peer on a host absent from this host's federation view resolves from the
+// link it holds to the caller, matched as the directory would match it: a
+// paddler by slug, a session by ID or name, never one kind for the other.
+func TestResolveLinkedPeerOnHiddenHost(t *testing.T) {
+	net := newNet()
+	newTestHost(t, "hostA", hostOpts{net: net})
+	b := newTestHost(t, "hostB", hostOpts{net: net})
+	bob, _ := b.addSession("bob", "npu-helper")
+	net.setHidden("hostB", "hostA")
+	b.link(Address{Host: "hostA", Agent: paddlerTestID, Name: "Release Manager"}, "bob")
+	b.link(Address{Host: "hostA", Agent: "s1", Name: "worker"}, "bob")
+	resolve := func(to string) (Address, error) { return b.svc.resolve(context.Background(), bob, to) }
+
+	for to, want := range map[string]string{
+		"@paddler:hostA/release-manager": paddlerTestID,
+		"@session:hostA/worker":          "s1",
+		"@session:HOSTA/S1":              "s1",
+	} {
+		if got, err := resolve(to); err != nil || got.Host != "hostA" || got.Agent != want {
+			t.Errorf("resolve(%q) = %+v, %v; want hostA~%s", to, got, err, want)
+		}
+	}
+	_, err := resolve("@session:hostA/release-manager")
+	if rejectionCode(err) != ErrInvalid || !strings.Contains(err.Error(), "@paddler:hostA/release-manager") || !strings.Contains(err.Error(), "@session:hostA/worker") {
+		t.Errorf("a session reference naming a linked paddler: %v", err)
+	}
+}
+
 func TestDirectoryEntriesCarryRef(t *testing.T) {
 	net := newNet()
 	a := newTestHost(t, "hostA", hostOpts{net: net})
