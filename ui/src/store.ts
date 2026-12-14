@@ -662,7 +662,7 @@ export interface StoreState {
   // hostId, with hostId omitted for the local daemon).
   fetchAgentLinks: (sessionId: string) => void;
   setAgentLink: (sessionId: string, link: AgentLinkInput) => Promise<AckResult>;
-  deleteAgentLink: (sessionId: string, from: AgentAddress) => Promise<AckResult>;
+  deleteAgentLink: (sessionId: string, from: AgentAddress, scope?: 'session') => Promise<AckResult>;
   setAgentListed: (sessionId: string, listed: boolean) => Promise<AckResult>;
   refreshMessagingState: (hostId?: string) => void;
   // Pauses/resumes messaging on every host this Tandem has operate on.
@@ -2938,11 +2938,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAcks.set(corrId, resolve);
         client.send({ t: 'set_agent_link', ...routeFor(sessionId), link, corrId });
       }),
-    deleteAgentLink: (sessionId, from) =>
+    deleteAgentLink: (sessionId, from, scope) =>
       new Promise<AckResult>((resolve) => {
         const corrId = nextCorr();
         pendingAcks.set(corrId, resolve);
-        client.send({ t: 'delete_agent_link', ...routeFor(sessionId), from, corrId });
+        client.send({ t: scope === 'session' ? 'delete_session_link' : 'delete_agent_link', ...routeFor(sessionId), from, corrId });
       }),
     setAgentListed: (sessionId, listed) =>
       new Promise<AckResult>((resolve) => {

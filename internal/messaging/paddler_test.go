@@ -478,6 +478,51 @@ func TestRevokePaddlerLinksAndRequests(t *testing.T) {
 	}
 }
 
+func TestRailSessionLinksDoNotInheritPaddlerGrants(t *testing.T) {
+	h := newTestHost(t, "local", hostOpts{})
+	peer, _ := h.addSession("peer", "Peer")
+	primary, _ := h.addSession("primary", "Primary")
+	ids := setupPaddler(h)
+	ids.primary(primary)
+
+	from := h.addr(peer.ID)
+	paddler := Address{Host: from.Host, Agent: paddlerTestID}
+	if err := h.svc.SetLink(paddlerTestID, LinkInput{From: from}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.SetLink(peer.ID, LinkInput{From: paddler}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{peer.ID, primary.ID} {
+		if links := h.svc.LinkedFrom(id); len(links) != 0 {
+			t.Fatalf("paddler grant leaked into rail session %s: %+v", id, links)
+		}
+	}
+
+	// A direct grant may coexist with an identically sourced paddler grant.
+	if _, err := h.db.UpsertAgentMsgLink(store.AgentMsgLink{
+		ID: "direct", FromHost: from.Host, FromAgent: from.Agent, ToSession: primary.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.refreshSummary(); err != nil {
+		t.Fatal(err)
+	}
+	if links := h.svc.LinkedFrom(primary.ID); len(links) != 1 || !links[0].From.Same(from) {
+		t.Fatalf("expected only the direct grant on the rail, got %+v", links)
+	}
+	if err := h.svc.DeleteSessionLink(primary.ID, from); err != nil {
+		t.Fatal(err)
+	}
+	if links := h.svc.LinkedFrom(primary.ID); len(links) != 0 {
+		t.Fatalf("direct grant remained on the rail: %+v", links)
+	}
+	view, err := h.svc.Links(primary.ID)
+	if err != nil || len(view.Links) != 1 || view.Links[0].To != paddlerTestID || !view.Links[0].From.Same(from) {
+		t.Fatalf("session unlink affected the paddler grant: %+v, %v", view, err)
+	}
+}
+
 func TestPaddlerMentionLinksWithoutStartingPrimary(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHost(t, "local", hostOpts{})

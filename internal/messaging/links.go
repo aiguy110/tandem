@@ -120,7 +120,7 @@ func (s *Service) SetLink(sessionID string, in LinkInput) error {
 	slog.Info("agent link set", "link_id", stored.ID, "from", in.From.String(), "to_session", endpoint, "delivery", stored.Delivery,
 		"budget_per_hour", stored.BudgetPerHour, "max_hops", stored.MaxHops, "paused", stored.Paused)
 	s.invalidateDirectory()
-	s.linksChanged(endpoint)
+	s.linksChanged(endpoint, in.From)
 	return nil
 }
 
@@ -143,7 +143,26 @@ func (s *Service) DeleteLink(sessionID string, from Address) error {
 	}
 	slog.Info("agent link deleted", "from", from.String(), "to_session", endpoint, "existed", deleted)
 	s.invalidateDirectory()
-	s.linksChanged(endpoint)
+	s.linksChanged(endpoint, from)
+	return nil
+}
+
+// DeleteSessionLink removes only the concrete session grant. Unlike the
+// inspector's DeleteLink, it never follows a session to its paddler endpoint.
+func (s *Service) DeleteSessionLink(sessionID string, from Address) error {
+	if _, paddler := paddlerSlug(canonicalEndpoint(from.Agent)); paddler {
+		return errors.New("not a session link")
+	}
+	if s.opts.Sessions.Get(sessionID) == nil {
+		return fmt.Errorf("no such agent: %s", sessionID)
+	}
+	deleted, err := s.st.DeleteAgentMsgLink(sessionID, from.Host, from.Agent)
+	if err != nil {
+		return err
+	}
+	slog.Info("direct session link deleted", "from", from.String(), "to_session", sessionID, "existed", deleted)
+	s.invalidateDirectory()
+	s.linksChanged(sessionID)
 	return nil
 }
 
@@ -535,7 +554,7 @@ func (s *Service) resolveLinkRequest(sess *session.Session, row store.AgentMsgLi
 		}
 		slog.Info("agent link approved", "link_id", stored.ID, "from", peer.String(), "to_session", row.Session)
 		s.invalidateDirectory()
-		s.linksChanged(row.Session)
+		s.linksChanged(row.Session, peer)
 	}
 	s.dispatchAsync(s.linkOutcomeEnvelope(from, peer, approved, note), "")
 }

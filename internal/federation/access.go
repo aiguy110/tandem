@@ -187,6 +187,7 @@ var commandLevels = map[string]Level{
 
 	"set_agent_link":       LevelOperate,
 	"delete_agent_link":    LevelOperate,
+	"delete_session_link":  LevelOperate,
 	"set_agent_listed":     LevelOperate,
 	"set_messaging_paused": LevelOperate,
 

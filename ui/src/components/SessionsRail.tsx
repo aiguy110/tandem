@@ -365,13 +365,15 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
       pulse: pulse && counterpart ? { at: pulse.at, remote: hostOf(counterpart) !== host } : undefined,
       onHover: (on) => setHoveredId((previous) => (on ? id : previous === id ? null : previous)),
       onFocusPeer: revealPeer,
-      // Drop every link into this session and every link out of it.
+      // Only unlink the concrete session pairs drawn in this group.
       onUnlink: async () => {
         const self = addressOf(agents[id], hosts);
-        const results = await Promise.all([
-          ...(agents[id].linkedFrom ?? []).map((entry) => deleteAgentLink(id, entry.from)),
-          ...peers.filter((peer) => peer.sends).map((peer) => deleteAgentLink(peer.id, self)),
-        ]);
+        const pending = [];
+        for (const peer of peers) {
+          if (peer.receives) pending.push(deleteAgentLink(id, addressOf(agents[peer.id], hosts), 'session'));
+          if (peer.sends) pending.push(deleteAgentLink(peer.id, self, 'session'));
+        }
+        const results = await Promise.all(pending);
         return { error: results.find((result) => result.error)?.error };
       },
     };

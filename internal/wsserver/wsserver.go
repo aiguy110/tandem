@@ -2206,7 +2206,7 @@ func (c *connection) handle(m clientMessage) {
 		c.commandAck(m, m.SessionID)
 	case "set_audio_focus":
 		c.setAudioFocus(m)
-	case "list_agent_links", "set_agent_link", "delete_agent_link", "set_agent_listed", "get_messaging_state", "set_messaging_paused":
+	case "list_agent_links", "set_agent_link", "delete_agent_link", "delete_session_link", "set_agent_listed", "get_messaging_state", "set_messaging_paused":
 		c.handleMessaging(m)
 	case "agent_directory", "agent_message_deliver", "agent_link_request", "agent_message_pull", "agent_message_pull_ack":
 		// Delivery steers or queues into an agent and a link request raises an

@@ -818,6 +818,7 @@ export interface PaddlerView {
   // RFC3339.
   lastActivity?: string;
   linkCount: number;
+  links?: { peer: AgentAddress; outgoing?: boolean; paused?: boolean }[];
   inboxPending?: number;
   inboxFailed?: number;
   memoryBytes: number;
@@ -1145,7 +1146,7 @@ export type ClientMsg =
   // recipient session; hostId routes to the host that owns it (omitted = local).
   | { t: 'list_agent_links'; sessionId: string; hostId?: string; corrId?: string }
   | { t: 'set_agent_link'; sessionId: string; link: AgentLinkInput; hostId?: string; corrId?: string }
-  | { t: 'delete_agent_link'; sessionId: string; from: AgentAddress; hostId?: string; corrId?: string }
+  | { t: 'delete_agent_link' | 'delete_session_link'; sessionId: string; from: AgentAddress; hostId?: string; corrId?: string }
   | { t: 'set_agent_listed'; sessionId: string; listed: boolean; hostId?: string; corrId?: string }
   | { t: 'get_messaging_state'; hostId?: string; corrId?: string }
   | { t: 'set_messaging_paused'; paused: boolean; hostId?: string; corrId?: string };

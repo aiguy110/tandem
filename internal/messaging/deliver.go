@@ -321,7 +321,7 @@ func (s *Service) grantReciprocalLink(sessionID string, peer Address, log *slog.
 		return
 	}
 	log.Info("reciprocal agent link granted", "link_id", stored.ID, "from", peer.String(), "to_session", sessionID)
-	s.linksChanged(sessionID)
+	s.linksChanged(sessionID, peer)
 	// The peer's host may only be able to answer by pull; start polling it.
 	s.kickPull(false)
 }

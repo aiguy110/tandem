@@ -341,7 +341,8 @@ func TestMessageLevelSitsBetweenViewAndOperate(t *testing.T) {
 	for command, want := range map[string]Level{
 		"list_agent_links": LevelView, "get_messaging_state": LevelView,
 		"set_agent_link": LevelOperate, "delete_agent_link": LevelOperate,
-		"set_agent_listed": LevelOperate, "set_messaging_paused": LevelOperate,
+		"delete_session_link": LevelOperate,
+		"set_agent_listed":    LevelOperate, "set_messaging_paused": LevelOperate,
 	} {
 		if got := CommandLevel(command); got != want {
 			t.Errorf("CommandLevel(%s) = %s, want %s", command, got, want)
@@ -363,7 +364,7 @@ func TestAuthorizeEnforcesMessageLevel(t *testing.T) {
 			t.Errorf("message level must allow %s: %v", typ, err)
 		}
 	}
-	for _, typ := range []string{"set_agent_link", "delete_agent_link", "set_agent_listed", "set_messaging_paused", "prompt", "spawn_agent", "subagent_send_to_parent"} {
+	for _, typ := range []string{"set_agent_link", "delete_agent_link", "delete_session_link", "set_agent_listed", "set_messaging_paused", "prompt", "spawn_agent", "subagent_send_to_parent"} {
 		err := svc.authorize("sibling-1", false, command(typ))
 		if err == nil || !IsAccessDenied(err) {
 			t.Errorf("message level must deny %s as an access denial, got %v", typ, err)

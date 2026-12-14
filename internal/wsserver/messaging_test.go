@@ -99,11 +99,11 @@ func TestMessagingLinkCommandsAckAndBroadcast(t *testing.T) {
 			break
 		}
 	}
-	send(t, c, map[string]any{"t": "delete_agent_link", "sessionId": "a", "from": link["from"], "corrId": "del"})
+	send(t, c, map[string]any{"t": "delete_session_link", "sessionId": "a", "from": link["from"], "corrId": "del"})
 	for {
 		if got := recv(t, c); got["corrId"] == "del" {
 			if got["t"] != "ack" || got["error"] != nil {
-				t.Fatalf("delete_agent_link ack = %#v", got)
+				t.Fatalf("delete_session_link ack = %#v", got)
 			}
 			break
 		}

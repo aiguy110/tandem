@@ -375,18 +375,12 @@ func (s *Service) Unlisted(sessionID string) bool {
 	return s.unlisted[sessionID]
 }
 
-// LinkedFrom returns the senders linked to a session (its inbound links, and
-// its paddler's when it is a live primary). Agent summaries carry them so
-// browsers can draw link groups.
+// LinkedFrom returns direct session links for the rail. Paddler grants belong
+// to the paddler roster, not to the sessions that can speak for that endpoint.
 func (s *Service) LinkedFrom(sessionID string) []LinkPeer {
-	ids := s.endpointIDs(sessionID)
 	s.sumMu.RLock()
 	defer s.sumMu.RUnlock()
-	var out []LinkPeer
-	for _, id := range ids {
-		out = append(out, s.linked[id]...)
-	}
-	return out
+	return s.linked[sessionID]
 }
 
 // refreshSummary rebuilds the in-memory summary state from the store.
@@ -426,7 +420,11 @@ func (s *Service) refreshSummary() error {
 	}
 	linked := map[string][]LinkPeer{}
 	for _, l := range links {
-		linked[l.ToSession] = append(linked[l.ToSession], LinkPeer{From: Address{Host: l.FromHost, Agent: l.FromAgent, Name: l.FromName}, Paused: l.Paused})
+		_, fromPaddler := paddlerSlug(canonicalEndpoint(l.FromAgent))
+		_, toPaddler := paddlerSlug(l.ToSession)
+		if !fromPaddler && !toPaddler {
+			linked[l.ToSession] = append(linked[l.ToSession], LinkPeer{From: Address{Host: l.FromHost, Agent: l.FromAgent, Name: l.FromName}, Paused: l.Paused})
+		}
 	}
 	s.sumMu.Lock()
 	s.waiting, s.asks, s.unlisted, s.linked = waiting, asks, unlisted, linked
@@ -448,8 +446,13 @@ func (s *Service) summaryChanged() {
 // linksChanged tells browsers that a session's links, listing or card
 // changed: subscribers get its full link view, and every browser gets fresh
 // summaries, whose linkedFrom draws link groups on the rail.
-func (s *Service) linksChanged(sessionID string) {
+func (s *Service) linksChanged(sessionID string, senders ...Address) {
 	s.notifyLinksChanged(sessionID)
+	for _, from := range senders {
+		if _, paddler := paddlerSlug(from.Agent); paddler && from.Host == s.selfID() && from.Agent != sessionID {
+			s.notifyLinksChanged(from.Agent)
+		}
+	}
 	s.summaryChanged()
 }
 
