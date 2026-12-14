@@ -80,6 +80,10 @@ func (s *Service) collectionTool(op string, req toolRequest) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.collectionAs(op, req, owner, chain)
+}
+
+func (s *Service) collectionAs(op string, req toolRequest, owner string, chain []string) (any, error) {
 	foreign := false
 	if req.Paddler != "" && req.Paddler != owner {
 		// Any paddler may read another's collections; only the owner writes.
@@ -95,6 +99,8 @@ func (s *Service) collectionTool(op string, req toolRequest) (any, error) {
 		}
 		slog.Info("collection read by another paddler", "reader", owner, "paddler", req.Paddler, "op", op, "collection", req.Collection, "caller", req.SessionID)
 		owner, foreign = req.Paddler, true
+		s.collectionVisibility.RLock()
+		defer s.collectionVisibility.RUnlock()
 	}
 	if op == paddlermcp.ToolCollectionList {
 		collections, err := s.opts.Store.Collections(owner)
@@ -127,10 +133,14 @@ func (s *Service) collectionTool(op string, req toolRequest) (any, error) {
 		if req.Private == nil {
 			return nil, errors.New("collection_configure needs private: true or false")
 		}
-		if err := s.opts.Store.SetCollectionPrivate(owner, req.Collection, *req.Private, s.now().UnixMilli()); err != nil {
+		s.collectionVisibility.Lock()
+		err := s.opts.Store.SetCollectionPrivate(owner, req.Collection, *req.Private, s.now().UnixMilli())
+		s.collectionVisibility.Unlock()
+		if err != nil {
 			return nil, err
 		}
 		slog.Info("collection configured", "paddler", owner, "collection", req.Collection, "private", *req.Private, "caller", req.SessionID)
+		s.dashboardChanged()
 		return map[string]any{"collection": req.Collection, "private": *req.Private}, nil
 	case paddlermcp.ToolCollectionPut:
 		id := req.ID
@@ -226,6 +236,7 @@ func (s *Service) writeCollectionDoc(owner string, req toolRequest, id string, c
 
 // publishCollectionChange puts a collection_changed event on the bus.
 func (s *Service) publishCollectionChange(owner string, doc store.CollectionDoc, op string, at int64, chain []string) {
+	s.dashboardChanged()
 	ev := Event{Kind: KindCollectionChanged, ID: fmt.Sprintf("col:%s:%s:%s:%d:%d:%s", owner, doc.Collection, doc.ID, doc.Revision, at, op),
 		Fields: map[string]string{"paddler": owner, "collection": doc.Collection, "docId": doc.ID, "op": op},
 		Text:   doc.Collection + " " + doc.ID, Scope: Scope{Paddler: owner}, Chain: chain}

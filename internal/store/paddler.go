@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS paddlers (
         primarySession TEXT NOT NULL DEFAULT '',
         createdAt      INTEGER NOT NULL,
         updatedAt      INTEGER NOT NULL,
-        lanes          INTEGER NOT NULL DEFAULT 1
+        lanes          INTEGER NOT NULL DEFAULT 1,
+        dashboard_artifact_id TEXT NOT NULL DEFAULT ''
       );
 CREATE UNIQUE INDEX IF NOT EXISTS paddlers_primary ON paddlers(primarySession) WHERE primarySession != '';
 CREATE TABLE IF NOT EXISTS paddler_threads (
@@ -173,6 +174,8 @@ type Paddler struct {
 	// Lanes is how many inbox items the paddler works at once (read-only
 	// here; SetPaddlerLanes writes it).
 	Lanes int
+	// DashboardArtifactID is the pinned artifact, managed by SetPaddlerDashboard.
+	DashboardArtifactID string
 }
 
 // PaddlerAudit is one row of a paddler's audit trail. Actor is "user" or
@@ -204,11 +207,11 @@ type PaddlerProposal struct {
 const paddlerColumns = `slug, home, status, primarySession, createdAt, updatedAt`
 
 // paddlerSelectColumns adds the columns upserts leave alone.
-const paddlerSelectColumns = paddlerColumns + `, lanes`
+const paddlerSelectColumns = paddlerColumns + `, lanes, dashboard_artifact_id`
 
 func scanPaddler(row interface{ Scan(...any) error }) (Paddler, error) {
 	var i Paddler
-	err := row.Scan(&i.Slug, &i.Home, &i.Status, &i.PrimarySession, &i.CreatedAt, &i.UpdatedAt, &i.Lanes)
+	err := row.Scan(&i.Slug, &i.Home, &i.Status, &i.PrimarySession, &i.CreatedAt, &i.UpdatedAt, &i.Lanes, &i.DashboardArtifactID)
 	return i, err
 }
 
@@ -254,6 +257,19 @@ func (s *Store) Paddler(slug string) (*Paddler, error) {
 		return nil, err
 	}
 	return &i, nil
+}
+
+// SetPaddlerDashboard changes the pin on this registration only.
+func (s *Store) SetPaddlerDashboard(slug string, createdAt int64, artifactID string) error {
+	result, err := s.db.Exec(`UPDATE paddlers SET dashboard_artifact_id = ? WHERE slug = ? AND createdAt = ? AND status != 'archived'`, artifactID, slug, createdAt)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return errors.New("paddler is no longer registered or is archived")
+	}
+	return err
 }
 
 // Paddlers lists every stored paddler, archived ones included, by slug.

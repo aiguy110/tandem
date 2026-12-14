@@ -42,11 +42,10 @@ Agents only see artifacts on their own host.
   …). Only plumbing (`hash-object`, `mktree`, `commit-tree`, `update-ref` with
   the expected old value) is used, so writers share no work tree and an update
   is a compare-and-swap. Limit: 10 MB of UTF-8 per revision.
-- Each publish appends an `artifact` event to the publishing session's log
-  with the revision metadata, including `revision` (the commit). A card
-  previews exactly that revision, so updating an artifact adds a card to the
-  updating chat and leaves cards in other chats on the revisions they
-  announced.
+- Session publishes normally append an `artifact` event with the revision
+  metadata. A chat card previews exactly that revision; old cards don't
+  change. Approved automation scripts can publish without a chat card.
+  A failed transcript announcement does not undo a saved revision.
 - Browsers fetch a revision from
   `GET /api/agents/<session>/artifacts/<artifactId>/<revision>` (bearer token).
   The session only routes the request: a federated session's artifacts live in
@@ -85,6 +84,25 @@ artifact on every readable host (`list_artifacts`, see `docs/ws-protocol.md`),
 newest first, as lazily loaded preview tiles with a fuzzy title/session filter
 (Enter opens the top match). An artifact opens on the usual full page over the
 gallery; Back returns to it.
+
+## Dashboards
+
+New artifacts published from a paddler session or a script acting for a
+paddler (`wake.agentProfile: paddler:<slug>`) belong to that paddler. Only
+the owner can update or pin them. A paddler can pin one with
+`tandem-paddlers.dashboard_set {artifactId}`, or unpin with an empty ID.
+Open **Dashboard** from the local paddler's menu. It shows the current
+revision and can read collections without a session. Other hosts' dashboards
+must be opened on their own Tandem host.
+
+The `dashboard/v1` bridge is available only in the pinned view. See
+`artifact_docs` for the `postMessage` API. It can read the owner's private
+collections and other paddlers' shared ones; it cannot change documents or
+perform actions. Pin trusted, preferably self-contained HTML: scripts run in
+the dashboard can read and transmit any collection data made available to it.
+Artifacts, including the HTML of pinned dashboards, are readable independently
+of the bridge, so don't bake private collection values into published HTML.
+Downloads and historical revisions cannot use the bridge.
 
 ## Revision picker
 

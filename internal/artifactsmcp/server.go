@@ -226,11 +226,7 @@ func (s *server) publish(ctx context.Context, args toolArgs) (any, error) {
 	}
 	delete(value, "kind")
 	value["status"] = "published"
-	note := "The user now sees a preview card in the chat and can open it full-page or download it. Do not paste the HTML into your reply."
-	if args.ArtifactID != "" {
-		note = "Published as a new revision. The card for it appears in this chat; earlier cards elsewhere keep showing the revisions they announced, and the gallery shows this one as the latest. Do not paste the HTML into your reply."
-	}
-	value["note"] = note
+	value["note"] = "Published to the Artifacts gallery. Session publishes normally also show a preview card in the chat; scripts do not post one. Do not paste the HTML into your reply."
 	return value, nil
 }
 
@@ -328,7 +324,7 @@ func toolDeclarations() []any {
 	return []any{
 		map[string]any{
 			"name": ToolPublish,
-			"description": "Publish a rendered HTML artifact to the user, or a new revision of an existing one. It appears in this chat as a scaled-down live preview the user can open full-page or download as an .html file. " +
+			"description": "Publish a rendered HTML artifact, or a new revision of an existing one, to the gallery. Session publishes normally also show a chat preview. Only the owning paddler may revise a paddler-owned artifact. " +
 				"Pass exactly one of `path` (an HTML file, absolute or relative to your workspace) or `html` (the complete document as a string). " +
 				"Without `artifactId` this creates a new artifact; with `artifactId` (from artifact_list or an earlier publish) it adds a revision to that artifact, keeping its history. " +
 				"Call artifact_docs first if you have not used artifacts in this session.",

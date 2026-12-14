@@ -62,6 +62,12 @@ type Options struct {
 	// RunPaddler returns the paddler a running automation script acts for
 	// (its wake.agentProfile paddler:<slug>), "" for none or an unknown run.
 	RunPaddler func(runID string) string
+	// Artifacts validates dashboard ownership and current revisions.
+	Artifacts DashboardArtifacts
+	// DashboardChanged invalidates open dashboards after collection or pin changes.
+	DashboardChanged func()
+	// DashboardPinChanged refreshes the paddler roster after a pin changes.
+	DashboardPinChanged func()
 	// QuickSendDir stages quick-send attachments until they are delivered;
 	// "" refuses attachments.
 	QuickSendDir string
@@ -85,6 +91,9 @@ type Service struct {
 	started bool
 	done    chan struct{}
 	ctx     context.Context
+
+	// Serialize visibility changes against reads of another paddler's data.
+	collectionVisibility sync.RWMutex
 	// chains maps an orchestration-started prompt to its causation chain;
 	// sessionChains holds the chain of each session's current such turn.
 	chains        map[string][]string

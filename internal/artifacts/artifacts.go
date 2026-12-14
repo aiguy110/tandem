@@ -1,9 +1,8 @@
 // Package artifacts publishes rendered artifacts (docs/artifacts.md) for the
 // tandem-artifacts MCP server (internal/artifactsmcp). Every artifact is a
 // line of revisions in a git repository (Repo); each publish or update
-// commits a revision and appends an "artifact" event naming that exact
-// revision to the publishing session's transcript, so the UI previews it
-// inline and other transcripts keep showing the revisions they announced.
+// commits a revision. A session publish also announces that exact revision
+// in the transcript; an automation publish has no transcript.
 package artifacts
 
 import (
@@ -15,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -45,14 +45,29 @@ type Sessions interface {
 	AppendEvent(sessionID string, ev eventlog.Event) error
 }
 
+// Publisher is the daemon-resolved identity of a session or a script run.
+type Publisher struct {
+	Owner string
+	// Transcript is empty when the publisher has no session transcript.
+	Transcript string
+}
+
+// PaddlerOwner binds a revision to a registration, not a reusable slug.
+func PaddlerOwner(slug string, createdAt int64) string {
+	return slug + ":" + strconv.FormatInt(createdAt, 10)
+}
+
 // Options configures a Service.
 type Options struct {
 	Token    string
 	Repo     *Repo
 	Sessions Sessions
 	// SessionName names a host-local session for listings ("" if unknown).
-	SessionName func(sessionID string) string
-	Now         func() time.Time
+	SessionName      func(sessionID string) string
+	ResolvePublisher func(callerID string) (Publisher, error)
+	// Changed invalidates a pinned dashboard after an owned artifact changes.
+	Changed func()
+	Now     func() time.Time
 }
 
 // Service publishes, lists, and reads artifacts, and serves the MCP bridge
@@ -93,7 +108,7 @@ func invalid(msg string) error { return errors.New("invalid: " + msg) }
 // ErrUnavailable reports a host whose revision repository could not be opened.
 var ErrUnavailable = errors.New("artifacts are unavailable on this host (is git installed?)")
 
-// Publish commits a revision and announces it on the session's transcript.
+// Publish commits a revision and announces it if the publisher has a transcript.
 func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, error) {
 	if s.opts.Repo == nil {
 		return Revision{}, ErrUnavailable
@@ -127,7 +142,7 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 		if !ValidID(id) {
 			return Revision{}, invalid("unknown artifactId " + id + "; use artifact_list to find artifacts")
 		}
-		_, latest, err := s.opts.Repo.Content(ctx, id, "")
+		latest, err := s.Latest(ctx, id)
 		if errors.Is(err, ErrNotFound) {
 			return Revision{}, invalid("unknown artifactId " + id + "; use artifact_list to find artifacts")
 		}
@@ -136,9 +151,22 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 		}
 		previous = &latest
 	}
-	// An update keeps the artifact's title and download name unless given.
+	publisher := Publisher{Transcript: req.SessionID}
+	if s.opts.ResolvePublisher != nil {
+		var err error
+		publisher, err = s.opts.ResolvePublisher(req.SessionID)
+		if err != nil {
+			return Revision{}, err
+		}
+	}
+	// An update keeps the artifact's ownership, title and download name.
+	owner := publisher.Owner
 	title, filename := req.Title, req.Filename
 	if previous != nil {
+		if previous.PaddlerOwner != "" && previous.PaddlerOwner != owner {
+			return Revision{}, ErrNotOwner
+		}
+		owner = previous.PaddlerOwner
 		if strings.TrimSpace(title) == "" {
 			title = previous.Title
 		}
@@ -149,7 +177,7 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 	title = cleanTitle(title, req.SourcePath)
 	rev, err := s.opts.Repo.Commit(ctx, req.BaseRevision, content, Revision{
 		ArtifactID: id, Type: req.Type, Title: title, Filename: downloadName(filename, req.SourcePath, title),
-		MIMEType: MIMEType, SessionID: req.SessionID, SourcePath: req.SourcePath, CreatedAt: s.opts.Now().UnixMilli(),
+		MIMEType: MIMEType, SessionID: req.SessionID, PaddlerOwner: owner, SourcePath: req.SourcePath, CreatedAt: s.opts.Now().UnixMilli(),
 	})
 	if err != nil {
 		if errors.Is(err, ErrConflict) {
@@ -158,16 +186,34 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 		return Revision{}, err
 	}
 	rev.Kind = EventKind
-	payload, err := json.Marshal(rev)
+	if owner != "" && s.opts.Changed != nil {
+		s.opts.Changed()
+	}
+	if publisher.Transcript != "" && s.opts.Sessions != nil {
+		payload, err := json.Marshal(rev)
+		if err == nil {
+			err = s.opts.Sessions.AppendEvent(publisher.Transcript, eventlog.Event{Kind: EventKind, Payload: payload})
+		}
+		if err != nil {
+			slog.Warn("artifact revision committed but not announced", "session_id", publisher.Transcript, "artifact_id", rev.ArtifactID, "revision", rev.Revision, "error", err)
+		}
+	}
+	return rev, nil
+}
+
+// Latest returns current artifact metadata without reading its HTML.
+func (s *Service) Latest(ctx context.Context, id string) (Revision, error) {
+	if s.opts.Repo == nil {
+		return Revision{}, ErrUnavailable
+	}
+	head, err := s.opts.Repo.Head(ctx, id)
 	if err != nil {
 		return Revision{}, err
 	}
-	if err := s.opts.Sessions.AppendEvent(req.SessionID, eventlog.Event{Kind: EventKind, Payload: payload}); err != nil {
-		// The revision is committed either way; it just was not announced.
-		slog.Warn("artifact revision committed but not announced", "session_id", req.SessionID, "artifact_id", rev.ArtifactID, "revision", rev.Revision, "error", err)
-		return Revision{}, err
+	if head == "" {
+		return Revision{}, ErrNotFound
 	}
-	return rev, nil
+	return s.opts.Repo.revisionMeta(ctx, head)
 }
 
 // listed names the revision's publishing session, as listed to browsers and

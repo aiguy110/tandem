@@ -381,7 +381,7 @@ The building blocks:
 | Triggers, timers, standing intents | Waking up on events, deadlines, and follow-ups. |
 | Notification cards (`request_attention`) | Asking the user for a decision. |
 | Automation scripts | Polling outside systems (Jira, CI, mail) and waking a paddler. |
-| Dashboards (planned) | Showing a paddler's collections to the user. |
+| Dashboards | Showing a paddler's collections to the user. |
 
 **Cookbook.** The recipes live as skill markdown, so any agent can learn them without
 reading daemon code. The cookbook ships with Tandem's bundled `tandem` skill
@@ -408,18 +408,14 @@ collects `request_attention` cards, paddler and trigger proposals, MCP authoriza
 secret requests, and release notices: ranking, grouping, and snoozing what is there.
 Paddlers feed it through notification cards.
 
-**Dashboards (design input).** Running the cookbook's artifact stopgap by hand
-(2026-12-13, v0.47.6) showed what a dashboard has to add over a plain artifact:
-
-- **Publishing without a turn.** A script acting for a paddler cannot publish: a revision
-  is announced in a session transcript, and `artifactSessions.AppendEvent` refuses a run
-  ID. `artifacts.Service.Publish` also commits the revision before that append, so the
-  caller gets an error for a revision that exists.
-- **Live data.** The page renders the data from its last publish. It runs with an opaque
-  origin and no token, so it cannot query Tandem.
-- **An owner.** Nothing ties an artifact to a paddler; the paddler keeps its `artifactId`
-  in a collection, and the user finds the page through the gallery or the transcript of
-  whichever session published it, which changes daily for a `session: daily` paddler.
+**Dashboards.** Each local paddler can pin one [artifact](artifacts.md#dashboards).
+The **Dashboard** action opens its latest revision without needing a running
+session. An approved automation script acting for that paddler can publish and
+pin it without a model turn or chat card. The pinned view can read its paddler's
+collections and other paddlers' shared collections through a read-only bridge;
+collection changes invalidate the view's data without republishing. The
+dashboard owns the layout, not the records. Ordinary artifact views, old
+revisions, and downloads have no bridge.
 
 ## Broker
 
@@ -644,7 +640,7 @@ in the paddler's menu.
    onto the bus — shipped.
 4. The cookbook: work tracking, attention list and briefings, delegation ledger, broker.
    The broker paddler is the first user of these recipes.
-5. Dashboards over paddler collections.
+5. Dashboards over paddler collections — shipped.
 6. Channels ([`channels.md`](channels.md)): the user as a message endpoint, then a Gemini spike,
    then Telegram.
 7. Voice. Semantic intent matching follows when there is data.

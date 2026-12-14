@@ -320,9 +320,9 @@ export class WsClient {
       this.rawSend(m);
       return true;
     }
-    // Input and diagnostics describe the moment they were produced; replaying
-    // them after a reconnect would only mislead.
-    if (m.t !== 'browser_input' && m.t !== 'client_diag') this.outbox.push({ m, queuedAt: Date.now() });
+    // Input and diagnostics describe the moment they were produced; dashboard
+    // reads are scoped to an open document and are cancelled on disconnect.
+    if (m.t !== 'browser_input' && m.t !== 'client_diag' && m.t !== 'dashboard_read') this.outbox.push({ m, queuedAt: Date.now() });
     return false;
   }
 

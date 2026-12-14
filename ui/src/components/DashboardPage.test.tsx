@@ -1,0 +1,169 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { parseDashboardRoute } from '../artifacts';
+import { __testApplyServerMsg, useStore } from '../store';
+import type { ArtifactRevisionInfo, ClientMsg } from '../wire';
+import { WsClient } from '../ws/client';
+import { DashboardPage } from './DashboardPage';
+
+const initialState = useStore.getState();
+const protocol = 'dashboard/v1';
+const html = '<!-- authored --><!doctype html><script>/* authored script */</script>';
+const slug = 'releases';
+let requests: Extract<ClientMsg, { t: 'dashboard_read' }>[];
+
+beforeEach(() => {
+  history.replaceState(null, '', '#/dashboard/releases');
+  useStore.setState({ conn: 'connected' });
+  requests = [];
+  vi.spyOn(WsClient.prototype, 'send').mockImplementation((message) => {
+    if (message.t === 'dashboard_read') requests.push(message);
+    return true;
+  });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(html));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  history.replaceState(null, '', '/');
+  useStore.setState(initialState, true);
+});
+
+function revision(number: number): ArtifactRevisionInfo {
+  return {
+    artifactId: 'pinned', revision: `r${number}`, revisionNumber: number, title: `Release dashboard ${number}`,
+    filename: 'dashboard.html', size: html.length, contentSha256: `sha${number}`, sessionId: `publisher-${number}`, createdAt: number,
+  };
+}
+
+function reply(request: (typeof requests)[number], result: unknown) {
+  return act(async () => { __testApplyServerMsg({ t: 'dashboard_read_result', corrId: request.corrId, result }); });
+}
+
+function mockPort() {
+  const postMessage = vi.fn();
+  const close = vi.fn();
+  return { port: { postMessage, close } as unknown as MessagePort, postMessage, close };
+}
+
+function send(source: Window, data: Record<string, unknown>, port?: MessagePort, origin = 'null') {
+  window.dispatchEvent(new MessageEvent('message', { source, origin, data, ports: port ? [port] : [] }));
+}
+
+async function frameFor(number: number) {
+  const frame = await screen.findByTitle(`Release dashboard ${number}`) as HTMLIFrameElement;
+  const doc = frame.srcdoc;
+  const token = /const token="([0-9a-f-]{36})"/.exec(doc)?.[1];
+  expect(token).toBeDefined();
+  return { frame, doc, source: frame.contentWindow!, token: token! };
+}
+
+it('opens a direct link and authenticates the exact opaque dashboard frame and token', async () => {
+  const route = parseDashboardRoute(location.hash)!;
+  expect(parseDashboardRoute('#/artifact/session/id')).toBeNull();
+  expect(parseDashboardRoute('#/dashboard/releases/old')).toBeNull();
+  render(<><DashboardPage slug={route} /><iframe title="Other artifact" /></>);
+  expect(requests[0]).toEqual({ t: 'dashboard_read', op: 'view', slug, corrId: expect.any(String) });
+  await reply(requests[0], revision(1));
+  const { frame, source, doc, token } = await frameFor(1);
+  expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
+  expect(doc.startsWith('<!-- authored --><!doctype html><script>')).toBe(true);
+  expect(doc.indexOf('tandemDashboardToken')).toBeLessThan(doc.indexOf('/* authored script */'));
+  expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/agents/publisher-1/artifacts/pinned/r1', expect.anything());
+
+  const otherFrame = screen.getByTitle('Other artifact') as HTMLIFrameElement;
+  const denied = mockPort();
+  const read = { tandem: protocol, token, op: 'list' };
+  send(otherFrame.contentWindow!, read, denied.port);
+  send(source, { ...read, token: 'wrong' }, denied.port);
+  send(source, read, denied.port, 'https://example.test');
+  send(source, read);
+  expect(requests).toHaveLength(1);
+  expect(denied.postMessage).not.toHaveBeenCalled();
+
+  const accepted = mockPort();
+  send(source, read, accepted.port);
+  await reply(requests[1], { collections: [{ name: 'release-checklist' }] });
+  expect(accepted.postMessage).toHaveBeenCalledWith({ tandem: protocol, result: { collections: [{ name: 'release-checklist' }] } });
+
+  fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+  expect(location.hash).toBe('');
+});
+
+it('forwards only allowlisted read arguments under the pinned reader, not a frame-supplied identity', async () => {
+  render(<DashboardPage slug={slug} />);
+  await reply(requests[0], revision(2));
+  const { source, token } = await frameFor(2);
+  const blocked = mockPort();
+  send(source, { tandem: protocol, token, op: 'put', collection: 'checks', data: {} }, blocked.port);
+  expect(requests).toHaveLength(1);
+  expect(blocked.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Invalid dashboard read' });
+
+  const query = mockPort();
+  const where = { status: 'open' };
+  send(source, {
+    tandem: protocol, token, op: 'query', paddler: 'shared-owner', collection: 'checks',
+    where, orderBy: '-priority', limit: 10, cursor: 'page-2',
+    slug: 'other-reader', artifactId: 'other-artifact', revision: 'other-rev', hostId: 'remote',
+    corrId: 'spoofed', data: { shouldNotCross: true },
+  }, query.port);
+  expect(requests[1]).toEqual({
+    t: 'dashboard_read', corrId: expect.not.stringMatching(/^spoofed$/), op: 'query', slug, artifactId: 'pinned', revision: 'r2',
+    paddler: 'shared-owner', collection: 'checks', where, orderBy: '-priority', limit: 10, cursor: 'page-2',
+  });
+  await act(async () => { __testApplyServerMsg({ t: 'dashboard_read_result', corrId: requests[1].corrId, error: 'collection not found' }); });
+  expect(query.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'collection not found' });
+});
+
+it('notifies the existing watch on collection changes and revokes the old frame on a new revision', async () => {
+  render(<DashboardPage slug={slug} />);
+  await reply(requests[0], revision(3));
+  const current = await frameFor(3);
+  const watch = mockPort();
+  send(current.source, { tandem: protocol, token: current.token, op: 'watch' }, watch.port);
+
+  act(() => __testApplyServerMsg({ t: 'dashboard_changed' }));
+  await reply(requests[1], revision(3));
+  expect(screen.getByTitle('Release dashboard 3')).toBe(current.frame);
+  expect(watch.postMessage.mock.calls).toEqual([[{ tandem: protocol, type: 'changed' }]]);
+
+  const pending = mockPort();
+  send(current.source, { tandem: protocol, token: current.token, op: 'get', collection: 'checks', id: 'private' }, pending.port);
+  act(() => __testApplyServerMsg({ t: 'dashboard_changed' }));
+  await reply(requests[3], revision(4));
+  const next = await frameFor(4);
+  expect(next.frame).not.toBe(current.frame);
+  expect(next.token).not.toBe(current.token);
+  expect(watch.close).toHaveBeenCalledOnce();
+  expect(pending.close).toHaveBeenCalledOnce();
+
+  await reply(requests[2], { doc: { data: { private: true } } });
+  expect(pending.postMessage).not.toHaveBeenCalled();
+  send(next.source, { tandem: protocol, token: current.token, op: 'list' }, pending.port);
+  expect(requests).toHaveLength(4);
+});
+
+it('bounds pending reads and closes the watch and outstanding ports when the document navigates', async () => {
+  render(<DashboardPage slug={slug} />);
+  await reply(requests[0], revision(5));
+  const { source, token } = await frameFor(5);
+  const watch = mockPort();
+  send(source, { tandem: protocol, token, op: 'watch' }, watch.port);
+  const reads = Array.from({ length: 8 }, () => mockPort());
+  for (const read of reads) send(source, { tandem: protocol, token, op: 'list' }, read.port);
+  const extra = mockPort();
+  send(source, { tandem: protocol, token, op: 'list' }, extra.port);
+  expect(requests).toHaveLength(9);
+  expect(extra.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Too many dashboard reads in progress' });
+
+  send(source, { tandem: protocol, token, type: 'unloaded' });
+  send(source, { tandem: protocol, token, op: 'list' }, extra.port);
+  await reply(requests[1], { collections: [] });
+  expect(requests).toHaveLength(9);
+  expect(watch.close).toHaveBeenCalledOnce();
+  for (const read of reads) {
+    expect(read.close).toHaveBeenCalledOnce();
+    expect(read.postMessage).not.toHaveBeenCalled();
+  }
+});

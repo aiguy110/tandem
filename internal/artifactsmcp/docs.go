@@ -27,13 +27,14 @@ The only type today is free-form HTML.
 - filename: optional download name; .html is appended when missing.
 - Without artifactId, each call creates a new artifact (a new artifactId).
 - Limit: 10 MB of UTF-8 HTML.
-- After publishing, tell the user briefly what it is. Don't paste the HTML into
-  your reply; the card already shows it.
+- Approved automation scripts can publish to the Artifacts gallery without
+  posting a chat card. For a session publish, tell the user briefly what it is
+  rather than pasting the HTML into your reply.
 
 ## Revisions: finding and updating artifacts
 
-Every artifact keeps a history of revisions. Artifacts on this host are shared
-across sessions, so you can find and revise ones other sessions published.
+Every artifact keeps a history of revisions. Artifacts on this host are readable
+across sessions. Only its owning paddler can revise a paddler-owned artifact.
 
 - artifact_list({query?}) finds artifacts (latest revision of each).
 - artifact_revisions({artifactId}) lists an artifact's history.
@@ -46,9 +47,8 @@ across sessions, so you can find and revise ones other sessions published.
 - When the user asks to change an artifact you (or another session) already
   published, update it rather than publishing a new one, so its history stays
   in one place. Title and download name carry over unless you pass new ones.
-- The new revision's card appears in this chat. Cards in other chats keep
-  showing the revision they announced; the gallery shows the latest, and the
-  full-page view has a revision picker.
+- The gallery shows the latest revision; the full-page artifact view has a
+  revision picker. Existing chat cards keep showing the revision they announced.
 
 ## Rendering environment
 
@@ -67,6 +67,55 @@ across sessions, so you can find and revise ones other sessions published.
     or behind a proxy, so inline anything essential and degrade gracefully.
 - The download is the same single file, so a self-contained document also
   makes the download work anywhere.
+
+## Paddler dashboards
+
+Publish a new artifact from a paddler session (or an approved script whose
+wake.agentProfile is paddler:<slug>) and call tandem-paddlers.dashboard_set
+with its artifactId. Users open Dashboard from that local paddler's menu.
+The view follows the newest revision; changing collection data does not
+require a new revision. Pass an empty artifactId to unpin.
+
+Dashboard code can read its owner's collections, including private ones, or
+another paddler's shared collections. Pin only trusted HTML and scripts; an
+external script loaded by the page can read and transmit that data. Do not put
+private records in the artifact itself. Only the pinned view has a bridge;
+the same HTML opened as a normal artifact or download must handle its absence.
+
+Send one request per MessageChannel. Copy the injected
+window.tandemDashboardToken to the token field and transfer the second port.
+The first port receives {tandem: "dashboard/v1", result} or
+{tandem: "dashboard/v1", error}. For example:
+
+    async function read(op, args = {}) {
+      const token = window.tandemDashboardToken;
+      if (!token) throw new Error("Open this page from the paddler's Dashboard menu");
+      const { port1, port2 } = new MessageChannel();
+      try {
+        return await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("Dashboard read timed out")), 15000);
+          port1.onmessage = ({ data }) => {
+            clearTimeout(timer);
+            if (data.error) reject(new Error(data.error));
+            else resolve(data.result);
+          };
+          parent.postMessage({ ...args, tandem: "dashboard/v1", token, op }, "*", [port2]);
+        });
+      } finally {
+        port1.close();
+      }
+    }
+    const { docs, nextCursor } = await read("query", {
+      collection: "work", where: { status: "open" }, orderBy: "-_updatedAt"
+    });
+
+Use list (optional paddler), get (collection, id, optional paddler) or
+query (collection, optional paddler, where, orderBy, limit, cursor). They
+return the same results as collection_list, collection_get and collection_query.
+To refresh, send op: "watch" with a separate channel, and keep its first port
+open. It receives {tandem: "dashboard/v1", type: "changed"}; fetch again using
+the reads above. Notifications carry no data and may combine several changes.
+Use textContent for untrusted collection values rather than innerHTML.
 
 ## Making it look good
 

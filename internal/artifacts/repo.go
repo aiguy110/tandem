@@ -45,6 +45,9 @@ var ErrNotFound = errors.New("not_found")
 // ErrConflict reports an update whose base revision is no longer the latest.
 var ErrConflict = errors.New("conflict")
 
+// ErrNotOwner reports an attempt to change a paddler-owned artifact.
+var ErrNotOwner = errors.New("invalid: only the owning paddler can revise this artifact")
+
 var (
 	idPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$`)
 	revisionPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -70,10 +73,11 @@ type Revision struct {
 	MIMEType       string `json:"mimeType"`
 	Size           int64  `json:"size"`
 	ContentSHA256  string `json:"contentSha256"`
-	// SessionID is the host-local session that published the revision.
-	SessionID  string `json:"sessionId"`
-	SourcePath string `json:"sourcePath,omitempty"`
-	CreatedAt  int64  `json:"createdAt"`
+	// SessionID is the host-local session or automation run that published it.
+	SessionID    string `json:"sessionId"`
+	PaddlerOwner string `json:"paddlerOwner,omitempty"`
+	SourcePath   string `json:"sourcePath,omitempty"`
+	CreatedAt    int64  `json:"createdAt"`
 	// SessionName is filled in for listings; it is not stored.
 	SessionName string `json:"sessionName,omitempty"`
 }
@@ -160,6 +164,9 @@ func (r *Repo) Commit(ctx context.Context, base string, content []byte, meta Rev
 		parent, err := r.revisionMeta(ctx, head)
 		if err != nil {
 			return Revision{}, err
+		}
+		if parent.PaddlerOwner != meta.PaddlerOwner {
+			return Revision{}, ErrNotOwner
 		}
 		meta.RevisionNumber = parent.RevisionNumber + 1
 	}

@@ -15,28 +15,29 @@ import (
 )
 
 type View struct {
-	Slug             string   `json:"slug"`
-	Name             string   `json:"name"`
-	Card             string   `json:"card,omitempty"`
-	Status           string   `json:"status"`
-	Home             string   `json:"home"`
-	HomeRepo         string   `json:"homeRepo"`
-	Ref              string   `json:"ref"`
-	Profile          string   `json:"profile,omitempty"`
-	PermissionMode   string   `json:"permissionMode,omitempty"`
-	Workspaces       []string `json:"workspaces"`
-	DefaultRepo      string   `json:"defaultRepo,omitempty"`
-	SessionPolicy    string   `json:"sessionPolicy"`
-	PrimarySessionID string   `json:"primarySessionId,omitempty"`
-	SessionIDs       []string `json:"sessionIds"`
-	LastActivity     string   `json:"lastActivity,omitempty"`
-	LinkCount        int      `json:"linkCount"`
-	InboxPending     int      `json:"inboxPending,omitempty"`
-	InboxFailed      int      `json:"inboxFailed,omitempty"`
-	MemoryBytes      int      `json:"memoryBytes"`
-	MemoryLimit      int      `json:"memoryLimit"`
-	CreatedAt        string   `json:"createdAt"`
-	Error            string   `json:"error,omitempty"`
+	Slug                string   `json:"slug"`
+	Name                string   `json:"name"`
+	Card                string   `json:"card,omitempty"`
+	Status              string   `json:"status"`
+	Home                string   `json:"home"`
+	HomeRepo            string   `json:"homeRepo"`
+	Ref                 string   `json:"ref"`
+	Profile             string   `json:"profile,omitempty"`
+	PermissionMode      string   `json:"permissionMode,omitempty"`
+	Workspaces          []string `json:"workspaces"`
+	DefaultRepo         string   `json:"defaultRepo,omitempty"`
+	SessionPolicy       string   `json:"sessionPolicy"`
+	PrimarySessionID    string   `json:"primarySessionId,omitempty"`
+	DashboardArtifactID string   `json:"dashboardArtifactId,omitempty"`
+	SessionIDs          []string `json:"sessionIds"`
+	LastActivity        string   `json:"lastActivity,omitempty"`
+	LinkCount           int      `json:"linkCount"`
+	InboxPending        int      `json:"inboxPending,omitempty"`
+	InboxFailed         int      `json:"inboxFailed,omitempty"`
+	MemoryBytes         int      `json:"memoryBytes"`
+	MemoryLimit         int      `json:"memoryLimit"`
+	CreatedAt           string   `json:"createdAt"`
+	Error               string   `json:"error,omitempty"`
 }
 
 type Available struct {
@@ -167,6 +168,7 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 		}
 		h := s.recordedHome(row)
 		v := View{Slug: row.Slug, Name: row.Slug, Status: row.Status, Home: h.dir, HomeRepo: h.repo, SessionPolicy: persistent, MemoryLimit: MemoryLimit, CreatedAt: formatTime(row.CreatedAt), Workspaces: []string{}, SessionIDs: []string{}}
+		v.DashboardArtifactID = row.DashboardArtifactID
 		v.LastActivity = formatTime(row.UpdatedAt)
 		inbox := inboxes[row.Slug]
 		v.InboxPending, v.InboxFailed = inbox.Pending, inbox.Failed

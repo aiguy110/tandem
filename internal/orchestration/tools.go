@@ -42,6 +42,7 @@ var toolOps = map[string]bool{
 	paddlermcp.ToolTriggersPropose: true, paddlermcp.ToolTriggersList: true,
 	paddlermcp.ToolTimerSet: true, paddlermcp.ToolTimerList: true, paddlermcp.ToolTimerCancel: true,
 	paddlermcp.ToolIntentCreate: true, paddlermcp.ToolIntentList: true, paddlermcp.ToolIntentCancel: true,
+	paddlermcp.ToolDashboardSet: true,
 }
 
 // HandlesPath reports whether ServeHTTP owns a daemon route.
@@ -83,6 +84,8 @@ type toolRequest struct {
 	Paddler string `json:"paddler"`
 	// collection_configure
 	Private *bool `json:"private"`
+	// dashboard_set: empty unpins, absent is invalid.
+	ArtifactID *string `json:"artifactId"`
 }
 
 // ServeHTTP serves the agent tools the tandem-paddlers MCP bridge POSTs to
@@ -106,7 +109,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = respond.Encode(map[string]string{"error": "invalid tool arguments: " + err.Error()})
 		return
 	}
-	result, err := s.tool(op, req)
+	var result any
+	var err error
+	if op == paddlermcp.ToolDashboardSet {
+		result, err = s.setDashboard(r.Context(), req)
+	} else {
+		result, err = s.tool(op, req)
+	}
 	if err != nil {
 		slog.Warn("orchestration tool rejected", "action", op, "session_id", req.SessionID, "error", err)
 		w.WriteHeader(http.StatusBadRequest)

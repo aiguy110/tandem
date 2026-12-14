@@ -3,6 +3,7 @@ import { allPaddlerProposals, isLocalHost, useStore } from '../store';
 import type { AvailablePaddler, PaddlerAction, PaddlerView } from '../wire';
 import { readableHosts } from '../messaging';
 import { formatBytes, hostLabel, railSession, relativeTime } from '../paddlers';
+import { openDashboard } from '../artifacts';
 
 const COLLAPSED_KEY = 'tandem.paddlersCollapsed';
 
@@ -197,6 +198,7 @@ function PaddlerRow({ hostId, paddler, showHost }: { hostId: string; paddler: Pa
       <button type="button" role="menuitem" onClick={() => openModal('paddler-files', 'memory')}>Edit memory</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-history')}>Memory history</button>
       {!remote && <button type="button" role="menuitem" onClick={() => openModal('paddler-collections')}>Collections…</button>}
+      {!remote && paddler.dashboardArtifactId && <button type="button" role="menuitem" onClick={() => { setMenu(null); openDashboard(paddler.slug); }}>Dashboard</button>}
       {!remote && <button type="button" role="menuitem" onClick={() => { setMenu(null); openOrchestration({ tab: 'schedules', paddler: paddler.slug }); }}>Schedules, timers & intents…</button>}
       <button type="button" role="menuitem" className="danger" onClick={() => choose('reset_memory')}>Reset memory…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('archive')}>Archive…</button>

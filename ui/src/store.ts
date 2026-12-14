@@ -49,6 +49,7 @@ import type {
   PaddlerAction,
   PaddlerCommit,
   CollectionsPage,
+  DashboardRead,
   PaddlerCreateInput,
   PaddlerProposal,
   PaddlerView,
@@ -526,6 +527,7 @@ export interface StoreState {
   // list_paddlers and replaced wholesale by each host's broadcasts.
   paddlersByHost: Record<string, HostPaddlers>;
   paddlerTarget: PaddlerTarget | null;
+  dashboardVersion: number;
   // null until the first list_orchestration reply or broadcast.
   orchestration: OrchestrationState | null;
   // Why the last list_orchestration failed (e.g. an older daemon).
@@ -678,6 +680,8 @@ export interface StoreState {
   getPaddlerHistory: (slug: string, hostId?: string) => Promise<PaddlerCommit[]>;
   // Local host only: a paddler's collections, plus one page of collection's documents.
   getPaddlerCollections: (slug: string, collection?: string, cursor?: string) => Promise<CollectionsPage>;
+  getPaddlerDashboard: (slug: string, signal: AbortSignal) => Promise<ArtifactRevisionInfo>;
+  readDashboardCollections: (read: Exclude<DashboardRead, { op: 'view' }>, signal: AbortSignal) => Promise<unknown>;
   revertPaddler: (slug: string, sha: string, hostId?: string) => Promise<AckResult>;
   // Asks a rail session to draft a paddler from what it has learned.
   promoteToPaddler: (sessionId: string) => Promise<AckResult>;
@@ -905,6 +909,7 @@ const pendingPaddlerLists = new Map<string, string>();
 const pendingPaddlerFiles = new Map<string, { resolve: (files: { paddlerMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
 const pendingPaddlerHistory = new Map<string, { resolve: (commits: PaddlerCommit[]) => void; reject: (error: Error) => void }>();
 const pendingCollections = new Map<string, { resolve: (page: CollectionsPage) => void; reject: (error: Error) => void }>();
+const pendingDashboardReads = new Map<string, (result?: unknown, error?: string) => void>();
 // list_orchestration requests in flight.
 const pendingOrchestrationLists = new Set<string>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
@@ -1610,6 +1615,12 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'dashboard_read_result':
+        pendingDashboardReads.get(msg.corrId)?.(msg.result, msg.error);
+        return;
+      case 'dashboard_changed':
+        if (!msg.hostId) set((st) => ({ dashboardVersion: st.dashboardVersion + 1 }));
+        return;
       case 'diff': {
         const pending = msg.corrId ? pendingDiffs.get(msg.corrId) : undefined;
         if (pending && msg.corrId) {
@@ -1660,6 +1671,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         return;
       }
       case 'ack': {
+        const dashboardPending = msg.corrId ? pendingDashboardReads.get(msg.corrId) : undefined;
+        if (dashboardPending) {
+          dashboardPending(undefined, msg.error ?? 'Dashboard unavailable');
+          return;
+        }
         const pagesPending = msg.corrId ? pendingBrowserPages.get(msg.corrId) : undefined;
         if (pagesPending && msg.corrId) {
           pendingBrowserPages.delete(msg.corrId);
@@ -2066,10 +2082,27 @@ export const useStore = create<StoreState>((set, get, api) => {
     });
     client.send({ ...msg, ...(isLocalHost(hostId) ? {} : { hostId }), corrId });
   });
+  const requestDashboard = (request: DashboardRead, signal: AbortSignal) => new Promise<unknown>((resolve, reject) => {
+    signal.throwIfAborted();
+    const corrId = nextCorr();
+    const finish = (result?: unknown, error?: string) => {
+      pendingDashboardReads.delete(corrId);
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+      if (error || result === undefined) reject(new Error(error || 'Dashboard unavailable'));
+      else resolve(result);
+    };
+    const abort = () => finish(undefined, 'Dashboard request cancelled');
+    const timeout = setTimeout(() => finish(undefined, 'Dashboard request timed out'), 15_000);
+    signal.addEventListener('abort', abort, { once: true });
+    pendingDashboardReads.set(corrId, finish);
+    if (!client.send({ t: 'dashboard_read', ...request, corrId })) finish(undefined, 'Not connected to Tandem');
+  });
   client = new WsClient({
     onMessage: apply,
     onState: (conn) => {
       if (conn !== 'connected') {
+        for (const finish of pendingDashboardReads.values()) finish(undefined, 'Disconnected from Tandem');
         failInFlightSpawns();
         pendingPaddlerLists.clear();
         pendingOrchestrationLists.clear();
@@ -2195,6 +2228,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     messagingPausedByHost: {},
     paddlersByHost: {},
     paddlerTarget: null,
+    dashboardVersion: 0,
     orchestration: null,
     orchestrationError: null,
     quickSendPrefs: null,
@@ -2998,6 +3032,8 @@ export const useStore = create<StoreState>((set, get, api) => {
       pendingCollections.set(corrId, { resolve, reject });
       client.send({ t: 'list_collections', slug, ...(collection ? { collection } : {}), ...(cursor ? { cursor } : {}), corrId });
     }),
+    getPaddlerDashboard: (slug, signal) => requestDashboard({ slug, op: 'view' }, signal) as Promise<ArtifactRevisionInfo>,
+    readDashboardCollections: requestDashboard,
     revertPaddler: (slug, sha, hostId) => sendPaddlerCommand({ t: 'paddler_revert', slug, sha }, hostId),
     promoteToPaddler: (sessionId) => {
       const route = routeFor(sessionId);

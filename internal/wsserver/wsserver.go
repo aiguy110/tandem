@@ -156,7 +156,8 @@ type Options struct {
 	// Artifacts serves the artifacts gallery, revision lists, and (for a
 	// parent reaching a federated host) revision content; nil answers them
 	// with an error.
-	Artifacts Artifacts
+	Artifacts  Artifacts
+	Dashboards DashboardReader
 	// OnUserPrompt runs after a prompt, steer, or aside the user sent from a
 	// browser (directly or through a federation parent) reaches a session.
 	// Agent messages and orchestration prompts do not come through here.
@@ -591,6 +592,11 @@ type clientMessage struct {
 	// list_collections: a paddler's collection and page cursor.
 	Collection string `json:"collection,omitempty"`
 	Cursor     string `json:"cursor,omitempty"`
+	// dashboard_read uses the collection query DSL.
+	Op      string          `json:"op,omitempty"`
+	Paddler string          `json:"paddler,omitempty"`
+	Where   json.RawMessage `json:"where,omitempty"`
+	OrderBy string          `json:"orderBy,omitempty"`
 	// Target is a quick-send target key, "<hostId>/<slug>".
 	Target string `json:"target,omitempty"`
 	// Attachments are quick_send's attached files, inline.
@@ -1694,6 +1700,8 @@ func (c *connection) handle(m clientMessage) {
 		c.send(withCorr(map[string]any{"t": "sessions", "catalog": catalog}, m.CorrID))
 	case "list_artifacts", "list_artifact_revisions", "get_artifact_revision":
 		c.handleArtifacts(m)
+	case "dashboard_read":
+		c.handleDashboardRead(m)
 	case "search_sessions":
 		if c.server.opts.History != nil {
 			c.server.opts.History.TriggerStale("")

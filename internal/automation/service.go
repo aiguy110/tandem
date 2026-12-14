@@ -47,16 +47,24 @@ type Service struct {
 	// profile session.
 	Reported func(context.Context, ScriptReport) error
 
-	// runPaddlers maps a running run's ID to the paddler its manifest wakes.
-	runPaddlers sync.Map
+	// activeRuns maps a run ID to the paddler its manifest wakes, if any.
+	activeRuns sync.Map
 }
 
 // RunPaddler returns the paddler a running script acts for: the slug of its
 // manifest's wake.agentProfile paddler:<slug>, "" for none or a finished run.
 func (s *Service) RunPaddler(runID string) string {
-	slug, _ := s.runPaddlers.Load(runID)
-	out, _ := slug.(string)
-	return out
+	slug, _ := s.ActiveRun(runID)
+	return slug
+}
+
+// ActiveRun identifies a running script, including scripts with no paddler.
+func (s *Service) ActiveRun(runID string) (paddler string, active bool) {
+	value, ok := s.activeRuns.Load(runID)
+	if !ok {
+		return "", false
+	}
+	return value.(string), true
 }
 
 // ScriptReport describes a finished run for the orchestration bus.
@@ -333,16 +341,16 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	if err := s.Store.SaveAutomationRun(run); err != nil {
 		return InvocationResult{}, err
 	}
+	var paddler string
 	if manifest.Wake != nil {
 		profile := manifest.Wake.AgentProfile
 		if slug, ok := strings.CutPrefix(profile, legacyPaddlerWakePrefix); ok {
 			profile = paddlerWakePrefix + slug
 		}
-		if slug, ok := strings.CutPrefix(profile, paddlerWakePrefix); ok && slug != "" {
-			s.runPaddlers.Store(runID, slug)
-			defer s.runPaddlers.Delete(runID)
-		}
+		paddler, _ = strings.CutPrefix(profile, paddlerWakePrefix)
 	}
+	s.activeRuns.Store(runID, paddler)
+	defer s.activeRuns.Delete(runID)
 
 	names := make([]string, len(manifest.Tools))
 	for i := range manifest.Tools {

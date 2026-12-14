@@ -395,6 +395,18 @@ host relays them. Mutations acknowledge with `{t:'ack', corrId}`. Errors return
 | `intent_cancel` | `id` | Ack |
 | `list_collections` | `slug`, optional `collection`, optional `cursor` | `{t:'collections', corrId, slug, collections: [{name, count, updatedAt}]}`; with `collection`, also `collection`, `docs` (most recently updated first, 50 per page) and `nextCursor` when more follow |
 
+Local dashboards use `dashboard_read {corrId, slug, op}` and receive
+`{t:'dashboard_read_result', corrId, result}` or the same envelope with
+`error`. `op:'view'` returns the current pinned artifact's revision metadata.
+`op:'list' | 'get' | 'query'` requires that `artifactId` and `revision`, and
+accepts the corresponding collection tool's read arguments (`paddler`,
+`collection`, `id`, `where`, `orderBy`, `limit`, `cursor`). The daemon rejects
+old or unpinned revisions and applies collection privacy as the owning
+paddler, distinct from the unrestricted human `list_collections` viewer.
+The paddlers roster includes optional `dashboardArtifactId`. Unsolicited
+`{t:'dashboard_changed'}` invalidates open views after artifact, pin or
+collection changes; it contains no collection identifiers or data.
+
 After every change the daemon broadcasts `{t:'orchestration', triggers, timers, intents, schedules}`
 without a `corrId`. The broadcast is coalesced like the paddlers roster. A client
 requests the first snapshot with `list_orchestration` on connect. The lists hold every

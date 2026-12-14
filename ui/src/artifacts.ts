@@ -21,7 +21,23 @@ export interface ArtifactRoute {
 }
 
 const ROUTE_PREFIX = '#/artifact/';
+const DASHBOARD_PREFIX = '#/dashboard/';
 const ROUTE_EVENT = 'tandem:artifact-route';
+
+export function parseDashboardRoute(hash: string): string | null {
+  const slug = hash.slice(DASHBOARD_PREFIX.length);
+  if (!hash.startsWith(DASHBOARD_PREFIX) || !slug || slug.includes('/')) return null;
+  try {
+    const decoded = decodeURIComponent(slug);
+    return decoded.includes('/') ? null : decoded;
+  } catch {
+    return null;
+  }
+}
+
+export function openDashboard(slug: string): void {
+  openArtifactSurface(`${DASHBOARD_PREFIX}${encodeURIComponent(slug)}`);
+}
 
 export function artifactHash(sessionId: string, artifactId: string, revision?: string): string {
   const base = `${ROUTE_PREFIX}${encodeURIComponent(sessionId)}/${encodeURIComponent(artifactId)}`;
@@ -56,7 +72,11 @@ export function knownArtifact(sessionId: string, artifactId: string): { artifact
 }
 
 export function openArtifact(sessionId: string, artifactId: string, revision?: string): void {
-  history.pushState({ tandemArtifact: true }, '', artifactHash(sessionId, artifactId, revision));
+  openArtifactSurface(artifactHash(sessionId, artifactId, revision));
+}
+
+function openArtifactSurface(hash: string): void {
+  history.pushState({ tandemArtifact: true }, '', hash);
   window.dispatchEvent(new Event(ROUTE_EVENT));
 }
 
@@ -94,8 +114,9 @@ export function useLocationHash(): string {
   return useSyncExternalStore(subscribe, () => window.location.hash);
 }
 
-export function artifactRouteOpen(): boolean {
-  return parseArtifactRoute(window.location.hash) !== null;
+export function artifactSurfaceOpen(): boolean {
+  const hash = window.location.hash;
+  return parseArtifactRoute(hash) !== null || parseDashboardRoute(hash) !== null;
 }
 
 function artifactUrl(sessionId: string, artifactId: string, revision?: string): string {

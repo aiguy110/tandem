@@ -815,6 +815,7 @@ export interface PaddlerView {
   sessionPolicy: PaddlerSessionPolicy;
   primarySessionId?: string;
   sessionIds: string[];
+  dashboardArtifactId?: string;
   // RFC3339.
   lastActivity?: string;
   linkCount: number;
@@ -872,6 +873,19 @@ export interface CollectionsPage {
   docs?: CollectionDoc[];
   nextCursor?: string;
 }
+
+// A dashboard reads as its pinned paddler (slug). `paddler` selects a
+// collection owner, and does not change the authenticated reader.
+export type DashboardCollectionRead = { paddler?: string } & (
+  | { op: 'list' }
+  | { op: 'get'; collection: string; id: string }
+  | { op: 'query'; collection: string; where?: Record<string, unknown>; orderBy?: string; limit?: number; cursor?: string }
+);
+
+export type DashboardRead = { slug: string } & (
+  | { op: 'view' }
+  | ({ artifactId: string; revision: string } & DashboardCollectionRead)
+);
 
 export interface PaddlerCommit {
   sha: string;
@@ -1095,6 +1109,7 @@ export type ClientMsg =
   | { t: 'timer_cancel'; id: string; corrId?: string }
   | { t: 'intent_cancel'; id: string; corrId?: string }
   | { t: 'list_collections'; slug: string; collection?: string; cursor?: string; corrId?: string }
+  | ({ t: 'dashboard_read'; corrId: string } & DashboardRead)
   | { t: 'merge_back'; sessionId: string; mode: 'merge' | 'pr'; corrId?: string }
   | { t: 'browser_control'; sessionId: string; browserId?: string; action: 'grab' | 'release'; corrId?: string }
   | { t: 'restart_browser'; sessionId: string; browserId?: string; snapshotId?: string; corrId?: string }
@@ -1229,6 +1244,8 @@ export type ServerMsg =
   | { t: 'paddler_files'; corrId: string; hostId?: string; slug: string; paddlerMd: string; memoryMd: string }
   | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
+  | { t: 'dashboard_read_result'; corrId: string; result?: unknown; error?: string }
+  | { t: 'dashboard_changed'; hostId?: string }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
   // A host's history index changed (sessions imported or purged); an open
   // Resume palette re-lists. A parent relays a child host's with its hostId.

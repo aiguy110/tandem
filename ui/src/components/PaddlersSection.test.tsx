@@ -20,6 +20,34 @@ afterEach(() => {
   useStore.setState(initialState, true);
 });
 
+it('opens a dashboard only for a local paddler with a pin', () => {
+  const pinned = { ...paddler, dashboardArtifactId: 'artifact-1' };
+  __testApplyServerMsg({
+    t: 'paddlers',
+    paddlers: [pinned, { ...paddler, slug: 'no-pin', name: 'No Pin' }],
+    available: [], proposals: [],
+  });
+  __testApplyServerMsg({
+    t: 'paddlers', hostId: owner,
+    paddlers: [{ ...pinned, name: 'Remote Release' }], available: [], proposals: [],
+  });
+  history.replaceState(null, '', '/');
+  render(<PaddlersSection />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Actions for Remote Release' }));
+  expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
+  fireEvent.keyDown(window, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('button', { name: 'Actions for No Pin' }));
+  expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
+  fireEvent.keyDown(window, { key: 'Escape' });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Actions for Release Captain' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Dashboard' }));
+  expect(window.location.hash).toBe('#/dashboard/release-captain');
+  expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
+  history.replaceState(null, '', '/');
+});
+
 it('lists paddlers and available homes, routes actions to their owner, and shows ack errors', async () => {
   const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
   const focus = vi.fn();

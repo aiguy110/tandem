@@ -23,7 +23,7 @@ cannot be built, or cannot be made safe, from the substrates:
 | Triggers, timers, standing intents | Waking on events, deadlines, follow-ups. |
 | `request_attention` cards | Asking the user for a decision. |
 | Automation scripts | Polling Jira, CI, mail; waking a paddler on change. |
-| Dashboards | Deferred; see the last section. |
+| Dashboards | Pinned artifact pages over live collections; see the last section. |
 
 ### Adding a recipe
 
@@ -401,27 +401,30 @@ coordinator's memory.
 
 ---
 
-## 6. Dashboards (deferred)
+## 6. Dashboards over collections
 
-Dashboards that show a paddler's collections to the user are being built
-elsewhere, and their interface is not settled. Until they ship, use the
-read-only Collections viewer in the paddler's menu, a briefing turn, or an
-artifact (`artifact_docs` first) rendered from `collection_query` results. Do not
-design records around a dashboard format yet.
+Use the collections from the recipes above as the data source. Do not build a
+second schema just for the page.
 
-An artifact that is refreshed in place:
+1. In a session of the paddler, read `artifact_docs` and implement a
+   self-contained HTML page. Query collections using its `dashboard/v1`
+   example, refetch on a change, and show loading, empty, and error states.
+   Render collection values as text, not HTML.
+2. Publish a **new** artifact with `artifact_publish`, then pass its returned
+   `artifactId` to `tandem-paddlers.dashboard_set`. The user opens **Dashboard**
+   in the local paddler's menu. Artifacts made before ownership existed must be
+   published as new artifacts before they can be pinned.
+3. On later runs, update the collection documents, not the HTML. When the
+   layout changes, publish another revision of the same artifact; the pin
+   follows it. Pass the revision you edited as `baseRevision`.
+4. An automation can publish or pin with approved tool grants for
+   `tandem-artifacts.artifact_publish` and `tandem-paddlers.dashboard_set`.
+   Set `wake.agentProfile: paddler:<slug>` to act for that owner; report
+   `wakeAgent: false` if there's nothing for the agent to do afterward.
+   In a script, check `isError` on each tool result; the published ID is
+   `structuredContent.artifactId`, not a top-level property.
 
-1. First run: publish a self-contained page whose script renders from
-   `<script type="application/json" id="data">…</script>`. Save the returned
-   `artifactId` and `revision` in a private collection, for example
-   `collection_put {collection: "dashboard", id: "state", data: {artifactId, revision}}`
-   and `collection_configure {collection: "dashboard", private: true}`.
-2. Later runs: `artifact_read {artifactId, path}`, replace only the `data`
-   block, then `artifact_publish {path, artifactId, baseRevision: <saved revision>}`
-   and save the new revision. Skip the publish when the data did not change.
-
-Limits of this stopgap: each refresh is a model turn (an automation script
-cannot publish an artifact, because a revision is announced in a session
-transcript); the page shows the data as of its last publish and cannot query
-Tandem; and nothing ties the artifact to the paddler, so the user finds it in
-the Artifacts gallery or in the transcript of whichever session published it.
+A pinned dashboard and every script it loads can read its paddler's private
+collections. Pin only trusted code, preferably self-contained, and don't
+embed private collection data in the published HTML: other host-local agents
+can read artifacts. To unpin, call `dashboard_set {artifactId: ""}`.

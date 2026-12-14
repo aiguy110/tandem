@@ -160,11 +160,56 @@ func TestPublishRejectsBadRequests(t *testing.T) {
 	if rec, _ := call(t, s, "wrong", "publish", `{}`); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("bad token status=%d", rec.Code)
 	}
-	for _, body := range []string{`{"sessionId":"a-1","content":""}`, `{"sessionId":"a-1","type":"pdf","content":"x"}`, `{"content":"x"}`, `{"sessionId":"gone","content":"x"}`, `{"sessionId":"a-1","content":"x","baseRevision":"abc"}`, `not json`} {
+	for _, body := range []string{`{"sessionId":"a-1","content":""}`, `{"sessionId":"a-1","type":"pdf","content":"x"}`, `{"content":"x"}`, `{"sessionId":"a-1","content":"x","baseRevision":"abc"}`, `not json`} {
 		rec, out := call(t, s, "tok", "publish", body)
 		if rec.Code != http.StatusBadRequest || !strings.HasPrefix(out["error"].(string), "invalid: ") {
 			t.Fatalf("%s: status=%d out=%v", body, rec.Code, out)
 		}
+	}
+}
+
+func TestPublishSucceedsWhenTranscriptDisappears(t *testing.T) {
+	s, _, _ := newService(t)
+	rec, out := call(t, s, "tok", "publish", `{"sessionId":"gone","content":"<p>saved once</p>"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("publish=%d %v", rec.Code, out)
+	}
+	data, _, err := s.Content(context.Background(), out["artifactId"].(string), out["revision"].(string))
+	if err != nil || string(data) != "<p>saved once</p>" {
+		t.Fatalf("saved content=%q err=%v", data, err)
+	}
+}
+
+func TestScriptArtifactOwnership(t *testing.T) {
+	s, ss, _ := newService(t)
+	owner := PaddlerOwner("briefing", 1)
+	s.opts.ResolvePublisher = func(id string) (Publisher, error) {
+		switch id {
+		case "run-first", "run-next":
+			return Publisher{Owner: owner}, nil
+		case "recreated-paddler":
+			return Publisher{Owner: PaddlerOwner("briefing", 2), Transcript: id}, nil
+		default:
+			return Publisher{Transcript: id}, nil
+		}
+	}
+	ctx := context.Background()
+	first, err := s.Publish(ctx, PublishRequest{SessionID: "run-first", Content: "<p>first</p>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"plain-session", "recreated-paddler"} {
+		if _, err := s.Publish(ctx, PublishRequest{SessionID: id, ArtifactID: first.ArtifactID, Content: "overwrite"}); !errors.Is(err, ErrNotOwner) {
+			t.Fatalf("%s overwrite: %v", id, err)
+		}
+	}
+	next, err := s.Publish(ctx, PublishRequest{SessionID: "run-next", ArtifactID: first.ArtifactID, Content: "<p>next</p>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, err := s.Latest(ctx, first.ArtifactID)
+	if err != nil || latest.Revision != next.Revision || latest.PaddlerOwner != owner || len(ss.events) != 0 {
+		t.Fatalf("latest=%+v err=%v events=%v", latest, err, ss.events)
 	}
 }
 

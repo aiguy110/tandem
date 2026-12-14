@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useStore } from '../store';
 import type { ArtifactRevisionInfo } from '../wire';
 import {
@@ -183,6 +183,43 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
   const size = selected?.size ?? event?.size;
   const createdAt = selected?.createdAt ?? event?.createdAt;
   const by = selected ? selected.sessionName : liveName ?? known?.sessionName;
+
+  return (
+    <ArtifactPageSurface
+      title={title}
+      filename={filename}
+      content={content}
+      meta={[by, size !== undefined && formatBytes(size), createdAt !== undefined && new Date(createdAt).toLocaleString()].filter(Boolean).join(' · ')}
+      header={revisions && revisions.length > 0 && (
+        <select
+          className="artifact-page-revision"
+          aria-label="Revision"
+          title="Show another revision"
+          value={selected?.revision ?? ''}
+          onChange={(e) => e.target.value && showArtifactRevision(route, e.target.value)}
+        >
+          {!selected && <option value="">This version</option>}
+          {revisions.map((rev, i) => (
+            <option key={rev.revision} value={rev.revision}>
+              {`rev ${rev.revisionNumber}${i === 0 ? ' (latest)' : ''} · ${new Date(rev.createdAt).toLocaleString()}${rev.sessionName ? ` · ${rev.sessionName}` : ''}`}
+            </option>
+          ))}
+        </select>
+      )}
+    />
+  );
+}
+
+// Shared chrome for full-page HTML. Only the dashboard supplies a custom frame;
+// previews and revision history never receive a dashboard capability.
+export function ArtifactPageSurface({ title, filename, content, meta, header, frame }: {
+  title: string;
+  filename?: string;
+  content: ArtifactContent;
+  meta?: string;
+  header?: ReactNode;
+  frame?: ReactNode;
+}) {
   const backRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -214,38 +251,23 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
         </button>
         <div className="artifact-page-heading">
           <span className="artifact-page-title">{title}</span>
-          <span className="artifact-page-meta">
-            {[by, size !== undefined && formatBytes(size), createdAt !== undefined && new Date(createdAt).toLocaleString()].filter(Boolean).join(' · ')}
-          </span>
+          <span className="artifact-page-meta">{meta}</span>
         </div>
-        {revisions && revisions.length > 0 && (
-          <select
-            className="artifact-page-revision"
-            aria-label="Revision"
-            title="Show another revision"
-            value={selected?.revision ?? ''}
-            onChange={(e) => e.target.value && showArtifactRevision(route, e.target.value)}
+        {header}
+        {filename && (
+          <button
+            type="button"
+            className="artifact-page-download"
+            disabled={content.state !== 'ready'}
+            onClick={() => content.state === 'ready' && downloadArtifact(content.html, filename)}
+            title={`Download ${filename}`}
           >
-            {!selected && <option value="">This version</option>}
-            {revisions.map((rev, i) => (
-              <option key={rev.revision} value={rev.revision}>
-                {`rev ${rev.revisionNumber}${i === 0 ? ' (latest)' : ''} · ${new Date(rev.createdAt).toLocaleString()}${rev.sessionName ? ` · ${rev.sessionName}` : ''}`}
-              </option>
-            ))}
-          </select>
+            Download
+          </button>
         )}
-        <button
-          type="button"
-          className="artifact-page-download"
-          disabled={content.state !== 'ready'}
-          onClick={() => content.state === 'ready' && downloadArtifact(content.html, filename)}
-          title={`Download ${filename}`}
-        >
-          Download
-        </button>
       </header>
       <div className="artifact-page-body">
-        {content.state === 'ready' && <iframe title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={content.html} />}
+        {content.state === 'ready' && (frame ?? <iframe title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={content.html} />)}
         {content.state === 'loading' && <div className="artifact-page-status">Loading…</div>}
         {content.state === 'error' && <div className="artifact-page-status error">{content.message}</div>}
       </div>

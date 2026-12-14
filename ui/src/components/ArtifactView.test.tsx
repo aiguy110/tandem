@@ -62,6 +62,7 @@ describe('ArtifactPage', () => {
     expect(screen.getByText('Latency report')).toBeTruthy();
     const frame = await screen.findByTitle('Latency report');
     expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(frame.getAttribute('srcdoc')).toBe('<h1>Report</h1>');
     await waitFor(() => expect((screen.getByRole('button', { name: 'Download' }) as HTMLButtonElement).disabled).toBe(false));
   });
 

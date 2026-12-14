@@ -548,6 +548,33 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// before the inbox dispatches anything.
 	paddlerService.SyncLanes(ctx)
 	go paddlerService.Run(ctx)
+	dashboardChanged := make(chan struct{}, 1)
+	scheduleDashboardBroadcast := func() {
+		select {
+		case dashboardChanged <- struct{}{}:
+		default:
+		}
+	}
+	artifactRepo, err := artifacts.OpenRepo(filepath.Join(cfg.Home, "artifacts.git"))
+	if err != nil {
+		// Artifacts are optional: the rest of the daemon works without git.
+		slog.Error("artifact revision repository unavailable; artifacts disabled", "error", err)
+		artifactRepo = nil
+	}
+	artifactService := artifacts.New(artifacts.Options{
+		Token: token, Repo: artifactRepo, Sessions: artifactSessions{agents},
+		ResolvePublisher: func(id string) (artifacts.Publisher, error) {
+			return artifactPublisher(db, agents, automationService, id)
+		},
+		Changed: scheduleDashboardBroadcast,
+		SessionName: func(id string) string {
+			if sess, lookupErr := db.Session(id); lookupErr == nil && sess != nil {
+				return sess.Name
+			}
+			return ""
+		},
+	})
+	go importLegacyArtifacts(ctx, db, assetStore, artifactService)
 	orchestrationChanged := make(chan struct{}, 1)
 	orchService = orchestration.New(orchestration.Options{
 		Store: db, Sessions: agents, Paddlers: paddlerService, Notifications: notificationCenter, Token: token,
@@ -555,11 +582,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			_, runErr := automationService.RunTriggered(runCtx, repo, script, args)
 			return runErr
 		},
-		RunPaddler:         automationService.RunPaddler,
-		QuickSendDir:       filepath.Join(cfg.Home, "quick-send"),
-		PutAsset:           assetStore.Put,
-		SaveUpload:         agents.Save,
-		HasUploadDirectory: agents.HasConfiguredDirectory,
+		RunPaddler:          automationService.RunPaddler,
+		Artifacts:           artifactService,
+		DashboardChanged:    scheduleDashboardBroadcast,
+		DashboardPinChanged: schedulePaddlerBroadcast,
+		QuickSendDir:        filepath.Join(cfg.Home, "quick-send"),
+		PutAsset:            assetStore.Put,
+		SaveUpload:          agents.Save,
+		HasUploadDirectory:  agents.HasConfiguredDirectory,
 		InboxWake: func() {
 			schedulePaddlerBroadcast()
 			paddlerInbox.Wake()
@@ -588,22 +618,6 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return err
 	}
 	agents.OnSessionClosed(attentionService.SessionClosed)
-	artifactRepo, err := artifacts.OpenRepo(filepath.Join(cfg.Home, "artifacts.git"))
-	if err != nil {
-		// Artifacts are optional: the rest of the daemon works without git.
-		slog.Error("artifact revision repository unavailable; artifacts disabled", "error", err)
-		artifactRepo = nil
-	}
-	artifactService := artifacts.New(artifacts.Options{
-		Token: token, Repo: artifactRepo, Sessions: artifactSessions{agents},
-		SessionName: func(id string) string {
-			if sess, lookupErr := db.Session(id); lookupErr == nil && sess != nil {
-				return sess.Name
-			}
-			return ""
-		},
-	})
-	go importLegacyArtifacts(ctx, db, assetStore, artifactService)
 	httpHandler := httpserver.New(httpserver.Options{
 		// A federated agent's images live on the host that owns it; the
 		// federated store fetches them over the tunnel on a local miss.
@@ -848,7 +862,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slog.Info("ACP fork rebase profile changed", "profile", stored)
 			agentUpdateService.RebaseProfileChanged()
 			return stored, nil
-		}, Federation: federationService, Messaging: messagingService, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
+		}, Federation: federationService, Messaging: messagingService, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Dashboards: orchService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	wsHandler.Store(handler)
 	defer handler.Close()
 	// Agents restore in the background so the UI is served immediately; a
@@ -869,6 +883,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				handler.BroadcastAgents()
 			case <-orchestrationChanged:
 				handler.BroadcastOrchestration()
+			case <-dashboardChanged:
+				handler.BroadcastDashboardChanged()
 			}
 		}
 	}()
@@ -1154,6 +1170,33 @@ func importLegacyArtifacts(ctx context.Context, db *store.Store, assetStore *ass
 		stored, err := assetStore.Get(sessionID, assetID)
 		return stored.Data, err
 	})
+}
+
+func artifactPublisher(db *store.Store, agents *registry.Registry, scripts *automation.Service, id string) (artifacts.Publisher, error) {
+	var publisher artifacts.Publisher
+	slug, run := scripts.ActiveRun(id)
+	if !run {
+		if agents.Get(id) == nil {
+			return publisher, errors.New("invalid: no such session or active script run")
+		}
+		publisher.Transcript = id
+		var err error
+		slug, err = db.PaddlerSlugForSession(id)
+		if err != nil {
+			return publisher, err
+		}
+	}
+	if slug != "" {
+		row, err := db.Paddler(slug)
+		if err != nil {
+			return publisher, err
+		}
+		if row == nil || row.Status == "archived" {
+			return publisher, errors.New("invalid: publishing paddler is not registered or is archived")
+		}
+		publisher.Owner = artifacts.PaddlerOwner(row.Slug, row.CreatedAt)
+	}
+	return publisher, nil
 }
 
 // artifactSessions appends artifact events to live sessions' transcripts.

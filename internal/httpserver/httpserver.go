@@ -125,7 +125,17 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID, err := url.PathUnescape(parts[2])
-	if err != nil || sessionID == "" || h.opts.AgentExists == nil || !h.opts.AgentExists(sessionID) {
+	if err != nil || sessionID == "" {
+		http.NotFound(w, r)
+		return
+	}
+	// Artifact revisions are host-owned; the publisher may be a script run
+	// or a deleted session. The session segment only routes to the host.
+	if h.opts.ArtifactContent != nil && parts[3] == "artifacts" && r.Method == http.MethodGet && len(parts) == 6 {
+		h.artifactRevision(w, r, sessionID, parts[4], parts[5])
+		return
+	}
+	if h.opts.AgentExists == nil || !h.opts.AgentExists(sessionID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -135,10 +145,6 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.opts.Assets != nil && parts[3] == "assets" && r.Method == http.MethodGet && len(parts) == 5 {
 		h.download(w, r, sessionID, parts[4])
-		return
-	}
-	if h.opts.ArtifactContent != nil && parts[3] == "artifacts" && r.Method == http.MethodGet && len(parts) == 6 {
-		h.artifactRevision(w, r, sessionID, parts[4], parts[5])
 		return
 	}
 	if parts[3] == "messages" && len(parts) == 6 && parts[5] == "audio" && r.Method == http.MethodPost {
