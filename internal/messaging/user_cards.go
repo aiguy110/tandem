@@ -144,7 +144,11 @@ func (s *Service) clearCardLocked(id string, c *userCard, reason string) {
 		log.Error("user message read position not saved", "error", err)
 	}
 	delete(s.cards.m, id)
-	s.opts.Notifications.Remove(id)
+	resolution := "answered"
+	if reason == "dismissed" {
+		resolution = "dismissed"
+	}
+	s.opts.Notifications.Resolve(id, resolution)
 	log.Info("user message card cleared")
 }
 

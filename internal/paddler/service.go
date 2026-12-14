@@ -56,6 +56,7 @@ type Options struct {
 	// ProposalDecided is called once the user's decision on a paddler
 	// proposal is recorded.
 	ProposalDecided func(orchestration.ProposalDecision)
+	ProposalRaised  func(store.PaddlerProposal)
 }
 
 type Service struct {

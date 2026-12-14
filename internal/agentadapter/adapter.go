@@ -46,6 +46,7 @@ type PromptBlock struct {
 type ApprovalOption struct {
 	OptionID string `json:"optionId"`
 	Name     string `json:"name"`
+	Kind     string `json:"kind,omitempty"`
 }
 type Approval struct {
 	ReqID      string           `json:"reqId"`

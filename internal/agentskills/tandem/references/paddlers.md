@@ -114,12 +114,19 @@ inside Tandem". For changes outside Tandem (Jira, GitHub, CI), see
 | `collection_changed` | `paddler`, `collection`, `docId`, `op` (`created`, `updated`, `deleted`) |
 | `proposal_decided` | `proposal` (`paddler`, `trigger`), `proposalId`, `name`, `outcome` (`approved`, `denied`), `proposerSession`, `proposerPaddler` |
 | `rate_limited` | `sessionId`, `sessionName`, `repo`, `paddler`, `harness`, `resetAt` (RFC 3339 UTC or empty), `autoContinue` (`true`, `false`) |
+| `attention_raised` | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` (`true`, `false`) |
+| `attention_resolved` | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` (`true`, `false`), `resolution` |
 
 `fields` match exactly. `keywords` is a list of groups: any group matches when
 all of its terms appear as whole words. `scope` is `own` (the default for an
 paddler: events about itself and its sessions), `any`, `session:<id>`,
 `paddler:<slug>` or `repo:<abs path>`. `script_reported.outcome` is one of
 `succeeded_quiet`, `succeeded_wake_requested`, `failed`, `runner_failed`.
+
+Attention events carry only string metadata, not titles, messages, or
+request payloads. Use `attention_list` to read local summaries. Session
+attention has session scope; proposals about a paddler can carry paddler
+scope. Use `scope: any` to include host-level attention.
 
 A trigger fires at most 6 times an hour by default; past that it is escalated to
 the user. Matches inside the debounce window (30 s) coalesce into one wake.

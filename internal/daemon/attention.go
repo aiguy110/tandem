@@ -1,0 +1,307 @@
+package daemon
+
+import (
+	"encoding/json"
+	"log/slog"
+	"strings"
+	"sync"
+
+	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/attention"
+	"github.com/aiguy110/tandem/internal/browser"
+	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/orchestration"
+	"github.com/aiguy110/tandem/internal/paddler"
+	"github.com/aiguy110/tandem/internal/session"
+	"github.com/aiguy110/tandem/internal/store"
+)
+
+const (
+	attentionPermission = "permission"
+	attentionTakeover   = "browser_takeover"
+	attentionWait       = "browser_blocked"
+	attentionTurn       = "turn_complete"
+	attentionSecret     = "secret_request"
+	attentionInstance   = "browser_instance_request"
+)
+
+type attentionProducers struct {
+	*attention.Feed
+	db     *store.Store
+	turnMu sync.Mutex // a read must not resolve a newer turn that replaced its card
+}
+
+func (a *attentionProducers) raise(item attention.Item) {
+	if err := a.Raise(item); err != nil {
+		slog.Error("attention raise failed", "id", item.ID, "kind", item.Kind, "subject", item.Subject, "error", err)
+	}
+}
+
+func (a *attentionProducers) resolve(id, outcome string) {
+	if err := a.Resolve(id, outcome); err != nil {
+		slog.Error("attention resolution failed", "id", id, "resolution", outcome, "error", err)
+	}
+}
+
+func attentionDecision(approved bool) string {
+	if approved {
+		return "approved"
+	}
+	return "denied"
+}
+
+func sessionAttentionID(kind, sessionID, source string) string {
+	return kind + ":" + sessionID + ":" + source
+}
+
+func (a *attentionProducers) request(kind, sessionID, source, title, message string, detail any) {
+	var details json.RawMessage
+	if detail != nil {
+		var err error
+		details, err = json.Marshal(detail)
+		if err != nil {
+			slog.Error("attention request details cannot be encoded", "kind", kind, "subject", sessionID, "source_ref", source, "error", err)
+			return
+		}
+	}
+	a.raise(attention.Item{ID: sessionAttentionID(kind, sessionID, source), Kind: kind, Subject: sessionID,
+		SourceRef: source, Title: title, Message: message, Severity: "attention", Blocking: true, Transient: true, Details: details})
+}
+
+func (a *attentionProducers) centerChanged(n notifications.Notification, outcome string) {
+	if attention.IsNotification(n.ID) { // request_attention writes the feed itself
+		return
+	}
+	if outcome == "" {
+		item := attention.FromNotification(n)
+		if item.Kind == "mcp_sign_in" && item.Severity == "success" {
+			if old, ok := a.Get(item.ID); ok && old.ResolvedAt == 0 && old.Blocking {
+				a.resolve(item.ID, "answered")
+			}
+		}
+		a.raise(item)
+	} else {
+		a.resolve("system:"+n.ID, outcome)
+	}
+}
+
+type attentionTakeoverDetails struct {
+	ReqID     string `json:"reqId"`
+	BrowserID string `json:"browserId"`
+	Reason    string `json:"reason"`
+}
+
+func (a *attentionProducers) browserGrabbed(key string) {
+	sessionID, browserID := browser.SplitInstanceKey(key)
+	blocking := true
+	for _, item := range a.List("open", 0, &blocking) {
+		if item.Kind != attentionTakeover || item.Subject != sessionID {
+			continue
+		}
+		var req attentionTakeoverDetails
+		if json.Unmarshal(item.Details, &req) == nil && req.BrowserID == browserID {
+			a.resolve(item.ID, "answered")
+		}
+	}
+}
+
+func (a *attentionProducers) browserState(key string, state browser.BrowserState) {
+	sessionID, browserID := browser.SplitInstanceKey(key)
+	if state.AgentWaiting {
+		a.request(attentionWait, sessionID, browserID, "Agent waiting for browser control", "Release the browser to let the agent continue.", nil)
+		return
+	}
+	id := sessionAttentionID(attentionWait, sessionID, browserID)
+	switch {
+	case state.WaitDismissed:
+		a.resolve(id, "dismissed")
+	case state.ControlOwner == browser.ControlAgent:
+		a.resolve(id, "answered")
+	default:
+		a.resolve(id, "expired")
+	}
+}
+
+func (a *attentionProducers) watchSession(s *session.Session, readSeq func(string) int64) {
+	var mu sync.Mutex
+	mu.Lock()
+	last := s.Status()
+	permission := func(p agentadapter.Approval) {
+		a.request(attentionPermission, s.ID, p.ReqID, "Permission requested", "", p)
+	}
+	unsub := s.OnEvent(func(le eventlog.LoggedEvent) {
+		switch le.Event.Kind {
+		case "permission_request", "permission_resolved", "status", "error":
+		default:
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch le.Event.Kind {
+		case "permission_request":
+			var p agentadapter.Approval
+			if json.Unmarshal(le.Event.Payload, &p) == nil && p.ReqID != "" {
+				permission(p)
+				last = session.Blocked
+			}
+		case "permission_resolved":
+			var p struct{ ReqID, Resolution string }
+			if json.Unmarshal(le.Event.Payload, &p) == nil && p.ReqID != "" {
+				a.resolve(sessionAttentionID(attentionPermission, s.ID, p.ReqID), p.Resolution)
+			}
+		case "status", "error":
+			var p struct {
+				Status session.Status
+				Quiet  bool
+			}
+			if le.Event.Kind == "error" {
+				p.Status = session.Error
+			} else if json.Unmarshal(le.Event.Payload, &p) != nil {
+				return
+			}
+			prev := last
+			last = p.Status
+			if p.Quiet || s.Spec.Subagent != nil || le.Seq <= readSeq(s.ID) {
+				return
+			}
+			switch {
+			case last == session.Error && prev != session.Error:
+				a.completeTurn(s.ID, le.Seq, "Turn failed", "failure", readSeq)
+			case last == session.Idle && prev == session.Working:
+				a.completeTurn(s.ID, le.Seq, "Turn complete", "success", readSeq)
+			}
+		}
+	})
+	for _, p := range s.PendingApprovals() {
+		permission(p)
+	}
+	mu.Unlock()
+	go func() {
+		<-s.Done()
+		unsub()
+	}()
+}
+
+type attentionTurnDetails struct {
+	Seq int64 `json:"seq"`
+}
+
+func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, severity string, readSeq func(string) int64) {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	if seq <= readSeq(sessionID) {
+		return
+	}
+	id := attentionTurn + ":" + sessionID
+	a.resolve(id, "superseded")
+	details, _ := json.Marshal(attentionTurnDetails{Seq: seq})
+	a.raise(attention.Item{ID: id, Kind: attentionTurn, Subject: sessionID, SourceRef: sessionID, Title: title, Severity: severity, Details: details})
+}
+
+func (a *attentionProducers) readTurn(sessionID string, seq int64) {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	id := attentionTurn + ":" + sessionID
+	item, ok := a.Get(id)
+	if !ok || item.ResolvedAt != 0 {
+		return
+	}
+	var detail attentionTurnDetails
+	if json.Unmarshal(item.Details, &detail) == nil && detail.Seq <= seq {
+		a.resolve(id, "answered")
+	}
+}
+
+func (a *attentionProducers) sessionClosed(sessionID string) {
+	for _, item := range a.List("open", 0, nil) {
+		if item.Kind != "request_attention" && attention.SessionKind(item.Kind) && item.Subject == sessionID {
+			a.resolve(item.ID, "expired")
+		}
+	}
+}
+
+func (a *attentionProducers) proposerName(id string) string {
+	if rec, err := a.db.Session(id); err == nil && rec != nil && rec.Name != "" {
+		return rec.Name
+	}
+	return id
+}
+
+func (a *attentionProducers) paddlerProposal(p store.PaddlerProposal) {
+	name := p.Slug
+	if m, err := paddler.Parse(p.Slug, p.PaddlerMd); err == nil && m.Name != "" {
+		name = m.Name
+	}
+	message := "New standing paddler"
+	if p.Promote {
+		message = "Promote this session to a standing paddler"
+	}
+	a.raise(attention.Item{ID: "paddler_proposal:" + p.ID, Kind: "paddler_proposal", Subject: "paddler:" + p.Slug,
+		SourceRef: p.ID, RaisedAt: p.CreatedAt, Title: "Paddler proposal: " + name + " from " + a.proposerName(p.ProposerSession),
+		Message: message, Severity: "attention", Blocking: true})
+}
+
+func (a *attentionProducers) triggerProposal(p store.OrchTrigger) {
+	subject := "host:local"
+	if p.Owner != orchestration.OwnerUser {
+		subject = "paddler:" + p.Owner
+	}
+	name := a.proposerName(p.ProposerSession)
+	if name == "" {
+		name = p.Owner
+	}
+	a.raise(attention.Item{ID: "trigger_proposal:" + p.ID, Kind: "trigger_proposal", Subject: subject,
+		SourceRef: p.ID, RaisedAt: p.CreatedAt, Title: "Trigger proposal: " + p.Name + " from " + name,
+		Message: p.Reason, Severity: "attention", Blocking: true})
+}
+
+func (a *attentionProducers) proposalDecided(p orchestration.ProposalDecision) {
+	a.resolve(p.Proposal+"_proposal:"+p.ID, attentionDecision(p.Approved))
+}
+
+// Reconcile proposal rows created before this feature or committed immediately
+// before an unclean shutdown. Restore actionable Center cards from the feed.
+func (a *attentionProducers) restore(center *notifications.Center) error {
+	ps, err := a.db.PendingPaddlerProposals()
+	if err != nil {
+		return err
+	}
+	ts, err := a.db.OrchestrationTriggers(orchestration.TriggerProposed)
+	if err != nil {
+		return err
+	}
+	pending := make(map[string]bool, len(ps)+len(ts))
+	for _, p := range ps {
+		pending["paddler_proposal:"+p.ID] = true
+		a.paddlerProposal(p)
+	}
+	for _, p := range ts {
+		pending["trigger_proposal:"+p.ID] = true
+		a.triggerProposal(p)
+	}
+	for _, item := range a.List("open", 0, nil) {
+		switch item.Kind {
+		case "paddler_proposal", "trigger_proposal":
+			if !pending[item.ID] {
+				a.resolve(item.ID, "superseded")
+			}
+		case attentionTurn:
+			rec, err := a.db.Session(item.Subject)
+			if err != nil {
+				return err
+			}
+			if rec == nil || rec.ClosedAt != nil {
+				a.resolve(item.ID, "expired")
+			}
+		case "orchestration":
+			var detail struct{ Actions []notifications.Action }
+			if len(item.Details) != 0 {
+				_ = json.Unmarshal(item.Details, &detail)
+			}
+			center.Upsert(notifications.Notification{ID: strings.TrimPrefix(item.ID, "system:"), Title: item.Title,
+				Message: item.Message, Severity: item.Severity, Actions: detail.Actions})
+		}
+	}
+	return nil
+}

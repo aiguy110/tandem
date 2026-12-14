@@ -7,12 +7,8 @@ import (
 )
 
 // readMarkers records, per session, the highest transcript seq a user has
-// acknowledged (by viewing the agent in some Tandem UI). Completed-turn
-// notifications are raised by each browser from live events; publishing the
-// marker in agent summaries lets every browser — including a federation
-// parent's — clear a notification once the user has seen that turn anywhere.
-// It is deliberately in-memory: browsers never resurrect a completed-turn
-// notification from replay, so a restart has nothing stale to clear.
+// acknowledged (by viewing the agent in some Tandem UI). The daemon resolves
+// the corresponding feed item; summaries also reconcile browser tab badges.
 type readMarkers struct {
 	mu   sync.Mutex
 	seqs map[string]int64
@@ -44,6 +40,9 @@ func (m *readMarkers) forget(id string) {
 	delete(m.seqs, id)
 	m.mu.Unlock()
 }
+
+// ReadSeq returns the latest turn acknowledgement on this host.
+func (r *Registry) ReadSeq(sessionID string) int64 { return r.read.get(sessionID) }
 
 // MarkRead records that a user has seen sessionID's transcript through seq.
 // It reports whether the marker advanced, so callers broadcast only changes.

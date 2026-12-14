@@ -191,6 +191,7 @@ export type SessionEvent =
   | { kind: 'plan'; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[]; phases?: { name: string; tasks: { content: string; status: 'pending' | 'in_progress' | 'completed' | 'abandoned' }[] }[] }
   | { kind: 'terminal_output'; termId: string; chunk: string; truncated: boolean }
   | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: { optionId: string; name: string }[] }
+  | { kind: 'permission_resolved'; reqId: string; resolution: string }
   // quiet: an inbox-driven turn that replied exactly NO_REPLY; it raises no
   // completed-turn notification or unread marker (docs/orchestration.md).
   | { kind: 'status'; status: SessionStatus; quiet?: boolean }
@@ -269,6 +270,24 @@ export interface SystemNotification {
   // Set when a parent relays a notification raised by one of its agent hosts.
   hostId?: string;
   hostName?: string;
+}
+
+export interface AttentionItem {
+  id: string;
+  kind: string;
+  subject?: string;
+  sourceRef?: string;
+  title: string;
+  message?: string;
+  severity: SystemNotification['severity'];
+  hostId?: string;
+  hostName?: string;
+  blocking: boolean;
+  raisedAt: number;
+  resolvedAt?: number;
+  expiresAt?: number;
+  resolution?: string;
+  details?: unknown;
 }
 
 export interface RepoInfo {
@@ -1040,7 +1059,7 @@ export type ClientMsg =
   | { t: 'set_audio_focus'; sessionId: string; focused: boolean; corrId?: string }
   | { t: 'set_audio_position'; sessionId: string; seq: number; positionMs: number; corrId?: string }
   | { t: 'spawn_agent'; spec: SpawnSpec; corrId?: string }
-  | { t: 'list_system_notifications'; corrId?: string }
+  | { t: 'list_attention'; corrId?: string }
   | { t: 'system_notification_action'; notificationId: string; action: string; corrId?: string }
   | { t: 'list_agent_distributions'; hostId?: string; corrId?: string }
   | { t: 'install_agent_distribution'; agent: string; version: string; hostId?: string; corrId?: string }
@@ -1201,7 +1220,7 @@ export type ServerMsg =
   | { t: 'host_metrics'; corrId?: string; hostId?: string; metrics: HostMetric[]; error?: string }
   | { t: 'artifacts'; corrId?: string; hostId?: string; artifacts?: GalleryArtifact[]; error?: string }
   | { t: 'artifact_revisions'; corrId?: string; hostId?: string; artifactId?: string; revisions?: ArtifactRevisionInfo[]; error?: string }
-  | { t: 'system_notifications'; corrId?: string; notifications: SystemNotification[] }
+  | { t: 'attention_feed'; corrId?: string; items: AttentionItem[] }
   | { t: 'agent_distributions'; corrId?: string; adapters?: ManagedAdapter[]; rebaseProfile?: string; error?: string; hostId?: string }
   | { t: 'mcp_servers'; corrId?: string; servers?: McpServerStatus[]; error?: string }
   | { t: 'mcp_auth_url'; corrId?: string; url?: string; error?: string }

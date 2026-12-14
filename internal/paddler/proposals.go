@@ -70,27 +70,37 @@ func (s *Service) Propose(ctx context.Context, sessionID string, req ProposalReq
 	if row != nil {
 		return ProposalResult{}, fmt.Errorf("paddler %q is already registered", req.Slug)
 	}
+	p := store.PaddlerProposal{ID: req.ProposalID, ProposerSession: sessionID, Promote: req.Promote, Slug: req.Slug,
+		Home: req.Home, PaddlerMd: req.PaddlerMd, MemoryMd: req.MemoryMd, Status: "pending"}
 	if req.ProposalID != "" {
-		ok, err := s.opts.Store.RevisePaddlerProposal(store.PaddlerProposal{ID: req.ProposalID, ProposerSession: sessionID, Promote: req.Promote, Slug: req.Slug, Home: req.Home, PaddlerMd: req.PaddlerMd, MemoryMd: req.MemoryMd})
+		defer s.gate("proposal:" + p.ID)()
+		ok, err := s.opts.Store.RevisePaddlerProposal(p)
 		if err != nil {
 			return ProposalResult{}, err
 		}
 		if !ok {
 			return ProposalResult{}, errors.New("no pending proposal with that id was made by this session; it may already be resolved")
 		}
+		if s.opts.ProposalRaised != nil {
+			s.opts.ProposalRaised(p)
+		}
 		slog.Info("paddler proposal revised", "paddler", req.Slug, "proposal_id", req.ProposalID, "session_id", sessionID)
 		defer s.changed()
 		return ProposalResult{ProposalID: req.ProposalID, Status: "pending"}, s.audit(req.Slug, sessionID, "revise", req.ProposalID)
 	}
-	id := rand.Text()
-	if err := s.opts.Store.AddPaddlerProposal(store.PaddlerProposal{ID: id, ProposerSession: sessionID, Promote: req.Promote, Slug: req.Slug, Home: req.Home, PaddlerMd: req.PaddlerMd, MemoryMd: req.MemoryMd, Status: "pending"}); err != nil {
+	p.ID = rand.Text()
+	if err := s.opts.Store.AddPaddlerProposal(p); err != nil {
 		return ProposalResult{}, err
 	}
+	if s.opts.ProposalRaised != nil {
+		s.opts.ProposalRaised(p)
+	}
 	defer s.changed()
-	return ProposalResult{ProposalID: id, Status: "pending"}, s.audit(req.Slug, sessionID, "propose", id)
+	return ProposalResult{ProposalID: p.ID, Status: "pending"}, s.audit(req.Slug, sessionID, "propose", p.ID)
 }
 
 func (s *Service) Resolve(ctx context.Context, id string, approve bool, paddlerMd, memoryMd *string) error {
+	defer s.gate("proposal:" + id)()
 	p, err := s.opts.Store.PaddlerProposal(id)
 	if err != nil {
 		return err

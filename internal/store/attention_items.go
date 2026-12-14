@@ -1,0 +1,128 @@
+package store
+
+import "encoding/json"
+
+const attentionItemsSchema = `
+CREATE TABLE IF NOT EXISTS attention_items (
+        lifetime   INTEGER PRIMARY KEY,
+        id         TEXT NOT NULL,
+        kind       TEXT NOT NULL,
+        subject    TEXT NOT NULL,
+        sourceRef  TEXT NOT NULL,
+        title      TEXT NOT NULL,
+        message    TEXT NOT NULL,
+        severity   TEXT NOT NULL,
+        hostId     TEXT NOT NULL,
+        hostName   TEXT NOT NULL,
+        blocking   INTEGER NOT NULL,
+        transient  INTEGER NOT NULL,
+        raisedAt   INTEGER NOT NULL,
+        resolvedAt INTEGER NOT NULL DEFAULT 0,
+        expiresAt  INTEGER NOT NULL,
+        resolution TEXT NOT NULL DEFAULT '',
+        details    BLOB
+      );
+CREATE UNIQUE INDEX IF NOT EXISTS attention_items_open ON attention_items(id) WHERE resolvedAt = 0;
+CREATE INDEX IF NOT EXISTS attention_items_resolved ON attention_items(resolvedAt) WHERE resolvedAt != 0;
+`
+
+// AttentionItem is one lifetime of an attention source. Subject identifies the
+// session, or is a typed reference for non-session sources. Times are Unix
+// milliseconds; ResolvedAt is zero while the item is open.
+type AttentionItem struct {
+	ID         string          `json:"id"`
+	Kind       string          `json:"kind"`
+	Subject    string          `json:"subject"`
+	SourceRef  string          `json:"sourceRef"`
+	Title      string          `json:"title"`
+	Message    string          `json:"message"`
+	Severity   string          `json:"severity"`
+	HostID     string          `json:"hostId"`
+	HostName   string          `json:"hostName"`
+	Blocking   bool            `json:"blocking"`
+	Transient  bool            `json:"-"`
+	RaisedAt   int64           `json:"raisedAt"`
+	ResolvedAt int64           `json:"resolvedAt"`
+	ExpiresAt  int64           `json:"expiresAt"`
+	Resolution string          `json:"resolution"`
+	Details    json.RawMessage `json:"details,omitempty"`
+	// Chain carries orchestration causality to live callbacks only.
+	Chain []string `json:"-"`
+}
+
+// PutAttentionItem inserts a new open lifetime or updates the existing one
+// without changing its raise time. Resolved lifetimes are never replaced.
+func (s *Store) PutAttentionItem(item AttentionItem) error {
+	_, err := s.db.Exec(`INSERT INTO attention_items
+(id, kind, subject, sourceRef, title, message, severity, hostId, hostName, blocking, transient, raisedAt, expiresAt, details)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) WHERE resolvedAt = 0 DO UPDATE SET
+kind = excluded.kind, subject = excluded.subject, sourceRef = excluded.sourceRef,
+title = excluded.title, message = excluded.message, severity = excluded.severity,
+hostId = excluded.hostId, hostName = excluded.hostName, blocking = excluded.blocking,
+transient = excluded.transient, expiresAt = excluded.expiresAt, details = excluded.details`,
+		item.ID, item.Kind, item.Subject, item.SourceRef, item.Title, item.Message, item.Severity,
+		item.HostID, item.HostName, item.Blocking, item.Transient, item.RaisedAt, item.ExpiresAt, []byte(item.Details))
+	return err
+}
+
+// ResolveAttentionItem closes the open lifetime, if any.
+func (s *Store) ResolveAttentionItem(id string, resolvedAt int64, resolution string) error {
+	_, err := s.db.Exec(`UPDATE attention_items SET resolvedAt = ?, resolution = ? WHERE id = ? AND resolvedAt = 0`, resolvedAt, resolution, id)
+	return err
+}
+
+// AttentionItems returns open and resolved lifetimes in insertion order.
+func (s *Store) AttentionItems() ([]AttentionItem, error) {
+	rows, err := s.db.Query(`SELECT id, kind, subject, sourceRef, title, message, severity, hostId, hostName,
+blocking, transient, raisedAt, resolvedAt, expiresAt, resolution, details FROM attention_items ORDER BY lifetime`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AttentionItem
+	for rows.Next() {
+		var item AttentionItem
+		var details []byte
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Subject, &item.SourceRef, &item.Title, &item.Message, &item.Severity,
+			&item.HostID, &item.HostName, &item.Blocking, &item.Transient, &item.RaisedAt, &item.ResolvedAt, &item.ExpiresAt, &item.Resolution, &details); err != nil {
+			return nil, err
+		}
+		item.Details = details
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+// SweepAttentionItems purges history older than resolvedBefore and expires
+// overdue items in one transaction. It returns just the newly resolved IDs.
+// After a restart, transient sources have to raise anew even if their expiry
+// hasn't passed.
+func (s *Store) SweepAttentionItems(now, resolvedBefore int64, restart bool) ([]string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM attention_items WHERE resolvedAt != 0 AND resolvedAt < ?`, resolvedBefore); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(`UPDATE attention_items SET resolvedAt = ?, resolution = 'expired'
+WHERE resolvedAt = 0 AND ((expiresAt != 0 AND expiresAt <= ?) OR (? AND transient)) RETURNING id`, now, now, restart)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var expired []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		expired = append(expired, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return expired, tx.Commit()
+}

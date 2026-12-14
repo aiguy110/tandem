@@ -24,6 +24,7 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/artifacts"
 	"github.com/aiguy110/tandem/internal/assets"
+	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/cron"
 	"github.com/aiguy110/tandem/internal/eventlog"
@@ -110,6 +111,8 @@ type Options struct {
 	HostMetrics              HostMetrics
 	Automation               AutomationStore
 	Notifications            *notifications.Center
+	Attention                *attention.Feed
+	OnSessionRead            func(sessionID string, seq int64)
 	NotificationAction       func(context.Context, string, string) (string, error)
 	AgentDistributions       func(context.Context) ([]runtimeinstall.AdapterStatus, error)
 	InstallAgentDistribution func(context.Context, string, string) error
@@ -222,6 +225,9 @@ type Handler struct {
 	unsubscribe           func()
 	unsubscribeFederation func()
 	unsubscribeHistory    func()
+	unsubscribeAttention  func()
+	attentionMu           sync.Mutex
+	remoteAttention       map[string]*remoteAttentionSnapshot
 	// remoteNotifications holds each connected host's own notification
 	// snapshot, keyed by host ID. A parent merges these into the list its
 	// browsers see so a host's update prompt is visible — and actionable —
@@ -290,6 +296,10 @@ func New(opts Options) *Handler {
 	if opts.Notifications != nil {
 		h.unsubscribe = opts.Notifications.Subscribe(h.broadcastSystemNotifications)
 	}
+	if opts.Attention != nil {
+		h.remoteAttention = make(map[string]*remoteAttentionSnapshot)
+		h.unsubscribeAttention = opts.Attention.Subscribe(h.broadcastAttention)
+	}
 	if source, ok := opts.Federation.(FederationEvents); ok {
 		h.unsubscribeFederation = source.Subscribe(h.broadcastFederationEvent)
 	}
@@ -302,6 +312,10 @@ func New(opts Options) *Handler {
 // Close terminates upgraded sockets, which net/http intentionally no longer
 // owns after hijacking them during the WebSocket handshake.
 func (h *Handler) Close() {
+	if h.unsubscribeAttention != nil {
+		h.unsubscribeAttention()
+		h.unsubscribeAttention = nil
+	}
 	if h.unsubscribe != nil {
 		h.unsubscribe()
 		h.unsubscribe = nil
@@ -332,6 +346,10 @@ func (h *Handler) broadcastFederationEvent(hostID string, payload json.RawMessag
 		return
 	}
 	normalizeSessionEnvelope(envelope)
+	if envelope["t"] == "attention_feed" {
+		h.receiveRemoteAttention(hostID, payload)
+		return
+	}
 	if envelope["t"] == "system_notifications" {
 		var relayed struct {
 			Notifications []notifications.Notification `json:"notifications"`
@@ -357,6 +375,7 @@ func (h *Handler) broadcastFederationEvent(hostID string, payload json.RawMessag
 			slog.Debug("replacing relayed remote hosts list with local view", "host_id", hostID)
 		}
 		h.syncHostNotifications()
+		h.syncRemoteAttention("")
 		h.broadcastHosts()
 		// Sessions on hosts reached through a relay arrive only inside its
 		// topology, so a topology change can be the sole signal that one of
@@ -1520,6 +1539,7 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, err)
 			return
 		}
+		c.server.syncRemoteAttention("")
 		c.server.broadcastHosts()
 		c.commandAck(m, m.HostID)
 		return
@@ -2025,6 +2045,8 @@ func (c *connection) handle(m clientMessage) {
 		c.commandAck(m, sess.ID)
 		// The spawn recorded a profile use; refresh every cached palette.
 		c.server.broadcastProfiles("spawn_agent")
+	case "list_attention":
+		c.sendAttention(m.CorrID)
 	case "list_system_notifications":
 		// Pick up any host that connected before this parent cached its
 		// notifications; the reply below carries whatever is already known.
@@ -2190,6 +2212,9 @@ func (c *connection) handle(m clientMessage) {
 		if err != nil {
 			c.commandError(m, err)
 			return
+		}
+		if c.server.opts.OnSessionRead != nil {
+			c.server.opts.OnSessionRead(m.SessionID, m.Seq)
 		}
 		// The marker rides in agent summaries, which a federation host also
 		// relays to its parent, so acknowledging a turn on any UI clears it on
@@ -2600,6 +2625,7 @@ var asyncForwards = map[string]bool{
 	"list_sessions": true, "search_sessions": true, "history_status": true,
 	"get_messaging_state": true, "list_agent_links": true, "new_repo_session_targets": true,
 	"list_system_notifications": true,
+	"list_attention":            true,
 	"list_host_metrics":         true,
 	"list_artifacts":            true,
 	"list_cleanup":              true,
@@ -2978,6 +3004,7 @@ func (h *Handler) setRemoteNotifications(hostID string, items []notifications.No
 	h.mu.Lock()
 	h.remoteNotifications[hostID] = own
 	h.mu.Unlock()
+	h.updateLegacyAttention(hostID, own)
 }
 
 // refreshDescendantNotifications re-reads the notifications of every connected

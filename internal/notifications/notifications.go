@@ -17,6 +17,8 @@ type Notification struct {
 	Title    string   `json:"title"`
 	Message  string   `json:"message,omitempty"`
 	Actions  []Action `json:"actions,omitempty"`
+	// Chain carries trigger/intent causation to the attention bus, not the UI.
+	Chain []string `json:"-"`
 	// HostID/HostName are set only by a parent relaying a notification that
 	// an agent host raised, so the UI can say which machine it came from.
 	// A daemon never sets them on its own notifications.
@@ -33,10 +35,19 @@ type Center struct {
 	order       []string
 	subscribers map[int]func([]Notification)
 	nextSub     int
+	observe     func(Notification, string)
 }
 
 func New() *Center {
 	return &Center{items: make(map[string]Notification), subscribers: make(map[int]func([]Notification))}
+}
+
+// NewObserved forwards ordered producer changes to a durable feed. The
+// observer must not call back into the Center. An empty resolution is a raise.
+func NewObserved(observe func(Notification, string)) *Center {
+	c := New()
+	c.observe = observe
+	return c
 }
 
 func (c *Center) List() []Notification {
@@ -51,18 +62,30 @@ func (c *Center) Upsert(item Notification) {
 		c.order = append(c.order, item.ID)
 	}
 	c.items[item.ID] = item
+	if c.observe != nil {
+		c.observe(item, "")
+	}
 	items, callbacks := c.snapshotLocked()
 	c.mu.Unlock()
 	notify(callbacks, items)
 }
 
 func (c *Center) Remove(id string) {
+	c.Resolve(id, "dismissed")
+}
+
+// Resolve clears a card and reports the producer's outcome to the feed.
+func (c *Center) Resolve(id, resolution string) {
 	c.mu.Lock()
-	if _, exists := c.items[id]; !exists {
+	item, exists := c.items[id]
+	if !exists {
 		c.mu.Unlock()
 		return
 	}
 	delete(c.items, id)
+	if c.observe != nil {
+		c.observe(item, resolution)
+	}
 	for i, candidate := range c.order {
 		if candidate == id {
 			c.order = append(c.order[:i], c.order[i+1:]...)

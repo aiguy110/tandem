@@ -297,6 +297,7 @@ The full bus design includes these producers:
 - a message is received
 - a script reports
 - a timer fires
+- an attention item is raised or resolved
 - an inbound webhook arrives
 - CI/PR status changes, via scripts
 
@@ -365,7 +366,7 @@ queue.
 
 ## Patterns, not features
 
-Work tracking, attention lists, briefings, and the broker are **patterns** that paddlers
+Work tracking, briefings, and the broker are **patterns** that paddlers
 build from the shipped substrates, not daemon features. Tandem has no ticket model, no
 broker toggle, and no broker panel, and none are planned. A new need gets a new recipe
 before it gets new daemon code; daemon code is added only when a recipe cannot be built
@@ -379,7 +380,7 @@ The building blocks:
 | Collections | Durable, queryable records: work items, delegations, routing tables. |
 | Links and asks with `expectsReply` | Delegating to another paddler or session and getting the answer back. |
 | Triggers, timers, standing intents | Waking up on events, deadlines, and follow-ups. |
-| Notification cards (`request_attention`) | Asking the user for a decision. |
+| Attention feed (`request_attention`, `attention_list`) | Asking the user for a decision and reading local attention for a briefing. |
 | Automation scripts | Polling outside systems (Jira, CI, mail) and waking a paddler. |
 | Dashboards (planned) | Showing a paddler's collections to the user. |
 
@@ -395,18 +396,22 @@ modes. The first recipes:
   reason (*on user*, *on external party*, *until date*), and links to sessions, artifacts,
   URLs, and PRs. "Until date" items set timers. Boards are queries over the collection.
   The record shape belongs to the paddler, so each area can track work differently.
-- **Attention list and briefings.** A paddler gathers what needs the user (items waiting
-  on them, escalations, fired intents) and posts a morning briefing and an end-of-day
-  digest on a timer. Decisions go to the user as notification cards.
+- **Attention briefings.** A paddler combines `attention_list` with its own work
+  and delegation records to post a morning briefing and an end-of-day digest.
+  Decisions that need the user now go to the rail as attention cards.
 - **Delegation ledger.** One record per delegated request: who asked, who it went to, the
   thread, and its state. A timer chases replies that do not arrive.
 - **Broker.** Below.
 
-**Attention queue.** The ranked "needs you" list is not a separate surface or a daemon
-model. It is expected to become an enhancement to the notifications rail, which already
-collects `request_attention` cards, paddler and trigger proposals, MCP authorization and
-secret requests, and release notices: ranking, grouping, and snoozing what is there.
-Paddlers feed it through notification cards.
+**Attention feed.** The daemon tracks requests that need the user, including session
+attention cards, permissions, browser takeover, secret requests, and proposals. The
+notifications rail is the live view and still routes each action to its source.
+`attention_list` on `tandem-control` reads summaries of open items or resolved history
+on the current daemon; it cannot act on them. Permission and secret requests have
+generic titles and no messages in the list, as do private messages to the user.
+Source payloads are never returned.
+In the first federated version, history and listing remain host-local, while the
+parent-connected rail retains its live view of readable remote attention.
 
 **Dashboards (design input).** Running the cookbook's artifact stopgap by hand
 (2026-12-13, v0.47.6) showed what a dashboard has to add over a plain artifact:
@@ -504,12 +509,20 @@ publishing the same event twice is a no-op.
 | `collection_changed` | `col:<paddler>:<collection>:<doc>:<revision>:<ms>:<op>` | `paddler`, `collection`, `docId`, `op` | collection name, document ID |
 | `proposal_decided` | `proposal:<proposalId>` | `proposal` (`paddler` or `trigger`), `proposalId`, `name`, `outcome` (`approved` or `denied`), `proposerSession`, `proposerPaddler` | paddler slug or trigger name, outcome |
 | `rate_limited` | `<session>:ratelimit:<limitId>` | session fields, plus `harness`, `resetAt` (RFC 3339 UTC, empty if unknown), `autoContinue` | session name, harness |
+| `attention_raised` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` | none |
+| `attention_resolved` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking`, `resolution` | none |
 
 `proposal_decided` is published once the user's approval or denial of a paddler or
 trigger proposal is recorded; it is about the proposing session and its paddler, so a
 paddler's `own` scope matches its own proposals. `rate_limited` is published once per
 rate-limit incident Tandem detects in a session; turning auto-continue on or off, the
 reset prompt and a manual prompt do not publish it again.
+
+Attention events describe a local item's lifecycle. `blocking` is the string `true`
+or `false`; the other fields are strings as well. Neither event contains a title,
+message, or source payload. Session items carry session scope, while proposals about
+a paddler can carry paddler scope. Federated attention does not replay remote events
+into the parent's local history.
 
 An event is journaled in `orchestration_events` only when some trigger or intent matches
 it, and its deliveries are written in the same transaction. An event nothing matches is
@@ -642,7 +655,7 @@ in the paddler's menu.
 2. Paddlers, with references renamed (`@session:`, `@paddler:`, `@new-repo-session:`) — shipped in v0.41.0.
 3. Event bus, inboxes, timers, keyword standing intents, and collections. Script wake moves
    onto the bus — shipped.
-4. The cookbook: work tracking, attention list and briefings, delegation ledger, broker.
+4. The cookbook: work tracking, attention briefings, delegation ledger, broker.
    The broker paddler is the first user of these recipes.
 5. Dashboards over paddler collections.
 6. Channels ([`channels.md`](channels.md)): the user as a message endpoint, then a Gemini spike,

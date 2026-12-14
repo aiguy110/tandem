@@ -444,7 +444,7 @@ most 4,000. `prompt_session` needs a non-empty prompt, `run_script` an absolute 
 `debounceSec` is 0–3600 (default 30) and `maxPerHour` is 1–60 (default 6). A paddler's
 own proposal may only `wake_paddler` itself. A user's edit at approval may retarget it.
 
-Orchestration posts its notification cards on the `system_notifications` channel:
+Orchestration posts its cards in the attention feed:
 
 - `orch-notify:<triggerId>:<n>` comes from a `notify` action. Its buttons are
   `ui:focus-session:<sessionId>` (when the matched events concern a session),
@@ -480,8 +480,31 @@ Transcript events produced by orchestration:
   agent-only, with the next prompt. The note text is not in the transcript.
 - **Quiet turns.** When an inbox-driven turn's final assistant reply is exactly
   `NO_REPLY`, the turn's closing status event is
-  `{kind:'status', status:'idle', quiet:true, promptId}`. Clients raise no
-  completed-turn notification and no unread marker for it.
+  `{kind:'status', status:'idle', quiet:true, promptId}`. The daemon raises no
+  completed-turn item, and clients show no unread marker for it.
+
+### Attention feed
+
+`list_attention` returns `attention_feed {items}`. The daemon also pushes a
+complete replacement snapshot on changes. Each open item has `id`, `kind`,
+`subject`, `sourceRef`, `title`, `message`, `blocking`, `severity`, `raisedAt`,
+and optionally a kind-specific `details` payload. `raisedAt`, `expiresAt` and
+`resolvedAt` are Unix milliseconds; zero means unset. Live snapshots exclude
+resolved history. The rail groups open items by `blocking`.
+
+Use the existing kind-specific commands to act. Server-side system actions
+use `sourceRef` as `notificationId`; `keep-control` and `ack-takeover` use
+the feed `id`. `mark_session_read` resolves the completed turn only when its
+sequence has been seen. Permission resolution also emits
+`{kind:'permission_resolved', reqId, resolution}` to clear per-session approvals.
+
+Relayed items carry `hostId` and `hostName`. Session subjects, feed IDs, and
+system-notification action IDs are routed; browser, permission and proposal
+source IDs remain local to their owning host. Remote trigger review, secret
+entry and OAuth sign-in still require the owning host's UI. Older hosts can
+relay system cards via `system_notifications`, but cannot provide the unified
+list of session and proposal items. An older intermediate relay may also fail
+to push feed changes from a newer descendant.
 
 ### `fork_session` (conversation forks and message edits)
 
@@ -645,7 +668,8 @@ type ClientMsg =
   | { t: 'dismiss_takeover'; sessionId: string; reqId: string } // clear a browser takeover without taking the wheel; the agent's tool call errors as dismissed
   | { t: 'browser_dialog'; sessionId: string; browserId?: string; action: 'accept'|'dismiss'; // answer a JavaScript dialog from browser_state.dialogs;
       event: { targetId: string; text?: string } }                    // text = prompt reply. Needs no control; not queued behind browser_input
-  | { t: 'list_system_notifications' }
+  | { t: 'list_attention' }     // open feed for this host and connected downstream hosts
+  | { t: 'list_system_notifications' }   // legacy clients
   | { t: 'system_notification_action'; notificationId: string; action: string }
   | { t: 'list_agent_distributions' }
   | { t: 'install_agent_distribution'; agent: string; version: string }
@@ -716,7 +740,8 @@ type ServerMsg =
   | { t: 'resubscribe'; hostId: string; sessionIds: string[] }
   | { t: 'agents';   sessions: SessionSummary[] }                         // Phase 4: reply to list_agents
   | { t: 'agent_catalog'; catalog: AgentCatalog }                       // reply to list_agent_catalog
-  | { t: 'system_notifications'; notifications: SystemNotification[] }  // daemon-owned operational notifications
+  | { t: 'attention_feed'; items: AttentionItem[] }  // complete open snapshot, also pushed on change
+  | { t: 'system_notifications'; notifications: SystemNotification[] }  // legacy operational notifications
   | { t: 'agent_distributions'; adapters?: ManagedAdapter[]; error?: string }
   | { t: 'mcp_servers'; servers?: McpServerStatus[]; error?: string }   // reply to list_mcp_servers; also broadcast on every change
   | { t: 'mcp_auth_url'; url?: string; error?: string }                 // reply to begin_mcp_auth: the provider sign-in page

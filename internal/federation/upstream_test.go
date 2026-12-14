@@ -87,6 +87,9 @@ func (l *routingLocal) Execute(ctx context.Context, payload json.RawMessage) (js
 	l.mu.Lock()
 	l.received = append(l.received, commandType)
 	l.mu.Unlock()
+	if commandType == "list_attention" {
+		return json.RawMessage(`{"t":"attention_feed","items":[{"id":"own","details":{"requestId":"public-metadata"}},{"id":"fed~descendant~private","hostId":"descendant"}]}`), nil
+	}
 	return json.Marshal(map[string]string{"t": "ack", "owner": l.owner, "type": commandType})
 }
 
@@ -268,6 +271,66 @@ func TestChildControlsParentAndSiblingWithinPolicy(t *testing.T) {
 	// Root still administers both children.
 	if ack, err := callAck(t, f.root, f.betaID, "spawn_agent"); err != nil || ack["owner"] != "beta" {
 		t.Fatalf("root -> beta spawn: %v %v", ack, err)
+	}
+}
+
+func TestAttentionTunnelFiltersFleetItems(t *testing.T) {
+	f := startUpstreamFleet(t,
+		Policy{{From: "alpha-*", Level: LevelView}},
+		Policy{{From: AncestorsSubject, Level: LevelView}},
+		Policy{{From: AncestorsSubject, Level: LevelNone}},
+	)
+	var rootHost Host
+	eventuallyTest(t, "alpha's view of root", func() bool {
+		var ok bool
+		rootHost, ok = upstreamHost(f.alpha, "root")
+		return ok
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req := json.RawMessage(`{"t":"list_attention"}`)
+	if _, err := f.alpha.Call(ctx, rootHost.ID, req); err == nil {
+		t.Fatal("child obtained parent's attention feed with view access")
+	}
+	if _, err := f.root.Call(ctx, f.betaID, req); !IsAccessDenied(err) {
+		t.Fatalf("parent without view access: %v", err)
+	}
+	assertLocal := func(raw json.RawMessage) {
+		t.Helper()
+		var reply struct {
+			T     string `json:"t"`
+			Items []struct {
+				ID      string            `json:"id"`
+				Details map[string]string `json:"details"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &reply); err != nil || reply.T != "attention_feed" ||
+			len(reply.Items) != 1 || reply.Items[0].ID != "own" || reply.Items[0].Details["requestId"] != "public-metadata" {
+			t.Fatalf("parent received unfiltered or incomplete snapshot: %s (%v)", raw, err)
+		}
+	}
+	reply, err := f.root.Call(ctx, f.alphaID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertLocal(reply)
+
+	push := make(chan json.RawMessage, 1)
+	unsubscribe := f.root.Subscribe(func(id string, raw json.RawMessage) {
+		if id == f.alphaID && strings.Contains(string(raw), `"attention_feed"`) {
+			select {
+			case push <- raw:
+			default:
+			}
+		}
+	})
+	defer unsubscribe()
+	f.alphaLocal.events <- json.RawMessage(`{"t":"attention_feed","items":[{"id":"own","details":{"requestId":"public-metadata"}},{"id":"fed~descendant~private","hostId":"descendant"}]}`)
+	select {
+	case raw := <-push:
+		assertLocal(raw)
+	case <-ctx.Done():
+		t.Fatal("parent did not receive attention push")
 	}
 }
 

@@ -111,6 +111,32 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return err
 	}
 	defer db.Close()
+	var orchRef atomic.Pointer[orchestration.Service]
+	var attentionEventMu sync.Mutex
+	var bootAttentionEvents []attention.Item
+	attentionFeed, err := attention.NewFeed(db, func(item attention.Item) {
+		attentionEventMu.Lock()
+		defer attentionEventMu.Unlock()
+		if orch := orchRef.Load(); orch != nil {
+			orch.PublishAttention(item)
+		} else {
+			bootAttentionEvents = append(bootAttentionEvents, item)
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("open attention feed: %w", err)
+	}
+	attentionSources := &attentionProducers{Feed: attentionFeed, db: db}
+	attentionCtx, stopAttention := context.WithCancel(ctx)
+	attentionDone := make(chan struct{})
+	go func() {
+		defer close(attentionDone)
+		attentionFeed.Run(attentionCtx)
+	}()
+	defer func() {
+		stopAttention()
+		<-attentionDone
+	}()
 	assetStore, err := assets.Open(cfg.AssetsDir, db)
 	if err != nil {
 		return err
@@ -161,6 +187,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return driverErr
 	}
 	broker = browser.NewBroker(driver, browser.BrokerConfig{
+		OnGrab:  attentionSources.browserGrabbed,
+		OnState: attentionSources.browserState,
 		OnRelease: func(key string) {
 			if takeovers != nil {
 				takeovers.Release(key)
@@ -198,8 +226,11 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			takeoverReconcile.track(id, reqID)
 			pushAgentEvent(agents, id, map[string]any{"kind": "takeover_request", "reqId": reqID, "reason": reason, "browserId": browserID})
 			pushAgentEvent(agents, id, map[string]any{"kind": "status", "status": "blocked"})
+			attentionSources.request(attentionTakeover, id, reqID, "Browser takeover requested", reason,
+				attentionTakeoverDetails{ReqID: reqID, BrowserID: browserID, Reason: reason})
 		},
 		OnResolved: func(id, reqID string) {
+			attentionSources.resolve(sessionAttentionID(attentionTakeover, id, reqID), "answered")
 			takeoverReconcile.forget(reqID)
 			// Persist the resolution as well as broadcasting browser_state. A
 			// transcript snapshot must be able to distinguish an old, completed
@@ -225,10 +256,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			return agents.CWD(id)
 		},
 		OnRequest: func(req secretbroker.Request) {
-			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "secret_request", "requestId": req.RequestID, "service": req.Service, "reason": req.Reason, "usage": req.Usage, "origin": req.Origin, "path": req.Path, "headerName": req.HeaderName})
+			details := map[string]any{"kind": "secret_request", "requestId": req.RequestID, "service": req.Service, "reason": req.Reason, "usage": req.Usage, "origin": req.Origin, "path": req.Path, "headerName": req.HeaderName}
+			pushAgentEvent(agents, req.SessionID, details)
 			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "status", "status": "blocked"})
+			attentionSources.request(attentionSecret, req.SessionID, req.RequestID, "Secure secret requested", "", details)
 		},
 		OnResolved: func(sessionID, requestID string, granted bool) {
+			attentionSources.resolve(sessionAttentionID(attentionSecret, sessionID, requestID), attentionDecision(granted))
 			pushAgentEvent(agents, sessionID, map[string]any{"kind": "secret_resolved", "requestId": requestID, "granted": granted})
 			if agents != nil {
 				if s := agents.Get(sessionID); s != nil && s.ActiveTurn() {
@@ -245,7 +279,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// wsHandler is set once the browser handler exists; services created
 	// before it broadcast through it.
 	var wsHandler atomic.Pointer[wsserver.Handler]
-	notificationCenter := notifications.New()
+	notificationCenter := notifications.NewObserved(attentionSources.centerChanged)
 	mcpAuth, err := mcpauth.New(mcpauth.Options{
 		Home: cfg.Home, Token: token, ProxyOrigin: origin, Center: notificationCenter,
 		Servers: func() (map[string]config.MCPServer, error) { return config.LoadMCPServers(cfg.Home, "") },
@@ -304,8 +338,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		OnRequest: func(req browser.InstanceRequest) {
 			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "browser_instance_request", "requestId": req.RequestID, "source": req.Source, "reason": req.Reason, "name": req.Name, "window": req.Window})
 			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "status", "status": "blocked"})
+			attentionSources.request(attentionInstance, req.SessionID, req.RequestID, "Additional browser requested", req.Reason, req)
 		},
 		OnResolved: func(sessionID, requestID string, granted bool, browserID string, auto bool) {
+			attentionSources.resolve(sessionAttentionID(attentionInstance, sessionID, requestID), attentionDecision(granted))
 			pushAgentEvent(agents, sessionID, map[string]any{"kind": "browser_instance_resolved", "requestId": requestID, "granted": granted, "browserId": browserID, "autoApproved": auto})
 			if s := agents.Get(sessionID); s != nil && s.ActiveTurn() {
 				pushAgentEvent(agents, sessionID, map[string]any{"kind": "status", "status": "working"})
@@ -384,7 +420,6 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}
 	// Orchestration is built after messaging and paddlers; runs that finish
 	// before then are reported once it exists.
-	var orchRef atomic.Pointer[orchestration.Service]
 	automationService.Reported = func(reportCtx context.Context, r automation.ScriptReport) error {
 		orch := orchRef.Load()
 		if orch == nil {
@@ -541,6 +576,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		},
 		ApplyWake:       func(slug string, w orchestration.Wake) error { return orchService.ApplyWake(slug, w) },
 		ProposalDecided: func(d orchestration.ProposalDecision) { orchService.PublishProposalDecision(d) },
+		ProposalRaised:  attentionSources.paddlerProposal,
 	})
 	messagingService.SetPaddlers(paddlerService)
 	paddlerService.MigrateLegacyHomes(ctx)
@@ -554,6 +590,11 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		RunScript: func(runCtx context.Context, repo, script string, args []string) error {
 			_, runErr := automationService.RunTriggered(runCtx, repo, script, args)
 			return runErr
+		},
+		OnTriggerProposed: attentionSources.triggerProposal,
+		OnProposalDecided: attentionSources.proposalDecided,
+		OnTriggerDeleted: func(id string) {
+			attentionSources.resolve("trigger_proposal:"+id, "superseded")
 		},
 		RunPaddler:         automationService.RunPaddler,
 		QuickSendDir:       filepath.Join(cfg.Home, "quick-send"),
@@ -571,7 +612,16 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 		},
 	})
+	attentionEventMu.Lock()
 	orchRef.Store(orchService)
+	for _, item := range bootAttentionEvents {
+		orchService.PublishAttention(item)
+	}
+	bootAttentionEvents = nil
+	attentionEventMu.Unlock()
+	if err := attentionSources.restore(notificationCenter); err != nil {
+		return fmt.Errorf("reconcile restored attention items: %w", err)
+	}
 	messagingService.SetMessageObserver(func(env messaging.Envelope, fromLocal bool) {
 		fromSession := ""
 		if fromLocal && !strings.HasPrefix(env.From.Agent, "paddler:") {
@@ -582,7 +632,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	// Every session, restored ones included, feeds the bus.
 	agents.OnSessionStarted(orchService.Watch)
-	attentionService, err := attention.New(attention.Options{Token: token, Center: notificationCenter, Store: db,
+	agents.OnSessionStarted(func(s *session.Session) { attentionSources.watchSession(s, agents.ReadSeq) })
+	agents.OnSessionClosed(attentionSources.sessionClosed)
+	attentionService, err := attention.New(attention.Options{Token: token, Center: notificationCenter, Store: db, Feed: attentionFeed,
 		SessionExists: func(id string) bool { return agents.Get(id) != nil }})
 	if err != nil {
 		return err
@@ -685,7 +737,12 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			rec, err := db.Session(id)
 			return err == nil && rec != nil && rec.ClosedAt == nil
 		}})
+	attentionList := attentionFeed.ListHandler(token)
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == attention.ListPath {
+			attentionList.ServeHTTP(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/internal/federation/") {
 			federationService.ServeHTTP(w, r)
 			return
@@ -792,6 +849,23 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		if sessionID, handled, actionErr := federationService.HandleNotificationAction(actionCtx, id, action); handled {
 			return sessionID, actionErr
 		}
+		if action == "keep-control" || action == "ack-takeover" {
+			item, found := attentionFeed.Get(id)
+			if !found || item.ResolvedAt != 0 {
+				return "", errors.New("no pending browser attention item with that id")
+			}
+			switch {
+			case action == "keep-control" && item.Kind == attentionWait:
+				broker.KeepControl(browser.InstanceKey(item.Subject, item.SourceRef))
+				return "", nil
+			case action == "ack-takeover" && item.Kind == attentionTakeover:
+				var req attentionTakeoverDetails
+				if json.Unmarshal(item.Details, &req) == nil && broker.State(browser.InstanceKey(item.Subject, req.BrowserID)).ControlOwner == browser.ControlUser {
+					return "", attentionFeed.Resolve(id, "answered")
+				}
+			}
+			return "", errors.New("browser attention action is not applicable")
+		}
 		if strings.HasPrefix(id, agentupdates.Prefix) {
 			return agentUpdateService.HandleAction(actionCtx, id, action)
 		}
@@ -817,15 +891,17 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			return errors.New("no pending takeover with that id")
 		}
 		slog.Info("browser takeover dismissed by user", "session", sessionID, "reqId", reqID, "was_live", takeovers.Dismiss(sessionID, reqID))
+		attentionSources.resolve(sessionAttentionID(attentionTakeover, sessionID, reqID), "dismissed")
 		takeoverReconcile.resolve(sessionID, reqID)
 		return nil
 	}, ResolveBrowserInstance: func(resolveCtx context.Context, sessionID, requestID string, granted bool, savedProfileID string, always bool) error {
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
-	}, History: historyLifecycle, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction, OnUserPrompt: func(sessionID string) {
-		attentionService.UserPrompted(sessionID)
-		messagingService.UserPrompted(sessionID)
-	}, AgentDistributions: agentUpdateService.Catalog, InstallAgentDistribution: agentUpdateService.InstallVersion,
+	}, History: historyLifecycle, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction,
+		Attention: attentionFeed, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
+			attentionService.UserPrompted(sessionID)
+			messagingService.UserPrompted(sessionID)
+		}, AgentDistributions: agentUpdateService.Catalog, InstallAgentDistribution: agentUpdateService.InstallVersion,
 		ACPForkRebaseProfile: rebaseProfile,
 		SetACPForkRebaseProfile: func(ref string) (string, error) {
 			ref = strings.TrimSpace(ref)
@@ -904,6 +980,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}
 	takeoverReconcile.abandon = takeovers.Abandon
 	takeoverReconcile.resolve = func(id, reqID string) {
+		attentionSources.resolve(sessionAttentionID(attentionTakeover, id, reqID), "expired")
 		pushAgentEvent(agents, id, map[string]any{"kind": "takeover_resolved", "reqId": reqID})
 		if s := agents.Get(id); s != nil {
 			if status := orphanedTakeoverStatus(s, takeovers.HasLive(id)); status != "" {

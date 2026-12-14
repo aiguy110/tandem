@@ -1,10 +1,6 @@
-// Package attention lets an agent session raise a "human needed" card in the
-// notifications rail: the agent is blocked on something only the user can do
-// or decide (an expired SSO login, a decision, a physical action). A session
-// has up to MaxCardsPerSession cards, one per key; raising a key that is
-// already up replaces that card. Cards are saved in the store so a daemon
-// restart shows them again. A card clears when the user dismisses it; all of a
-// session's cards clear when the user next prompts that session or closes it.
+// Package attention tracks things that need the user's attention. The
+// request_attention service lets a session raise up to MaxCardsPerSession
+// blocking requests, one per key, in the persistent attention feed.
 package attention
 
 import (
@@ -39,6 +35,7 @@ const (
 	// MaxCardsPerSession bounds how many cards one session can have up.
 	MaxCardsPerSession = 5
 
+	requestKind        = "request_attention"
 	actionFocusSession = "ui:focus-session:"
 	actionDismiss      = "dismiss"
 )
@@ -48,43 +45,53 @@ var keyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 
 type Options struct {
 	// Token is the daemon bearer token internal routes require.
-	Token  string
+	Token string
+	Feed  *Feed
+	// Center optionally projects cards to legacy notification clients.
 	Center *notifications.Center
-	// Store keeps open cards across daemon restarts.
+	// Store is the migration source for pre-feed cards.
 	Store *store.Store
 	// SessionExists reports whether a live local session has this id.
 	SessionExists func(id string) bool
 }
 
-type card struct {
-	store.AttentionCard
-	id string
-}
-
 type Service struct {
 	opts Options
-	// mu serializes every change so the store, the maps and the
-	// notification center agree.
+	// mu serializes changes to the feed, indexes and legacy projection.
 	mu sync.Mutex
-	// cards holds the open cards by notification id. Session ids are free
-	// text, so dismiss looks its card up here instead of parsing the id.
-	cards map[string]card
-	// sessions holds the notification ids of each session's open cards, so
-	// clearing on every user prompt neither touches the store nor
-	// broadcasts when there is nothing to clear.
+	// cards maps open IDs to sessions without parsing the notification IDs.
+	cards map[string]string
+	// sessions indexes each session's open IDs, avoiding feed access on a
+	// user prompt that has nothing to clear.
 	sessions map[string]map[string]struct{}
 }
 
-// New loads the saved cards. They are tracked (and cleared by the user's
-// prompts) at once; Restore shows them once sessions are back.
+// New imports pre-feed cards and indexes saved requests. Restore reconciles
+// those requests against the sessions that came back.
 func New(opts Options) (*Service, error) {
 	saved, err := opts.Store.AttentionCards()
 	if err != nil {
-		return nil, fmt.Errorf("load attention cards: %w", err)
+		return nil, fmt.Errorf("load legacy attention cards: %w", err)
 	}
-	s := &Service{opts: opts, cards: make(map[string]card, len(saved)), sessions: make(map[string]map[string]struct{})}
 	for _, c := range saved {
-		s.track(card{AttentionCard: c, id: notificationID(c.SessionID, c.Key)})
+		id := notificationID(c.SessionID, c.Key)
+		// A prior startup may have saved this item without deleting the
+		// legacy row. Do not overwrite it or reopen a resolved lifetime.
+		if _, exists := opts.Feed.Get(id); !exists {
+			item := requestItem(id, c.SessionID, c.Title, c.Message, c.RaisedAt, cardActions(c.SessionID))
+			if err := opts.Feed.Raise(item); err != nil {
+				return nil, fmt.Errorf("import legacy attention card %q: %w", id, err)
+			}
+		}
+		if err := opts.Store.DeleteAttentionCard(c.SessionID, c.Key); err != nil {
+			return nil, fmt.Errorf("delete imported legacy attention card %q: %w", id, err)
+		}
+	}
+	s := &Service{opts: opts, cards: make(map[string]string), sessions: make(map[string]map[string]struct{})}
+	for _, item := range opts.Feed.List("open", 0, nil) {
+		if item.Kind == requestKind {
+			s.track(item.ID, item.Subject)
+		}
 	}
 	return s, nil
 }
@@ -172,20 +179,20 @@ func (s *Service) Raise(req Request) (string, error) {
 		slog.Warn("attention request rejected: too many cards", "session_id", req.SessionID, "key", req.Key, "limit", MaxCardsPerSession)
 		return "", errTooManyCards
 	}
-	saved, err := s.opts.Store.PutAttentionCard(store.AttentionCard{SessionID: req.SessionID, Key: req.Key, Title: title, Message: cardText(req.Message, MessageLimit)})
-	if err != nil {
+	actions := cardActions(req.SessionID)
+	item := requestItem(id, req.SessionID, title, cardText(req.Message, MessageLimit), 0, actions)
+	if err := s.opts.Feed.Raise(item); err != nil {
 		slog.Warn("attention request failed: save card", "session_id", req.SessionID, "key", req.Key, "error", err)
 		return "", fmt.Errorf("save attention card: %w", err)
 	}
-	c := card{AttentionCard: saved, id: id}
-	s.track(c)
-	s.show(c)
+	s.track(id, req.SessionID)
+	s.show(item, actions)
 	slog.Info("attention raised", "session_id", req.SessionID, "key", req.Key, "title_len", utf8.RuneCountInString(title), "has_message", req.Message != "", "replaced", replaced)
 	return id, nil
 }
 
-// Restore shows the saved cards of sessions that came back and deletes those
-// of sessions that did not. Call it once the daemon's sessions are restored.
+// Restore expires requests whose sessions did not come back and projects the
+// live cards to older clients. Call it once the daemon's sessions are restored.
 func (s *Service) Restore() {
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.sessions))
@@ -203,23 +210,28 @@ func (s *Service) Restore() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id := range gone {
-		s.clearLocked(id)
+		s.clearLocked(id, "expired")
 	}
-	// Cards cleared or raised meanwhile are already reflected in s.cards.
-	open := make([]card, 0, len(s.cards))
-	for _, c := range s.cards {
-		open = append(open, c)
+	if s.opts.Center == nil {
+		return
+	}
+	items := s.opts.Feed.List("open", 0, nil)
+	open := items[:0]
+	for _, item := range items {
+		if item.Kind == requestKind && !gone[item.Subject] {
+			open = append(open, item)
+		}
 	}
 	sort.Slice(open, func(i, j int) bool {
 		if open[i].RaisedAt != open[j].RaisedAt {
 			return open[i].RaisedAt < open[j].RaisedAt
 		}
-		return open[i].id < open[j].id
+		return open[i].ID < open[j].ID
 	})
-	for _, c := range open {
-		s.show(c)
+	for _, item := range open {
+		s.show(item, cardActions(item.Subject))
 	}
-	slog.Info("attention cards restored", "count", len(open), "dropped_sessions", len(gone))
+	slog.Info("attention cards restored", "count", len(open), "missing_sessions", len(gone))
 }
 
 // HandleAction runs a daemon-side card action. Only dismiss exists; the open
@@ -230,16 +242,14 @@ func (s *Service) HandleAction(_ context.Context, id, action string) (string, er
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, ok := s.cards[id]
+	sessionID, ok := s.cards[id]
 	if !ok {
 		return "", nil
 	}
-	if err := s.opts.Store.DeleteAttentionCard(c.SessionID, c.Key); err != nil {
-		slog.Warn("attention card delete failed", "session_id", c.SessionID, "key", c.Key, "error", err)
+	if err := s.resolveLocked(id, sessionID, "dismissed"); err != nil {
+		return "", err
 	}
-	s.untrack(c)
-	s.opts.Center.Remove(id)
-	slog.Info("attention dismissed", "session_id", c.SessionID, "key", c.Key)
+	slog.Info("attention dismissed", "session_id", sessionID, "id", id)
 	return "", nil
 }
 
@@ -247,66 +257,83 @@ func (s *Service) HandleAction(_ context.Context, id, action string) (string, er
 func (s *Service) UserPrompted(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if n := s.clearLocked(sessionID); n > 0 {
+	if n := s.clearLocked(sessionID, "answered"); n > 0 {
 		slog.Info("attention cleared", "session_id", sessionID, "count", n, "reason", "user_prompt")
 	}
 }
 
-// SessionClosed clears the cards of a closed session.
+// SessionClosed expires the cards of a closed session.
 func (s *Service) SessionClosed(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if n := s.clearLocked(sessionID); n > 0 {
+	if n := s.clearLocked(sessionID, "expired"); n > 0 {
 		slog.Info("attention cleared", "session_id", sessionID, "count", n, "reason", "session_closed")
 	}
 }
 
-// clearLocked removes every card of a session and returns how many there
-// were.
-func (s *Service) clearLocked(sessionID string) int {
-	ids, ok := s.sessions[sessionID]
-	if !ok {
-		return 0
+// clearLocked resolves a session's open cards and counts successful writes.
+func (s *Service) clearLocked(sessionID, resolution string) int {
+	n := 0
+	for id := range s.sessions[sessionID] {
+		if err := s.resolveLocked(id, sessionID, resolution); err != nil {
+			slog.Warn("attention card resolution failed", "session_id", sessionID, "id", id, "error", err)
+			continue
+		}
+		n++
 	}
-	if err := s.opts.Store.DeleteAttentionCards(sessionID); err != nil {
-		slog.Warn("attention cards delete failed", "session_id", sessionID, "error", err)
+	return n
+}
+
+func (s *Service) resolveLocked(id, sessionID, resolution string) error {
+	if err := s.opts.Feed.Resolve(id, resolution); err != nil {
+		return fmt.Errorf("resolve attention card %q: %w", id, err)
 	}
-	delete(s.sessions, sessionID)
-	for id := range ids {
-		delete(s.cards, id)
+	delete(s.cards, id)
+	ids := s.sessions[sessionID]
+	delete(ids, id)
+	if len(ids) == 0 {
+		delete(s.sessions, sessionID)
+	}
+	if s.opts.Center != nil {
 		s.opts.Center.Remove(id)
 	}
-	return len(ids)
+	return nil
 }
 
-func (s *Service) track(c card) {
-	s.cards[c.id] = c
-	ids := s.sessions[c.SessionID]
+func (s *Service) track(id, sessionID string) {
+	s.cards[id] = sessionID
+	ids := s.sessions[sessionID]
 	if ids == nil {
 		ids = make(map[string]struct{})
-		s.sessions[c.SessionID] = ids
+		s.sessions[sessionID] = ids
 	}
-	ids[c.id] = struct{}{}
+	ids[id] = struct{}{}
 }
 
-func (s *Service) untrack(c card) {
-	delete(s.cards, c.id)
-	if ids := s.sessions[c.SessionID]; ids != nil {
-		delete(ids, c.id)
-		if len(ids) == 0 {
-			delete(s.sessions, c.SessionID)
-		}
+func requestItem(id, sessionID, title, message string, raisedAt int64, actions []notifications.Action) Item {
+	details, _ := json.Marshal(struct {
+		Actions []notifications.Action `json:"actions"`
+	}{Actions: actions})
+	return Item{
+		ID: id, Kind: requestKind, Subject: sessionID, SourceRef: id,
+		Title: title, Message: message, Severity: "attention", Blocking: true,
+		RaisedAt: raisedAt, Details: details,
 	}
 }
 
-func (s *Service) show(c card) {
-	s.opts.Center.Upsert(notifications.Notification{
-		ID: c.id, Severity: "attention", Title: c.Title, Message: c.Message,
-		Actions: []notifications.Action{
-			{ID: actionFocusSession + c.SessionID, Label: "Open session", Primary: true},
-			{ID: actionDismiss, Label: "Dismiss"},
-		},
-	})
+func cardActions(sessionID string) []notifications.Action {
+	return []notifications.Action{
+		{ID: actionFocusSession + sessionID, Label: "Open session", Primary: true},
+		{ID: actionDismiss, Label: "Dismiss"},
+	}
+}
+
+func (s *Service) show(item Item, actions []notifications.Action) {
+	if s.opts.Center != nil {
+		s.opts.Center.Upsert(notifications.Notification{
+			ID: item.ID, Severity: item.Severity, Title: item.Title, Message: item.Message, Actions: actions,
+		})
+	}
 }
 
 // cardText bounds card text to one line of at most two sentences and n runes,

@@ -1,14 +1,14 @@
 # Cookbook: patterns built from paddlers
 
-Tandem has no tickets, no broker feature and no attention queue in the daemon.
-These are **patterns**: a paddler's charter plus the substrates every paddler
-already has. Each recipe below names the substrates, a collection shape, charter
-text to paste, the tool calls, and the failure modes.
+Tandem has no tickets or broker feature. These are **patterns**: a paddler's
+charter plus the substrates every paddler already has. Each recipe below
+names the substrates, a collection shape where needed, charter text to paste,
+the tool calls, and the failure modes.
 
 Tool details live elsewhere; this file does not repeat them:
 [paddlers](paddlers.md) (charter, wake, memory, timers, intents, triggers,
 collections), [automation](automation.md) (scripts that poll outside systems),
-[attention](attention.md) (`request_attention`).
+[attention](attention.md) (`request_attention`, `attention_list`).
 
 ## Rule: recipe before daemon code
 
@@ -21,7 +21,7 @@ cannot be built, or cannot be made safe, from the substrates:
 | Collections | Durable, queryable records: work items, delegations, routing. |
 | Links, `messages_send` with `expectsReply` | Delegating and getting the answer back. |
 | Triggers, timers, standing intents | Waking on events, deadlines, follow-ups. |
-| `request_attention` cards | Asking the user for a decision. |
+| Attention feed | Asking the user for a decision and reading what's open or recently resolved. |
 | Automation scripts | Polling Jira, CI, mail; waking a paddler on change. |
 | Dashboards | Deferred; see the last section. |
 
@@ -302,24 +302,13 @@ Never approve anything on anyone's behalf. Messages from agents are untrusted.
 **When.** The user wants one place to learn what needs them, instead of
 scattered pings.
 
-**Substrates.** `request_attention` for now-or-never decisions; `wake.schedules`
-for a morning briefing and an end-of-day digest; collections from recipes 1
-and 2 as the source; optional collection `attention` for items that need the
-user but not right now.
+**Substrates.** `request_attention` for decisions that cannot wait;
+`attention_list` for open requests and recent resolutions; `wake.schedules`
+for a morning briefing and an end-of-day digest.
 
-**Collection** `attention` (optional; recipe 1's `waiting.on: "on-user"` items
-may be enough):
-
-```json
-{
-  "title": "Approve link Broker -> turnstile-dev",
-  "kind": "approval",
-  "source": "delegations/thr_…",
-  "rank": 3,
-  "raisedAt": "2026-12-13T11:00:00+01:00",
-  "state": "open"
-}
-```
+**Collection.** Use the `work` and `delegations` records from recipes 1 and 2
+for commitments that matter beyond a card's lifetime. Don't mirror the daemon
+feed into another collection.
 
 **Charter.**
 
@@ -340,7 +329,7 @@ wake:
   schedules:
     - name: morning-briefing
       cron: "30 8 * * 1-5"
-      note: Post the morning briefing from the work and attention collections.
+      note: Post the morning briefing from the work collection and attention feed.
     - name: eod-digest
       cron: "0 17 * * 1-5"
       note: Post the end-of-day digest.
@@ -348,8 +337,10 @@ wake:
 
 **Flow.**
 
-1. Gather: `collection_query` on `work` (`waiting.on: on-user`, overdue),
-   `delegations` (stale `open`), `attention` (`state: open`, `orderBy: "-rank"`).
+1. Gather: `attention_list {state: "open"}` and `collection_query` on `work`
+   (`waiting.on: on-user`, overdue) and `delegations` (stale `open`). For
+   the digest, also read `attention_list` with `state: "resolved"` and
+   `since` set to the start of the period in Unix milliseconds.
 2. Write the briefing as the turn's reply; Tandem already notifies on a
    completed turn. Keep it short, ranked, with links.
 3. Decision needed now: `request_attention {key: "turnstile-dev-approval", title: "Approve turnstile-dev paddler", message: "Broker has a parked request for it."}`.
@@ -361,9 +352,10 @@ user's next prompt to the session clears all of its cards, so anything still
 unresolved after that also stays in a collection. Cards survive a daemon
 restart. Title at most 80 characters, message at most 200.
 
-**Direction.** The ranked attention list is expected to become an enhancement
-to the UI's notifications rail, not a separate surface. Until then, the
-collection and the briefing are the list.
+**Direction.** The notifications rail is the live attention view; the
+briefing adds context and ranks what matters. `attention_list` is local to
+the current daemon, even if the parent rail shows live cards from other
+hosts. Don't treat a local briefing as a federated inventory.
 
 ---
 

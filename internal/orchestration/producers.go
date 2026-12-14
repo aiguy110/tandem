@@ -144,6 +144,9 @@ type ProposalDecision struct {
 // PublishProposalDecision publishes proposal_decided. Call it only once the
 // decision is recorded.
 func (s *Service) PublishProposalDecision(d ProposalDecision) {
+	if s.opts.OnProposalDecided != nil {
+		s.opts.OnProposalDecided(d)
+	}
 	outcome := "denied"
 	if d.Approved {
 		outcome = "approved"
