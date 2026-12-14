@@ -32,6 +32,10 @@ const (
 	// notification cards.
 	TitleLimit   = 80
 	MessageLimit = 200
+	// BodyLimit bounds the full markdown message kept in the item's details,
+	// which the session's attention panel renders; the card shows only the
+	// MessageLimit summary.
+	BodyLimit = 4000
 	// MaxCardsPerSession bounds how many cards one session can have up.
 	MaxCardsPerSession = 5
 
@@ -78,7 +82,7 @@ func New(opts Options) (*Service, error) {
 		// A prior startup may have saved this item without deleting the
 		// legacy row. Do not overwrite it or reopen a resolved lifetime.
 		if _, exists := opts.Feed.Get(id); !exists {
-			item := requestItem(id, c.SessionID, c.Title, c.Message, c.RaisedAt, cardActions(c.SessionID))
+			item := requestItem(id, c.SessionID, c.Title, c.Message, c.Message, c.RaisedAt, cardActions(c.SessionID))
 			if err := opts.Feed.Raise(item); err != nil {
 				return nil, fmt.Errorf("import legacy attention card %q: %w", id, err)
 			}
@@ -180,7 +184,7 @@ func (s *Service) Raise(req Request) (string, error) {
 		return "", errTooManyCards
 	}
 	actions := cardActions(req.SessionID)
-	item := requestItem(id, req.SessionID, title, cardText(req.Message, MessageLimit), 0, actions)
+	item := requestItem(id, req.SessionID, title, cardText(req.Message, MessageLimit), bodyText(req.Message), 0, actions)
 	if err := s.opts.Feed.Raise(item); err != nil {
 		slog.Warn("attention request failed: save card", "session_id", req.SessionID, "key", req.Key, "error", err)
 		return "", fmt.Errorf("save attention card: %w", err)
@@ -310,10 +314,11 @@ func (s *Service) track(id, sessionID string) {
 	ids[id] = struct{}{}
 }
 
-func requestItem(id, sessionID, title, message string, raisedAt int64, actions []notifications.Action) Item {
+func requestItem(id, sessionID, title, message, body string, raisedAt int64, actions []notifications.Action) Item {
 	details, _ := json.Marshal(struct {
 		Actions []notifications.Action `json:"actions"`
-	}{Actions: actions})
+		Body    string                 `json:"body,omitempty"`
+	}{Actions: actions, Body: body})
 	return Item{
 		ID: id, Kind: requestKind, Subject: sessionID, SourceRef: id,
 		Title: title, Message: message, Severity: "attention", Blocking: true,
@@ -334,6 +339,16 @@ func (s *Service) show(item Item, actions []notifications.Action) {
 			ID: item.ID, Severity: item.Severity, Title: item.Title, Message: item.Message, Actions: actions,
 		})
 	}
+}
+
+// bodyText keeps the message's markdown layout, bounded to BodyLimit runes.
+func bodyText(s string) string {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) <= BodyLimit {
+		return s
+	}
+	runes := []rune(s)
+	return strings.TrimRight(string(runes[:BodyLimit-1]), " \n") + "…"
 }
 
 // cardText bounds card text to one line of at most two sentences and n runes,
