@@ -284,12 +284,12 @@ func (s *Service) localEndpoint(to string) (string, error) {
 		if addr.Host != self {
 			return "", fmt.Errorf("%q is not an agent on this host", to)
 		}
-		return canonicalEndpoint(addr.Agent), nil
+		return addr.Agent, nil
 	}
 	if to == "" {
 		return "", errors.New("to is required")
 	}
-	return canonicalEndpoint(to), nil
+	return to, nil
 }
 
 func contains(list []string, v string) bool {

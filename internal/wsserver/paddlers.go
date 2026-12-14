@@ -6,61 +6,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/paddler"
 )
-
-// normalizeLegacyPaddlerEnvelope renames a reply or event from a host before
-// v0.47.0, when paddlers were called identities, to the current protocol.
-func normalizeLegacyPaddlerEnvelope(envelope map[string]any) {
-	t, _ := envelope["t"].(string)
-	if t == "orchestration" {
-		for _, key := range []string{"timers", "intents", "schedules"} {
-			items, _ := envelope[key].([]any)
-			for _, item := range items {
-				if view, ok := item.(map[string]any); ok {
-					renameKey(view, "identity", "paddler")
-				}
-			}
-		}
-		triggers, _ := envelope["triggers"].([]any)
-		for _, item := range triggers {
-			view, _ := item.(map[string]any)
-			if action, ok := view["action"].(map[string]any); ok && action["type"] == "wake_identity" {
-				action["type"] = "wake_paddler"
-			}
-		}
-		return
-	}
-	if t == "identities" {
-		envelope["t"] = "paddlers"
-		if list, ok := envelope["identities"]; ok {
-			envelope["paddlers"] = list
-			delete(envelope, "identities")
-		}
-		if proposals, ok := envelope["proposals"].([]any); ok {
-			for _, p := range proposals {
-				if proposal, ok := p.(map[string]any); ok {
-					renameKey(proposal, "identityMd", "paddlerMd")
-				}
-			}
-		}
-		return
-	}
-	if canonical := federation.CanonicalPaddlerCommand(t); canonical != t {
-		envelope["t"] = canonical
-		renameKey(envelope, "identityMd", "paddlerMd")
-	}
-}
-
-func renameKey(m map[string]any, from, to string) {
-	if v, ok := m[from]; ok {
-		if _, exists := m[to]; !exists {
-			m[to] = v
-		}
-		delete(m, from)
-	}
-}
 
 type Paddlers interface {
 	List(context.Context) (paddler.Roster, error)

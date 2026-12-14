@@ -150,7 +150,7 @@ func (s *Service) DeleteLink(sessionID string, from Address) error {
 // DeleteSessionLink removes only the concrete session grant. Unlike the
 // inspector's DeleteLink, it never follows a session to its paddler endpoint.
 func (s *Service) DeleteSessionLink(sessionID string, from Address) error {
-	if _, paddler := paddlerSlug(canonicalEndpoint(from.Agent)); paddler {
+	if _, paddler := paddlerSlug(from.Agent); paddler {
 		return errors.New("not a session link")
 	}
 	if s.opts.Sessions.Get(sessionID) == nil {

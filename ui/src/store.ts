@@ -3154,8 +3154,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         get().openOrchestration({ tab: 'triggers' });
         return {};
       }
-      const paddlerSlug = action.startsWith(OPEN_PADDLER_PREFIX) ? action.slice(OPEN_PADDLER_PREFIX.length)
-        : action.startsWith(LEGACY_OPEN_PADDLER_PREFIX) ? action.slice(LEGACY_OPEN_PADDLER_PREFIX.length) : undefined;
+      const paddlerSlug = action.startsWith(OPEN_PADDLER_PREFIX) ? action.slice(OPEN_PADDLER_PREFIX.length) : undefined;
       if (paddlerSlug !== undefined) {
         get().openOrchestration({ tab: 'triggers', paddler: paddlerSlug });
         return {};
@@ -3395,8 +3394,6 @@ export const NOTIFICATION_UI_PREFIX = 'ui:';
 const OPEN_ADAPTERS_ACTION = 'ui:open-adapters';
 const OPEN_TRIGGERS_ACTION = 'ui:open-triggers';
 const OPEN_PADDLER_PREFIX = 'ui:open-paddler:';
-// Notifications raised before v0.47.0, when paddlers were called identities.
-const LEGACY_OPEN_PADDLER_PREFIX = 'ui:open-identity:';
 const FOCUS_SESSION_PREFIX = 'ui:focus-session:';
 
 // The rail session for a session ID named by a host's notification.

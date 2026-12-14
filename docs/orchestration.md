@@ -8,13 +8,11 @@ triggers, timers, and collections. Those substrates are useful without the broke
 the broker needs no daemon code of its own.
 
 Paddlers (the user's partners in the tandem) were called identities before v0.47.0. On
-its first start, v0.47.0 renames the database tables, rewrites stored references, and
+its first start, a daemon upgrading from before then renames the database tables and
 moves each registered home from `identities/<slug>/identity.md` to
-`paddlers/<slug>/paddler.md` with a git commit. Until the next minor release, Tandem
-still accepts the old names in persisted and cross-host surfaces: `@identity:` references,
-`identity:<slug>` wake profiles, the `wake_identity` trigger action, the `identity` scope
-and event field, and the old WebSocket requests. The MCP tools are renamed with no alias
-(`paddlers_propose` on the `tandem-paddlers` server).
+`paddlers/<slug>/paddler.md` with a git commit. No alias for the old names remains in
+references, wake profiles, trigger actions, scopes, event fields, WebSocket requests or
+MCP tools, so hosts on both sides of a federation link must run v0.47.1 or later.
 
 The goal is for Tandem to help organize the user's work, not just display it. That covers
 coding sessions and non-code work alike: life admin, research, property analysis.

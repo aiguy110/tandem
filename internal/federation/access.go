@@ -273,37 +273,10 @@ func IsAccessDenied(err error) bool {
 
 // CommandLevel is the level a browser-protocol command type requires.
 func CommandLevel(commandType string) Level {
-	if level, ok := commandLevels[CanonicalPaddlerCommand(commandType)]; ok {
+	if level, ok := commandLevels[commandType]; ok {
 		return level
 	}
 	return LevelAdmin
-}
-
-// Paddlers were called identities before v0.47.0, and their commands were
-// list_identities and identity_*. Both spellings are accepted for one release
-// so that hosts on either side of the rename can command each other.
-
-// CanonicalPaddlerCommand maps a pre-v0.47.0 paddler command type to its
-// current name, and returns any other type unchanged.
-func CanonicalPaddlerCommand(commandType string) string {
-	if commandType == "list_identities" {
-		return "list_paddlers"
-	}
-	if rest, ok := strings.CutPrefix(commandType, "identity_"); ok {
-		return "paddler_" + rest
-	}
-	return commandType
-}
-
-// LegacyPaddlerCommand returns the pre-v0.47.0 name of a paddler command type.
-func LegacyPaddlerCommand(commandType string) (string, bool) {
-	if commandType == "list_paddlers" {
-		return "list_identities", true
-	}
-	if rest, ok := strings.CutPrefix(commandType, "paddler_"); ok {
-		return "identity_" + rest, true
-	}
-	return "", false
 }
 
 type originKey struct{}

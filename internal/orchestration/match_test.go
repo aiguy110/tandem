@@ -80,7 +80,6 @@ func TestMatchNormalize(t *testing.T) {
 		{name: "unknown scope", owner: OwnerUser, match: Match{Kind: KindSessionIdle, Scope: "host:x"}, wantErr: "invalid scope"},
 		{name: "empty group", owner: OwnerUser, match: Match{Kind: KindSessionIdle, Keywords: [][]string{{}}}, wantErr: "keyword group"},
 		{name: "blank term", owner: OwnerUser, match: Match{Kind: KindSessionIdle, Keywords: [][]string{{" - "}}}, wantErr: "keyword terms"},
-		{name: "legacy identity scope", owner: OwnerUser, match: Match{Kind: KindSessionIdle, Scope: "identity:visa"}, wantScope: "paddler:visa"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := tc.match.normalize(tc.owner)
@@ -99,10 +98,6 @@ func TestMatchNormalize(t *testing.T) {
 	if err != nil || got.Keywords[0][0] != "embassy" {
 		t.Fatalf("keywords not lowercased and trimmed: %+v err=%v", got.Keywords, err)
 	}
-	got, err = Match{Kind: KindTimerFired, Fields: map[string]string{"identity": "visa"}}.normalize(OwnerUser)
-	if err != nil || got.Fields["paddler"] != "visa" || len(got.Fields) != 1 {
-		t.Fatalf("legacy identity field not renamed: %+v err=%v", got.Fields, err)
-	}
 }
 
 func TestTriggerSpecNormalize(t *testing.T) {
@@ -118,7 +113,6 @@ func TestTriggerSpecNormalize(t *testing.T) {
 		wantErr string
 	}{
 		{name: "wake self", spec: base(TriggerAction{Type: ActionWakePaddler, Slug: "visa"}), owner: "visa"},
-		{name: "legacy wake_identity", spec: base(TriggerAction{Type: "wake_identity", Slug: "visa"}), owner: "visa"},
 		{name: "wake other paddler refused", spec: base(TriggerAction{Type: ActionWakePaddler, Slug: "taxes"}), owner: "visa", wantErr: "only wake itself"},
 		{name: "human may retarget", spec: base(TriggerAction{Type: ActionWakePaddler, Slug: "taxes"}), owner: "visa", human: true},
 		{name: "user may wake any paddler", spec: base(TriggerAction{Type: ActionWakePaddler, Slug: "taxes"}), owner: OwnerUser},

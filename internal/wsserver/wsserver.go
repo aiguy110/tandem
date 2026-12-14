@@ -408,7 +408,6 @@ func (h *Handler) broadcastFederationEvent(hostID string, payload json.RawMessag
 		h.requestRemoteResubscribe(hostID)
 		return
 	}
-	normalizeLegacyPaddlerEnvelope(envelope)
 	remoteID := ""
 	if sessionID, ok := envelope["sessionId"].(string); ok && sessionID != "" {
 		remoteID = remoteSessionID(hostID, sessionID)
@@ -654,8 +653,7 @@ func (m *clientMessage) UnmarshalJSON(data []byte) error {
 	type plain clientMessage
 	var decoded struct {
 		*plain
-		LegacySessionID string  `json:"agentId"`
-		LegacyPaddlerMd *string `json:"identityMd"`
+		LegacySessionID string `json:"agentId"`
 	}
 	decoded.plain = (*plain)(m)
 	if err := json.Unmarshal(data, &decoded); err != nil {
@@ -666,10 +664,6 @@ func (m *clientMessage) UnmarshalJSON(data []byte) error {
 	}
 	if m.SessionID == "" {
 		m.SessionID = decoded.LegacySessionID
-	}
-	m.T = federation.CanonicalPaddlerCommand(m.T)
-	if m.PaddlerMd == nil {
-		m.PaddlerMd = decoded.LegacyPaddlerMd
 	}
 	if m.T == "trigger_resolve" {
 		var raw struct {
@@ -2826,14 +2820,6 @@ func (c *connection) forwardFederation(m clientMessage) {
 	if m.T == "resume_session" && m.ExternalSessionID != "" {
 		request["sessionId"] = m.ExternalSessionID
 	}
-	// A child before v0.47.0 knows paddler commands only by their identity
-	// names, which current children still accept.
-	if legacy, ok := federation.LegacyPaddlerCommand(m.T); ok {
-		request["t"] = legacy
-		if m.PaddlerMd != nil {
-			request["identityMd"] = *m.PaddlerMd
-		}
-	}
 	payload, err = json.Marshal(request)
 	if err != nil {
 		c.commandError(m, err)
@@ -2876,7 +2862,6 @@ func (c *connection) forwardFederation(m clientMessage) {
 		slog.Warn("remote browser command returned error", append(routeLogArgs, "error", remoteErr)...)
 	}
 	normalizeSessionEnvelope(envelope)
-	normalizeLegacyPaddlerEnvelope(envelope)
 	// Parent corrIds are authoritative. A stale or malicious child response
 	// must not satisfy a different browser request.
 	if m.CorrID != nil {

@@ -32,10 +32,6 @@ func (s *Session) restorePaddlerNote() {
 // to be sent, or was sent before the latest completed compaction.
 func (s *Session) paddlerNoteDue() bool {
 	sent, ok, err := s.Log.LatestOfKind(paddlerContextEvent)
-	if err == nil && !ok {
-		// Sessions from before v0.47.0 recorded "identity_context".
-		sent, ok, err = s.Log.LatestOfKind("identity_context")
-	}
 	if err != nil {
 		slog.Warn("restore paddler context marker failed; re-sending it", "session_id", s.ID, "error", err)
 		return true

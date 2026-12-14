@@ -3,7 +3,6 @@ package orchestration
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,17 +44,6 @@ func (m Match) normalize(owner string) (Match, error) {
 	}
 	if len(m.Fields) > maxFields {
 		return m, fmt.Errorf("at most %d field predicates", maxFields)
-	}
-	// Paddlers were called identities before v0.47.0; accept the old field
-	// and scope names for specs written then.
-	if want, ok := m.Fields["identity"]; ok && slices.Contains(fields, "paddler") {
-		renamed := maps.Clone(m.Fields)
-		delete(renamed, "identity")
-		renamed["paddler"] = want
-		m.Fields = renamed
-	}
-	if slug, ok := strings.CutPrefix(strings.TrimSpace(m.Scope), "identity:"); ok {
-		m.Scope = "paddler:" + slug
 	}
 	for name := range m.Fields {
 		if !slices.Contains(fields, name) {

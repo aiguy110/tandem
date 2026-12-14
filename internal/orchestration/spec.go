@@ -19,10 +19,6 @@ const (
 	ActionNotify        = "notify"
 )
 
-// legacyActionWakePaddler is ActionWakePaddler before v0.47.0, when paddlers
-// were called identities.
-const legacyActionWakePaddler = "wake_identity"
-
 // Trigger statuses.
 const (
 	TriggerProposed  = "proposed"
@@ -83,9 +79,6 @@ func (spec TriggerSpec) normalize(owner string, human bool) (TriggerSpec, error)
 	}
 	spec.Match = match
 	a := spec.Action
-	if a.Type == legacyActionWakePaddler {
-		a.Type = ActionWakePaddler
-	}
 	switch a.Type {
 	case ActionWakePaddler:
 		a = TriggerAction{Type: a.Type, Slug: strings.TrimSpace(a.Slug), Prompt: strings.TrimSpace(a.Prompt)}

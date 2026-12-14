@@ -309,12 +309,6 @@ request is forwarded to that daemon. The read requests require federation
 Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 `{t:'ack', corrId, ok:false, error}`.
 
-Paddlers were called identities before v0.47.0. Until the next minor release
-a daemon also accepts the old request names (`list_identities`,
-`identity_*`, field `identityMd`), forwards paddler requests to child hosts
-under those old names, and rewrites an older child's `identities` replies and
-events to the current names.
-
 | Request `t` | Fields (besides `corrId`, `hostId`) | Result |
 |---|---|---|
 | `list_paddlers` | — | `paddlers` roster |

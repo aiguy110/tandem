@@ -420,7 +420,7 @@ func (s *Service) refreshSummary() error {
 	}
 	linked := map[string][]LinkPeer{}
 	for _, l := range links {
-		_, fromPaddler := paddlerSlug(canonicalEndpoint(l.FromAgent))
+		_, fromPaddler := paddlerSlug(l.FromAgent)
 		_, toPaddler := paddlerSlug(l.ToSession)
 		if !fromPaddler && !toPaddler {
 			linked[l.ToSession] = append(linked[l.ToSession], LinkPeer{From: Address{Host: l.FromHost, Agent: l.FromAgent, Name: l.FromName}, Paused: l.Paused})

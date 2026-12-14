@@ -108,8 +108,6 @@ var refKinds = []struct {
 	{"session:", refSession},
 	{"paddler:", refPaddler},
 	{"user:", refUser},
-	// Paddlers were called identities before v0.47.0.
-	{"identity:", refPaddler},
 }
 
 // parseRef parses "@<kind>:<host>/<name>" (the leading "@" optional,

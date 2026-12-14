@@ -56,18 +56,6 @@ func paddlerSlug(agent string) (string, bool) {
 	return slug, ok && slug != ""
 }
 
-// legacyPaddlerAgentPrefix is paddlerAgentPrefix before v0.47.0, when
-// paddlers were called identities; a host on an older version still sends it.
-const legacyPaddlerAgentPrefix = "identity:"
-
-// canonicalEndpoint rewrites a legacy paddler endpoint ID to the current one.
-func canonicalEndpoint(agent string) string {
-	if slug, ok := strings.CutPrefix(agent, legacyPaddlerAgentPrefix); ok {
-		return paddlerAgentPrefix + slug
-	}
-	return agent
-}
-
 // SetPaddlers wires the paddler registry. The daemon calls it once both
 // services exist; until then paddler endpoints are unknown.
 func (s *Service) SetPaddlers(ids Paddlers) {

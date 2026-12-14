@@ -160,9 +160,6 @@ func TestPaddlerReference(t *testing.T) {
 	if !ok || kind != refPaddler || host != "renamed-host" || slug != paddlerTestSlug {
 		t.Fatalf("parseRef = (%v, %q, %q, %v)", kind, host, slug, ok)
 	}
-	if kind, _, slug, ok := parseRef("@identity:renamed-host/release-manager"); !ok || kind != refPaddler || slug != paddlerTestSlug {
-		t.Fatalf("legacy parseRef = (%v, %q, %v)", kind, slug, ok)
-	}
 }
 
 // A per-thread paddler's session speaks as the paddler. Its directory must not

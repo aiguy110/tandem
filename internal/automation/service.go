@@ -84,10 +84,6 @@ type ScriptReport struct {
 // paddlerWakePrefix marks a wake profile that names a standing paddler.
 const paddlerWakePrefix = "paddler:"
 
-// legacyPaddlerWakePrefix is paddlerWakePrefix before v0.47.0, when paddlers
-// were called identities.
-const legacyPaddlerWakePrefix = "identity:"
-
 type RunRequest struct {
 	SessionID    string   `json:"agentId"`
 	WorkspaceCWD string   `json:"workspaceCwd"`
@@ -344,9 +340,6 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	var paddler string
 	if manifest.Wake != nil {
 		profile := manifest.Wake.AgentProfile
-		if slug, ok := strings.CutPrefix(profile, legacyPaddlerWakePrefix); ok {
-			profile = paddlerWakePrefix + slug
-		}
 		paddler, _ = strings.CutPrefix(profile, paddlerWakePrefix)
 	}
 	s.activeRuns.Store(runID, paddler)
@@ -405,9 +398,6 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 		run.Outcome, reason = "succeeded_wake_requested", "report"
 	} else {
 		run.Outcome = "succeeded_quiet"
-	}
-	if slug, ok := strings.CutPrefix(profile, legacyPaddlerWakePrefix); ok {
-		profile = paddlerWakePrefix + slug
 	}
 	run.Reason = reason
 	if err := s.Store.SaveAutomationRun(run); err != nil {

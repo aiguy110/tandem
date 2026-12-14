@@ -28,7 +28,6 @@ func validKind(k string) bool {
 // host when there is no origin.
 func (s *Service) Deliver(ctx context.Context, origin string, env Envelope) Result {
 	self := s.selfID()
-	env.From.Agent, env.To.Agent = canonicalEndpoint(env.From.Agent), canonicalEndpoint(env.To.Agent)
 	log := slog.With("envelope_id", env.ID, "kind", env.Kind, "from", env.From.String(), "to", env.To.String(), "origin", origin, "hop", env.Hop, "body_bytes", len(env.Body))
 	if self == "" {
 		return rejected(env.ID, ErrHostUnreachable, "this host has no federation identity yet")
