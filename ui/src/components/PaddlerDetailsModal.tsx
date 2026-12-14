@@ -87,15 +87,15 @@ export function PaddlerDetailsModal() {
       {paddler.error && <div className="paddlers-error">{paddler.error}</div>}
       <div className="paddler-details-acts">
         {paddler.status === 'paused'
-          ? <button type="button" disabled={busy} onClick={() => void run('resume')}>Resume</button>
-          : <button type="button" disabled={busy} onClick={() => void run('pause')}>Pause</button>}
-        <button type="button" disabled={busy} onClick={() => void run('new_session')}>New session</button>
-        <button type="button" onClick={() => open('paddler-files', 'paddler')}>Edit charter</button>
-        <button type="button" onClick={() => open('paddler-files', 'memory')}>Edit memory</button>
-        <button type="button" onClick={() => open('paddler-history')}>Memory history</button>
-        {!remote && <button type="button" onClick={() => open('paddler-collections')}>Collections</button>}
-        {!remote && paddler.dashboardArtifactId && <button type="button" onClick={() => { close(); openDashboard(paddler.slug); }}>Dashboard</button>}
-        {!remote && <button type="button" onClick={() => openOrchestration({ tab: 'schedules', paddler: paddler.slug })}>Schedules, timers & intents</button>}
+          ? <button type="button" className="btn" disabled={busy} onClick={() => void run('resume')}>Resume</button>
+          : <button type="button" className="btn" disabled={busy} onClick={() => void run('pause')}>Pause</button>}
+        <button type="button" className="btn" disabled={busy} onClick={() => void run('new_session')}>New session</button>
+        <button type="button" className="btn" onClick={() => open('paddler-files', 'paddler')}>Edit charter</button>
+        <button type="button" className="btn" onClick={() => open('paddler-files', 'memory')}>Edit memory</button>
+        <button type="button" className="btn" onClick={() => open('paddler-history')}>Memory history</button>
+        {!remote && <button type="button" className="btn" onClick={() => open('paddler-collections')}>Collections</button>}
+        {!remote && paddler.dashboardArtifactId && <button type="button" className="btn" onClick={() => { close(); openDashboard(paddler.slug); }}>Dashboard</button>}
+        {!remote && <button type="button" className="btn" onClick={() => openOrchestration({ tab: 'schedules', paddler: paddler.slug })}>Schedules, timers & intents</button>}
       </div>
       {error && <div className="paddlers-error">{error}</div>}
 
