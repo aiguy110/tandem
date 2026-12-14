@@ -1459,6 +1459,9 @@ body.dock-resizing .app { transition: none; }
 .paddler-card, .paddler-meta, .paddlers-empty, .paddler-busy, .paddler-limit { color: var(--text-faint); font-size: var(--fs-xs); }
 .paddler-card, .paddler-home { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .paddler-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 7px; min-width: 0; }
+.paddler-links { color: var(--text-faint); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.paddler-links summary { cursor: pointer; }
+.paddler-links ul { margin: 3px 0 0; padding-inline-start: 1.4em; }
 .paddler-primary { padding: 0; border: 0; background: transparent; color: var(--agent); font-size: inherit; text-decoration: underline; }
 .paddler-no-primary { font-style: italic; }
 .paddler-over, .paddlers-error { color: var(--err); }

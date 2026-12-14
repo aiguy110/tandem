@@ -25,3 +25,22 @@ For a step in the shared browser, use `browser_request_takeover` instead (it
 blocks until the user hands control back). For credentials, use
 `secret_request` / `secret_file_request`; never ask the user to paste secrets
 into the chat.
+
+## Reading the attention feed
+
+`attention_list {state?, since?, blocking?}` (server `tandem-control`) returns
+`{items: [...]}` for the current daemon. Omit all arguments for open items,
+set `state: "resolved"` for history, or use `state: "all"` for both.
+`since` is an inclusive Unix timestamp in milliseconds: it filters by
+when an open item was raised or a resolved item was resolved. Set `blocking`
+to `true` for blockers or `false` for non-blocking items; omit it for both.
+
+Use the list for briefings and follow-ups, not to poll a card after raising
+it. It does not dismiss, resolve, or approve items. It returns summaries,
+not source payloads. Permission requests, secret requests, and private
+messages to the user show only generic titles, not their original title
+or message. History and listing are host-local even when the parent rail
+shows live attention from federated hosts.
+
+To react without polling, match `attention_raised` or `attention_resolved`
+in a [trigger or standing intent](paddlers.md#event-kinds-for-match).

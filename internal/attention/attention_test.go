@@ -2,6 +2,8 @@ package attention
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,7 +17,12 @@ import (
 
 func openStore(t *testing.T) *store.Store {
 	t.Helper()
-	db, err := store.Open(filepath.Join(t.TempDir(), "tandem.db"))
+	return openStoreAt(t, filepath.Join(t.TempDir(), "tandem.db"))
+}
+
+func openStoreAt(t *testing.T, path string) *store.Store {
+	t.Helper()
+	db, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +33,7 @@ func openStore(t *testing.T) *store.Store {
 func newServiceOn(t *testing.T, db *store.Store, sessions ...string) (*Service, *notifications.Center) {
 	t.Helper()
 	center := notifications.New()
-	s, err := New(Options{Token: "tok", Center: center, Store: db, SessionExists: func(id string) bool {
+	s, err := New(Options{Token: "tok", Feed: newTestFeed(t, db, nil), Center: center, Store: db, SessionExists: func(id string) bool {
 		for _, s := range sessions {
 			if s == id {
 				return true
@@ -42,6 +49,23 @@ func newServiceOn(t *testing.T, db *store.Store, sessions ...string) (*Service, 
 
 func newService(t *testing.T) (*Service, *notifications.Center) {
 	return newServiceOn(t, openStore(t), "s1", "s2")
+}
+
+func feedItem(t *testing.T, s *Service, id string) Item {
+	t.Helper()
+	item, ok := s.opts.Feed.Get(id)
+	if !ok {
+		t.Fatalf("missing feed item %s", id)
+	}
+	return item
+}
+
+func expectResolution(t *testing.T, s *Service, id, reason string) {
+	t.Helper()
+	item := feedItem(t, s, id)
+	if item.ResolvedAt == 0 || item.Resolution != reason {
+		t.Fatalf("want %q resolution, got %+v", reason, item)
+	}
 }
 
 func ids(center *notifications.Center) []string {
@@ -79,6 +103,20 @@ func TestRaiseShowsCardWithFocusAndDismiss(t *testing.T) {
 	if len(n.Actions) != 2 || n.Actions[0].ID != "ui:focus-session:s1" || !n.Actions[0].Primary || n.Actions[1].ID != "dismiss" {
 		t.Fatalf("actions = %+v", n.Actions)
 	}
+	item := feedItem(t, s, "attention:s1")
+	if item.Kind != "request_attention" || item.Subject != "s1" || item.SourceRef != n.ID || !item.Blocking ||
+		item.Severity != n.Severity || item.Title != n.Title || item.Message != n.Message || item.RaisedAt == 0 || item.ResolvedAt != 0 {
+		t.Fatalf("feed item = %+v", item)
+	}
+	var details struct {
+		Actions []notifications.Action `json:"actions"`
+	}
+	if err := json.Unmarshal(item.Details, &details); err != nil {
+		t.Fatal(err)
+	}
+	if len(details.Actions) != 2 || details.Actions[0] != n.Actions[0] || details.Actions[1] != n.Actions[1] {
+		t.Fatalf("feed actions = %+v", details.Actions)
+	}
 }
 
 func TestRaiseTruncatesLongText(t *testing.T) {
@@ -106,6 +144,9 @@ func TestSecondRequestReplacesCard(t *testing.T) {
 			t.Fatalf("card not replaced: %+v", n)
 		}
 	}
+	if item := feedItem(t, s, "attention:s1"); item.Title != "second" || item.ResolvedAt != 0 {
+		t.Fatalf("feed item not replaced: %+v", item)
+	}
 }
 
 func TestDismissRemovesCard(t *testing.T) {
@@ -120,6 +161,7 @@ func TestDismissRemovesCard(t *testing.T) {
 	if len(center.List()) != 0 {
 		t.Fatalf("card survived dismiss: %+v", center.List())
 	}
+	expectResolution(t, s, "attention:s1", "dismissed")
 	if _, err := s.HandleAction(context.Background(), "attention:s1", "resume"); err == nil {
 		t.Fatal("unknown action accepted")
 	}
@@ -130,10 +172,12 @@ func TestUserPromptAndCloseClearOnlyTheirSession(t *testing.T) {
 	_, _ = s.Raise(Request{SessionID: "s1", Title: "one"})
 	_, _ = s.Raise(Request{SessionID: "s2", Title: "two"})
 	s.UserPrompted("s1")
+	expectResolution(t, s, "attention:s1", "answered")
 	if items := center.List(); len(items) != 1 || items[0].ID != "attention:s2" {
 		t.Fatalf("after prompt: %+v", items)
 	}
 	s.SessionClosed("s2")
+	expectResolution(t, s, "attention:s2", "expired")
 	if items := center.List(); len(items) != 0 {
 		t.Fatalf("after close: %+v", items)
 	}
@@ -141,6 +185,9 @@ func TestUserPromptAndCloseClearOnlyTheirSession(t *testing.T) {
 	_, _ = s.Raise(Request{SessionID: "s1", Title: "again"})
 	if len(center.List()) != 1 {
 		t.Fatal("re-raise after clear did not show a card")
+	}
+	if item := feedItem(t, s, "attention:s1"); item.Title != "again" || item.ResolvedAt != 0 {
+		t.Fatalf("re-raise did not reopen feed item: %+v", item)
 	}
 }
 
@@ -160,6 +207,9 @@ func TestRejectsUnknownSessionBadTokenAndEmptyTitle(t *testing.T) {
 	}
 	if len(center.List()) != 0 {
 		t.Fatalf("rejected requests raised cards: %+v", center.List())
+	}
+	if open := s.opts.Feed.List("open", 0, nil); len(open) != 0 {
+		t.Fatalf("rejected requests wrote feed items: %+v", open)
 	}
 }
 
@@ -181,6 +231,12 @@ func TestKeyedCardsCoexistAndSameKeyReplaces(t *testing.T) {
 	}
 	if items[1].Title != "second" || items[1].Actions[0].ID != "ui:focus-session:s1" {
 		t.Fatalf("keyed card not replaced in place: %+v", items[1])
+	}
+	if open := s.opts.Feed.List("open", 0, nil); len(open) != 3 {
+		t.Fatalf("keyed feed items = %+v", open)
+	}
+	if item := feedItem(t, s, "attention:s1:aws-sso"); item.Title != "second" || item.SourceRef != "attention:s1:aws-sso" {
+		t.Fatalf("keyed feed item not replaced: %+v", item)
 	}
 	if rec := post(s, "Bearer tok", `{"sessionId":"s1","key":"Bad Key","title":"x"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid key: %d", rec.Code)
@@ -207,6 +263,9 @@ func TestSixthKeyRejectedButReplacementAllowed(t *testing.T) {
 	if n := len(center.List()); n != MaxCardsPerSession+1 {
 		t.Fatalf("%d cards", n)
 	}
+	if n := len(s.opts.Feed.List("open", 0, nil)); n != MaxCardsPerSession+1 {
+		t.Fatalf("%d open feed items", n)
+	}
 }
 
 func TestDismissClearsOneCardAndPromptClearsAll(t *testing.T) {
@@ -230,8 +289,14 @@ func TestDismissClearsOneCardAndPromptClearsAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(saved) != 1 || saved[0].SessionID != "s2" || saved[0].Key != "deploy" {
-		t.Fatalf("saved cards = %+v", saved)
+	if len(saved) != 0 {
+		t.Fatalf("new requests wrote legacy rows: %+v", saved)
+	}
+	expectResolution(t, s, "attention:s1:aws-sso", "dismissed")
+	expectResolution(t, s, "attention:s1", "answered")
+	expectResolution(t, s, "attention:s1:deploy", "answered")
+	if open := s.opts.Feed.List("open", 0, nil); len(open) != 1 || open[0].Subject != "s2" || open[0].ID != "attention:s2:deploy" {
+		t.Fatalf("open feed items = %+v", open)
 	}
 }
 
@@ -256,13 +321,11 @@ func TestRestoreShowsCardsOfExistingSessionsOnly(t *testing.T) {
 	if items[0].Title != "plain" || items[0].Message != "Run aws sso login." || len(items[0].Actions) != 2 {
 		t.Fatalf("restored card = %+v", items[0])
 	}
-	saved, err := db.AttentionCards()
-	if err != nil {
-		t.Fatal(err)
+	if open := after.opts.Feed.List("open", 0, nil); len(open) != 2 || open[0].Subject != "s1" || open[1].Subject != "s1" {
+		t.Fatalf("open feed items after restore = %+v", open)
 	}
-	if len(saved) != 2 {
-		t.Fatalf("missing session's card not deleted: %+v", saved)
-	}
+	expectResolution(t, after, "attention:gone", "expired")
+	expectResolution(t, after, "attention:s2", "answered")
 	// Restored cards are tracked: dismiss and prompts clear them.
 	if _, err := after.HandleAction(context.Background(), "attention:s1:deploy", "dismiss"); err != nil {
 		t.Fatal(err)
@@ -271,7 +334,88 @@ func TestRestoreShowsCardsOfExistingSessionsOnly(t *testing.T) {
 	if len(center.List()) != 0 {
 		t.Fatalf("restored cards not cleared: %+v", center.List())
 	}
-	if saved, _ := db.AttentionCards(); len(saved) != 0 {
-		t.Fatalf("saved after clear: %+v", saved)
+	if open := after.opts.Feed.List("open", 0, nil); len(open) != 0 {
+		t.Fatalf("open feed items after clear: %+v", open)
+	}
+	expectResolution(t, after, "attention:s1", "answered")
+	expectResolution(t, after, "attention:s1:deploy", "dismissed")
+}
+
+func TestLegacyMigrationRetriesCleanupWithoutReopening(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tandem.db")
+	db := openStoreAt(t, path)
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	const raisedAt int64 = 1_700_000_000_000
+	if _, err := legacy.Exec(`INSERT INTO attention_cards (sessionId, cardKey, title, message, raisedAt)
+VALUES ('s1', 'older', 'Need a decision', 'Check the plan.', ?), ('s1', 'newer', 'Authorize deploy', '', ?)`, raisedAt, raisedAt+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`CREATE TRIGGER fail_attention_cleanup BEFORE DELETE ON attention_cards
+BEGIN SELECT RAISE(ABORT, 'legacy row cleanup unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	feed := newTestFeed(t, db, nil)
+	opts := Options{Feed: feed, Store: db, SessionExists: func(id string) bool { return id == "s1" }}
+	if _, err := New(opts); err == nil {
+		t.Fatal("migration succeeded with legacy deletion blocked")
+	}
+	if item, ok := feed.Get("attention:s1:older"); !ok || item.RaisedAt != raisedAt ||
+		item.Title != "Need a decision" || item.Message != "Check the plan." {
+		t.Fatalf("legacy row was not persisted before cleanup: %+v", item)
+	}
+	if err := feed.Resolve("attention:s1:older", "answered"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`DROP TRIGGER fail_attention_cleanup`); err != nil {
+		t.Fatal(err)
+	}
+
+	opts.Feed = newTestFeed(t, db, nil)
+	opts.Center = notifications.New()
+	s, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Restore()
+	expectResolution(t, s, "attention:s1:older", "answered")
+	if got := ids(opts.Center); strings.Join(got, ",") != "attention:s1:newer" {
+		t.Fatalf("restored ids = %v", got)
+	}
+	if item := feedItem(t, s, "attention:s1:newer"); item.RaisedAt != raisedAt+1 || item.Title != "Authorize deploy" {
+		t.Fatalf("migrated feed item = %+v", item)
+	}
+	if rows, err := db.AttentionCards(); err != nil || len(rows) != 0 {
+		t.Fatalf("legacy rows after retry = %+v, err = %v", rows, err)
+	}
+}
+
+func TestFailedFeedWriteLeavesCardOpen(t *testing.T) {
+	db := openStore(t)
+	s, center := newServiceOn(t, db, "s1")
+	id, err := s.Raise(Request{SessionID: "s1", Title: "Still waiting"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Raise(Request{SessionID: "s1", Title: "Not saved"}); err == nil {
+		t.Fatal("replacement succeeded with DB closed")
+	}
+	s.UserPrompted("s1")
+	s.SessionClosed("s1")
+	if _, err := s.HandleAction(context.Background(), id, "dismiss"); err == nil {
+		t.Fatal("dismiss did not report failed persistence")
+	}
+	if items := center.List(); len(items) != 1 || items[0].Title != "Still waiting" {
+		t.Fatalf("failed writes changed legacy cards: %+v", items)
+	}
+	if item := feedItem(t, s, id); item.Title != "Still waiting" || item.ResolvedAt != 0 {
+		t.Fatalf("failed writes changed feed item: %+v", item)
 	}
 }

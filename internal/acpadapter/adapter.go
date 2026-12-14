@@ -151,6 +151,7 @@ type Approval struct {
 type ApprovalOption struct {
 	OptionID string `json:"optionId"`
 	Name     string `json:"name"`
+	Kind     string `json:"kind,omitempty"`
 }
 
 type pendingPermission struct {
@@ -1037,10 +1038,7 @@ func (a *Adapter) handleRequest(req acp.Request) {
 			ToolCallID string `json:"toolCallId"`
 			Title      string `json:"title"`
 		} `json:"toolCall"`
-		Options []struct {
-			OptionID string `json:"optionId"`
-			Name     string `json:"name"`
-		} `json:"options"`
+		Options []ApprovalOption `json:"options"`
 	}
 	if err := json.Unmarshal(req.Params, &p); err != nil || p.SessionID == "" || p.ToolCall.ToolCallID == "" || len(p.Options) == 0 {
 		_ = a.tr.RespondError(req.ID, -32602, "malformed session/request_permission", nil)
@@ -1054,20 +1052,14 @@ func (a *Adapter) handleRequest(req acp.Request) {
 		return
 	}
 	reqID := fmt.Sprintf("perm_%d", permissionCounter.Add(1))
-	options := make([]map[string]string, len(p.Options))
-	approvalOptions := make([]ApprovalOption, len(p.Options))
-	for i, option := range p.Options {
-		options[i] = map[string]string{"optionId": option.OptionID, "name": option.Name}
-		approvalOptions[i] = ApprovalOption{OptionID: option.OptionID, Name: option.Name}
-	}
 	title := p.ToolCall.Title
 	if title == "" {
 		title = "(command)"
 	}
 	a.mu.Lock()
-	a.permissions[reqID] = pendingPermission{wireID: cloneRaw(req.ID), sessionID: p.SessionID, approval: Approval{ReqID: reqID, ToolCallID: p.ToolCall.ToolCallID, Title: title, Options: approvalOptions}}
+	a.permissions[reqID] = pendingPermission{wireID: cloneRaw(req.ID), sessionID: p.SessionID, approval: Approval{ReqID: reqID, ToolCallID: p.ToolCall.ToolCallID, Title: title, Options: p.Options}}
 	a.mu.Unlock()
-	ev := map[string]any{"kind": "permission_request", "reqId": reqID, "toolCallId": p.ToolCall.ToolCallID, "title": title, "options": options}
+	ev := map[string]any{"kind": "permission_request", "reqId": reqID, "toolCallId": p.ToolCall.ToolCallID, "title": title, "options": p.Options}
 	if route == routeChild {
 		slog.Info("acp subagent permission request", "session", a.cfg.SessionID, "acp_session", p.SessionID, "req_id", reqID, "tool_call", p.ToolCall.ToolCallID)
 		a.pushChild(p.SessionID, ev)

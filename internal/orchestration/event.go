@@ -23,6 +23,8 @@ const (
 	KindCollectionChanged     = "collection_changed"
 	KindProposalDecided       = "proposal_decided"
 	KindRateLimited           = "rate_limited"
+	KindAttentionRaised       = "attention_raised"
+	KindAttentionResolved     = "attention_resolved"
 )
 
 // Inbox item kinds produced here (message_received items belong to
@@ -43,6 +45,8 @@ var kindFields = map[string][]string{
 	KindCollectionChanged:     {"paddler", "collection", "docId", "op"},
 	KindProposalDecided:       {"proposal", "proposalId", "name", "outcome", "proposerSession", "proposerPaddler"},
 	KindRateLimited:           {"sessionId", "sessionName", "repo", "paddler", "harness", "resetAt", "autoContinue"},
+	KindAttentionRaised:       {"kind", "subject", "itemId", "sourceRef", "blocking"},
+	KindAttentionResolved:     {"kind", "subject", "itemId", "sourceRef", "blocking", "resolution"},
 }
 
 // Event is one bus event. Fields are matched exactly by predicates, Text by
@@ -112,6 +116,11 @@ func (e Event) summary(owner string) string {
 		out = "session " + quote(f["sessionName"]) + " hit a " + f["harness"] + " rate limit"
 		if at := f["resetAt"]; at != "" {
 			out += ", resets " + at
+		}
+	case KindAttentionRaised, KindAttentionResolved:
+		out = e.Kind + ": " + f["kind"] + " for " + f["subject"]
+		if f["resolution"] != "" {
+			out += " (" + f["resolution"] + ")"
 		}
 	default:
 		out = e.Kind

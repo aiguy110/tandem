@@ -31,6 +31,8 @@ type BrokerConfig struct {
 	// OnRelease receives the broker key (see InstanceKey) whose control was
 	// handed back to the agent.
 	OnRelease func(key string)
+	OnGrab    func(key string)
+	OnState   func(key string, state BrowserState)
 	// Authorize, when set, gates provisioning of a broker key. It is the
 	// enforcement point that keeps an unapproved browser instance from ever
 	// launching, whichever path (agent CDP proxy or human view) asks first.
@@ -74,8 +76,9 @@ type agentBrowser struct {
 	frameListeners    map[uint64]func(ScreencastFrame)
 	// waitingUntil is when the latest report of an agent tool call blocked
 	// behind the human's control lapses (see NoteAgentWaiting).
-	waitingUntil time.Time
-	waitingTimer *time.Timer
+	waitingUntil  time.Time
+	waitingTimer  *time.Timer
+	waitDismissed bool
 	// native mirrors the driver's window mode for state reports.
 	native, nativeAvailable bool
 }
@@ -101,7 +104,8 @@ type BrowserState struct {
 	Dialogs []PendingDialog `json:"dialogs,omitempty"`
 	// AgentWaiting reports that an agent browser tool call is stalled because
 	// the human holds control — the inverse of a takeover request.
-	AgentWaiting bool `json:"agentWaiting,omitempty"`
+	AgentWaiting  bool `json:"agentWaiting,omitempty"`
+	WaitDismissed bool `json:"-"`
 	// Window is "native" while the browser shows as a real desktop window on
 	// the daemon's host; empty means mirrored through the screencast.
 	Window string `json:"window,omitempty"`
@@ -114,7 +118,9 @@ type BrowserState struct {
 // lock nests inside it and never the other way round.
 func (a *agentBrowser) stateLocked() BrowserState {
 	state := BrowserState{Active: a.provisioned, ControlOwner: a.owner}
-	state.AgentWaiting = a.owner == ControlUser && time.Now().Before(a.waitingUntil)
+	waiting := a.owner == ControlUser && time.Now().Before(a.waitingUntil)
+	state.AgentWaiting = waiting && !a.waitDismissed
+	state.WaitDismissed = waiting && a.waitDismissed
 	if a.native {
 		state.Window = WindowNative
 	}
@@ -280,6 +286,9 @@ func (b *Broker) emitState(id string) {
 }
 
 func (b *Broker) emitSessionState(id string, state BrowserState) {
+	if b.cfg.OnState != nil {
+		b.cfg.OnState(id, state)
+	}
 	sessionID, browserID := SplitInstanceKey(id)
 	b.mu.Lock()
 	listeners := make([]*sessionStateListener, 0, len(b.sessionListeners[sessionID]))
@@ -394,6 +403,9 @@ func (b *Broker) NoteAgentWaiting(id string) {
 		return
 	}
 	started := !now.Before(a.waitingUntil)
+	if started {
+		a.waitDismissed = false
+	}
 	a.waitingUntil = now.Add(agentWaitingTTL)
 	if a.waitingTimer == nil {
 		a.waitingTimer = time.AfterFunc(agentWaitingTTL, func() { b.expireAgentWaiting(id, a) })
@@ -421,6 +433,26 @@ func (b *Broker) expireAgentWaiting(id string, a *agentBrowser) {
 	b.mu.Unlock()
 	if visible && current {
 		slog.Info("agent browser tool call no longer waiting on user control", "session_id", id)
+		b.emitState(id)
+	}
+}
+
+// KeepControl dismisses the current wait without answering the agent's CDP
+// request. Subsequent reports of this same wait stay dismissed until it lapses.
+func (b *Broker) KeepControl(id string) {
+	b.mu.Lock()
+	a := b.agents[id]
+	b.mu.Unlock()
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	changed := a.owner == ControlUser && time.Now().Before(a.waitingUntil) && !a.waitDismissed
+	if changed {
+		a.waitDismissed = true
+	}
+	a.mu.Unlock()
+	if changed {
 		b.emitState(id)
 	}
 }
@@ -862,6 +894,9 @@ func (b *Broker) Grab(id string) {
 	a.owner = ControlUser
 	a.ownerEpoch++
 	a.mu.Unlock()
+	if b.cfg.OnGrab != nil {
+		b.cfg.OnGrab(id)
+	}
 	if changed {
 		b.emitState(id)
 	}

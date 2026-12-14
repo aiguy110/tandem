@@ -313,8 +313,8 @@ describe('SessionsRail linked sessions', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Unlink' }));
     await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Unlink' })).toBeNull());
     expect(deleteAgentLink.mock.calls).toEqual([
-      ['a', { host: LOCAL_HOST_ID, agent: 'b' }],
-      ['b', expect.objectContaining({ host: LOCAL_HOST_ID, agent: 'a' })],
+      ['a', expect.objectContaining({ host: LOCAL_HOST_ID, agent: 'b' }), 'session'],
+      ['b', expect.objectContaining({ host: LOCAL_HOST_ID, agent: 'a' }), 'session'],
     ]);
   });
 

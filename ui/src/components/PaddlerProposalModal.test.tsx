@@ -22,6 +22,11 @@ it('opens the pending proposal from its review card and approves the edited file
       paddlerMd: draft, memoryMd: 'Do not keep this', createdAt: '2026-12-02T00:00:00Z',
     }],
   });
+  __testApplyServerMsg({ t: 'attention_feed', items: [{
+    id: 'attention-1', kind: 'paddler_proposal', sourceRef: 'draft-1', severity: 'attention',
+    title: 'Paddler proposal: Reviewer from Planner', message: 'Promote this session to a standing paddler',
+    blocking: true, raisedAt: 1,
+  }] });
   render(<><ApprovalsRail /><PaddlerProposalModal /></>);
   expect(screen.getByText('Paddler proposal: Reviewer from Planner')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
@@ -34,6 +39,7 @@ it('opens the pending proposal from its review card and approves the edited file
   await act(async () => {
     __testApplyServerMsg({ t: 'ack', corrId: approval?.corrId });
     __testApplyServerMsg({ t: 'paddlers', hostId: LOCAL_HOST_ID, paddlers: [], available: [], proposals: [] });
+    __testApplyServerMsg({ t: 'attention_feed', items: [] });
   });
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();

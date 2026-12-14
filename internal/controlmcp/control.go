@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,7 @@ const (
 	SecretFileReadTool    = "secret_file_read"
 	SecretFileWriteTool   = "secret_file_write"
 	AttentionTool         = "request_attention"
+	AttentionListTool     = "attention_list"
 )
 
 type Config struct {
@@ -119,7 +121,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 	case "ping":
 		s.result(req.ID, map[string]any{})
 	case "tools/list":
-		tools := []any{attentionDeclaration(), secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
+		tools := []any{attentionDeclaration(), attentionListDeclaration(), secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
 		if s.cfg.BrowserEnabled {
 			tools = append([]any{toolDeclaration()}, tools...)
 		}
@@ -176,6 +178,41 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				return
 			}
 			s.result(req.ID, toolText("The user was notified with a card linking to this session. Do not wait for a reply here: continue any work that does not depend on them, or end your turn. Their next prompt to this session clears all of its cards; calling request_attention again with the same key replaces this card."))
+		case AttentionListTool:
+			var args struct {
+				State    string `json:"state"`
+				Since    *int64 `json:"since"`
+				Blocking *bool  `json:"blocking"`
+			}
+			if len(p.Arguments) != 0 && json.Unmarshal(p.Arguments, &args) != nil {
+				s.rpcError(req.ID, -32602, "invalid attention_list filters")
+				return
+			}
+			query := url.Values{}
+			switch args.State {
+			case "":
+			case "open", "resolved", "all":
+				query.Set("state", args.State)
+			default:
+				s.rpcError(req.ID, -32602, "state must be open, resolved, or all")
+				return
+			}
+			if args.Since != nil {
+				query.Set("since", strconv.FormatInt(*args.Since, 10))
+			}
+			if args.Blocking != nil {
+				query.Set("blocking", strconv.FormatBool(*args.Blocking))
+			}
+			suffix := query.Encode()
+			if suffix != "" {
+				suffix = "?" + suffix
+			}
+			var result json.RawMessage
+			if err := s.daemonJSON(ctx, http.MethodGet, attention.ListPath, suffix, nil, &result); err != nil {
+				s.rpcError(req.ID, -32603, err.Error())
+				return
+			}
+			s.result(req.ID, toolText(string(result)))
 		case SecretRequestTool:
 			var args secretRequestArgs
 			if json.Unmarshal(p.Arguments, &args) != nil {
@@ -275,6 +312,18 @@ func attentionDeclaration() map[string]any {
 			"title":   map[string]any{"type": "string", "maxLength": 80, "description": "What you need, at most 80 characters, e.g. \"AWS SSO token expired\"."},
 			"message": map[string]any{"type": "string", "maxLength": 200, "description": "Optional detail, at most two sentences (200 characters), e.g. which command to run."},
 		}, "required": []string{"title"}},
+	}
+}
+
+func attentionListDeclaration() map[string]any {
+	return map[string]any{
+		"name":        AttentionListTool,
+		"description": "Read local attention items for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"state":    map[string]any{"type": "string", "enum": []string{"open", "resolved", "all"}, "default": "open"},
+			"since":    map[string]string{"type": "integer", "description": "Optional cutoff as a Unix timestamp in milliseconds."},
+			"blocking": map[string]string{"type": "boolean", "description": "If supplied, select blocking (true) or non-blocking (false) items."},
+		}},
 	}
 }
 

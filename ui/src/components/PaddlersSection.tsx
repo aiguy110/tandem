@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { allPaddlerProposals, isLocalHost, useStore } from '../store';
 import type { AvailablePaddler, PaddlerAction, PaddlerView } from '../wire';
-import { readableHosts } from '../messaging';
+import { addressHostLabel, addressLabel, readableHosts } from '../messaging';
 import { formatBytes, hostLabel, railSession, relativeTime } from '../paddlers';
 import { openDashboard } from '../artifacts';
 
@@ -168,11 +168,19 @@ function PaddlerRow({ hostId, paddler, showHost }: { hostId: string; paddler: Pa
         ? <button type="button" className="paddler-primary" title="Focus the primary session" onClick={() => focus(primary.id)}>{primary.name}</button>
         : <span className="paddler-no-primary">{paddler.primarySessionId ? paddler.primarySessionId : 'no live session'}</span>}
       <span>{relativeTime(paddler.lastActivity)}</span>
-      <span title="Messaging links">{paddler.linkCount} {paddler.linkCount === 1 ? 'link' : 'links'}</span>
+      {!paddler.links?.length && <span title="Paddler messaging links">{paddler.linkCount} {paddler.linkCount === 1 ? 'link' : 'links'}</span>}
       {!!paddler.inboxPending && <span title="Inbox messages not yet processed">{paddler.inboxPending} queued</span>}
       {!!paddler.inboxFailed && <span className="paddler-over" title="Inbox messages that could not be processed">{paddler.inboxFailed} failed</span>}
       <span className={overLimit ? 'paddler-over' : undefined} title={`MEMORY.md: ${paddler.memoryBytes} of ${paddler.memoryLimit} bytes`}>{formatBytes(paddler.memoryBytes)}/{formatBytes(paddler.memoryLimit)}</span>
     </div>
+    {!!paddler.links?.length && <details className="paddler-links">
+      <summary>{paddler.linkCount} {paddler.linkCount === 1 ? 'link' : 'links'}</summary>
+      <ul aria-label={`Messaging links for ${paddler.name}`}>
+        {paddler.links.map(({ peer, outgoing, paused }) => <li key={`${peer.host}/${peer.agent}/${!!outgoing}`}>
+          {outgoing ? 'Can message' : 'Can receive from'} {addressLabel(peer)} ({addressHostLabel(hosts, peer)}){paused && ' · paused'}
+        </li>)}
+      </ul>
+    </details>}
     {paddler.error && <div className="paddlers-error">{paddler.error}</div>}
     {busy && <div className="paddler-busy">Working…</div>}
     {confirm && CONFIRM[confirm] && <div className="paddler-confirm" role="alertdialog" aria-label={`${CONFIRM[confirm]!.label} ${paddler.name}`}>

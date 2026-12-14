@@ -1365,7 +1365,7 @@ func (s *Service) relayUpstreamEvent(parentRelative string, payload json.RawMess
 		T string `json:"t"`
 	}
 	_ = json.Unmarshal(payload, &meta)
-	if meta.T == "system_notifications" {
+	if meta.T == "system_notifications" || meta.T == "attention_feed" {
 		return
 	}
 	s.mu.Lock()
@@ -1472,7 +1472,7 @@ func (s *Service) pumpChildEvents(ctx context.Context, childID string, link *chi
 				visible = map[string]bool{}
 				s.sendView(childID)
 				continue
-			case "system_notifications":
+			case "system_notifications", "attention_feed":
 				// A host's notifications carry actions (including approving
 				// federation registrations) for its own operators only.
 				continue
@@ -1606,6 +1606,8 @@ func (s *Service) executeFromChild(childID string, t *tunnel, msg tunnelMessage)
 	switch {
 	case link == nil || link.tunnel != t:
 		reply.Error = "federation: this host does not accept commands from its agent hosts"
+	case commandType == "list_attention":
+		reply.Error = "federation: attention is available only from descendant hosts"
 	default:
 		if err := s.authorize(origin, false, msg.Payload); err != nil {
 			reply.Error = err.Error()
@@ -2217,6 +2219,12 @@ func (s *Service) serveParent(ctx context.Context, conn *websocket.Conn, hostID 
 							return
 						}
 					}
+					if meta.T == "attention_feed" {
+						if !s.parentMayView() {
+							continue
+						}
+						event = localOnlyAttention(event)
+					}
 					if meta.HostID != "" && s.isUpstreamHostID(meta.HostID) {
 						// Hosts reached through the parent are the parent's to
 						// report; echoing their events back up would loop.
@@ -2271,6 +2279,9 @@ func (s *Service) serveParent(ctx context.Context, conn *websocket.Conn, hostID 
 				}
 				if execErr == nil {
 					data, execErr = s.local.Execute(WithOrigin(attemptCtx, msg.Origin), payload)
+					if commandType, _ := envelopeRoute(payload); commandType == "list_attention" && execErr == nil {
+						data = localOnlyAttention(data)
+					}
 				}
 			}
 			reply := tunnelMessage{T: "response", ID: msg.ID, Payload: data}
@@ -2292,16 +2303,49 @@ func (s *Service) serveParent(ctx context.Context, conn *websocket.Conn, hostID 
 // upstreamSnapshot is the agent list this daemon offers its parent: its own
 // agents only, and none at all when its policy denies the parent view.
 func (s *Service) upstreamSnapshot(raw json.RawMessage) json.RawMessage {
+	if !s.parentMayView() {
+		return json.RawMessage(`{"t":"agents","agents":[]}`)
+	}
+	return localOnlySnapshot(raw)
+}
+
+func (s *Service) parentMayView() bool {
 	s.mu.Lock()
 	parent := ""
 	if len(s.ancestors) != 0 {
 		parent = s.ancestors[0]
 	}
 	s.mu.Unlock()
-	if s.policy.LevelFor(parent, true) < LevelView {
-		return json.RawMessage(`{"t":"agents","agents":[]}`)
+	return s.policy.LevelFor(parent, true) >= LevelView
+}
+
+// Browser feed snapshots may contain descendants. Ancestors fetch each
+// descendant through its own route so that host's policy is applied there.
+func localOnlyAttention(raw json.RawMessage) json.RawMessage {
+	var envelope struct {
+		T     string            `json:"t"`
+		Items []json.RawMessage `json:"items"`
 	}
-	return localOnlySnapshot(raw)
+	if json.Unmarshal(raw, &envelope) != nil || envelope.T != "attention_feed" {
+		return raw
+	}
+	own := make([]json.RawMessage, 0, len(envelope.Items))
+	for _, item := range envelope.Items {
+		var meta struct {
+			ID     string `json:"id"`
+			HostID string `json:"hostId"`
+		}
+		if json.Unmarshal(item, &meta) == nil && meta.HostID == "" &&
+			!strings.HasPrefix(meta.ID, "fed~") && !strings.HasPrefix(meta.ID, "federation~") {
+			own = append(own, item)
+		}
+	}
+	envelope.Items = own
+	result, err := json.Marshal(envelope)
+	if err != nil {
+		return nil
+	}
+	return result
 }
 
 // A middle daemon's browser snapshot contains its own remotely visible

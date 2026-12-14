@@ -58,7 +58,10 @@ type Options struct {
 	// InboxWake is called after paddler inbox items are admitted.
 	InboxWake func()
 	// OnChange is called after triggers, timers or intents change.
-	OnChange func()
+	OnChange          func()
+	OnTriggerProposed func(store.OrchTrigger)
+	OnProposalDecided func(ProposalDecision)
+	OnTriggerDeleted  func(id string)
 	// RunPaddler returns the paddler a running automation script acts for
 	// (its wake.agentProfile paddler:<slug>), "" for none or an unknown run.
 	RunPaddler func(runID string) string
@@ -480,7 +483,7 @@ func (s *Service) fireTrigger(id string) {
 			log.Info("trigger script run finished", "repo", a.Repo, "script", a.Script)
 		}()
 	case ActionNotify:
-		s.notify(fire, spec.Action)
+		s.notify(fire, spec.Action, chain)
 		log.Info("trigger posted a notification")
 	}
 }

@@ -14,30 +14,37 @@ import (
 	"github.com/aiguy110/tandem/internal/store"
 )
 
+type MessagingLink struct {
+	Peer     messaging.Address `json:"peer"`
+	Outgoing bool              `json:"outgoing,omitempty"`
+	Paused   bool              `json:"paused,omitempty"`
+}
+
 type View struct {
-	Slug                string   `json:"slug"`
-	Name                string   `json:"name"`
-	Card                string   `json:"card,omitempty"`
-	Status              string   `json:"status"`
-	Home                string   `json:"home"`
-	HomeRepo            string   `json:"homeRepo"`
-	Ref                 string   `json:"ref"`
-	Profile             string   `json:"profile,omitempty"`
-	PermissionMode      string   `json:"permissionMode,omitempty"`
-	Workspaces          []string `json:"workspaces"`
-	DefaultRepo         string   `json:"defaultRepo,omitempty"`
-	SessionPolicy       string   `json:"sessionPolicy"`
-	PrimarySessionID    string   `json:"primarySessionId,omitempty"`
-	DashboardArtifactID string   `json:"dashboardArtifactId,omitempty"`
-	SessionIDs          []string `json:"sessionIds"`
-	LastActivity        string   `json:"lastActivity,omitempty"`
-	LinkCount           int      `json:"linkCount"`
-	InboxPending        int      `json:"inboxPending,omitempty"`
-	InboxFailed         int      `json:"inboxFailed,omitempty"`
-	MemoryBytes         int      `json:"memoryBytes"`
-	MemoryLimit         int      `json:"memoryLimit"`
-	CreatedAt           string   `json:"createdAt"`
-	Error               string   `json:"error,omitempty"`
+	Slug                string          `json:"slug"`
+	Name                string          `json:"name"`
+	Card                string          `json:"card,omitempty"`
+	Status              string          `json:"status"`
+	Home                string          `json:"home"`
+	HomeRepo            string          `json:"homeRepo"`
+	Ref                 string          `json:"ref"`
+	Profile             string          `json:"profile,omitempty"`
+	PermissionMode      string          `json:"permissionMode,omitempty"`
+	Workspaces          []string        `json:"workspaces"`
+	DefaultRepo         string          `json:"defaultRepo,omitempty"`
+	SessionPolicy       string          `json:"sessionPolicy"`
+	PrimarySessionID    string          `json:"primarySessionId,omitempty"`
+	DashboardArtifactID string          `json:"dashboardArtifactId,omitempty"`
+	SessionIDs          []string        `json:"sessionIds"`
+	LastActivity        string          `json:"lastActivity,omitempty"`
+	LinkCount           int             `json:"linkCount"`
+	Links               []MessagingLink `json:"links,omitempty"`
+	InboxPending        int             `json:"inboxPending,omitempty"`
+	InboxFailed         int             `json:"inboxFailed,omitempty"`
+	MemoryBytes         int             `json:"memoryBytes"`
+	MemoryLimit         int             `json:"memoryLimit"`
+	CreatedAt           string          `json:"createdAt"`
+	Error               string          `json:"error,omitempty"`
 }
 
 type Available struct {
@@ -129,6 +136,7 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 		return Roster{}, err
 	}
 	existing := make(map[string]string, len(rows))
+	names := make(map[string]string, len(rows))
 	type activity struct {
 		ids  []string
 		last time.Time
@@ -142,6 +150,7 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 	}
 	if len(rows) > 0 {
 		for _, agent := range s.opts.Sessions.List() {
+			names[agent.ID] = agent.DisplayName()
 			slug := primaryOwner[agent.ID]
 			if ident := agent.Spec.Paddler; ident != nil {
 				slug = ident.Slug
@@ -196,10 +205,20 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 			v.PrimarySessionID = agent.ID
 		}
 		for _, link := range linked {
-			if link.ToSession == endpoint || (link.FromHost == host && link.FromAgent == endpoint) {
-				v.LinkCount++
+			if link.ToSession == endpoint {
+				v.Links = append(v.Links, MessagingLink{
+					Peer:   messaging.Address{Host: link.FromHost, Agent: link.FromAgent, Name: link.FromName},
+					Paused: link.Paused,
+				})
+			} else if link.FromHost == host && link.FromAgent == endpoint {
+				v.Links = append(v.Links, MessagingLink{
+					Peer:     messaging.Address{Host: host, Agent: link.ToSession, Name: names[link.ToSession]},
+					Outgoing: true,
+					Paused:   link.Paused,
+				})
 			}
 		}
+		v.LinkCount = len(v.Links)
 		roster.Paddlers = append(roster.Paddlers, v)
 	}
 	roster.Available = s.discover(ctx, existing)

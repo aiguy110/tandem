@@ -1,8 +1,7 @@
 package store
 
-// Attention cards (docs/agent-messaging.md, "Asking the human for
-// attention"): the open request_attention cards, kept so a daemon restart
-// shows them again. cardKey is "" for a session's unkeyed card.
+// Legacy request_attention cards, kept as an upgrade source for the feed.
+// cardKey is "" for a session's unkeyed card.
 const attentionSchema = `
 CREATE TABLE IF NOT EXISTS attention_cards (
         sessionId TEXT NOT NULL,
@@ -14,8 +13,7 @@ CREATE TABLE IF NOT EXISTS attention_cards (
       );
 `
 
-// AttentionCard is one open attention card. RaisedAt is Unix milliseconds of
-// the latest raise.
+// AttentionCard is a legacy open attention card. RaisedAt is Unix milliseconds.
 type AttentionCard struct {
 	SessionID string
 	Key       string
@@ -24,29 +22,13 @@ type AttentionCard struct {
 	RaisedAt  int64
 }
 
-// PutAttentionCard saves c, replacing the session's card with the same key,
-// and returns it with RaisedAt set to now.
-func (s *Store) PutAttentionCard(c AttentionCard) (AttentionCard, error) {
-	c.RaisedAt = s.now().UnixMilli()
-	_, err := s.db.Exec(`INSERT INTO attention_cards (sessionId, cardKey, title, message, raisedAt) VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(sessionId, cardKey) DO UPDATE SET title = excluded.title, message = excluded.message, raisedAt = excluded.raisedAt`,
-		c.SessionID, c.Key, c.Title, c.Message, c.RaisedAt)
-	return c, err
-}
-
-// DeleteAttentionCard removes one card of a session.
+// DeleteAttentionCard removes a legacy card once it is present in the feed.
 func (s *Store) DeleteAttentionCard(sessionID, key string) error {
 	_, err := s.db.Exec(`DELETE FROM attention_cards WHERE sessionId = ? AND cardKey = ?`, sessionID, key)
 	return err
 }
 
-// DeleteAttentionCards removes every card of a session.
-func (s *Store) DeleteAttentionCards(sessionID string) error {
-	_, err := s.db.Exec(`DELETE FROM attention_cards WHERE sessionId = ?`, sessionID)
-	return err
-}
-
-// AttentionCards lists every saved card, oldest raise first.
+// AttentionCards lists the legacy cards, oldest raise first.
 func (s *Store) AttentionCards() ([]AttentionCard, error) {
 	rows, err := s.db.Query(`SELECT sessionId, cardKey, title, message, raisedAt FROM attention_cards ORDER BY raisedAt, sessionId, cardKey`)
 	if err != nil {

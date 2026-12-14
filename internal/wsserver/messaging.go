@@ -21,6 +21,7 @@ type Messaging interface {
 	Links(sessionID string) (messaging.LinksView, error)
 	SetLink(sessionID string, in messaging.LinkInput) error
 	DeleteLink(sessionID string, from messaging.Address) error
+	DeleteSessionLink(sessionID string, from messaging.Address) error
 	SetListed(sessionID string, listed bool) error
 	State() messaging.State
 	SetPaused(paused bool) error
@@ -104,12 +105,16 @@ func (c *connection) handleMessaging(m clientMessage) {
 		}
 		c.commandAck(m, m.SessionID)
 		c.server.BroadcastAgentLinks(m.SessionID)
-	case "delete_agent_link":
+	case "delete_agent_link", "delete_session_link":
 		if m.From == nil {
 			c.commandError(m, errors.New("from is required"))
 			return
 		}
-		if err := svc.DeleteLink(m.SessionID, *m.From); err != nil {
+		remove := svc.DeleteLink
+		if m.T == "delete_session_link" {
+			remove = svc.DeleteSessionLink
+		}
+		if err := remove(m.SessionID, *m.From); err != nil {
 			c.commandError(m, err)
 			return
 		}

@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aiguy110/tandem/internal/attention"
 )
 
 func TestMCPHandshakeAndTakeoverBlocksUntilRelease(t *testing.T) {
@@ -215,5 +217,72 @@ func TestRequestAttentionListedAndPostsSessionCard(t *testing.T) {
 	if got.path != "/internal/attention" || got.auth != "Bearer secret" ||
 		got.body["sessionId"] != "api-58" || got.body["key"] != "aws-sso" || got.body["title"] != "AWS SSO expired" || got.body["message"] != "Run aws sso login." {
 		t.Fatalf("daemon got %+v", got)
+	}
+}
+
+func TestAttentionListTool(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != attention.ListPath || r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("expected authenticated GET to %s, got %s %s", attention.ListPath, r.Method, r.URL)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		switch r.URL.RawQuery {
+		case "":
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		case "blocking=false&since=1734000000000&state=resolved":
+			_, _ = io.WriteString(w, `{"items":[{"id":"session-card","kind":"request_attention","resolution":"dismissed"}]}`)
+		default:
+			t.Errorf("unexpected query %q", r.URL.RawQuery)
+			http.Error(w, "invalid query", http.StatusBadRequest)
+		}
+	}))
+	defer daemon.Close()
+
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"attention_list"}}` + "\n" +
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"attention_list","arguments":{"state":"resolved","since":1734000000000,"blocking":false}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"attention_list","arguments":{"blocking":"false"}}}` + "\n")
+	var out strings.Builder
+	if err := Run(context.Background(), in, &out, Config{ControlURL: daemon.URL, Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	listed := false
+	calls := map[int]string{}
+	errorCode := 0
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var resp struct {
+			ID     int `json:"id"`
+			Result struct {
+				Tools   []struct{ Name string } `json:"tools"`
+				Content []struct{ Text string } `json:"content"`
+			} `json:"result"`
+			Error struct{ Code int } `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(line), &resp); err != nil {
+			t.Fatalf("bad response %q: %v", line, err)
+		}
+		switch resp.ID {
+		case 1:
+			for _, tool := range resp.Result.Tools {
+				listed = listed || tool.Name == AttentionListTool
+			}
+		case 2, 3:
+			if len(resp.Result.Content) != 1 {
+				t.Fatalf("want one text result, got %s", line)
+			}
+			calls[resp.ID] = resp.Result.Content[0].Text
+		case 4:
+			errorCode = resp.Error.Code
+		}
+	}
+	if !listed {
+		t.Error("tools/list does not include attention_list without browser tools")
+	}
+	if calls[2] != `{"items":[]}` || calls[3] != `{"items":[{"id":"session-card","kind":"request_attention","resolution":"dismissed"}]}` {
+		t.Errorf("MCP did not return daemon summaries: %v", calls)
+	}
+	if errorCode != -32602 {
+		t.Errorf("invalid tool arguments got error %d, want -32602", errorCode)
 	}
 }

@@ -267,6 +267,36 @@ func createRelease(t *testing.T, s *Service, policy, memory string) {
 	}
 }
 
+func TestRosterShowsStablePaddlerLinksWithoutLiveSessions(t *testing.T) {
+	svc, _ := testService(t)
+	createRelease(t, svc, persistent, "")
+	ep := messaging.PaddlerEndpointID("release")
+	for _, link := range []store.AgentMsgLink{
+		{ID: "in", FromHost: "worker", FromAgent: "paddler:triage", ToSession: ep, Paused: true},
+		{ID: "out", FromHost: "local", FromAgent: ep, ToSession: "paddler:deploy"},
+		{ID: "unrelated", FromHost: "worker", FromAgent: "triage-session", ToSession: "deploy-session"},
+	} {
+		if _, err := svc.opts.Store.UpsertAgentMsgLink(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roster, err := svc.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(roster.Paddlers) != 1 {
+		t.Fatalf("paddlers = %+v", roster.Paddlers)
+	}
+	view := roster.Paddlers[0]
+	want := []MessagingLink{
+		{Peer: messaging.Address{Host: "worker", Agent: "paddler:triage"}, Paused: true},
+		{Peer: messaging.Address{Host: "local", Agent: "paddler:deploy"}, Outgoing: true},
+	}
+	if view.LinkCount != 2 || !reflect.DeepEqual(view.Links, want) {
+		t.Fatalf("paddler links = %+v (count %d), want %+v", view.Links, view.LinkCount, want)
+	}
+}
+
 func TestPaddlerMemoryCommitsOnlyItsOwnFilesAndReverts(t *testing.T) {
 	svc, _ := testService(t)
 	repo := svc.opts.HomeBaseDir

@@ -72,12 +72,22 @@ it('lists paddlers and available homes, routes actions to their owner, and shows
   render(<PaddlersSection />);
   const list = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'list_paddlers');
   expect(list).toEqual({ t: 'list_paddlers', hostId: owner, corrId: expect.any(String) });
-  act(() => __testApplyServerMsg({ t: 'paddlers', corrId: list?.corrId, paddlers: [{ ...paddler, inboxPending: 3, inboxFailed: 1 }], available: [], proposals: [] }));
+  act(() => __testApplyServerMsg({ t: 'paddlers', corrId: list?.corrId, paddlers: [{
+    ...paddler, inboxPending: 3, inboxFailed: 1,
+    links: [
+      { peer: { host: owner, agent: 'paddler:triage', name: 'Triage' }, paused: true },
+      { peer: { host: owner, agent: 'shipping', name: 'Shipping' }, outgoing: true },
+    ],
+  }], available: [], proposals: [] }));
   const section = within(screen.getByRole('region', { name: 'Paddlers' }));
   expect(section.getByText('Local Release')).toBeTruthy();
   expect(section.getByText('Release Captain')).toBeTruthy();
   expect(section.getAllByText('active')).toHaveLength(2);
   expect(section.getAllByText('2 links')).toHaveLength(2);
+  const links = section.getByLabelText('Messaging links for Release Captain');
+  expect(links.closest('details')?.querySelector('summary')?.textContent).toBe('2 links');
+  expect(within(links).getByText('Can receive from @Triage (Builder) · paused')).toBeTruthy();
+  expect(within(links).getByText('Can message @Shipping (Builder)')).toBeTruthy();
   expect(section.getAllByText('512 B/12 KB')).toHaveLength(2);
   expect(section.getByText('3 queued')).toBeTruthy();
   expect(section.getByText('1 failed')).toBeTruthy();

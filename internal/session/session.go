@@ -331,8 +331,11 @@ func (s *Session) adapterExited(adapter agentadapter.Adapter, epoch uint64) {
 		return
 	}
 	if s.waker == nil || s.controlMode != "transcript" {
+		mode := s.controlMode
+		approvals := s.resetApprovalsLocked()
 		s.mu.Unlock()
-		slog.Warn("agent process exited unexpectedly; session cannot be relaunched", "session_id", s.ID, "agent", s.Spec.Agent, "control_mode", s.controlMode, "pid", adapter.PID())
+		s.expireApprovals(approvals)
+		slog.Warn("agent process exited unexpectedly; session cannot be relaunched", "session_id", s.ID, "agent", s.Spec.Agent, "control_mode", mode, "pid", adapter.PID())
 		return
 	}
 	s.adapter = newDormantAdapter(adapter.ExternalSessionID(), adapter.Capabilities())
@@ -340,9 +343,9 @@ func (s *Session) adapterExited(adapter agentadapter.Adapter, epoch uint64) {
 	dormantEpoch := s.adapterEpoch
 	// The dead process's turn, activity and approvals cannot complete.
 	s.active = 0
-	s.approvals = map[string]agentadapter.Approval{}
-	s.approvalHandlers = map[string]func(string) error{}
+	approvals := s.resetApprovalsLocked()
 	s.mu.Unlock()
+	s.expireApprovals(approvals)
 	slog.Warn("agent process exited unexpectedly; left dormant until the next prompt", "session_id", s.ID, "agent", s.Spec.Agent, "pid", adapter.PID(), "external_session_id", adapter.ExternalSessionID())
 	// Daemon shutdown signals every agent alongside the daemon, so their
 	// exits land here before disposal. Hold the transcript notice briefly: a
@@ -1053,24 +1056,69 @@ func (s *Session) SendInput(b []byte) error       { return s.adapter.SendInput(b
 func (s *Session) Resize(cols, rows uint16) error { return s.adapter.Resize(cols, rows) }
 func (s *Session) RespondPermission(reqID, optionID string) error {
 	s.mu.Lock()
+	approval := s.approvals[reqID]
 	if handler := s.approvalHandlers[reqID]; handler != nil {
+		if err := handler(optionID); err != nil {
+			s.mu.Unlock()
+			return err
+		}
 		delete(s.approvalHandlers, reqID)
 		delete(s.approvals, reqID)
 		s.mu.Unlock()
-		if err := handler(optionID); err != nil {
-			return err
-		}
+		s.permissionResolved(reqID, permissionOutcome(approval, optionID))
 		s.emitStatusAfterApproval()
 		return nil
 	}
+	adapter := s.adapter
 	s.mu.Unlock()
-	if err := s.adapter.RespondPermission(reqID, optionID); err != nil {
+	if err := adapter.RespondPermission(reqID, optionID); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	delete(s.approvals, reqID)
 	s.mu.Unlock()
+	s.permissionResolved(reqID, permissionOutcome(approval, optionID))
 	return nil
+}
+
+func permissionOutcome(approval agentadapter.Approval, optionID string) string {
+	for _, option := range approval.Options {
+		if option.OptionID != optionID {
+			continue
+		}
+		switch option.Kind {
+		case "allow_once", "allow_always":
+			return "approved"
+		case "reject_once", "reject_always":
+			return "denied"
+		}
+	}
+	switch optionID {
+	case "allow":
+		return "approved"
+	case "deny":
+		return "denied"
+	default:
+		return "answered"
+	}
+}
+
+func (s *Session) permissionResolved(reqID, resolution string) {
+	payload, _ := json.Marshal(map[string]string{"kind": "permission_resolved", "reqId": reqID, "resolution": resolution})
+	s.emit(eventlog.Event{Kind: "permission_resolved", Payload: payload})
+}
+
+func (s *Session) resetApprovalsLocked() map[string]agentadapter.Approval {
+	approvals := s.approvals
+	clear(s.approvalHandlers)
+	s.approvals = make(map[string]agentadapter.Approval)
+	return approvals
+}
+
+func (s *Session) expireApprovals(approvals map[string]agentadapter.Approval) {
+	for id := range approvals {
+		s.permissionResolved(id, "expired")
+	}
 }
 
 // RequestPermission presents a daemon-owned approval through the same durable
@@ -1117,10 +1165,14 @@ func (s *Session) RequestPermission(ctx context.Context, reqID, title string, op
 
 func (s *Session) cancelExternalApproval(reqID string) {
 	s.mu.Lock()
+	_, pending := s.approvalHandlers[reqID]
 	delete(s.approvalHandlers, reqID)
 	delete(s.approvals, reqID)
 	s.mu.Unlock()
-	s.emitStatusAfterApproval()
+	if pending {
+		s.permissionResolved(reqID, "expired")
+		s.emitStatusAfterApproval()
+	}
 }
 
 // emitStatusAfterApproval records the status a session returns to when a
@@ -1153,9 +1205,9 @@ func (s *Session) Interrupt() error {
 	}
 	slog.Info("agent interrupt requested", "session_id", s.ID, "active_turn", s.ActiveTurn())
 	s.mu.Lock()
-	s.approvals = map[string]agentadapter.Approval{}
-	s.approvalHandlers = map[string]func(string) error{}
+	approvals := s.resetApprovalsLocked()
 	s.mu.Unlock()
+	s.expireApprovals(approvals)
 	return nil
 }
 
@@ -1314,9 +1366,9 @@ func (s *Session) SwapAdapter(ctx context.Context, start func() (agentadapter.Ad
 	// process was killed must not leave the replacement looking mid-turn.
 	s.active = 0
 	s.status = Idle
-	s.approvals = map[string]agentadapter.Approval{}
-	s.approvalHandlers = map[string]func(string) error{}
+	approvals := s.resetApprovalsLocked()
 	s.mu.Unlock()
+	s.expireApprovals(approvals)
 	if binder, ok := a.(agentadapter.EventBinder); ok {
 		binder.BindEventSink(s.append)
 	}

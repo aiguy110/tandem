@@ -1,15 +1,11 @@
-import { useEffect, useState } from 'react';
-import { useStore, allApprovals, allBlockedBrowsers, allBrowserInstanceRequests, allPaddlerProposals, allSecretRequests, allTakeovers, allTurnNotifications, isLocalHost, notificationsSummary, NOTIFICATION_UI_PREFIX, proposedTriggers } from '../store';
-import type { BrowserInstanceRequest, NotifSeverity } from '../store';
-import type { BrowserSnapshot } from '../wire';
-import type { SecretRequest } from '../store';
+import { useEffect, useState, type ReactNode } from 'react';
+import { DEFAULT_BROWSER_ID, isLocalHost, LOCAL_HOST_ID, notificationsSummary, NOTIFICATION_UI_PREFIX, useStore } from '../store';
+import type { BrowserInstanceRequest, NotifSeverity, SecretRequest, Takeover } from '../store';
+import type { Approval, AttentionItem, BrowserSnapshot, SystemNotification } from '../wire';
 import { storedToken } from '../ws/client';
 import { PermissionRequestDetails } from './PermissionRequest';
 import { usePresence } from '../transitions';
-import { frontmatterName, hostLabel } from '../paddlers';
-import { triggerSummary } from '../orchestration';
 
-// Green / yellow / red, and the dot + card modifier that render it.
 const SEVERITY_CLASS: Record<NotifSeverity, string> = {
   success: 'sev-success',
   attention: 'sev-attention',
@@ -25,51 +21,21 @@ const SEVERITY_LABEL: Record<NotifSeverity, string> = {
   attention: 'Needs your input',
   failure: 'Turn failed',
 };
-
-
-// System notifications raised by the daemon's MCP sign-in service.
 const MCP_AUTH_PREFIX = 'mcp-auth:';
 
-// Right rail — the conductor's inbox for completed turns, approvals, and browser
-// requests across every agent. Clicking a completed-turn card marks it read.
 export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: number) => void }) {
-	const [pendingSystemAction, setPendingSystemAction] = useState<string | null>(null);
-  const [systemActionError, setSystemActionError] = useState<{ id: string; message: string } | null>(null);
-  const [secretEntry, setSecretEntry] = useState<{ sessionId: string; request: SecretRequest } | null>(null);
-  const items = useStore(allApprovals);
-  const takeovers = useStore(allTakeovers);
-  const blockedBrowsers = useStore(allBlockedBrowsers);
-  const releaseBrowser = useStore((s) => s.releaseBrowser);
-  const keepBrowserControl = useStore((s) => s.keepBrowserControl);
-  const secretRequests = useStore(allSecretRequests);
-  const browserRequests = useStore(allBrowserInstanceRequests);
-  const notifications = useStore(allTurnNotifications);
-  const systemNotifications = useStore((s) => s.systemNotifications);
-  const agents = useStore((s) => s.sessions);
-  const respond = useStore((s) => s.respond);
-  const focus = useStore((s) => s.focus);
-  const setPane = useStore((s) => s.setPane);
-  const toggleWheel = useStore((s) => s.toggleWheel);
-  const acknowledgeTakeover = useStore((s) => s.acknowledgeTakeover);
-  const dismissTakeover = useStore((s) => s.dismissTakeover);
-  const setBrowserView = useStore((s) => s.setBrowserView);
+  const [secretEntry, setSecretEntry] = useState<SecretRequest | null>(null);
+  const items = useStore((s) => s.attentionItems);
   const collapsed = useStore((s) => s.approvalsRailCollapsed);
   const toggleCollapsed = useStore((s) => s.toggleApprovalsRail);
   const { mounted: expandedMounted, closing: railClosing } = usePresence(!collapsed, 225);
-  const summary = useStore(notificationsSummary);
-  const actOnSystemNotification = useStore((s) => s.actOnSystemNotification);
-  const authorizeMcpServer = useStore((s) => s.authorizeMcpServer);
-  const runNotificationUiAction = useStore((s) => s.runNotificationUiAction);
-  const paddlerProposals = useStore(allPaddlerProposals);
-  const hosts = useStore((s) => s.hosts);
-  const openPaddlerModal = useStore((s) => s.openPaddlerModal);
-  const triggerProposals = useStore(proposedTriggers);
-  const openTriggerProposal = useStore((s) => s.openTriggerProposal);
-
-  const total = summary.total;
-  // The panel badge takes the color of its highest-severity item (red > yellow
-  // > green).
-  const badgeClass = summary.severity ? SEVERITY_CLASS[summary.severity] : '';
+  const { total, severity } = notificationsSummary({ attentionItems: items });
+  const badgeClass = severity ? SEVERITY_CLASS[severity] : '';
+  const blocking: AttentionItem[] = [];
+  const fyi: AttentionItem[] = [];
+  if (expandedMounted) {
+    for (const item of items) (item.blocking ? blocking : fyi).push(item);
+  }
 
   return (
     <div className={`rail rail-r approvals${collapsed ? ' collapsed' : ''}`}>
@@ -81,259 +47,239 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
         </button>
       )}
       {expandedMounted && (
-      <div className={`rail-expanded${railClosing ? ' closing' : ' entering'}`} aria-hidden={railClosing}>
-      <div
-        className="dock-resize-handle dock-resize-handle-left"
-        role="separator"
-        aria-label="Resize notifications panel"
-        aria-orientation="vertical"
-        onPointerDown={(event) => {
-          event.preventDefault();
-          onResizeStart?.(event.clientX);
-        }}
-      />
-      <div className="rail-head">
-        <span className="rail-head-label" onClick={toggleCollapsed}>
-          Notifications <span className={`count${total ? ` ${badgeClass}` : ''}`}>{total}</span>
-        </span>
-        <button className="rail-toggle-btn" title="Collapse notifications" onClick={toggleCollapsed}>
-          ›
-        </button>
-      </div>
-      {systemNotifications.map((notification) => (
-        <div key={notification.id} className={`appr notification system-notification ${SEVERITY_CLASS[notification.severity]}`}>
-          <div className="who">
-            <span className={`dot ${SEVERITY_DOT[notification.severity]}`} /> Tandem
-            {notification.hostId && <span className="notification-host-badge">{notification.hostName || notification.hostId}</span>}
+        <div className={`rail-expanded${railClosing ? ' closing' : ' entering'}`} aria-hidden={railClosing}>
+          <div
+            className="dock-resize-handle dock-resize-handle-left"
+            role="separator"
+            aria-label="Resize notifications panel"
+            aria-orientation="vertical"
+            onPointerDown={(event) => {
+              event.preventDefault();
+              onResizeStart?.(event.clientX);
+            }}
+          />
+          <div className="rail-head">
+            <span className="rail-head-label" onClick={toggleCollapsed}>
+              Notifications <span className={`count${total ? ` ${badgeClass}` : ''}`}>{total}</span>
+            </span>
+            <button className="rail-toggle-btn" title="Collapse notifications" onClick={toggleCollapsed}>›</button>
           </div>
-          <div className="what">{notification.title}</div>
-          {notification.message && <div className="notification-message" title={notification.message}>{notification.message}</div>}
-          {!!notification.actions?.length && (
-            <div className="acts">
-              {notification.actions.map((action) => {
-                // MCP sign-in opens the provider's page in a new tab, which
-                // must happen inside this click; the daemon only supplies
-                // the URL. A relayed one would return to that host's own
-                // daemon, which this browser may not reach.
-                const mcpAuthorize = action.id === 'authorize' && notification.id.startsWith(MCP_AUTH_PREFIX);
-                const remoteMcpAuthorize = mcpAuthorize && !!notification.hostId;
-                // Focus buttons (ui:focus-session:<id>, ui:open-paddler:<slug>,
-                // ui:open-triggers, ui:open-adapters) run in the browser and are
-                // never sent to the daemon.
-                const uiAction = action.id.startsWith(NOTIFICATION_UI_PREFIX);
-                return (
-                  <button
-                    key={action.id}
-                    className={action.primary ? 'btn-approve' : uiAction ? 'btn-focus' : 'btn-deny'}
-                    disabled={pendingSystemAction === `${notification.id}:${action.id}` || remoteMcpAuthorize}
-                    title={remoteMcpAuthorize ? `Authorize from ${notification.hostName || notification.hostId}'s own Tandem UI` : undefined}
-                    onClick={() => {
-                      if (uiAction) {
-                        setSystemActionError(null);
-                        const result = runNotificationUiAction(action.id, notification.hostId);
-                        if (result.error) setSystemActionError({ id: notification.id, message: result.error });
-                        return;
-                      }
-                      const key = `${notification.id}:${action.id}`;
-                      setPendingSystemAction(key);
-                      setSystemActionError(null);
-                      const work = mcpAuthorize
-                        ? authorizeMcpServer(notification.id.slice(MCP_AUTH_PREFIX.length))
-                        : actOnSystemNotification(notification.id, action.id).then((result) => {
-                            if (result.error) throw new Error(result.error);
-                          });
-                      void work
-                        .catch((err) => setSystemActionError({ id: notification.id, message: err instanceof Error ? err.message : String(err) }))
-                        .finally(() => setPendingSystemAction(null));
-                    }}
-                  >
-                    {pendingSystemAction === `${notification.id}:${action.id}` ? 'Working…' : action.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {systemActionError?.id === notification.id && <div className="notification-message notification-error">{systemActionError.message}</div>}
+          {!total && <div className="empty">No notifications. Completed session turns and requests for attention appear here.</div>}
+          {([{ label: 'Blocking', entries: blocking }, { label: 'FYI', entries: fyi }]).map(({ label, entries }) => entries.length > 0 && (
+            <section key={label} aria-label={label}>
+              <div className="rail-head" style={{ position: 'static' }} role="heading" aria-level={2}>{label}</div>
+              {entries.map((item) => <AttentionCard key={item.id} item={item} openSecret={setSecretEntry} />)}
+            </section>
+          ))}
         </div>
-      ))}
-      {paddlerProposals.map(({ hostId, proposal }) => (
-        <div key={`${hostId}/${proposal.id}`} className="appr notification paddler-proposal sev-attention">
-          <div className="who">
-            <span className="dot blocked" /> Paddler proposal: {frontmatterName(proposal.paddlerMd) ?? proposal.slug} from {proposal.proposerName || proposal.proposerSessionId}
-            {!isLocalHost(hostId) && <span className="notification-host-badge">{hostLabel(hosts, hostId)}</span>}
-          </div>
-          <div className="what">{proposal.promote ? 'Promote this session to a standing paddler' : 'New standing paddler'}</div>
-          <div className="acts">
-            <button className="btn-approve" onClick={() => openPaddlerModal('paddler-proposal', { hostId, proposalId: proposal.id })}>Review</button>
-          </div>
-        </div>
-      ))}
-      {triggerProposals.map((trigger) => (
-        <div key={`trigger/${trigger.id}`} className="appr notification trigger-proposal sev-attention">
-          <div className="who">
-            <span className="dot blocked" /> Trigger proposal: {trigger.name} from {trigger.proposerName || trigger.proposerSessionId || trigger.owner}
-          </div>
-          <div className="notification-message" title={trigger.reason}>{triggerSummary(trigger, trigger.owner)}</div>
-          <div className="acts">
-            <button className="btn-approve" onClick={() => openTriggerProposal(trigger.id)}>Review</button>
-          </div>
-        </div>
-      ))}
-      {notifications.map(({ sessionId, notification }) => (
-        <div
-          key={`${sessionId}-${notification.seq}`}
-          className={`appr notification ${SEVERITY_CLASS[notification.severity]}`}
-          onClick={() => focus(sessionId)}
-        >
-          <div className="who">
-            <span className={`dot ${SEVERITY_DOT[notification.severity]}`} /> {agents[sessionId]?.name ?? sessionId}
-          </div>
-          <div className="what">{SEVERITY_LABEL[notification.severity]}</div>
-        </div>
-      ))}
-      {takeovers.map(({ sessionId, takeover }) => (
-        <div
-          key={sessionId + takeover.reqId}
-          className="appr takeover"
-          onClick={() => {
-            focus(sessionId);
-            setPane('browser');
-            setBrowserView(sessionId, takeover.browserId ?? 'default');
-          }}
-        >
-          <div className="who">
-            <span className="dot blocked" /> {agents[sessionId]?.name ?? sessionId} · browser{takeover.browserId && takeover.browserId !== 'default' ? ` · ${agents[sessionId]?.browserInstances.find((i) => i.id === takeover.browserId)?.name ?? takeover.browserId}` : ''}
-          </div>
-          <div className="what">needs you — {takeover.reason}</div>
-          <div className="acts">
-            <button
-              className="btn-approve"
-              onClick={(e) => {
-                e.stopPropagation();
-                focus(sessionId);
-                setPane('browser');
-                const browserId = takeover.browserId ?? 'default';
-                setBrowserView(sessionId, browserId);
-                if (useStore.getState().sessions[sessionId]?.browserStates[browserId]?.owner === 'user') {
-                  acknowledgeTakeover(sessionId, browserId);
-                } else {
-                  toggleWheel(sessionId);
-                }
-              }}
-            >
-              🖐 Take the wheel
-            </button>
-            <button
-              className="btn-deny"
-              title="Clear this request without taking the wheel (e.g. the browser is gone)"
-              onClick={(e) => {
-                e.stopPropagation();
-                void dismissTakeover(sessionId, takeover.reqId);
-              }}
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      ))}
-      {blockedBrowsers.map(({ sessionId, browserId }) => (
-        <div
-          key={`${sessionId}:blocked:${browserId}`}
-          className="appr takeover"
-          onClick={() => {
-            focus(sessionId);
-            setPane('browser');
-            setBrowserView(sessionId, browserId);
-          }}
-        >
-          <div className="who">
-            <span className="dot blocked" /> {agents[sessionId]?.name ?? sessionId} · browser{browserId !== 'default' ? ` · ${agents[sessionId]?.browserInstances.find((i) => i.id === browserId)?.name ?? browserId}` : ''}
-          </div>
-          <div className="what">is waiting — you're holding control of the browser</div>
-          <div className="acts">
-            <button
-              className="btn-approve"
-              onClick={(e) => {
-                e.stopPropagation();
-                releaseBrowser(sessionId, browserId);
-              }}
-            >
-              Release control
-            </button>
-            <button
-              className="btn-deny"
-              title="Keep holding the browser; the agent stays blocked until you release it"
-              onClick={(e) => {
-                e.stopPropagation();
-                keepBrowserControl(sessionId, browserId);
-              }}
-            >
-              Keep control
-            </button>
-          </div>
-        </div>
-      ))}
-      {secretRequests.map(({ sessionId, request }) => (
-        <div key={request.requestId} className="appr secret-request" onClick={() => setSecretEntry({ sessionId, request })}>
-          <div className="who"><span className="dot blocked" /> {agents[sessionId]?.name ?? sessionId} · secret</div>
-          <div className="what">requests {request.service}</div>
-          <div className="notification-message">For {request.usage === 'file' ? request.path : request.origin}</div>
-          <div className="acts"><button className="btn-approve" onClick={(e) => { e.stopPropagation(); setSecretEntry({ sessionId, request }); }}>Enter securely…</button></div>
-        </div>
-      ))}
-      {browserRequests.map(({ sessionId, request }) => (
-        <BrowserRequestCard key={request.requestId} sessionId={sessionId} request={request} agentName={agents[sessionId]?.name ?? sessionId} />
-      ))}
-      {items.length === 0 && takeovers.length === 0 && blockedBrowsers.length === 0 && secretRequests.length === 0 && browserRequests.length === 0 && notifications.length === 0 && systemNotifications.length === 0 && paddlerProposals.length === 0 && triggerProposals.length === 0 ? (
-        <div className="empty">No notifications. Completed session turns and requests for attention appear here.</div>
-      ) : (
-        items.map(({ sessionId, approval }) => {
-          const status = agents[sessionId]?.status;
-          const allow = approval.options.find((o) => /allow|yes|approve/i.test(o.name)) ?? approval.options[0];
-          const deny = approval.options.find((o) => /reject|deny|no/i.test(o.name)) ?? approval.options[approval.options.length - 1];
-          return (
-            <div key={sessionId + approval.reqId} className={`appr${status === 'error' ? ' err' : ''}`} onClick={() => focus(sessionId)}>
-              <div className="who">
-                <span className={`dot ${status ?? 'blocked'}`} /> {agents[sessionId]?.name ?? sessionId}
-              </div>
-              <div className="permission-request-rail"><PermissionRequestDetails title={approval.title} /></div>
-              <div className="acts">
-                <button
-                  className="btn-approve"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    respond(sessionId, approval.reqId, allow.optionId);
-                  }}
-                >
-                  ✓ {allow.name}
-                </button>
-                <button
-                  className="btn-deny"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    respond(sessionId, approval.reqId, deny.optionId);
-                  }}
-                >
-                  ✗ {deny.name}
-                </button>
-              </div>
-            </div>
-          );
-        })
       )}
+      {secretEntry && <SecretEntryModal request={secretEntry} onClose={() => setSecretEntry(null)} />}
+    </div>
+  );
+}
+
+function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: (request: SecretRequest) => void }) {
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const { id, kind, subject: sessionId = '', sourceRef = '', title, message, severity, hostId, hostName, details } = item;
+  const agent = useStore((s) => s.sessions[sessionId]);
+  const agentName = agent?.name ?? sessionId;
+  const remote = !isLocalHost(hostId);
+  const host = hostName || hostId;
+  const hostBadge = remote ? <span className="notification-host-badge">{host}</span> : null;
+  const hostHint = `Open ${host}'s own Tandem UI`;
+  const errorMessage = error ? <div className="notification-message notification-error">{error}</div> : null;
+  const runAction = (action: string, work: () => Promise<void>) => {
+    setPendingAction(action);
+    setError('');
+    void work().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setPendingAction(null));
+  };
+  const sendAction = (ref: string, action: string) => {
+    runAction(action, async () => {
+      const result = await useStore.getState().actOnSystemNotification(ref, action);
+      if (result.error) throw new Error(result.error);
+    });
+  };
+  const focusBrowser = (browserId: string) => {
+    const state = useStore.getState();
+    state.focus(sessionId);
+    state.setPane('browser');
+    state.setBrowserView(sessionId, browserId);
+  };
+  const browserWho = (browserId: string) => (
+    <div className="who">
+      <span className="dot blocked" /> {agentName} · browser{browserId !== DEFAULT_BROWSER_ID ? ` · ${agent?.browserInstances.find((i) => i.id === browserId)?.name ?? browserId}` : ''}
+      {hostBadge}
+    </div>
+  );
+
+  if (kind === 'permission' && details) {
+    const approval = details as Approval;
+    const allow = approval.options.find((o) => /allow|yes|approve/i.test(o.name)) ?? approval.options[0];
+    const deny = approval.options.find((o) => /reject|deny|no/i.test(o.name)) ?? approval.options[approval.options.length - 1];
+    return (
+      <div className={`appr${agent?.status === 'error' ? ' err' : ''}`} onClick={() => useStore.getState().focus(sessionId)}>
+        <div className="who"><span className={`dot ${agent?.status ?? 'blocked'}`} /> {agentName}{hostBadge}</div>
+        <div className="permission-request-rail"><PermissionRequestDetails title={approval.title} /></div>
+        <div className="acts">
+          {allow && <button className="btn-approve" onClick={(event) => {
+            event.stopPropagation();
+            useStore.getState().respond(sessionId, approval.reqId, allow.optionId);
+          }}>✓ {allow.name}</button>}
+          {deny && <button className="btn-deny" onClick={(event) => {
+            event.stopPropagation();
+            useStore.getState().respond(sessionId, approval.reqId, deny.optionId);
+          }}>✗ {deny.name}</button>}
+        </div>
       </div>
+    );
+  }
+  if (kind === 'browser_takeover' && details) {
+    const takeover = details as Takeover;
+    const browserId = takeover.browserId ?? DEFAULT_BROWSER_ID;
+    return (
+      <div className="appr takeover" onClick={() => focusBrowser(browserId)}>
+        {browserWho(browserId)}
+        <div className="what">needs you — {takeover.reason}</div>
+        <div className="acts">
+          <button className="btn-approve" disabled={pendingAction === 'ack-takeover'} onClick={(event) => {
+            event.stopPropagation();
+            focusBrowser(browserId);
+            const state = useStore.getState();
+            if (state.sessions[sessionId]?.browserStates[browserId]?.owner === 'user') {
+              runAction('ack-takeover', async () => {
+                const result = await state.actOnSystemNotification(id, 'ack-takeover');
+                if (result.error) throw new Error(result.error);
+                state.acknowledgeTakeover(sessionId, browserId);
+              });
+            } else {
+              state.setBrowserControl(sessionId, browserId, 'grab');
+            }
+          }}>🖐 Take the wheel</button>
+          <button className="btn-deny" title="Clear this request without taking the wheel (e.g. the browser is gone)" onClick={(event) => {
+            event.stopPropagation();
+            void useStore.getState().dismissTakeover(sessionId, takeover.reqId);
+          }}>Dismiss</button>
+        </div>
+        {errorMessage}
+      </div>
+    );
+  }
+  if (kind === 'browser_blocked') {
+    const browserId = sourceRef;
+    return (
+      <div className="appr takeover" onClick={() => focusBrowser(browserId)}>
+        {browserWho(browserId)}
+        <div className="what">is waiting — you're holding control of the browser</div>
+        <div className="acts">
+          <button className="btn-approve" onClick={(event) => {
+            event.stopPropagation();
+            useStore.getState().setBrowserControl(sessionId, browserId, 'release');
+          }}>Release control</button>
+          <button className="btn-deny" disabled={pendingAction === 'keep-control'} title="Keep holding the browser; the agent stays blocked until you release it" onClick={(event) => {
+            event.stopPropagation();
+            runAction('keep-control', async () => {
+              const result = await useStore.getState().keepBrowserControl(sessionId, browserId, id);
+              if (result.error) throw new Error(result.error);
+            });
+          }}>Keep control</button>
+        </div>
+        {errorMessage}
+      </div>
+    );
+  }
+  if (kind === 'secret_request' && details) {
+    const request = details as SecretRequest;
+    return (
+      <div className="appr secret-request" onClick={remote ? undefined : () => openSecret(request)}>
+        <div className="who"><span className="dot blocked" /> {agentName} · secret{hostBadge}</div>
+        <div className="what">requests {request.service}</div>
+        <div className="notification-message">For {request.usage === 'file' ? request.path : request.origin}</div>
+        <div className="acts"><button className="btn-approve" disabled={remote} title={remote ? hostHint : undefined} onClick={(event) => {
+          event.stopPropagation();
+          openSecret(request);
+        }}>Enter securely…</button></div>
+      </div>
+    );
+  }
+  if (kind === 'browser_instance_request' && details) {
+    return <BrowserRequestCard sessionId={sessionId} request={details as BrowserInstanceRequest} agentName={agentName} hostId={hostId} hostBadge={hostBadge} />;
+  }
+  if (kind === 'turn_complete') {
+    const seq = (details as { seq: number } | undefined)?.seq;
+    return (
+      <div className={`appr notification ${SEVERITY_CLASS[severity]}`} onClick={() => useStore.getState().focus(sessionId, seq)}>
+        <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {agentName}{hostBadge}</div>
+        <div className="what">{SEVERITY_LABEL[severity]}</div>
+      </div>
+    );
+  }
+  if (kind === 'paddler_proposal' || kind === 'trigger_proposal') {
+    const paddler = kind === 'paddler_proposal';
+    return (
+      <div className={`appr notification ${paddler ? 'paddler' : 'trigger'}-proposal ${SEVERITY_CLASS[severity]}`}>
+        <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {title}{hostBadge}</div>
+        {message && <div className="notification-message" title={message}>{message}</div>}
+        <div className="acts">
+          <button className="btn-approve" disabled={!paddler && remote} title={!paddler && remote ? hostHint : undefined} onClick={() => {
+            const state = useStore.getState();
+            if (paddler) state.openPaddlerModal('paddler-proposal', { hostId: hostId || LOCAL_HOST_ID, proposalId: sourceRef });
+            else state.openTriggerProposal(sourceRef);
+          }}>Review</button>
+        </div>
+      </div>
+    );
+  }
+
+  const actions = (details as Pick<SystemNotification, 'actions'> | undefined)?.actions;
+  return (
+    <div className={`appr notification system-notification ${SEVERITY_CLASS[severity]}`}>
+      <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> Tandem{hostBadge}</div>
+      <div className="what">{title}</div>
+      {message && <div className="notification-message" title={message}>{message}</div>}
+      {!!actions?.length && (
+        <div className="acts">
+          {actions.map((action) => {
+            // A remote MCP OAuth callback belongs to the other host's daemon.
+            const mcpAuthorize = action.id === 'authorize' && kind === 'mcp_sign_in';
+            const remoteMcpAuthorize = mcpAuthorize && remote;
+            const uiAction = action.id.startsWith(NOTIFICATION_UI_PREFIX);
+            return (
+              <button
+                key={action.id}
+                className={action.primary ? 'btn-approve' : uiAction ? 'btn-focus' : 'btn-deny'}
+                disabled={pendingAction === action.id || remoteMcpAuthorize}
+                title={remoteMcpAuthorize ? `Authorize from ${host}'s own Tandem UI` : undefined}
+                onClick={() => {
+                  if (uiAction) {
+                    const result = useStore.getState().runNotificationUiAction(action.id, hostId);
+                    setError(result.error ?? '');
+                  } else if (mcpAuthorize) {
+                    runAction(action.id, () => useStore.getState().authorizeMcpServer(sourceRef.slice(MCP_AUTH_PREFIX.length)));
+                  } else {
+                    sendAction(sourceRef, action.id);
+                  }
+                }}
+              >
+                {pendingAction === action.id ? 'Working…' : action.label}
+              </button>
+            );
+          })}
+        </div>
       )}
-      {secretEntry && <SecretEntryModal entry={secretEntry} onClose={() => setSecretEntry(null)} />}
+      {errorMessage}
     </div>
   );
 }
 
 // An agent's request for an additional browser instance. Nothing launches
 // and no saved profile is exposed until the human approves here.
-function BrowserRequestCard({ sessionId, request, agentName }: { sessionId: string; request: BrowserInstanceRequest; agentName: string }) {
+function BrowserRequestCard({ sessionId, request, agentName, hostId, hostBadge }: {
+  sessionId: string; request: BrowserInstanceRequest; agentName: string; hostId?: string; hostBadge: ReactNode;
+}) {
   const resolveBrowserInstance = useStore((s) => s.resolveBrowserInstance);
   const listSnapshots = useStore((s) => s.listSnapshots);
-  const hostId = useStore((s) => s.sessions[sessionId]?.hostId);
   const [profiles, setProfiles] = useState<BrowserSnapshot[] | null>(null);
   const [choice, setChoice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -367,7 +313,7 @@ function BrowserRequestCard({ sessionId, request, agentName }: { sessionId: stri
       : `Open this and pre-approve ${agentName}'s later browser requests from ${chosenName}`;
   return (
     <div className="appr browser-request" onClick={(e) => e.stopPropagation()}>
-      <div className="who"><span className="dot blocked" /> {agentName} · browser</div>
+      <div className="who"><span className="dot blocked" /> {agentName} · browser{hostBadge}</div>
       <div className="what">{what}{request.name ? <> (“{request.name}”)</> : null}{request.window === 'native' ? <> as a <b>native window on your desktop</b></> : null}</div>
       <div className="notification-message">Agent-provided reason (untrusted): {request.reason}</div>
       {userChoice && (
@@ -389,7 +335,7 @@ function BrowserRequestCard({ sessionId, request, agentName }: { sessionId: stri
   );
 }
 
-function SecretEntryModal({ entry, onClose }: { entry: { sessionId: string; request: SecretRequest }; onClose: () => void }) {
+function SecretEntryModal({ request, onClose }: { request: SecretRequest; onClose: () => void }) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -400,7 +346,7 @@ function SecretEntryModal({ entry, onClose }: { entry: { sessionId: string; requ
       if (!token) throw new Error('Tandem authentication is unavailable');
       const response = await fetch('/internal/secrets/resolve', {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId: entry.request.requestId, secret: deny ? '' : value, deny }),
+        body: JSON.stringify({ requestId: request.requestId, secret: deny ? '' : value, deny }),
       });
       const body = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
@@ -411,13 +357,13 @@ function SecretEntryModal({ entry, onClose }: { entry: { sessionId: string; requ
     <div className="modal secret-modal" role="dialog" aria-modal="true" aria-labelledby="secret-title">
       <div className="secret-body">
         <div className="adv-section" id="secret-title">Secure secret request</div>
-        <p><strong>{entry.request.service}</strong> credential for <code>{entry.request.usage === 'file' ? entry.request.path : entry.request.origin}</code></p>
-        <p className="sub">Agent-provided reason (untrusted): {entry.request.reason}</p>
+        <p><strong>{request.service}</strong> credential for <code>{request.usage === 'file' ? request.path : request.origin}</code></p>
+        <p className="sub">Agent-provided reason (untrusted): {request.reason}</p>
         <p className="secret-assurance">The value is sent directly to Tandem’s in-memory broker. It is not added to the prompt, transcript, event log, or agent tool result.</p>
         <label>Secret value<input autoFocus type="password" autoComplete="off" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)} /></label>
-        <div className="sub">{entry.request.usage === 'file'
+        <div className="sub">{request.usage === 'file'
           ? <>Written only to the approved workspace file. A cooperative agent can edit it through redacted Tandem file tools without putting the value in its transcript.</>
-          : <>Injected only as <code>{entry.request.headerName}</code> when calling the approved origin.</>}</div>
+          : <>Injected only as <code>{request.headerName}</code> when calling the approved origin.</>}</div>
       </div>
       {error && <div className="modal-err">{error}</div>}
       <div className="foot"><button className="btn-deny" disabled={busy} onClick={() => void resolve(true)}>Deny</button><span style={{ flex: 1 }} /><button disabled={busy || !value} className="btn-approve" onClick={() => void resolve(false)}>{busy ? 'Submitting…' : 'Grant for session'}</button></div>

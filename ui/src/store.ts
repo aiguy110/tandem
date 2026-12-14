@@ -76,7 +76,7 @@ import type {
   ServerMsg,
   SessionConfigOption,
   SessionModeState,
-  SystemNotification,
+  AttentionItem,
   SlashCommand,
   SpawnSpec,
   SpawnOptions,
@@ -514,8 +514,8 @@ export interface StoreState {
   // replayed history never pulses.
   linkPulses: LinkPulse[];
   approvalsRailCollapsed: boolean;
-  // Daemon-owned operational notifications, including self-update actions.
-  systemNotifications: SystemNotification[];
+  // Complete open-items snapshot from the daemon, including federated items.
+  attentionItems: AttentionItem[];
   // HTTP MCP servers' sign-in states; null until first listed.
   mcpServers: McpServerStatus[] | null;
   // Agent messaging, both daemon-owned: inbound links per agent (keyed by rail
@@ -545,7 +545,7 @@ export interface StoreState {
   // actions
   boot: () => void;
   submitToken: (t: string) => void;
-  focus: (id: string) => void;
+  focus: (id: string, completedTurnSeq?: number) => void;
   reorderAgent: (id: string, targetId: string, after: boolean) => void;
   markAgentUnread: (id: string) => void;
   setPane: (p: PaneId) => void;
@@ -664,7 +664,7 @@ export interface StoreState {
   // hostId, with hostId omitted for the local daemon).
   fetchAgentLinks: (sessionId: string) => void;
   setAgentLink: (sessionId: string, link: AgentLinkInput) => Promise<AckResult>;
-  deleteAgentLink: (sessionId: string, from: AgentAddress) => Promise<AckResult>;
+  deleteAgentLink: (sessionId: string, from: AgentAddress, scope?: 'session') => Promise<AckResult>;
   setAgentListed: (sessionId: string, listed: boolean) => Promise<AckResult>;
   refreshMessagingState: (hostId?: string) => void;
   // Pauses/resumes messaging on every host this Tandem has operate on.
@@ -718,6 +718,7 @@ export interface StoreState {
   browserPages: (sessionId: string, targetId?: string) => Promise<BrowserPages>;
   browserNavigate: (sessionId: string, event: BrowserInputWire) => Promise<AckResult>;
   toggleWheel: (sessionId: string) => void;
+  setBrowserControl: (sessionId: string, browserId: string, action: 'grab' | 'release') => void;
   // Acknowledge an agent's request when the user already owns this browser.
   // The request remains live in the daemon until the user returns control.
   acknowledgeTakeover: (sessionId: string, browserId: string) => void;
@@ -726,7 +727,7 @@ export interface StoreState {
   releaseBrowser: (sessionId: string, browserId: string) => void;
   // Keeps holding a browser an agent is blocked on, silencing its notice
   // until the agent's wait ends.
-  keepBrowserControl: (sessionId: string, browserId: string) => void;
+  keepBrowserControl: (sessionId: string, browserId: string, attentionId?: string) => Promise<AckResult>;
   // Browser instances. Commands above act on the session's viewed instance.
   setBrowserView: (sessionId: string, browserId: string) => void;
   closeBrowserInstance: (sessionId: string, browserId: string) => Promise<AckResult>;
@@ -1403,8 +1404,8 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         break;
       }
-      case 'system_notifications':
-        set({ systemNotifications: msg.notifications });
+      case 'attention_feed':
+        set({ attentionItems: msg.items });
         return;
       case 'mcp_servers': {
         const pending = msg.corrId ? pendingMcpServers.get(msg.corrId) : undefined;
@@ -2146,7 +2147,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       client.send({ t: 'list_agents' });
       client.send({ t: 'list_agent_catalog' });
       client.send({ t: 'list_hosts' });
-      client.send({ t: 'list_system_notifications' });
+      client.send({ t: 'list_attention' });
       // The kill-switch state is per host and may have changed while offline;
       // remote hosts are re-read as their entries arrive with list_hosts.
       get().refreshMessagingState(LOCAL_HOST_ID);
@@ -2222,7 +2223,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     subagentFolds: loadSubagentFolds(),
     linkPulses: [],
     approvalsRailCollapsed: isNarrowViewport(),
-    systemNotifications: [],
+    attentionItems: [],
     mcpServers: null,
     agentLinks: {},
     messagingPausedByHost: {},
@@ -2296,7 +2297,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     submitToken: (t) => client.setToken(t.trim()),
     // Focusing an agent acknowledges its completed-turn notifications, whether
     // the user came from the left rail or the notifications rail.
-    focus: (id) => {
+    focus: (id, completedTurnSeq) => {
       const previous = get().focusedId;
       const previousHadPty = previous ? wantsPty(previous) : false;
       set((st) => {
@@ -2305,10 +2306,9 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (!agent?.manuallyUnread) return { focusedId: id, pane };
         return { focusedId: id, pane, sessions: { ...st.sessions, [id]: { ...agent, manuallyUnread: false } } };
       });
-      if (get().sessions[id]) {
-        saveFocusedSession(id);
-        acknowledgeViewedTurn(id);
-      }
+      if (get().sessions[id]) saveFocusedSession(id);
+      if (completedTurnSeq == null) acknowledgeViewedTurn(id);
+      else markSessionRead(id, completedTurnSeq);
       syncAudioFocus();
       if (previous && previous !== id && previousHadPty) subscribeAgent(previous);
       if (wantsPty(id)) replayPtyFor(id);
@@ -2972,11 +2972,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAcks.set(corrId, resolve);
         client.send({ t: 'set_agent_link', ...routeFor(sessionId), link, corrId });
       }),
-    deleteAgentLink: (sessionId, from) =>
+    deleteAgentLink: (sessionId, from, scope) =>
       new Promise<AckResult>((resolve) => {
         const corrId = nextCorr();
         pendingAcks.set(corrId, resolve);
-        client.send({ t: 'delete_agent_link', ...routeFor(sessionId), from, corrId });
+        client.send({ t: scope === 'session' ? 'delete_session_link' : 'delete_agent_link', ...routeFor(sessionId), from, corrId });
       }),
     setAgentListed: (sessionId, listed) =>
       new Promise<AckResult>((resolve) => {
@@ -3202,19 +3202,30 @@ export const useStore = create<StoreState>((set, get, api) => {
     toggleWheel: (sessionId) => {
       const a = get().sessions[sessionId];
       if (!a || !a.browserActive) return;
-      client.send({ t: 'browser_control', sessionId, browserId: a.browserViewId, action: a.browserOwner === 'user' ? 'release' : 'grab' });
+      get().setBrowserControl(sessionId, a.browserViewId, a.browserOwner === 'user' ? 'release' : 'grab');
+    },
+    setBrowserControl: (sessionId, browserId, action) => {
+      client.send({ t: 'browser_control', sessionId, browserId, action });
     },
     releaseBrowser: (sessionId, browserId) => {
       if (get().sessions[sessionId]?.browserStates[browserId]?.owner !== 'user') return;
-      client.send({ t: 'browser_control', sessionId, browserId, action: 'release' });
+      get().setBrowserControl(sessionId, browserId, 'release');
     },
-    keepBrowserControl: (sessionId, browserId) => set((st) => {
-      const agent = st.sessions[sessionId];
-      const browser = agent?.browserStates[browserId];
-      if (!agent || !browser?.agentWaiting) return st;
-      const browserStates = { ...agent.browserStates, [browserId]: { ...browser, waitDismissed: true } };
-      return { sessions: { ...st.sessions, [sessionId]: { ...agent, browserStates } } };
-    }),
+    keepBrowserControl: async (sessionId, browserId, attentionId) => {
+      const id = attentionId ?? get().attentionItems.find((item) =>
+        item.kind === 'browser_blocked' && item.subject === sessionId && item.sourceRef === browserId)?.id;
+      const result: AckResult = id ? await get().actOnSystemNotification(id, 'keep-control') : {};
+      if (!result.error) {
+        set((st) => {
+          const agent = st.sessions[sessionId];
+          const browser = agent?.browserStates[browserId];
+          if (!agent || !browser?.agentWaiting) return st;
+          const browserStates = { ...agent.browserStates, [browserId]: { ...browser, waitDismissed: true } };
+          return { sessions: { ...st.sessions, [sessionId]: { ...agent, browserStates } } };
+        });
+      }
+      return result;
+    },
     acknowledgeTakeover: (sessionId, browserId) => set((st) => {
       const agent = st.sessions[sessionId];
       const browser = agent?.browserStates[browserId];
@@ -3326,7 +3337,7 @@ useStore.subscribe((state, previous) => {
 export function rankedOrder(st: StoreState): string[] {
   return rankSessions(st.sessions, st.order);
 }
-// All pending approvals across all sessions (for the right rail), urgent first.
+// All pending approvals across sessions, urgent first, for approval shortcuts.
 export function allApprovals(st: StoreState): { sessionId: string; approval: Approval }[] {
   const out: { sessionId: string; approval: Approval }[] = [];
   for (const id of rankSessions(st.sessions, st.order)) {
@@ -3336,39 +3347,13 @@ export function allApprovals(st: StoreState): { sessionId: string; approval: App
   return out;
 }
 
-// Completed turns waiting to be read, newest first within each agent.
-export function allTurnNotifications(st: StoreState): { sessionId: string; notification: TurnNotification }[] {
-  const out: { sessionId: string; notification: TurnNotification }[] = [];
-  for (const id of rankSessions(st.sessions, st.order)) {
-    const agent = st.sessions[id];
-    for (const notification of agent.turnNotifications) out.push({ sessionId: id, notification });
+// Notifications-panel badge summary from the same items rendered in the rail.
+export function notificationsSummary(st: Pick<StoreState, 'attentionItems'>): { total: number; severity: NotifSeverity | null } {
+  let severity: NotifSeverity | null = null;
+  for (const item of st.attentionItems) {
+    if (severity === null || SEVERITY_RANK[item.severity] > SEVERITY_RANK[severity]) severity = item.severity;
   }
-  return out.sort((a, b) => b.notification.createdAt - a.notification.createdAt);
-}
-
-// Notifications-panel badge summary: total items across every agent (unread
-// turns + approvals + takeovers) and the highest severity among them.
-export function notificationsSummary(st: StoreState): { total: number; severity: NotifSeverity | null } {
-  const severities: NotifSeverity[] = st.systemNotifications.map((n) => n.severity);
-  let total = st.systemNotifications.length;
-  let proposals = 0;
-  for (const host of Object.values(st.paddlersByHost)) proposals += host.proposals.length;
-  proposals += st.orchestration?.triggers.filter((trigger) => trigger.status === 'proposed').length ?? 0;
-  total += proposals;
-  if (proposals) severities.push('attention');
-  for (const id of Object.keys(st.sessions)) {
-    const badge = agentBadge({ ...st.sessions[id], manuallyUnread: false });
-    total += badge.count;
-    if (badge.severity) severities.push(badge.severity);
-  }
-  return { total, severity: maxSeverity(severities) };
-}
-
-// Agent-proposed triggers awaiting review on this daemon, oldest first.
-export function proposedTriggers(st: Pick<StoreState, 'orchestration'>): TriggerView[] {
-  return (st.orchestration?.triggers ?? [])
-    .filter((trigger) => trigger.status === 'proposed')
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return { total: st.attentionItems.length, severity };
 }
 
 // Browser-handled notification action ids (docs/orchestration.md, "Notification cards").
@@ -3471,7 +3456,7 @@ function acknowledgeViewedTurn(sessionId: string): void {
 // summaries to every other UI and federation parent. Skips no-op sends.
 function markSessionRead(sessionId: string, seq: number): void {
   const agent = useStore.getState().sessions[sessionId];
-  if (!agent || agent.parentId || seq < 1 || seq <= agent.readSeq) return;
+  if (agent?.parentId || seq < 1 || (agent && seq <= agent.readSeq)) return;
   useStore.setState((st) => {
     const a = st.sessions[sessionId];
     if (!a || seq <= a.readSeq) return st;
@@ -3518,6 +3503,9 @@ function applyEventToView(v: SessionView, event: WireEvent): void {
     if (!v.pendingApprovals.some((p) => p.reqId === event.reqId)) {
       v.pendingApprovals = [...v.pendingApprovals, { reqId: event.reqId, toolCallId: event.toolCallId, title: event.title, options: event.options }];
     }
+  }
+  if (event.kind === 'permission_resolved' && v.pendingApprovals.some((p) => p.reqId === event.reqId)) {
+    v.pendingApprovals = v.pendingApprovals.filter((p) => p.reqId !== event.reqId);
   }
   if (event.kind === 'error') v.status = 'error';
   if (event.kind === 'takeover_request') {
@@ -3591,43 +3579,6 @@ function browserInstancesPatch(v: SessionView, instances: BrowserInstance[]): Pa
   const browserViewId = ids.has(v.browserViewId) ? v.browserViewId : DEFAULT_BROWSER_ID;
   const { browserActive, browserOwner, browserTakeoverHeld, browserAnyActive } = projectBrowserView({ ...v, browserStates, browserViewId });
   return { browserInstances: list, browserStates, browserViewId, browserActive, browserOwner, browserTakeoverHeld, browserAnyActive };
-}
-
-// All pending browser-instance requests across sessions, for the attention rail.
-export function allBrowserInstanceRequests(st: StoreState): { sessionId: string; request: BrowserInstanceRequest }[] {
-  const out: { sessionId: string; request: BrowserInstanceRequest }[] = [];
-  for (const id of rankSessions(st.sessions, st.order)) {
-    for (const request of st.sessions[id].browserInstanceRequests ?? []) out.push({ sessionId: id, request });
-  }
-  return out;
-}
-
-// All pending browser takeovers across sessions, for the attention rail.
-export function allTakeovers(st: StoreState): { sessionId: string; takeover: Takeover }[] {
-  const out: { sessionId: string; takeover: Takeover }[] = [];
-  for (const id of rankSessions(st.sessions, st.order)) {
-    const a = st.sessions[id];
-    for (const t of a.takeovers) out.push({ sessionId: id, takeover: t });
-  }
-  return out;
-}
-// Browsers where an agent tool call is blocked on the user's control, for the
-// attention rail.
-export function allBlockedBrowsers(st: StoreState): { sessionId: string; browserId: string }[] {
-  const out: { sessionId: string; browserId: string }[] = [];
-  for (const id of rankSessions(st.sessions, st.order)) {
-    for (const [browserId, state] of Object.entries(st.sessions[id].browserStates)) {
-      if (agentBlockedOn(state)) out.push({ sessionId: id, browserId });
-    }
-  }
-  return out;
-}
-export function allSecretRequests(st: StoreState): { sessionId: string; request: SecretRequest }[] {
-  const out: { sessionId: string; request: SecretRequest }[] = [];
-  for (const id of rankSessions(st.sessions, st.order)) {
-    for (const request of st.sessions[id].secretRequests ?? []) out.push({ sessionId: id, request });
-  }
-  return out;
 }
 
 // Reconcile after both live updates and reconnect snapshots. Old identical chat

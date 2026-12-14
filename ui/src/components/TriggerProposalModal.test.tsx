@@ -25,6 +25,11 @@ it('reviews a proposed trigger from its card, rejects invalid JSON, and approves
   const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
   useStore.setState({ approvalsRailCollapsed: false });
   __testApplyServerMsg({ t: 'orchestration', triggers: [proposal], timers: [], intents: [] });
+  __testApplyServerMsg({ t: 'attention_feed', items: [{
+    id: 'attention-1', kind: 'trigger_proposal', sourceRef: proposal.id, severity: 'attention',
+    title: 'Trigger proposal: Review finished work from Planner', message: 'When a turn ends (any) → wake reviewer',
+    blocking: true, raisedAt: 1,
+  }] });
   render(<><ApprovalsRail /><TriggerProposalModal /></>);
 
   expect(screen.getByText('Trigger proposal: Review finished work from Planner')).toBeTruthy();
@@ -45,6 +50,7 @@ it('reviews a proposed trigger from its card, rejects invalid JSON, and approves
   await act(async () => {
     __testApplyServerMsg({ t: 'ack', corrId: approval?.corrId });
     __testApplyServerMsg({ t: 'orchestration', triggers: [{ ...proposal, ...spec, status: 'active', maxPerHour: 3 }], timers: [], intents: [] });
+    __testApplyServerMsg({ t: 'attention_feed', items: [] });
   });
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();

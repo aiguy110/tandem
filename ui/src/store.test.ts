@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { __testApplyServerMsg, agentBadge, allBlockedBrowsers, allTurnNotifications, LOCAL_HOST_ID, notificationsSummary, useStore } from './store';
+import { __testApplyServerMsg, agentBadge, agentBlockedOn, LOCAL_HOST_ID, notificationsSummary, useStore } from './store';
 import { MAX_CLIENT_MESSAGE_BYTES, type SessionSummary, type Annotation } from './wire';
 import { WsClient } from './ws/client';
 import { buildCommands } from './commands/registry';
@@ -34,7 +34,7 @@ function annotation(overrides: Partial<Annotation> = {}): Annotation {
 
 afterEach(() => {
 	vi.useRealTimers();
-  useStore.setState({ sessions: {}, order: [], annotations: {}, focusedId: null, pendingSpawns: [], focusedSpawnId: null, pane: 'chat', panesBySession: {}, drafts: {}, subagentFolds: {}, systemNotifications: [], hosts: [{ id: LOCAL_HOST_ID, name: 'This host', status: 'connected', local: true }], dirs: [], dirsByHost: {}, dirsStatusByHost: {}, dirsErrorByHost: {}, profilesByHost: {}, agentCatalog: null, agentCatalogByHost: {}, resumeCatalog: null, resumeCatalogByHost: {}, resumePendingHostIds: {}, resumeLoading: false });
+  useStore.setState({ sessions: {}, order: [], annotations: {}, focusedId: null, pendingSpawns: [], focusedSpawnId: null, pane: 'chat', panesBySession: {}, drafts: {}, subagentFolds: {}, attentionItems: [], hosts: [{ id: LOCAL_HOST_ID, name: 'This host', status: 'connected', local: true }], dirs: [], dirsByHost: {}, dirsStatusByHost: {}, dirsErrorByHost: {}, profilesByHost: {}, agentCatalog: null, agentCatalogByHost: {}, resumeCatalog: null, resumeCatalogByHost: {}, resumePendingHostIds: {}, resumeLoading: false });
   localStorage.removeItem('tandem.agentOrder');
   localStorage.removeItem('tandem.focusedAgent');
   localStorage.removeItem('tandem.agentPanes');
@@ -182,15 +182,19 @@ describe('quick send reconciliation', () => {
   });
 });
 
-describe('system notifications', () => {
-  it('hydrates the daemon snapshot and includes it in the rail badge', () => {
+describe('attention feed', () => {
+  it('summarizes the complete snapshot and replaces it on the next push', () => {
     __testApplyServerMsg({
-      t: 'system_notifications',
-      notifications: [{ id: 'update', severity: 'attention', title: 'Update available', actions: [{ id: 'install', label: 'Update' }] }],
+      t: 'attention_feed',
+      items: [
+        { id: 'update', kind: 'system', severity: 'attention', title: 'Update available', blocking: true, raisedAt: 1 },
+        { id: 'failure', kind: 'system', severity: 'failure', title: 'Update failed', blocking: false, raisedAt: 2 },
+      ],
     });
+    expect(notificationsSummary(useStore.getState())).toEqual({ total: 2, severity: 'failure' });
 
-    expect(useStore.getState().systemNotifications).toHaveLength(1);
-    expect(notificationsSummary(useStore.getState())).toEqual({ total: 1, severity: 'attention' });
+    __testApplyServerMsg({ t: 'attention_feed', items: [] });
+    expect(notificationsSummary(useStore.getState())).toEqual({ total: 0, severity: null });
   });
 });
 
@@ -272,21 +276,22 @@ describe('thread audio preference', () => {
       t: 'snapshot', sessionId: 'session-1', seq: 0, transcript: [], status: 'working', controlMode: 'transcript', pendingApprovals: [], queuedPrompts: [],
     });
     __testApplyServerMsg({ t: 'browser_state', sessionId: 'session-1', active: true, controlOwner: 'user', agentWaiting: true });
-    expect(allBlockedBrowsers(useStore.getState())).toEqual([{ sessionId: 'session-1', browserId: 'default' }]);
+    const isBlocked = () => agentBlockedOn(useStore.getState().sessions['session-1'].browserStates.default);
+    expect(isBlocked()).toBe(true);
     expect(agentBadge(useStore.getState().sessions['session-1']).severity).toBe('attention');
 
     useStore.getState().keepBrowserControl('session-1', 'default');
-    expect(allBlockedBrowsers(useStore.getState())).toEqual([]);
+    expect(isBlocked()).toBe(false);
     // Still waiting: stays silenced.
     __testApplyServerMsg({ t: 'browser_state', sessionId: 'session-1', active: true, controlOwner: 'user', agentWaiting: true });
-    expect(allBlockedBrowsers(useStore.getState())).toEqual([]);
+    expect(isBlocked()).toBe(false);
     // The wait ends, then a new blocked call notifies again.
     __testApplyServerMsg({ t: 'browser_state', sessionId: 'session-1', active: true, controlOwner: 'user' });
     __testApplyServerMsg({ t: 'browser_state', sessionId: 'session-1', active: true, controlOwner: 'user', agentWaiting: true });
-    expect(allBlockedBrowsers(useStore.getState())).toHaveLength(1);
+    expect(isBlocked()).toBe(true);
 
     __testApplyServerMsg({ t: 'browser_state', sessionId: 'session-1', active: true, controlOwner: 'agent' });
-    expect(allBlockedBrowsers(useStore.getState())).toEqual([]);
+    expect(isBlocked()).toBe(false);
   });
 
   it('tracks browser instances, per-instance state and pending instance requests', () => {
@@ -300,7 +305,6 @@ describe('thread audio preference', () => {
     let view = useStore.getState().sessions['session-1'];
     expect(view.browserInstances.map((i) => i.id)).toEqual(['default', 'b2']);
     expect(view.browserInstanceRequests).toHaveLength(1);
-    expect(notificationsSummary(useStore.getState()).total).toBe(1);
 
     __testApplyServerMsg({ t: 'browser_state', sessionId: 'session-1', browserId: 'b2', active: true, controlOwner: 'user' });
     view = useStore.getState().sessions['session-1'];
@@ -386,11 +390,11 @@ describe('thread audio preference', () => {
       ] });
       __testApplyServerMsg({ t: 'event', sessionId: id, seq: 2, event: { kind: 'status', status: 'idle' } });
       __testApplyServerMsg({ t: 'event', sessionId: id, seq: 3, event: { kind: 'status', status: 'working' } });
-      expect(allTurnNotifications(useStore.getState())).toHaveLength(1);
+      expect(useStore.getState().sessions[id].turnNotifications).toHaveLength(1);
 
       useStore.getState().focus(id);
 
-      expect(allTurnNotifications(useStore.getState())).toEqual([]);
+      expect(useStore.getState().sessions[id].turnNotifications).toEqual([]);
       expect(send.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === 'mark_session_read')).toEqual([
         { t: 'mark_session_read', sessionId: id, seq: 2 },
       ]);
@@ -437,14 +441,13 @@ describe('thread audio preference', () => {
     ] });
     __testApplyServerMsg({ t: 'event', sessionId: 'child', seq: 1, event: { kind: 'status', status: 'idle' } });
     __testApplyServerMsg({ t: 'event', sessionId: 'child', seq: 2, event: { kind: 'status', status: 'error' } });
-    expect(allTurnNotifications(useStore.getState())).toEqual([]);
-    expect(notificationsSummary(useStore.getState()).total).toBe(0);
+    expect(useStore.getState().sessions.child.turnNotifications).toEqual([]);
 
     __testApplyServerMsg({
       t: 'event', sessionId: 'child', seq: 3,
       event: { kind: 'permission_request', reqId: 'approval', toolCallId: 'tool', title: 'Allow tool?', options: [] },
     });
-    expect(notificationsSummary(useStore.getState())).toEqual({ total: 1, severity: 'attention' });
+    expect(useStore.getState().sessions.child.pendingApprovals).toMatchObject([{ reqId: 'approval' }]);
   });
 
   it('pulses a link only for a live inbound message, not replayed history', () => {
@@ -987,7 +990,7 @@ describe('manual unread reminders', () => {
     useStore.getState().markAgentUnread('session-1');
     useStore.getState().markAgentUnread('session-1');
     expect(agentBadge(useStore.getState().sessions['session-1'])).toEqual({ count: 1, severity: 'success' });
-    expect(allTurnNotifications(useStore.getState())).toEqual([]);
+    expect(useStore.getState().sessions['session-1'].turnNotifications).toEqual([]);
     expect(notificationsSummary(useStore.getState()).total).toBe(0);
     useStore.getState().focus('session-1');
     expect(agentBadge(useStore.getState().sessions['session-1']).count).toBe(0);

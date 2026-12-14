@@ -243,6 +243,9 @@ func (s *Service) TriggerAction(_ context.Context, id, action string) error {
 		return errors.New("no trigger with that id can be " + map[string]string{"pause": "paused", actionResume: "resumed", "delete": "deleted"}[action])
 	}
 	s.removeCard(EscalatedPrefix + id)
+	if action == "delete" && s.opts.OnTriggerDeleted != nil {
+		s.opts.OnTriggerDeleted(id)
+	}
 	slog.Info("trigger changed by user", "trigger_id", id, "action", action)
 	s.changed()
 	s.wake()

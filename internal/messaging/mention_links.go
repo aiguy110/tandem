@@ -94,7 +94,7 @@ func (s *Service) ensureLocalLink(peer Address, sessionID string, log *slog.Logg
 	}
 	log.Info("agent link granted by mention", "link_id", stored.ID, "from", peer.String(), "to_session", sessionID)
 	s.invalidateDirectory()
-	s.linksChanged(sessionID)
+	s.linksChanged(sessionID, peer)
 	if peer.Host != s.selfID() {
 		// The peer's host may only be able to reach this one by pull.
 		s.kickPull(false)

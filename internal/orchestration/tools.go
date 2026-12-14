@@ -221,9 +221,13 @@ func (s *Service) proposeTrigger(req toolRequest, owner string) (any, error) {
 		return nil, err
 	}
 	id := newID("trg")
-	if err := s.opts.Store.AddOrchestrationTrigger(store.OrchTrigger{ID: id, Owner: owner, Name: spec.Name, Spec: string(data), DebounceSec: *spec.DebounceSec,
-		MaxPerHour: *spec.MaxPerHour, Status: TriggerProposed, Reason: reason, ProposerSession: req.SessionID, CreatedAt: s.now().UnixMilli()}); err != nil {
+	row := store.OrchTrigger{ID: id, Owner: owner, Name: spec.Name, Spec: string(data), DebounceSec: *spec.DebounceSec,
+		MaxPerHour: *spec.MaxPerHour, Status: TriggerProposed, Reason: reason, ProposerSession: req.SessionID, CreatedAt: s.now().UnixMilli()}
+	if err := s.opts.Store.AddOrchestrationTrigger(row); err != nil {
 		return nil, err
+	}
+	if s.opts.OnTriggerProposed != nil {
+		s.opts.OnTriggerProposed(row)
 	}
 	slog.Info("trigger proposed", "trigger_id", id, "owner", owner, "session_id", req.SessionID, "event_kind", spec.Match.Kind, "action", spec.Action.Type)
 	s.changed()

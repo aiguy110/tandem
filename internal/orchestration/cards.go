@@ -33,7 +33,7 @@ func IsNotification(id string) bool {
 	return strings.HasPrefix(id, NotifyPrefix) || strings.HasPrefix(id, EscalatedPrefix)
 }
 
-func (s *Service) notify(fire *store.OrchTriggerFire, a TriggerAction) {
+func (s *Service) notify(fire *store.OrchTriggerFire, a TriggerAction, chain []string) {
 	if s.opts.Notifications == nil {
 		return
 	}
@@ -49,7 +49,7 @@ func (s *Service) notify(fire *store.OrchTriggerFire, a TriggerAction) {
 		notifications.Action{ID: actionDismiss, Label: "Dismiss"})
 	s.opts.Notifications.Upsert(notifications.Notification{
 		ID: NotifyPrefix + fire.Trigger.ID + ":" + strconv.Itoa(fire.N), Severity: "attention",
-		Title: cardText(a.Title, cardTitleLimit), Message: cardText(message, cardMessageLimit), Actions: actions,
+		Title: cardText(a.Title, cardTitleLimit), Message: cardText(message, cardMessageLimit), Actions: actions, Chain: chain,
 	})
 }
 

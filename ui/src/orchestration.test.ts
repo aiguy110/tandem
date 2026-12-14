@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { __testApplyServerMsg, notificationsSummary, proposedTriggers, useStore } from './store';
+import { __testApplyServerMsg, useStore } from './store';
 import type { TriggerView } from './wire';
 import { WsClient } from './ws/client';
 
@@ -19,7 +19,7 @@ function trigger(overrides: Partial<TriggerView> = {}): TriggerView {
 }
 
 describe('orchestration lists', () => {
-  it('hydrates from the list reply, follows broadcasts, and counts proposals in the rail badge', () => {
+  it('hydrates from the list reply and follows broadcasts', () => {
     const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
     useStore.getState().refreshOrchestration();
     const list = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'list_orchestration');
@@ -27,7 +27,6 @@ describe('orchestration lists', () => {
 
     __testApplyServerMsg({ t: 'orchestration', corrId: list?.corrId, triggers: [trigger()], timers: [], intents: [] });
     expect(useStore.getState().orchestration?.triggers.map((entry) => entry.id)).toEqual(['t1']);
-    expect(notificationsSummary(useStore.getState()).total).toBe(0);
 
     // A broadcast carries no corrId and replaces the lists wholesale.
     __testApplyServerMsg({
@@ -38,8 +37,7 @@ describe('orchestration lists', () => {
     });
     const st = useStore.getState();
     expect(st.orchestration?.timers).toHaveLength(1);
-    expect(proposedTriggers(st).map((entry) => entry.id)).toEqual(['t2']);
-    expect(notificationsSummary(st)).toEqual({ total: 1, severity: 'attention' });
+    expect(st.orchestration?.triggers.map(({ id, status }) => [id, status])).toEqual([['t1', 'active'], ['t2', 'proposed']]);
   });
 
   it('records a failed list instead of leaving the modal loading', () => {
