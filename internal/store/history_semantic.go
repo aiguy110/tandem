@@ -159,10 +159,14 @@ WHERE c.model = ?`, model)
 	return out, rows.Err()
 }
 
+// deleteUnusedVectorsSQL probes history_entry_chunks once per vector, so the
+// probe must be indexed or the sweep is quadratic in history size.
+const deleteUnusedVectorsSQL = `DELETE FROM embedding_vectors WHERE model = ?
+AND NOT EXISTS (SELECT 1 FROM history_entry_chunks c WHERE c.model = embedding_vectors.model AND c.hash = embedding_vectors.hash)`
+
 // DeleteUnusedVectors removes vectors no entry chunk refers to any longer.
 func (s *Store) DeleteUnusedVectors(model string) (int64, error) {
-	result, err := s.db.Exec(`DELETE FROM embedding_vectors WHERE model = ?
-AND NOT EXISTS (SELECT 1 FROM history_entry_chunks c WHERE c.model = embedding_vectors.model AND c.hash = embedding_vectors.hash)`, model)
+	result, err := s.db.Exec(deleteUnusedVectorsSQL, model)
 	if err != nil {
 		return 0, fmt.Errorf("delete unused vectors: %w", err)
 	}
