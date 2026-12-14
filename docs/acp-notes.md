@@ -54,8 +54,12 @@ answer. All carry `sessionId`. Pinned against the SDK schema
 | `fs/write_text_file` | `{ sessionId, path, content }` — `path` **absolute** | `{}` (empty; `_meta?` only) |
 
 Both are the **sandbox choke point**: `WorkspaceFs` resolves the path against the agent's
-workspace cwd and rejects any escape (`../` or symlink) with JSON-RPC **`-32602`**
-(invalid params) before touching disk.
+workspace cwd and catches any escape (`../` or symlink) before touching disk. An escaping
+request is held while Tandem raises an approval in the session: **Allow once**, **Allow
+for this directory** (the file's parent directory tree), **Allow all**, or **Deny**.
+Directory and all grants last for the Tandem session until the daemon restarts (they
+survive agent relaunches). A denial answers JSON-RPC **`-32602`** (invalid params); an
+interrupt abandons the approval.
 
 ### terminals
 

@@ -428,7 +428,7 @@ func New(o Options) (*Registry, error) {
 				return nil, err
 			}
 		}
-		o.Factory = DefaultFactory{Assets: assetStore, Config: o.Config}
+		o.Factory = DefaultFactory{Assets: assetStore, Config: o.Config, OutsideGrants: acpadapter.NewOutsideGrantRegistry()}
 	}
 	max, err := o.Store.MaxSessionSuffix()
 	if err != nil {

@@ -93,8 +93,11 @@ type AdapterConfig struct {
 	MCPServers  []MCPServer
 	Assets      AssetStore
 	WorkspaceFS *workspacefs.FS
-	Terminals   *terminalhost.Host
-	Logger      *log.Logger
+	// OutsideGrants holds the session's standing approvals for file access
+	// outside WorkspaceFS. Nil starts the adapter with none.
+	OutsideGrants *OutsideGrants
+	Terminals     *terminalhost.Host
+	Logger        *log.Logger
 	// ParentToolCallIDPath is a dotted path into a session/update's `_meta`
 	// whose value is the parent tool call's id (see config.ACPMeta). When set,
 	// updates carrying it are annotated with a normalized `parentId`. Empty
@@ -156,6 +159,10 @@ type ApprovalOption struct {
 
 type pendingPermission struct {
 	wireID json.RawMessage
+	// local is set for approvals Tandem raises itself (outside-workspace file
+	// access) instead of the agent: the choice is delivered here, not on the
+	// wire.
+	local chan<- string
 	// sessionID is the ACP session the request addresses; a subagent's
 	// request is shown, and resolved, in that child's Tandem session.
 	sessionID string
@@ -233,6 +240,8 @@ type Adapter struct {
 	parentPath []string
 	// auto tracks turns the agent starts on its own (see autonomous.go).
 	auto *autonomousTracker
+	// outside is cfg.OutsideGrants, or a fresh set when none was supplied.
+	outside *OutsideGrants
 }
 
 var permissionCounter atomic.Uint64
@@ -264,6 +273,10 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	a := &Adapter{cfg: cfg, ctx: childCtx, cancel: cancel, tr: tr, events: make(chan eventlog.Event, 256), errs: make(chan error, 32), done: make(chan struct{}), permissions: make(map[string]pendingPermission), liveTools: make(map[string]struct{}), toolFiles: make(map[string]string), toolTerminals: make(map[string]string), lastToolUpdate: make(map[string]string), serviceCtx: serviceCtx, serviceStop: serviceStop, auto: newAutonomousTracker()}
 	if cfg.ParentToolCallIDPath != "" {
 		a.parentPath = strings.Split(cfg.ParentToolCallIDPath, ".")
+	}
+	a.outside = cfg.OutsideGrants
+	if a.outside == nil {
+		a.outside = &OutsideGrants{}
 	}
 	a.promptGate = make(chan struct{}, 1)
 	a.promptGate <- struct{}{}
@@ -777,6 +790,10 @@ func (a *Adapter) ValidatePrompt(blocks []PromptBlock) error {
 func (a *Adapter) RespondPermission(reqID, optionID string) error {
 	a.mu.Lock()
 	pending, ok := a.permissions[reqID]
+	if ok && pending.local != nil && !slices.ContainsFunc(pending.approval.Options, func(o ApprovalOption) bool { return o.OptionID == optionID }) {
+		a.mu.Unlock()
+		return fmt.Errorf("unknown permission option: %s", optionID)
+	}
 	if ok {
 		delete(a.permissions, reqID)
 	}
@@ -784,7 +801,9 @@ func (a *Adapter) RespondPermission(reqID, optionID string) error {
 	if !ok {
 		return fmt.Errorf("unknown permission request %s", reqID)
 	}
-	if err := a.tr.Respond(pending.wireID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": optionID}}); err != nil {
+	if pending.local != nil {
+		pending.local <- optionID
+	} else if err := a.tr.Respond(pending.wireID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": optionID}}); err != nil {
 		return err
 	}
 	if a.routeOf(pending.sessionID) == routeChild {
@@ -839,6 +858,10 @@ func (a *Adapter) Interrupt() error {
 	a.serviceStop()
 	a.mu.Unlock()
 	for _, pending := range permissions {
+		if pending.local != nil {
+			// Its service request observes serviceStop and gives up.
+			continue
+		}
 		if err := a.tr.Respond(pending.wireID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}); err != nil {
 			return err
 		}
@@ -1169,6 +1192,12 @@ func (a *Adapter) dispatchService(ctx context.Context, method string, raw json.R
 		default:
 		}
 		content, err := a.cfg.WorkspaceFS.ReadTextFile(p.Path, p.Line, p.Limit)
+		if workspacefs.IsPathEscape(err) {
+			var path string
+			if path, err = a.authorizeOutside(ctx, p.SessionID, "read", p.Path); err == nil {
+				content, err = workspacefs.ReadTextFileOutside(path, p.Line, p.Limit)
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1197,7 +1226,14 @@ func (a *Adapter) dispatchService(ctx context.Context, method string, raw json.R
 			return nil, ctx.Err()
 		default:
 		}
-		if err := a.cfg.WorkspaceFS.WriteTextFile(p.Path, *p.Content); err != nil {
+		err := a.cfg.WorkspaceFS.WriteTextFile(p.Path, *p.Content)
+		if workspacefs.IsPathEscape(err) {
+			var path string
+			if path, err = a.authorizeOutside(ctx, p.SessionID, "write", p.Path); err == nil {
+				err = workspacefs.WriteTextFileOutside(path, *p.Content)
+			}
+		}
+		if err != nil {
 			return nil, err
 		}
 		return map[string]any{}, nil

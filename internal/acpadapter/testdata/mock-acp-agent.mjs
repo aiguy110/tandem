@@ -373,12 +373,12 @@ async function runServices() {
   }
 }
 
-// ---- DERISK_ESCAPE: a path-traversal write must be rejected ----
+// ---- DERISK_ESCAPE: a path-traversal write needs the user's approval ----
 async function runEscape() {
   const escape = path.join(process.cwd(), '..', 'tandem-escape.txt');
   try {
-    await call('fs/write_text_file', { path: escape, content: 'should never land' });
-    note({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ESCAPE_UNEXPECTEDLY_ALLOWED' } });
+    await call('fs/write_text_file', { path: escape, content: 'approved outside write' });
+    note({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ESCAPE_ALLOWED' } });
   } catch (e) {
     const code = e.rpcError?.code;
     note({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ESCAPE_REJECTED code=${code}` } });

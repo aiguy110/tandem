@@ -67,6 +67,35 @@ func Open(root string) (*FS, error) {
 func (f *FS) Close() error { return f.root.Close() }
 func (f *FS) Root() string { return f.rootName }
 
+// Abs resolves requested the way an agent means it: absolute paths as given,
+// relative paths against the workspace root. It performs no containment check.
+func (f *FS) Abs(requested string) string {
+	if filepath.IsAbs(requested) {
+		return filepath.Clean(requested)
+	}
+	return filepath.Join(f.rootName, requested)
+}
+
+// ReadTextFileOutside reads an absolute path with no containment. Callers use
+// it only after the user approved access outside the workspace.
+func ReadTextFileOutside(path string, line, limit *int) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return sliceLines(string(data), line, limit), nil
+}
+
+// WriteTextFileOutside writes an absolute path with no containment, creating
+// missing parent directories like WriteFile. Callers use it only after the
+// user approved access outside the workspace.
+func WriteTextFileOutside(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), 0o666)
+}
+
 func (f *FS) relative(requested string) (string, error) {
 	if requested == "" {
 		requested = "."
@@ -118,9 +147,12 @@ func (f *FS) ReadTextFile(requested string, line, limit *int) (string, error) {
 	if closeErr != nil {
 		return "", closeErr
 	}
-	text := string(data)
+	return sliceLines(string(data), line, limit), nil
+}
+
+func sliceLines(text string, line, limit *int) string {
 	if line == nil && limit == nil {
-		return text, nil
+		return text
 	}
 	lines := strings.Split(text, "\n")
 	start := 0
@@ -138,7 +170,7 @@ func (f *FS) ReadTextFile(requested string, line, limit *int) (string, error) {
 			end = start + *limit
 		}
 	}
-	return strings.Join(lines[start:end], "\n"), nil
+	return strings.Join(lines[start:end], "\n")
 }
 
 func (f *FS) WriteTextFile(requested, content string) error {
