@@ -855,3 +855,47 @@ func TestResolvePublishesProposalDecisionToProposerIntents(t *testing.T) {
 		t.Fatalf("intent notes = %+v", notes)
 	}
 }
+
+func TestDetailsListsInboxNewestFirstWithSummariesAndThreads(t *testing.T) {
+	svc, _ := testService(t)
+	createRelease(t, svc, "per-thread", "")
+	db := svc.opts.Store
+	for _, item := range []store.PaddlerInboxItem{
+		{ID: "tmr-1", Slug: "release", Kind: orchestration.KindTimerFired, Payload: `{"kind":"timer_fired","id":"tmr-1","text":"check the  release\nworkflow"}`},
+		{ID: "qs-1", Slug: "release", Kind: store.QuickSendKind, Payload: `{"text":"ship it","attachments":[{"name":"a.png"}]}`},
+	} {
+		if ok, err := db.AdmitPaddlerEvent(item); err != nil || !ok {
+			t.Fatalf("admit %s: %v %v", item.ID, ok, err)
+		}
+	}
+	claim, err := db.ClaimPaddlerInbox(t.Context())
+	if err != nil || claim == nil || claim.Item.ID != "tmr-1" {
+		t.Fatalf("claim = %+v, %v", claim, err)
+	}
+	if _, err := db.FinishPaddlerInbox(t.Context(), claim, nil, false, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetPaddlerThread("release", "thread-1", "gone-session"); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := svc.Details(t.Context(), "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Inbox) != 2 {
+		t.Fatalf("inbox = %+v", d.Inbox)
+	}
+	if got := d.Inbox[0]; got.ID != "qs-1" || got.State != "pending" || got.Summary != "quick send: ship it (+1 file(s))" || got.FinishedAt != "" {
+		t.Fatalf("newest item = %+v", got)
+	}
+	if got := d.Inbox[1]; got.ID != "tmr-1" || got.State != "done" || got.Summary != "timer: check the release workflow" || got.FinishedAt == "" || got.Attempts != 1 {
+		t.Fatalf("finished item = %+v", got)
+	}
+	if len(d.Threads) != 1 || d.Threads[0].Thread != "thread-1" || d.Threads[0].SessionID != "gone-session" || d.Threads[0].Live {
+		t.Fatalf("threads = %+v", d.Threads)
+	}
+	if _, err := svc.Details(t.Context(), "missing"); !errors.Is(err, messaging.ErrPaddlerUnknown) {
+		t.Fatalf("unknown paddler err = %v", err)
+	}
+}

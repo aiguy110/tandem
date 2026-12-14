@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { allPaddlerProposals, isLocalHost, useStore } from '../store';
+import { isLocalHost, useStore } from '../store';
 import type { AvailablePaddler, PaddlerAction, PaddlerView } from '../wire';
 import { readableHosts } from '../messaging';
 import { openDashboard } from '../artifacts';
@@ -47,6 +47,11 @@ export function PaddlersSection({ hostId }: { hostId: string }) {
     if (conn === 'connected' && remote && readable) refresh(remote);
   }, [conn, remote, readable, refresh]);
 
+  const paddlers = list?.paddlers.filter((paddler) => paddler.status !== 'archived') ?? [];
+  const available = list?.available ?? [];
+  const proposals = list?.proposals ?? [];
+  if (remote && !paddlers.length && !available.length && !proposals.length && !list?.error) return null;
+
   const toggle = () => setCollapsed((prev) => {
     const next = !prev;
     try { localStorage.setItem(collapsedKey(hostId), next ? '1' : '0'); } catch { /* storage unavailable */ }
@@ -63,7 +68,7 @@ export function PaddlersSection({ hostId }: { hostId: string }) {
         type="button"
         className="paddlers-proposals"
         title="Review paddler proposals"
-        onClick={() => openPaddlerModal('paddler-proposal', { hostId: proposals[0].hostId, proposalId: proposals[0].proposal.id })}
+        onClick={() => openPaddlerModal('paddler-proposal', { hostId, proposalId: proposals[0].id })}
       >
         {proposals.length} {proposals.length === 1 ? 'proposal' : 'proposals'}
       </button>}

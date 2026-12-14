@@ -2339,7 +2339,7 @@ func (c *connection) handle(m clientMessage) {
 		profiles, recent, _ := c.server.opts.Registry.ListProfiles(m.Project)
 		c.send(withCorr(map[string]any{"t": "profiles", "profiles": profiles, "recent": recent, "project": m.Project}, m.CorrID))
 		c.server.broadcastProfiles("delete_profile")
-	case "list_paddlers", "paddler_files", "paddler_history":
+	case "list_paddlers", "paddler_files", "paddler_history", "paddler_details":
 		go c.handlePaddlers(m)
 	case "paddler_create", "paddler_register", "paddler_action", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve":
 		c.handlePaddlers(m)
@@ -2696,6 +2696,7 @@ var asyncForwards = map[string]bool{
 	"list_paddlers":             true,
 	"paddler_files":             true,
 	"paddler_history":           true,
+	"paddler_details":           true,
 	"quick_send_states":         true,
 	"list_artifact_revisions":   true,
 	"get_artifact_revision":     true,

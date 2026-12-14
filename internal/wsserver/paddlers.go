@@ -17,6 +17,7 @@ type Paddlers interface {
 	Files(context.Context, string) (paddler.Files, error)
 	Update(context.Context, string, *string, *string) error
 	History(context.Context, string) ([]paddler.Commit, error)
+	Details(context.Context, string) (paddler.Details, error)
 	Revert(context.Context, string, string) error
 	Promote(context.Context, string) error
 	Resolve(context.Context, string, bool, *string, *string) error
@@ -65,6 +66,13 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		history, err = svc.History(ctx, m.Slug)
 		if err == nil {
 			c.send(withCorr(map[string]any{"t": "paddler_history", "slug": m.Slug, "commits": history}, m.CorrID))
+			return
+		}
+	case "paddler_details":
+		var details paddler.Details
+		details, err = svc.Details(ctx, m.Slug)
+		if err == nil {
+			c.send(withCorr(map[string]any{"t": "paddler_details", "slug": details.Slug, "inbox": details.Inbox, "threads": details.Threads}, m.CorrID))
 			return
 		}
 	case "paddler_revert":
