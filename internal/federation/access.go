@@ -241,6 +241,12 @@ var commandLevels = map[string]Level{
 	// A user message to a paddler: like a prompt, it drives what exists.
 	"quick_send": LevelOperate,
 
+	// Inference (docs/inference.md) needs no level: each shared model's own
+	// shareWith list decides who may use it, so lending a GPU does not also
+	// grant reading transcripts.
+	"list_inference_models": LevelNone,
+	"inference_embed":       LevelNone,
+
 	"paddler_create":           LevelAdmin,
 	"paddler_register":         LevelAdmin,
 	"paddler_action":           LevelAdmin,

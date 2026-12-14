@@ -237,6 +237,13 @@ harnesses: {}
 #     enabled: true            # TANDEM_AUTO_TITLE=off disables
 #     backend: local           # local (bundled ~205 MB model, CPU) | languageModel
 #     refreshAfterPrompts: 0   # >0: every N prompts, suggest a new title if the topic drifted
+#   inference:                 # model endpoints this host serves (docs/inference.md)
+#     embeddings:
+#       - model: embeddinggemma-300m     # fleet-wide ID; callers must ask for exactly this
+#         endpoint: http://localhost:8080/v1/embeddings
+#         apiKey: ""                     # stays on this host
+#         endpointModel: ""              # optional: the name the endpoint expects
+#         shareWith: []                  # host-ID globs, "*", "ancestors"; empty = this host only
 #   voice:
 #     enabled: true
 #     instructions: "Rewrite the assistant response as clear, natural speech..."

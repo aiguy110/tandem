@@ -1,0 +1,109 @@
+package inference
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/config"
+)
+
+// maxEmbeddingResponseBytes fits a full batch of large (3072-dimension)
+// vectors as JSON numbers.
+const maxEmbeddingResponseBytes = 64 << 20
+
+// embedder calls one OpenAI-compatible /v1/embeddings endpoint.
+type embedder struct {
+	provider config.EmbeddingProvider
+	client   *http.Client
+}
+
+func newEmbedder(p config.EmbeddingProvider) *embedder {
+	return &embedder{provider: p, client: &http.Client{Timeout: 2 * time.Minute}}
+}
+
+func (e *embedder) embed(ctx context.Context, texts []string) ([][]float32, error) {
+	model := e.provider.EndpointModel
+	if model == "" {
+		model = e.provider.Model
+	}
+	body, err := json.Marshal(map[string]any{"model": model, "input": texts, "encoding_format": "float"})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.provider.Endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if e.provider.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+e.provider.APIKey)
+	}
+	started := time.Now()
+	resp, err := e.client.Do(req)
+	if err != nil {
+		slog.Warn("embedding endpoint request failed", "model", e.provider.Model, "texts", len(texts), "error", err)
+		return nil, fmt.Errorf("request embeddings: %w", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxEmbeddingResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read embeddings response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		slog.Warn("embedding endpoint returned an error", "model", e.provider.Model, "status", resp.StatusCode, "texts", len(texts))
+		return nil, endpointError(resp.StatusCode, data)
+	}
+	if len(data) > maxEmbeddingResponseBytes {
+		return nil, errors.New("embeddings response is too large")
+	}
+	var response struct {
+		Data []struct {
+			Index     int       `json:"index"`
+			Embedding []float32 `json:"embedding"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, fmt.Errorf("decode embeddings response: %w", err)
+	}
+	if len(response.Data) != len(texts) {
+		return nil, fmt.Errorf("embeddings endpoint returned %d vectors for %d texts", len(response.Data), len(texts))
+	}
+	vectors := make([][]float32, len(texts))
+	for _, d := range response.Data {
+		if d.Index < 0 || d.Index >= len(texts) || vectors[d.Index] != nil {
+			return nil, fmt.Errorf("embeddings endpoint returned invalid index %d", d.Index)
+		}
+		if len(d.Embedding) == 0 {
+			return nil, errors.New("embeddings endpoint returned an empty vector")
+		}
+		vectors[d.Index] = d.Embedding
+	}
+	dims := len(vectors[0])
+	for _, v := range vectors {
+		if len(v) != dims {
+			return nil, errors.New("embeddings endpoint returned vectors of inconsistent size")
+		}
+	}
+	slog.Info("embedded texts", "model", e.provider.Model, "texts", len(texts), "dims", dims, "duration_ms", time.Since(started).Milliseconds())
+	return vectors, nil
+}
+
+func endpointError(status int, body []byte) error {
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &envelope) == nil && strings.TrimSpace(envelope.Error.Message) != "" {
+		return fmt.Errorf("embeddings endpoint returned HTTP %d: %s", status, strings.TrimSpace(envelope.Error.Message))
+	}
+	return fmt.Errorf("embeddings endpoint returned HTTP %d", status)
+}

@@ -870,6 +870,12 @@ func (s *Service) isAncestor(origin string) bool {
 	return false
 }
 
+// IsAncestor reports whether hostID (a stable node ID) is above this daemon
+// in the federation tree.
+func (s *Service) IsAncestor(hostID string) bool {
+	return hostID != "" && s.isAncestor(hostID)
+}
+
 // AccessLevelFor is the level this daemon's own policy grants the host with
 // stable node ID hostID, as authorize would apply it to a command that host
 // sends here. Agent messaging uses it to re-apply the policy where a host's

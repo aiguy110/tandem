@@ -42,6 +42,7 @@ import (
 	"github.com/aiguy110/tandem/internal/hostmetrics"
 	"github.com/aiguy110/tandem/internal/httpserver"
 	"github.com/aiguy110/tandem/internal/inbox"
+	"github.com/aiguy110/tandem/internal/inference"
 	"github.com/aiguy110/tandem/internal/languagemodel"
 	"github.com/aiguy110/tandem/internal/mcpauth"
 	"github.com/aiguy110/tandem/internal/messaging"
@@ -493,6 +494,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return err
 	}
+	inferenceRouter := inference.New(cfg.Inference, federationService)
 	// Agent messaging reads the registry and federation, and the registry
 	// reports back to it (summaries, session close), so the two are joined
 	// here.
@@ -938,7 +940,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slog.Info("ACP fork rebase profile changed", "profile", stored)
 			agentUpdateService.RebaseProfileChanged()
 			return stored, nil
-		}, Federation: federationService, Messaging: messagingService, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Artifacts: artifactService, Dashboards: orchService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
+		}, Federation: federationService, Messaging: messagingService, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Inference: inferenceRouter, Artifacts: artifactService, Dashboards: orchService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	wsHandler.Store(handler)
 	defer handler.Close()
 	// Agents restore in the background so the UI is served immediately; a

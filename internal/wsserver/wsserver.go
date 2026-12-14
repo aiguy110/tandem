@@ -30,6 +30,7 @@ import (
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/historyimport"
+	"github.com/aiguy110/tandem/internal/inference"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/paddler"
@@ -146,6 +147,9 @@ type Options struct {
 	// exists so a parent can fetch a federated agent's audio over the tunnel;
 	// browsers fetch local clips from the authenticated HTTP audio route.
 	RenderMessageAudio func(context.Context, string, int64) (voice.Audio, error)
+	// Inference serves this host's own model endpoints to other federated
+	// hosts (list_inference_models, inference_embed; docs/inference.md).
+	Inference Inference
 	// Asset returns one stored prompt/tool image. It backs the get_asset
 	// command, which exists so a parent can fetch a federated agent's image
 	// over the tunnel; browsers fetch local assets from the HTTP asset route.
@@ -182,6 +186,13 @@ type Federation interface {
 	Hosts() []federation.Host
 	Call(context.Context, string, json.RawMessage) (json.RawMessage, error)
 }
+
+// Inference is the part of inference.Router that answers remote requests.
+type Inference interface {
+	SharedModels(origin string) []inference.Model
+	ServeEmbed(ctx context.Context, origin, model string, texts []string) ([][]float32, error)
+}
+
 type FederationEvents interface {
 	Subscribe(func(string, json.RawMessage)) func()
 }
@@ -581,12 +592,15 @@ type clientMessage struct {
 	// a command it relays; see federation.OriginField.
 	FederationOrigin string `json:"federationOrigin,omitempty"`
 	All              bool   `json:"all"`
-	AssetID          string `json:"assetId"`
-	ArtifactID       string `json:"artifactId"`
-	Revision         string `json:"revision"`
-	MIMEType         string `json:"mimeType"`
-	Version          string `json:"version"`
-	Profile          string `json:"profile,omitempty"`
+	// inference_embed: the model and the texts to embed.
+	Model      string   `json:"model,omitempty"`
+	Texts      []string `json:"texts,omitempty"`
+	AssetID    string   `json:"assetId"`
+	ArtifactID string   `json:"artifactId"`
+	Revision   string   `json:"revision"`
+	MIMEType   string   `json:"mimeType"`
+	Version    string   `json:"version"`
+	Profile    string   `json:"profile,omitempty"`
 	// Origin is the UI origin an MCP OAuth callback should return to.
 	Origin string `json:"origin"`
 
@@ -1199,6 +1213,40 @@ func (c *connection) renderMessageAudio(m clientMessage) {
 		return
 	}
 	reply(map[string]any{"mimeType": audio.MIMEType, "data": base64.StdEncoding.EncodeToString(audio.Data)})
+}
+
+// handleInference answers another host's (or the local user's) inference
+// request from this host's own model endpoints.
+func (c *connection) handleInference(m clientMessage) {
+	replyType := map[string]string{"list_inference_models": "inference_models", "inference_embed": "inference_embeddings"}[m.T]
+	reply := func(extra map[string]any) {
+		envelope := map[string]any{"t": replyType}
+		for k, v := range extra {
+			envelope[k] = v
+		}
+		c.send(withCorr(envelope, m.CorrID))
+	}
+	svc := c.server.opts.Inference
+	if svc == nil {
+		reply(map[string]any{"error": "inference is unavailable on this host"})
+		return
+	}
+	if m.T == "list_inference_models" {
+		reply(map[string]any{"models": svc.SharedModels(m.FederationOrigin)})
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	vectors, err := svc.ServeEmbed(ctx, m.FederationOrigin, m.Model, m.Texts)
+	if err != nil {
+		reply(map[string]any{"model": m.Model, "error": err.Error()})
+		return
+	}
+	encoded := make([]string, len(vectors))
+	for i, v := range vectors {
+		encoded[i] = inference.EncodeVector(v)
+	}
+	reply(map[string]any{"model": m.Model, "vectors": encoded})
 }
 
 // handleArtifacts serves the artifacts gallery (the latest revision of every
@@ -2251,6 +2299,10 @@ func (c *connection) handle(m clientMessage) {
 		// connection, so rendering inline stalls its snapshots and playback
 		// commands until they time out.
 		go c.renderMessageAudio(m)
+	case "list_inference_models", "inference_embed":
+		// Embedding waits on a model endpoint; keep it off the read loop for
+		// the same reason as audio rendering.
+		go c.handleInference(m)
 	case "get_asset":
 		c.getAsset(m)
 	case "has_upload_directory", "save_upload", "put_asset":

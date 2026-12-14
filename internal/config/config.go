@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -170,6 +171,7 @@ type Config struct {
 	LanguageModel    LanguageModelConfig `json:"languageModel"`
 	Voice            VoiceConfig         `json:"voice"`
 	AutoTitle        AutoTitleConfig     `json:"autoTitle"`
+	Inference        InferenceConfig     `json:"inference"`
 	// FederationAccess is the host-to-host access policy for commands this
 	// daemon executes for other federated hosts; see docs/federation.md.
 	FederationAccess []FederationAccessRule `json:"federationAccess,omitempty"`
@@ -307,6 +309,59 @@ type Settings struct {
 	Voice         VoiceSettings         `yaml:"voice,omitempty"`
 	AutoTitle     AutoTitleSettings     `yaml:"autoTitle,omitempty"`
 	Federation    FederationSettings    `yaml:"federation,omitempty"`
+	Inference     InferenceSettings     `yaml:"inference,omitempty"`
+}
+
+// InferenceSettings is the `settings.inference` block: model endpoints this
+// host serves, optionally shared with other federated hosts
+// (docs/inference.md).
+type InferenceSettings struct {
+	Embeddings []EmbeddingProvider `yaml:"embeddings,omitempty"`
+}
+
+// EmbeddingProvider is one OpenAI-compatible embeddings endpoint. Model is the
+// fleet-wide model ID callers ask for; EndpointModel, when set, is the name
+// sent to the endpoint instead. ShareWith lists the hosts (host-ID globs, "*",
+// or "ancestors") that may use it over federation; empty keeps it local.
+type EmbeddingProvider struct {
+	Model         string   `yaml:"model" json:"model"`
+	Endpoint      string   `yaml:"endpoint" json:"endpoint"`
+	APIKey        string   `yaml:"apiKey,omitempty" json:"apiKey,omitempty"`
+	EndpointModel string   `yaml:"endpointModel,omitempty" json:"endpointModel,omitempty"`
+	ShareWith     []string `yaml:"shareWith,omitempty" json:"shareWith,omitempty"`
+}
+
+// InferenceConfig is the resolved inference block.
+type InferenceConfig struct {
+	Embeddings []EmbeddingProvider `json:"embeddings,omitempty"`
+}
+
+func resolveInference(s InferenceSettings) (InferenceConfig, error) {
+	seen := map[string]bool{}
+	out := InferenceConfig{}
+	for i, p := range s.Embeddings {
+		p.Model, p.Endpoint, p.EndpointModel = strings.TrimSpace(p.Model), strings.TrimSpace(p.Endpoint), strings.TrimSpace(p.EndpointModel)
+		if p.Model == "" {
+			return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: model is required", i)
+		}
+		if seen[p.Model] {
+			return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: model %q is declared twice", i, p.Model)
+		}
+		seen[p.Model] = true
+		if u, err := url.Parse(p.Endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: endpoint must be an absolute HTTP(S) URL: %q", i, p.Endpoint)
+		}
+		for _, pattern := range p.ShareWith {
+			if pattern == "ancestors" || pattern == "*" {
+				continue
+			}
+			if _, err := path.Match(pattern, ""); err != nil || strings.TrimSpace(pattern) == "" {
+				return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: invalid shareWith pattern %q", i, pattern)
+			}
+		}
+		out.Embeddings = append(out.Embeddings, p)
+	}
+	return out, nil
 }
 
 // CurrentConfigVersion is written by the current setup wizard. The initial
@@ -745,6 +800,11 @@ func LoadWithOptions(o Options) (Config, error) {
 		return Config{}, err
 	}
 
+	inference, err := resolveInference(settings.Inference)
+	if err != nil {
+		return Config{}, err
+	}
+
 	acpAgents := make(map[string]Launch)
 	resume := make(map[string]ResumeLaunch)
 	for id, agent := range cat.agents {
@@ -772,6 +832,7 @@ func LoadWithOptions(o Options) (Config, error) {
 		LanguageModel:        resolveLanguageModel(env, settings.LanguageModel, settings.Voice),
 		Voice:                resolveVoice(env, settings.Voice),
 		AutoTitle:            resolveAutoTitle(env, settings.AutoTitle),
+		Inference:            inference,
 		FederationAccess:     settings.Federation.Access,
 		FederationChildren:   settings.Federation.Children,
 		FederationJoinToken:  strings.TrimSpace(value(env, "TANDEM_JOIN_TOKEN", settings.Federation.JoinToken)),

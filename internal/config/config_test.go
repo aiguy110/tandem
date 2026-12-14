@@ -675,3 +675,21 @@ func TestSaveACPForkRebaseProfilePreservesOtherSettings(t *testing.T) {
 		t.Fatalf("env override=%q", got)
 	}
 }
+
+func TestResolveInferenceRejectsAmbiguousProviders(t *testing.T) {
+	good := EmbeddingProvider{Model: "gemma", Endpoint: "http://gpu:8080/v1/embeddings", ShareWith: []string{"ancestors", "laptop-*"}}
+	if got, err := resolveInference(InferenceSettings{Embeddings: []EmbeddingProvider{good}}); err != nil || len(got.Embeddings) != 1 {
+		t.Fatalf("resolveInference(valid) = %v, %v", got, err)
+	}
+	for name, p := range map[string][]EmbeddingProvider{
+		"duplicate model":  {good, good},
+		"missing model":    {{Endpoint: good.Endpoint}},
+		"relative URL":     {{Model: "gemma", Endpoint: "gpu:8080/v1/embeddings"}},
+		"bad share glob":   {{Model: "gemma", Endpoint: good.Endpoint, ShareWith: []string{"laptop-["}}},
+		"blank share glob": {{Model: "gemma", Endpoint: good.Endpoint, ShareWith: []string{" "}}},
+	} {
+		if _, err := resolveInference(InferenceSettings{Embeddings: p}); err == nil {
+			t.Errorf("%s: resolveInference accepted %+v", name, p)
+		}
+	}
+}
