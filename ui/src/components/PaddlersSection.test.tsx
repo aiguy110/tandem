@@ -32,7 +32,7 @@ it('opens a dashboard only for a local paddler with a pin', () => {
     paddlers: [{ ...pinned, name: 'Remote Release' }], available: [], proposals: [],
   });
   history.replaceState(null, '', '/');
-  render(<PaddlersSection />);
+  render(<><PaddlersSection hostId={LOCAL_HOST_ID} /><PaddlersSection hostId={owner} /></>);
 
   fireEvent.click(screen.getByRole('button', { name: 'Actions for Remote Release' }));
   expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
@@ -69,33 +69,25 @@ it('lists paddlers and available homes, routes actions to their owner, and shows
     available: [available],
     proposals: [{ id: 'proposal-1', proposerName: 'Planner', proposerSessionId: 'plan', promote: false, slug: 'plan', home: '', paddlerMd: '', memoryMd: '', createdAt: paddler.createdAt }],
   });
-  render(<PaddlersSection />);
+  render(<><PaddlersSection hostId={LOCAL_HOST_ID} /><PaddlersSection hostId={owner} /></>);
   const list = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'list_paddlers');
   expect(list).toEqual({ t: 'list_paddlers', hostId: owner, corrId: expect.any(String) });
-  act(() => __testApplyServerMsg({ t: 'paddlers', corrId: list?.corrId, paddlers: [{
-    ...paddler, inboxPending: 3, inboxFailed: 1,
-    links: [
-      { peer: { host: owner, agent: 'paddler:triage', name: 'Triage' }, paused: true },
-      { peer: { host: owner, agent: 'shipping', name: 'Shipping' }, outgoing: true },
-    ],
-  }], available: [], proposals: [] }));
-  const section = within(screen.getByRole('region', { name: 'Paddlers' }));
-  expect(section.getByText('Local Release')).toBeTruthy();
+  expect(screen.getAllByRole('region', { name: 'Paddlers' })).toHaveLength(1);
+  act(() => __testApplyServerMsg({ t: 'paddlers', corrId: list?.corrId, paddlers: [{ ...paddler, inboxPending: 3, inboxFailed: 1 }], available: [], proposals: [] }));
+  const [localRegion, remoteRegion] = screen.getAllByRole('region', { name: 'Paddlers' });
+  const local = within(localRegion);
+  const section = within(remoteRegion);
+  expect(local.getByText('Local Release')).toBeTruthy();
+  expect(local.queryByText('Release Captain')).toBeNull();
+  expect(local.getByText('1 proposal')).toBeTruthy();
+  expect(local.getByText('Available')).toBeTruthy();
+  expect(local.getByText('Issue Triage')).toBeTruthy();
   expect(section.getByText('Release Captain')).toBeTruthy();
-  expect(section.getAllByText('active')).toHaveLength(2);
-  expect(section.getAllByText('2 links')).toHaveLength(2);
-  const links = section.getByLabelText('Messaging links for Release Captain');
-  expect(links.closest('details')?.querySelector('summary')?.textContent).toBe('2 links');
-  expect(within(links).getByText('Can receive from @Triage (Builder) · paused')).toBeTruthy();
-  expect(within(links).getByText('Can message @Shipping (Builder)')).toBeTruthy();
-  expect(section.getAllByText('512 B/12 KB')).toHaveLength(2);
+  expect(section.getByRole('img', { name: 'active' })).toBeTruthy();
   expect(section.getByText('3 queued')).toBeTruthy();
   expect(section.getByText('1 failed')).toBeTruthy();
-  expect(section.getByText('1 proposal')).toBeTruthy();
-  expect(section.getByText('Available')).toBeTruthy();
-  expect(section.getByText('Issue Triage')).toBeTruthy();
-  fireEvent.click(section.getByRole('button', { name: 'Release work' }));
-  expect(focus).toHaveBeenCalledWith(primaryId);
+  expect(section.queryByText('1 proposal')).toBeNull();
+  expect(document.querySelector('.session-host-badge')).toBeNull();
 
   fireEvent.click(section.getByRole('button', { name: 'Actions for Release Captain' }));
   fireEvent.click(section.getByRole('menuitem', { name: 'Pause' }));
@@ -104,23 +96,26 @@ it('lists paddlers and available homes, routes actions to their owner, and shows
   act(() => __testApplyServerMsg({ t: 'ack', corrId: pause.corrId, ok: false, error: 'Paddler is busy' }));
   expect(await section.findByText('Paddler is busy')).toBeTruthy();
 
-  fireEvent.click(section.getByRole('button', { name: 'Register' }));
+  fireEvent.click(local.getByRole('button', { name: 'Register' }));
   const register = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'paddler_register' }>;
   expect(register).toEqual({ t: 'paddler_register', home: available.home, corrId: expect.any(String) });
   await act(async () => {
     __testApplyServerMsg({ t: 'ack', corrId: register.corrId, ok: true });
     __testApplyServerMsg({ t: 'paddlers', paddlers: [{ ...paddler, name: 'Local Release' }, { ...paddler, ...available }], available: [], proposals: [] });
   });
-  expect(section.queryByRole('button', { name: 'Register' })).toBeNull();
-  expect(section.getByText('Issue Triage')).toBeTruthy();
+  expect(local.queryByRole('button', { name: 'Register' })).toBeNull();
+  expect(local.getByText('Issue Triage')).toBeTruthy();
   expect(section.getByText('Release Captain')).toBeTruthy();
 
   sent.mockClear();
   fireEvent.click(section.getByRole('button', { name: 'Refresh paddlers' }));
   expect(sent.mock.calls.map(([message]) => message)).toEqual([
-    { t: 'list_paddlers', corrId: expect.any(String) },
     { t: 'list_paddlers', hostId: owner, corrId: expect.any(String) },
   ]);
+
+  fireEvent.click(section.getByRole('button', { name: 'New paddler' }));
+  expect(useStore.getState().modal).toBe('paddler-new');
+  expect(useStore.getState().paddlerTarget).toEqual({ hostId: owner });
   act(() => {
     for (const [request] of sent.mock.calls) {
       if (request.t === 'list_paddlers') __testApplyServerMsg({ t: 'paddlers', corrId: request.corrId, paddlers: [], available: [], proposals: [] });

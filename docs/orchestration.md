@@ -230,9 +230,11 @@ propose; only humans approve.
 4. **Declared in a repo.** `<repo>/.tandem/paddlers/<slug>/paddler.md` is discovered and
    shown as "available", but stays inactive until the user registers it.
 
-The **Paddlers panel** is a rail section separate from sessions. Its roster shows each
-paddler's status, primary session, last activity, inbox depth, armed intents, timers, and
-links. Actions:
+The **Paddlers panel** is a section under each host's header in the sessions rail (under
+the rail head when the rail does not group by host). Each row is one line: a status dot,
+the name, and the inbox depth, with the actions below in a ⋯ menu. Clicking a row opens
+the paddler's details: facts, sessions and threads, recent inbox items with one-line
+summaries, messaging links, and the non-destructive actions. Actions:
 
 - **Pause / resume.** While paused, wakes are suppressed, the inbox keeps collecting, and
   timers hold.

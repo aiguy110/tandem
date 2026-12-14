@@ -929,6 +929,35 @@ export interface PaddlerCommit {
   at: string;
 }
 
+// One recent paddler inbox item (paddler_details). Times are RFC3339.
+export interface PaddlerInboxEntry {
+  id: string;
+  kind: string;
+  state: 'pending' | 'done' | 'failed' | 'discarded';
+  claimed?: boolean;
+  attempts?: number;
+  lane: string;
+  summary: string;
+  createdAt: string;
+  // A pending item waiting out a retry delay.
+  retryAt?: string;
+  finishedAt?: string;
+}
+
+// A conversation thread a paddler session holds (paddler_details).
+export interface PaddlerThread {
+  thread: string;
+  sessionId: string;
+  live?: boolean;
+  createdAt: string;
+  lastActiveAt: string;
+}
+
+export interface PaddlerDetails {
+  inbox: PaddlerInboxEntry[];
+  threads: PaddlerThread[];
+}
+
 export interface PaddlerCreateInput {
   slug: string;
   name: string;
@@ -1130,6 +1159,7 @@ export type ClientMsg =
   | { t: 'paddler_files'; slug: string; hostId?: string; corrId?: string }
   | { t: 'paddler_update'; slug: string; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   | { t: 'paddler_history'; slug: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_details'; slug: string; hostId?: string; corrId?: string }
   | { t: 'paddler_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
   | { t: 'paddler_promote'; sessionId: string; hostId?: string; corrId?: string }
   | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
@@ -1281,6 +1311,7 @@ export type ServerMsg =
   | { t: 'quick_send_states'; corrId?: string; hostId?: string; states?: Record<string, string> }
   | { t: 'paddler_files'; corrId: string; hostId?: string; slug: string; paddlerMd: string; memoryMd: string }
   | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
+  | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[] }
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
   | { t: 'dashboard_read_result'; corrId: string; result?: unknown; error?: string }
   | { t: 'dashboard_changed'; hostId?: string }

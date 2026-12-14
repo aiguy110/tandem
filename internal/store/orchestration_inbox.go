@@ -199,6 +199,41 @@ SELECT slug, 0, failed FROM orchestration_inbox_failures`)
 	return counts, rows.Err()
 }
 
+// PaddlerInboxEntry is one inbox item as the user sees it in a paddler's
+// details: still queued, or finished and not yet pruned.
+type PaddlerInboxEntry struct {
+	PaddlerInboxItem
+	State   string
+	Claimed bool
+	// CreatedAt is when the event was admitted; ReadyAt when the item may
+	// next be tried (later than CreatedAt after a retry).
+	CreatedAt, ReadyAt, FinishedAt int64
+}
+
+// PaddlerInboxEntries lists a paddler's most recent inbox items, newest
+// first, at most limit of them.
+func (s *Store) PaddlerInboxEntries(ctx context.Context, slug string, limit int) ([]PaddlerInboxEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT i.eventId, i.slug, i.kind, COALESCE(e.payload, ''), i.attempts,
+	CASE WHEN i.lane = '' THEN 'event:' || i.eventId ELSE i.lane END, i.state, i.claimed,
+	COALESCE(e.createdAt, i.readyAt), i.readyAt, COALESCE(i.finishedAt, 0)
+FROM orchestration_paddler_inbox AS i
+LEFT JOIN orchestration_events AS e ON e.kind = i.kind AND e.id = i.eventId
+WHERE i.slug = ? ORDER BY i.seq DESC LIMIT ?`, slug, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PaddlerInboxEntry
+	for rows.Next() {
+		var e PaddlerInboxEntry
+		if err := rows.Scan(&e.ID, &e.Slug, &e.Kind, &e.Payload, &e.Attempts, &e.Lane, &e.State, &e.Claimed, &e.CreatedAt, &e.ReadyAt, &e.FinishedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // PaddlerInboxClaim is one attempt against a pending item. A discard keeps
 // the claim slot until its worker returns, even across re-registration.
 type PaddlerInboxClaim struct {

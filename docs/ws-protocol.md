@@ -318,6 +318,7 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 | `paddler_files` | `slug` | `{t:'paddler_files', slug, paddlerMd, memoryMd}` |
 | `paddler_update` | `slug`, `paddlerMd?`, `memoryMd?` | Ack |
 | `paddler_history` | `slug` | `{t:'paddler_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |
+| `paddler_details` | `slug` | `{t:'paddler_details', slug, inbox:[{id, kind, state, claimed?, attempts?, lane, summary, createdAt, retryAt?, finishedAt?}], threads:[{thread, sessionId, live?, createdAt, lastActiveAt}]}`: the 50 newest inbox items (`state` is `pending`, `done`, `failed`, or `discarded`; finished items are pruned after a while) and the 50 most recently active threads. Unknown or archived slug: error ack |
 | `paddler_revert` | `slug`, `sha` | Ack |
 | `paddler_promote` | `sessionId` | Ack after prompting the session to draft a proposal |
 | `paddler_proposal_resolve` | `id`, `approve`, `paddlerMd?`, `memoryMd?` | Ack |

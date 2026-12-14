@@ -240,6 +240,64 @@ func inboxPrompt(item store.PaddlerInboxItem) (string, []string, error) {
 	return b.String(), chain, nil
 }
 
+// InboxItemSummary is a one-line description of a paddler inbox item for
+// the user's view of the inbox; an unreadable payload yields just its kind.
+func InboxItemSummary(slug, kind, payload string) string {
+	const n = 160
+	switch kind {
+	case InboxTriggerFired, InboxIntentFired:
+		var f Fired
+		if json.Unmarshal([]byte(payload), &f) != nil {
+			break
+		}
+		if kind == InboxTriggerFired {
+			return clip(fmt.Sprintf("trigger %s matched %d event(s)", quote(f.Name), f.Total), n)
+		}
+		return clip("intent "+quote(f.Name)+" matched", n)
+	case KindTimerFired, KindScriptReported:
+		var ev Event
+		if json.Unmarshal([]byte(payload), &ev) != nil {
+			break
+		}
+		if kind == KindScriptReported {
+			return ev.summary(slug)
+		}
+		if name, ok := strings.CutPrefix(ev.Fields["timerId"], schedulePrefix); ok {
+			return clip("schedule "+quote(name)+": "+oneLine(ev.Text), n)
+		}
+		return clip("timer: "+oneLine(ev.Text), n)
+	case store.QuickSendKind:
+		var p quickSendPayload
+		if json.Unmarshal([]byte(payload), &p) != nil {
+			break
+		}
+		out := "quick send: " + oneLine(p.Text)
+		if len(p.Attachments) > 0 {
+			out += fmt.Sprintf(" (+%d file(s))", len(p.Attachments))
+		}
+		return clip(out, n)
+	case KindMessageReceived:
+		// A messaging envelope (internal/messaging), decoded loosely here.
+		var env struct {
+			Kind string `json:"kind"`
+			From struct {
+				Agent string `json:"agent"`
+				Name  string `json:"name"`
+			} `json:"from"`
+			Body string `json:"body"`
+		}
+		if json.Unmarshal([]byte(payload), &env) != nil {
+			break
+		}
+		from := env.From.Name
+		if from == "" {
+			from = env.From.Agent
+		}
+		return clip(env.Kind+" from "+from+": "+oneLine(env.Body), n)
+	}
+	return kind
+}
+
 // intentNote is the injected note text for an intent match.
 func intentNote(description, summary string) string {
 	return clip("Standing intent "+quote(oneLine(description))+" matched: "+summary, maxNoteLen)

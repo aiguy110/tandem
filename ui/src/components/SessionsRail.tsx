@@ -87,6 +87,9 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
     : [{ hostId: 'all', label: '', local: true, link: null, ids: rootIds }]
   ).map((group) => ({ ...group, ids: dockOrder(group.ids, groupOf, hostOf) }));
   const blockOf = (id: string, ids: string[]) => dockedBlock(id, ids, groupOf, hostOf);
+  // Paddlers sit under their host's header; without host grouping (or before
+  // the local host has a group) the local list sits under the rail head.
+  const localGroupShown = federationGrouping && displayedGroups.some((group) => group.local);
   // The rail shows each group docked from the moment it forms; persist that
   // order so unlinking later leaves the members where they are. Only the local
   // daemon's order is ours to write: a remote host's order arrives in its own
@@ -488,7 +491,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
           Sessions <span className="count">{rootIds.length}</span>
         </span>
       </div>
-      <PaddlersSection />
+      {!localGroupShown && <PaddlersSection hostId={LOCAL_HOST_ID} />}
       {pendingSpawns.length > 0 && (
         <section className="session-host-group pending-spawns" aria-label="Starting sessions">
           {pendingSpawns.map((p) => (
@@ -524,6 +527,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
                   onMetrics={() => openHostMetrics(group.hostId)}
                 />
               )}
+              {federationGrouping && !collapsedHosts.has(group.hostId) && <PaddlersSection hostId={group.local ? LOCAL_HOST_ID : group.hostId} />}
               {!(federationGrouping && collapsedHosts.has(group.hostId)) && group.ids.map((id) => {
                 const node = nodes.get(id);
                 if (!node) return null;

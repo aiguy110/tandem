@@ -364,6 +364,25 @@ func (s *Store) AddPaddlerThread(slug, thread, sessionID string) (bool, error) {
 	return affected(res, err)
 }
 
+// PaddlerThreads lists a paddler's thread mappings, most recently active
+// first, at most limit of them.
+func (s *Store) PaddlerThreads(slug string, limit int) ([]PaddlerThread, error) {
+	rows, err := s.db.Query(`SELECT `+paddlerThreadColumns+` FROM paddler_threads WHERE slug = ? ORDER BY lastActiveAt DESC, thread LIMIT ?`, slug, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PaddlerThread
+	for rows.Next() {
+		t, err := scanPaddlerThread(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
+}
+
 // PaddlerThreadSessions lists the sessions holding a paddler's threads with
 // when each was last active (its most recently active thread), newest first.
 func (s *Store) PaddlerThreadSessions(slug string) ([]PaddlerThread, error) {

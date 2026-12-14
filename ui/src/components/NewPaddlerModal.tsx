@@ -24,7 +24,11 @@ export function NewPaddlerModal() {
   const refreshHostDirs = useStore((s) => s.refreshHostDirs);
   const refreshProfiles = useStore((s) => s.refreshProfiles);
   const createPaddler = useStore((s) => s.createPaddler);
-  const [hostId, setHostId] = useState(LOCAL_HOST_ID);
+  // Opened from a host's paddler list: start on that host when it can take one.
+  const [hostId, setHostId] = useState(() => {
+    const target = useStore.getState().paddlerTarget?.hostId;
+    return target && controllableHosts(useStore.getState().hosts).some((host) => host.id === target) ? target : LOCAL_HOST_ID;
+  });
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
   const [card, setCard] = useState('');

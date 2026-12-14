@@ -28,7 +28,8 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   stable agent id, worktree, or branch. Always visible.
 - **Linked sessions.** Top-level sessions joined by direct session-to-session messaging links
   (either direction, transitively) form a group; subagents never count and stay under their
-  parent. Paddler links appear on the paddler's card and never dock its sessions. A group's
+  parent. Paddler links appear in the paddler's details (click its row in the host's
+  Paddlers list) and never dock its sessions. A group's
   members on one host dock into one tinted card at the highest member's position, joined by a
   gutter line in the group's color through their status dots; the docking is persisted to the
   local daemon's order (remote hosts' order is theirs, so their groups dock at render time

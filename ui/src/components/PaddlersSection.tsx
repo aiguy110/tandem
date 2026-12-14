@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { allPaddlerProposals, isLocalHost, useStore } from '../store';
 import type { AvailablePaddler, PaddlerAction, PaddlerView } from '../wire';
-import { addressHostLabel, addressLabel, readableHosts } from '../messaging';
-import { formatBytes, hostLabel, railSession, relativeTime } from '../paddlers';
+import { readableHosts } from '../messaging';
 import { openDashboard } from '../artifacts';
 
 const COLLAPSED_KEY = 'tandem.paddlersCollapsed';
@@ -23,45 +22,36 @@ const CONFIRM: Partial<Record<PaddlerAction, { label: string; text: (paddler: Pa
   },
 };
 
-function readCollapsed(): boolean {
-  try { return localStorage.getItem(COLLAPSED_KEY) === '1'; } catch { return false; }
+function collapsedKey(hostId: string): string {
+  return isLocalHost(hostId) ? COLLAPSED_KEY : `${COLLAPSED_KEY}:${hostId}`;
 }
 
-// Standing paddlers on every reachable host, at the top of the sessions rail.
-export function PaddlersSection() {
-  const byHost = useStore((s) => s.paddlersByHost);
-  const hosts = useStore((s) => s.hosts);
+function readCollapsed(hostId: string): boolean {
+  try { return localStorage.getItem(collapsedKey(hostId)) === '1'; } catch { return false; }
+}
+
+// One host's standing paddlers, under that host's header in the sessions rail.
+// A remote host's list appears once it has anything to show.
+export function PaddlersSection({ hostId }: { hostId: string }) {
+  const list = useStore((s) => s.paddlersByHost[hostId]);
+  const readable = useStore((s) => isLocalHost(hostId) || readableHosts(s.hosts).some((host) => host.id === hostId));
   const conn = useStore((s) => s.conn);
   const refresh = useStore((s) => s.refreshPaddlers);
-  const setModal = useStore((s) => s.setModal);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
-  const proposals = useStore(allPaddlerProposals);
-  const [collapsed, setCollapsed] = useState(readCollapsed);
-  const remoteHostIds = readableHosts(hosts).filter((host) => !isLocalHost(host.id)).map((host) => host.id);
-  const remoteKey = remoteHostIds.join('\n');
+  const [collapsed, setCollapsed] = useState(() => readCollapsed(hostId));
+  const remote = isLocalHost(hostId) ? undefined : hostId;
 
   // The local list arrives on connect and with each local broadcast; remote
   // hosts only answer when asked.
   useEffect(() => {
-    if (conn !== 'connected' || !remoteKey) return;
-    for (const hostId of remoteKey.split('\n')) refresh(hostId);
-  }, [conn, remoteKey, refresh]);
+    if (conn === 'connected' && remote && readable) refresh(remote);
+  }, [conn, remote, readable, refresh]);
 
   const toggle = () => setCollapsed((prev) => {
     const next = !prev;
-    try { localStorage.setItem(COLLAPSED_KEY, next ? '1' : '0'); } catch { /* storage unavailable */ }
+    try { localStorage.setItem(collapsedKey(hostId), next ? '1' : '0'); } catch { /* storage unavailable */ }
     return next;
   });
-  const refreshAll = () => {
-    refresh();
-    for (const hostId of remoteHostIds) refresh(hostId);
-  };
-
-  const hostIds = Object.keys(byHost).sort((a, b) => (isLocalHost(a) ? -1 : isLocalHost(b) ? 1 : a.localeCompare(b)));
-  const multiHost = hostIds.some((hostId) => !isLocalHost(hostId));
-  const paddlers = hostIds.flatMap((hostId) => byHost[hostId].paddlers.filter((paddler) => paddler.status !== 'archived').map((paddler) => ({ hostId, paddler })));
-  const available = hostIds.flatMap((hostId) => byHost[hostId].available.map((entry) => ({ hostId, entry })));
-  const errors = hostIds.flatMap((hostId) => (byHost[hostId].error ? [{ hostId, error: byHost[hostId].error! }] : []));
 
   return <section className="paddlers-section" aria-label="Paddlers">
     <div className="paddlers-head">
@@ -77,25 +67,22 @@ export function PaddlersSection() {
       >
         {proposals.length} {proposals.length === 1 ? 'proposal' : 'proposals'}
       </button>}
-      <button type="button" className="paddlers-icon" title="Refresh paddlers" aria-label="Refresh paddlers" onClick={refreshAll}>↻</button>
-      <button type="button" className="paddlers-icon" title="New paddler…" aria-label="New paddler" onClick={() => setModal('paddler-new')}>+</button>
+      <button type="button" className="paddlers-icon" title="Refresh paddlers" aria-label="Refresh paddlers" onClick={() => refresh(remote)}>↻</button>
+      <button type="button" className="paddlers-icon" title="New paddler…" aria-label="New paddler" onClick={() => openPaddlerModal('paddler-new', { hostId })}>+</button>
     </div>
     {!collapsed && <div className="paddlers-body">
       {paddlers.length === 0 && available.length === 0 && <div className="paddlers-empty">No standing paddlers.</div>}
-      {paddlers.map(({ hostId, paddler }) => <PaddlerRow key={`${hostId}/${paddler.slug}`} hostId={hostId} paddler={paddler} showHost={multiHost} />)}
+      {paddlers.map((paddler) => <PaddlerRow key={paddler.slug} hostId={hostId} paddler={paddler} />)}
       {available.length > 0 && <div className="paddlers-available">
         <div className="paddlers-subhead">Available</div>
-        {available.map(({ hostId, entry }) => <AvailableRow key={`${hostId}/${entry.home}`} hostId={hostId} entry={entry} showHost={multiHost} />)}
+        {available.map((entry) => <AvailableRow key={entry.home} hostId={hostId} entry={entry} />)}
       </div>}
-      {errors.map(({ hostId, error }) => <div key={hostId} className="paddlers-error">{multiHost ? `${hostLabel(hosts, hostId)}: ` : ''}{error}</div>)}
+      {list?.error && <div className="paddlers-error">{list.error}</div>}
     </div>}
   </section>;
 }
 
-function PaddlerRow({ hostId, paddler, showHost }: { hostId: string; paddler: PaddlerView; showHost: boolean }) {
-  const hosts = useStore((s) => s.hosts);
-  const primary = useStore((s) => railSession(s.sessions, hostId, paddler.primarySessionId));
-  const focus = useStore((s) => s.focus);
+function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView }) {
   const act = useStore((s) => s.actOnPaddler);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const openOrchestration = useStore((s) => s.openOrchestration);
@@ -104,7 +91,6 @@ function PaddlerRow({ hostId, paddler, showHost }: { hostId: string; paddler: Pa
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const remote = isLocalHost(hostId) ? undefined : hostId;
-  const overLimit = paddler.memoryLimit > 0 && paddler.memoryBytes > paddler.memoryLimit;
 
   useEffect(() => {
     if (!menu) return;
@@ -141,9 +127,17 @@ function PaddlerRow({ hostId, paddler, showHost }: { hostId: string; paddler: Pa
 
   return <div className={`paddler-row status-${paddler.status}`}>
     <div className="paddler-line">
-      <span className="paddler-name" title={paddler.card || paddler.ref}>{paddler.name}</span>
-      <span className={`paddler-status paddler-status-${paddler.status}`}>{paddler.status}</span>
-      {showHost && <span className="session-host-badge">{hostLabel(hosts, hostId)}</span>}
+      <button
+        type="button"
+        className="paddler-open"
+        title={paddler.card || paddler.ref}
+        onClick={() => openPaddlerModal('paddler-details', { hostId, slug: paddler.slug })}
+      >
+        <span className={`paddler-dot paddler-dot-${paddler.status}`} role="img" aria-label={paddler.status} />
+        <span className="paddler-name">{paddler.name}</span>
+        {!!paddler.inboxPending && <span className="paddler-badge" title="Inbox messages not yet processed">{paddler.inboxPending} queued</span>}
+        {!!paddler.inboxFailed && <span className="paddler-badge paddler-over" title="Inbox messages that could not be processed">{paddler.inboxFailed} failed</span>}
+      </button>
       <button
         type="button"
         className="paddler-menu-btn"
@@ -162,25 +156,6 @@ function PaddlerRow({ hostId, paddler, showHost }: { hostId: string; paddler: Pa
         onPointerDown={(event) => event.stopPropagation()}
       >⋯</button>
     </div>
-    {paddler.card && <div className="paddler-card">{paddler.card}</div>}
-    <div className="paddler-meta">
-      {primary
-        ? <button type="button" className="paddler-primary" title="Focus the primary session" onClick={() => focus(primary.id)}>{primary.name}</button>
-        : <span className="paddler-no-primary">{paddler.primarySessionId ? paddler.primarySessionId : 'no live session'}</span>}
-      <span>{relativeTime(paddler.lastActivity)}</span>
-      {!paddler.links?.length && <span title="Paddler messaging links">{paddler.linkCount} {paddler.linkCount === 1 ? 'link' : 'links'}</span>}
-      {!!paddler.inboxPending && <span title="Inbox messages not yet processed">{paddler.inboxPending} queued</span>}
-      {!!paddler.inboxFailed && <span className="paddler-over" title="Inbox messages that could not be processed">{paddler.inboxFailed} failed</span>}
-      <span className={overLimit ? 'paddler-over' : undefined} title={`MEMORY.md: ${paddler.memoryBytes} of ${paddler.memoryLimit} bytes`}>{formatBytes(paddler.memoryBytes)}/{formatBytes(paddler.memoryLimit)}</span>
-    </div>
-    {!!paddler.links?.length && <details className="paddler-links">
-      <summary>{paddler.linkCount} {paddler.linkCount === 1 ? 'link' : 'links'}</summary>
-      <ul aria-label={`Messaging links for ${paddler.name}`}>
-        {paddler.links.map(({ peer, outgoing, paused }) => <li key={`${peer.host}/${peer.agent}/${!!outgoing}`}>
-          {outgoing ? 'Can message' : 'Can receive from'} {addressLabel(peer)} ({addressHostLabel(hosts, peer)}){paused && ' · paused'}
-        </li>)}
-      </ul>
-    </details>}
     {paddler.error && <div className="paddlers-error">{paddler.error}</div>}
     {busy && <div className="paddler-busy">Working…</div>}
     {confirm && CONFIRM[confirm] && <div className="paddler-confirm" role="alertdialog" aria-label={`${CONFIRM[confirm]!.label} ${paddler.name}`}>
@@ -215,15 +190,13 @@ function PaddlerRow({ hostId, paddler, showHost }: { hostId: string; paddler: Pa
   </div>;
 }
 
-function AvailableRow({ hostId, entry, showHost }: { hostId: string; entry: AvailablePaddler; showHost: boolean }) {
-  const hosts = useStore((s) => s.hosts);
+function AvailableRow({ hostId, entry }: { hostId: string; entry: AvailablePaddler }) {
   const register = useStore((s) => s.registerPaddler);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   return <div className="paddler-row paddler-available">
     <div className="paddler-line">
-      <span className="paddler-name" title={entry.home}>{entry.name || entry.slug}</span>
-      {showHost && <span className="session-host-badge">{hostLabel(hosts, hostId)}</span>}
+      <span className="paddler-name" title={entry.card ? `${entry.card}\n${entry.home}` : entry.home}>{entry.name || entry.slug}</span>
       <button
         type="button"
         className="paddler-register"
@@ -237,8 +210,6 @@ function AvailableRow({ hostId, entry, showHost }: { hostId: string; entry: Avai
         }}
       >{busy ? 'Registering…' : 'Register'}</button>
     </div>
-    {entry.card && <div className="paddler-card">{entry.card}</div>}
-    <div className="paddler-meta"><span className="paddler-home">{entry.home}</span></div>
     {entry.error && <div className="paddlers-error">{entry.error}</div>}
     {error && <div className="paddlers-error">{error}</div>}
   </div>;
