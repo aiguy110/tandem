@@ -459,19 +459,82 @@ func TestLiveClientServicesRoundTripEscapeAndTerminalLifecycle(t *testing.T) {
 
 	outside := filepath.Join(filepath.Dir(workspace), "tandem-escape.txt")
 	_ = os.Remove(outside)
-	stop, err = a.Prompt(context.Background(), []PromptBlock{{Type: "text", Text: "DERISK_ESCAPE"}})
-	if err != nil || stop != "end_turn" {
-		t.Fatalf("escape prompt = %q, %v", stop, err)
+	t.Cleanup(func() { _ = os.Remove(outside) })
+	// escapePrompt runs one DERISK_ESCAPE turn, answering the outside-workspace
+	// approval with optionID ("" expects no approval), and returns the
+	// agent's report of the write.
+	escapePrompt := func(optionID string) string {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			stop, err := a.Prompt(context.Background(), []PromptBlock{{Type: "text", Text: "DERISK_ESCAPE"}})
+			if err == nil && stop != "end_turn" {
+				err = fmt.Errorf("stop reason %q", stop)
+			}
+			done <- err
+		}()
+		if optionID != "" {
+			req := waitEvent(t, a, "permission_request", nil)
+			if title, _ := req["title"].(string); !strings.Contains(title, outside) {
+				t.Fatalf("approval title = %q, want path %s", title, outside)
+			}
+			if err := a.RespondPermission(req["reqId"].(string), optionID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("escape prompt: %v", err)
+		}
+		report := waitEvent(t, a, "message_chunk", func(e map[string]any) bool {
+			text, _ := e["text"].(string)
+			return strings.HasPrefix(text, "ESCAPE_")
+		})
+		if len(a.PendingApprovals()) != 0 {
+			t.Fatalf("approvals left pending: %#v", a.PendingApprovals())
+		}
+		return report["text"].(string)
 	}
-	escape := waitEvent(t, a, "message_chunk", func(e map[string]any) bool {
-		text, _ := e["text"].(string)
-		return strings.Contains(text, "ESCAPE_REJECTED")
-	})
-	if !strings.Contains(escape["text"].(string), "code=-32602") {
-		t.Fatalf("escape response = %q", escape["text"])
+
+	if got := escapePrompt(outsideReject); got != "ESCAPE_REJECTED code=-32602" {
+		t.Fatalf("denied escape response = %q", got)
 	}
 	if _, err := os.Stat(outside); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("escape touched outside file: %v", err)
+		t.Fatalf("denied escape touched outside file: %v", err)
+	}
+	if got := escapePrompt(outsideAllowOnce); got != "ESCAPE_ALLOWED" {
+		t.Fatalf("allowed-once escape response = %q", got)
+	}
+	if body, err := os.ReadFile(outside); err != nil || string(body) != "approved outside write" {
+		t.Fatalf("outside file = %q, %v", body, err)
+	}
+	// Allow-once leaves no standing grant: the next write asks again.
+	if got := escapePrompt(outsideAllowDir); got != "ESCAPE_ALLOWED" {
+		t.Fatalf("directory-grant escape response = %q", got)
+	}
+	// The directory grant covers the next write without asking.
+	if got := escapePrompt(""); got != "ESCAPE_ALLOWED" {
+		t.Fatalf("granted escape response = %q", got)
+	}
+}
+
+func TestOutsideGrants(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "notes")
+	var g OutsideGrants
+	g.allowDir(dir)
+	for path, want := range map[string]bool{
+		dir:                                true,
+		filepath.Join(dir, "a", "b.txt"):   true,
+		filepath.Join(root, "notes2", "x"): false,
+		filepath.Join(root, "x.txt"):       false,
+	} {
+		if got := g.allows(path); got != want {
+			t.Errorf("allows(%s) = %v, want %v", path, got, want)
+		}
+	}
+	g.allowAll()
+	if !g.allows(filepath.Join(root, "x.txt")) {
+		t.Error("allow-all grant does not cover an arbitrary path")
 	}
 }
 
