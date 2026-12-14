@@ -141,6 +141,7 @@ CREATE TABLE IF NOT EXISTS history_entries (
         ts          INTEGER,
         text        TEXT NOT NULL,
         truncated   INTEGER NOT NULL DEFAULT 0,
+        class       TEXT NOT NULL DEFAULT '',
         UNIQUE (historySessionId, externalId),
         FOREIGN KEY (historySessionId) REFERENCES history_sessions(id) ON DELETE CASCADE
       );
@@ -150,15 +151,24 @@ CREATE VIRTUAL TABLE IF NOT EXISTS history_entries_fts USING fts5(
         content_rowid='id',
         tokenize='unicode61'
       );
-CREATE TRIGGER IF NOT EXISTS history_entries_ai AFTER INSERT ON history_entries BEGIN
+-- Only prose is searchable: user and assistant messages, summaries, and
+-- entries an importer left unclassified. Tool calls and output, reasoning,
+-- instructions and metadata stay in history_entries for transcript replay but
+-- are never indexed. The FTS table therefore holds a subset of its content
+-- table, so it must never be rebuilt with the 'rebuild' command.
+CREATE TRIGGER IF NOT EXISTS history_entries_fts_ai AFTER INSERT ON history_entries
+      WHEN new.class IN ('', 'user', 'assistant', 'summary') BEGIN
         INSERT INTO history_entries_fts(rowid, text) VALUES (new.id, new.text);
       END;
-CREATE TRIGGER IF NOT EXISTS history_entries_ad AFTER DELETE ON history_entries BEGIN
+CREATE TRIGGER IF NOT EXISTS history_entries_fts_ad AFTER DELETE ON history_entries
+      WHEN old.class IN ('', 'user', 'assistant', 'summary') BEGIN
         INSERT INTO history_entries_fts(history_entries_fts, rowid, text) VALUES ('delete', old.id, old.text);
       END;
-CREATE TRIGGER IF NOT EXISTS history_entries_au AFTER UPDATE ON history_entries BEGIN
-        INSERT INTO history_entries_fts(history_entries_fts, rowid, text) VALUES ('delete', old.id, old.text);
-        INSERT INTO history_entries_fts(rowid, text) VALUES (new.id, new.text);
+CREATE TRIGGER IF NOT EXISTS history_entries_fts_au AFTER UPDATE ON history_entries BEGIN
+        INSERT INTO history_entries_fts(history_entries_fts, rowid, text)
+          SELECT 'delete', old.id, old.text WHERE old.class IN ('', 'user', 'assistant', 'summary');
+        INSERT INTO history_entries_fts(rowid, text)
+          SELECT new.id, new.text WHERE new.class IN ('', 'user', 'assistant', 'summary');
       END;
 CREATE TABLE IF NOT EXISTS history_import_state (
         agent           TEXT NOT NULL,
@@ -684,6 +694,12 @@ func Open(path string) (*Store, error) {
 		{"ALTER TABLE history_sessions ADD COLUMN importerVersion INTEGER NOT NULL DEFAULT 0", "history_sessions.importerVersion"},
 		{"ALTER TABLE history_sessions ADD COLUMN missingSince INTEGER", "history_sessions.missingSince"},
 		{"ALTER TABLE history_sessions ADD COLUMN parentExternalId TEXT NOT NULL DEFAULT ''", "history_sessions.parentExternalId"},
+		{"ALTER TABLE history_entries ADD COLUMN class TEXT NOT NULL DEFAULT ''", "history_entries.class"},
+		// The schema's class-aware FTS triggers replace these unconditional
+		// ones. Existing rows are unclassified, so the index stays consistent.
+		{`DROP TRIGGER IF EXISTS history_entries_ai;
+DROP TRIGGER IF EXISTS history_entries_ad;
+DROP TRIGGER IF EXISTS history_entries_au;`, "history_entries unconditional FTS triggers"},
 		{"ALTER TABLE automation_jobs ADD COLUMN wakeSuppression TEXT NOT NULL DEFAULT 'until_closed'", "automation_jobs.wakeSuppression"},
 		{"ALTER TABLE message_audio ADD COLUMN durationMs INTEGER NOT NULL DEFAULT 0", "message_audio.durationMs"},
 		{"ALTER TABLE message_audio ADD COLUMN sourceText TEXT NOT NULL DEFAULT ''", "message_audio.sourceText"},

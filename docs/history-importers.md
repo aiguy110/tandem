@@ -113,6 +113,15 @@ Session and entry IDs are opaque vendor IDs. Entry text must be non-empty.
 Timestamps are Unix milliseconds. `sourceKey` identifies the physical source
 for incremental import and need not equal the resumable session ID.
 
+An entry's `role` and `kind` are the vendor's own labels. Its `class` says what
+it holds: `user`, `assistant`, `summary` (a compaction or branch summary),
+`reasoning`, `tool_call`, `tool_result`, `system` (instructions or context the
+harness injected), or `meta` (anything else). Only `user`, `assistant` and
+`summary` entries, and entries with no `class`, are searchable; the rest are
+stored for transcript replay. Classify every entry, and split a message whose
+content mixes prose with tool calls or results into one entry per class, so
+tool output never matches a search. An unknown `class` fails the import.
+
 ### Subagent transcripts
 
 A transcript a subagent wrote is emitted as its own session with `parentId`
@@ -153,7 +162,7 @@ documented for diagnostics:
 ```json
 {"type":"hello","protocolVersion":1,"importer":{"id":"acme","version":1}}
 {"type":"begin_session","mode":"replace","sourceKey":"...","session":{"id":"..."}}
-{"type":"entry","entry":{"id":"...","ordinal":1,"role":"user","kind":"message","text":"..."}}
+{"type":"entry","entry":{"id":"...","ordinal":1,"role":"user","kind":"message","class":"user","text":"..."}}
 {"type":"end_session","sourceKey":"...","checkpoint":{"offset":1234}}
 {"type":"complete","sourceKeys":["..."]}
 ```

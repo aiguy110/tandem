@@ -1,16 +1,27 @@
 import { basename, dirname, join, relative } from "node:path";
-import { defineHistoryImporter, type HistoryEntry, type JSONValue } from "../sdk.ts";
+import { defineHistoryImporter, type HistoryEntry, type HistoryEntryClass, type JSONValue } from "../sdk.ts";
 import {
-  argValue, entry, filenameSessionId, homePath, object, readJSONLines,
+  argValue, entries as normalize, filenameSessionId, homePath, object, readJSONLines,
   readTextFileSafely, sameCheckpoint, sourceCheckpoint, string,
   timestamp, walk,
 } from "./common.ts";
+
+// Only conversation records are prose. Everything else Claude logs (raw API
+// request copies, queue operations, attachments, status records) is metadata.
+function recordClass(type: string, row: Record<string, unknown>, toolResultFile: string | undefined): HistoryEntryClass {
+  if (type === "tool_result" || toolResultFile) return "tool_result";
+  if (type === "summary" || row.isCompactSummary === true) return "summary";
+  if (type === "user") return row.isMeta === true ? "system" : "user";
+  if (type === "assistant") return "assistant";
+  return "meta";
+}
 
 export default defineHistoryImporter({
   id: "claude",
   // 2: subagent transcripts became child sessions; version 1 had indexed
   // them under their parent's ID, replacing the parent's transcript.
-  version: 2,
+  // 3: entries carry a class; tool blocks are split from message prose.
+  version: 3,
   async scan(ctx) {
     const configRoot = argValue(ctx.args, "--root") ??
       process.env.CLAUDE_CONFIG_DIR ?? homePath(".claude");
@@ -63,11 +74,10 @@ export default defineHistoryImporter({
         if (!content && ref && basename(ref) === ref) {
           content = await readTextFileSafely(join(spillRoot, ref));
         }
-        const parsed = entry(
-          id, line, role, type,
+        entries.push(...normalize(
+          id, line, role, type, recordClass(type, row, ref),
           content, row.timestamp ?? message?.timestamp,
-        );
-        if (parsed) entries.push(parsed);
+        ));
       }
       if (!entries.length) continue;
       const times = entries.map((v) => v.timestamp).filter((v): v is number => v !== undefined);
@@ -99,7 +109,7 @@ export default defineHistoryImporter({
         session: {
           id: sessionId ?? filenameSessionId(path),
           cwd,
-          title: entries.find((v) => v.role === "user")?.text.slice(0, 120),
+          title: entries.find((v) => v.class === "user")?.text.slice(0, 120),
           createdAt: times[0], updatedAt: times.at(-1), resumable: true,
           sourceMeta: { path: relative(configRoot, path) },
         },

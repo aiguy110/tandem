@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 )
@@ -57,6 +59,129 @@ func TestReplaceAndSearchHistoryWithMatchExcerpt(t *testing.T) {
 	}
 	if hits, err := s.SearchHistory("frobnicator", 10); err != nil || len(hits) != 0 {
 		t.Fatalf("stale FTS hit=%#v err=%v", hits, err)
+	}
+}
+
+func historySearchIDs(t *testing.T, s *Store, query string) []string {
+	t.Helper()
+	hits, err := s.SearchHistory(query, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, len(hits))
+	for _, hit := range hits {
+		ids = append(ids, hit.ExternalID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func TestHistorySearchIndexesOnlyProseClasses(t *testing.T) {
+	s, _ := openTestStore(t)
+	session := HistorySession{Source: "fixture", Agent: "claude", ExternalID: "s", SourceKey: "k", Resumable: true}
+	var entries []HistoryEntry
+	for i, class := range []string{"", "user", "assistant", "summary", "reasoning", "tool_call", "tool_result", "system", "meta"} {
+		entries = append(entries, HistoryEntry{ExternalID: "e-" + class, Ordinal: int64(i), Class: class, Text: "zirconium " + class})
+	}
+	if err := s.ReplaceHistorySession(session, entries); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := historySearchIDs(t, s, "zirconium"), []string{"e-", "e-assistant", "e-summary", "e-user"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("hits=%v want %v", got, want)
+	}
+	// Replacing the transcript removes the indexed rows without disturbing
+	// the index for the unindexed ones.
+	if err := s.ReplaceHistorySession(session, []HistoryEntry{
+		{ExternalID: "tool", Ordinal: 1, Class: "tool_result", Text: "hafnium output"},
+		{ExternalID: "prose", Ordinal: 2, Class: "user", Text: "hafnium question"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := historySearchIDs(t, s, "zirconium"); len(got) != 0 {
+		t.Fatalf("stale hits=%v", got)
+	}
+	if got := historySearchIDs(t, s, "hafnium"); !reflect.DeepEqual(got, []string{"prose"}) {
+		t.Fatalf("hits=%v", got)
+	}
+	stored, err := s.HistoryEntries("fixture", "claude", "s")
+	if err != nil || len(stored) != 2 || stored[0].Class != "tool_result" {
+		t.Fatalf("tool output must stay stored for replay: %#v err=%v", stored, err)
+	}
+}
+
+func TestHistoryEntryClassMigratesExistingIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`CREATE TABLE history_sessions (
+        id          INTEGER PRIMARY KEY,
+        source      TEXT NOT NULL,
+        agent       TEXT NOT NULL,
+        externalId  TEXT NOT NULL,
+        sessionId     TEXT NOT NULL DEFAULT '',
+        cwd         TEXT NOT NULL DEFAULT '',
+        title       TEXT NOT NULL DEFAULT '',
+        createdAt   INTEGER,
+        updatedAt   INTEGER,
+        indexedAt   INTEGER NOT NULL,
+        resumable   INTEGER NOT NULL DEFAULT 1,
+        sourceKey   TEXT NOT NULL,
+        sourceMeta  TEXT NOT NULL DEFAULT '{}',
+        UNIQUE (source, agent, externalId)
+      );
+CREATE TABLE history_entries (
+        id          INTEGER PRIMARY KEY,
+        historySessionId INTEGER NOT NULL,
+        externalId  TEXT NOT NULL,
+        ordinal     INTEGER NOT NULL,
+        role        TEXT NOT NULL DEFAULT '',
+        kind        TEXT NOT NULL DEFAULT '',
+        ts          INTEGER,
+        text        TEXT NOT NULL,
+        truncated   INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (historySessionId, externalId),
+        FOREIGN KEY (historySessionId) REFERENCES history_sessions(id) ON DELETE CASCADE
+      );
+CREATE VIRTUAL TABLE history_entries_fts USING fts5(text, content='history_entries', content_rowid='id', tokenize='unicode61');
+CREATE TRIGGER history_entries_ai AFTER INSERT ON history_entries BEGIN
+        INSERT INTO history_entries_fts(rowid, text) VALUES (new.id, new.text);
+      END;
+CREATE TRIGGER history_entries_ad AFTER DELETE ON history_entries BEGIN
+        INSERT INTO history_entries_fts(history_entries_fts, rowid, text) VALUES ('delete', old.id, old.text);
+      END;
+CREATE TRIGGER history_entries_au AFTER UPDATE ON history_entries BEGIN
+        INSERT INTO history_entries_fts(history_entries_fts, rowid, text) VALUES ('delete', old.id, old.text);
+        INSERT INTO history_entries_fts(rowid, text) VALUES (new.id, new.text);
+      END;
+INSERT INTO history_sessions (source, agent, externalId, indexedAt, sourceKey) VALUES ('fixture', 'omp', 's', 1, 'k');
+INSERT INTO history_entries (historySessionId, externalId, ordinal, role, text) VALUES (1, 'old', 1, 'toolResult', 'legacy osmium output');`); err != nil {
+		t.Fatal(err)
+	}
+	legacy.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Unclassified rows stay searchable until their importer re-indexes them.
+	if got := historySearchIDs(t, s, "osmium"); !reflect.DeepEqual(got, []string{"old"}) {
+		t.Fatalf("legacy hits=%v", got)
+	}
+	var legacyTriggers int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'
+AND name IN ('history_entries_ai', 'history_entries_ad', 'history_entries_au')`).Scan(&legacyTriggers); err != nil || legacyTriggers != 0 {
+		t.Fatalf("legacy triggers=%d err=%v", legacyTriggers, err)
+	}
+	if err := s.ReplaceHistorySession(HistorySession{Source: "fixture", Agent: "omp", ExternalID: "s", SourceKey: "k", Resumable: true}, []HistoryEntry{
+		{ExternalID: "old", Ordinal: 1, Role: "toolResult", Class: "tool_result", Text: "legacy osmium output"},
+		{ExternalID: "ask", Ordinal: 2, Role: "user", Class: "user", Text: "find the osmium"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := historySearchIDs(t, s, "osmium"); !reflect.DeepEqual(got, []string{"ask"}) {
+		t.Fatalf("re-indexed hits=%v", got)
 	}
 }
 

@@ -140,16 +140,26 @@ func (r *Registry) materializeHistorySubagent(parentID string, item store.Histor
 // historyTranscriptEvents renders indexed history entries as transcript
 // events: user text as user messages, assistant text as agent messages, and
 // tool output as completed tool calls. The index keeps text only, so other
-// records (model changes, custom entries, summaries) are left out.
+// records (tool calls, instructions, summaries, metadata) are left out. An
+// entry its importer left unclassified is classified by its vendor role.
 func historyTranscriptEvents(entries []store.HistoryEntry) []eventlog.Event {
 	out := make([]eventlog.Event, 0, len(entries))
 	previous := ""
 	for _, entry := range entries {
+		class := entry.Class
+		if class == "" {
+			switch role := strings.ToLower(entry.Role); {
+			case role == "user", role == "assistant":
+				class = role
+			case strings.Contains(role, "tool"):
+				class = "tool_result"
+			}
+		}
 		var payload map[string]any
-		switch role := strings.ToLower(entry.Role); {
-		case role == "user":
+		switch class {
+		case "user":
 			payload = map[string]any{"kind": "user_message", "text": entry.Text, "blocks": []map[string]any{{"type": "text", "text": entry.Text}}}
-		case role == "assistant":
+		case "assistant":
 			text := entry.Text
 			// Consecutive agent chunks join into one message; keep the
 			// original messages apart.
@@ -157,7 +167,7 @@ func historyTranscriptEvents(entries []store.HistoryEntry) []eventlog.Event {
 				text = "\n\n" + text
 			}
 			payload = map[string]any{"kind": "message_chunk", "text": text}
-		case strings.Contains(role, "tool"):
+		case "tool_result":
 			payload = map[string]any{
 				"kind": "tool_call", "id": "history-" + entry.ExternalID, "title": "Tool output", "status": "done",
 				"content": []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": entry.Text}}},

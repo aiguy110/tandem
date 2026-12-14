@@ -52,6 +52,11 @@ test("Pi imports all branch nodes, summaries, and ignores corrupt/base64 records
     "{broken",
     JSON.stringify({ type: "message", id: "a1", parentId: "u1", message: { role: "assistant", content: "branch one" } }),
     JSON.stringify({ type: "message", id: "a2", parentId: "u1", message: { role: "assistant", content: "branch two" } }),
+    JSON.stringify({ type: "message", id: "a3", parentId: "a2", message: { role: "assistant", content: [
+      { type: "text", text: "writing it" }, { type: "toolCall", name: "write", arguments: { content: "file body" } },
+    ] } }),
+    JSON.stringify({ type: "message", id: "r1", parentId: "a3", message: { role: "toolResult", content: [{ type: "text", text: "wrote file" }] } }),
+    JSON.stringify({ type: "custom_message", id: "x1", content: "<system-reminder>injected</system-reminder>" }),
     JSON.stringify({ type: "compaction", id: "c1", summary: "earlier work summarized" }),
     JSON.stringify({ type: "message", id: "binary", message: { role: "user", content: "A".repeat(1024) } }),
   ].join("\n"));
@@ -64,12 +69,21 @@ test("Pi imports all branch nodes, summaries, and ignores corrupt/base64 records
     sourceMeta: { path: "project/session.jsonl", branches: "all" },
   });
   const entries = records.filter((v) => v.type === "entry").map((v) => v.entry as RecordValue);
-  assert.deepEqual(entries.map((v) => v.id), ["u1", "a1", "a2", "c1"]);
+  assert.deepEqual(entries.map((v) => [v.id, v.class, v.text]), [
+    ["u1", "user", "fix the parser"],
+    ["a1", "assistant", "branch one"],
+    ["a2", "assistant", "branch two"],
+    ["a3", "assistant", "writing it"],
+    ["a3#tool_call", "tool_call", "file body"],
+    ["r1", "tool_result", "wrote file"],
+    ["x1", "system", "<system-reminder>injected</system-reminder>"],
+    ["c1", "summary", "earlier work summarized"],
+  ]);
   assert.equal(entries.at(-1)?.kind, "compaction");
 
   const end = records.find((v) => v.type === "end_session")!;
   const unchanged = await run("pi.ts", ["--root", root], [{
-    importerId: "pi", importerVersion: 1, sourceKey: end.sourceKey, checkpoint: end.checkpoint,
+    importerId: "pi", importerVersion: 2, sourceKey: end.sourceKey, checkpoint: end.checkpoint,
   }]);
   assert.deepEqual(unchanged.map((v) => v.type), ["hello", "complete"]);
   assert.deepEqual((unchanged[1].sourceKeys as string[]), [path]);
@@ -133,6 +147,13 @@ test("Claude normalizes messages and reads only session-local spilled tool resul
   await writeFile(transcript, [
     JSON.stringify({ type: "user", uuid: "u", sessionId: "claude-id", cwd: "/work", timestamp: "2025-02-01", message: { role: "user", content: "find this phrase" } }),
     JSON.stringify({ type: "assistant", uuid: "a", timestamp: "2025-02-02", message: { role: "assistant", content: [{ type: "text", text: "done" }, { type: "image", data: "ignored" }] } }),
+    JSON.stringify({ type: "assistant", uuid: "mix", message: { role: "assistant", content: [
+      { type: "thinking", thinking: "private" }, { type: "text", text: "let me look" },
+      { type: "tool_use", id: "tu", name: "Write", input: { content: "file body" } },
+    ] } }),
+    JSON.stringify({ type: "user", uuid: "tr", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu", content: "tool says hi" }] } }),
+    JSON.stringify({ type: "user", uuid: "meta", isMeta: true, message: { role: "user", content: "<command-name>/clear</command-name>" } }),
+    JSON.stringify({ type: "api-request-blob", uuid: "blob", message: { role: "system", content: [{ type: "text", text: "system prompt copy" }] } }),
     JSON.stringify({ type: "tool_result", uuid: "t", toolResultFile: "tool.txt" }),
     JSON.stringify({ type: "tool_result", uuid: "evil", toolResultFile: "../secret" }),
     // A resumed session re-appends an earlier record verbatim.
@@ -141,8 +162,17 @@ test("Claude normalizes messages and reads only session-local spilled tool resul
   ].join("\n"));
   const records = await run("claude.ts", ["--root", root]);
   assert.equal((records.find((v) => v.type === "begin_session")!.session as RecordValue).id, "claude-id");
-  const entries = records.filter((v) => v.type === "entry").map((v) => (v.entry as RecordValue).text);
-  assert.deepEqual(entries, ["find this phrase", "done", "safe local tool output"]);
+  const entries = records.filter((v) => v.type === "entry").map((v) => v.entry as RecordValue);
+  assert.deepEqual(entries.map((v) => [v.id, v.class, v.text]), [
+    ["u", "user", "find this phrase"],
+    ["a", "assistant", "done"],
+    ["mix", "assistant", "let me look"],
+    ["mix#tool_call", "tool_call", "file body"],
+    ["tr#tool_result", "tool_result", "tool says hi"],
+    ["meta", "system", "<command-name>/clear</command-name>"],
+    ["blob", "meta", "system prompt copy"],
+    ["t", "tool_result", "safe local tool output"],
+  ]);
 });
 
 test("Claude indexes subagent sidechains as child sessions of their parent", async () => {
@@ -183,7 +213,10 @@ test("Codex scans active and archived rollouts and handles response/event varian
   await mkdir(join(root, "archived_sessions"), { recursive: true });
   const content = (id: string) => [
     JSON.stringify({ timestamp: "2025-03-01T00:00:00Z", type: "session_meta", payload: { id, cwd: "/repo" } }),
+    JSON.stringify({ timestamp: "2025-03-01T00:00:01Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>\n<cwd>/repo</cwd>" }] } }),
     JSON.stringify({ timestamp: "2025-03-01T00:00:01Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "needle" }] } }),
+    JSON.stringify({ timestamp: "2025-03-01T00:00:02Z", type: "response_item", payload: { type: "function_call", name: "shell", arguments: "ls -la" } }),
+    JSON.stringify({ timestamp: "2025-03-01T00:00:02Z", type: "response_item", payload: { type: "function_call_output", output: "files" } }),
     JSON.stringify({ timestamp: "2025-03-01T00:00:02Z", type: "event_msg", payload: { type: "agent_message", message: "answer" } }),
     JSON.stringify({ timestamp: "2025-03-01T00:00:03Z", type: "compacted", payload: { summary: "summary" } }),
   ].join("\n");
@@ -193,8 +226,16 @@ test("Codex scans active and archived rollouts and handles response/event varian
   const sessions = records.filter((v) => v.type === "begin_session").map((v) => v.session as RecordValue);
   assert.deepEqual(sessions.map((v) => v.id), ["codex-archived", "codex-active"]);
   assert.equal((sessions[0].sourceMeta as RecordValue).archived, true);
-  assert.deepEqual(records.filter((v) => v.type === "entry").slice(0, 3).map((v) =>
-    ((v.entry as RecordValue).text)), ["needle", "answer", "summary"]);
+  assert.equal(sessions[0].title, "needle");
+  assert.deepEqual(records.filter((v) => v.type === "entry").slice(0, 6).map((v) =>
+    [(v.entry as RecordValue).class, (v.entry as RecordValue).text]), [
+    ["system", "<environment_context>\n<cwd>/repo</cwd>"],
+    ["user", "needle"],
+    ["tool_call", "ls -la"],
+    ["tool_result", "files"],
+    ["assistant", "answer"],
+    ["summary", "summary"],
+  ]);
 });
 
 test("OpenCode reads SQLite in read-only mode and normalizes JSON data", async (t) => {
@@ -215,7 +256,9 @@ test("OpenCode reads SQLite in read-only mode and normalizes JSON data", async (
   db.exec("CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, data TEXT, created_at INTEGER)");
   db.prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?)").run("oc-1", "/repo", "OpenCode fixture", 1000, 2000);
   db.prepare("INSERT INTO message VALUES (?, ?, ?, ?)").run("m1", "oc-1", JSON.stringify({ role: "user", content: "database needle" }), 1000);
-  db.prepare("INSERT INTO part VALUES (?, ?, ?, ?, ?)").run("p1", "m1", "oc-1", JSON.stringify({ type: "text", text: "assistant detail" }), 2000);
+  db.prepare("INSERT INTO message VALUES (?, ?, ?, ?)").run("m2", "oc-1", JSON.stringify({ role: "assistant" }), 1500);
+  db.prepare("INSERT INTO part VALUES (?, ?, ?, ?, ?)").run("p1", "m2", "oc-1", JSON.stringify({ type: "text", text: "assistant detail" }), 2000);
+  db.prepare("INSERT INTO part VALUES (?, ?, ?, ?, ?)").run("p2", "m2", "oc-1", JSON.stringify({ type: "reasoning", text: "thinking aloud" }), 2100);
   db.close();
   const records = await run("opencode.ts", ["--database", dbPath]);
   const begin = records.find((v) => v.type === "begin_session")!;
@@ -225,11 +268,15 @@ test("OpenCode reads SQLite in read-only mode and normalizes JSON data", async (
     sourceMeta: { database: dbPath },
   });
   assert.deepEqual(records.filter((v) => v.type === "entry").map((v) =>
-    ((v.entry as RecordValue).text)), ["database needle", "assistant detail"]);
+    [(v.entry as RecordValue).class, (v.entry as RecordValue).text]), [
+    ["user", "database needle"],
+    ["assistant", "assistant detail"],
+    ["reasoning", "thinking aloud"],
+  ]);
   const end = records.find((v) => v.type === "end_session")!;
   assert.deepEqual(Object.keys(end.checkpoint as RecordValue).sort(), ["database", "wal"]);
   const unchanged = await run("opencode.ts", ["--database", dbPath], [{
-    importerId: "opencode", importerVersion: 1,
+    importerId: "opencode", importerVersion: 2,
     sourceKey: end.sourceKey, checkpoint: end.checkpoint,
   }]);
   assert.deepEqual(unchanged.map((v) => v.type), ["hello", "complete"]);

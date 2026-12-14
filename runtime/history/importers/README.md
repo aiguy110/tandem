@@ -9,6 +9,8 @@ All importers:
 - isolate malformed JSONL records and ignore an incomplete writer tail;
 - exclude images, data URLs, likely base64/binary payloads;
 - cap each normalized text entry at 64 KiB;
+- classify every entry, splitting a message's tool-call, tool-result and
+  reasoning blocks from its prose into entries of their own (`${id}#${class}`);
 - use source size/mtime checkpoints to skip unchanged files;
 - emit vendor session IDs unchanged where available; and
 - never emit a command to execute.
@@ -31,7 +33,9 @@ label branch-only hits; selecting a hit still resumes the vendor session, not an
 individual node.
 
 Codex uses `state_5.sqlite` as a discovery aid and scans active and archived
-rollout directories as a fallback. OpenCode opens its database read-only and
+rollout directories as a fallback. Codex sends environment, AGENTS.md and
+plugin context to the model as user messages; a user message that opens with
+an XML-style tag or `# AGENTS.md` is classified `system`. OpenCode opens its database read-only and
 includes both the database and WAL file in its checkpoint; pre-SQLite
 session-shaped JSON files have a conservative fallback. Claude only follows a
 spilled tool-result basename inside the matching session's `tool-results`

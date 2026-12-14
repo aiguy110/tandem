@@ -3,7 +3,7 @@ import { open, readFile, readdir, stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
-import type { HistoryEntry, JSONValue } from "../sdk.ts";
+import type { HistoryEntry, HistoryEntryClass, JSONValue } from "../sdk.ts";
 
 export const MAX_ENTRY_TEXT = 64 * 1024;
 
@@ -165,16 +165,55 @@ export function textFrom(value: unknown, depth = 0): string {
   return "";
 }
 
-export function entry(
-  id: string, ordinal: number, role: string, kind: string,
+/** The class of a message by its vendor role: prose, instructions, or tool output. */
+export function roleClass(role: string): HistoryEntryClass {
+  switch (role) {
+    case "user": return "user";
+    case "assistant": return "assistant";
+    case "developer": case "system": return "system";
+    case "bashExecution": return "tool_result";
+    default: return role.toLowerCase().includes("tool") ? "tool_result" : "meta";
+  }
+}
+
+// Content-block types that are not the enclosing message's prose. Thinking
+// blocks keep their text under `thinking`, which textFrom does not read.
+function blockClass(type: string | undefined): HistoryEntryClass | undefined {
+  switch (type) {
+    case "tool_use": case "server_tool_use": case "toolCall": case "function_call": return "tool_call";
+    case "tool_result": case "toolResult": case "function_call_output": case "web_search_tool_result": return "tool_result";
+    case "thinking": case "redacted_thinking": case "reasoning": return "reasoning";
+    default: return undefined;
+  }
+}
+
+/**
+ * Normalizes one vendor record into entries of class `cls`. A content-block
+ * array is split by block type, so tool calls, tool results and reasoning
+ * embedded in a user or assistant message are classified apart from its
+ * prose. The `cls` part keeps `id`; another part's ID is `${id}#${class}`.
+ */
+export function entries(
+  id: string, ordinal: number, role: string, kind: string, cls: HistoryEntryClass,
   value: unknown, at?: unknown,
-): HistoryEntry | undefined {
-  const cleaned = cleanText(textFrom(value));
-  if (!cleaned) return undefined;
-  return {
-    id, ordinal, role, kind, timestamp: timestamp(at),
-    text: cleaned.text, truncated: cleaned.truncated,
-  };
+): HistoryEntry[] {
+  const parts = new Map<HistoryEntryClass, unknown[]>();
+  for (const block of Array.isArray(value) ? value : [value]) {
+    const partClass = blockClass(string(object(block)?.type)) ?? cls;
+    const blocks = parts.get(partClass);
+    if (blocks) blocks.push(block);
+    else parts.set(partClass, [block]);
+  }
+  const out: HistoryEntry[] = [];
+  for (const [partClass, blocks] of parts) {
+    const cleaned = cleanText(textFrom(blocks));
+    if (!cleaned) continue;
+    out.push({
+      id: partClass === cls ? id : `${id}#${partClass}`, ordinal, role, kind, class: partClass,
+      timestamp: timestamp(at), text: cleaned.text, truncated: cleaned.truncated,
+    });
+  }
+  return out;
 }
 
 export function stableId(...values: string[]): string {

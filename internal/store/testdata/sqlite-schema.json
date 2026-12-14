@@ -406,7 +406,7 @@
       "type": "table",
       "name": "history_entries",
       "tableName": "history_entries",
-      "sql": "CREATE TABLE history_entries (\n        id          INTEGER PRIMARY KEY,\n        historySessionId INTEGER NOT NULL,\n        externalId  TEXT NOT NULL,\n        ordinal     INTEGER NOT NULL,\n        role        TEXT NOT NULL DEFAULT '',\n        kind        TEXT NOT NULL DEFAULT '',\n        ts          INTEGER,\n        text        TEXT NOT NULL,\n        truncated   INTEGER NOT NULL DEFAULT 0,\n        UNIQUE (historySessionId, externalId),\n        FOREIGN KEY (historySessionId) REFERENCES history_sessions(id) ON DELETE CASCADE\n      )"
+      "sql": "CREATE TABLE history_entries (\n        id          INTEGER PRIMARY KEY,\n        historySessionId INTEGER NOT NULL,\n        externalId  TEXT NOT NULL,\n        ordinal     INTEGER NOT NULL,\n        role        TEXT NOT NULL DEFAULT '',\n        kind        TEXT NOT NULL DEFAULT '',\n        ts          INTEGER,\n        text        TEXT NOT NULL,\n        truncated   INTEGER NOT NULL DEFAULT 0,\n        class       TEXT NOT NULL DEFAULT '',\n        UNIQUE (historySessionId, externalId),\n        FOREIGN KEY (historySessionId) REFERENCES history_sessions(id) ON DELETE CASCADE\n      )"
     },
     {
       "type": "table",

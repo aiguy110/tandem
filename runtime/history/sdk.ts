@@ -41,11 +41,21 @@ export interface HistorySession {
   sourceMeta?: { [key: string]: JSONValue };
 }
 
+/**
+ * What an entry holds, independent of the vendor's `role`/`kind` labels.
+ * Search indexes only `user`, `assistant` and `summary` entries (and
+ * unclassified ones); the rest are kept for transcript replay but never match.
+ */
+export type HistoryEntryClass =
+  | "user" | "assistant" | "summary" | "reasoning"
+  | "tool_call" | "tool_result" | "system" | "meta";
+
 export interface HistoryEntry {
   id: string;
   ordinal: number;
   role?: string;
   kind?: string;
+  class?: HistoryEntryClass;
   timestamp?: number;
   text: string;
   truncated?: boolean;

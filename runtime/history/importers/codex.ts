@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { defineHistoryImporter, type HistoryEntry } from "../sdk.ts";
+import { defineHistoryImporter, type HistoryEntry, type HistoryEntryClass } from "../sdk.ts";
 import {
-  argValue, entry, filenameSessionId, homePath, object, readJSONLines,
-  sameCheckpoint, sourceCheckpoint, string, timestamp, walk,
+  argValue, entries as normalize, filenameSessionId, homePath, object, readJSONLines,
+  roleClass, sameCheckpoint, sourceCheckpoint, string, timestamp, walk,
 } from "./common.ts";
 
 async function rolloutPaths(root: string): Promise<Set<string>> {
@@ -39,9 +39,21 @@ async function rolloutPaths(root: string): Promise<Set<string>> {
   return paths;
 }
 
+const INJECTED_CONTEXT = /^(<[a-z_]+[\s>]|# AGENTS\.md)/;
+
+function recordClass(kind: string, role: string): HistoryEntryClass {
+  if (kind === "compaction") return "summary";
+  if (kind === "user_message" || kind === "agent_message" || kind === "message") return roleClass(role);
+  if (kind.includes("reasoning")) return "reasoning";
+  if (kind.endsWith("_call_output")) return "tool_result";
+  if (kind.endsWith("_call")) return "tool_call";
+  return "meta";
+}
+
 export default defineHistoryImporter({
   id: "codex",
-  version: 1,
+  // 2: entries carry a class.
+  version: 2,
   async scan(ctx) {
     const root = argValue(ctx.args, "--root") ?? process.env.CODEX_HOME ?? homePath(".codex");
     for (const path of [...await rolloutPaths(root)].sort()) {
@@ -62,12 +74,16 @@ export default defineHistoryImporter({
           (payloadType === "user_message" ? "user" : payloadType === "agent_message" ? "assistant" : "");
         const kind = row.type === "compacted" || payloadType?.includes("compact")
           ? "compaction" : (payloadType ?? string(row.type) ?? "event");
-        const parsed = entry(
-          string(payload.id) ?? `${line}`, line, role, kind,
+        for (const parsed of normalize(
+          string(payload.id) ?? `${line}`, line, role, kind, recordClass(kind, role),
           payload.content ?? payload.message ?? payload.text ?? payload.summary ?? payload,
           row.timestamp ?? payload.timestamp,
-        );
-        if (parsed) entries.push(parsed);
+        )) {
+          // Codex sends environment, AGENTS.md and plugin context to the model
+          // as user messages; the user's own turns lead with their text.
+          if (parsed.class === "user" && kind === "message" && INJECTED_CONTEXT.test(parsed.text)) parsed.class = "system";
+          entries.push(parsed);
+        }
       }
       if (!entries.length && !meta) continue;
       const times = entries.map((v) => v.timestamp).filter((v): v is number => v !== undefined);
@@ -75,7 +91,7 @@ export default defineHistoryImporter({
         session: {
           id: string(meta?.id) ?? string(meta?.session_id) ?? filenameSessionId(path),
           cwd: string(meta?.cwd),
-          title: entries.find((v) => v.role === "user")?.text.slice(0, 120),
+          title: entries.find((v) => v.class === "user")?.text.slice(0, 120),
           createdAt: timestamp(meta?.timestamp) ?? times[0],
           updatedAt: times.at(-1) ?? timestamp(meta?.timestamp),
           resumable: true,

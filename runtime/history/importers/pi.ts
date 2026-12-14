@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, relative } from "node:path";
-import { defineHistoryImporter, type HistoryEntry, type HistorySession } from "../sdk.ts";
+import { defineHistoryImporter, type HistoryEntry, type HistoryEntryClass, type HistorySession } from "../sdk.ts";
 import {
-  argValue, entry, homePath, object, readJSONLines, readLeadingRecord,
-  sameCheckpoint, sourceCheckpoint, stableId, string, timestamp, walk,
+  argValue, entries as normalize, homePath, object, readJSONLines, readLeadingRecord,
+  roleClass, sameCheckpoint, sourceCheckpoint, stableId, string, timestamp, walk,
 } from "./common.ts";
 
 export interface PiSessionImporterOptions {
@@ -22,12 +22,21 @@ export interface PiSessionImporterOptions {
 // subagents (omp: advisor/transcript-names.ts).
 const ADVISOR_STEM = "__advisor";
 
+// Messages are classified by role. Summaries are prose; harness-injected
+// custom messages are instructions; other record types are metadata.
+function recordClass(kind: string, role: string): HistoryEntryClass {
+  if (kind === "message") return roleClass(role);
+  if (kind === "compaction" || kind.includes("summary")) return "summary";
+  return kind === "custom_message" ? "system" : "meta";
+}
+
 // Pi's JSONL session tree is shared by harnesses built on its runtime
 // (oh-my-pi), so the scanner is parameterized by store location.
 export function piSessionImporter(options: PiSessionImporterOptions) {
   return defineHistoryImporter({
     id: options.id,
-    version: 1,
+    // 2: entries carry a class; tool calls are split from assistant prose.
+    version: 2,
     async scan(ctx) {
       const root = argValue(ctx.args, "--root") ??
         (options.rootEnv ? process.env[options.rootEnv] : undefined) ?? options.defaultRoot;
@@ -69,12 +78,11 @@ export function piSessionImporter(options: PiSessionImporterOptions) {
           const kind = string(row.type) ?? "message";
           const message = object(row.message);
           const role = string(message?.role) ?? (kind.includes("summary") || kind === "compaction" ? "system" : "");
-          const parsed = entry(
-            string(row.id) ?? `${line}`, line, role, kind,
+          entries.push(...normalize(
+            string(row.id) ?? `${line}`, line, role, kind, recordClass(kind, role),
             message?.content ?? row.summary ?? row.content ?? row,
             row.timestamp ?? message?.timestamp,
-          );
-          if (parsed) entries.push(parsed);
+          ));
         }
         const times = entries.map((v) => v.timestamp).filter((v): v is number => v !== undefined);
         const session: HistorySession = {
@@ -82,7 +90,7 @@ export function piSessionImporter(options: PiSessionImporterOptions) {
           cwd: string(header.cwd),
           // A subagent is titled by its agent ID, as omp announces it live.
           title: subagent ? agentId : string(header.name) ?? string(header.title) ??
-            entries.find((v) => v.role === "user")?.text.slice(0, 120),
+            entries.find((v) => v.class === "user")?.text.slice(0, 120),
           createdAt: timestamp(header.timestamp) ?? times[0],
           updatedAt: times.at(-1) ?? timestamp(header.timestamp),
           // A subagent resumes only as part of its root session.

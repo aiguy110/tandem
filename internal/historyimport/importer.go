@@ -120,6 +120,7 @@ type entryRecord struct {
 		Ordinal   int64  `json:"ordinal"`
 		Role      string `json:"role,omitempty"`
 		Kind      string `json:"kind,omitempty"`
+		Class     string `json:"class,omitempty"`
 		Timestamp *int64 `json:"timestamp,omitempty"`
 		Text      string `json:"text"`
 		Truncated bool   `json:"truncated,omitempty"`
@@ -320,6 +321,9 @@ func (r *Runner) consume(reader io.Reader, agent string, importerID *string, res
 				if record.Entry.ID == "" || strings.TrimSpace(record.Entry.Text) == "" {
 					return fmt.Errorf("history importer line %d has invalid entry", lineNumber)
 				}
+				if !store.ValidHistoryEntryClass(record.Entry.Class) {
+					return fmt.Errorf("history importer line %d has unknown entry class %q", lineNumber, record.Entry.Class)
+				}
 				if _, seen := entryIDs[record.Entry.ID]; seen {
 					duplicates++
 					continue
@@ -330,7 +334,7 @@ func (r *Runner) consume(reader io.Reader, agent string, importerID *string, res
 				}
 				entries = append(entries, store.HistoryEntry{
 					ExternalID: record.Entry.ID, Ordinal: record.Entry.Ordinal,
-					Role: record.Entry.Role, Kind: record.Entry.Kind, Timestamp: record.Entry.Timestamp,
+					Role: record.Entry.Role, Kind: record.Entry.Kind, Class: record.Entry.Class, Timestamp: record.Entry.Timestamp,
 					Text: record.Entry.Text, Truncated: record.Entry.Truncated,
 				})
 			case "end_session":

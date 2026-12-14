@@ -42,15 +42,29 @@ type HistorySession struct {
 	MissingSince     *int64
 }
 
-// HistoryEntry is one normalized, searchable unit in a transcript.
+// HistoryEntry is one normalized unit of a transcript. Role and Kind are the
+// vendor's labels; Class is the importer's normalized classification (see
+// HistoryEntryClass in the importer SDK), and decides whether it is searchable.
 type HistoryEntry struct {
 	ExternalID string
 	Ordinal    int64
 	Role       string
 	Kind       string
+	Class      string
 	Timestamp  *int64
 	Text       string
 	Truncated  bool
+}
+
+// ValidHistoryEntryClass reports whether class is one the importer SDK
+// defines, or empty for an unclassified entry. Only "", user, assistant and
+// summary entries are searchable (the history_entries_fts triggers).
+func ValidHistoryEntryClass(class string) bool {
+	switch class {
+	case "", "user", "assistant", "summary", "reasoning", "tool_call", "tool_result", "system", "meta":
+		return true
+	}
+	return false
 }
 
 type HistoryImportCheckpoint struct {
@@ -135,7 +149,7 @@ indexedAt, resumable, sourceKey, sourceMeta, importerId, importerVersion, missin
 
 // HistoryEntries returns one indexed transcript's entries in ordinal order.
 func (s *Store) HistoryEntries(source, agent, externalID string) ([]HistoryEntry, error) {
-	rows, err := s.db.Query(`SELECT he.externalId, he.ordinal, he.role, he.kind, he.ts, he.text, he.truncated
+	rows, err := s.db.Query(`SELECT he.externalId, he.ordinal, he.role, he.kind, he.class, he.ts, he.text, he.truncated
 FROM history_entries he JOIN history_sessions hs ON hs.id = he.historySessionId
 WHERE hs.source = ? AND hs.agent = ? AND hs.externalId = ?
 ORDER BY he.ordinal, he.id`, source, agent, externalID)
@@ -147,7 +161,7 @@ ORDER BY he.ordinal, he.id`, source, agent, externalID)
 	for rows.Next() {
 		var value HistoryEntry
 		var ts sql.NullInt64
-		if err := rows.Scan(&value.ExternalID, &value.Ordinal, &value.Role, &value.Kind, &ts, &value.Text, &value.Truncated); err != nil {
+		if err := rows.Scan(&value.ExternalID, &value.Ordinal, &value.Role, &value.Kind, &value.Class, &ts, &value.Text, &value.Truncated); err != nil {
 			return nil, err
 		}
 		value.Timestamp = nullableInt64(ts)
@@ -211,8 +225,8 @@ func (s *Store) replaceHistorySessionAndCheckpoint(session HistorySession, entri
 	}
 	for _, entry := range entries {
 		if _, err := tx.Exec(`INSERT INTO history_entries
-(historySessionId, externalId, ordinal, role, kind, ts, text, truncated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			sessionID, entry.ExternalID, entry.Ordinal, entry.Role, entry.Kind, entry.Timestamp, entry.Text, entry.Truncated); err != nil {
+(historySessionId, externalId, ordinal, role, kind, class, ts, text, truncated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sessionID, entry.ExternalID, entry.Ordinal, entry.Role, entry.Kind, entry.Class, entry.Timestamp, entry.Text, entry.Truncated); err != nil {
 			return err
 		}
 	}
@@ -562,11 +576,13 @@ SET ordinal = ?, ts = ?, text = text || ? WHERE id = ?`, seq, ts, text, previous
 			return err
 		}
 	}
+	// Only user and agent prose is indexed from Tandem's own event log, so the
+	// role is also the entry's class.
 	_, err := tx.Exec(`INSERT INTO history_entries
-(historySessionId, externalId, ordinal, role, kind, ts, text, truncated) VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+(historySessionId, externalId, ordinal, role, kind, class, ts, text, truncated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
 ON CONFLICT(historySessionId, externalId) DO UPDATE SET ordinal=excluded.ordinal, role=excluded.role,
-kind=excluded.kind, ts=excluded.ts, text=excluded.text`,
-		historyRowID, strconv.FormatInt(seq, 10), seq, role, kind, ts, text)
+kind=excluded.kind, class=excluded.class, ts=excluded.ts, text=excluded.text`,
+		historyRowID, strconv.FormatInt(seq, 10), seq, role, kind, role, ts, text)
 	return err
 }
 
