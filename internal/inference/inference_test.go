@@ -82,7 +82,7 @@ func (f *fleet) Call(ctx context.Context, hostID string, payload json.RawMessage
 	if m.T == "list_inference_models" {
 		return json.Marshal(map[string]any{"models": r.SharedModels(f.self)})
 	}
-	vectors, err := r.ServeEmbed(ctx, f.self, m.Model, m.Texts)
+	vectors, provider, err := r.ServeEmbed(ctx, f.self, m.Model, m.Texts)
 	if err != nil {
 		return json.Marshal(map[string]any{"error": err.Error()})
 	}
@@ -90,7 +90,7 @@ func (f *fleet) Call(ctx context.Context, hostID string, payload json.RawMessage
 	for _, v := range vectors {
 		encoded = append(encoded, EncodeVector(v))
 	}
-	return json.Marshal(map[string]any{"vectors": encoded})
+	return json.Marshal(map[string]any{"vectors": encoded, "provider": provider})
 }
 
 func provider(model, endpoint string, share ...string) config.EmbeddingProvider {
@@ -103,7 +103,7 @@ func TestLocalEmbedOrdersVectorsAndUsesEndpointModel(t *testing.T) {
 	p := provider("embeddinggemma-300m", server.URL)
 	p.EndpointModel = "gemma-q8"
 	r := New(config.InferenceConfig{Embeddings: []config.EmbeddingProvider{p}}, nil)
-	vectors, err := r.Embed(context.Background(), "embeddinggemma-300m", []string{"a", "bbb"})
+	vectors, _, err := r.Embed(context.Background(), "embeddinggemma-300m", []string{"a", "bbb"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestEmbedRoutesToNearestHostSharingTheExactModel(t *testing.T) {
 		routers: map[string]*Router{"near": near, "far": far, "other": other},
 	}
 	r := New(config.InferenceConfig{}, f)
-	vectors, err := r.Embed(context.Background(), "gemma", []string{"hello"})
+	vectors, _, err := r.Embed(context.Background(), "gemma", []string{"hello"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,14 +140,14 @@ func TestEmbedRoutesToNearestHostSharingTheExactModel(t *testing.T) {
 		t.Fatalf("endpoint calls near=%d far=%d other=%d", nearCalls, farCalls, otherCalls)
 	}
 	// Discovery is cached across requests.
-	if _, err := r.Embed(context.Background(), "gemma", []string{"again"}); err != nil {
+	if _, _, err := r.Embed(context.Background(), "gemma", []string{"again"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.calls["near/list_inference_models"]; got != 1 {
 		t.Fatalf("near discovered %d times, want 1", got)
 	}
 	// A model nobody serves is never substituted.
-	if _, err := r.Embed(context.Background(), "gemma-v2", []string{"x"}); !errors.Is(err, ErrModelUnavailable) {
+	if _, _, err := r.Embed(context.Background(), "gemma-v2", []string{"x"}); !errors.Is(err, ErrModelUnavailable) {
 		t.Fatalf("err = %v, want ErrModelUnavailable", err)
 	}
 }
@@ -172,7 +172,7 @@ func TestServeEmbedHonorsShareWith(t *testing.T) {
 		{"laptop-7", "private", false},
 		{"laptop-7", "missing", false},
 	} {
-		_, err := r.ServeEmbed(context.Background(), tc.origin, tc.model, []string{"x"})
+		_, _, err := r.ServeEmbed(context.Background(), tc.origin, tc.model, []string{"x"})
 		if (err == nil) != tc.ok {
 			t.Errorf("ServeEmbed(%q, %q) err = %v, want ok=%v", tc.origin, tc.model, err, tc.ok)
 		}
@@ -187,10 +187,10 @@ func TestServeEmbedHonorsShareWith(t *testing.T) {
 
 func TestEmbedRejectsOversizedBatches(t *testing.T) {
 	r := New(config.InferenceConfig{}, nil)
-	if _, err := r.Embed(context.Background(), "m", make([]string, MaxBatchTexts+1)); err == nil || !strings.Contains(err.Error(), "batch limit") {
+	if _, _, err := r.Embed(context.Background(), "m", make([]string, MaxBatchTexts+1)); err == nil || !strings.Contains(err.Error(), "batch limit") {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := r.Embed(context.Background(), "m", []string{strings.Repeat("x", MaxBatchBytes+1)}); err == nil || !strings.Contains(err.Error(), "batch limit") {
+	if _, _, err := r.Embed(context.Background(), "m", []string{strings.Repeat("x", MaxBatchBytes+1)}); err == nil || !strings.Contains(err.Error(), "batch limit") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -207,3 +207,48 @@ func TestVectorWireRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbedFallsBackFromDownEndpointToHostsToBuiltin(t *testing.T) {
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "gpu busy", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(dead.Close)
+	remoteCalls, builtinCalls := 0, 0
+	remote := New(config.InferenceConfig{Embeddings: []config.EmbeddingProvider{provider("gemma", fakeEndpoint(t, "gemma", &remoteCalls).URL, "*")}}, nil)
+	builtinEndpoint := newEmbedder(provider("gemma", fakeEndpoint(t, "gemma", &builtinCalls).URL))
+	builtinEndpoint.tag = "cpu"
+	f := &fleet{
+		self:    "laptop-1",
+		hosts:   []federation.Host{{ID: "gpu", Name: "gpu", Depth: 1, Status: "connected"}},
+		routers: map[string]*Router{"gpu": remote},
+	}
+	r := New(config.InferenceConfig{Embeddings: []config.EmbeddingProvider{provider("gemma", dead.URL)}}, f,
+		&Builtin{e: builtinEndpoint, close: func() {}})
+
+	_, used, err := r.Embed(context.Background(), "gemma", []string{"a"})
+	if err != nil || used != "gpu/endpoint:"+strings.TrimPrefix(remoteURL(remote), "http://") {
+		t.Fatalf("first embed used %q, err %v", used, err)
+	}
+	// The failed endpoint is skipped while marked down.
+	if r.local["gemma"][0].up() {
+		t.Fatal("failing endpoint not marked down")
+	}
+
+	// With the host gone, the builtin answers last.
+	f.routers = map[string]*Router{}
+	f.hosts = nil
+	_, used, err = r.Embed(context.Background(), "gemma", []string{"b"})
+	if err != nil || used != "cpu" || builtinCalls != 1 {
+		t.Fatalf("second embed used %q, builtin calls %d, err %v", used, builtinCalls, err)
+	}
+
+	// The builtin serves only this host's own user, never other hosts.
+	for _, m := range r.SharedModels("laptop-2") {
+		t.Fatalf("builtin shared with another host: %+v", m)
+	}
+	if _, _, err := r.ServeEmbed(context.Background(), "laptop-2", "gemma", []string{"c"}); !errors.Is(err, ErrModelUnavailable) {
+		t.Fatalf("remote ServeEmbed err = %v, want ErrModelUnavailable", err)
+	}
+}
+
+func remoteURL(r *Router) string { return r.local["gemma"][0].endpoint }

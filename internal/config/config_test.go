@@ -676,19 +676,24 @@ func TestSaveACPForkRebaseProfilePreservesOtherSettings(t *testing.T) {
 	}
 }
 
-func TestResolveInferenceRejectsAmbiguousProviders(t *testing.T) {
+func TestResolveInferenceRejectsInvalidProviders(t *testing.T) {
 	good := EmbeddingProvider{Model: "gemma", Endpoint: "http://gpu:8080/v1/embeddings", ShareWith: []string{"ancestors", "laptop-*"}}
-	if got, err := resolveInference(InferenceSettings{Embeddings: []EmbeddingProvider{good}}); err != nil || len(got.Embeddings) != 1 {
+	if got, err := resolveInference(nil, InferenceSettings{Embeddings: []EmbeddingProvider{good, good}}); err != nil || len(got.Embeddings) != 2 || !got.SemanticSearch {
 		t.Fatalf("resolveInference(valid) = %v, %v", got, err)
 	}
+	if got, err := resolveInference(map[string]string{"TANDEM_SEMANTIC_SEARCH": "off"}, InferenceSettings{}); err != nil || got.SemanticSearch {
+		t.Fatalf("TANDEM_SEMANTIC_SEARCH=off: %v, %v", got, err)
+	}
+	if _, err := resolveInference(map[string]string{"TANDEM_SEMANTIC_SEARCH": "maybe"}, InferenceSettings{}); err == nil {
+		t.Fatal("TANDEM_SEMANTIC_SEARCH=maybe accepted")
+	}
 	for name, p := range map[string][]EmbeddingProvider{
-		"duplicate model":  {good, good},
 		"missing model":    {{Endpoint: good.Endpoint}},
 		"relative URL":     {{Model: "gemma", Endpoint: "gpu:8080/v1/embeddings"}},
 		"bad share glob":   {{Model: "gemma", Endpoint: good.Endpoint, ShareWith: []string{"laptop-["}}},
 		"blank share glob": {{Model: "gemma", Endpoint: good.Endpoint, ShareWith: []string{" "}}},
 	} {
-		if _, err := resolveInference(InferenceSettings{Embeddings: p}); err == nil {
+		if _, err := resolveInference(nil, InferenceSettings{Embeddings: p}); err == nil {
 			t.Errorf("%s: resolveInference accepted %+v", name, p)
 		}
 	}

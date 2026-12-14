@@ -9,7 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/config"
@@ -19,37 +21,70 @@ import (
 // vectors as JSON numbers.
 const maxEmbeddingResponseBytes = 64 << 20
 
+// downBackoff is how long a provider that failed is skipped before it is
+// tried again.
+const downBackoff = 30 * time.Second
+
 // embedder calls one OpenAI-compatible /v1/embeddings endpoint.
 type embedder struct {
-	provider config.EmbeddingProvider
-	client   *http.Client
+	model         string // fleet-wide model ID
+	tag           string // names the provider in vectors' provenance
+	endpoint      string
+	endpointModel string
+	apiKey        string
+	shareWith     []string
+	do            func(*http.Request) (*http.Response, error)
+
+	mu        sync.Mutex
+	downUntil time.Time
 }
 
 func newEmbedder(p config.EmbeddingProvider) *embedder {
-	return &embedder{provider: p, client: &http.Client{Timeout: 2 * time.Minute}}
+	tag := p.Endpoint
+	if u, err := url.Parse(p.Endpoint); err == nil {
+		tag = u.Host
+	}
+	client := &http.Client{Timeout: 2 * time.Minute}
+	return &embedder{
+		model: p.Model, tag: "endpoint:" + tag, endpoint: p.Endpoint, endpointModel: p.EndpointModel,
+		apiKey: p.APIKey, shareWith: p.ShareWith, do: client.Do,
+	}
+}
+
+func (e *embedder) up() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return time.Now().After(e.downUntil)
+}
+
+func (e *embedder) markDown() {
+	e.mu.Lock()
+	e.downUntil = time.Now().Add(downBackoff)
+	e.mu.Unlock()
+	slog.Warn("embedding provider skipped after failure", "model", e.model, "provider", e.tag, "for", downBackoff)
 }
 
 func (e *embedder) embed(ctx context.Context, texts []string) ([][]float32, error) {
-	model := e.provider.EndpointModel
+	model := e.endpointModel
 	if model == "" {
-		model = e.provider.Model
+		model = e.model
 	}
 	body, err := json.Marshal(map[string]any{"model": model, "input": texts, "encoding_format": "float"})
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.provider.Endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if e.provider.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+e.provider.APIKey)
+	if e.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+e.apiKey)
 	}
 	started := time.Now()
-	resp, err := e.client.Do(req)
+	resp, err := e.do(req)
 	if err != nil {
-		slog.Warn("embedding endpoint request failed", "model", e.provider.Model, "texts", len(texts), "error", err)
+		slog.Warn("embedding endpoint request failed", "model", e.model, "texts", len(texts), "error", err)
 		return nil, fmt.Errorf("request embeddings: %w", err)
 	}
 	defer resp.Body.Close()
@@ -58,7 +93,7 @@ func (e *embedder) embed(ctx context.Context, texts []string) ([][]float32, erro
 		return nil, fmt.Errorf("read embeddings response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		slog.Warn("embedding endpoint returned an error", "model", e.provider.Model, "status", resp.StatusCode, "texts", len(texts))
+		slog.Warn("embedding endpoint returned an error", "model", e.model, "status", resp.StatusCode, "texts", len(texts))
 		return nil, endpointError(resp.StatusCode, data)
 	}
 	if len(data) > maxEmbeddingResponseBytes {
@@ -92,7 +127,7 @@ func (e *embedder) embed(ctx context.Context, texts []string) ([][]float32, erro
 			return nil, errors.New("embeddings endpoint returned vectors of inconsistent size")
 		}
 	}
-	slog.Info("embedded texts", "model", e.provider.Model, "texts", len(texts), "dims", dims, "duration_ms", time.Since(started).Milliseconds())
+	slog.Debug("embedded texts", "model", e.model, "provider", e.tag, "texts", len(texts), "dims", dims, "duration_ms", time.Since(started).Milliseconds())
 	return vectors, nil
 }
 

@@ -53,6 +53,7 @@ import (
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/secretbroker"
+	"github.com/aiguy110/tandem/internal/semantic"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/updater"
@@ -494,7 +495,23 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return err
 	}
-	inferenceRouter := inference.New(cfg.Inference, federationService)
+	var builtinEmbedders []*inference.Builtin
+	if cfg.Inference.SemanticSearch {
+		builtin := inference.NewBuiltinCPU(cfg, stdout)
+		defer builtin.Close()
+		builtinEmbedders = append(builtinEmbedders, builtin)
+	}
+	inferenceRouter := inference.New(cfg.Inference, federationService, builtinEmbedders...)
+	// semanticIndex stays a nil interface when semantic search is off.
+	var semanticIndex wsserver.SemanticIndex
+	if cfg.Inference.SemanticSearch {
+		indexer := semantic.New(semantic.Options{
+			Store: db, Embedder: inferenceRouter, Model: inference.BuiltinModel,
+		})
+		agents.SetSemantic(indexer)
+		semanticIndex = indexer
+		go indexer.Run(ctx)
+	}
 	// Agent messaging reads the registry and federation, and the registry
 	// reports back to it (summaries, session close), so the two are joined
 	// here.
@@ -913,7 +930,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}, ResolveBrowserInstance: func(resolveCtx context.Context, sessionID, requestID string, granted bool, savedProfileID string, always bool) error {
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
-	}, History: historyLifecycle, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction,
+	}, History: historyLifecycle, Semantic: semanticIndex, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction,
 		Attention: attentionFeed, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
 			attentionService.UserPrompted(sessionID)
 			messagingService.UserPrompted(sessionID)

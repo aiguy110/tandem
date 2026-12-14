@@ -170,6 +170,29 @@ CREATE TRIGGER IF NOT EXISTS history_entries_fts_au AFTER UPDATE ON history_entr
         INSERT INTO history_entries_fts(rowid, text)
           SELECT new.id, new.text WHERE new.class IN ('', 'user', 'assistant', 'summary');
       END;
+-- Semantic search: vectors are content-addressed by the hash of the exact
+-- text a model embedded, so an importer that deletes and reinserts a
+-- session's entries reuses them; history_entry_chunks maps each prose entry
+-- to the vectors of its chunks and dies with the entry.
+CREATE TABLE IF NOT EXISTS embedding_vectors (
+        model     TEXT NOT NULL,
+        hash      TEXT NOT NULL,
+        provider  TEXT NOT NULL DEFAULT '',
+        vec       BLOB NOT NULL,
+        createdAt INTEGER NOT NULL,
+        PRIMARY KEY (model, hash)
+      ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS history_entry_chunks (
+        entryId INTEGER NOT NULL REFERENCES history_entries(id) ON DELETE CASCADE,
+        model   TEXT NOT NULL,
+        chunk   INTEGER NOT NULL,
+        hash    TEXT NOT NULL,
+        PRIMARY KEY (entryId, model, chunk)
+      ) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS history_entry_chunks_au AFTER UPDATE OF text, class ON history_entries
+      WHEN old.text IS NOT new.text OR old.class IS NOT new.class BEGIN
+        DELETE FROM history_entry_chunks WHERE entryId = old.id;
+      END;
 CREATE TABLE IF NOT EXISTS history_import_state (
         agent           TEXT NOT NULL,
         importerId      TEXT NOT NULL,

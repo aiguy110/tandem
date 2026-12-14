@@ -238,6 +238,7 @@ harnesses: {}
 #     backend: local           # local (bundled ~205 MB model, CPU) | languageModel
 #     refreshAfterPrompts: 0   # >0: every N prompts, suggest a new title if the topic drifted
 #   inference:                 # model endpoints this host serves (docs/inference.md)
+#     semanticSearch: true     # embed history for session search (CPU fallback); TANDEM_SEMANTIC_SEARCH
 #     embeddings:
 #       - model: embeddinggemma-300m     # fleet-wide ID; callers must ask for exactly this
 #         endpoint: http://localhost:8080/v1/embeddings

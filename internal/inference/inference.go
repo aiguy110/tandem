@@ -59,9 +59,11 @@ type Fleet interface {
 
 // Router serves embedding requests from local providers or federated hosts.
 type Router struct {
-	local map[string]*embedder
-	order []string
-	fleet Fleet
+	local    map[string][]*embedder // configured endpoints per model, in config order
+	builtin  map[string]*embedder   // this host's last-resort providers
+	order    []string               // models with a configured endpoint, first declaration order
+	builtins []string
+	fleet    Fleet
 
 	mu    sync.Mutex
 	cache map[string]discovery
@@ -73,50 +75,75 @@ type discovery struct {
 	ttl     time.Duration
 }
 
-// New builds a router over cfg's providers. fleet may be nil on a daemon
-// without federation.
-func New(cfg config.InferenceConfig, fleet Fleet) *Router {
-	r := &Router{local: map[string]*embedder{}, fleet: fleet, cache: map[string]discovery{}}
+// New builds a router over cfg's providers and builtins. fleet may be nil on
+// a daemon without federation.
+func New(cfg config.InferenceConfig, fleet Fleet, builtins ...*Builtin) *Router {
+	r := &Router{local: map[string][]*embedder{}, builtin: map[string]*embedder{}, fleet: fleet, cache: map[string]discovery{}}
 	for _, p := range cfg.Embeddings {
-		r.local[p.Model] = newEmbedder(p)
-		r.order = append(r.order, p.Model)
+		if len(r.local[p.Model]) == 0 {
+			r.order = append(r.order, p.Model)
+		}
+		r.local[p.Model] = append(r.local[p.Model], newEmbedder(p))
 		slog.Info("inference embedding provider configured", "model", p.Model, "endpoint", p.Endpoint, "shared_with", p.ShareWith)
+	}
+	for _, b := range builtins {
+		r.builtin[b.e.model] = b.e
+		r.builtins = append(r.builtins, b.e.model)
+		slog.Info("inference builtin embedding provider registered", "model", b.e.model, "provider", b.e.tag)
 	}
 	return r
 }
 
-// Embed returns one vector per text from model, computed here when this host
-// serves model and otherwise by the nearest host sharing it.
-func (r *Router) Embed(ctx context.Context, model string, texts []string) ([][]float32, error) {
+// Embed returns one vector per text from model and the provider that computed
+// them. It tries this host's configured endpoints, then the nearest hosts
+// sharing the model, then this host's builtin provider.
+func (r *Router) Embed(ctx context.Context, model string, texts []string) ([][]float32, string, error) {
 	if err := checkBatch(model, texts); err != nil {
-		return nil, err
-	}
-	if e := r.local[model]; e != nil {
-		return e.embed(ctx, texts)
-	}
-	candidates := r.hostsServing(ctx, model)
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("%w: %s", ErrModelUnavailable, model)
+		return nil, "", err
 	}
 	var lastErr error
-	for _, host := range candidates {
-		vectors, err := r.embedRemote(ctx, host, model, texts)
+	for _, e := range r.local[model] {
+		if !e.up() {
+			continue
+		}
+		vectors, err := e.embed(ctx, texts)
 		if err == nil {
-			return vectors, nil
+			return vectors, e.tag, nil
+		}
+		if ctx.Err() != nil {
+			return nil, "", err
+		}
+		e.markDown()
+		lastErr = err
+	}
+	for _, host := range r.hostsServing(ctx, model) {
+		vectors, provider, err := r.embedRemote(ctx, host, model, texts)
+		if err == nil {
+			return vectors, provider, nil
+		}
+		if ctx.Err() != nil {
+			return nil, "", err
 		}
 		lastErr = err
-		if ctx.Err() != nil {
-			break
-		}
 	}
-	return nil, lastErr
+	if e := r.builtin[model]; e != nil {
+		vectors, err := e.embed(ctx, texts)
+		if err == nil {
+			return vectors, e.tag, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		return nil, "", fmt.Errorf("%w: %s", ErrModelUnavailable, model)
+	}
+	return nil, "", lastErr
 }
 
 // Models lists the models this host can use: its own, then those other hosts
 // share with it.
 func (r *Router) Models(ctx context.Context) []Model {
-	out := make([]Model, 0, len(r.order))
-	for _, id := range r.order {
+	out := []Model{}
+	for _, id := range r.ownModels() {
 		out = append(out, Model{Kind: KindEmbedding, ID: id})
 	}
 	for _, h := range r.connectedHosts() {
@@ -127,43 +154,84 @@ func (r *Router) Models(ctx context.Context) []Model {
 	return out
 }
 
+func (r *Router) ownModels() []string {
+	out := append([]string{}, r.order...)
+	for _, id := range r.builtins {
+		if len(r.local[id]) == 0 {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // SharedModels lists the models this host serves to origin, a requesting
 // host's stable ID; empty origin is this host's own user.
 func (r *Router) SharedModels(origin string) []Model {
 	out := []Model{}
-	for _, id := range r.order {
-		if r.mayUse(r.local[id], origin) {
+	for _, id := range r.ownModels() {
+		if len(r.servers(id, origin)) > 0 {
 			out = append(out, Model{Kind: KindEmbedding, ID: id})
 		}
 	}
 	return out
 }
 
-// ServeEmbed answers another host's (or the local user's) embedding request
-// from this host's own providers only; it never relays onward.
-func (r *Router) ServeEmbed(ctx context.Context, origin, model string, texts []string) ([][]float32, error) {
-	if err := checkBatch(model, texts); err != nil {
-		return nil, err
+// servers lists this host's own providers of model that origin may use, in
+// the order they are tried. Builtin providers serve only this host's user.
+func (r *Router) servers(model, origin string) []*embedder {
+	out := []*embedder{}
+	for _, e := range r.local[model] {
+		if r.mayUse(e, origin) {
+			out = append(out, e)
+		}
 	}
-	e := r.local[model]
-	if e == nil || !r.mayUse(e, origin) {
-		if e != nil {
+	if e := r.builtin[model]; e != nil && origin == "" {
+		out = append(out, e)
+	}
+	return out
+}
+
+// ServeEmbed answers another host's (or the local user's) embedding request
+// from this host's own providers only; it never relays onward. It returns the
+// vectors and the provider that computed them.
+func (r *Router) ServeEmbed(ctx context.Context, origin, model string, texts []string) ([][]float32, string, error) {
+	if err := checkBatch(model, texts); err != nil {
+		return nil, "", err
+	}
+	servers := r.servers(model, origin)
+	if len(servers) == 0 {
+		if len(r.local[model]) > 0 {
 			slog.Warn("inference request refused: model not shared with host", "origin", origin, "model", model)
 		}
-		return nil, fmt.Errorf("%w: %s is not served to this host here", ErrModelUnavailable, model)
+		return nil, "", fmt.Errorf("%w: %s is not served to this host here", ErrModelUnavailable, model)
 	}
 	slog.Info("serving inference request", "origin", origin, "model", model, "texts", len(texts))
-	return e.embed(ctx, texts)
+	var lastErr error
+	for _, e := range servers {
+		if !e.up() {
+			continue
+		}
+		vectors, err := e.embed(ctx, texts)
+		if err == nil {
+			return vectors, e.tag, nil
+		}
+		if ctx.Err() != nil {
+			return nil, "", err
+		}
+		e.markDown()
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%w: %s: every provider recently failed", ErrModelUnavailable, model)
+	}
+	return nil, "", lastErr
 }
 
 func (r *Router) mayUse(e *embedder, origin string) bool {
-	if e == nil {
-		return false
-	}
 	if origin == "" {
 		return true
 	}
-	for _, pattern := range e.provider.ShareWith {
+	for _, pattern := range e.shareWith {
 		switch pattern {
 		case "*":
 			return true
@@ -286,10 +354,10 @@ func (r *Router) discover(ctx context.Context, hostID string) []string {
 	return entry.models
 }
 
-func (r *Router) embedRemote(ctx context.Context, host federation.Host, model string, texts []string) ([][]float32, error) {
+func (r *Router) embedRemote(ctx context.Context, host federation.Host, model string, texts []string) ([][]float32, string, error) {
 	payload, err := json.Marshal(map[string]any{"t": "inference_embed", "model": model, "texts": texts})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
@@ -298,31 +366,36 @@ func (r *Router) embedRemote(ctx context.Context, host federation.Host, model st
 	if err != nil {
 		slog.Warn("remote inference failed", "host_id", host.ID, "host_name", host.Name, "model", model, "texts", len(texts), "error", err)
 		r.forget(host.ID)
-		return nil, fmt.Errorf("inference on %s: %w", host.Name, err)
+		return nil, "", fmt.Errorf("inference on %s: %w", host.Name, err)
 	}
 	var response struct {
-		Error   string   `json:"error"`
-		Vectors []string `json:"vectors"`
+		Error    string   `json:"error"`
+		Vectors  []string `json:"vectors"`
+		Provider string   `json:"provider"`
 	}
 	if err := json.Unmarshal(raw, &response); err != nil {
-		return nil, fmt.Errorf("inference on %s: invalid response: %w", host.Name, err)
+		return nil, "", fmt.Errorf("inference on %s: invalid response: %w", host.Name, err)
 	}
 	if response.Error != "" {
 		slog.Warn("remote inference refused", "host_id", host.ID, "model", model, "error", response.Error)
 		r.forget(host.ID)
-		return nil, fmt.Errorf("inference on %s: %s", host.Name, response.Error)
+		return nil, "", fmt.Errorf("inference on %s: %s", host.Name, response.Error)
 	}
 	if len(response.Vectors) != len(texts) {
-		return nil, fmt.Errorf("inference on %s: got %d vectors for %d texts", host.Name, len(response.Vectors), len(texts))
+		return nil, "", fmt.Errorf("inference on %s: got %d vectors for %d texts", host.Name, len(response.Vectors), len(texts))
 	}
 	vectors := make([][]float32, len(response.Vectors))
 	for i, encoded := range response.Vectors {
 		if vectors[i], err = DecodeVector(encoded); err != nil {
-			return nil, fmt.Errorf("inference on %s: vector %d: %w", host.Name, i, err)
+			return nil, "", fmt.Errorf("inference on %s: vector %d: %w", host.Name, i, err)
 		}
 	}
 	slog.Info("remote inference completed", "host_id", host.ID, "model", model, "texts", len(texts), "duration_ms", time.Since(started).Milliseconds())
-	return vectors, nil
+	provider := host.Name
+	if response.Provider != "" {
+		provider += "/" + response.Provider
+	}
+	return vectors, provider, nil
 }
 
 func (r *Router) forget(hostID string) {

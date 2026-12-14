@@ -60,3 +60,9 @@ var RuntimePiWrapper []byte
 //
 //go:embed runtime/slugger/server.ts
 var RuntimeSluggerServer []byte
+
+// RuntimeEmbedderServer is the embeddings sidecar the builtin CPU embedder
+// runs on Bun.
+//
+//go:embed runtime/embedder/server.ts
+var RuntimeEmbedderServer []byte
