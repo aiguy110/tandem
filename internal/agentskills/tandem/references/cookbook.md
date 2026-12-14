@@ -408,3 +408,20 @@ elsewhere, and their interface is not settled. Until they ship, use the
 read-only Collections viewer in the paddler's menu, a briefing turn, or an
 artifact (`artifact_docs` first) rendered from `collection_query` results. Do not
 design records around a dashboard format yet.
+
+An artifact that is refreshed in place:
+
+1. First run: publish a self-contained page whose script renders from
+   `<script type="application/json" id="data">…</script>`. Save the returned
+   `artifactId` and `revision` in a private collection, for example
+   `collection_put {collection: "dashboard", id: "state", data: {artifactId, revision}}`
+   and `collection_configure {collection: "dashboard", private: true}`.
+2. Later runs: `artifact_read {artifactId, path}`, replace only the `data`
+   block, then `artifact_publish {path, artifactId, baseRevision: <saved revision>}`
+   and save the new revision. Skip the publish when the data did not change.
+
+Limits of this stopgap: each refresh is a model turn (an automation script
+cannot publish an artifact, because a revision is announced in a session
+transcript); the page shows the data as of its last publish and cannot query
+Tandem; and nothing ties the artifact to the paddler, so the user finds it in
+the Artifacts gallery or in the transcript of whichever session published it.

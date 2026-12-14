@@ -408,6 +408,19 @@ collects `request_attention` cards, paddler and trigger proposals, MCP authoriza
 secret requests, and release notices: ranking, grouping, and snoozing what is there.
 Paddlers feed it through notification cards.
 
+**Dashboards (design input).** Running the cookbook's artifact stopgap by hand
+(2026-12-13, v0.47.6) showed what a dashboard has to add over a plain artifact:
+
+- **Publishing without a turn.** A script acting for a paddler cannot publish: a revision
+  is announced in a session transcript, and `artifactSessions.AppendEvent` refuses a run
+  ID. `artifacts.Service.Publish` also commits the revision before that append, so the
+  caller gets an error for a revision that exists.
+- **Live data.** The page renders the data from its last publish. It runs with an opaque
+  origin and no token, so it cannot query Tandem.
+- **An owner.** Nothing ties an artifact to a paddler; the paddler keeps its `artifactId`
+  in a collection, and the user finds the page through the gallery or the transcript of
+  whichever session published it, which changes daily for a `session: daily` paddler.
+
 ## Broker
 
 The broker is a paddler whose home is home-base and whose workspaces are all repos. It is
