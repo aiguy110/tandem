@@ -447,7 +447,8 @@ progress, end-of-turn summaries, or questions the agent can answer itself.
 
 The daemon raises a notification card with severity `attention`, *Open session*
 (`ui:focus-session:<sessionId>`) and *Dismiss*. Titles are cut to 80 characters. The
-card shows the message cut to two sentences and 200 characters; the full message
+card shows the message as plain text (markdown syntax removed), cut to two sentences and
+200 characters; the full message
 (markdown, at most 4000 characters, kept in the item's `details.body`) is rendered in a
 yellow *Attention requested* panel at the bottom of the session's transcript, followed by
 Tandem's note that the user's next message to the session clears the request. The

@@ -184,7 +184,7 @@ func (s *Service) Raise(req Request) (string, error) {
 		return "", errTooManyCards
 	}
 	actions := cardActions(req.SessionID)
-	item := requestItem(id, req.SessionID, title, cardText(req.Message, MessageLimit), bodyText(req.Message), 0, actions)
+	item := requestItem(id, req.SessionID, title, cardText(plainText(req.Message), MessageLimit), bodyText(req.Message), 0, actions)
 	if err := s.opts.Feed.Raise(item); err != nil {
 		slog.Warn("attention request failed: save card", "session_id", req.SessionID, "key", req.Key, "error", err)
 		return "", fmt.Errorf("save attention card: %w", err)
