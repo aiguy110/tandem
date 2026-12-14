@@ -59,8 +59,8 @@ export function PaddlersSection({ hostId }: { hostId: string }) {
   });
 
   return <section className="paddlers-section" aria-label="Paddlers">
-    <div className="paddlers-head">
-      <button type="button" className={`paddlers-toggle${collapsed ? ' collapsed' : ''}`} aria-expanded={!collapsed} onClick={toggle}>
+    <div className="rail-subhead">
+      <button type="button" className={`rail-subhead-toggle${collapsed ? ' collapsed' : ''}`} aria-expanded={!collapsed} onClick={toggle}>
         <span className="session-host-chevron">▾</span>
         Paddlers <span className="session-host-count">{paddlers.length}</span>
       </button>

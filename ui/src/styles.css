@@ -1432,20 +1432,26 @@ body.dock-resizing .app { transition: none; }
 .cleanup-bulk pre { margin: 6px 0 0; white-space: pre-wrap; font-size: var(--fs-xs); }
 .cleanup-loud { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--err); border-radius: var(--r-sm); background: var(--warn-soft); color: var(--err); font-weight: 600; }
 
-/* Standing paddlers in the sessions rail and their file and review dialogs. */
-.paddlers-section { border-bottom: 1px solid var(--border); }
-.paddlers-head {
-  display: flex; align-items: center; gap: 5px; padding: 4px 8px;
-  background: var(--surface-2); border-bottom: 1px solid var(--border);
+/* Paddlers and Sessions are subsections of a host: their heads are indented
+   under the host divider, lighter than it, and ruled off from what precedes
+   them so the two lists read as separate blocks. */
+.rail-subhead {
+  display: flex; align-items: center; gap: 5px; padding: 3px 8px 3px 20px;
+  background: var(--surface); border-top: 1px solid var(--border-strong); border-bottom: 1px solid var(--border);
 }
-.paddlers-toggle, .paddlers-icon, .paddler-menu-btn {
+.session-host-divider + .rail-subhead, .session-host-divider + .paddlers-section > .rail-subhead, .rail-head + .paddlers-section > .rail-subhead { border-top: 0; }
+.rail-subhead-toggle, .paddlers-icon, .paddler-menu-btn {
   display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px;
   background: transparent; border: 0; border-radius: var(--r-sm); color: var(--text-dim);
 }
-.paddlers-toggle { flex: 1 1 auto; font: 600 var(--fs-xs) var(--font-mono); text-transform: uppercase; letter-spacing: .04em; }
-.paddlers-toggle.collapsed .session-host-chevron { transform: rotate(-90deg); }
+.rail-subhead-toggle { flex: 1 1 auto; font: 600 var(--fs-xs) var(--font-mono); letter-spacing: .04em; text-align: left; cursor: pointer; }
+.rail-subhead-toggle .session-host-count { margin-left: 2px; }
+.rail-subhead-toggle.collapsed .session-host-chevron { transform: rotate(-90deg); }
 .paddlers-icon, .paddler-menu-btn { line-height: 1; font-size: var(--fs-md); }
-.paddlers-toggle:hover, .paddlers-icon:hover, .paddler-menu-btn:hover { background: var(--surface-3); color: var(--text); }
+.rail-subhead-toggle:hover, .paddlers-icon:hover, .paddler-menu-btn:hover { background: var(--surface-3); color: var(--text); }
+.paddlers-section + .rail-subhead { border-top-width: 2px; }
+
+/* Standing paddlers in the sessions rail and their file and review dialogs. */
 .paddlers-proposals {
   border: 0; border-radius: 999px; padding: 1px 5px; white-space: nowrap;
   background: var(--warn-soft); color: var(--warn); font-size: var(--fs-xs);

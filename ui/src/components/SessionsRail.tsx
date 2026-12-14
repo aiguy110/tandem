@@ -114,15 +114,10 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
     }
   });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [collapsedHosts, setCollapsedHosts] = useState(loadCollapsedHosts);
-  const toggleHostCollapsed = (hostId: string) => {
-    setCollapsedHosts((previous) => {
-      const next = new Set(previous);
-      if (!next.delete(hostId)) next.add(hostId);
-      try { localStorage.setItem(COLLAPSED_HOSTS_KEY, JSON.stringify([...next])); } catch { /* storage unavailable */ }
-      return next;
-    });
-  };
+  const [collapsedHosts, setCollapsedHosts] = useState(() => loadIdSet(COLLAPSED_HOSTS_KEY));
+  const toggleHostCollapsed = (hostId: string) => setCollapsedHosts((previous) => toggleIdSet(previous, hostId, COLLAPSED_HOSTS_KEY));
+  // Each host's Sessions list folds on its own, like its Paddlers list.
+  const [collapsedSessions, setCollapsedSessions] = useState(() => loadIdSet(COLLAPSED_SESSIONS_KEY));
   // Keep the full dock alive until the grid has finished contracting, so its
   // contents stay clipped by the shrinking dock rather than disappearing at
   // the start of the transition.
@@ -528,7 +523,20 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
                 />
               )}
               {federationGrouping && !collapsedHosts.has(group.hostId) && <PaddlersSection hostId={group.local ? LOCAL_HOST_ID : group.hostId} />}
-              {!(federationGrouping && collapsedHosts.has(group.hostId)) && group.ids.map((id) => {
+              {!(federationGrouping && collapsedHosts.has(group.hostId)) && (
+                <div className="rail-subhead">
+                  <button
+                    type="button"
+                    className={`rail-subhead-toggle${collapsedSessions.has(group.hostId) ? ' collapsed' : ''}`}
+                    aria-expanded={!collapsedSessions.has(group.hostId)}
+                    onClick={() => setCollapsedSessions((previous) => toggleIdSet(previous, group.hostId, COLLAPSED_SESSIONS_KEY))}
+                  >
+                    <span className="session-host-chevron">▾</span>
+                    Sessions <span className="session-host-count">{group.ids.length}</span>
+                  </button>
+                </div>
+              )}
+              {!(federationGrouping && collapsedHosts.has(group.hostId)) && !collapsedSessions.has(group.hostId) && group.ids.map((id) => {
                 const node = nodes.get(id);
                 if (!node) return null;
                 if (!groupOf.has(id)) return renderNode(node);
@@ -717,13 +725,22 @@ type HostGroup = { hostId: string; label: string; local: boolean; link: HostLink
 
 const COLLAPSED_HOSTS_KEY = 'tandem.sessionsRail.collapsedHosts';
 
-function loadCollapsedHosts(): Set<string> {
+const COLLAPSED_SESSIONS_KEY = 'tandem.sessionsRail.collapsedSessions';
+
+function loadIdSet(key: string): Set<string> {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(COLLAPSED_HOSTS_KEY) ?? '[]');
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
     return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []);
   } catch {
     return new Set();
   }
+}
+
+function toggleIdSet(previous: Set<string>, id: string, key: string): Set<string> {
+  const next = new Set(previous);
+  if (!next.delete(id)) next.add(id);
+  try { localStorage.setItem(key, JSON.stringify([...next])); } catch { /* storage unavailable */ }
+  return next;
 }
 
 function HostHeader({ group, collapsed, onToggle, onSpawn, onDetails, onMetrics }: { group: HostGroup; collapsed: boolean; onToggle: () => void; onSpawn: () => void; onDetails: () => void; onMetrics: () => void }) {
