@@ -97,7 +97,7 @@ type AdapterConfig struct {
 	// outside WorkspaceFS. Nil starts the adapter with none.
 	OutsideGrants *OutsideGrants
 	Terminals     *terminalhost.Host
-	Logger      *log.Logger
+	Logger        *log.Logger
 	// ParentToolCallIDPath is a dotted path into a session/update's `_meta`
 	// whose value is the parent tool call's id (see config.ACPMeta). When set,
 	// updates carrying it are annotated with a normalized `parentId`. Empty
