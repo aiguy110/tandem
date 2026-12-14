@@ -3038,19 +3038,24 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
       .map((host) => ({ host, label: hostRefLabel(hosts, host) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spawnToken?.start]);
-  const newRepoSessionHost = newRepoSessionQuery?.repo !== undefined
+  const newRepoSessionHost = newRepoSessionQuery?.repo !== undefined && newRepoSessionQuery.name === undefined
     ? spawnHosts.find((candidate) => candidate.label.toLowerCase() === newRepoSessionQuery.host.toLowerCase())
     : undefined;
   const newRepoSessionHostRoute = newRepoSessionHost ? (newRepoSessionHost.host.local ? '' : newRepoSessionHost.host.id) : undefined;
   const [repoTargets, setRepoTargets] = useState<{ host: string; targets: NewRepoSessionTargets } | null>(null);
+  const [loadingRepoTargetsHost, setLoadingRepoTargetsHost] = useState<string | null>(null);
   useEffect(() => {
     if (newRepoSessionHostRoute === undefined || repoTargets?.host === newRepoSessionHostRoute) return;
     let current = true;
+    setLoadingRepoTargetsHost(newRepoSessionHostRoute);
     void listNewRepoSessionTargets(newRepoSessionHostRoute || undefined).then(
       (targets) => { if (current) setRepoTargets({ host: newRepoSessionHostRoute, targets }); },
       () => { /* the reference still resolves on send; it just has no completion */ },
-    );
-    return () => { current = false; };
+    ).finally(() => { if (current) setLoadingRepoTargetsHost(null); });
+    return () => {
+      current = false;
+      setLoadingRepoTargetsHost(null);
+    };
   }, [newRepoSessionHostRoute, repoTargets?.host, listNewRepoSessionTargets]);
   const newRepoSessionMatches = useMemo(() => {
     if (!newRepoSessionToken || !newRepoSessionQuery) return [];
@@ -3161,7 +3166,8 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
                 ...fileMatches.map((entry) => ({ kind: 'file' as const, entry })),
               ]
               : [];
-  const showPopup = completionMatches.length > 0 && !dismissed;
+  const showMatches = completionMatches.length > 0 && !dismissed;
+  const loadingHost = !dismissed && loadingRepoTargetsHost === newRepoSessionHostRoute ? newRepoSessionHost : undefined;
 
   useEffect(() => {
     if (!file || !fileRequest) {
@@ -3236,7 +3242,13 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
 
   // Handles the popup's navigation keys; true when the key was consumed.
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
-    if (!showPopup) return false;
+    if (e.key === 'Escape' && (showMatches || loadingHost)) {
+      e.preventDefault();
+      e.stopPropagation();
+      setDismissed(true);
+      return true;
+    }
+    if (!showMatches) return false;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setSel((i) => Math.min(completionMatches.length - 1, i + 1));
@@ -3252,18 +3264,18 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
       applyCompletion(completionMatches[sel]);
       return true;
     }
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      setDismissed(true);
-      return true;
-    }
     return false;
   };
 
-  const popup = showPopup ? (
+  const popup = showMatches || loadingHost ? (
     <div className={popupClassName}>
-      {completionMatches.map((completion, i) => (
+      {loadingHost && (
+        <div className="slash-status" role="status">
+          <span className="spinner small" aria-hidden="true" />
+          Loading {newRepoSessionQuery?.profile === undefined ? 'repositories' : 'profiles'} from {loadingHost.label}…
+        </div>
+      )}
+      {showMatches && completionMatches.map((completion, i) => (
         <div
           key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? completion.prefix : completion.kind === 'reference' ? completion.key : completion.entry.path}
           className={`slash-row${i === sel ? ' sel' : ''}`}

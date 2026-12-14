@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../../store';
-import type { AgentEnvelope, PaddlerView } from '../../wire';
+import type { AgentEnvelope, NewRepoSessionTargets, PaddlerView } from '../../wire';
 import type { SessionView, StoreState } from '../../store';
 import { findSessionToken, findFileToken, findNewRepoSessionToken, findNewPaddlerSessionToken, findPaddlerToken, findSlashToken, TranscriptPane } from './TranscriptPane';
 import { __resetForTests } from '../../audio/engine';
@@ -1204,6 +1204,20 @@ describe('TranscriptPane composer completions', () => {
     expect(Array.from(view.container.querySelectorAll('.ev.user .mention-agent')).map((n) => n.textContent)).toEqual(['@session:bifrost/slow-drag']);
   });
 
+  it('clears the profile loading indicator if the target lookup fails', async () => {
+    agentComposerState('');
+    let rejectTargets!: (error: Error) => void;
+    const targets = new Promise<NewRepoSessionTargets>((_, reject) => { rejectTargets = reject; });
+    useStore.setState({ listNewRepoSessionTargets: () => targets });
+    const view = render(<TranscriptPane />);
+    const composer = view.getByPlaceholderText(/Prompt Mobile test/i);
+    const value = '@new-repo-session:bifrost/tandem:';
+    fireEvent.change(composer, { target: { value, selectionStart: value.length } });
+    expect(view.getByText('Loading profiles from bifrost…')).toBeTruthy();
+    await act(async () => rejectTargets(new Error('Remote host unavailable')));
+    expect(view.queryByText('Loading profiles from bifrost…')).toBeNull();
+  });
+
   it('recognizes @session: tokens at a mention boundary', () => {
     expect(findSessionToken('@session:', 9)).toMatchObject({ start: 0, end: 9, query: '' });
     expect(findSessionToken('ask @session:bif/sl', 19)).toMatchObject({ start: 4, query: 'bif/sl' });
@@ -1279,15 +1293,18 @@ describe('TranscriptPane composer completions', () => {
 
   it('completes @new-repo-session: hosts, repos, then profiles with their settings', async () => {
     agentComposerState('');
-    const listNewRepoSessionTargets = vi.fn().mockResolvedValue({
+    let resolveTargets!: (targets: NewRepoSessionTargets) => void;
+    const targets = new Promise<NewRepoSessionTargets>((resolve) => { resolveTargets = resolve; });
+    const listNewRepoSessionTargets = vi.fn(() => targets);
+    useStore.setState({ listNewRepoSessionTargets });
+    const catalog: NewRepoSessionTargets = {
       repos: [{ slug: 'tandem', path: '/p/tandem', name: 'tandem' }, { slug: 'other', path: '/p/other', name: 'other' }],
       profiles: [
-        { slug: 'fast', profile: { id: 'p1', name: 'fast', agent: 'codex', harness: '', model: 'gpt-5', effort: 'low', permission: 'auto', snapshotId: '' } },
-        { slug: 'opus', profile: { id: 'p2', name: 'opus', agent: 'claude', harness: '', model: 'opus', effort: 'high', permission: 'bypass', snapshotId: 's1' } },
+        { slug: 'fast', profile: { id: 'p1', name: 'fast', agent: 'codex', harness: '', model: 'gpt-5', effort: 'low', permission: 'auto', snapshotId: '', autoNamed: false, createdAt: 0, lastUsedAt: 0 } },
+        { slug: 'opus', profile: { id: 'p2', name: 'opus', agent: 'claude', harness: '', model: 'opus', effort: 'high', permission: 'bypass', snapshotId: 's1', autoNamed: false, createdAt: 0, lastUsedAt: 0 } },
       ],
       recentByProject: { '/p/tandem': ['p2'] },
-    });
-    useStore.setState({ listNewRepoSessionTargets });
+    };
     const view = render(<TranscriptPane />);
     const composer = view.getByPlaceholderText(/Prompt Mobile test/i) as HTMLTextAreaElement;
 
@@ -1296,10 +1313,13 @@ describe('TranscriptPane composer completions', () => {
     expect(composer.value).toBe('@new-repo-session:');
     fireEvent.mouseDown(view.getByText('bifrost'));
     expect(composer.value).toBe('@new-repo-session:bifrost/');
-    await waitFor(() => expect(listNewRepoSessionTargets).toHaveBeenCalledWith('b'));
+    expect(view.getByText('Loading repositories from bifrost…')).toBeTruthy();
+    expect(fireEvent.keyDown(composer, { key: 'Tab' })).toBe(true);
 
     fireEvent.change(composer, { target: { value: 'ask @new-repo-session:bifrost/tan', selectionStart: 33 } });
-    fireEvent.mouseDown(await waitFor(() => view.getByText('tandem')));
+    await act(async () => resolveTargets(catalog));
+    expect(view.queryByText('Loading repositories from bifrost…')).toBeNull();
+    fireEvent.mouseDown(view.getByText('tandem'));
     expect(composer.value).toBe('ask @new-repo-session:bifrost/tandem:');
 
     // The repo's recent profile comes first, with its full launch settings.

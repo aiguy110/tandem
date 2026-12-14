@@ -1688,6 +1688,12 @@ export const useStore = create<StoreState>((set, get, api) => {
           dashboardPending(undefined, msg.error ?? 'Dashboard unavailable');
           return;
         }
+        const repoTargetsPending = msg.corrId ? pendingNewRepoSessionTargets.get(msg.corrId) : undefined;
+        if (repoTargetsPending && msg.corrId) {
+          pendingNewRepoSessionTargets.delete(msg.corrId);
+          repoTargetsPending.reject(new Error(msg.error ?? 'new-repo-session targets unavailable'));
+          return;
+        }
         const pagesPending = msg.corrId ? pendingBrowserPages.get(msg.corrId) : undefined;
         if (pagesPending && msg.corrId) {
           pendingBrowserPages.delete(msg.corrId);
@@ -2121,6 +2127,8 @@ export const useStore = create<StoreState>((set, get, api) => {
     onState: (conn) => {
       if (conn !== 'connected') {
         for (const finish of pendingDashboardReads.values()) finish(undefined, 'Disconnected from Tandem');
+        for (const pending of pendingNewRepoSessionTargets.values()) pending.reject(new Error('Disconnected from Tandem'));
+        pendingNewRepoSessionTargets.clear();
         failInFlightSpawns();
         pendingPaddlerLists.clear();
         pendingOrchestrationLists.clear();
@@ -2788,6 +2796,10 @@ export const useStore = create<StoreState>((set, get, api) => {
       }),
     listNewRepoSessionTargets: (hostId) =>
       new Promise<NewRepoSessionTargets>((resolve, reject) => {
+        if (get().conn !== 'connected') {
+          reject(new Error('Disconnected from Tandem'));
+          return;
+        }
         const corrId = nextCorr();
         pendingNewRepoSessionTargets.set(corrId, { resolve, reject });
         client.send(isLocalHost(hostId) ? { t: 'new_repo_session_targets', corrId } : { t: 'new_repo_session_targets', hostId, corrId });

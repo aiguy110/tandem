@@ -131,9 +131,12 @@ to the new agent's `@session:` reference. The prompted agent also gets a note th
 agent was just spawned for it, with its repository and profile, and has no task yet.
 `<repo>` and `<profile>` are slugs the target host computes from its spawn-palette
 repositories and profile names (lowercase, non-alphanumerics → `-`; colliding repo
-slugs gain parent directory components joined by `.`). Without a profile the repo's
-most recent profile is used, else the default agent settings; `<name>` names the new
-agent. A reference is all-or-nothing: if any spawn fails, the agents already spawned
+slugs gain parent directory components joined by `.`). In the composer, `/` after
+the host opens repository suggestions and `:` after the repo opens profile
+suggestions. The picker shows a loading message while waiting for the host.
+Without a profile, Tandem uses the repo's most recent profile or the default agent
+settings. `<name>` names the new agent. A reference is all-or-nothing: if any spawn
+fails, the agents already spawned
 for that prompt are closed (worktrees deleted) and the prompt is rejected with the
 reason, listing the valid repositories or profiles (with their full settings) when a
 slug does not match. Spawning on another host sends it `spawn_new_repo_session` through

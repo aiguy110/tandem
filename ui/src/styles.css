@@ -1129,6 +1129,8 @@ body.dock-resizing .app { transition: none; }
   box-shadow: var(--shadow); max-height: 220px; overflow-y: auto; z-index: 20;
 }
 .slash-row { display: flex; align-items: baseline; gap: 8px; padding: 7px 10px; cursor: pointer; font-size: var(--fs-sm); }
+.slash-status { display: flex; align-items: center; gap: 8px; padding: 7px 10px; color: var(--text-dim); font-size: var(--fs-sm); }
+.slash-status .spinner { flex: none; margin-top: 0; }
 .slash-row:hover, .slash-row.sel { background: var(--surface-2); }
 .slash-row .name { font-family: var(--font-mono); color: var(--agent); font-weight: 600; white-space: nowrap; }
 .slash-row .hint { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-dim); white-space: nowrap; }
