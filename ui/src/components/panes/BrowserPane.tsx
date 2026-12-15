@@ -777,7 +777,7 @@ export function BrowserPane() {
             <button type="button" className="browser-action-btn icon-only" aria-label="Back" title="Back" disabled={!userOwns || navBusy || !pages?.canGoBack} onClick={() => void navigate({ kind: 'back' })}>←</button>
             <button type="button" className="browser-action-btn icon-only" aria-label="Forward" title="Forward" disabled={!userOwns || navBusy || !pages?.canGoForward} onClick={() => void navigate({ kind: 'forward' })}>→</button>
             <button type="button" className="browser-action-btn icon-only" aria-label="Reload page" title="Reload page" disabled={!userOwns || navBusy} onClick={() => void navigate({ kind: 'reload' })}><BrowserIcon name="restart" /></button>
-            <input aria-label="Browser URL" value={address} readOnly={!userOwns} placeholder="Enter URL" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+            <input aria-label="Browser URL" value={address} disabled={!userOwns} title={userOwns ? undefined : 'Take control to navigate'} placeholder="Enter URL" autoCapitalize="off" autoCorrect="off" spellCheck={false}
               onChange={(event) => { setEditingAddress(true); setAddress(event.target.value); }}
               onKeyDown={(event) => { if (event.key === 'Escape') { setEditingAddress(false); event.currentTarget.blur(); } }} />
             <button className="browser-action-btn" type="submit" disabled={!userOwns || navBusy || !address.trim()}>Go</button>

@@ -23,7 +23,7 @@ it('allows viewing tabs while the agent drives, but requires control to navigate
   const view = render(<BrowserPane />);
   const address = view.getByLabelText('Browser URL') as HTMLInputElement;
   await waitFor(() => expect(address.value).toBe('https://example.test'));
-  expect(address.readOnly).toBe(true);
+  expect(address.disabled).toBe(true);
   expect((view.getByLabelText('Back') as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(view.getByRole('tab', { name: 'Second' }));
   await waitFor(() => expect(address.value).toBe('about:blank'));
@@ -31,7 +31,7 @@ it('allows viewing tabs while the agent drives, but requires control to navigate
   expect(browserNavigate).not.toHaveBeenCalled();
 
   useStore.setState({ sessions: { test: { ...session, browserOwner: 'user' } } });
-  await waitFor(() => expect(address.readOnly).toBe(false));
+  await waitFor(() => expect(address.disabled).toBe(false));
   fireEvent.focus(address);
   fireEvent.change(address, { target: { value: 'localhost:3000' } });
   fireEvent.blur(address);
