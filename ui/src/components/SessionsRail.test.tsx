@@ -550,6 +550,9 @@ describe('SessionsRail host headers', () => {
     expect(headers()[1].getAttribute('aria-expanded')).toBe('false');
     fireEvent.contextMenu(headers()[1]);
     expect(screen.getByRole('menuitem', { name: 'Spawn agent here' })).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Spawn agent on Worker' }));
+    expect(headers()[1].getAttribute('aria-expanded')).toBe('false');
+    expect(useStore.getState()).toMatchObject({ modal: 'spawn', spawnHostId: 'worker' });
   });
 
   it('labels the local host by hostname, counts sessions, and collapses on click', () => {

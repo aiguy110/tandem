@@ -790,6 +790,14 @@ function HostHeader({ group, collapsed, onToggle, onSpawn, onDetails, onMetrics 
           <span className="session-host-count unread" title="Unread sessions">{unread}</span>
         </>}
       </span>
+      <button
+        type="button"
+        className="session-host-spawn"
+        title={`Spawn agent on ${group.label}`}
+        aria-label={`Spawn agent on ${group.label}`}
+        onClick={(event) => { event.stopPropagation(); onSpawn(); }}
+        onKeyDown={(event) => event.stopPropagation()}
+      >+</button>
       {menu && createPortal(
         <div
           className="session-context-menu"
