@@ -142,9 +142,11 @@ export function BrowserPane() {
   const [editingAddress, setEditingAddress] = useState(false);
   const [navMsg, setNavMsg] = useState('');
   const [navBusy, setNavBusy] = useState(false);
+  const addressRef = useRef<HTMLInputElement>(null);
   const pageURL = pages?.pages.find((page) => page.targetId === pages.selectedTargetId)?.url ?? '';
 
-  useEffect(() => { if (!editingAddress) setAddress(pageURL); }, [pageURL, editingAddress]);
+  // A blank tab shows an empty address bar, ready for a URL.
+  useEffect(() => { if (!editingAddress) setAddress(pageURL === 'about:blank' ? '' : pageURL); }, [pageURL, editingAddress]);
   useEffect(() => { setEditingAddress(false); }, [pages?.selectedTargetId]);
   useEffect(() => {
     let disposed = false;
@@ -782,6 +784,14 @@ export function BrowserPane() {
                 {page.title || page.url || 'New tab'}
               </button>
             ))}
+            <button type="button" className="browser-new-tab" aria-label="New tab" title={userOwns ? 'New tab' : 'Take control to open a tab'} disabled={!userOwns || navBusy}
+              onClick={() => {
+                setNavMsg('');
+                void browserPages(sessionId, { newPage: true }).then((result) => {
+                  setPages(result);
+                  addressRef.current?.focus();
+                }).catch((error: Error) => setNavMsg(error.message));
+              }}>+</button>
           </div>
           <form className="browser-address-bar" onSubmit={(event) => {
             event.preventDefault();
@@ -793,7 +803,7 @@ export function BrowserPane() {
             <button type="button" className="browser-action-btn icon-only" aria-label="Back" title="Back" disabled={!userOwns || navBusy || !pages?.canGoBack} onClick={() => void navigate({ kind: 'back' })}>←</button>
             <button type="button" className="browser-action-btn icon-only" aria-label="Forward" title="Forward" disabled={!userOwns || navBusy || !pages?.canGoForward} onClick={() => void navigate({ kind: 'forward' })}>→</button>
             <button type="button" className="browser-action-btn icon-only" aria-label="Reload page" title="Reload page" disabled={!userOwns || navBusy} onClick={() => void navigate({ kind: 'reload' })}><BrowserIcon name="restart" /></button>
-            <input aria-label="Browser URL" value={address} disabled={!userOwns} title={userOwns ? undefined : 'Take control to navigate'} placeholder="Enter URL" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+            <input ref={addressRef} aria-label="Browser URL" value={address} disabled={!userOwns} title={userOwns ? undefined : 'Take control to navigate'} placeholder="Enter URL" autoCapitalize="off" autoCorrect="off" spellCheck={false}
               onChange={(event) => { setEditingAddress(true); setAddress(event.target.value); }}
               onKeyDown={(event) => { if (event.key === 'Escape') { setEditingAddress(false); event.currentTarget.blur(); } }} />
             <button className="browser-action-btn" type="submit" disabled={!userOwns || navBusy || !address.trim()}>Go</button>

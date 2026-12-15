@@ -85,6 +85,9 @@ func TestSharedBrowserRealChromiumTabs(t *testing.T) {
 			t.Fatalf("%s allowed without human control", kind)
 		}
 	}
+	if err := broker.OpenUserPage(ctx, "test"); err == nil {
+		t.Fatal("new tab allowed without human control")
+	}
 	broker.Grab("test")
 	for _, targetURL := range []string{"data:text/html,first", "data:text/html,second"} {
 		if err := broker.DispatchUserInput(ctx, "test", BrowserInputEvent{Kind: "navigate", URL: targetURL}); err != nil {
@@ -103,16 +106,16 @@ func TestSharedBrowserRealChromiumTabs(t *testing.T) {
 		return err == nil && len(pages.Pages) == 1 && pages.Pages[0].URL == "data:text/html,first" && pages.CanGoForward
 	})
 	shared.mu.Lock()
-	conn := shared.conn
+	conn, firstTarget := shared.conn, shared.targetID
 	shared.mu.Unlock()
-	var created struct {
-		TargetID string `json:"targetId"`
-	}
-	if err := shared.callOn(ctx, conn, "", "Target.createTarget", map[string]any{"url": "data:text/html,tab"}, &created); err != nil {
+	if err := broker.OpenUserPage(ctx, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := shared.SelectPage(ctx, created.TargetID); err != nil {
-		t.Fatal(err)
+	shared.mu.Lock()
+	newTarget := shared.targetID
+	shared.mu.Unlock()
+	if newTarget == "" || newTarget == firstTarget {
+		t.Fatalf("viewer not moved to the new tab: %q (was %q)", newTarget, firstTarget)
 	}
 	frames := make(chan ScreencastFrame, 1)
 	if err := shared.StartScreencast(ctx, func(frame ScreencastFrame) {
@@ -129,7 +132,7 @@ func TestSharedBrowserRealChromiumTabs(t *testing.T) {
 		t.Fatal("selected page did not produce a screencast frame")
 	}
 	pages, err := shared.Pages(ctx)
-	if err != nil || len(pages.Pages) != 2 || pages.SelectedTargetID != created.TargetID {
+	if err != nil || len(pages.Pages) != 2 || pages.SelectedTargetID != newTarget {
 		t.Fatalf("tabs=%+v, %v", pages, err)
 	}
 	// Let Chromium flush and reap its children before TempDir cleanup.

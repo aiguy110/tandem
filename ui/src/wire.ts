@@ -1199,7 +1199,7 @@ export type ClientMsg =
   // that message with blocks instead of keeping its turn.
   | { t: 'fork_session'; sessionId: string; seq?: number; edit?: boolean; blocks?: PromptBlock[]; corrId?: string }
   | { t: 'browser_input'; sessionId: string; browserId?: string; event: BrowserInputWire; corrId?: string }
-  | { t: 'browser_pages' | 'browser_select_page'; sessionId: string; browserId?: string; event?: { targetId: string }; corrId?: string }
+  | { t: 'browser_pages' | 'browser_select_page' | 'browser_new_page'; sessionId: string; browserId?: string; event?: { targetId: string }; corrId?: string }
   | { t: 'list_dirs'; hostId?: string; corrId?: string }
   | { t: 'list_workspace_entries'; sessionId: string; path: string; corrId?: string }
   | { t: 'list_git_refs'; repo: string; hostId?: string; corrId?: string }

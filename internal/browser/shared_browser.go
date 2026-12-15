@@ -410,6 +410,28 @@ func (s *SharedBrowser) Pages(ctx context.Context) (BrowserPages, error) {
 	return result, nil
 }
 
+// NewPage opens a blank page in the browser's default context and attaches the
+// viewer to it. Like SelectPage, it leaves the agent's selected page alone.
+func (s *SharedBrowser) NewPage(ctx context.Context) error {
+	if err := s.Connect(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	var created struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := s.callOn(ctx, conn, "", "Target.createTarget", map[string]any{"url": "about:blank"}, &created); err != nil {
+		return err
+	}
+	if created.TargetID == "" {
+		return errors.New("CDP createTarget returned no target")
+	}
+	slog.Info("browser viewer opened page", "session_id", s.ownerID, "target_id", created.TargetID)
+	return s.SelectPage(ctx, created.TargetID)
+}
+
 // SelectPage changes only the daemon's viewer attachment. It never activates
 // a target or changes the Playwright client's selected tab.
 func (s *SharedBrowser) SelectPage(ctx context.Context, targetID string) error {

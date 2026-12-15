@@ -271,10 +271,12 @@ target across CDP reconnects, and selects a remaining page if its tab closes.
 
 The URL bar and Back, Forward, and Reload controls operate on the viewed page.
 Navigation requires human control, enforced by the broker as well as the UI;
-viewing other tabs does not require taking control. Navigation history comes from
+viewing other tabs does not require taking control. The `+` after the tabs opens a
+blank tab (`browser_new_page`, also requiring control) and shows it in the viewer
+without changing Playwright's selected page. Navigation history comes from
 CDP, so the buttons reflect the page's real history. While the pane is open, the
 client requests `browser_pages` every 1.5 seconds (with no overlapping polls).
-`browser_select_page` accepts `event.targetId`; both replies contain `data` with
+`browser_select_page` accepts `event.targetId`; all three replies contain `data` with
 `pages`, `selectedTargetId`, `canGoBack`, and `canGoForward`. Navigation uses the
 ordered `browser_input` queue with kinds `navigate` (and `url`), `back`, `forward`,
 and `reload`.

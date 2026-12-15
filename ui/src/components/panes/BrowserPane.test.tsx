@@ -16,7 +16,9 @@ it('allows viewing tabs while the agent drives, but requires control to navigate
     pages: [{ targetId: 'first', title: 'First', url: 'https://example.test' }, { targetId: 'second', title: 'Second', url: 'about:blank' }],
     selectedTargetId: 'first', canGoBack: true, canGoForward: true,
   };
-  const browserPages = vi.fn(async (_sessionId: string, targetId?: string) => ({ ...pages, selectedTargetId: targetId ?? 'first' }));
+  const browserPages = vi.fn(async (_sessionId: string, targetId?: string | { newPage: true }) => typeof targetId === 'object'
+    ? { ...pages, pages: [...pages.pages, { targetId: 'new', title: '', url: 'about:blank' }], selectedTargetId: 'new' }
+    : { ...pages, selectedTargetId: targetId ?? 'first' });
   const browserNavigate = vi.fn(async () => ({}));
   const session = { id: 'test', browserActive: true, browserOwner: 'agent', takeovers: [] } as unknown as SessionView;
   useStore.setState({ focusedId: 'test', sessions: { test: session }, browserPages, browserNavigate, setBrowserSub: vi.fn(), listSnapshots: vi.fn(async () => []) });
@@ -25,8 +27,10 @@ it('allows viewing tabs while the agent drives, but requires control to navigate
   await waitFor(() => expect(address.value).toBe('https://example.test'));
   expect(address.disabled).toBe(true);
   expect((view.getByLabelText('Back') as HTMLButtonElement).disabled).toBe(true);
+  expect((view.getByRole('button', { name: 'New tab' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(view.getByRole('tab', { name: 'Second' }));
-  await waitFor(() => expect(address.value).toBe('about:blank'));
+  await waitFor(() => expect(address.value).toBe(''));
+  expect((view.getByRole('tab', { name: 'Second' })).getAttribute('aria-selected')).toBe('true');
   expect(browserPages).toHaveBeenCalledWith('test', 'second');
   expect(browserNavigate).not.toHaveBeenCalled();
 
@@ -37,6 +41,12 @@ it('allows viewing tabs while the agent drives, but requires control to navigate
   fireEvent.blur(address);
   fireEvent.click(view.getByRole('button', { name: 'Go' }));
   await waitFor(() => expect(browserNavigate).toHaveBeenCalledWith('test', { kind: 'navigate', url: 'http://localhost:3000' }));
+
+  fireEvent.click(view.getByRole('button', { name: 'New tab' }));
+  await waitFor(() => expect(view.getByRole('tab', { name: 'about:blank', selected: true })).toBeTruthy());
+  expect(browserPages).toHaveBeenCalledWith('test', { newPage: true });
+  expect(address.value).toBe('');
+  expect(document.activeElement).toBe(address);
 });
 
 it('shows a pending page dialog and answers it without taking control', async () => {

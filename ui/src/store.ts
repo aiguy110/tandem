@@ -729,7 +729,8 @@ export interface StoreState {
   restartHarness: (sessionId: string) => Promise<AckResult>;
   forkSession: (sessionId: string, at?: { seq: number; edit?: PromptBlock[] }) => Promise<AckResult>;
   browserInput: (sessionId: string, event: BrowserInputWire) => void;
-  browserPages: (sessionId: string, targetId?: string) => Promise<BrowserPages>;
+  /** Lists the viewed browser's tabs; a `targetId` selects one, `{ newPage: true }` opens a blank one. */
+  browserPages: (sessionId: string, targetId?: string | { newPage: true }) => Promise<BrowserPages>;
   browserNavigate: (sessionId: string, event: BrowserInputWire) => Promise<AckResult>;
   toggleWheel: (sessionId: string) => void;
   setBrowserControl: (sessionId: string, browserId: string, action: 'grab' | 'release') => void;
@@ -3276,7 +3277,9 @@ export const useStore = create<StoreState>((set, get, api) => {
         resolve: (pages) => { clearTimeout(timer); resolve(pages); },
         reject: (error) => { clearTimeout(timer); reject(error); },
       });
-      client.send({ t: targetId ? 'browser_select_page' : 'browser_pages', sessionId, browserId: viewedBrowser(sessionId), ...(targetId ? { event: { targetId } } : {}), corrId });
+      const browserId = viewedBrowser(sessionId);
+      if (typeof targetId === 'object') client.send({ t: 'browser_new_page', sessionId, browserId, corrId });
+      else client.send({ t: targetId ? 'browser_select_page' : 'browser_pages', sessionId, browserId, ...(targetId ? { event: { targetId } } : {}), corrId });
     }),
     browserNavigate: (sessionId, event) => new Promise<AckResult>((resolve) => {
       const corrId = nextCorr();

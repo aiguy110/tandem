@@ -649,6 +649,20 @@ func (b *Broker) DispatchUserInput(ctx context.Context, id string, event Browser
 	}
 	return err
 }
+
+// OpenUserPage opens a blank tab for the human and shows it in the viewer.
+// Like navigation, it requires the human to hold control.
+func (b *Broker) OpenUserPage(ctx context.Context, id string) error {
+	if b.Owner(id) != ControlUser {
+		return errors.New("take browser control before opening a tab")
+	}
+	shared, err := b.SharedBrowser(ctx, id)
+	if err != nil {
+		return err
+	}
+	return shared.NewPage(ctx)
+}
+
 func (b *Broker) resolveBrowserWS(ctx context.Context, cdp string) (string, error) {
 	if strings.HasPrefix(cdp, "ws://") || strings.HasPrefix(cdp, "wss://") {
 		return cdp, nil
