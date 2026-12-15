@@ -2149,7 +2149,28 @@ func (a *Adapter) handleSubagentUpdate(outerSessionID string, raw json.RawMessag
 		}
 		a.mu.Unlock()
 		slog.Warn("acp subagent_update rejected", "session", a.cfg.SessionID, "parent_session", outerSessionID, "child_session", u.SessionID)
+		return
 	}
+	if text := subagentSpawnPrompt(u.Meta); text != "" {
+		slog.Info("acp subagent spawn prompt", "session", a.cfg.SessionID, "child_session", u.SessionID, "chars", len(text))
+		a.pushUpdate(u.SessionID, map[string]any{"kind": "spawn_prompt", "text": text})
+	}
+}
+
+// subagentSpawnPrompt reads omp's `_meta.omp.spawnPrompt`: the per-spawn block
+// of a child's system prompt (its role, the parent's shared context, plan and
+// completion rules), which the child's transcript otherwise never shows. omp
+// sends it once per child stream; it is empty on every other update.
+func subagentSpawnPrompt(meta json.RawMessage) string {
+	var m struct {
+		Omp *struct {
+			SpawnPrompt string `json:"spawnPrompt"`
+		} `json:"omp"`
+	}
+	if len(meta) == 0 || json.Unmarshal(meta, &m) != nil || m.Omp == nil {
+		return ""
+	}
+	return m.Omp.SpawnPrompt
 }
 
 // subagentCapabilities reads what the client may now do with a child from

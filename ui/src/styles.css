@@ -660,6 +660,9 @@ body.dock-resizing .app { transition: none; }
 @media (max-width: 560px) {
   .subagent-children { padding-left: 10px; }
 }
+.spawn-prompt { margin: 2px 22px; padding: 8px 12px; border: 1px solid var(--border); border-left: 3px solid var(--agent); border-radius: var(--r-sm); background: var(--surface-2); }
+.spawn-prompt > summary { cursor: pointer; color: var(--text-faint); font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.spawn-prompt[open] > summary { margin-bottom: 8px; }
 .aside-card { margin: 2px 22px; padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--agent) 42%, var(--border)); border-left: 3px solid var(--agent); border-radius: var(--r-sm); background: color-mix(in srgb, var(--agent) 6%, var(--surface-2)); }
 .aside-label { margin-bottom: 8px; color: var(--text-faint); font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 .aside-question { margin-bottom: 9px; color: var(--text); font-weight: 600; }

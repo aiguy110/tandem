@@ -564,6 +564,22 @@ describe('TranscriptPane subagent session links', () => {
     expect(useStore.getState().focusedId).toBe('session-1');
   });
 
+  it("heads a subagent's transcript with its latest spawn context, collapsed", () => {
+    tree([], [
+      { seq: 1, event: { kind: 'user_message', text: 'Find it.' } },
+      { seq: 2, event: { kind: 'spawn_prompt', text: '# Goal\nOld context' } },
+      { seq: 3, event: { kind: 'spawn_prompt', text: '# Goal\nShared context' } },
+    ]);
+    useStore.setState({ focusedId: 'session-1-a4f2c9e1' });
+    const { container, getByText } = render(<TranscriptPane />);
+    const cards = container.querySelectorAll<HTMLDetailsElement>('details.spawn-prompt');
+    expect(cards).toHaveLength(1);
+    expect(cards[0].open).toBe(false);
+    expect(cards[0].textContent).toContain('Shared context');
+    expect(cards[0].textContent).not.toContain('Old context');
+    expect(cards[0].compareDocumentPosition(getByText('Find it.')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('links a tool call to the subagent sessions it launched without toggling the card', () => {
     tree([
       { seq: 1, event: { kind: 'tool_call', id: 'task-1', title: 'task', status: 'running', subagents: ['a4f2c9e1'] } },

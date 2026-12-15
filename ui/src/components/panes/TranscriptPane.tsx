@@ -48,6 +48,7 @@ type Item =
   | { kind: 'mcp-auth'; key: string; server: string; serverKey: string }
   | { kind: 'agent-message'; key: string; id: string; direction: 'in' | 'out'; envelope: AgentEnvelope; status: string; error?: string }
   | { kind: 'session-message'; key: string; direction: 'in' | 'out'; peer: string; text: string }
+  | { kind: 'spawn-prompt'; key: string; text: string }
   | { kind: 'artifact'; key: string; artifact: ArtifactEvent }
   | { kind: 'rate-limit'; key: string; id: string; harness: string; resetAt: number; enabled: boolean; state: 'pending' | 'sent' | 'failed' | 'superseded'; queuedMessage?: string; error?: string }
   | { kind: 'aside'; key: string; id: string; question: string; answer: string; thought: string; complete: boolean; error?: string };
@@ -139,9 +140,14 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
   const agentMessages = new Map<string, Extract<Item, { kind: 'agent-message' }>>();
   const sessionMessages = new Map<string, Extract<Item, { kind: 'session-message' }>>();
   const mcpNotices = new Set<string>();
+  let spawnPrompt: Extract<Item, { kind: 'spawn-prompt' }> | undefined;
 
   for (const { seq, event: ev } of events) {
     switch (ev.kind) {
+      case 'spawn_prompt':
+        // omp resends it when a restarted harness reattaches a live child.
+        spawnPrompt = { kind: 'spawn-prompt', key: 'spawn-prompt', text: ev.text };
+        break;
       case 'user_message':
         items.push({
           kind: 'user',
@@ -364,6 +370,8 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
   // The current task list is session state rather than transcript history.
   // Append it here so callers can split it into the pane's fixed bottom slot.
   if (plan) visible.push(plan);
+  // What the subagent was spawned with heads its transcript, whenever it arrived.
+  if (spawnPrompt) visible.unshift(spawnPrompt);
   return visible;
 }
 
@@ -1693,6 +1701,13 @@ function Row({
       return <AgentMessageCard item={item} enterClass={enterClass} onOpenPeer={onOpenPeer} />;
     case 'session-message':
       return <SessionMessageCard item={item} sessionId={sessionId} enterClass={enterClass} />;
+    case 'spawn-prompt':
+      return (
+        <details className="spawn-prompt" aria-label="Spawn context">
+          <summary>Spawn context</summary>
+          <div className="markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }} onClick={handleCodeCopyClick} />
+        </details>
+      );
     case 'artifact':
       return <ArtifactCard sessionId={sessionId} artifact={item.artifact} />;
     case 'rate-limit':
