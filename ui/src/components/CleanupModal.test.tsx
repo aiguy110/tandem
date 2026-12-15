@@ -107,3 +107,30 @@ it('loudly reports clean items that gained unsaved work and were not removed', a
   expect(await screen.findByText(/1 item gained unsaved work and was NOT removed: c2/)).toBeTruthy();
   expect(screen.getByText('Done: cleaned up 1 of 2, 1 skipped.')).toBeTruthy();
 });
+
+it('lists every reachable host and acts on the host an item lives on', async () => {
+  const idle: CleanupItem = { ...busySession, inUse: undefined };
+  const action = vi.fn(async () => ({}));
+  const list = vi.fn(async (_hours: number, hostId?: string) => report(hostId === 'h2' ? [{ ...idle, name: 'remote-one' }] : [idle]));
+  useStore.setState({
+    hosts: [
+      { id: 'local', name: 'This host', status: 'connected', local: true },
+      { id: 'h2', name: 'laptop', status: 'connected' },
+      { id: 'h3', name: 'gone', status: 'offline' },
+    ],
+    listCleanup: list,
+    cleanupDiskUsage: async () => ({ bytes: 2048, files: 3, measuredAt: 0 }),
+    cleanupAction: action,
+  });
+  render(<CleanupModal />);
+  await screen.findByText('busy-one');
+  fireEvent.change(screen.getByRole('combobox', { name: 'Host' }), { target: { value: '*' } });
+  await screen.findByText('remote-one');
+  expect(list).toHaveBeenCalledWith(24, undefined);
+  expect(list).toHaveBeenCalledWith(24, 'h2');
+  expect(list).not.toHaveBeenCalledWith(24, 'h3');
+  expect(screen.getByText('laptop', { selector: '.cleanup-badge' })).toBeTruthy();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Archive' })[1]);
+  await waitFor(() => expect(action).toHaveBeenCalledWith('delete', { sessionId: 'b' }, undefined, 'h2'));
+  useStore.setState({ hosts: [] });
+});
