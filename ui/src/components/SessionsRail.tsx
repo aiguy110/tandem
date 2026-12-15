@@ -117,7 +117,12 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [collapsedHosts, setCollapsedHosts] = useState(() => loadIdSet(COLLAPSED_HOSTS_KEY));
-  const toggleHostCollapsed = (hostId: string) => setCollapsedHosts((previous) => toggleIdSet(previous, hostId, COLLAPSED_HOSTS_KEY));
+  // A host the user just expanded, scrolled into view once its rows render.
+  const expandedHost = useRef<string | null>(null);
+  const toggleHostCollapsed = (hostId: string) => {
+    if (collapsedHosts.has(hostId)) expandedHost.current = hostId;
+    setCollapsedHosts((previous) => toggleIdSet(previous, hostId, COLLAPSED_HOSTS_KEY));
+  };
   // Each host's Sessions list folds on its own, like its Paddlers list.
   const [collapsedSessions, setCollapsedSessions] = useState(() => loadIdSet(COLLAPSED_SESSIONS_KEY));
   // Keep the full dock alive until the grid has finished contracting, so its
@@ -277,6 +282,15 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
     if (divider) observer.observe(divider);
     return () => observer.disconnect();
   }, [expandedMounted, federationGrouping]);
+
+  useLayoutEffect(() => {
+    const hostId = expandedHost.current;
+    expandedHost.current = null;
+    const scroller = scrollerRef.current;
+    if (!hostId || !scroller) return;
+    const group = [...scroller.querySelectorAll<HTMLElement>('.session-host-group[data-host-id]')].find((el) => el.dataset.hostId === hostId);
+    if (group) scrollGroupIntoView(scroller, group, headRef.current);
+  });
 
   const requestDelete = async (id: string) => {
     setCloseError('');
@@ -549,7 +563,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
             // Host groups generate no box (display: contents), so every divider
             // sticks against the whole rail: above ones stack at the top, below
             // ones at the bottom, and all hosts stay reachable at any scroll.
-            <section className={`session-host-group${federationGrouping ? ' stacked' : ''}`} key={group.hostId}>
+            <section className={`session-host-group${federationGrouping ? ' stacked' : ''}`} key={group.hostId} data-host-id={group.hostId}>
               {federationGrouping && (
                 <HostHeader
                   group={group}
@@ -742,13 +756,8 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   );
 }
 
-// Smoothly scrolls `row` fully into view inside `scroller`, clear of the sticky
-// rail head and the host dividers stacked above and below it, then pulses it
-// once the scroll has settled. Returns a cancel for the pending pulse.
-export function scrollRowIntoView(scroller: HTMLElement, row: HTMLElement, head: HTMLElement | null): () => void {
-  const view = scroller.getBoundingClientRect();
-  const rect = row.getBoundingClientRect();
-  const own = row.closest('.session-host-group')?.querySelector<HTMLElement>(':scope > .session-host-divider');
+// Heights of the host dividers stacked above (including `own`) and below `own`.
+function dividerStack(scroller: HTMLElement, own: HTMLElement | null | undefined): { above: number; below: number } {
   const dividers = [...scroller.querySelectorAll<HTMLElement>('.session-host-divider')];
   const at = own ? dividers.indexOf(own) : -1;
   let above = 0;
@@ -757,6 +766,36 @@ export function scrollRowIntoView(scroller: HTMLElement, row: HTMLElement, head:
     if (index <= at) above += divider.offsetHeight;
     else if (at >= 0) below += divider.offsetHeight;
   });
+  return { above, below };
+}
+
+// Smoothly scrolls a just-expanded host group up until either all of its
+// content clears the dividers stacked at the bottom, or its divider reaches
+// its stacked place at the top, whichever takes less scrolling. Never scrolls
+// down: a group already in view stays put.
+export function scrollGroupIntoView(scroller: HTMLElement, group: HTMLElement, head: HTMLElement | null): void {
+  const divider = group.querySelector<HTMLElement>(':scope > .session-host-divider');
+  const first = divider?.nextElementSibling;
+  const last = group.lastElementChild;
+  if (!divider || !first || !last) return;
+  const view = scroller.getBoundingClientRect();
+  const { above, below } = dividerStack(scroller, divider);
+  const toShowAll = last.getBoundingClientRect().bottom - (view.bottom - below);
+  const toTop = first.getBoundingClientRect().top - (view.top + (head?.offsetHeight ?? 0) + above);
+  const delta = Math.min(toShowAll, toTop);
+  if (delta < 1) return;
+  const reduced = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  scroller.scrollBy({ top: delta, behavior: reduced ? 'auto' : 'smooth' });
+}
+
+// Smoothly scrolls `row` fully into view inside `scroller`, clear of the sticky
+// rail head and the host dividers stacked above and below it, then pulses it
+// once the scroll has settled. Returns a cancel for the pending pulse.
+export function scrollRowIntoView(scroller: HTMLElement, row: HTMLElement, head: HTMLElement | null): () => void {
+  const view = scroller.getBoundingClientRect();
+  const rect = row.getBoundingClientRect();
+  const own = row.closest('.session-host-group')?.querySelector<HTMLElement>(':scope > .session-host-divider');
+  const { above, below } = dividerStack(scroller, own);
   const top = view.top + (head?.offsetHeight ?? 0) + above;
   const bottom = view.bottom - below;
   const margin = 8;
