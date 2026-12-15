@@ -1603,7 +1603,8 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (pending && msg.corrId) {
           pendingCleanupLists.delete(msg.corrId);
           if (msg.error || !msg.report) pending.reject(new Error(msg.error || 'cleanup list unavailable'));
-          else pending.resolve(msg.report);
+          // Daemons up to v0.51.5 encode an empty report's items as null.
+          else pending.resolve({ ...msg.report, items: msg.report.items ?? [] });
         }
         return;
       }

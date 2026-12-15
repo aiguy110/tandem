@@ -13,6 +13,16 @@ const DISK_USAGE_CONCURRENCY = 2;
 
 type Usage = CleanupDiskUsage | 'pending' | 'error';
 
+// Host picker value listing every reachable host at once.
+const ALL_HOSTS = '*';
+// A listed item and the host it lives on; actions go to that host.
+type Listed = CleanupItem & { host: string };
+type Listing = { generatedAt: number; worktreesDir?: string; items: Listed[] };
+
+const remoteOf = (host: string) => (isLocalHost(host) ? undefined : host);
+// Item IDs and paths are unique per host only.
+const keyOf = (host: string, id: string) => `${host}\n${id}`;
+
 function age(ms: number | undefined, now: number): string {
   if (!ms) return 'no recorded activity';
   const seconds = Math.max(0, Math.floor((now - ms) / 1000));
@@ -70,11 +80,12 @@ export function isClean(item: CleanupItem): boolean {
     && !git.lossDigest && git.atRiskCount === 0 && !git.uncommitted?.length;
 }
 
-type BulkSkip = { item: CleanupItem; reason: string };
+type BulkSkip = { item: Listed; reason: string };
 // archiveOnly: sessions are archived and keep their worktrees, losing nothing.
 type BulkProgress = { done: number; total: number; current: string; skipped: BulkSkip[]; finished: boolean; stopped: boolean; archiveOnly: boolean };
 
-// Lists idle sessions and stale worktrees on one host. Sessions are archived
+// Lists idle sessions and stale worktrees on one host, or on every reachable
+// host at once. Sessions are archived
 // (closed; transcript kept, resumable), optionally removing their worktree
 // (its branch is kept, so resuming recreates it). Worktrees no session uses are
 // removed. Removing work that exists nowhere else requires a confirmation
@@ -87,64 +98,99 @@ export function CleanupModal() {
   const act = useStore((s) => s.cleanupAction);
   const [hostId, setHostId] = useState(LOCAL_HOST_ID);
   const [idleHours, setIdleHours] = useState(24);
-  const [report, setReport] = useState<CleanupReport | null>(null);
+  const [report, setReport] = useState<Listing | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Keyed by keyOf(host, path).
   const [usage, setUsage] = useState<Record<string, Usage>>({});
-  const [confirm, setConfirm] = useState<CleanupItem | null>(null);
+  const [confirm, setConfirm] = useState<Listed | null>(null);
   const [onlyClean, setOnlyClean] = useState(false);
   const [removeWorktrees, setRemoveWorktrees] = useState(true);
-  const [bulkConfirm, setBulkConfirm] = useState<CleanupItem[] | null>(null);
+  const [bulkConfirm, setBulkConfirm] = useState<Listed[] | null>(null);
   const [bulk, setBulk] = useState<BulkProgress | null>(null);
   const stopBulk = useRef(false);
   // Responses to a superseded listing (host or threshold changed) are dropped.
   const generation = useRef(0);
   const reachable = hosts.filter((host) => host.local || host.status === 'connected');
-  const remote = isLocalHost(hostId) ? undefined : hostId;
+  const allHosts = hostId === ALL_HOSTS;
+  const hostName = (id: string) => {
+    const host = hosts.find((h) => h.id === id);
+    return host ? host.name || host.hostname || host.id : id;
+  };
+  // Across hosts, names alone are ambiguous.
+  const name = (item: Listed) => (allHosts ? `${hostName(item.host)}: ${title(item)}` : title(item));
 
   const refresh = async () => {
     const gen = ++generation.current;
     setLoading(true); setError(null); setConfirm(null); setBulkConfirm(null);
-    try {
-      const next = await list(idleHours, remote);
-      if (gen !== generation.current) return;
+    const targets = allHosts ? reachable.map((host) => host.id) : [hostId];
+    const results = await Promise.allSettled(targets.map((host) => list(idleHours, remoteOf(host))));
+    if (gen !== generation.current) return;
+    const items: Listed[] = [];
+    const failures: string[] = [];
+    let first: CleanupReport | undefined;
+    results.forEach((result, i) => {
+      if (result.status === 'fulfilled') {
+        first ??= result.value;
+        for (const item of result.value.items) items.push({ ...item, host: targets[i] });
+      } else {
+        const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
+        failures.push(allHosts ? `${hostName(targets[i])}: ${message}` : message);
+      }
+    });
+    // A failed single-host listing keeps showing the previous one.
+    if (first) {
+      const next = { generatedAt: first.generatedAt, worktreesDir: allHosts ? undefined : first.worktreesDir, items };
       setReport(next);
       measure(gen, next);
-    } catch (err) {
-      if (gen === generation.current) setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (gen === generation.current) setLoading(false);
     }
+    if (failures.length) setError(failures.join('\n'));
+    setLoading(false);
   };
 
-  const measure = (gen: number, next: CleanupReport) => {
-    const paths = [...new Set(next.items.filter((item) => item.path && !item.missing && item.managed).map((item) => item.path!))];
+  const measure = (gen: number, next: Listing) => {
+    const byHost = new Map<string, Set<string>>();
+    for (const item of next.items) {
+      if (!item.path || item.missing || !item.managed) continue;
+      let paths = byHost.get(item.host);
+      if (!paths) byHost.set(item.host, paths = new Set());
+      paths.add(item.path);
+    }
     setUsage((prev) => {
       const seeded: Record<string, Usage> = {};
-      for (const path of paths) seeded[path] = prev[path] && prev[path] !== 'error' ? prev[path] : 'pending';
+      for (const [host, paths] of byHost) {
+        for (const path of paths) {
+          const key = keyOf(host, path);
+          seeded[key] = prev[key] && prev[key] !== 'error' ? prev[key] : 'pending';
+        }
+      }
       return seeded;
     });
-    const queue = [...paths];
-    const worker = async () => {
-      for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
-        let result: Usage;
-        try { result = await diskUsage(path, remote); } catch { result = 'error'; }
-        if (gen !== generation.current) return;
-        const measured = result;
-        setUsage((prev) => ({ ...prev, [path]: measured }));
-      }
-    };
-    for (let i = 0; i < DISK_USAGE_CONCURRENCY; i++) void worker();
+    // The concurrency limit is per daemon, so each host gets its own workers.
+    for (const [host, paths] of byHost) {
+      const queue = [...paths];
+      const worker = async () => {
+        for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+          let result: Usage;
+          try { result = await diskUsage(path, remoteOf(host)); } catch { result = 'error'; }
+          if (gen !== generation.current) return;
+          const measured = result;
+          const key = keyOf(host, path);
+          setUsage((prev) => ({ ...prev, [key]: measured }));
+        }
+      };
+      for (let i = 0; i < DISK_USAGE_CONCURRENCY; i++) void worker();
+    }
   };
 
   useEffect(() => { void refresh(); }, [hostId, idleHours]);
   useEffect(() => () => { generation.current++; }, []);
 
-  const run = async (item: CleanupItem, action: 'archive' | 'delete', acceptLoss?: string) => {
-    setBusy(item.id); setError(null);
+  const run = async (item: Listed, action: 'archive' | 'delete', acceptLoss?: string) => {
+    setBusy(keyOf(item.host, item.id)); setError(null);
     try {
-      const result = await act(action, item.kind === 'session' ? { sessionId: item.sessionId } : { path: item.path }, acceptLoss, remote);
+      const result = await act(action, item.kind === 'session' ? { sessionId: item.sessionId } : { path: item.path }, acceptLoss, remoteOf(item.host));
       if (result.error) {
         const stale = result.error.startsWith('loss_changed') || result.error.startsWith('work_at_risk');
         // The list no longer matches the worktree; show what is at risk now.
@@ -165,7 +211,7 @@ export function CleanupModal() {
   // session uses; for a session only when asked and Tandem provisioned it.
   const removes = (item: CleanupItem) => item.kind === 'worktree' || (removeWorktrees && (item.managed || !!item.missing));
 
-  const cleanUp = (item: CleanupItem) => {
+  const cleanUp = (item: Listed) => {
     if (!removes(item)) { void run(item, 'archive'); return; }
     if (item.git?.lossDigest) { setError(null); setConfirm(item); return; }
     void run(item, 'delete');
@@ -174,7 +220,7 @@ export function CleanupModal() {
   // Cleans items one at a time without acceptLoss, so the daemon refuses any
   // whose worktree gained unsaved work since the listing; those are skipped
   // and reported, never removed.
-  const runBulk = async (targets: CleanupItem[]) => {
+  const runBulk = async (targets: Listed[]) => {
     stopBulk.current = false;
     setBulkConfirm(null); setError(null);
     const skipped: BulkSkip[] = [];
@@ -183,9 +229,9 @@ export function CleanupModal() {
     setBulk({ done, total: targets.length, current: '', skipped, finished: false, stopped: false, archiveOnly });
     for (const item of targets) {
       if (stopBulk.current) break;
-      setBulk({ done, total: targets.length, current: title(item), skipped: [...skipped], finished: false, stopped: false, archiveOnly });
+      setBulk({ done, total: targets.length, current: name(item), skipped: [...skipped], finished: false, stopped: false, archiveOnly });
       try {
-        const result = await act(removes(item) ? 'delete' : 'archive', item.kind === 'session' ? { sessionId: item.sessionId } : { path: item.path }, undefined, remote);
+        const result = await act(removes(item) ? 'delete' : 'archive', item.kind === 'session' ? { sessionId: item.sessionId } : { path: item.path }, undefined, remoteOf(item.host));
         if (result.error) {
           const lossy = result.error.startsWith('work_at_risk') || result.error.startsWith('loss_changed');
           skipped.push({ item, reason: lossy ? 'now has unsaved work; not removed' : result.error });
@@ -224,6 +270,7 @@ export function CleanupModal() {
       <div className="cleanup-filters">
         {reachable.length > 1 && <select aria-label="Host" value={hostId} onChange={(e) => setHostId(e.target.value)}>
           {reachable.map((host) => <option key={host.id} value={host.id}>{host.name || host.hostname || host.id}</option>)}
+          <option value={ALL_HOSTS}>All hosts</option>
         </select>}
         <select aria-label="Idle threshold" value={idleHours} onChange={(e) => setIdleHours(Number(e.target.value))}>
           {IDLE_CHOICES.map((choice) => <option key={choice.hours} value={choice.hours}>{choice.label}</option>)}
@@ -234,37 +281,40 @@ export function CleanupModal() {
         <label className="cleanup-toggle" title="Committed and merged: removing these loses nothing">
           <input type="checkbox" checked={onlyClean} onChange={(e) => setOnlyClean(e.target.checked)} /> Only clean ({cleanItems.length})
         </label>
-        {report && <span className="cleanup-root" title="Managed worktree root">{report.worktreesDir}</span>}
+        {report?.worktreesDir && <span className="cleanup-root" title="Managed worktree root">{report.worktreesDir}</span>}
       </div>
-      {bulk && <BulkStatus bulk={bulk} onStop={() => { stopBulk.current = true; }} onDismiss={() => setBulk(null)} />}
+      {bulk && <BulkStatus bulk={bulk} name={name} onStop={() => { stopBulk.current = true; }} onDismiss={() => setBulk(null)} />}
       {bulkConfirm ? <BulkConfirmation
         targets={bulkConfirm}
+        name={name}
         archiveOnly={!removeWorktrees}
         excludedLossy={lossyCount}
         onCancel={() => setBulkConfirm(null)}
         onConfirm={() => void runBulk(bulkConfirm)}
       /> : confirm ? <LossConfirmation
         item={confirm}
-        working={busy === confirm.id}
+        working={busy === keyOf(confirm.host, confirm.id)}
         onCancel={() => setConfirm(null)}
         onConfirm={() => void run(confirm, 'delete', confirm.git?.lossDigest)}
       /> : <div className="rows adapter-rows">
         {loading && report === null && <div className="empty">Inspecting sessions and worktrees…</div>}
-        {!loading && report && items.length === 0 && <div className="empty">{onlyClean && allItems.length > 0 ? 'No clean items: everything listed has unsaved, unmerged, or in-use work.' : 'Nothing is stale on this host.'}</div>}
+        {!loading && report && items.length === 0 && <div className="empty">{onlyClean && allItems.length > 0 ? 'No clean items: everything listed has unsaved, unmerged, or in-use work.' : allHosts ? 'Nothing is stale on any host.' : 'Nothing is stale on this host.'}</div>}
         {items.map((item) => {
-          const working = busy === item.id;
+          const key = keyOf(item.host, item.id);
+          const working = busy === key;
           const removing = removes(item);
           // Without an inspection the loss of removing it is unknown.
           const uninspected = removing && !!item.error && !item.missing;
           const blocked = !!item.inUse || working || bulkRunning || uninspected;
-          const u = item.path ? usage[item.path] : undefined;
+          const u = item.path ? usage[keyOf(item.host, item.path)] : undefined;
           const details = [age(item.lastActivity, now), ...gitSummary(item)];
           if (u === 'pending') details.push('measuring…');
           else if (u && u !== 'error') details.push(size(u.bytes));
-          return <div className={`adapter-row cleanup-row${item.git?.lossDigest ? ' has-loss' : ''}`} key={item.id}>
+          return <div className={`adapter-row cleanup-row${item.git?.lossDigest ? ' has-loss' : ''}`} key={key}>
             <div className="adapter-main">
               <div className="adapter-heading">
                 <span className="primary cleanup-name">{title(item)}</span>
+                {allHosts && <span className="cleanup-badge">{hostName(item.host)}</span>}
                 <span className="cleanup-badge">{item.kind === 'session' ? (item.agent || 'session') : 'worktree'}</span>
                 {item.status && <span className="cleanup-badge">{item.status}</span>}
                 {item.missing && <span className="cleanup-badge cleanup-warn">directory missing</span>}
@@ -302,11 +352,11 @@ export function CleanupModal() {
   </div>;
 }
 
-function BulkConfirmation({ targets, archiveOnly, excludedLossy, onCancel, onConfirm }: { targets: CleanupItem[]; archiveOnly: boolean; excludedLossy: number; onCancel: () => void; onConfirm: () => void }) {
+function BulkConfirmation({ targets, name, archiveOnly, excludedLossy, onCancel, onConfirm }: { targets: Listed[]; name: (item: Listed) => string; archiveOnly: boolean; excludedLossy: number; onCancel: () => void; onConfirm: () => void }) {
   if (archiveOnly) {
     return <div className="confirm-body cleanup-confirm" role="alertdialog" aria-label="Archive sessions">
       <p><strong>Archive {plural(targets.length, 'session')}?</strong> Each session is closed; its transcript is kept and it can be resumed. Worktrees are left in place, so nothing is lost.</p>
-      <section><strong>Will archive</strong><pre>{targets.map(title).join('\n')}</pre></section>
+      <section><strong>Will archive</strong><pre>{targets.map(name).join('\n')}</pre></section>
       <div className="foot">
         <button type="button" className="btn" onClick={onCancel}>Cancel</button>
         <button type="button" className="btn" onClick={onConfirm}>Archive {plural(targets.length, 'session')}</button>
@@ -319,7 +369,7 @@ function BulkConfirmation({ targets, archiveOnly, excludedLossy, onCancel, onCon
     {excludedLossy > 0 && <div className="cleanup-loud" role="alert">
       {plural(excludedLossy, 'item')} with unsaved work {excludedLossy === 1 ? 'is' : 'are'} NOT included. Clean {excludedLossy === 1 ? 'it' : 'them'} up one at a time to review what would be lost.
     </div>}
-    <section><strong>Will archive or remove</strong><pre>{targets.map((item) => `${title(item)}${item.path ? `  ${item.path}` : ''}`).join('\n')}</pre></section>
+    <section><strong>Will archive or remove</strong><pre>{targets.map((item) => `${name(item)}${item.path ? `  ${item.path}` : ''}`).join('\n')}</pre></section>
     <div className="foot">
       <button type="button" className="btn" onClick={onCancel}>Cancel</button>
       <button type="button" className="btn danger" onClick={onConfirm}>Clean up {plural(targets.length, 'item')}</button>
@@ -327,7 +377,7 @@ function BulkConfirmation({ targets, archiveOnly, excludedLossy, onCancel, onCon
   </div>;
 }
 
-function BulkStatus({ bulk, onStop, onDismiss }: { bulk: BulkProgress; onStop: () => void; onDismiss: () => void }) {
+function BulkStatus({ bulk, name, onStop, onDismiss }: { bulk: BulkProgress; name: (item: Listed) => string; onStop: () => void; onDismiss: () => void }) {
   const cleaned = bulk.done - bulk.skipped.length;
   const lossy = bulk.skipped.filter((skip) => skip.reason.includes('unsaved work'));
   return <div className="cleanup-bulk" aria-live="polite">
@@ -341,9 +391,9 @@ function BulkStatus({ bulk, onStop, onDismiss }: { bulk: BulkProgress; onStop: (
     </div>
     <progress max={bulk.total} value={bulk.done} aria-label="Cleanup progress" />
     {lossy.length > 0 && <div className="cleanup-loud" role="alert">
-      {plural(lossy.length, 'item')} gained unsaved work and {lossy.length === 1 ? 'was' : 'were'} NOT removed: {lossy.map((skip) => title(skip.item)).join(', ')}. Review {lossy.length === 1 ? 'it' : 'them'} individually.
+      {plural(lossy.length, 'item')} gained unsaved work and {lossy.length === 1 ? 'was' : 'were'} NOT removed: {lossy.map((skip) => name(skip.item)).join(', ')}. Review {lossy.length === 1 ? 'it' : 'them'} individually.
     </div>}
-    {bulk.skipped.length > lossy.length && <pre className="cleanup-error">{bulk.skipped.filter((skip) => !lossy.includes(skip)).map((skip) => `${title(skip.item)}: ${skip.reason}`).join('\n')}</pre>}
+    {bulk.skipped.length > lossy.length && <pre className="cleanup-error">{bulk.skipped.filter((skip) => !lossy.includes(skip)).map((skip) => `${name(skip.item)}: ${skip.reason}`).join('\n')}</pre>}
   </div>;
 }
 

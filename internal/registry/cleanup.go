@@ -124,7 +124,9 @@ func (r *Registry) CleanupList(ctx context.Context, idleAfter time.Duration) (*C
 	}
 
 	now := time.Now()
-	report := &CleanupReport{GeneratedAt: now.UnixMilli(), IdleAfterMS: idleAfter.Milliseconds(), WorktreesDir: r.workspace.WorktreesDir()}
+	// Items is never nil: an empty report must encode as [] so clients can
+	// iterate it.
+	report := &CleanupReport{GeneratedAt: now.UnixMilli(), IdleAfterMS: idleAfter.Milliseconds(), WorktreesDir: r.workspace.WorktreesDir(), Items: []CleanupItem{}}
 	// Inspections run after the item list is final; jobs name items by index.
 	type job struct {
 		index int
