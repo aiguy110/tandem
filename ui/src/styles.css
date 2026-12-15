@@ -1772,14 +1772,14 @@ body.dock-resizing .app { transition: none; }
 .browser-page-tabs button[aria-selected="true"] { color: var(--text); border-color: var(--agent); }
 .browser-address-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; }
 .browser-address-bar input { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font: inherit; font-size: var(--fs-sm); }
-.browser-bar { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.browser-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 44px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .browser-status-group, .browser-seed-group, .browser-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .browser-status-group { flex: 0 1 auto; }
 .browser-seed-group { padding-left: 10px; border-left: 1px solid var(--border); }
 .browser-seed-group label { color: var(--text-faint); font-size: var(--fs-xs); white-space: nowrap; }
 .browser-seed-group select { height: 30px; min-width: 120px; max-width: 180px; padding: 0 28px 0 9px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font: inherit; font-size: var(--fs-sm); }
 .browser-seed-group select:hover, .browser-seed-group select:focus { border-color: var(--border-strong); outline: none; }
-.browser-actions { margin-left: auto; }
+.browser-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .owner-badge { display: inline-flex; align-items: center; gap: 6px; height: 28px; font-size: var(--fs-xs); font-weight: 600; padding: 0 8px; border-radius: var(--r-sm); border: 1px solid var(--border); white-space: nowrap; }
 .owner-badge.agent { color: var(--agent); background: var(--agent-soft); border-color: var(--agent); }
 .owner-badge.user { color: var(--human); background: var(--human-soft); border-color: var(--human); }
