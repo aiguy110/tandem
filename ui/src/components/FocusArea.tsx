@@ -110,7 +110,14 @@ export function FocusArea() {
     <div className="focus">
       <div className="focus-head">
         <span className="focus-title">
-          {agent.name}
+          <button
+            type="button"
+            className="focus-title-name"
+            title="Show in sessions rail"
+            onClick={() => useStore.getState().revealInRail(agent.id)}
+          >
+            {agent.name}
+          </button>
           <span className="sub">
             {agent.workspace.repo}
             {agent.workspace.branch ? ` · ${agent.workspace.branch}` : ''}

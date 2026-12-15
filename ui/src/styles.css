@@ -565,6 +565,9 @@ body.dock-resizing .app { transition: none; }
 .focus { grid-area: focus; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 .focus-head { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .focus-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.focus-title-name { all: unset; cursor: pointer; }
+.focus-title-name:hover { text-decoration: underline; }
+.focus-title-name:focus-visible { outline: 1px solid var(--accent, currentColor); outline-offset: 2px; }
 .focus-title .sub { color: var(--text-dim); font-weight: 400; font-family: var(--font-mono); font-size: var(--fs-xs); margin-left: 8px; }
 .tabs { display: flex; align-items: center; gap: 2px; margin-left: auto; flex-shrink: 0; }
 .audio-toggle {
