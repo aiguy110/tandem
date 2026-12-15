@@ -55,6 +55,10 @@ func (s *Service) linkMention(ctx context.Context, sess *session.Session, from, 
 			}
 		} else if target := s.opts.Sessions.Get(dest.Agent); target != nil {
 			back = s.addressOf(target)
+			if back.Same(from) {
+				log.Info("agent mention target speaks for the same paddler; siblings message without a link")
+				return
+			}
 		} else {
 			log.Info("agent mention target is not open here")
 			return

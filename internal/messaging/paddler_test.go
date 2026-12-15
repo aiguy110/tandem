@@ -3,6 +3,7 @@ package messaging
 import (
 	"context"
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -178,7 +179,8 @@ func TestPaddlerReference(t *testing.T) {
 // A per-thread paddler's session speaks as the paddler. Its directory must not
 // list the session itself: that reference does not reach it (links and
 // replies are keyed to the paddler), so an agent handing it out as its own
-// address strands the answers.
+// address strands the answers. Its sibling sessions, the primary included,
+// are listed and messageable without a link.
 func TestPaddlerThreadSessionIsNotListedToItself(t *testing.T) {
 	h := newTestHost(t, "local", hostOpts{})
 	ids := setupPaddler(h)
@@ -191,12 +193,101 @@ func TestPaddlerThreadSessionIsNotListedToItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var agents []string
+	can := map[string]bool{}
 	for _, e := range entries {
-		agents = append(agents, e.Address.Agent)
+		can[e.Address.Agent] = e.CanMessage
 	}
-	if !slices.Equal(agents, []string{"other"}) {
-		t.Fatalf("directory for the paddler's thread session lists %v, want only [other]", agents)
+	if want := map[string]bool{"other": false, "primary": true}; !maps.Equal(can, want) {
+		t.Fatalf("directory for the paddler's thread session lists %v, want %v", can, want)
+	}
+}
+
+// Sessions of one paddler message each other session to session without a
+// link, each as its own address so the other can answer it.
+func TestPaddlerSiblingSessionsMessageWithoutLink(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHost(t, "local", hostOpts{})
+	ids := setupPaddler(h)
+	primary, primaryAdapter := h.addSession("primary", "Primary")
+	ids.primary(primary)
+	thread, threadAdapter := h.addSession("thread", "Thread")
+	ids.thread(thread)
+	h.addSession("other", "Other")
+
+	delivered := func(a *fakeAdapter, from string) bool {
+		texts := append(a.promptTexts(), a.steerTexts()...)
+		return slices.ContainsFunc(texts, func(text string) bool {
+			return strings.Contains(text, `from="`+from+`"`)
+		})
+	}
+	ask, err := h.svc.SendMessage(ctx, thread.ID, "@session:local/primary", "question from a sibling", "", true, false, 10)
+	if err != nil {
+		t.Fatalf("sibling ask: %v", err)
+	}
+	eventually(t, "the ask reaches the primary from the thread session", func() bool { return delivered(primaryAdapter, "@session:local/Thread") })
+	if _, err := h.svc.Send(ctx, primary.ID, "@session:local/thread", "answer", ""); err != nil {
+		t.Fatalf("sibling answer: %v", err)
+	}
+	eventually(t, "the answer reaches the thread session from the primary", func() bool { return delivered(threadAdapter, "@session:local/Primary") })
+	if waiting, _ := h.svc.SummaryState(thread.ID); len(waiting) != 0 {
+		t.Fatalf("ask %s still open after the answer: %+v", ask.RequestID, waiting)
+	}
+	if _, err := h.svc.Send(ctx, thread.ID, "@session:local/other", "hello", ""); err == nil {
+		t.Fatal("a non-sibling session was messaged without a link")
+	}
+}
+
+// A paddler session addressing its own paddler gets a clear error naming its
+// siblings, not recipient_gone.
+func TestPaddlerSessionMessagingOwnPaddlerNamesSiblings(t *testing.T) {
+	h := newTestHost(t, "local", hostOpts{})
+	ids := setupPaddler(h)
+	primary, _ := h.addSession("primary", "Primary")
+	ids.primary(primary)
+	thread, _ := h.addSession("thread", "Thread")
+	ids.thread(thread)
+	_, err := h.svc.Send(context.Background(), thread.ID, paddlerTestRef, "hi", "")
+	var rej *Rejection
+	if !errors.As(err, &rej) || rej.Code != ErrInvalid || !strings.Contains(rej.Message, "@session:local/Primary") {
+		t.Fatalf("send to own paddler = %v, want invalid naming @session:local/Primary", err)
+	}
+}
+
+// Mentioning a sibling session grants nothing (siblings need no link), and
+// self-links that older mentions created are removed at startup.
+func TestPaddlerSiblingMentionMakesNoSelfLink(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHost(t, "local", hostOpts{})
+	ids := setupPaddler(h)
+	primary, adapter := h.addSession("primary", "Primary")
+	ids.primary(primary)
+	thread, _ := h.addSession("thread", "Thread")
+	ids.thread(thread)
+	h.addSession("other", "Other")
+	if _, err := primary.EnqueuePrompt(ctx, []agentadapter.PromptBlock{{Type: "text", Text: "Ask @session:local/thread and @session:local/other."}}); err != nil {
+		t.Fatal(err)
+	}
+	// The non-sibling mention is linked; by then the sibling one was handled.
+	eventually(t, "the non-sibling mention is linked", func() bool {
+		out, _ := h.svc.Links("other")
+		return len(adapter.promptTexts()) > 0 && len(out.Links) == 1
+	})
+	if in, _ := h.svc.Links(paddlerTestID); len(in.Links) != 1 || in.Links[0].From.Agent != "other" {
+		t.Fatalf("links to the paddler = %+v, want only other's", in.Links)
+	}
+	if link, err := h.db.AgentMsgLink(h.id, paddlerTestID, thread.ID); err != nil || link != nil {
+		t.Fatalf("sibling mention linked the thread session: %+v, %v", link, err)
+	}
+
+	if _, err := h.db.UpsertAgentMsgLink(store.AgentMsgLink{ID: "lnk_self", FromHost: h.id, FromAgent: paddlerTestID, ToSession: paddlerTestID,
+		Delivery: DeliverySteer, BudgetPerHour: DefaultBudgetPerHour, MaxHops: DefaultMaxHops, Source: SourceMention}); err != nil {
+		t.Fatal(err)
+	}
+	h.restart(nil)
+	h.svc.SetPaddlers(ids)
+	h.svc.Start(ctx)
+	if in, _ := h.svc.Links(paddlerTestID); len(in.Links) != 1 || in.Links[0].From.Agent != "other" {
+		t.Fatalf("links to the paddler after startup = %+v, want only other's", in.Links)
 	}
 }
 

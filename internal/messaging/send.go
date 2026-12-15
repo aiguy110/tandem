@@ -65,7 +65,7 @@ func (s *Service) Send(ctx context.Context, sessionID, to, body, threadID string
 		slog.Info("agent answer to a closed ask; sending as a message instead", "session_id", sess.ID, "request_id", ob.RequestID)
 	}
 	threadID, hop := s.nextThread(sess.ID, threadID)
-	from := s.addressOf(sess)
+	from := s.senderAddress(sess, dest)
 	env := Envelope{ThreadID: threadID, Kind: KindSend, From: from, To: dest, Body: body, Hop: hop}
 	res, err := s.sendFrom(ctx, sess, env)
 	if err != nil {
@@ -213,7 +213,7 @@ func (s *Service) AskInThread(ctx context.Context, sessionID, to, body, threadID
 		timeoutSec = MaxAskTimeoutSec
 	}
 	threadID, hop := s.nextThread(sess.ID, threadID)
-	from := s.addressOf(sess)
+	from := s.senderAddress(sess, dest)
 	env := Envelope{ThreadID: threadID, Kind: KindAsk, RequestID: newID("req_"), From: from, To: dest, Body: body, Hop: hop, TimeoutSec: timeoutSec}
 	res, err := s.sendFrom(ctx, sess, env)
 	if err != nil {

@@ -82,6 +82,31 @@ func (s *Service) paddlerOfSession(sessionID string) (string, bool) {
 	return ids.PaddlerOfSession(sessionID)
 }
 
+// siblingSessions reports whether a and b are two different local sessions
+// speaking for the same paddler. They are one principal, so they message each
+// other session to session without a link.
+func (s *Service) siblingSessions(a, b string) bool {
+	if a == b {
+		return false
+	}
+	slugA, ok := s.paddlerOfSession(a)
+	if !ok {
+		return false
+	}
+	slugB, ok := s.paddlerOfSession(b)
+	return ok && slugA == slugB
+}
+
+// senderAddress is the From address of a message sess sends to dest: its
+// own session address when dest is a sibling session of its paddler (so the
+// sibling can tell them apart and reply), else addressOf(sess).
+func (s *Service) senderAddress(sess *session.Session, dest Address) Address {
+	if dest.Host == s.selfID() && s.siblingSessions(sess.ID, dest.Agent) {
+		return Address{Host: dest.Host, Agent: sess.ID, Name: sess.DisplayName()}
+	}
+	return s.addressOf(sess)
+}
+
 // paddlerEndpoint returns the registered paddler named slug.
 func (s *Service) paddlerEndpoint(slug string) (PaddlerEndpoint, bool) {
 	ids := s.paddlers()

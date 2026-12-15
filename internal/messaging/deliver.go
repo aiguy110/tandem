@@ -346,6 +346,15 @@ func (s *Service) checkLink(env Envelope, log *slog.Logger) (mode, linkID string
 		r := rejected(env.ID, code, msg)
 		return "", "", &r
 	}
+	if self := s.selfID(); env.From.Host == self && env.To.Host == self && s.siblingSessions(env.From.Agent, env.To.Agent) {
+		// Sessions of one paddler need no link; the hop limit still
+		// stops two of them bouncing messages forever.
+		if env.Hop > DefaultMaxHops {
+			return fail(ErrHopLimit, fmt.Sprintf("hop %d exceeds the sibling limit of %d", env.Hop, DefaultMaxHops))
+		}
+		log.Info("agent message between sibling sessions of a paddler; no link needed")
+		return DeliverySteer, "", nil
+	}
 	link, err := s.st.AgentMsgLink(env.From.Host, env.From.Agent, env.To.Agent)
 	if err != nil {
 		log.Error("agent link lookup failed", "error", err)

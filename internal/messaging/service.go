@@ -198,6 +198,13 @@ func (s *Service) Start(ctx context.Context) {
 	} else if n > 0 {
 		slog.Info("agent messaging: raised legacy link hop limits", "links", n, "max_hops", DefaultMaxHops)
 	}
+	if self := s.selfID(); self != "" {
+		if n, err := s.st.DeleteAgentMsgSelfLinks(self); err != nil {
+			slog.Warn("agent messaging: removing self-links failed", "error", err)
+		} else if n > 0 {
+			slog.Info("agent messaging: removed self-links", "links", n)
+		}
+	}
 	s.resumeLinkApprovals()
 	s.bg.Add(2)
 	go func() {

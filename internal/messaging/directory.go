@@ -55,24 +55,31 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 	}
 	// Retain only the live sessions needed by paddler listings.
 	var primaries map[string]*session.Session
-	var ownPrimary string
 	if len(idents) != 0 {
 		primaries = make(map[string]*session.Session, len(idents))
 		for _, e := range idents {
 			if e.PrimarySession != "" {
 				primaries[e.PrimarySession] = nil
-				if requester != nil && requester.Host == self && requester.Agent == PaddlerEndpointID(e.Slug) {
-					ownPrimary = e.PrimarySession
-				}
 			}
 		}
 	}
 	isRequester := func(agent string) bool {
 		return requester != nil && requester.Host == self && requester.Agent == agent
 	}
+	// A local paddler requester may message its own sessions (listed by
+	// session ref; Directory drops the calling one) without a link.
+	ownSlug := ""
+	if requester != nil && requester.Host == self {
+		ownSlug, _ = paddlerSlug(requester.Agent)
+	}
 	canMessage := func(to string) bool {
 		if requester == nil {
 			return false
+		}
+		if ownSlug != "" {
+			if slug, ok := s.paddlerOfSession(to); ok && slug == ownSlug {
+				return true
+			}
 		}
 		link, err := s.st.AgentMsgLink(requester.Host, requester.Agent, to)
 		return err == nil && link != nil && !link.Paused
@@ -92,7 +99,7 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 		if (hasCfg && !cfg.Listed) || sess.Spec.Subagent != nil {
 			continue
 		}
-		if isRequester(sess.ID) || sess.ID == ownPrimary {
+		if isRequester(sess.ID) {
 			continue
 		}
 		name := sess.DisplayName()
@@ -365,6 +372,9 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 	if err != nil {
 		return Address{}, err
 	}
+	if own, ok := s.paddlerOfSession(sess.ID); ok && kind == refPaddler && hostID == s.selfID() && agentSel == own {
+		return Address{}, &Rejection{Code: ErrInvalid, Message: ownPaddlerMessage(names, own, sess.ID, entries, s.paddlerOfSession)}
+	}
 	matches := matchRef(entries, kind, hostID, wantID, agentSel)
 	if len(matches) == 0 && hostID != s.selfID() {
 		// A remote directory is cached; the agent may have been renamed
@@ -386,6 +396,25 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 		return matches[0].Address, nil
 	}
 	return Address{}, &Rejection{Code: ErrInvalid, Message: fmt.Sprintf("%q is ambiguous; use one of: %s", raw, candidateRefs(names, matches))}
+}
+
+// ownPaddlerMessage explains why a session cannot message the paddler it
+// speaks for, and lists the refs of the paddler's other sessions.
+func ownPaddlerMessage(names hostNameTable, slug, caller string, entries []DirectoryEntry, paddlerOf func(string) (string, bool)) string {
+	var siblings []DirectoryEntry
+	for _, e := range entries {
+		if e.Address.Agent == caller {
+			continue
+		}
+		if other, ok := paddlerOf(e.Address.Agent); ok && other == slug {
+			siblings = append(siblings, e)
+		}
+	}
+	msg := fmt.Sprintf("you speak for paddler %q, so messaging it would message yourself", slug)
+	if len(siblings) == 0 {
+		return msg + "; it has no other open sessions"
+	}
+	return msg + "; to reach its other sessions use: " + candidateRefs(names, siblings)
 }
 
 // resolveLinkPeer resolves a reference the directory could not, from the

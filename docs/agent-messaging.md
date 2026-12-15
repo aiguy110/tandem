@@ -121,7 +121,18 @@ approval: the prompted agent's host links the two endpoints in both directions
 is created locally (`source: mention`). For an agent on another host, the link to it is
 set there through federation (`list_agent_links`, then `set_agent_link`, which needs
 `operate` access); without that access the host falls back to an ordinary link request,
-approved by the human on the other host. Relayed agent messages never create links.
+approved by the human on the other host. Relayed agent messages never create links. A
+mention of another session of the prompted agent's own paddler creates no link (see
+below).
+
+**Sibling sessions.** Sessions speaking for the same local paddler (its primary and its
+thread sessions) are one principal, so they message each other by `@session:` reference
+without a link, under the default hop limit. A message between them is sent from the
+sending session's own address rather than the paddler's, so the recipient sees which
+sibling sent it and can answer it. A session addressing its own `@paddler:` reference is
+rejected with `invalid_request` naming the sibling sessions' references. At startup a host
+removes any link an endpoint of its own holds to itself, which older mentions between
+siblings created.
 
 **Spawning agents from a prompt.** `@new-repo-session:<host>/<repo>[:<profile>][/<name>]` in a
 user prompt asks for a fresh agent: before the prompt is recorded, the prompted agent's
@@ -318,7 +329,9 @@ the querying agent currently has a non-paused link to that endpoint; paddler pau
 separate from link pause. The sender host fans out to itself plus every reachable host
 that grants it `message` and caches remote results for 30 s. The calling agent is left
 out of its own directory, including a paddler's thread session, which speaks as its
-paddler: replies reach it at the paddler's reference and thread, not its session's.
+paddler: replies reach it at the paddler's reference and thread, not its session's. So
+is the caller's own paddler; its other sessions, the primary included, are listed by
+`@session:` reference with `canMessage` true.
 
 ## Kill switch
 

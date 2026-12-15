@@ -243,6 +243,17 @@ func (s *Store) RaiseAgentMsgLinkMaxHops(source string, from, to int) (int64, er
 	return res.RowsAffected()
 }
 
+// DeleteAgentMsgSelfLinks removes links that host's endpoints hold to
+// themselves (fromAgent == toSession), which mentions between sessions of one
+// paddler used to create. It returns how many were removed.
+func (s *Store) DeleteAgentMsgSelfLinks(host string) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM agent_msg_links WHERE fromHost = ? AND fromAgent = toSession`, host)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // DeleteAgentMsgLink removes one link and reports whether it existed.
 func (s *Store) DeleteAgentMsgLink(toSession, fromHost, fromAgent string) (bool, error) {
 	res, err := s.db.Exec(`DELETE FROM agent_msg_links WHERE toSession = ? AND fromHost = ? AND fromAgent = ?`, toSession, fromHost, fromAgent)
