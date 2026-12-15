@@ -6,6 +6,20 @@
       name="viewport"
       content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
+    <script>
+      // viewport-fit=cover makes Chrome on Android switch an installed app
+      // between its fitted and edge-to-edge window layouts. After the app
+      // reloads itself, that switch can leave the page laid out behind an
+      // opaque gesture-navigation bar until something resizes the viewport
+      // (e.g. the soft keyboard). The installed app gains nothing from
+      // edge-to-edge (the area behind the bars is the same background), so
+      // keep it fitted. This runs during parsing, before first layout. iOS
+      // still needs cover for the translucent status bar.
+      if (/Android/.test(navigator.userAgent) && matchMedia('(display-mode: standalone)').matches) {
+        document.querySelector('meta[name=viewport]').content =
+          'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no';
+      }
+    </script>
     <title>Tandem</title>
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />

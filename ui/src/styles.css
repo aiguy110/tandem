@@ -101,7 +101,8 @@ body {
 #root {
   height: 100dvh;
   /* viewport-fit=cover lets the bg reach the true edges; the insets keep the
-     actual chrome (bar, rails, inspector) clear of the notch/home indicator. */
+     actual chrome (bar, rails, inspector) clear of the notch/home indicator.
+     Installed Android apps drop cover (index.html), so their insets are 0. */
   padding:
     env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
