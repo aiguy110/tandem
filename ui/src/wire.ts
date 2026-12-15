@@ -845,6 +845,8 @@ export interface PaddlerView {
   ref: string;
   profile?: string;
   permissionMode?: string;
+  // Saved browser profile (id or name) each session's default browser starts from.
+  browser?: string;
   workspaces: string[];
   defaultRepo?: string;
   sessionPolicy: PaddlerSessionPolicy;
@@ -1092,7 +1094,7 @@ export interface QuickSendAttachment {
 export type ClientMsg =
   | { t: 'ping'; corrId: string }
   | { t: 'client_diag'; diag: ClientDiag }
-  | { t: 'subscribe'; sessionId: string; channels?: Channel[]; sinceSeq?: number; corrId?: string; pagedReplay?: boolean; browserId?: string; transcriptTail?: number }
+  | { t: 'subscribe'; sessionId: string; channels?: Channel[]; sinceSeq?: number; corrId?: string; pagedReplay?: boolean; browserId?: string; surface?: BrowserSurface; transcriptTail?: number }
   | { t: 'unsubscribe'; sessionId: string; channels?: Channel[]; corrId?: string }
   | { t: 'prompt'; requestId?: string; sessionId: string; text?: string; blocks?: PromptBlock[]; corrId?: string }
   | { t: 'steer'; requestId?: string; sessionId: string; text?: string; blocks?: PromptBlock[]; includeQueue?: boolean; corrId?: string }
@@ -1180,7 +1182,7 @@ export type ClientMsg =
   | { t: 'browser_control'; sessionId: string; browserId?: string; action: 'grab' | 'release'; corrId?: string }
   | { t: 'restart_browser'; sessionId: string; browserId?: string; snapshotId?: string; corrId?: string }
   // Which browser instance this client watches; independent of the agent's target.
-  | { t: 'browser_view'; sessionId: string; browserId: string; corrId?: string }
+  | { t: 'browser_view'; sessionId: string; browserId: string; surface?: BrowserSurface; corrId?: string }
   | { t: 'close_browser_instance'; sessionId: string; browserId: string; corrId?: string }
   | { t: 'dismiss_takeover'; sessionId: string; reqId: string; corrId?: string }
   // Answers a JavaScript dialog; event.text is the prompt reply.
@@ -1249,7 +1251,12 @@ export interface BrowserInputWire {
   /** CDP modifier bitmask: Alt=1, Ctrl=2, Meta=4, Shift=8. */
   modifiers?: number;
   text?: string;
+  /** 'display' targets the whole private display instead of the page. */
+  surface?: BrowserSurface;
 }
+
+/** What the Browser pane streams: the page, or the browser's whole display. */
+export type BrowserSurface = 'display';
 
 export interface BrowserPages {
   pages: { targetId: string; title: string; url: string }[];
@@ -1321,8 +1328,8 @@ export type ServerMsg =
   | { t: 'history_updated'; agent: string; hostId?: string }
   | { t: 'automation'; corrId?: string; jobs?: AutomationJob[]; runs?: AutomationRun[]; error?: string }
   | { t: 'session_search'; corrId?: string; query?: string; results?: SessionSearchResult[]; error?: string }
-  | { t: 'browser_frame'; sessionId: string; browserId?: string; dataB64: string; meta: { deviceWidth: number; deviceHeight: number; offsetTop: number; timestamp?: number } }
-  | { t: 'browser_state'; sessionId: string; browserId?: string; active: boolean; controlOwner: 'agent' | 'user'; dialogs?: BrowserDialog[]; agentWaiting?: boolean; window?: BrowserWindowMode | ''; nativeAvailable?: boolean }
+  | { t: 'browser_frame'; sessionId: string; browserId?: string; surface?: BrowserSurface; dataB64: string; meta: { deviceWidth: number; deviceHeight: number; offsetTop: number; timestamp?: number } }
+  | { t: 'browser_state'; sessionId: string; browserId?: string; active: boolean; controlOwner: 'agent' | 'user'; dialogs?: BrowserDialog[]; agentWaiting?: boolean; window?: BrowserWindowMode | ''; nativeAvailable?: boolean; displayAvailable?: boolean }
   // A relayed reply carries the parent-namespaced sessionId and the leaf hostId.
   | { t: 'agent_links'; corrId?: string; sessionId: string; hostId?: string; links: AgentLink[]; listed: boolean; card?: string }
   | { t: 'messaging_state'; corrId?: string; hostId?: string; paused: boolean };

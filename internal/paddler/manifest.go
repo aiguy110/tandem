@@ -33,14 +33,17 @@ func validateSlug(slug string) error {
 }
 
 type Manifest struct {
-	Name           string   `yaml:"name,omitempty"`
-	Card           string   `yaml:"card,omitempty"`
-	Profile        string   `yaml:"profile,omitempty"`
-	PermissionMode string   `yaml:"permissionMode,omitempty"`
-	Workspaces     []string `yaml:"workspaces,omitempty"`
-	DefaultRepo    string   `yaml:"defaultRepo,omitempty"`
-	Session        string   `yaml:"session,omitempty"`
-	QuietHours     string   `yaml:"quietHours,omitempty"`
+	Name           string `yaml:"name,omitempty"`
+	Card           string `yaml:"card,omitempty"`
+	Profile        string `yaml:"profile,omitempty"`
+	PermissionMode string `yaml:"permissionMode,omitempty"`
+	// Browser names the saved browser profile (id or unique name) every
+	// session of the paddler starts its default browser from.
+	Browser     string   `yaml:"browser,omitempty"`
+	Workspaces  []string `yaml:"workspaces,omitempty"`
+	DefaultRepo string   `yaml:"defaultRepo,omitempty"`
+	Session     string   `yaml:"session,omitempty"`
+	QuietHours  string   `yaml:"quietHours,omitempty"`
 	// Wake is the declared wake policy (schedules and triggers), kept raw so
 	// Render round-trips it; WakeSpec is its validated form.
 	Wake     map[string]any     `yaml:"wake,omitempty"`

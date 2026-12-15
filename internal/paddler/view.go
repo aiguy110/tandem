@@ -30,6 +30,7 @@ type View struct {
 	Ref                 string          `json:"ref"`
 	Profile             string          `json:"profile,omitempty"`
 	PermissionMode      string          `json:"permissionMode,omitempty"`
+	Browser             string          `json:"browser,omitempty"`
 	Workspaces          []string        `json:"workspaces"`
 	DefaultRepo         string          `json:"defaultRepo,omitempty"`
 	SessionPolicy       string          `json:"sessionPolicy"`
@@ -186,7 +187,7 @@ func (s *Service) List(ctx context.Context) (Roster, error) {
 		if err != nil {
 			v.Error = err.Error()
 		} else {
-			v.Name, v.Card, v.Profile, v.PermissionMode, v.DefaultRepo, v.SessionPolicy = m.Name, m.Card, m.Profile, m.PermissionMode, m.DefaultRepo, m.Session
+			v.Name, v.Card, v.Profile, v.PermissionMode, v.Browser, v.DefaultRepo, v.SessionPolicy = m.Name, m.Card, m.Profile, m.PermissionMode, m.Browser, m.DefaultRepo, m.Session
 			if m.Workspaces != nil {
 				v.Workspaces = m.Workspaces
 			}

@@ -64,6 +64,9 @@ type PaddlerSpawn struct {
 	// Name is the session's display name; empty names it after the slug as
 	// a placeholder the auto-titler replaces from the first prompt.
 	Name string
+	// Browser is a saved browser profile reference (id or unique name) the
+	// session's default browser starts from; "" starts it fresh.
+	Browser string
 }
 
 // SpawnPaddler starts a session of a paddler in a fresh worktree of
@@ -81,6 +84,13 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 		name = req.Name
 	}
 	ident := req.Paddler
+	if req.Browser != "" {
+		snap, err := r.ResolveBrowserProfile(req.Browser)
+		if err != nil {
+			return nil, fmt.Errorf("paddler browser: %w", err)
+		}
+		ident.Browser = snap.ID
+	}
 	spec := agentadapter.Spec{
 		Adapter:   "acp",
 		Name:      name,
@@ -123,7 +133,7 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 		}
 		spec.SessionConfig = config
 	}
-	slog.Info("spawning paddler session", "paddler", ident.Slug, "primary", ident.Primary, "repo", req.Repo, "profile", profileRef, "permission_mode", req.PermissionMode, "context_bytes", len(ident.Context))
+	slog.Info("spawning paddler session", "paddler", ident.Slug, "primary", ident.Primary, "repo", req.Repo, "profile", profileRef, "permission_mode", req.PermissionMode, "browser_profile", ident.Browser, "context_bytes", len(ident.Context))
 	s, err := r.spawn(ctx, spec, nameSource)
 	if err != nil {
 		slog.Warn("paddler session spawn failed", "paddler", ident.Slug, "repo", req.Repo, "error", err)

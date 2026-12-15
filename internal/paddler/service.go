@@ -197,12 +197,13 @@ type CreateRequest struct {
 	DefaultRepo    string   `json:"defaultRepo,omitempty"`
 	Profile        string   `json:"profile,omitempty"`
 	PermissionMode string   `json:"permissionMode,omitempty"`
+	Browser        string   `json:"browser,omitempty"`
 	SessionPolicy  string   `json:"sessionPolicy,omitempty"`
 	Memory         string   `json:"memory,omitempty"`
 }
 
 func (s *Service) Create(ctx context.Context, req CreateRequest) error {
-	manifest, err := Render(Manifest{Name: req.Name, Card: req.Card, Profile: req.Profile, PermissionMode: req.PermissionMode, Workspaces: req.Workspaces, DefaultRepo: req.DefaultRepo, Session: req.SessionPolicy, Charter: req.Charter})
+	manifest, err := Render(Manifest{Name: req.Name, Card: req.Card, Profile: req.Profile, PermissionMode: req.PermissionMode, Browser: req.Browser, Workspaces: req.Workspaces, DefaultRepo: req.DefaultRepo, Session: req.SessionPolicy, Charter: req.Charter})
 	if err != nil {
 		return err
 	}
@@ -540,7 +541,7 @@ func (s *Service) ensurePrimary(ctx context.Context, slug, repo string, f *fligh
 	if err != nil {
 		return nil, err
 	}
-	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h, repo), Profile: m.Profile, PermissionMode: m.PermissionMode, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
+	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h, repo), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
 	if err != nil {
 		return nil, err
 	}

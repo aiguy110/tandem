@@ -104,6 +104,10 @@ export function BrowserPane() {
   const viewedState = browserStates[viewId];
   const native = viewedState?.window === 'native';
   const nativeAvailable = !!viewedState?.nativeAvailable;
+  const displayAvailable = !!viewedState?.displayAvailable;
+  const surface = useStore((s) => s.sessions[sessionId]?.browserSurface);
+  const setBrowserSurface = useStore((s) => s.setBrowserSurface);
+  const wholeScreen = surface === 'display';
   const [windowBusy, setWindowBusy] = useState(false);
   const [windowMsg, setWindowMsg] = useState('');
   const toggleNative = async () => {

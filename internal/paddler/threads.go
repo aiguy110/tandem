@@ -227,7 +227,7 @@ func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, 
 		snapshot += "\n\n" + seed
 	}
 	started := time.Now()
-	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h, ""), Profile: m.Profile, PermissionMode: m.PermissionMode, Name: name, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
+	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h, ""), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Name: name, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
 	if err != nil {
 		return nil, err
 	}

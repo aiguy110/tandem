@@ -67,6 +67,7 @@ export function PaddlerDetailsModal() {
     ['Sessions', paddler.sessionPolicy],
     ...(paddler.profile ? [['Profile', paddler.profile] as [string, ReactNode]] : []),
     ...(paddler.permissionMode ? [['Permissions', paddler.permissionMode] as [string, ReactNode]] : []),
+    ...(paddler.browser ? [['Browser', paddler.browser] as [string, ReactNode]] : []),
     ['Home', <code key="home">{paddler.home}</code>],
     ...(paddler.defaultRepo ? [['Default repo', <code key="repo">{paddler.defaultRepo}</code>] as [string, ReactNode]] : []),
     ...(paddler.workspaces.length ? [['Workspaces', paddler.workspaces.map((dir) => <code key={dir}>{dir}</code>)] as [string, ReactNode]] : []),

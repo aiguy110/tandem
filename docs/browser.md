@@ -406,6 +406,39 @@ such as animations, transitions and video at full frame rate. Native browsers ke
 - The screencast keeps running as a mirror. Input typed directly into the native window
   bypasses the control token, because the broker can only gate input that arrives over CDP.
 
+### Whole-screen view
+
+A mirrored local-driver browser renders on its own private Xvfb display. The CDP
+screencast shows only the page, so Chrome's own UI never reaches it: the **Load unpacked**
+folder picker, the Web Store's **Add extension?** confirmation, permission bubbles and
+other native dialogs. **Whole screen** in the Browser pane streams the entire display
+instead, and **Page only** switches back.
+
+- `browser_state.displayAvailable` is true while the browser runs on a private display. A
+  headless, native-window or Steel browser has none, and the pane hides the toggle.
+- The view is per client: `browser_view` (or `subscribe`) with `surface: "display"`. The
+  broker's capture loop runs only while a client watches: it grabs the root window about
+  four times a second over the X protocol (pure Go, `jezek/xgb`) and sends a JPEG only
+  when the screen changed. Frames carry `surface: "display"` and the display's size.
+- Input sent with `surface: "display"` is injected through XTEST: pointer moves, buttons,
+  wheel clicks and keys, with modifiers synthesized per key. It follows the control
+  token like page input, so take control before clicking. Characters the keymap lacks are
+  bound to a spare keycode on demand.
+- Each Xvfb runs with `-auth` and a fresh MIT-MAGIC-COOKIE-1 in a private Xauthority file
+  (FamilyWild, outside the profile directory, so saved profiles never contain it). Chrome
+  gets it through `XAUTHORITY`. Other local users cannot connect to the display.
+
+### Paddler browsers
+
+A paddler's `browser:` frontmatter field names a saved browser profile (id or unique
+name). Every session of the paddler starts its default browser from a copy of that
+profile, with logins and installed extensions, so it needs no `browser_request_instance`
+or standing approval. The reference resolves when a session spawns, and an unknown,
+ambiguous or other-driver profile fails the spawn. The Browser pane lists it as the
+default browser's source. Each session gets its own copy, so state that must exist once
+per host, such as a single extension connection, needs a paddler whose sessions do not
+overlap (a `persistent` session policy).
+
 ### Standing approvals (auto-approve)
 
 A session can pre-approve browser-instance requests that start from a given saved profile,

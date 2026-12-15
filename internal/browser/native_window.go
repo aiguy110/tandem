@@ -118,9 +118,7 @@ func (d *LocalDriver) Suspend(ctx context.Context, id string) ([]string, error) 
 		_ = h.cmd.Process.Kill()
 		<-h.exited
 	}
-	if h.xvfb != nil {
-		_ = h.xvfb.Process.Kill()
-	}
+	h.x.stop()
 	slog.Info("browser: suspended local chromium for relaunch", "session_id", id, "pages", len(urls))
 	return urls, nil
 }

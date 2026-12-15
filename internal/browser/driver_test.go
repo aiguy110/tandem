@@ -219,8 +219,8 @@ func TestHeadfulLaunchStaysOnXvfb(t *testing.T) {
 	if args := localLaunchArgs(9222, "/tmp/profile", false, ""); !slices.Contains(args, "--ozone-platform=x11") {
 		t.Fatalf("headful launch must force X11 ozone platform: %v", args)
 	}
-	env := xvfbEnv([]string{"HOME=/h", "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-0", "XAUTHORITY=/x", "XDG_SESSION_TYPE=wayland"}, ":7")
-	want := []string{"HOME=/h", "DISPLAY=:7", "XDG_SESSION_TYPE=x11"}
+	env := xvfbEnv([]string{"HOME=/h", "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-0", "XAUTHORITY=/x", "XDG_SESSION_TYPE=wayland"}, ":7", "/tmp/xauth")
+	want := []string{"HOME=/h", "DISPLAY=:7", "XAUTHORITY=/tmp/xauth", "XDG_SESSION_TYPE=x11"}
 	if !slices.Equal(env, want) {
 		t.Fatalf("xvfbEnv = %v, want %v", env, want)
 	}

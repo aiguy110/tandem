@@ -155,6 +155,61 @@ func mustSnapshot(s *store.Store, id string, fallback store.BrowserSnapshot) *st
 	return &fallback
 }
 
+// ResolveBrowserProfile finds a saved browser profile by exact id or
+// unambiguous case-insensitive name, rejecting one captured by a different
+// browser driver than this host runs.
+func (r *Registry) ResolveBrowserProfile(ref string) (*store.BrowserSnapshot, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, errors.New("saved browser profile is required")
+	}
+	snaps, err := r.store.ListBrowserSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	var match *store.BrowserSnapshot
+	for i := range snaps {
+		if snaps[i].ID == ref {
+			match = &snaps[i]
+			break
+		}
+	}
+	if match == nil {
+		for i := range snaps {
+			if strings.EqualFold(snaps[i].Name, ref) {
+				if match != nil {
+					return nil, fmt.Errorf("saved browser profile name %q is ambiguous; use its id", ref)
+				}
+				match = &snaps[i]
+			}
+		}
+	}
+	if match == nil {
+		return nil, fmt.Errorf("no such saved browser profile: %s", ref)
+	}
+	if r.browser != nil && match.Kind != "" && match.Kind != r.browser.DriverKind() {
+		return nil, fmt.Errorf("saved browser profile %q is for the %s driver, not %s", match.Name, match.Kind, r.browser.DriverKind())
+	}
+	return match, nil
+}
+
+// applyPaddlerBrowser seeds a paddler session's default browser from the
+// paddler's saved browser profile. It takes precedence over a launch
+// profile's snapshot and, like it, applies before the browser first starts.
+func (r *Registry) applyPaddlerBrowser(sessionID string, spec *agentadapter.Spec) {
+	if spec.Paddler == nil || spec.Paddler.Browser == "" || r.browser == nil {
+		return
+	}
+	snap, err := r.store.BrowserSnapshot(spec.Paddler.Browser)
+	if err != nil || snap == nil {
+		slog.Warn("paddler browser profile unavailable; starting a fresh browser", "session_id", sessionID, "paddler", spec.Paddler.Slug, "browser_profile", spec.Paddler.Browser, "error", err)
+		spec.Paddler.Browser = ""
+		return
+	}
+	r.browser.SeedSnapshot(sessionID, snap.Kind, snap.Ref)
+	slog.Info("paddler session browser seeded from saved profile", "session_id", sessionID, "paddler", spec.Paddler.Slug, "browser_profile", snap.ID, "browser_profile_name", snap.Name)
+}
+
 // ListSnapshots returns all captured browser snapshots, newest first.
 func (r *Registry) ListSnapshots() ([]store.BrowserSnapshot, error) {
 	return r.store.ListBrowserSnapshots()

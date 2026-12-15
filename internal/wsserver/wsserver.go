@@ -574,8 +574,11 @@ type clientMessage struct {
 	// Always, on resolve_browser_instance approval, records a standing grant.
 	Always bool `json:"always,omitempty"`
 	// Window is a browser window mode: "mirrored" or "native".
-	Window         string `json:"window,omitempty"`
-	BrowserID      string `json:"browserId"`
+	Window    string `json:"window,omitempty"`
+	BrowserID string `json:"browserId"`
+	// Surface selects what browser_view/subscribe stream for the browser:
+	// "" for the page screencast, browser.DisplaySurface for the whole display.
+	Surface        string `json:"surface,omitempty"`
 	Project        string `json:"project"`
 	RepositoryID   string `json:"repositoryId"`
 	Enabled        bool   `json:"enabled"`
@@ -3202,9 +3205,24 @@ func (c *connection) browserKey(m clientMessage) (string, bool) {
 	return browser.InstanceKey(m.SessionID, browserID), true
 }
 
-// addFrameListener streams one browser instance's screencast to this client.
-func (c *connection) addFrameListener(sessionID, browserID string) func() {
-	return c.server.opts.Browser.AddFrameListener(browser.InstanceKey(sessionID, browserID), func(frame browser.ScreencastFrame) {
+// browserSurfaceOf normalizes a requested view surface.
+func browserSurfaceOf(m clientMessage) string {
+	if m.Surface == browser.DisplaySurface {
+		return browser.DisplaySurface
+	}
+	return ""
+}
+
+// addFrameListener streams one browser instance's page screencast, or its
+// whole private display for browser.DisplaySurface, to this client.
+func (c *connection) addFrameListener(sessionID, browserID, surface string) func() {
+	key := browser.InstanceKey(sessionID, browserID)
+	if surface == browser.DisplaySurface {
+		return c.server.opts.Browser.AddDisplayListener(key, func(frame browser.ScreencastFrame) {
+			c.sendFrame(sessionID, map[string]any{"t": "browser_frame", "sessionId": sessionID, "browserId": browserID, "surface": surface, "dataB64": frame.DataB64, "meta": frame.Meta})
+		})
+	}
+	return c.server.opts.Browser.AddFrameListener(key, func(frame browser.ScreencastFrame) {
 		c.sendFrame(sessionID, map[string]any{"t": "browser_frame", "sessionId": sessionID, "browserId": browserID, "dataB64": frame.DataB64, "meta": frame.Meta})
 	})
 }
@@ -3228,20 +3246,22 @@ func (c *connection) browserView(m clientMessage) {
 		c.commandError(m, errors.New("not subscribed to "+m.SessionID))
 		return
 	}
+	surface := browserSurfaceOf(m)
 	sub.mu.Lock()
-	previous := sub.browserID
-	sub.browserID = browserID
+	previous, previousSurface := sub.browserID, sub.browserSurface
+	sub.browserID, sub.browserSurface = browserID, surface
 	streaming := sub.channels["browser"] && sub.active.Load()
+	changed := previous != browserID || previousSurface != surface
 	oldFrames := sub.browserFrameOff
-	if streaming && previous != browserID {
+	if streaming && changed {
 		sub.browserFrameOff = nil
 	}
 	sub.mu.Unlock()
-	if streaming && previous != browserID {
+	if streaming && changed {
 		if oldFrames != nil {
 			oldFrames()
 		}
-		frames := c.addFrameListener(m.SessionID, browserID)
+		frames := c.addFrameListener(m.SessionID, browserID, surface)
 		sub.mu.Lock()
 		if sub.active.Load() && sub.browserFrameOff == nil {
 			sub.browserFrameOff = frames
@@ -3252,7 +3272,7 @@ func (c *connection) browserView(m clientMessage) {
 			frames()
 		}
 	}
-	slog.Debug("browser view changed", "connection_id", c.id, "session_id", m.SessionID, "browser_id", browserID, "previous", previous)
+	slog.Debug("browser view changed", "connection_id", c.id, "session_id", m.SessionID, "browser_id", browserID, "surface", surface, "previous", previous, "previous_surface", previousSurface)
 	c.commandAck(m, m.SessionID)
 }
 
@@ -3415,6 +3435,8 @@ type subscription struct {
 	browserFrameOff func()
 	// browserID is the instance whose screencast this subscription streams.
 	browserID string
+	// browserSurface is "" for the page screencast or browser.DisplaySurface.
+	browserSurface string
 	// replayPending counts this subscription's messages still queued on the
 	// connection's replay lane.
 	replayPending atomic.Int64
@@ -3454,7 +3476,7 @@ func (c *connection) subscribe(m clientMessage) {
 	if !c.server.opts.Registry.HasBrowserInstance(sess.ID, viewID) {
 		viewID = browser.DefaultBrowserID
 	}
-	sub := &subscription{c: c, s: sess, channels: makeChannels(m.Channels), initializing: true, browserID: viewID}
+	sub := &subscription{c: c, s: sess, channels: makeChannels(m.Channels), initializing: true, browserID: viewID, browserSurface: browserSurfaceOf(m)}
 	sub.active.Store(true)
 	sub.unlisten = sess.OnEvent(func(le eventlog.LoggedEvent) {
 		if !sub.active.Load() {
@@ -3611,7 +3633,7 @@ func (c *connection) subscribe(m clientMessage) {
 			if dialogs == nil {
 				dialogs = []browser.PendingDialog{}
 			}
-			c.send(map[string]any{"t": "browser_state", "sessionId": sess.ID, "browserId": browserID, "active": state.Active, "controlOwner": state.ControlOwner, "dialogs": dialogs, "agentWaiting": state.AgentWaiting, "window": state.Window, "nativeAvailable": state.NativeAvailable})
+			c.send(map[string]any{"t": "browser_state", "sessionId": sess.ID, "browserId": browserID, "active": state.Active, "controlOwner": state.ControlOwner, "dialogs": dialogs, "agentWaiting": state.AgentWaiting, "window": state.Window, "nativeAvailable": state.NativeAvailable, "displayAvailable": state.DisplayAvailable})
 		})
 		sub.mu.Lock()
 		active := sub.active.Load()
@@ -3626,7 +3648,7 @@ func (c *connection) subscribe(m clientMessage) {
 		// The screencast itself stays gated on the 'browser' channel (only the
 		// focused, browser-viewing client streams frames).
 		if sub.channels["browser"] {
-			offFrames := c.addFrameListener(sess.ID, viewID)
+			offFrames := c.addFrameListener(sess.ID, viewID, sub.browserSurface)
 			sub.mu.Lock()
 			active := sub.active.Load()
 			if active {

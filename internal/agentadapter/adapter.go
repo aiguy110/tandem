@@ -142,6 +142,9 @@ type PaddlerSpec struct {
 	Slug    string `json:"slug"`
 	Primary bool   `json:"primary"`
 	Context string `json:"context"`
+	// Browser is the id of the saved browser profile the session's default
+	// browser starts from (paddler.md `browser:`), or "" for a fresh one.
+	Browser string `json:"browser,omitempty"`
 }
 
 // acceptsSystemPromptAppend reports which ACP bridges append

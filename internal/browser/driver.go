@@ -3,6 +3,7 @@ package browser
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,7 +177,7 @@ func headfulUserAgent(exe string) string {
 // xvfbEnv returns environ pointed at the private Xvfb display. Any inherited
 // desktop-session display variables are dropped so Chromium cannot attach to
 // the user's real Wayland/X session and pop up a visible window.
-func xvfbEnv(environ []string, display string) []string {
+func xvfbEnv(environ []string, display, authFile string) []string {
 	env := make([]string, 0, len(environ)+2)
 	for _, kv := range environ {
 		key, _, _ := strings.Cut(kv, "=")
@@ -186,7 +187,7 @@ func xvfbEnv(environ []string, display string) []string {
 		}
 		env = append(env, kv)
 	}
-	return append(env, "DISPLAY="+display, "XDG_SESSION_TYPE=x11")
+	return append(env, "DISPLAY="+display, "XAUTHORITY="+authFile, "XDG_SESSION_TYPE=x11")
 }
 
 // desktopOzone reports how a native browser window can reach the user's
@@ -220,27 +221,115 @@ func desktopOzone(environ []string) string {
 	return ""
 }
 
+// xserver is a private Xvfb display serving one browser. It only accepts
+// clients presenting cookie (MIT-MAGIC-COOKIE-1), read from authFile.
+type xserver struct {
+	cmd      *exec.Cmd
+	display  string
+	cookie   []byte
+	authFile string
+}
+
+func (x *xserver) displayName() string {
+	if x == nil {
+		return ""
+	}
+	return x.display
+}
+
+// Display reports the private X display a running browser renders on, with
+// the cookie that authorizes connecting to it. ok is false for a browser that
+// is not running or runs headless or as a native desktop window.
+func (d *LocalDriver) Display(id string) (display string, cookie []byte, ok bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	h := d.handles[id]
+	if h == nil || h.x == nil {
+		return "", nil, false
+	}
+	return h.x.display, h.x.cookie, true
+}
+
+// stop kills the server and removes its authority file. Safe on nil.
+func (x *xserver) stop() {
+	if x == nil {
+		return
+	}
+	_ = x.cmd.Process.Kill()
+	_ = os.Remove(x.authFile)
+}
+
+// xauthEntry encodes one Xauthority record. FamilyWild with an empty address
+// and display number matches any connection, so the file needs no knowledge
+// of the display number Xvfb picks.
+func xauthEntry(cookie []byte) []byte {
+	const familyWild = 0xffff
+	field := func(b []byte, v []byte) []byte {
+		b = append(b, byte(len(v)>>8), byte(len(v)))
+		return append(b, v...)
+	}
+	b := []byte{familyWild >> 8, familyWild & 0xff}
+	b = field(b, nil)
+	b = field(b, nil)
+	b = field(b, []byte("MIT-MAGIC-COOKIE-1"))
+	return field(b, cookie)
+}
+
+// writeXauth creates a private authority file holding a fresh cookie. It lives
+// outside the browser profile so a saved profile never carries it.
+func writeXauth() (path string, cookie []byte, err error) {
+	cookie = make([]byte, 16)
+	if _, err = rand.Read(cookie); err != nil {
+		return "", nil, err
+	}
+	f, err := os.CreateTemp("", "tandem-xauth-*")
+	if err != nil {
+		return "", nil, err
+	}
+	_, err = f.Write(xauthEntry(cookie))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", nil, err
+	}
+	return f.Name(), cookie, nil
+}
+
 // startXvfb launches a private virtual X server so Chrome can run headful
 // (headless mode is the single biggest bot-detection signal) without opening
-// windows on the user's desktop. It returns the server process and its
-// DISPLAY value.
-func startXvfb(ctx context.Context) (*exec.Cmd, string, error) {
+// windows on the user's desktop. Other local users cannot connect: the
+// server requires the cookie written to the returned authority file.
+func startXvfb(ctx context.Context) (*xserver, error) {
 	exe, err := exec.LookPath("Xvfb")
 	if err != nil {
-		return nil, "", err
+		return nil, err
+	}
+	authFile, cookie, err := writeXauth()
+	if err != nil {
+		return nil, fmt.Errorf("write X authority: %w", err)
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
-		return nil, "", err
+		_ = os.Remove(authFile)
+		return nil, err
 	}
 	defer r.Close()
-	cmd := exec.Command(exe, "-displayfd", "3", "-screen", "0", "1920x1080x24", "-nolisten", "tcp", "+extension", "RANDR")
+	cmd := exec.Command(exe, "-displayfd", "3", "-auth", authFile, "-screen", "0", "1920x1080x24", "-nolisten", "tcp", "+extension", "RANDR", "+extension", "XTEST")
 	cmd.ExtraFiles = []*os.File{w}
 	if err := cmd.Start(); err != nil {
 		_ = w.Close()
-		return nil, "", fmt.Errorf("launch Xvfb: %w", err)
+		_ = os.Remove(authFile)
+		return nil, fmt.Errorf("launch Xvfb: %w", err)
 	}
 	_ = w.Close()
+	fail := func(err error) (*xserver, error) {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = os.Remove(authFile)
+		return nil, err
+	}
 	type result struct {
 		display string
 		err     error
@@ -254,20 +343,14 @@ func startXvfb(ctx context.Context) (*exec.Cmd, string, error) {
 	select {
 	case res := <-ch:
 		if res.display == "" {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-			return nil, "", fmt.Errorf("Xvfb did not report a display: %v", res.err)
+			return fail(fmt.Errorf("Xvfb did not report a display: %v", res.err))
 		}
 		go func() { _ = cmd.Wait() }()
-		return cmd, ":" + res.display, nil
+		return &xserver{cmd: cmd, display: ":" + res.display, cookie: cookie, authFile: authFile}, nil
 	case <-ctx.Done():
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return nil, "", ctx.Err()
+		return fail(ctx.Err())
 	case <-time.After(10 * time.Second):
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return nil, "", errors.New("Xvfb did not report a display within 10s")
+		return fail(errors.New("Xvfb did not report a display within 10s"))
 	}
 }
 
@@ -279,7 +362,7 @@ type LocalConfig struct {
 
 type localHandle struct {
 	cmd             *exec.Cmd
-	xvfb            *exec.Cmd
+	x               *xserver
 	cdpURL, profile string
 	// exited closes once Chromium has been reaped.
 	exited chan struct{}
@@ -366,8 +449,7 @@ func (d *LocalDriver) Provision(ctx context.Context, id string) (ProvisionResult
 		}
 	}
 	var (
-		xvfb     *exec.Cmd
-		display  string
+		x        *xserver
 		headless bool
 		args     []string
 		env      []string
@@ -382,7 +464,7 @@ func (d *LocalDriver) Provision(ctx context.Context, id string) (ProvisionResult
 		args, env = nativeLaunchArgs(port, profile, ozone), d.environ()
 	} else {
 		var xerr error
-		xvfb, display, xerr = startXvfb(ctx)
+		x, xerr = startXvfb(ctx)
 		headless = xerr != nil
 		var ua string
 		if headless {
@@ -390,22 +472,18 @@ func (d *LocalDriver) Provision(ctx context.Context, id string) (ProvisionResult
 			slog.Warn("browser: Xvfb unavailable, falling back to headless chromium", "session_id", id, "error", xerr)
 		}
 		args = localLaunchArgs(port, profile, headless, ua)
-		if display != "" {
-			env = xvfbEnv(d.environ(), display)
+		if x != nil {
+			env = xvfbEnv(d.environ(), x.display, x.authFile)
 		}
 	}
-	killXvfb := func() {
-		if xvfb != nil {
-			_ = xvfb.Process.Kill()
-		}
-	}
+	killXvfb := x.stop
 	cmd := exec.Command(exe, args...)
 	cmd.Env = env
 	if err := cmd.Start(); err != nil {
 		killXvfb()
 		return ProvisionResult{}, fmt.Errorf("launch chromium: %w", err)
 	}
-	slog.Info("browser: launched local chromium", "session_id", id, "pid", cmd.Process.Pid, "executable", exe, "headless", headless, "display", display, "native_window", ozone, "cdp_port", port)
+	slog.Info("browser: launched local chromium", "session_id", id, "pid", cmd.Process.Pid, "executable", exe, "headless", headless, "display", x.displayName(), "native_window", ozone, "cdp_port", port)
 	done := make(chan error, 1)
 	exited := make(chan struct{})
 	go func() {
@@ -438,7 +516,7 @@ func (d *LocalDriver) Provision(ctx context.Context, id string) (ProvisionResult
 			if err == nil {
 				_ = r.Body.Close()
 				if r.StatusCode >= 200 && r.StatusCode < 300 {
-					d.handles[id] = &localHandle{cmd: cmd, xvfb: xvfb, cdpURL: cdp, profile: profile, exited: exited}
+					d.handles[id] = &localHandle{cmd: cmd, x: x, cdpURL: cdp, profile: profile, exited: exited}
 					return ProvisionResult{CDPURL: cdp}, nil
 				}
 			}
@@ -454,8 +532,8 @@ func (d *LocalDriver) Teardown(_ context.Context, id string) error {
 	if h != nil && h.cmd.Process != nil {
 		_ = h.cmd.Process.Kill()
 	}
-	if h != nil && h.xvfb != nil {
-		_ = h.xvfb.Process.Kill()
+	if h != nil {
+		h.x.stop()
 	}
 	if h != nil && h.exited != nil {
 		select {

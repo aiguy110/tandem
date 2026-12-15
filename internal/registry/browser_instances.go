@@ -65,8 +65,15 @@ func (r *Registry) instanceList(sessionID string) *browserInstanceList {
 // from the spawn-time saved profile when there was one.
 func (r *Registry) defaultInstance(sessionID string) browser.Instance {
 	instance := browser.Instance{ID: browser.DefaultBrowserID, Name: "Default"}
-	if s := r.Get(sessionID); s != nil && s.Spec.Profile != nil && s.Spec.Profile.Snapshot != "" {
+	s := r.Get(sessionID)
+	switch {
+	case s == nil:
+	case s.Spec.Paddler != nil && s.Spec.Paddler.Browser != "":
+		instance.SourceProfileID = s.Spec.Paddler.Browser
+	case s.Spec.Profile != nil && s.Spec.Profile.Snapshot != "":
 		instance.SourceProfileID = s.Spec.Profile.Snapshot
+	}
+	if instance.SourceProfileID != "" {
 		if snap, err := r.store.BrowserSnapshot(instance.SourceProfileID); err == nil && snap != nil {
 			instance.SourceProfileName = snap.Name
 		}

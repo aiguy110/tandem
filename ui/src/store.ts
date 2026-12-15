@@ -35,6 +35,7 @@ import type {
   AutomationRun,
   BrowserDialog,
   BrowserInputWire,
+  BrowserSurface,
   BrowserInstance,
   BrowserInstanceGrant,
   BrowserInstanceSource,
@@ -130,6 +131,8 @@ export interface BrowserInstanceState {
   window?: BrowserWindowMode;
   // The daemon's host has a desktop a native window could open on.
   nativeAvailable?: boolean;
+  // The browser runs on a private display the whole-screen view can show.
+  displayAvailable?: boolean;
 }
 
 // True when the agent is blocked on this browser and the user has not chosen
@@ -291,6 +294,9 @@ export interface SessionView {
   browserStates: Record<string, BrowserInstanceState>;
   // Browser-local choice of which instance to watch; never redirects the agent.
   browserViewId: string;
+  // Browser-local choice to watch the viewed instance's whole display
+  // (native dialogs, file pickers) instead of its page.
+  browserSurface?: BrowserSurface;
   browserInstanceRequests: BrowserInstanceRequest[];
   // Standing approvals: matching browser requests open without asking.
   browserGrants: BrowserInstanceGrant[];
@@ -734,6 +740,8 @@ export interface StoreState {
   keepBrowserControl: (sessionId: string, browserId: string, attentionId?: string) => Promise<AckResult>;
   // Browser instances. Commands above act on the session's viewed instance.
   setBrowserView: (sessionId: string, browserId: string) => void;
+  // Switches the viewed instance between its page and its whole display.
+  setBrowserSurface: (sessionId: string, surface: BrowserSurface | undefined) => void;
   closeBrowserInstance: (sessionId: string, browserId: string) => Promise<AckResult>;
   // Clears an agent's takeover request without taking the wheel (e.g. its
   // browser died); the waiting tool call is told it was dismissed.
@@ -1236,6 +1244,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     client.send({
       t: 'subscribe', sessionId: id, channels: channelsFor(id), sinceSeq, pagedReplay: true,
       ...(browserId && browserId !== DEFAULT_BROWSER_ID ? { browserId } : {}),
+      ...(view?.browserSurface ? { surface: view.browserSurface } : {}),
       ...(full ? {} : { transcriptTail: LIGHT_TRANSCRIPT_TAIL }),
     });
   }
@@ -1664,6 +1673,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         // Frames bypass the reactive store (browserHub) to avoid re-render storms.
         // A switch of the watched browser can race a frame from the old one.
         if ((msg.browserId ?? DEFAULT_BROWSER_ID) !== (get().sessions[msg.sessionId]?.browserViewId ?? DEFAULT_BROWSER_ID)) return;
+        if (msg.surface !== get().sessions[msg.sessionId]?.browserSurface) return;
         browserHub.push(msg.sessionId, { dataB64: msg.dataB64, meta: msg.meta });
         return;
       case 'browser_state': {
@@ -1683,7 +1693,7 @@ export const useStore = create<StoreState>((set, get, api) => {
           const takeoverHeld = msg.controlOwner === 'user' && ((previous?.takeoverHeld ?? false) || takeoverGrab);
           const agentWaiting = msg.controlOwner === 'user' && !!msg.agentWaiting;
           const waitDismissed = agentWaiting && !!previous?.agentWaiting && !!previous?.waitDismissed;
-          const browserStates = { ...a.browserStates, [browserId]: { active: msg.active, owner: msg.controlOwner, takeoverHeld, dialogs: msg.dialogs ?? [], agentWaiting, waitDismissed, window: msg.window || undefined, nativeAvailable: !!msg.nativeAvailable } };
+          const browserStates = { ...a.browserStates, [browserId]: { active: msg.active, owner: msg.controlOwner, takeoverHeld, dialogs: msg.dialogs ?? [], agentWaiting, waitDismissed, window: msg.window || undefined, nativeAvailable: !!msg.nativeAvailable, displayAvailable: !!msg.displayAvailable } };
           return {
             sessions: {
               ...st.sessions,
@@ -3233,7 +3243,10 @@ export const useStore = create<StoreState>((set, get, api) => {
           corrId,
         });
       }),
-    browserInput: (sessionId, event) => client.send({ t: 'browser_input', sessionId, browserId: viewedBrowser(sessionId), event }),
+    browserInput: (sessionId, event) => {
+      const surface = get().sessions[sessionId]?.browserSurface;
+      client.send({ t: 'browser_input', sessionId, browserId: viewedBrowser(sessionId), event: surface ? { ...event, surface } : event });
+    },
     browserPages: (sessionId, targetId) => new Promise<BrowserPages>((resolve, reject) => {
       const corrId = nextCorr();
       const timer = setTimeout(() => { pendingBrowserPages.delete(corrId); reject(new Error('Browser tabs request timed out')); }, 7000);
@@ -3296,8 +3309,15 @@ export const useStore = create<StoreState>((set, get, api) => {
       const a = get().sessions[sessionId];
       if (!a || a.browserViewId === browserId || !a.browserInstances.some((i) => i.id === browserId)) return;
       browserHub.forget(sessionId);
-      set((st) => ({ sessions: { ...st.sessions, [sessionId]: projectBrowserView({ ...st.sessions[sessionId], browserViewId: browserId }) } }));
+      set((st) => ({ sessions: { ...st.sessions, [sessionId]: projectBrowserView({ ...st.sessions[sessionId], browserViewId: browserId, browserSurface: undefined }) } }));
       client.send({ t: 'browser_view', sessionId, browserId });
+    },
+    setBrowserSurface: (sessionId, surface) => {
+      const a = get().sessions[sessionId];
+      if (!a || a.browserSurface === surface) return;
+      browserHub.forget(sessionId);
+      set((st) => ({ sessions: { ...st.sessions, [sessionId]: { ...st.sessions[sessionId], browserSurface: surface } } }));
+      client.send({ t: 'browser_view', sessionId, browserId: a.browserViewId, ...(surface ? { surface } : {}) });
     },
     closeBrowserInstance: (sessionId, browserId) =>
       new Promise<AckResult>((resolve) => {

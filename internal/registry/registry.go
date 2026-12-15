@@ -1221,6 +1221,7 @@ func (r *Registry) spawn(ctx context.Context, spec agentadapter.Spec, nameSource
 		project = provisioned.CWD
 	}
 	r.applyProfile(id, project, &spec)
+	r.applyPaddlerBrowser(id, &spec)
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		r.rollback(ctx, spec.Workspace, provisioned)

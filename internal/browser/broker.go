@@ -81,6 +81,15 @@ type agentBrowser struct {
 	waitDismissed bool
 	// native mirrors the driver's window mode for state reports.
 	native, nativeAvailable bool
+	// displayAvailable is set while the running browser renders on a private
+	// X display the whole-screen view can show.
+	displayAvailable bool
+	// displayListeners receive whole-display frames; displayStop ends the
+	// capture loop serving them. xdisplay is the connection shared by capture
+	// and input, redialed when the browser relaunches on a new display.
+	displayListeners map[uint64]func(ScreencastFrame)
+	displayStop      chan struct{}
+	xdisplay         *xDisplay
 }
 
 // agentWaitingTTL is how long one report of a blocked agent tool call stays
@@ -112,6 +121,9 @@ type BrowserState struct {
 	// NativeAvailable reports that this host has a desktop the browser could
 	// be moved onto.
 	NativeAvailable bool `json:"nativeAvailable,omitempty"`
+	// DisplayAvailable reports that the browser's whole private display can
+	// be viewed and driven (the "display" surface).
+	DisplayAvailable bool `json:"displayAvailable,omitempty"`
 }
 
 // stateLocked snapshots a's state. a.mu must be held; the dialog watcher's
@@ -125,6 +137,7 @@ func (a *agentBrowser) stateLocked() BrowserState {
 		state.Window = WindowNative
 	}
 	state.NativeAvailable = a.nativeAvailable
+	state.DisplayAvailable = a.provisioned && a.displayAvailable
 	if a.dialogs != nil {
 		if dialogs := a.dialogs.Dialogs(); len(dialogs) > 0 {
 			state.Dialogs = dialogs
@@ -194,7 +207,7 @@ func (b *Broker) record(id string) *agentBrowser {
 	defer b.mu.Unlock()
 	a := b.agents[id]
 	if a == nil {
-		a = &agentBrowser{owner: ControlAgent, links: make(map[*proxyLink]struct{}), wsRoutes: make(map[string]string), stateListeners: make(map[uint64]*browserStateListener), frameListeners: make(map[uint64]func(ScreencastFrame))}
+		a = &agentBrowser{owner: ControlAgent, links: make(map[*proxyLink]struct{}), wsRoutes: make(map[string]string), stateListeners: make(map[uint64]*browserStateListener), frameListeners: make(map[uint64]func(ScreencastFrame)), displayListeners: make(map[uint64]func(ScreencastFrame))}
 		if wd, ok := b.driver.(windowDriver); ok {
 			a.native, a.nativeAvailable = wd.WindowMode(id), wd.NativeWindowAvailable()
 		}
@@ -514,6 +527,9 @@ func (b *Broker) EnsureProvisioned(ctx context.Context, id string) error {
 		// This client dials the real browser WebSocket, not the gated proxy.
 		a.shared = NewSharedBrowser(ws)
 		a.shared.ownerID = id
+		if dd, ok := b.driver.(displayDriver); ok {
+			_, _, a.displayAvailable = dd.Display(id)
+		}
 		if b.cfg.WatchDialogs {
 			a.dialogs = newDialogWatcher(ws, id, func() { b.emitState(id) })
 		}
@@ -604,9 +620,22 @@ func (b *Broker) DevNavigate(ctx context.Context, id, targetURL string) error {
 }
 
 func (b *Broker) DispatchUserInput(ctx context.Context, id string, event BrowserInputEvent) error {
+	navigation := event.Kind == "navigate" || event.Kind == "back" || event.Kind == "forward" || event.Kind == "reload"
 	if b.Owner(id) != ControlUser {
-		if event.Kind == "navigate" || event.Kind == "back" || event.Kind == "forward" || event.Kind == "reload" {
+		if navigation {
 			return errors.New("take browser control before navigating")
+		}
+		return nil
+	}
+	if event.Surface == DisplaySurface && !navigation {
+		a := b.record(id)
+		xd, err := b.displayConn(id, a)
+		if err != nil {
+			return err
+		}
+		if err := xd.Input(event); err != nil {
+			dropDisplayConn(a, xd)
+			return err
 		}
 		return nil
 	}
@@ -993,7 +1022,16 @@ func (b *Broker) detach(id string) {
 		links = append(links, l)
 	}
 	a.links = make(map[*proxyLink]struct{})
+	xd := a.xdisplay
+	a.xdisplay = nil
+	if a.displayStop != nil {
+		close(a.displayStop)
+		a.displayStop = nil
+	}
 	a.mu.Unlock()
+	if xd != nil {
+		xd.Close()
+	}
 	if shared != nil {
 		_ = shared.Close()
 	}
@@ -1128,10 +1166,16 @@ func (b *Broker) disconnect(id string) error {
 	a.links = make(map[*proxyLink]struct{})
 	a.wsRoutes = make(map[string]string)
 	a.provisioned = false
+	a.displayAvailable = false
+	xd := a.xdisplay
+	a.xdisplay = nil
 	a.cdpURL = ""
 	a.browserWS = ""
 	a.owner = ControlAgent
 	a.mu.Unlock()
+	if xd != nil {
+		xd.Close()
+	}
 
 	if shared != nil {
 		_ = shared.Close()

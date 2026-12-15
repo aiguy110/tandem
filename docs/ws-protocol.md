@@ -675,7 +675,9 @@ type ClientMsg =
   | { t: 'restart_browser'; sessionId: string; browserId?: string; snapshotId?: string } // starts/replaces one browser instance; omitted snapshotId means fresh state
   // Browser instances (docs/browser.md). Browser commands take an optional browserId
   // (default "default"); browser_view picks which instance's screencast this client gets.
-  | { t: 'browser_view'; sessionId: string; browserId: string }
+  // surface 'display' streams that instance's whole private display instead of its page
+  // (only when browser_state.displayAvailable); subscribe accepts browserId/surface too.
+  | { t: 'browser_view'; sessionId: string; browserId: string; surface?: 'display' }
   | { t: 'close_browser_instance'; sessionId: string; browserId: string }
   | { t: 'resolve_browser_instance'; sessionId: string; id: string; action: 'approve'|'deny'; snapshotId?: string } // snapshotId: the human's pick for a user_choice request
   | { t: 'dismiss_takeover'; sessionId: string; reqId: string } // clear a browser takeover without taking the wheel; the agent's tool call errors as dismissed
@@ -723,6 +725,7 @@ interface BrowserInputWire {
   x?: number; y?: number; button?: 'left'|'middle'|'right'; buttons?: number;
   clickCount?: number; deltaX?: number; deltaY?: number;
   key?: string; code?: string; keyCode?: number; autoRepeat?: boolean; text?: string;
+  surface?: 'display';  // x/y and keys target the whole display, injected through XTEST
 }
 // (+ optional corrId on every variant)
 
@@ -766,12 +769,15 @@ type ServerMsg =
   | { t: 'session_search'; query?: string; results?: SessionSearchResult[]; error?: string }
   // Phase 5 browser channel (only sent to subscribers of that agent's 'browser' channel):
   | { t: 'browser_frame'; sessionId: string; browserId?: string; dataB64: string; // CDP screencast JPEG of the viewed instance
+      surface?: 'display';                                            // set on whole-display frames (meta = display size)
       meta: { deviceWidth: number; deviceHeight: number; offsetTop: number; timestamp?: number } }
   | { t: 'browser_state'; sessionId: string; browserId?: string; active: boolean; // lifecycle + wheel, per instance
       controlOwner: 'agent'|'user';
       dialogs: { targetId: string; type: 'alert'|'confirm'|'prompt'|'beforeunload'; message: string; // open JavaScript dialogs
         defaultPrompt?: string; url?: string; openedAt: number }[];
-      agentWaiting?: boolean }                                        // an agent tool call is blocked on the user's control
+      agentWaiting?: boolean;                                         // an agent tool call is blocked on the user's control
+      window?: 'native'; nativeAvailable?: boolean;
+      displayAvailable?: boolean }                                    // whole-display view available (private Xvfb)
   | { t: 'message_audio'; sessionId: string; seq: number;                 // reply to render_message_audio
       mimeType?: string; data?: string; error?: string }                // data: base64 clip bytes
   | { t: 'inference_models'; models?: { kind: 'embedding'; id: string }[]; error?: string } // models shared with the requester

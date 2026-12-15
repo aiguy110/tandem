@@ -43,6 +43,9 @@ type BrowserInputEvent struct {
 	Text       string
 	// Modifiers is the CDP bitmask: Alt=1, Ctrl=2, Meta=4, Shift=8.
 	Modifiers int
+	// Surface is DisplaySurface when coordinates and keys target the whole
+	// private display rather than the page.
+	Surface string
 }
 
 const (
