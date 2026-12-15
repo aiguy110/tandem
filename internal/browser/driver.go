@@ -316,7 +316,10 @@ func startXvfb(ctx context.Context) (*xserver, error) {
 		return nil, err
 	}
 	defer r.Close()
-	cmd := exec.Command(exe, "-displayfd", "3", "-auth", authFile, "-screen", "0", "1920x1080x24", "-nolisten", "tcp", "+extension", "RANDR", "+extension", "XTEST")
+	// -noreset: by default Xvfb resets when its last client disconnects,
+	// briefly refusing connections; a rejected or closing display viewer
+	// must not bounce the display under the browser that relaunches onto it.
+	cmd := exec.Command(exe, "-displayfd", "3", "-auth", authFile, "-noreset", "-screen", "0", "1920x1080x24", "-nolisten", "tcp", "+extension", "RANDR", "+extension", "XTEST")
 	cmd.ExtraFiles = []*os.File{w}
 	if err := cmd.Start(); err != nil {
 		_ = w.Close()
