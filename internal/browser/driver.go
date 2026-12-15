@@ -314,23 +314,75 @@ func writeXauth() (path string, cookie []byte, err error) {
 	return f.Name(), cookie, nil
 }
 
+// xvfbStartAttempts bounds startXvfb's launches. Xvfb has been seen to report a
+// display over -displayfd and then not serve it (CI, under parallel tests);
+// a fresh server picks another free display.
+const xvfbStartAttempts = 3
+
 // startXvfb launches a private virtual X server so Chrome can run headful
 // (headless mode is the single biggest bot-detection signal) without opening
 // windows on the user's desktop. Other local users cannot connect: the
-// server requires the cookie written to the returned authority file.
+// server requires the cookie written to the returned authority file. It
+// returns only a server that answered a connection with that cookie.
 func startXvfb(ctx context.Context) (*xserver, error) {
 	exe, err := exec.LookPath("Xvfb")
 	if err != nil {
 		return nil, err
 	}
+	for attempt := 1; ; attempt++ {
+		x, stderr, err := launchXvfb(ctx, exe)
+		if err == nil {
+			d, derr := dialXDisplay(x.display, x.cookie)
+			if derr == nil {
+				d.Close()
+				return x, nil
+			}
+			x.stop()
+			err = fmt.Errorf("Xvfb reported display %s but does not serve it: %w", x.display, derr)
+		}
+		slog.Warn("browser Xvfb start failed", "attempt", attempt, "error", err, "stderr", stderr.String())
+		if attempt == xvfbStartAttempts || ctx.Err() != nil {
+			return nil, err
+		}
+	}
+}
+
+// tailBuffer keeps the last bytes written to it; safe for concurrent use.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+const tailBufferMax = 4096
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, p...)
+	if over := len(b.buf) - tailBufferMax; over > 0 {
+		b.buf = b.buf[over:]
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
+
+// launchXvfb starts one Xvfb and waits for the display it reports. stderr
+// collects the server's output for diagnosing a failed start.
+func launchXvfb(ctx context.Context, exe string) (x *xserver, stderr *tailBuffer, err error) {
+	stderr = &tailBuffer{}
 	authFile, cookie, err := writeXauth()
 	if err != nil {
-		return nil, fmt.Errorf("write X authority: %w", err)
+		return nil, stderr, fmt.Errorf("write X authority: %w", err)
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
 		_ = os.Remove(authFile)
-		return nil, err
+		return nil, stderr, err
 	}
 	defer r.Close()
 	// -noreset: by default Xvfb resets when its last client disconnects,
@@ -338,17 +390,18 @@ func startXvfb(ctx context.Context) (*xserver, error) {
 	// must not bounce the display under the browser that relaunches onto it.
 	cmd := exec.Command(exe, "-displayfd", "3", "-auth", authFile, "-noreset", "-screen", "0", xvfbScreen, "-nolisten", "tcp", "+extension", "RANDR", "+extension", "XTEST")
 	cmd.ExtraFiles = []*os.File{w}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		_ = w.Close()
 		_ = os.Remove(authFile)
-		return nil, fmt.Errorf("launch Xvfb: %w", err)
+		return nil, stderr, fmt.Errorf("launch Xvfb: %w", err)
 	}
 	_ = w.Close()
-	fail := func(err error) (*xserver, error) {
+	fail := func(err error) (*xserver, *tailBuffer, error) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		_ = os.Remove(authFile)
-		return nil, err
+		return nil, stderr, err
 	}
 	type result struct {
 		display string
@@ -366,7 +419,7 @@ func startXvfb(ctx context.Context) (*xserver, error) {
 			return fail(fmt.Errorf("Xvfb did not report a display: %v", res.err))
 		}
 		go func() { _ = cmd.Wait() }()
-		return &xserver{cmd: cmd, display: ":" + res.display, cookie: cookie, authFile: authFile}, nil
+		return &xserver{cmd: cmd, display: ":" + res.display, cookie: cookie, authFile: authFile}, stderr, nil
 	case <-ctx.Done():
 		return fail(ctx.Err())
 	case <-time.After(10 * time.Second):

@@ -3,7 +3,10 @@ package browser
 import (
 	"bytes"
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,6 +47,26 @@ func TestLookupKeycodeReportsShiftColumn(t *testing.T) {
 	}
 	if _, _, ok := lookupKeycode(keysyms, 4, 8, 'z'); ok {
 		t.Fatal("unmapped keysym found")
+	}
+}
+
+// An Xvfb that reports a display it does not serve is never handed out.
+func TestStartXvfbRejectsUnservedDisplay(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho 'fake Xvfb gave up' >&2\necho 987 >&3\n"
+	if err := os.WriteFile(filepath.Join(dir, "Xvfb"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	x, err := startXvfb(ctx)
+	if err == nil {
+		x.stop()
+		t.Fatalf("startXvfb returned unserved display %s", x.display)
+	}
+	if !strings.Contains(err.Error(), "does not serve") {
+		t.Fatalf("error = %v", err)
 	}
 }
 
