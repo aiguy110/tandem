@@ -120,7 +120,7 @@ func nativeLaunchArgs(port int, profile, ozone string) []string {
 func launchArgs(port int, profile string, headless bool, userAgent, nativeOzone string) []string {
 	args := []string{"--disable-dev-shm-usage",
 		fmt.Sprintf("--remote-debugging-port=%d", port), "--user-data-dir=" + profile,
-		"--no-first-run", "--no-default-browser-check", "--window-size=1280,800"}
+		"--no-first-run", "--no-default-browser-check", "--window-size=" + browserWindowSize}
 	if nativeOzone == "" {
 		args = append([]string{"--disable-gpu"}, append(args, "--window-position=0,0")...)
 	}
@@ -174,20 +174,37 @@ func headfulUserAgent(exe string) string {
 	return "Mozilla/5.0 (" + platform + ") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + major + ".0.0.0 Safari/537.36"
 }
 
+// browserWindowSize is the window of a daemon-owned browser (Chrome's
+// --window-size); the private Xvfb screen is the same size, so the whole-screen
+// view is the browser window and its native dialogs.
+const (
+	browserWindowSize = "1280,800"
+	xvfbScreen        = "1280x800x24"
+)
+
+// noSessionBus is the session bus address given to a browser on the private
+// display: a socket that cannot exist, so neither libdbus nor GDBus falls back
+// to the user's bus at $XDG_RUNTIME_DIR/bus.
+const noSessionBus = "unix:path=/dev/null"
+
 // xvfbEnv returns environ pointed at the private Xvfb display. Any inherited
 // desktop-session display variables are dropped so Chromium cannot attach to
-// the user's real Wayland/X session and pop up a visible window.
+// the user's real Wayland/X session and pop up a visible window. The user's
+// session bus is cut off too: through it Chrome's file chooser goes to
+// xdg-desktop-portal, which draws the dialog on the user's desktop instead of
+// the private display (and GTK_USE_PORTAL=0 keeps GTK from asking for it).
 func xvfbEnv(environ []string, display, authFile string) []string {
-	env := make([]string, 0, len(environ)+2)
+	env := make([]string, 0, len(environ)+5)
 	for _, kv := range environ {
 		key, _, _ := strings.Cut(kv, "=")
 		switch key {
-		case "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE":
+		case "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS", "GTK_USE_PORTAL":
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env, "DISPLAY="+display, "XAUTHORITY="+authFile, "XDG_SESSION_TYPE=x11")
+	return append(env, "DISPLAY="+display, "XAUTHORITY="+authFile, "XDG_SESSION_TYPE=x11",
+		"DBUS_SESSION_BUS_ADDRESS="+noSessionBus, "GTK_USE_PORTAL=0")
 }
 
 // desktopOzone reports how a native browser window can reach the user's
@@ -319,7 +336,7 @@ func startXvfb(ctx context.Context) (*xserver, error) {
 	// -noreset: by default Xvfb resets when its last client disconnects,
 	// briefly refusing connections; a rejected or closing display viewer
 	// must not bounce the display under the browser that relaunches onto it.
-	cmd := exec.Command(exe, "-displayfd", "3", "-auth", authFile, "-noreset", "-screen", "0", "1920x1080x24", "-nolisten", "tcp", "+extension", "RANDR", "+extension", "XTEST")
+	cmd := exec.Command(exe, "-displayfd", "3", "-auth", authFile, "-noreset", "-screen", "0", xvfbScreen, "-nolisten", "tcp", "+extension", "RANDR", "+extension", "XTEST")
 	cmd.ExtraFiles = []*os.File{w}
 	if err := cmd.Start(); err != nil {
 		_ = w.Close()

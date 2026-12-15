@@ -122,7 +122,7 @@ application paths). It does not depend on Playwright's private browser installat
 `chromium.executablePath()`.
 
 To reduce bot-detection signals, the local driver runs Chrome **headful** inside a private
-`Xvfb` server (1920x1080, started per browser with `-displayfd` and reaped with Chrome), so
+`Xvfb` server (1280x800, the browser window's size, started per browser with `-displayfd` and reaped with Chrome), so
 no windows appear on the user's desktop. It also launches with
 `--disable-blink-features=AutomationControlled` (so `navigator.webdriver` is false) and
 omits `--no-sandbox` unless running as root. When `Xvfb` is not installed it falls back to
@@ -427,6 +427,9 @@ instead, and **Page only** switches back.
 - Each Xvfb runs with `-auth` and a fresh MIT-MAGIC-COOKIE-1 in a private Xauthority file
   (FamilyWild, outside the profile directory, so saved profiles never contain it). Chrome
   gets it through `XAUTHORITY`. Other local users cannot connect to the display.
+- Chrome on the private display gets no session bus (`DBUS_SESSION_BUS_ADDRESS` points at
+  a socket that cannot exist, and `GTK_USE_PORTAL=0`). Through the user's bus its file
+  chooser would go to `xdg-desktop-portal`, which draws the dialog on the user's desktop.
 
 ### Paddler browsers
 

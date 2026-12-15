@@ -219,8 +219,10 @@ func TestHeadfulLaunchStaysOnXvfb(t *testing.T) {
 	if args := localLaunchArgs(9222, "/tmp/profile", false, ""); !slices.Contains(args, "--ozone-platform=x11") {
 		t.Fatalf("headful launch must force X11 ozone platform: %v", args)
 	}
-	env := xvfbEnv([]string{"HOME=/h", "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-0", "XAUTHORITY=/x", "XDG_SESSION_TYPE=wayland"}, ":7", "/tmp/xauth")
-	want := []string{"HOME=/h", "DISPLAY=:7", "XAUTHORITY=/tmp/xauth", "XDG_SESSION_TYPE=x11"}
+	env := xvfbEnv([]string{"HOME=/h", "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-0", "XAUTHORITY=/x", "XDG_SESSION_TYPE=wayland", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"}, ":7", "/tmp/xauth")
+	// No user session bus: through it the file chooser would open on the
+	// user's desktop via xdg-desktop-portal instead of the private display.
+	want := []string{"HOME=/h", "DISPLAY=:7", "XAUTHORITY=/tmp/xauth", "XDG_SESSION_TYPE=x11", "DBUS_SESSION_BUS_ADDRESS=" + noSessionBus, "GTK_USE_PORTAL=0"}
 	if !slices.Equal(env, want) {
 		t.Fatalf("xvfbEnv = %v, want %v", env, want)
 	}

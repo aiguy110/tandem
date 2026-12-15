@@ -73,7 +73,7 @@ func TestPrivateDisplayRequiresCookie(t *testing.T) {
 	if err != nil || frame == nil {
 		t.Fatalf("first capture = %v, %v", frame, err)
 	}
-	if frame.Meta.DeviceWidth != 1920 || frame.Meta.DeviceHeight != 1080 {
+	if frame.Meta.DeviceWidth != 1280 || frame.Meta.DeviceHeight != 800 {
 		t.Fatalf("frame size = %vx%v", frame.Meta.DeviceWidth, frame.Meta.DeviceHeight)
 	}
 	if again, err := d.capture(); err != nil || again != nil {
