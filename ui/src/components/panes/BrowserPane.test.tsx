@@ -58,3 +58,19 @@ it('shows a pending page dialog and answers it without taking control', async ()
   fireEvent.click(view.getByRole('button', { name: 'Stay on page' }));
   await waitFor(() => expect(answerBrowserDialog).toHaveBeenCalledWith('test', 'default', 'form', false, undefined));
 });
+
+it('offers the saved profiles of the host the session runs on', async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const listSnapshots = vi.fn(async (hostId?: string) => hostId === 'laptop'
+    ? [{ id: 'snap-remote', name: 'opentabs-loaded', kind: 'profile', ref: 'r', createdAt: 1 }]
+    : [{ id: 'snap-local', name: 'local-only', kind: 'profile', ref: 'r', createdAt: 1 }]);
+  const session = { id: 'test', hostId: 'laptop', browserActive: false, browserOwner: 'agent', takeovers: [] } as unknown as SessionView;
+  useStore.setState({
+    focusedId: 'test', sessions: { test: session }, browserPages: vi.fn(async () => ({ pages: [], selectedTargetId: '', canGoBack: false, canGoForward: false })),
+    setBrowserSub: vi.fn(), listSnapshots, snapshots: [{ id: 'snap-local', name: 'local-only', kind: 'profile', ref: 'r', createdAt: 1 }],
+  });
+  const view = render(<BrowserPane />);
+  const select = view.getByLabelText('Start from') as HTMLSelectElement;
+  await waitFor(() => expect([...select.options].map((o) => o.text)).toEqual(['Fresh profile', 'opentabs-loaded']));
+  expect(listSnapshots).toHaveBeenCalledWith('laptop');
+});

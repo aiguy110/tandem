@@ -10,9 +10,9 @@
 // unmounting opts back out and the screencast stops.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { DEFAULT_BROWSER_ID, agentBlockedOn, useStore, type BrowserInstanceState, type Takeover } from '../../store';
+import { DEFAULT_BROWSER_ID, agentBlockedOn, isLocalHost, useStore, type BrowserInstanceState, type Takeover } from '../../store';
 import { browserHub, type Frame } from '../../terminal/browserHub';
-import type { BrowserDialog, BrowserInputWire, BrowserInstance, BrowserInstanceGrant, BrowserPages } from '../../wire';
+import type { BrowserDialog, BrowserInputWire, BrowserInstance, BrowserInstanceGrant, BrowserPages, BrowserSnapshot } from '../../wire';
 
 const NO_TAKEOVERS: Takeover[] = [];
 const NO_DIALOGS: BrowserDialog[] = [];
@@ -182,16 +182,31 @@ export function BrowserPane() {
     } finally { setNavBusy(false); }
   };
   const captureSnapshot = useStore((s) => s.captureSnapshot);
-  const snapshots = useStore((s) => s.snapshots);
+  const localSnapshots = useStore((s) => s.snapshots);
   const listSnapshots = useStore((s) => s.listSnapshots);
   const restartBrowser = useStore((s) => s.restartBrowser);
   const [seed, setSeed] = useState('');
   const [restartBusy, setRestartBusy] = useState(false);
   const [restartMsg, setRestartMsg] = useState('');
+  // Saved profiles live on the daemon that captured them, so a session on
+  // another host starts from that host's profiles.
+  const sessionHostId = useStore((s) => s.sessions[sessionId]?.hostId);
+  const remoteHost = !isLocalHost(sessionHostId);
+  const [remoteSnapshots, setRemoteSnapshots] = useState<BrowserSnapshot[]>([]);
+  const snapshots = remoteHost ? remoteSnapshots : localSnapshots;
 
   useEffect(() => {
-    void listSnapshots().catch(() => {});
-  }, [listSnapshots]);
+    let cancelled = false;
+    setRemoteSnapshots([]);
+    if (!remoteHost) {
+      void listSnapshots().catch(() => {});
+      return;
+    }
+    void listSnapshots(sessionHostId).then((list) => {
+      if (!cancelled) setRemoteSnapshots(list);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [listSnapshots, remoteHost, sessionHostId]);
 
   const doRestart = async () => {
     if (restartBusy) return;
@@ -219,6 +234,7 @@ export function BrowserPane() {
     setSnapMsg('');
     try {
       await captureSnapshot(sessionId, name);
+      if (remoteHost) setRemoteSnapshots(await listSnapshots(sessionHostId));
       setSnapMsg(`Saved profile “${name}”`);
       setSnapName('');
       setCapturing(false);
