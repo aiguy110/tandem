@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { __testApplyServerMsg, agentBadge, agentBlockedOn, LOCAL_HOST_ID, notificationsSummary, railVisibleOrder, useStore } from './store';
+import { __testApplyServerMsg, agentBadge, agentBlockedOn, LOCAL_HOST_ID, notificationsSummary, paddlerKey, railVisibleOrder, sessionPaddlers, useStore } from './store';
 import { MAX_CLIENT_MESSAGE_BYTES, type SessionSummary, type Annotation } from './wire';
 import { WsClient } from './ws/client';
 import { buildCommands } from './commands/registry';

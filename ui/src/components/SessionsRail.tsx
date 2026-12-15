@@ -1,9 +1,9 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { usePresence, useValuePresence } from '../transitions';
-import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSeverity, railDescendants, sessionForest, subagentChildrenFolded, buildExplanation } from '../store';
-import type { NotifSeverity, RailNode } from '../store';
+import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSeverity, railDescendants, sessionForest, sessionPaddlers, subagentChildrenFolded, buildExplanation } from '../store';
+import type { NotifSeverity, RailNode, SessionPaddler } from '../store';
 import type { PendingSpawn, SessionView } from '../store';
 import type { AgentWaitingOn, ClosePreview, FederationHost, SessionBuild, SubagentInfo } from '../wire';
 import { addressLabel, addressOf, formatElapsed } from '../messaging';
@@ -61,6 +61,8 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   const subagentFolds = useStore((s) => s.subagentFolds);
   const toggleSubagentFold = useStore((s) => s.toggleSubagentFold);
   const linkPulses = useStore((s) => s.linkPulses);
+  const paddlersByHost = useStore((s) => s.paddlersByHost);
+  const paddlerOf = useMemo(() => sessionPaddlers(agents, paddlersByHost), [agents, paddlersByHost]);
   const deleteAgentLink = useStore((s) => s.deleteAgentLink);
   const storedOrder = useStore((s) => s.order);
   // Subagent children render under their parent, so only top-level sessions
@@ -468,6 +470,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
           dropPosition={dropTarget?.id === id ? (dropTarget.after ? 'after' : 'before') : null}
           dismissContextMenuToken={contextMenuDismissal?.id === id ? contextMenuDismissal.token : 0}
           link={link}
+          paddler={paddlerOf.get(id)}
           onDragStart={() => setDraggedId(id)}
           onDragOver={(after) => setDropTarget(resolveDrop(id, after))}
           onDrop={(after) => dropBlock(resolveDrop(id, after))}
@@ -987,6 +990,7 @@ function SessionRow({
   onDrop,
   onDragEnd,
   link,
+  paddler,
 }: {
   rowRef: (node: HTMLDivElement | null) => void;
   agent: SessionView;
@@ -1017,7 +1021,11 @@ function SessionRow({
   onDragEnd: () => void;
   // Messaging-link decoration for a linked top-level session.
   link?: RowLink;
+  // The standing paddler this session speaks for.
+  paddler?: SessionPaddler;
 }) {
+  const paddlerHighlighted = useStore((s) => !!paddler && s.hoveredPaddler === paddler.key);
+  const hoverPaddler = useStore((s) => s.hoverPaddler);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(agent.name);
   const [renameError, setRenameError] = useState('');
@@ -1151,9 +1159,15 @@ function SessionRow({
   return (
     <div
       ref={rowRef}
-      className={`session-row${child ? ' subagent' : ''}${fold && !fold.folded ? ' expanded' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}${link ? ` linked${link.first ? ' link-first' : ''}${link.last ? ' link-last' : ''}${link.state ? ` link-${link.state}` : ''}${link.toHovered?.paused ? ' link-paused' : ''}` : ''}`}
-      onMouseEnter={link && (() => link.onHover(true))}
-      onMouseLeave={link && (() => link.onHover(false))}
+      className={`session-row${child ? ' subagent' : ''}${fold && !fold.folded ? ' expanded' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}${link ? ` linked${link.first ? ' link-first' : ''}${link.last ? ' link-last' : ''}${link.state ? ` link-${link.state}` : ''}${link.toHovered?.paused ? ' link-paused' : ''}` : ''}${paddlerHighlighted ? ' paddler-highlight' : ''}`}
+      onMouseEnter={(link || paddler) && (() => {
+        link?.onHover(true);
+        if (paddler) hoverPaddler(paddler.key, true);
+      })}
+      onMouseLeave={(link || paddler) && (() => {
+        link?.onHover(false);
+        if (paddler) hoverPaddler(paddler.key, false);
+      })}
       style={child ? ({ '--rail-depth': Math.max(1, depth) } as CSSProperties) : undefined}
       draggable={!child && !editing && !deleting}
       title={editing || child ? undefined : 'Drag to reorder session'}
@@ -1217,7 +1231,10 @@ function SessionRow({
         openContextMenu({ x: event.clientX, y: event.clientY });
       }}
     >
-      <span className={`dot ${agent.status}`} title={agent.status} />
+      <span
+        className={`dot ${agent.status}${paddler ? ` paddler-ring${paddler.primary ? '' : ' thread'}` : ''}`}
+        title={paddler ? `${agent.status} · ${paddler.name} paddler (${paddler.primary ? 'primary' : 'thread'} session)` : agent.status}
+      />
       {link?.pulse && !link.pulse.remote && <span key={link.pulse.at} className="link-pulse" aria-hidden="true" />}
       <div style={{ minWidth: 0 }}>
         <div className="name">

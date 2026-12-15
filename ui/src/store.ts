@@ -538,6 +538,9 @@ export interface StoreState {
   // list_paddlers and replaced wholesale by each host's broadcasts.
   paddlersByHost: Record<string, HostPaddlers>;
   paddlerTarget: PaddlerTarget | null;
+  // The paddler (paddlerKey) whose rail row or session row is hovered: its
+  // row and all its sessions' rows highlight together.
+  hoveredPaddler: string | null;
   dashboardVersion: number;
   // null until the first list_orchestration reply or broadcast.
   orchestration: OrchestrationState | null;
@@ -685,6 +688,7 @@ export interface StoreState {
   // Standing paddlers (docs/orchestration.md). hostId omitted = this daemon.
   refreshPaddlers: (hostId?: string) => void;
   openPaddlerModal: (modal: 'paddler-new' | 'paddler-details' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal', target: PaddlerTarget) => void;
+  hoverPaddler: (key: string, on: boolean) => void;
   createPaddler: (input: PaddlerCreateInput, hostId?: string) => Promise<AckResult>;
   registerPaddler: (home: string, hostId?: string) => Promise<AckResult>;
   actOnPaddler: (slug: string, action: PaddlerAction, hostId?: string) => Promise<AckResult>;
@@ -996,6 +1000,40 @@ export const LOCAL_HOST_ID = 'local';
 // include their local host in the hosts list, so normalize that shape too.
 export function isLocalHost(hostId: string | undefined): boolean {
   return !hostId || hostId === LOCAL_HOST_ID;
+}
+
+// A standing paddler, unique across hosts.
+export function paddlerKey(hostId: string, slug: string): string {
+  return `${hostId}\n${slug}`;
+}
+
+// The standing paddler a rail session speaks for, from its host's roster.
+// `primary` is false for a per-thread paddler's other sessions.
+export interface SessionPaddler {
+  key: string;
+  name: string;
+  primary: boolean;
+}
+
+export function sessionPaddlers(sessions: Record<string, SessionView>, paddlersByHost: Record<string, HostPaddlers>): Map<string, SessionPaddler> {
+  const byRoute = new Map<string, SessionPaddler>();
+  for (const [hostId, list] of Object.entries(paddlersByHost)) {
+    for (const paddler of list.paddlers) {
+      if (paddler.status === 'archived') continue;
+      const key = paddlerKey(hostId, paddler.slug);
+      for (const id of paddler.sessionIds) {
+        byRoute.set(`${hostId}\n${id}`, { key, name: paddler.name, primary: id === paddler.primarySessionId });
+      }
+    }
+  }
+  const result = new Map<string, SessionPaddler>();
+  if (!byRoute.size) return result;
+  for (const session of Object.values(sessions)) {
+    const route = sessionRoute(session);
+    const paddler = byRoute.get(`${route.hostId ?? LOCAL_HOST_ID}\n${route.sessionId}`);
+    if (paddler) result.set(session.id, paddler);
+  }
+  return result;
 }
 
 function normalizedHosts(hosts: FederationHost[]): FederationHost[] {
@@ -2282,6 +2320,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     messagingPausedByHost: {},
     paddlersByHost: {},
     paddlerTarget: null,
+    hoveredPaddler: null,
     dashboardVersion: 0,
     orchestration: null,
     orchestrationError: null,
@@ -2469,6 +2508,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (m === 'automation') void get().refreshAutomation().catch(() => undefined);
       set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposalId: null });
     },
+    hoverPaddler: (key, on) => set((st) => (on ? { hoveredPaddler: key } : st.hoveredPaddler === key ? { hoveredPaddler: null } : {})),
     openPaddlerModal: (modal, target) => {
       set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: target, orchestrationView: null, triggerProposalId: null });
     },

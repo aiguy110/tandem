@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { isLocalHost, useStore } from '../store';
+import { isLocalHost, paddlerKey, useStore } from '../store';
 import type { AvailablePaddler, PaddlerAction, PaddlerView } from '../wire';
 import { readableHosts } from '../messaging';
 import { openDashboard } from '../artifacts';
@@ -91,6 +91,9 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
   const act = useStore((s) => s.actOnPaddler);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const openOrchestration = useStore((s) => s.openOrchestration);
+  const key = paddlerKey(hostId, paddler.slug);
+  const highlighted = useStore((s) => s.hoveredPaddler === key);
+  const hoverPaddler = useStore((s) => s.hoverPaddler);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [confirm, setConfirm] = useState<PaddlerAction | null>(null);
   const [busy, setBusy] = useState(false);
@@ -130,7 +133,11 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
     openPaddlerModal(modal, { hostId, slug: paddler.slug, ...(file ? { file } : {}) });
   };
 
-  return <div className={`paddler-row status-${paddler.status}`}>
+  return <div
+    className={`paddler-row status-${paddler.status}${highlighted ? ' paddler-highlight' : ''}`}
+    onMouseEnter={() => hoverPaddler(key, true)}
+    onMouseLeave={() => hoverPaddler(key, false)}
+  >
     <div className="paddler-line">
       <button
         type="button"

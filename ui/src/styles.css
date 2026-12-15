@@ -481,6 +481,14 @@ body.dock-resizing .app { transition: none; }
 .dot.working { background: var(--working); box-shadow: 0 0 0 3px var(--working-soft); animation: pulse 2.1s infinite; }
 .dot.blocked { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
 .dot.error { background: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
+/* A session speaking for a standing paddler: a ring outside the status dot
+   (solid on the primary session, dashed on per-thread sessions). Outline, not
+   box-shadow, so it coexists with status halos and link rings. */
+.dot.paddler-ring { outline: 1.5px solid var(--text-dim); outline-offset: 2px; }
+.dot.paddler-ring.thread { outline-style: dashed; }
+/* Hovering a paddler row or one of its sessions highlights all of them. */
+.session-row.paddler-highlight, .paddler-row.paddler-highlight { background: color-mix(in srgb, var(--agent) 10%, transparent); }
+.session-row.paddler-highlight > .dot.paddler-ring, .paddler-row.paddler-highlight .paddler-dot { outline-color: var(--agent); }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .4; } }
 .session-row .name { font-weight: 600; font-size: var(--fs-sm); display: flex; align-items: center; gap: 6px; }
 .session-row .name > :not(.name-text, .session-rename-input) { flex: none; }
@@ -1475,7 +1483,7 @@ body.dock-resizing .app { transition: none; }
   background: transparent; border: 0; border-radius: var(--r-sm); color: var(--text); text-align: left; cursor: pointer;
 }
 .paddler-open:hover { background: var(--surface-3); }
-.paddler-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }
+.paddler-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); outline: 1.5px solid var(--text-dim); outline-offset: 1.5px; }
 .paddler-dot-active { background: var(--ok); }
 .paddler-dot-paused { background: var(--warn); }
 .paddler-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); font-weight: 600; }
