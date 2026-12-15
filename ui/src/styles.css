@@ -75,6 +75,12 @@
 *::-webkit-scrollbar-thumb:hover { background-color: var(--text-faint); }
 *::-webkit-scrollbar-corner { background: transparent; }
 
+/* Percentages resolve against the initial containing block, i.e. the window's
+   real layout viewport. Not 100dvh: after an installed Android app reloads
+   itself, Chrome (seen on 158) resolves dvh to the height without the
+   gesture-navigation bar removed until the next resize, so the bottom of the
+   app sat under the bar. The document never scrolls (overflow: hidden), so
+   the URL bar never retracts and dvh tracked nothing the ICB does not. */
 html, body, #root { height: 100%; margin: 0; }
 html {
   /* Lock the whole document to the visual viewport so nothing rubber-bands
@@ -87,9 +93,6 @@ html {
   text-size-adjust: 100%;
 }
 body {
-  /* dvh tracks the mobile URL bar as it shows/hides, so the app keeps
-     filling the real viewport instead of the static layout height. */
-  height: 100dvh;
   overflow: hidden;
   overscroll-behavior: none;
   font-family: var(--font-ui);
@@ -99,7 +102,6 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 #root {
-  height: 100dvh;
   /* viewport-fit=cover lets the bg reach the true edges; the insets keep the
      actual chrome (bar, rails, inspector) clear of the notch/home indicator.
      Installed Android apps drop cover (index.html), so their insets are 0. */
@@ -1071,7 +1073,7 @@ body.dock-resizing .app { transition: none; }
 @media (hover: none) and (pointer: coarse) {
   .annotation-popover {
     right: auto; bottom: auto;
-    width: min(360px, calc(100vw - 24px)); max-height: calc(100dvh - 16px - env(safe-area-inset-top));
+    width: min(360px, calc(100vw - 24px)); max-height: calc(100% - 16px - env(safe-area-inset-top));
   }
   /* A thumb-sized handle with a visible grip. Inline top/left coordinates are
      intentionally allowed to win here so pointer dragging can move the box. */

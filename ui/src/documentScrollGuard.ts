@@ -1,4 +1,4 @@
-// The app is a fixed 100dvh shell whose panes scroll internally; the document
+// The app is a fixed viewport-height shell whose panes scroll internally; the document
 // itself must stay at 0,0. Mobile browsers still scroll it programmatically:
 // Chrome lifts a focused input above the on-screen keyboard by scrolling the
 // document, and scrollIntoView scrolls every ancestor up to the root.
