@@ -517,6 +517,9 @@ export interface StoreState {
   // default (expanded only while the parent or one of its subagents is
   // focused). Persisted in localStorage like the rail's collapsed hosts.
   subagentFolds: Record<string, boolean>;
+  // A request for the sessions rail to bring a session's row into view and
+  // pulse it; `nonce` changes per request so repeating one re-runs it.
+  railReveal: { id: string; nonce: number } | null;
   // Recently delivered agent messages between rail sessions, newest last, so
   // the rail can pulse the link they travelled. Browser-local and live-only:
   // replayed history never pulses.
@@ -562,6 +565,7 @@ export interface StoreState {
   setAppearance: (a: Appearance) => void;
   toggleSessionsRail: () => void;
   toggleSubagentFold: (parentId: string) => void;
+  revealInRail: (id: string) => void;
   toggleApprovalsRail: () => void;
   setModal: (m: ModalKind) => void;
   openSpawnAtHost: (hostId: string) => void;
@@ -2268,6 +2272,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     browserSubAgent: null,
 	sessionsRailCollapsed: isNarrowViewport(),
     subagentFolds: loadSubagentFolds(),
+    railReveal: null,
     linkPulses: [],
     approvalsRailCollapsed: isNarrowViewport(),
     attentionItems: [],
@@ -2436,6 +2441,22 @@ export const useStore = create<StoreState>((set, get, api) => {
       subagentFolds[parentId] = !subagentChildrenFolded(node, st.focusedId, st.subagentFolds);
       try { localStorage.setItem(SUBAGENT_FOLDS_KEY, JSON.stringify(subagentFolds)); } catch { /* storage unavailable */ }
       return { subagentFolds };
+    }),
+    // Ancestors the user folded shut would hide the row, so drop those
+    // choices: the default keeps a focused subagent's parents open.
+    revealInRail: (id) => set((st) => {
+      let subagentFolds = st.subagentFolds;
+      const seen = new Set([id]);
+      for (let parent = st.sessions[id]?.parentId; parent && !seen.has(parent); parent = st.sessions[parent]?.parentId) {
+        seen.add(parent);
+        if (!subagentFolds[parent]) continue;
+        if (subagentFolds === st.subagentFolds) subagentFolds = { ...subagentFolds };
+        delete subagentFolds[parent];
+      }
+      if (subagentFolds !== st.subagentFolds) {
+        try { localStorage.setItem(SUBAGENT_FOLDS_KEY, JSON.stringify(subagentFolds)); } catch { /* storage unavailable */ }
+      }
+      return { subagentFolds, railReveal: { id, nonce: (st.railReveal?.nonce ?? 0) + 1 } };
     }),
     toggleApprovalsRail: () => set((st) => ({ approvalsRailCollapsed: !st.approvalsRailCollapsed })),
     setModal: (m) => {
@@ -3192,6 +3213,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (!session) return { error: 'That session is no longer open.' };
         get().focus(session.id);
         get().setPane('chat');
+        get().revealInRail(session.id);
         return {};
       }
       console.warn('Unsupported notification action', { action });

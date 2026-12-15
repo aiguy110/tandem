@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { __testApplyServerMsg, agentBadge, agentBlockedOn, LOCAL_HOST_ID, notificationsSummary, useStore } from './store';
+import { __testApplyServerMsg, agentBadge, agentBlockedOn, LOCAL_HOST_ID, notificationsSummary, railVisibleOrder, useStore } from './store';
 import { MAX_CLIENT_MESSAGE_BYTES, type SessionSummary, type Annotation } from './wire';
 import { WsClient } from './ws/client';
 import { buildCommands } from './commands/registry';
@@ -255,6 +255,15 @@ describe('agent ordering', () => {
     useStore.setState({ focusedId: 'grandkid' });
     useStore.getState().nav(1);
     expect(useStore.getState().focusedId).toBe('other');
+
+    // Revealing a subagent reopens every ancestor folded shut above it and
+    // leaves unrelated fold choices alone.
+    useStore.setState({ subagentFolds: { root: true, kid: true, other: true } });
+    useStore.getState().focus('grandkid');
+    useStore.getState().revealInRail('grandkid');
+    expect(useStore.getState().subagentFolds).toEqual({ other: true });
+    expect(railVisibleOrder(useStore.getState())).toContain('grandkid');
+    expect(useStore.getState().railReveal?.id).toBe('grandkid');
   });
 });
 

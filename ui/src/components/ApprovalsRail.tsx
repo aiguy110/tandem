@@ -23,6 +23,13 @@ const SEVERITY_LABEL: Record<NotifSeverity, string> = {
 };
 const MCP_AUTH_PREFIX = 'mcp-auth:';
 
+// A card's session opens in the focus pane and is shown in the sessions rail.
+function openSession(sessionId: string, completedTurnSeq?: number) {
+  const state = useStore.getState();
+  state.focus(sessionId, completedTurnSeq);
+  state.revealInRail(sessionId);
+}
+
 export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: number) => void }) {
   const [secretEntry, setSecretEntry] = useState<SecretRequest | null>(null);
   const items = useStore((s) => s.attentionItems);
@@ -119,7 +126,7 @@ function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: 
     const allow = approval.options.find((o) => /allow|yes|approve/i.test(o.name)) ?? approval.options[0];
     const deny = approval.options.find((o) => /reject|deny|no/i.test(o.name)) ?? approval.options[approval.options.length - 1];
     return (
-      <div className={`appr${agent?.status === 'error' ? ' err' : ''}`} onClick={() => useStore.getState().focus(sessionId)}>
+      <div className={`appr${agent?.status === 'error' ? ' err' : ''}`} onClick={() => openSession(sessionId)}>
         <div className="who"><span className={`dot ${agent?.status ?? 'blocked'}`} /> {agentName}{hostBadge}</div>
         <div className="permission-request-rail"><PermissionRequestDetails title={approval.title} /></div>
         <div className="acts">
@@ -209,7 +216,7 @@ function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: 
   if (kind === 'turn_complete') {
     const seq = (details as { seq: number } | undefined)?.seq;
     return (
-      <div className={`appr notification ${SEVERITY_CLASS[severity]}`} onClick={() => useStore.getState().focus(sessionId, seq)}>
+      <div className={`appr notification ${SEVERITY_CLASS[severity]}`} onClick={() => openSession(sessionId, seq)}>
         <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {agentName}{hostBadge}</div>
         <div className="what">{SEVERITY_LABEL[severity]}</div>
       </div>
