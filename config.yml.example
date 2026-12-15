@@ -67,6 +67,14 @@ agents:
         # which the transcript shows above the command like Claude's Bash
         # description.
         PI_INTENT_TRACING: "1"
+      # Which ACP filesystem calls Tandem offers (both default to true). With
+      # readTextFile on, omp's `read` goes through Tandem, which asks the user
+      # before every read outside the workspace, though omp's grep and bash
+      # read the same files directly. Writes stay routed so omp `write`/`edit`
+      # outside the workspace still ask for approval.
+      fs:
+        readTextFile: false
+        writeTextFile: true
     terminal:
       command: omp
       startArgs: []

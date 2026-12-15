@@ -103,6 +103,12 @@ type AdapterConfig struct {
 	// updates carrying it are annotated with a normalized `parentId`. Empty
 	// disables the lookup — the common case for agents without subagent meta.
 	ParentToolCallIDPath string
+	// FSReadDisabled / FSWriteDisabled withhold the fs.readTextFile /
+	// fs.writeTextFile client capability even when WorkspaceFS is set, so the
+	// agent reads or writes on disk itself and Tandem raises no
+	// outside-the-workspace approval for that operation.
+	FSReadDisabled  bool
+	FSWriteDisabled bool
 	// Subagents hosts the agent's subagent sessions (ACP "Subagent Sessions"
 	// RFD). When set, the client advertises `subagents` and routes each child
 	// session's traffic to it; nil leaves subagent support unadvertised.
@@ -361,7 +367,10 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 func (a *Adapter) clientCapabilities() map[string]any {
 	caps := make(map[string]any)
 	if a.cfg.WorkspaceFS != nil {
-		caps["fs"] = map[string]bool{"readTextFile": true, "writeTextFile": true}
+		caps["fs"] = map[string]bool{"readTextFile": !a.cfg.FSReadDisabled, "writeTextFile": !a.cfg.FSWriteDisabled}
+		if a.cfg.FSReadDisabled || a.cfg.FSWriteDisabled {
+			slog.Info("acp withholding fs capabilities", "session", a.cfg.SessionID, "readTextFile", !a.cfg.FSReadDisabled, "writeTextFile", !a.cfg.FSWriteDisabled)
+		}
 	}
 	if a.cfg.Terminals != nil {
 		caps["terminal"] = true
