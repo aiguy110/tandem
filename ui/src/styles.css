@@ -500,17 +500,22 @@ body.dock-resizing .app { transition: none; }
 /* Shown in the focused session's header only, never in the rail. */
 .session-build-badge { flex-shrink: 0; padding: 0 6px; border: 0; border-radius: 9px; background: var(--warn-soft); color: var(--warn); font-family: inherit; font-size: var(--fs-xs); font-weight: 600; line-height: 1.6; white-space: nowrap; cursor: pointer; }
 .session-build-badge:disabled { cursor: progress; opacity: 0.7; }
-/* Host dividers are push-out sticky headers: each group is its own box, so a
-   pinned divider is shoved off the top by the next group's divider rather than
-   the two stacking up. They pin below the rail head, which is sticky at 0. */
+/* Host dividers are always visible: stacked groups generate no box, so each
+   divider sticks against the whole rail, pinning below the rail head (sticky
+   at 0) after the dividers above it, and above the rail's bottom edge before
+   the dividers below it. Offsets assume every divider has the same height. */
 .session-host-group { display: flow-root; }
+.session-host-group.stacked { display: contents; }
 .session-host-divider {
-  position: sticky; top: var(--rail-head-h, 34px); z-index: 2;
+  position: sticky; z-index: 2;
+  top: calc(var(--rail-head-h, 34px) + var(--host-above, 0) * var(--host-divider-h, 27px));
+  bottom: calc(var(--host-below, 0) * var(--host-divider-h, 27px));
   display: flex; align-items: center; gap: 7px; margin: 0; padding: 5px 12px;
   background: var(--surface-2); border-top: 1px solid var(--border); border-bottom: 2px solid var(--border-strong);
   color: var(--text-dim); font: 600 var(--fs-xs) var(--font-mono); text-transform: uppercase; letter-spacing: .06em;
 }
-.session-host-group:first-child .session-host-divider { border-top: none; }
+/* Transparent rather than removed, so every divider is the same height. */
+.session-host-group:first-child .session-host-divider { border-top-color: transparent; }
 .session-host-divider { cursor: pointer; user-select: none; }
 .session-host-divider:hover { color: var(--text); }
 .session-host-divider:focus-visible { outline: 1px solid var(--agent); outline-offset: -1px; }

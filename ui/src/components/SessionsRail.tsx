@@ -256,21 +256,27 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
       );
     }
   });
-  // Host dividers stick just below the (already sticky) rail head, so the rail
-  // has to publish the head's measured height for the CSS `top` to key off.
+  // Host dividers stack below the (already sticky) rail head and above the
+  // rail's bottom edge, so the rail publishes the head's and a divider's
+  // measured heights for their CSS `top`/`bottom` offsets to key off.
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const scroller = scrollerRef.current;
     const head = headRef.current;
     if (!scroller || !head) return;
-    const sync = () => scroller.style.setProperty('--rail-head-h', `${head.offsetHeight}px`);
+    const divider = scroller.querySelector<HTMLElement>('.session-host-divider');
+    const sync = () => {
+      scroller.style.setProperty('--rail-head-h', `${head.offsetHeight}px`);
+      if (divider) scroller.style.setProperty('--host-divider-h', `${divider.offsetHeight}px`);
+    };
     sync();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(sync);
     observer.observe(head);
+    if (divider) observer.observe(divider);
     return () => observer.disconnect();
-  }, [expandedMounted]);
+  }, [expandedMounted, federationGrouping]);
 
   const requestDelete = async (id: string) => {
     setCloseError('');
@@ -539,13 +545,15 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
         </div>
       )) : (
         <>
-          {displayedGroups.map((group) => (
-            // Each group is its own box so its divider sticks only for as long
-            // as the group is on screen: the next one pushes it out at the top.
-            <section className="session-host-group" key={group.hostId}>
+          {displayedGroups.map((group, index) => (
+            // Host groups generate no box (display: contents), so every divider
+            // sticks against the whole rail: above ones stack at the top, below
+            // ones at the bottom, and all hosts stay reachable at any scroll.
+            <section className={`session-host-group${federationGrouping ? ' stacked' : ''}`} key={group.hostId}>
               {federationGrouping && (
                 <HostHeader
                   group={group}
+                  stack={{ above: index, below: displayedGroups.length - 1 - index }}
                   collapsed={collapsedHosts.has(group.hostId)}
                   onToggle={() => toggleHostCollapsed(group.hostId)}
                   onSpawn={() => openSpawnAtHost(group.hostId)}
@@ -734,18 +742,27 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   );
 }
 
-// Smoothly scrolls `row` fully into view inside `scroller`, below the sticky
-// rail head and the row's sticky host divider, then pulses it once the scroll
-// has settled. Returns a cancel for the pending pulse.
+// Smoothly scrolls `row` fully into view inside `scroller`, clear of the sticky
+// rail head and the host dividers stacked above and below it, then pulses it
+// once the scroll has settled. Returns a cancel for the pending pulse.
 export function scrollRowIntoView(scroller: HTMLElement, row: HTMLElement, head: HTMLElement | null): () => void {
   const view = scroller.getBoundingClientRect();
   const rect = row.getBoundingClientRect();
-  const divider = row.closest('.session-host-group')?.querySelector<HTMLElement>(':scope > .session-host-divider');
-  const top = view.top + (head?.offsetHeight ?? 0) + (divider?.offsetHeight ?? 0);
+  const own = row.closest('.session-host-group')?.querySelector<HTMLElement>(':scope > .session-host-divider');
+  const dividers = [...scroller.querySelectorAll<HTMLElement>('.session-host-divider')];
+  const at = own ? dividers.indexOf(own) : -1;
+  let above = 0;
+  let below = 0;
+  dividers.forEach((divider, index) => {
+    if (index <= at) above += divider.offsetHeight;
+    else if (at >= 0) below += divider.offsetHeight;
+  });
+  const top = view.top + (head?.offsetHeight ?? 0) + above;
+  const bottom = view.bottom - below;
   const margin = 8;
   let delta = 0;
   if (rect.top < top) delta = rect.top - top - margin;
-  else if (rect.bottom > view.bottom) delta = Math.min(rect.bottom - view.bottom + margin, rect.top - top);
+  else if (rect.bottom > bottom) delta = Math.min(rect.bottom - bottom + margin, rect.top - top);
   const reduced = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   let timer = 0;
   let animation: Animation | undefined;
@@ -823,7 +840,7 @@ function toggleIdSet(previous: Set<string>, id: string, key: string): Set<string
   return next;
 }
 
-function HostHeader({ group, collapsed, onToggle, onSpawn, onDetails, onMetrics }: { group: HostGroup; collapsed: boolean; onToggle: () => void; onSpawn: () => void; onDetails: () => void; onMetrics: () => void }) {
+function HostHeader({ group, stack, collapsed, onToggle, onSpawn, onDetails, onMetrics }: { group: HostGroup; stack: { above: number; below: number }; collapsed: boolean; onToggle: () => void; onSpawn: () => void; onDetails: () => void; onMetrics: () => void }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
     if (!menu) return;
@@ -844,6 +861,7 @@ function HostHeader({ group, collapsed, onToggle, onSpawn, onDetails, onMetrics 
   return (
     <div
       className={`session-host-divider${collapsed ? ' collapsed' : ''}`}
+      style={{ '--host-above': stack.above, '--host-below': stack.below } as CSSProperties}
       role="button"
       tabIndex={0}
       aria-expanded={!collapsed}
