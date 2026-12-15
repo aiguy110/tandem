@@ -312,6 +312,24 @@ func TestOmpSubagentCapabilitiesComeFromMetaAndInitialize(t *testing.T) {
 	}
 }
 
+// omp's `_meta.omp.spawnPrompt` (the child's per-spawn system prompt block)
+// becomes one spawn_prompt event on the child's own transcript; the updates
+// without it add nothing there.
+func TestOmpSubagentSpawnPromptLandsOnChildTranscript(t *testing.T) {
+	router := &fakeSubagentRouter{}
+	a := newSubagentAdapter(router)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"subagent_update","sessionId":"root/0-Task","title":"0-Task","state":{"state":"running"},"_meta":{"omp":{"canPrompt":false,"canCancel":true}}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"subagent_update","sessionId":"root/0-Task","_meta":{"omp":{"canPrompt":false,"canCancel":true,"spawnPrompt":"⁂ Role\nScout\n\n⁂ Context\n# Goal\nFind flakes"}}}`)
+	mustUpdate(t, a, "root", `{"sessionUpdate":"subagent_update","sessionId":"root/0-Task","state":{"state":"idle"},"_meta":{"omp":{"canPrompt":true,"canCancel":false}}}`)
+	events := router.eventsFor("root/0-Task")
+	if len(events) != 1 || events[0]["kind"] != "spawn_prompt" || events[0]["text"] != "⁂ Role\nScout\n\n⁂ Context\n# Goal\nFind flakes" {
+		t.Fatalf("child events = %+v", events)
+	}
+	if len(router.eventsFor("root")) != 0 {
+		t.Fatalf("parent got the spawn prompt: %+v", router.eventsFor("root"))
+	}
+}
+
 const mockAlpha, mockBeta = "sess_mock/Alpha", "sess_mock/Beta"
 
 type turnResult struct {

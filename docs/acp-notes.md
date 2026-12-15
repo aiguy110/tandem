@@ -129,6 +129,7 @@ directly on the `update` object — they are *not* nested under a `toolCall`/`pl
 | `compaction_update` | `compaction` upsert; status `in_progress / completed / failed / cancelled` → `running / done / error / cancelled`; `summary` blocks flattened to text |
 | `compaction_summary_chunk` | `compaction_summary_chunk` (text appended to that compaction's summary) |
 | `subagent_update` | creates/updates a subagent session (no event in the parent; see below); `state` `running / requires_action / idle / unknown` → child status `working / blocked / idle / idle` |
+| `subagent_update` with `_meta.omp.spawnPrompt` (Tandem omp fork) | also a `spawn_prompt` `{ text }` on the child's stream |
 | `session_message` to a subagent, on its own stream | that child's `user_message` (the delegation its run opens with) |
 | any other `session_message` the stream's session sent or received | `session_message` `{ direction: out / in, peer: <other ACP session id>, text, messageId? }` |
 | tool call `content` `{ type: "session", sessionId }` (RFD reference), or omp task `rawOutput.details.results/progress[].id` | `subagents: [<child ACP id>…]` on the `tool_call`/`tool_call_update`, announced children only |

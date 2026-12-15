@@ -62,6 +62,14 @@ When omp replays such notes on `session/load`, they arrive as
 longer revive a child, Tandem reports the failure on the child's transcript
 and disables prompting until omp re-advertises it.
 
+The fork also sends a child's per-spawn system prompt block once, as
+`subagent_update._meta.omp.spawnPrompt`: its role and the parent `task`
+call's shared `context`, plan and completion rules, which the child's
+assignment message does not include. Tandem records it as a `spawn_prompt`
+event `{ text }` on the child's transcript, which shows the latest one as a
+collapsed "Spawn context" card at the top. Children spawned before the fork
+sent it have no card.
+
 The connection advertises explicit handoff via
 `initialize._meta.omp.subagentSendToParent`. Sending a child's reply (or
 your own text) to its parent adds an incoming message to the parent's

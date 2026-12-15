@@ -184,6 +184,10 @@ export type SessionEvent =
   // tree: a delegation to a child, a child's reply, or agent messaging. `peer`
   // is the other session's ACP id (a child's Summary.subagent.externalId).
   | { kind: 'session_message'; direction: 'in' | 'out'; peer: string; text: string; messageId?: string }
+  // A subagent's per-spawn system prompt block (omp: role, the parent's
+  // shared task context, plan and completion rules), which its transcript
+  // otherwise never shows. Sent once per child stream; the latest wins.
+  | { kind: 'spawn_prompt'; text: string }
   // ACP context compaction (unstable spec). `summary`/`error` follow patch
   // semantics: absent = unchanged, '' = cleared, otherwise a full replacement.
   | { kind: 'compaction'; id: string; status: ToolStatus; summary?: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
