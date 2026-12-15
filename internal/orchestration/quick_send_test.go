@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -80,6 +82,50 @@ func TestQuickSendIsDeliveredAsTheUsersMessage(t *testing.T) {
 	}
 	if state, err := h.db.QuickSendState("qs-1"); err != nil || state != "done" {
 		t.Fatalf("state = %q, %v", state, err)
+	}
+}
+
+func TestQuickSendResolvesSpawnReferencesAtDelivery(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	sess, adapter := h.session("primary", "visa")
+	h.svc.Watch(sess)
+	adapter.setReply("ok")
+	var resolvedFor string
+	h.svc.opts.ResolvePromptSpawns = func(_ context.Context, target *session.Session, blocks []agentadapter.PromptBlock) ([]agentadapter.PromptBlock, func(), error) {
+		resolvedFor = target.ID
+		if strings.Contains(blocks[0].Text, "@new-repo-session:local/bad") {
+			return nil, nil, errors.New("@new-repo-session:local/bad: unknown repository")
+		}
+		out := append([]agentadapter.PromptBlock(nil), blocks...)
+		out[0].Text = strings.ReplaceAll(out[0].Text, "@new-repo-session:local/tandem", "@session:local/tandem-1")
+		return out, nil, nil
+	}
+	if _, err := h.svc.QuickSend("visa", "qs-1", "brief @new-repo-session:local/tandem please", nil); err != nil {
+		t.Fatal(err)
+	}
+	claim := h.claim(store.QuickSendKind)
+	if retry, err := h.svc.ConsumeInboxItem(context.Background(), claim.Item); retry || err != nil {
+		t.Fatalf("consume: retry=%v err=%v", retry, err)
+	}
+	h.finish(claim)
+	if resolvedFor != sess.ID {
+		t.Fatalf("resolved for %q, want the delivering session %q", resolvedFor, sess.ID)
+	}
+	if prompts := adapter.promptTexts(); len(prompts) != 1 || !strings.HasPrefix(prompts[0], "brief @session:local/tandem-1 please") {
+		t.Fatalf("prompt = %q", prompts)
+	}
+
+	// A reference that cannot spawn fails the send without a turn.
+	if _, err := h.svc.QuickSend("visa", "qs-2", "brief @new-repo-session:local/bad", nil); err != nil {
+		t.Fatal(err)
+	}
+	claim = h.claim(store.QuickSendKind)
+	if retry, err := h.svc.ConsumeInboxItem(context.Background(), claim.Item); retry || err == nil || !strings.Contains(err.Error(), "unknown repository") {
+		t.Fatalf("consume: retry=%v err=%v", retry, err)
+	}
+	if prompts := adapter.promptTexts(); len(prompts) != 1 {
+		t.Fatalf("prompts after failed spawn = %q", prompts)
 	}
 }
 

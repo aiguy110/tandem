@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/aiguy110/tandem/internal/assets"
+	"github.com/aiguy110/tandem/internal/newreposession"
 	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -100,6 +101,12 @@ func (c *connection) handleQuickSend(m clientMessage) {
 			return
 		case len(m.Text) > maxQuickSendText:
 			c.commandError(m, errors.New("quick-send text is limited to 64 KiB"))
+			return
+		case m.FederationOrigin != "" && len(newreposession.Parse(m.Text)) > 0 && !c.server.originIsAdmin(m.FederationOrigin):
+			// Spawn references resolve at delivery on this host, so they
+			// need the access a relayed prompt needs to spawn here.
+			log.Warn("quick send with spawn references refused for relayed send without admin access")
+			c.commandError(m, fmt.Errorf("spawning agents from a quick send needs admin access on this host, which %s lacks", m.FederationOrigin))
 			return
 		}
 		log = log.With("event_id", m.ID, "paddler", m.Slug)

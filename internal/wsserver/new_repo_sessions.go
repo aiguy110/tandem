@@ -50,6 +50,12 @@ type accessLevels interface {
 	AccessLevelFor(hostID string) federation.Level
 }
 
+// originIsAdmin reports whether federation origin has admin access here.
+func (h *Handler) originIsAdmin(origin string) bool {
+	levels, ok := h.opts.Federation.(accessLevels)
+	return ok && levels.AccessLevelFor(origin) >= federation.LevelAdmin
+}
+
 var agentNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 type newRepoSessionRepo struct {
@@ -332,8 +338,7 @@ func (h *Handler) resolveNewRepoSessions(ctx context.Context, sess *session.Sess
 		return nil, nil, errors.New("spawning agents from a prompt needs agent messaging, which is unavailable on this host")
 	}
 	if origin != "" {
-		levels, ok := h.opts.Federation.(accessLevels)
-		if !ok || levels.AccessLevelFor(origin) < federation.LevelAdmin {
+		if !h.originIsAdmin(origin) {
 			log.Warn("prompt spawn references refused for relayed prompt without admin access")
 			return nil, nil, fmt.Errorf("spawning agents from a prompt needs admin access on this host, which %s lacks", origin)
 		}
@@ -388,6 +393,21 @@ func (h *Handler) resolveNewRepoSessions(ctx context.Context, sess *session.Sess
 	}
 	log.Info("prompt spawn references resolved", "spawned", len(spawned))
 	return out, spawned, nil
+}
+
+// ResolveQuickSendSpawns resolves a quick send's spawn references for sess,
+// the paddler session it is delivered to, as a prompt typed on this host
+// would. rollback closes the agents it spawned; nil when there are none.
+func (h *Handler) ResolveQuickSendSpawns(ctx context.Context, sess *session.Session, blocks []agentadapter.PromptBlock) ([]agentadapter.PromptBlock, func(), error) {
+	out, spawned, err := h.resolveNewRepoSessions(ctx, sess, "", blocks)
+	if err != nil || len(spawned) == 0 {
+		return out, nil, err
+	}
+	return out, func() {
+		if msgr, ok := h.opts.Messaging.(newRepoSessionMessaging); ok {
+			h.closeNewRepoSessions(msgr, spawned)
+		}
+	}, nil
 }
 
 // userText returns the user-typed text of a prompt block that may hold

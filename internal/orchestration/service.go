@@ -71,6 +71,12 @@ type Options struct {
 	DashboardChanged func()
 	// DashboardPinChanged refreshes the paddler roster after a pin changes.
 	DashboardPinChanged func()
+	// ResolvePromptSpawns spawns the agents a quick send's
+	// `@new-repo-session:` and `@new-paddler-session:` references ask for,
+	// links them to sess, and returns blocks with each reference rewritten
+	// to the new agent's `@session:` reference. rollback (nil when nothing
+	// spawned) closes them again. nil leaves references as typed.
+	ResolvePromptSpawns func(ctx context.Context, sess *session.Session, blocks []agentadapter.PromptBlock) (resolved []agentadapter.PromptBlock, rollback func(), err error)
 	// QuickSendDir stages quick-send attachments until they are delivered;
 	// "" refuses attachments.
 	QuickSendDir string

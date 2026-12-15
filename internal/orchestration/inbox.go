@@ -122,6 +122,29 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 	if strings.TrimSpace(text) != "" {
 		blocks = append(blocks, agentadapter.PromptBlock{Type: "text", Text: text})
 	}
+	if quick && len(blocks) > 0 && s.opts.ResolvePromptSpawns != nil {
+		// Spawn references resolve at delivery, once the session that
+		// receives them (and is linked to the new agents) is known.
+		resolved, rollback, err := s.opts.ResolvePromptSpawns(ctx, sess, blocks)
+		if err != nil {
+			slog.Warn("quick-send spawn references failed", "event_id", item.ID, "paddler", item.Slug, "session_id", sess.ID, "error", err)
+			if ctx.Err() != nil {
+				return true, errBeforeTurn
+			}
+			return false, err
+		}
+		if rollback != nil {
+			// A retried item spawns again, so agents of an attempt that
+			// never reached the agent are closed.
+			defer func() {
+				if retry {
+					slog.Info("closing agents spawned for a quick send that will be retried", "event_id", item.ID, "session_id", sess.ID)
+					rollback()
+				}
+			}()
+		}
+		blocks, text = resolved, resolved[0].Text
+	}
 	if len(files) > 0 {
 		attached, err := s.quickSendBlocks(item.ID, sess.ID, sess.Capabilities().Image, files)
 		if err != nil {

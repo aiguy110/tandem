@@ -68,7 +68,11 @@ export function QuickSendModal() {
   const [dragging, setDragging] = useState(false);
   const [showAllSends, setShowAllSends] = useState(false);
   const previews = usePreviews(files);
+  // The target picker is closed until Tab (or a click on the target) opens
+  // it; while open, typing filters it instead of writing the message.
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [highlightKey, setHighlightKey] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -109,7 +113,8 @@ export function QuickSendModal() {
 
   const ordered = useMemo(() => orderQuickSendTargets(quickSendTargets(hosts, paddlersByHost), prefs), [hosts, paddlersByHost, prefs]);
   const targets = useMemo(() => filterQuickSendTargets(query, ordered), [query, ordered]);
-  const target = targets.find((candidate) => candidate.key === selectedKey) ?? targets[0];
+  const target = ordered.find((candidate) => candidate.key === selectedKey) ?? ordered[0];
+  const highlighted = targets.find((candidate) => candidate.key === highlightKey) ?? targets[0];
   const canSend = !!target && (text.trim() !== '' || files.length > 0) && !sending;
   const currentSession = useMemo(() => (focused ? { ref: sessionRef(focused, hosts), name: focused.name || focused.id } : null), [focused, hosts]);
   const mention = useMentionCompletion({
@@ -122,10 +127,22 @@ export function QuickSendModal() {
   });
   const remoteErrors = Object.entries(paddlersByHost).filter(([hostId, listed]) => listed.error && hostId !== LOCAL_HOST_ID);
 
-  const cycle = (step: 1 | -1) => {
+  const openPicker = () => {
+    setQuery('');
+    setHighlightKey(target?.key ?? null);
+    setPickerOpen(true);
+  };
+  // Closes the picker, choosing key when given, and returns to the message.
+  const closePicker = (key?: string) => {
+    if (key) setSelectedKey(key);
+    setPickerOpen(false);
+    setQuery('');
+    inputRef.current?.focus();
+  };
+  const moveHighlight = (step: 1 | -1) => {
     if (targets.length === 0) return;
-    const index = target ? targets.indexOf(target) : -1;
-    setSelectedKey(targets[(index + step + targets.length) % targets.length].key);
+    const index = highlighted ? targets.indexOf(highlighted) : -1;
+    setHighlightKey(targets[(index + step + targets.length) % targets.length].key);
   };
 
   const send = async () => {
@@ -163,11 +180,24 @@ export function QuickSendModal() {
     close();
   };
 
-  const navKeys = (e: React.KeyboardEvent) => {
-    if (e.key !== 'Tab') return false;
-    e.preventDefault();
-    cycle(e.shiftKey ? -1 : 1);
-    return true;
+  const pickerKeys = (e: React.KeyboardEvent) => {
+    switch (e.key) {
+      case 'Tab':
+      case 'ArrowDown':
+      case 'ArrowUp':
+        e.preventDefault();
+        moveHighlight(e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey) ? -1 : 1);
+        return;
+      case 'Enter':
+        e.preventDefault();
+        closePicker(highlighted?.key);
+        return;
+      case 'Escape':
+        // Leaves the picker, not the modal.
+        e.preventDefault();
+        e.stopPropagation();
+        closePicker();
+    }
   };
 
   return (
@@ -192,59 +222,89 @@ export function QuickSendModal() {
       >
         <div className="quick-send-head">
           <span id="quick-send-title" className="primary">Quick send to</span>
-          <input
-            className="quick-send-filter"
-            placeholder="Filter paddlers…"
-            aria-label="Filter paddlers"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (navKeys(e)) return;
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                inputRef.current?.focus();
-              }
-            }}
-          />
-        </div>
-        <div className="rows quick-send-targets" role="listbox" aria-label="Paddlers">
-          {targets.map((candidate) => {
-            const isDefault = prefs?.default === candidate.key;
-            return (
-              <div
-                key={candidate.key}
-                role="option"
-                aria-selected={candidate === target}
-                className={`row${candidate === target ? ' sel' : ''}`}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  setSelectedKey(candidate.key);
+          <button
+            type="button"
+            className="quick-send-target"
+            aria-haspopup="listbox"
+            aria-expanded={pickerOpen}
+            title="Change paddler (Tab)"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => (pickerOpen ? closePicker() : openPicker())}
+          >
+            {target ? (
+              <>
+                <span className="quick-send-target-name">{target.name}</span>
+                <span className="sub">{target.hostLabel}/{target.slug}</span>
+                {target.paused && <span className="chip pending" title="Messages wait in its inbox until it is resumed">paused</span>}
+              </>
+            ) : (
+              <span className="sub">{ordered.length === 0 ? 'No paddlers yet' : 'Pick a paddler'}</span>
+            )}
+            <span className="quick-send-caret" aria-hidden="true">▾</span>
+          </button>
+          {pickerOpen && (
+            <div className="quick-send-picker">
+              <input
+                className="quick-send-filter"
+                placeholder="Filter paddlers…"
+                aria-label="Filter paddlers"
+                autoFocus
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setHighlightKey(null);
                 }}
-              >
-                <span className="primary">{candidate.name}</span>
-                <span className="sub">{candidate.hostLabel}/{candidate.slug}</span>
-                {candidate.paused && <span className="chip pending" title="Messages wait in its inbox until it is resumed">paused</span>}
-                <span className="meta">
-                  <button
-                    type="button"
-                    className={`btn ghost quick-send-default${isDefault ? ' on' : ''}`}
-                    title={isDefault ? 'Clear the default' : 'Preselect this paddler whenever quick send opens'}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onClick={() => void setQuickSendDefault(isDefault ? '' : candidate.key).then((r) => r.error && setError(r.error))}
-                  >
-                    {isDefault ? '★ Default' : 'Set as default'}
-                  </button>
-                </span>
+                onKeyDown={pickerKeys}
+                onBlur={() => {
+                  setPickerOpen(false);
+                  setQuery('');
+                }}
+              />
+              <div className="rows quick-send-targets" role="listbox" aria-label="Paddlers">
+                {targets.map((candidate) => {
+                  const isDefault = prefs?.default === candidate.key;
+                  return (
+                    <div
+                      key={candidate.key}
+                      role="option"
+                      aria-selected={candidate === highlighted}
+                      className={`row${candidate === highlighted ? ' sel' : ''}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        closePicker(candidate.key);
+                      }}
+                    >
+                      <span className="primary">{candidate.name}</span>
+                      <span className="sub">{candidate.hostLabel}/{candidate.slug}</span>
+                      {candidate.paused && <span className="chip pending" title="Messages wait in its inbox until it is resumed">paused</span>}
+                      <span className="meta">
+                        <button
+                          type="button"
+                          className={`btn ghost quick-send-default${isDefault ? ' on' : ''}`}
+                          title={isDefault ? 'Clear the default' : 'Preselect this paddler whenever quick send opens'}
+                          onMouseDown={(e) => {
+                            // Keeps the picker open and focused.
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }}
+                          onClick={() => void setQuickSendDefault(isDefault ? '' : candidate.key).then((r) => r.error && setError(r.error))}
+                        >
+                          {isDefault ? '★ Default' : 'Set as default'}
+                        </button>
+                      </span>
+                    </div>
+                  );
+                })}
+                {targets.length === 0 && (
+                  <div className="row sub">{ordered.length === 0 ? 'No paddlers yet. Create one with “New paddler…” in the command palette.' : 'No paddler matches.'}</div>
+                )}
               </div>
-            );
-          })}
-          {targets.length === 0 && (
-            <div className="row sub">{ordered.length === 0 ? 'No paddlers yet. Create one with “New paddler…” in the command palette.' : 'No paddler matches.'}</div>
+              {remoteErrors.map(([hostId, listed]) => (
+                <div key={hostId} className="quick-send-note">{hosts.find((host) => host.id === hostId)?.name ?? hostId}: {listed.error}</div>
+              ))}
+            </div>
           )}
         </div>
-        {remoteErrors.map(([hostId, listed]) => (
-          <div key={hostId} className="quick-send-note">{hosts.find((host) => host.id === hostId)?.name ?? hostId}: {listed.error}</div>
-        ))}
         <div className="mention-textarea quick-send-input">
           <textarea
             ref={inputRef}
@@ -265,7 +325,12 @@ export function QuickSendModal() {
             onClick={(e) => mention.updateCaret(e.currentTarget)}
             onKeyUp={(e) => mention.updateCaret(e.currentTarget)}
             onKeyDown={(e) => {
-              if (mention.handleKeyDown(e) || navKeys(e)) return;
+              if (mention.handleKeyDown(e)) return;
+              if (e.key === 'Tab' && !e.shiftKey) {
+                e.preventDefault();
+                openPicker();
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void send();
@@ -292,8 +357,8 @@ export function QuickSendModal() {
         <div className="foot">
           <span><span className="kbd">↵</span>send</span>
           <span><span className="kbd">⇧↵</span>newline</span>
-          <span><span className="kbd">Tab</span>next paddler</span>
-          <span><span className="kbd">{prettyBinding(loadBindings()['quick.send'])}</span>open from anywhere</span>
+          <span><span className="kbd">Tab</span>change paddler</span>
+          <span><span className="kbd">{prettyBinding(loadBindings()['quick.send'])}</span>open quick send</span>
           <AttachmentMenu onFiles={addFiles} className="quick-send-attach" />
           <button type="button" className="btn primary quick-send-submit" disabled={!canSend} onClick={() => void send()}>
             {sending ? 'Sending…' : 'Send'}
