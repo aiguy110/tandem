@@ -292,6 +292,40 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
     if (group) scrollGroupIntoView(scroller, group, headRef.current);
   });
 
+  // Folding a host or one of its lists moves everything below it, restacks the
+  // sticky host dividers, and may scroll the rail. Each rail block is FLIPped
+  // from where it was drawn to its new place so the user can follow it; content
+  // that just appeared travels with the block before it and fades in. The
+  // "before" is taken in the capture phase, ahead of the toggle's own handler;
+  // React commits (and the expand scroll runs) before the next frame, so the
+  // "after" is measured in requestAnimationFrame, before anything is painted.
+  // PaddlersSection folds itself, so a rail effect would not see its render.
+  const foldAnimations = useRef<Animation[]>([]);
+  const animateFold = (target: EventTarget) => {
+    const scroller = scrollerRef.current;
+    if (!scroller || !(target instanceof Element) || !target.closest('.session-host-divider, .rail-subhead-toggle')) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const before = new Map(railBlocks(scroller).map((block) => [block, block.getBoundingClientRect().top]));
+    requestAnimationFrame(() => {
+      for (const animation of foldAnimations.current) animation.cancel();
+      foldAnimations.current = [];
+      let carried: number | null = null;
+      for (const block of railBlocks(scroller)) {
+        const top = block.getBoundingClientRect().top;
+        const was = before.get(block);
+        if (was !== undefined) carried = was - top;
+        if (typeof block.animate !== 'function' || (was !== undefined && Math.abs(was - top) < 1)) continue;
+        const from: Keyframe = { transform: `translateY(${carried ?? 0}px)` };
+        const to: Keyframe = { transform: 'translateY(0)' };
+        if (was === undefined) {
+          from.opacity = 0;
+          to.opacity = 1;
+        }
+        foldAnimations.current.push(block.animate([from, to], { duration: 240, easing: 'cubic-bezier(.2, .8, .2, 1)' }));
+      }
+    });
+  };
+
   const requestDelete = async (id: string) => {
     setCloseError('');
     setRowDeleting(id, true);
@@ -518,7 +552,15 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
         </button>
       )}
       {expandedMounted && (
-      <div ref={scrollerRef} className={`rail-expanded${railClosing ? ' closing' : ' entering'}`} aria-hidden={railClosing}>
+      <div
+        ref={scrollerRef}
+        className={`rail-expanded${railClosing ? ' closing' : ' entering'}`}
+        aria-hidden={railClosing}
+        onClickCapture={(event) => animateFold(event.target)}
+        onKeyDownCapture={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') animateFold(event.target);
+        }}
+      >
       <div
         className="dock-resize-handle dock-resize-handle-right"
         role="separator"
@@ -769,10 +811,19 @@ function dividerStack(scroller: HTMLElement, own: HTMLElement | null | undefined
   return { above, below };
 }
 
-// Smoothly scrolls a just-expanded host group up until either all of its
-// content clears the dividers stacked at the bottom, or its divider reaches
-// its stacked place at the top, whichever takes less scrolling. Never scrolls
-// down: a group already in view stays put.
+// The rail's movable blocks in document order: its direct children, with
+// stacked host groups (display: contents, so they draw nothing themselves)
+// flattened into their divider, lists, and rows. The rail head and resize
+// handle never move with a fold.
+function railBlocks(scroller: HTMLElement): HTMLElement[] {
+  return [...scroller.querySelectorAll<HTMLElement>(':scope > :not(.stacked, .rail-head, .dock-resize-handle), :scope > .stacked > *')];
+}
+
+// Scrolls a just-expanded host group up until either all of its content
+// clears the dividers stacked at the bottom, or its divider reaches its
+// stacked place at the top, whichever takes less scrolling. Never scrolls
+// down: a group already in view stays put. Instant: the fold animation
+// carries every block from its old place to the new one.
 export function scrollGroupIntoView(scroller: HTMLElement, group: HTMLElement, head: HTMLElement | null): void {
   const divider = group.querySelector<HTMLElement>(':scope > .session-host-divider');
   const first = divider?.nextElementSibling;
@@ -783,9 +834,7 @@ export function scrollGroupIntoView(scroller: HTMLElement, group: HTMLElement, h
   const toShowAll = last.getBoundingClientRect().bottom - (view.bottom - below);
   const toTop = first.getBoundingClientRect().top - (view.top + (head?.offsetHeight ?? 0) + above);
   const delta = Math.min(toShowAll, toTop);
-  if (delta < 1) return;
-  const reduced = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  scroller.scrollBy({ top: delta, behavior: reduced ? 'auto' : 'smooth' });
+  if (delta >= 1) scroller.scrollBy({ top: delta, behavior: 'auto' });
 }
 
 // Smoothly scrolls `row` fully into view inside `scroller`, clear of the sticky
