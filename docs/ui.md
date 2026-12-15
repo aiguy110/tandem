@@ -38,8 +38,8 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   peer with an arrow chip showing which ways the pair may message, relative to the hovered
   session (`⇢`, `⇠`, `⇄`; dashed and marked when paused), and dims the rest. Peers on other
   hosts appear as a `⇄N` chip; hovering or tapping it opens a viewport-clamped list whose
-  entries focus that peer, unfolding its host's section if needed and scrolling the rail to its
-  row. The row's context menu (right-click or long-press) has **Unlink**,
+  entries focus that peer and reveal its row (below). The row's context menu (right-click or
+  long-press) has **Unlink**,
   which removes the direct links drawn for that row without touching paddler grants.
   A live message pulses the link it crossed
   (the chip for a cross-host peer); replayed history does not. See `src/linkGroups.ts`.
@@ -62,6 +62,11 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   *all* sessions, most-urgent first, with inline approve / deny / edit. Clicking an item
   focuses that agent and the relevant pane. The single most important element in a
   human-as-conductor model.
+  Opening a session from a notification card (turn complete, needs input, permission), a
+  `ui:focus-session:` notification action, or a cross-host link chip also reveals its rail row
+  (`revealInRail` in `src/store.ts`): the row's host and Sessions sections and any folded
+  subagent parents open, the rail smooth-scrolls the row clear of the sticky headers, and the
+  row pulses once in view.
 - **Top — Conductor bar.** `+ Agent` (dir-first quick-spawn), `Assign task`, `⌘K` command
   palette (jump / spawn / run commands, with keybindings shown inline), and `Aa` for the
   Appearance modal — theme plus the app-wide and terminal font sizes, which can be locked to

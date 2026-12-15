@@ -178,26 +178,54 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
       tops: new Map([...rowNodes.current].map(([id, node]) => [id, node.getBoundingClientRect().top])),
     };
   };
-  // A peer chosen from a cross-host list is focused and shown in the rail:
-  // its host's section opens if folded, then its row scrolls into view once
-  // that render has mounted it.
-  const [revealId, setRevealId] = useState<string | null>(null);
+  // A session opened from elsewhere (a notification, a cross-host link chip)
+  // is shown in the rail: its host and Sessions sections open if folded
+  // (the store already reopened folded subagent parents), then once that
+  // render has mounted its row the rail scrolls to it and pulses it.
+  const railReveal = useStore((s) => s.railReveal);
+  const revealInRail = useStore((s) => s.revealInRail);
   const revealPeer = (id: string) => {
     focus(id);
-    const host = hostOf(id);
-    setCollapsedHosts((previous) => {
-      if (!previous.has(host)) return previous;
-      const next = new Set(previous);
-      next.delete(host);
-      try { localStorage.setItem(COLLAPSED_HOSTS_KEY, JSON.stringify([...next])); } catch { /* storage unavailable */ }
-      return next;
-    });
-    setRevealId(id);
+    revealInRail(id);
   };
+  const [revealId, setRevealId] = useState<string | null>(null);
+  // A request made before this rail mounted is stale; only later ones reveal.
+  const handledReveal = useRef(railReveal?.nonce);
+  useEffect(() => {
+    if (!railReveal || railReveal.nonce === handledReveal.current) return;
+    handledReveal.current = railReveal.nonce;
+    if (!agents[railReveal.id]) return;
+    let root = railReveal.id;
+    const seen = new Set([root]);
+    for (let parent = agents[root].parentId; parent && agents[parent] && !seen.has(parent); parent = agents[parent].parentId) {
+      seen.add(parent);
+      root = parent;
+    }
+    const groupId = displayedGroups.find((group) => group.ids.includes(root))?.hostId;
+    const reopen = (key: string) => (previous: Set<string>) => {
+      if (!groupId || !previous.has(groupId)) return previous;
+      const next = new Set(previous);
+      next.delete(groupId);
+      try { localStorage.setItem(key, JSON.stringify([...next])); } catch { /* storage unavailable */ }
+      return next;
+    };
+    setCollapsedHosts(reopen(COLLAPSED_HOSTS_KEY));
+    setCollapsedSessions(reopen(COLLAPSED_SESSIONS_KEY));
+    setRevealId(railReveal.id);
+    // Only a new request reveals; later renders must not re-run it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [railReveal]);
+  // Cancels the in-flight reveal's pending pulse: a newer reveal or unmount.
+  const cancelReveal = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelReveal.current?.(), []);
   useLayoutEffect(() => {
     if (!revealId) return;
-    rowNodes.current.get(revealId)?.scrollIntoView({ block: 'nearest' });
     setRevealId(null);
+    const row = rowNodes.current.get(revealId);
+    const scroller = scrollerRef.current;
+    if (!row || !scroller) return;
+    cancelReveal.current?.();
+    cancelReveal.current = scrollRowIntoView(scroller, row, headRef.current);
   }, [revealId]);
   // Layout, not paint: the rows have to be displaced before the browser has a
   // chance to show them in their new places. Runs after every render but only
@@ -701,6 +729,48 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
       )}
     </div>
   );
+}
+
+// Smoothly scrolls `row` fully into view inside `scroller`, below the sticky
+// rail head and the row's sticky host divider, then pulses it once the scroll
+// has settled. Returns a cancel for the pending pulse.
+export function scrollRowIntoView(scroller: HTMLElement, row: HTMLElement, head: HTMLElement | null): () => void {
+  const view = scroller.getBoundingClientRect();
+  const rect = row.getBoundingClientRect();
+  const divider = row.closest('.session-host-group')?.querySelector<HTMLElement>(':scope > .session-host-divider');
+  const top = view.top + (head?.offsetHeight ?? 0) + (divider?.offsetHeight ?? 0);
+  const margin = 8;
+  let delta = 0;
+  if (rect.top < top) delta = rect.top - top - margin;
+  else if (rect.bottom > view.bottom) delta = Math.min(rect.bottom - view.bottom + margin, rect.top - top);
+  const reduced = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  let timer = 0;
+  let animation: Animation | undefined;
+  const pulse = () => {
+    scroller.removeEventListener('scrollend', pulse);
+    window.clearTimeout(timer);
+    if (typeof row.animate !== 'function') return;
+    const ring = 'inset 0 0 0 2px var(--agent)';
+    const clear = 'inset 0 0 0 2px transparent';
+    animation = row.animate(
+      [{ boxShadow: clear }, { boxShadow: ring, offset: 0.2 }, { boxShadow: clear, offset: 0.5 }, { boxShadow: ring, offset: 0.7 }, { boxShadow: clear }],
+      { duration: reduced ? 600 : 1100, easing: 'ease-out' },
+    );
+  };
+  if (Math.abs(delta) < 1) {
+    pulse();
+  } else {
+    scroller.addEventListener('scrollend', pulse);
+    // Browsers without scrollend (and a scroll clamped short of its target)
+    // still pulse once a smooth scroll has had time to finish.
+    timer = window.setTimeout(pulse, reduced ? 0 : 700);
+    scroller.scrollBy({ top: delta, behavior: reduced ? 'auto' : 'smooth' });
+  }
+  return () => {
+    scroller.removeEventListener('scrollend', pulse);
+    window.clearTimeout(timer);
+    animation?.cancel();
+  };
 }
 
 function submoduleSyncSummary(submodule: NonNullable<ClosePreview['submodules']>[number]): string {

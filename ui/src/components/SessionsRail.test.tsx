@@ -289,14 +289,27 @@ describe('SessionsRail linked sessions', () => {
     { id: LOCAL_HOST_ID, name: 'This host', status: 'connected' as const, local: true },
     { id: 'worker', name: 'Worker', status: 'connected' as const, nodeId: 'worker' },
   ];
-  // jsdom has no layout, so no scrollIntoView; picking a peer scrolls to it.
-  const scrollIntoView = vi.fn();
+  // jsdom has no layout: place the rail's viewport and its rows by class so a
+  // revealed row sits below the fold, and record the scroll and pulse.
+  const scrollBy = vi.fn();
+  const animate = vi.fn();
+  const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 200, width: 200, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+  const originalRect = Element.prototype.getBoundingClientRect;
   beforeEach(() => {
-    scrollIntoView.mockClear();
-    Element.prototype.scrollIntoView = scrollIntoView;
+    scrollBy.mockClear();
+    animate.mockClear();
+    Element.prototype.scrollBy = scrollBy;
+    Object.defineProperty(Element.prototype, 'animate', { configurable: true, writable: true, value: animate });
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this.classList.contains('rail-expanded')) return rect(0, 300);
+      if (this.classList.contains('session-row')) return rect(500, 540);
+      return originalRect.call(this);
+    };
   });
   afterEach(() => {
-    delete (Element.prototype as Partial<Element>).scrollIntoView;
+    delete (Element.prototype as Partial<Element>).scrollBy;
+    delete (Element.prototype as Partial<Element>).animate;
+    Element.prototype.getBoundingClientRect = originalRect;
   });
 
   it('unlinks a session from its context menu, both directions', async () => {
@@ -359,7 +372,7 @@ describe('SessionsRail linked sessions', () => {
     expect(focus).toHaveBeenCalledWith('fed~worker~x');
   });
 
-  it('opens the folded host section of a peer chosen from the list and scrolls to it', () => {
+  it('opens the folded host section of a peer chosen from the list, scrolls to it, then pulses it', () => {
     localStorage.setItem('tandem.sessionsRail.collapsedHosts', '["worker"]');
     try {
       const focus = vi.fn();
@@ -375,7 +388,13 @@ describe('SessionsRail linked sessions', () => {
       fireEvent.click(screen.getByRole('button', { name: /on other hosts/ }));
       expect(focus).toHaveBeenCalledWith('fed~worker~x');
       const row = screen.getByRole('button', { name: 'Rename x' }).closest('.session-row');
-      expect(scrollIntoView.mock.contexts).toEqual([row]);
+      const scroller = row!.closest('.rail-expanded')!;
+      // Bottom edge past the viewport's, plus a small margin.
+      expect(scrollBy.mock.calls).toEqual([[{ top: 248, behavior: 'smooth' }]]);
+      expect(scrollBy.mock.contexts).toEqual([scroller]);
+      expect(animate).not.toHaveBeenCalled();
+      fireEvent(scroller, new Event('scrollend'));
+      expect(animate.mock.contexts).toEqual([row]);
       expect(localStorage.getItem('tandem.sessionsRail.collapsedHosts')).toBe('[]');
     } finally {
       localStorage.removeItem('tandem.sessionsRail.collapsedHosts');
