@@ -122,7 +122,7 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 	if f.OutsideGrants != nil {
 		grants = f.OutsideGrants.For(req.SessionID)
 	}
-	a, err := acpadapter.StartAdapter(ctx, acpadapter.AdapterConfig{SessionID: req.SessionID, Cwd: req.CWD, ResumeSessionID: req.ResumeSessionID, CaptureReplay: req.CaptureReplay, Fork: acpFork(req.Fork), MCPServers: mcpServers, Assets: f.Assets, WorkspaceFS: fs, OutsideGrants: grants, Terminals: host, ParentToolCallIDPath: launch.ACP.ParentToolCallIDPath, Subagents: req.Subagents, SystemPromptAppend: agentadapter.PaddlerSystemPrompt(req.Spec), Transport: acp.Config{Command: launch.ACP.Cmd, Args: launch.ACP.Args, Dir: req.CWD, Env: envList(env), Stderr: os.Stderr}})
+	a, err := acpadapter.StartAdapter(ctx, acpadapter.AdapterConfig{SessionID: req.SessionID, Cwd: req.CWD, ResumeSessionID: req.ResumeSessionID, CaptureReplay: req.CaptureReplay, Fork: acpFork(req.Fork), MCPServers: mcpServers, Assets: f.Assets, WorkspaceFS: fs, OutsideGrants: grants, Terminals: host, ParentToolCallIDPath: launch.ACP.ParentToolCallIDPath, FSReadDisabled: launch.ACP.FSReadDisabled, FSWriteDisabled: launch.ACP.FSWriteDisabled, Subagents: req.Subagents, SystemPromptAppend: agentadapter.PaddlerSystemPrompt(req.Spec), Transport: acp.Config{Command: launch.ACP.Cmd, Args: launch.ACP.Args, Dir: req.CWD, Env: envList(env), Stderr: os.Stderr}})
 	if err != nil {
 		host.Close(context.Background())
 		fs.Close()

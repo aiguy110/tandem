@@ -76,7 +76,8 @@
         ],
         "env": {
           "PI_INTENT_TRACING": "1"
-        }
+        },
+        "fsReadDisabled": true
       },
       "terminal": {
         "cmd": "omp",

@@ -32,6 +32,13 @@ is a **plain boolean** in `ClientCapabilities` (not an object) — "the Client s
 `terminal/*` methods". See the fs/terminal sections below for the pinned request/response
 shapes.
 
+An agent's `acp.fs` block in `config.yml` can withhold either fs capability
+(`readTextFile: false` / `writeTextFile: false`). The shipped omp entry withholds
+`readTextFile`. omp's `read` uses `fs/read_text_file` when it is offered, so every
+read outside the workspace raised Tandem's approval, while omp's grep and bash read the
+same files directly. Writes stay routed, so omp `write`/`edit` outside the
+workspace still ask for approval.
+
 > **Historical real-agent note:** `@agentclientprotocol/claude-agent-acp` 0.59.0 issued **no**
 > `fs/*` or `terminal/*` client requests at all — its dist contains no `terminal/create` or
 > `fs/read_text_file` call sites; it does its own file I/O and runs shell commands with an

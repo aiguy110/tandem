@@ -27,6 +27,13 @@ type Launch struct {
 	Args []string          `json:"args"`
 	Env  map[string]string `json:"env,omitempty"`
 	Meta *ACPMeta          `json:"meta,omitempty"`
+	// FSReadDisabled and FSWriteDisabled are the negations of
+	// `acp.fs.readTextFile` / `acp.fs.writeTextFile` (both default true): when
+	// set, Tandem does not advertise that ACP filesystem capability, so the
+	// agent does that I/O on disk itself instead of through Tandem's workspace
+	// sandbox and its outside-the-workspace approval.
+	FSReadDisabled  bool `json:"fsReadDisabled,omitempty"`
+	FSWriteDisabled bool `json:"fsWriteDisabled,omitempty"`
 }
 
 // ACPMeta maps Tandem's normalized event annotations onto vendor-specific paths
@@ -1213,7 +1220,11 @@ func mergeAgents(dst map[string]Agent, entries map[string]any, subs map[string]s
 			if e != nil {
 				return e
 			}
-			l := Launch{Cmd: resolveExecutable(expand(cmd, subs), o), Args: expandAll(args, subs), Env: expandMap(env, subs), Meta: meta}
+			fsRead, fsWrite, e := parseACPFS(v["fs"], "agents."+id+".acp.fs")
+			if e != nil {
+				return e
+			}
+			l := Launch{Cmd: resolveExecutable(expand(cmd, subs), o), Args: expandAll(args, subs), Env: expandMap(env, subs), Meta: meta, FSReadDisabled: !fsRead, FSWriteDisabled: !fsWrite}
 			agent.ACP = &l
 		}
 		if rawTerminal, exists := m["terminal"]; exists {
@@ -1631,6 +1642,35 @@ func parseACPMeta(v any, key string) (*ACPMeta, error) {
 		}
 	}
 	return meta, nil
+}
+
+// parseACPFS reads the optional `acp.fs` block: which ACP filesystem client
+// capabilities Tandem advertises to the agent. Both default to true. Unknown
+// keys are rejected so a typo surfaces at load.
+func parseACPFS(v any, key string) (read, write bool, err error) {
+	read, write = true, true
+	if v == nil {
+		return read, write, nil
+	}
+	raw, ok := stringAnyMap(v)
+	if !ok {
+		return false, false, fmt.Errorf("%s must be a mapping", key)
+	}
+	for k, x := range raw {
+		b, isBool := x.(bool)
+		if !isBool {
+			return false, false, fmt.Errorf("%s.%s must be a boolean", key, k)
+		}
+		switch k {
+		case "readTextFile":
+			read = b
+		case "writeTextFile":
+			write = b
+		default:
+			return false, false, fmt.Errorf("%s has unknown key %q", key, k)
+		}
+	}
+	return read, write, nil
 }
 func expand(s string, subs map[string]string) string {
 	for k, v := range subs {

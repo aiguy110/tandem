@@ -79,6 +79,12 @@ type Launch struct {
 	// dotted path into an ACP session/update's `_meta` whose value is the parent
 	// tool call's id. Empty = the agent exposes no such annotation.
 	ParentToolCallIDPath string `json:"parentToolCallIdPath,omitempty"`
+	// FSReadDisabled / FSWriteDisabled resolve `acp.fs.readTextFile: false` /
+	// `acp.fs.writeTextFile: false`: Tandem withholds that ACP filesystem
+	// capability. Zero values advertise both, as sessions persisted before
+	// these fields existed expect.
+	FSReadDisabled  bool `json:"fsReadDisabled,omitempty"`
+	FSWriteDisabled bool `json:"fsWriteDisabled,omitempty"`
 }
 type TerminalLaunch struct {
 	Cmd        string            `json:"cmd"`

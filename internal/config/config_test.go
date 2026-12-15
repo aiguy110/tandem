@@ -56,6 +56,12 @@ func TestDefaultsAndEnvironment(t *testing.T) {
 	if omp := c.Agents["omp"]; omp.ACP == nil || omp.ACP.Cmd != "/fixtures/bin/bun" || len(omp.ACP.Args) != 2 || omp.ACP.Args[1] != "acp" {
 		t.Fatalf("omp launches its built-in ACP server on bun: %+v", omp.ACP)
 	}
+	if omp := c.Agents["omp"].ACP; !omp.FSReadDisabled || omp.FSWriteDisabled {
+		t.Fatalf("omp must read on disk but keep writes routed through Tandem: %+v", omp)
+	}
+	if claude := c.Agents["claude"].ACP; claude.FSReadDisabled || claude.FSWriteDisabled {
+		t.Fatalf("acp.fs defaults to both capabilities: %+v", claude)
+	}
 	if c.Agents["codex"].ACP.Cmd != "codex-custom" || c.Agents["omp"].Terminal.Cmd != "omp-custom" {
 		t.Fatalf("legacy overrides missing: %+v", c.Agents)
 	}
@@ -318,6 +324,8 @@ func TestInvalidConfiguration(t *testing.T) {
 		{"non-boolean enabled", "agents:\n  pi:\n    enabled: nope\n", "agents.pi.enabled must be a boolean"},
 		{"bad argument list", "agents:\n  broken:\n    terminal:\n      command: node\n      startArgs: nope\n", "agents.broken.terminal.startArgs must be an array of strings"},
 		{"bad environment", "agents:\n  broken:\n    acp:\n      command: node\n      env: {COUNT: 3}\n", "agents.broken.acp.env must be a mapping of string values"},
+		{"non-boolean acp fs", "agents:\n  broken:\n    acp:\n      command: node\n      fs: {readTextFile: \"no\"}\n", "agents.broken.acp.fs.readTextFile must be a boolean"},
+		{"unknown acp fs key", "agents:\n  broken:\n    acp:\n      command: node\n      fs: {readTextFiles: false}\n", `agents.broken.acp.fs has unknown key "readTextFiles"`},
 		{"relative history parser", "agents:\n  broken:\n    terminal: {command: x}\n    history: {parser: relative.ts}\n", "history.parser must resolve to an absolute path"},
 		{"bad history resume", "agents:\n  broken:\n    terminal: {command: x}\n    history: {parser: /tmp/x.ts, resume: magic}\n", "history.resume must be auto, acp, or terminal"},
 		{"bad history enabled", "agents:\n  broken:\n    terminal: {command: x}\n    history: {parser: /tmp/x.ts, enabled: yes-please}\n", "history.enabled must be a boolean"},

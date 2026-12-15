@@ -1141,7 +1141,7 @@ func (r *Registry) resolve(spec agentadapter.Spec) (agentadapter.Spec, error) {
 		launch = r.config.ACP.Override
 	}
 	if launch != nil {
-		resolved.ACP = &agentadapter.Launch{Cmd: launch.Cmd, Args: append(append(append([]string{}, launch.Args...), h.ACPArgs...), spec.ACPArgs...), Env: launch.Env}
+		resolved.ACP = &agentadapter.Launch{Cmd: launch.Cmd, Args: append(append(append([]string{}, launch.Args...), h.ACPArgs...), spec.ACPArgs...), Env: launch.Env, FSReadDisabled: launch.FSReadDisabled, FSWriteDisabled: launch.FSWriteDisabled}
 		if launch.Meta != nil {
 			resolved.ACP.ParentToolCallIDPath = launch.Meta.ParentToolCallIDPath
 		}
