@@ -1005,3 +1005,26 @@ describe('manual unread reminders', () => {
     expect(agentBadge(useStore.getState().sessions['session-1']).count).toBe(0);
   });
 });
+
+describe('sessionPaddlers', () => {
+  it('maps local and federated sessions to their host paddler, keeping hosts apart', () => {
+    __testApplyServerMsg({ t: 'agents', sessions: [
+      summary({ id: 's1' }),
+      summary({ id: 's2' }),
+      summary({ id: 'fed~host~s1', hostId: 'host' }),
+      summary({ id: 'fed~host~s3', hostId: 'host' }),
+    ] });
+    const paddler = (slug: string, sessionIds: string[], primarySessionId?: string, status: 'active' | 'archived' = 'active') => ({
+      slug, name: slug, status, home: '', homeRepo: '', ref: '', workspaces: [], sessionPolicy: 'per-thread' as const,
+      sessionIds, primarySessionId, linkCount: 0, memoryBytes: 0, memoryLimit: 0, createdAt: '',
+    });
+    const map = sessionPaddlers(useStore.getState().sessions, {
+      [LOCAL_HOST_ID]: { paddlers: [paddler('dev', ['s1', 's2'], 's1')], available: [], proposals: [] },
+      host: { paddlers: [paddler('ops', ['s1']), paddler('old', ['s3'], undefined, 'archived')], available: [], proposals: [] },
+    });
+    expect(map.get('s1')).toEqual({ key: paddlerKey(LOCAL_HOST_ID, 'dev'), name: 'dev', primary: true });
+    expect(map.get('s2')).toEqual({ key: paddlerKey(LOCAL_HOST_ID, 'dev'), name: 'dev', primary: false });
+    expect(map.get('fed~host~s1')).toEqual({ key: paddlerKey('host', 'ops'), name: 'ops', primary: false });
+    expect(map.has('fed~host~s3')).toBe(false);
+  });
+});
