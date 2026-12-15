@@ -1089,6 +1089,19 @@ func TestClientAdvertisesCompactionCapability(t *testing.T) {
 	}
 }
 
+func TestClientWithholdsDisabledFSCapabilities(t *testing.T) {
+	fs, err := workspacefs.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	a := &Adapter{cfg: AdapterConfig{WorkspaceFS: fs, FSReadDisabled: true}}
+	encoded, _ := json.Marshal(a.clientCapabilities())
+	if !strings.Contains(string(encoded), `"fs":{"readTextFile":false,"writeTextFile":true}`) {
+		t.Fatalf("client capabilities = %s", encoded)
+	}
+}
+
 func TestCompactionUpdatesNormalizeLifecycleAndSummary(t *testing.T) {
 	a := newUpdateAdapter(nil)
 	send := func(update string) {
