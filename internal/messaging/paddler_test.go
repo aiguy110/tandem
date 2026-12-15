@@ -553,6 +553,42 @@ func TestPaddlerInboxReplaysInterruptedTurnAndDedupeSurvivesRestart(t *testing.T
 	}
 }
 
+// A deferred restart shuts the daemon down the moment a session goes idle,
+// before the inbox worker has seen the prompt finish. The finished turn must
+// still be recorded, or startup recovery presents the message a second time.
+func TestPaddlerInboxRecordsTurnThatEndsAsShutdownBegins(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHost(t, "local", hostOpts{})
+	ids := setupPaddler(h)
+	primary, adapter := h.addSession("primary", "Primary")
+	ids.primary(primary)
+	from := Address{Host: h.id, Agent: "sender"}
+	h.link(from, paddlerTestID)
+	env := Envelope{ID: "once", Kind: KindSend, From: from, To: Address{Host: h.id, Agent: paddlerTestID}, Body: "deliver once"}
+	if ack := h.svc.Deliver(ctx, "", env); ack.Status != StatusQueued {
+		t.Fatalf("acknowledgement: %+v", ack)
+	}
+	runner := inbox.New(inbox.Options{Store: h.db, Consume: h.svc.ConsumePaddlerMessage})
+	h.svc.SetInboxWake(runner.Wake)
+	runCtx, shutdown := context.WithCancel(ctx)
+	defer primary.OnTurnEnd(func(session.TurnEnd) { shutdown() })()
+	if err := runner.Start(runCtx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "message to reach the paddler", func() bool {
+		return strings.Contains(strings.Join(adapter.promptTexts(), "\n"), "deliver once")
+	})
+	adapter.release()
+	<-runCtx.Done()
+	runner.Wait()
+	if n, err := h.db.RecoverPaddlerInbox(ctx); err != nil || n != 0 {
+		t.Fatalf("claims left for startup recovery = %d (err %v), want 0", n, err)
+	}
+	if counts, err := h.db.PaddlerInboxCounts(); err != nil || counts[paddlerTestSlug].Pending != 0 {
+		t.Fatalf("pending after shutdown = %+v (err %v), want none", counts[paddlerTestSlug], err)
+	}
+}
+
 func TestPaddlerRequestsAndObligationsSurvivePrimaryClose(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHost(t, "local", hostOpts{})

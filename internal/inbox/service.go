@@ -146,7 +146,15 @@ func (s *Service) consume(ctx context.Context, claim *store.PaddlerInboxClaim) {
 	s.changed()
 	retry, deliveryErr := s.opts.Consume(ctx, item)
 	if ctx.Err() != nil {
-		return
+		if deliveryErr != nil {
+			// Interrupted by shutdown: the claim stays and is redelivered.
+			return
+		}
+		// The turn ran even though shutdown began meanwhile (a deferred
+		// restart fires as soon as the session goes idle); record it, or
+		// startup recovery would present it again.
+		log.Info("paddler inbox item delivered during shutdown; recording it")
+		ctx = context.WithoutCancel(ctx)
 	}
 	var retryAt time.Time
 	if retry && item.Attempts < maxAttempts {

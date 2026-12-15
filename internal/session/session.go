@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
@@ -165,6 +166,9 @@ type queuedPrompt struct {
 	result      promptResult
 	aside       bool
 	beforeStart func(promptID string) error
+	// turnEnded is set once the agent's turn is over, before the turn-end
+	// callbacks run and done closes.
+	turnEnded atomic.Bool
 	// event, when set, is the transcript event recorded when this prompt
 	// starts instead of the ordinary user_message (see EnqueuePromptWithEvent).
 	event *eventlog.Event
@@ -191,13 +195,36 @@ type PromptReceipt struct {
 	prompt      *queuedPrompt
 }
 
+// turnEndGrace bounds how long Wait outlasts its context for a prompt whose
+// turn has already ended but whose turn-end callbacks are still running.
+const turnEndGrace = 5 * time.Second
+
 // Wait waits for the prompt and its turn-end callbacks to finish. Canceling
-// this wait does not change the context the prompt was enqueued with.
+// this wait does not change the context the prompt was enqueued with. A turn
+// that has already ended is still reported after ctx ends (bounded by
+// turnEndGrace): a deferred daemon restart fires as soon as the session goes
+// idle, and callers like the paddler inbox must record that the turn ran
+// rather than redeliver it.
 func (r PromptReceipt) Wait(ctx context.Context) (string, error) {
 	select {
 	case <-r.prompt.done:
 		return r.prompt.result.stopReason, r.prompt.result.err
 	case <-ctx.Done():
+	}
+	if !r.prompt.turnEnded.Load() {
+		select {
+		case <-r.prompt.done:
+			return r.prompt.result.stopReason, r.prompt.result.err
+		default:
+			return "", ctx.Err()
+		}
+	}
+	grace := time.NewTimer(turnEndGrace)
+	defer grace.Stop()
+	select {
+	case <-r.prompt.done:
+		return r.prompt.result.stopReason, r.prompt.result.err
+	case <-grace.C:
 		return "", ctx.Err()
 	}
 }
@@ -881,6 +908,7 @@ func (s *Session) runPromptQueue() {
 				encoded, _ := json.Marshal(payload)
 				s.emit(eventlog.Event{Kind: "error", Payload: encoded})
 			}
+			prompt.turnEnded.Store(true)
 			if !prompt.aside {
 				s.notifyTurnEnd(TurnEnd{PromptID: prompt.ID, StopReason: stopReason, Err: err})
 			}
