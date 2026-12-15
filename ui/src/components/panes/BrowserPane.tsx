@@ -682,6 +682,15 @@ export function BrowserPane() {
               <BrowserIcon name="keyboard" />
             </button>
           )}
+          {(displayAvailable || wholeScreen) && (
+            <button className={'browser-action-btn' + (wholeScreen ? ' primary' : '')} aria-pressed={wholeScreen}
+              title={wholeScreen
+                ? 'Show only the page again'
+                : 'Show the browser’s whole screen, including Chrome’s own dialogs and file pickers (take control to click and type in them)'}
+              onClick={() => setBrowserSurface(sessionId, wholeScreen ? undefined : 'display')}>
+              {wholeScreen ? 'Page only' : 'Whole screen'}
+            </button>
+          )}
           {(nativeAvailable || native) && (
             <button className="browser-action-btn" disabled={windowBusy}
               title={native

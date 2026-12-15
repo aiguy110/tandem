@@ -312,7 +312,7 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 | Request `t` | Fields (besides `corrId`, `hostId`) | Result |
 |---|---|---|
 | `list_paddlers` | — | `paddlers` roster |
-| `paddler_create` | `slug`, `name`, `charter`, optional `card`, `home`, `workspaces`, `defaultRepo`, `profile`, `permissionMode`, `sessionPolicy`, `memory` | Ack |
+| `paddler_create` | `slug`, `name`, `charter`, optional `card`, `home`, `workspaces`, `defaultRepo`, `profile`, `permissionMode`, `browser`, `sessionPolicy`, `memory` | Ack |
 | `paddler_register` | `home` (absolute directory from `available`) | Ack |
 | `paddler_action` | `slug`, `action`: `pause`, `resume`, `new_session`, `reset_memory`, `archive`, or `delete` | Ack |
 | `paddler_files` | `slug` | `{t:'paddler_files', slug, paddlerMd, memoryMd}` |
@@ -331,7 +331,7 @@ The daemon also broadcasts the roster without `corrId` when it changes.
 ```ts
 interface PaddlerView {
   slug: string; name: string; card?: string; status: 'active' | 'paused' | 'archived';
-  home: string; homeRepo: string; ref: string; profile?: string; permissionMode?: string;
+  home: string; homeRepo: string; ref: string; profile?: string; permissionMode?: string; browser?: string;
   workspaces: string[]; defaultRepo?: string; sessionPolicy: 'per-wake' | 'daily' | 'per-thread' | 'persistent';
   primarySessionId?: string; sessionIds: string[]; lastActivity?: string;
   linkCount: number; memoryBytes: number; memoryLimit: number; createdAt: string; error?: string;

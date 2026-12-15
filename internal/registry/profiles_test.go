@@ -145,3 +145,28 @@ func TestForgetProfileDropsOnlyThatProjectsRecency(t *testing.T) {
 		t.Fatal("expected an error without a project")
 	}
 }
+
+func TestResolveBrowserProfile(t *testing.T) {
+	r := testRegistry(t)
+	for _, snap := range []store.BrowserSnapshot{
+		{ID: "snap-1", Name: "Office", Kind: "local", Ref: "/data/snap-1"},
+		{ID: "snap-2", Name: "Dup", Kind: "local", Ref: "/data/snap-2"},
+		{ID: "snap-3", Name: "dup", Kind: "local", Ref: "/data/snap-3"},
+	} {
+		if err := r.store.SaveBrowserSnapshot(snap); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if snap, err := r.ResolveBrowserProfile("office"); err != nil || snap.ID != "snap-1" {
+		t.Fatalf("by name = %+v, %v", snap, err)
+	}
+	if snap, err := r.ResolveBrowserProfile("snap-3"); err != nil || snap.ID != "snap-3" {
+		t.Fatalf("by id = %+v, %v", snap, err)
+	}
+	if _, err := r.ResolveBrowserProfile("DUP"); err == nil {
+		t.Fatal("ambiguous name resolved")
+	}
+	if _, err := r.ResolveBrowserProfile("missing"); err == nil {
+		t.Fatal("unknown profile resolved")
+	}
+}
