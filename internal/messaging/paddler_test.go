@@ -28,6 +28,7 @@ type fakePaddlers struct {
 	sessions *testSessions
 	endpoint PaddlerEndpoint
 	threads  map[string]bool         // per-thread sessions speaking for the paddler
+	held     map[string]string       // thread -> session holding it (NoteThread)
 	start    func() *session.Session // invoked when SessionFor finds no live primary
 }
 
@@ -56,16 +57,28 @@ func (f *fakePaddlers) PaddlerOfSession(id string) (string, bool) {
 	return f.endpoint.Slug, (id == f.endpoint.PrimarySession || f.threads[id]) && f.endpoint.Status != "archived" && f.sessions.Get(id) != nil
 }
 
-func (f *fakePaddlers) LiveSession(slug, _ string) *session.Session {
+func (f *fakePaddlers) LiveSession(slug, thread string) *session.Session {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if slug != f.endpoint.Slug {
 		return nil
 	}
+	if live := f.sessions.Get(f.held[thread]); thread != "" && live != nil {
+		return live
+	}
 	return f.sessions.Get(f.endpoint.PrimarySession)
 }
 
-func (f *fakePaddlers) NoteThread(string, string) {}
+func (f *fakePaddlers) NoteThread(sessionID, thread string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held == nil {
+		f.held = map[string]string{}
+	}
+	if _, ok := f.held[thread]; !ok {
+		f.held[thread] = sessionID
+	}
+}
 
 func (f *fakePaddlers) SessionFor(_ context.Context, slug, _ string) (*session.Session, error) {
 	f.mu.Lock()
@@ -184,6 +197,39 @@ func TestPaddlerThreadSessionIsNotListedToItself(t *testing.T) {
 	}
 	if !slices.Equal(agents, []string{"other"}) {
 		t.Fatalf("directory for the paddler's thread session lists %v, want only [other]", agents)
+	}
+}
+
+// An ask sent by one of a paddler's sessions is held by the paddler endpoint,
+// but only the session that sent it (it holds the thread) is waiting on it,
+// not every session speaking for the paddler.
+func TestPaddlerAskShowsOnlyOnSendingSession(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHost(t, "local", hostOpts{})
+	ids := setupPaddler(h)
+	primary, _ := h.addSession("primary", "Primary")
+	ids.primary(primary)
+	sender, _ := h.addSession("thread", "Thread")
+	ids.thread(sender)
+	other, _ := h.addSession("thread-two", "Other thread")
+	ids.thread(other)
+	answerer, _ := h.addSession("answerer", "Answerer")
+	h.link(Address{Host: h.id, Agent: paddlerTestID}, answerer.ID)
+
+	res, err := h.svc.Ask(ctx, sender.ID, "@session:local/answerer", "question from a thread session", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waiting, _ := h.svc.SummaryState(sender.ID); len(waiting) != 1 || waiting[0].RequestID != res.RequestID {
+		t.Fatalf("sending session waitingOn = %+v", waiting)
+	}
+	for _, id := range []string{primary.ID, other.ID} {
+		if waiting, _ := h.svc.SummaryState(id); len(waiting) != 0 {
+			t.Fatalf("uninvolved paddler session %s waitingOn = %+v", id, waiting)
+		}
+	}
+	if _, asks := h.svc.SummaryState(answerer.ID); asks != 1 {
+		t.Fatalf("answerer openAsks = %d", asks)
 	}
 }
 

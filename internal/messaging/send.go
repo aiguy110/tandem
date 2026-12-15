@@ -341,6 +341,14 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 	if (env.Kind == KindSend || env.Kind == KindAsk) && env.To.Host == "" {
 		return reject(ErrInvalid, "recipient host is required")
 	}
+	// A reply on this thread must reach this session of a per-thread
+	// paddler, and the open ask is shown on the session holding the thread;
+	// record it before the ask is summarized or can be answered.
+	if _, ok := paddlerSlug(env.From.Agent); ok && env.ThreadID != "" {
+		if ids := s.paddlers(); ids != nil {
+			ids.NoteThread(sess.ID, env.ThreadID)
+		}
+	}
 	if env.Kind == KindAsk {
 		now := s.now()
 		req := store.AgentMsgRequest{
@@ -358,13 +366,6 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 	}
 	if err := s.st.NoteAgentMsgThreadHop(env.From.Agent, env.ThreadID, env.Hop); err != nil {
 		log.Warn("agent thread hop record failed", "error", err)
-	}
-	// A reply on this thread must reach this session of a per-thread
-	// paddler; record it before the message can be answered.
-	if _, ok := paddlerSlug(env.From.Agent); ok && env.ThreadID != "" {
-		if ids := s.paddlers(); ids != nil {
-			ids.NoteThread(sess.ID, env.ThreadID)
-		}
 	}
 	res := s.dispatch(ctx, env, sess.ID)
 	if !res.OK() {

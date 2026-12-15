@@ -104,9 +104,12 @@ type Service struct {
 	dirMu    sync.Mutex
 	dirCache map[string]dirCacheEntry
 
-	sumMu    sync.RWMutex
-	waiting  map[string][]WaitingOn
-	asks     map[string]int
+	sumMu sync.RWMutex
+	// waiting and asks are keyed by endpoint ID (a session, or a paddler
+	// endpoint shared by its sessions); asks holds the thread of each
+	// unanswered inbound ask.
+	waiting  map[string][]openWait
+	asks     map[string][]string
 	unlisted map[string]bool
 	linked   map[string][]LinkPeer
 
@@ -154,7 +157,7 @@ func New(o Options) (*Service, error) {
 	s := &Service{
 		opts: o, st: o.Store, kick: make(chan struct{}, 1),
 		sessLock: map[string]*sync.Mutex{}, watched: map[string]watchedSession{},
-		dirCache: map[string]dirCacheEntry{}, pull: newPullState(), linkWaits: map[string]map[*linkWaiter]struct{}{}, waiting: map[string][]WaitingOn{}, asks: map[string]int{}, unlisted: map[string]bool{},
+		dirCache: map[string]dirCacheEntry{}, pull: newPullState(), linkWaits: map[string]map[*linkWaiter]struct{}{}, waiting: map[string][]openWait{}, asks: map[string][]string{}, unlisted: map[string]bool{},
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	paused, err := s.st.AgentMsgMeta(metaPausedKey)
@@ -350,18 +353,56 @@ func (s *Service) SetPaused(paused bool) error {
 	return nil
 }
 
+// openWait is a cached open outbound ask and the thread it is on.
+type openWait struct {
+	thread string
+	WaitingOn
+}
+
 // SummaryState returns a session's open outbound asks and the number of
-// inbound asks it has not answered, including its paddler's when it is a
-// live primary.
+// inbound asks it has not answered. A paddler endpoint's asks count only for
+// the session holding their thread (the one that sent the ask or was handed
+// it), else the live primary, not for every session speaking for the paddler.
 func (s *Service) SummaryState(sessionID string) ([]WaitingOn, int) {
-	ids := s.endpointIDs(sessionID)
+	ep := s.endpointOf(sessionID)
 	s.sumMu.RLock()
-	defer s.sumMu.RUnlock()
+	own, asks := s.waiting[sessionID], len(s.asks[sessionID])
+	var shared []openWait
+	var sharedAsks []string
+	if ep != sessionID {
+		shared, sharedAsks = s.waiting[ep], s.asks[ep]
+	}
+	s.sumMu.RUnlock()
 	var waiting []WaitingOn
-	asks := 0
-	for _, id := range ids {
-		waiting = append(waiting, s.waiting[id]...)
-		asks += s.asks[id]
+	for _, w := range own {
+		waiting = append(waiting, w.WaitingOn)
+	}
+	if len(shared) == 0 && len(sharedAsks) == 0 {
+		return waiting, asks
+	}
+	// The cached slices are replaced, never mutated, so they are safe to read
+	// unlocked; resolve holders outside the lock since it reads the store.
+	slug, _ := paddlerSlug(ep)
+	ids := s.paddlers()
+	holders := map[string]bool{}
+	holds := func(thread string) bool {
+		held, ok := holders[thread]
+		if !ok {
+			live := ids.LiveSession(slug, thread)
+			held = live != nil && live.ID == sessionID
+			holders[thread] = held
+		}
+		return held
+	}
+	for _, w := range shared {
+		if holds(w.thread) {
+			waiting = append(waiting, w.WaitingOn)
+		}
+	}
+	for _, thread := range sharedAsks {
+		if holds(thread) {
+			asks++
+		}
 	}
 	return waiting, asks
 }
@@ -393,16 +434,16 @@ func (s *Service) refreshSummary() error {
 	if err != nil {
 		return fmt.Errorf("messaging: load open obligations: %w", err)
 	}
-	waiting := map[string][]WaitingOn{}
+	waiting := map[string][]openWait{}
 	for _, r := range reqs {
-		waiting[r.Session] = append(waiting[r.Session], WaitingOn{
+		waiting[r.Session] = append(waiting[r.Session], openWait{thread: r.ThreadID, WaitingOn: WaitingOn{
 			RequestID: r.RequestID, To: Address{Host: r.ToHost, Agent: r.ToAgent, Name: r.ToName},
 			Since: rfc3339(r.CreatedAt), Deadline: rfc3339(r.Deadline),
-		})
+		}})
 	}
-	asks := map[string]int{}
+	asks := map[string][]string{}
 	for _, o := range obs {
-		asks[o.Session]++
+		asks[o.Session] = append(asks[o.Session], o.ThreadID)
 	}
 	settings, err := s.st.AllAgentMsgSettings()
 	if err != nil {
