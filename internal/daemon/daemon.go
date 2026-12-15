@@ -648,9 +648,16 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		DashboardChanged:    scheduleDashboardBroadcast,
 		DashboardPinChanged: schedulePaddlerBroadcast,
 		QuickSendDir:        filepath.Join(cfg.Home, "quick-send"),
-		PutAsset:            assetStore.Put,
-		SaveUpload:          agents.Save,
-		HasUploadDirectory:  agents.HasConfiguredDirectory,
+		ResolvePromptSpawns: func(spawnCtx context.Context, sess *session.Session, blocks []agentadapter.PromptBlock) ([]agentadapter.PromptBlock, func(), error) {
+			h := wsHandler.Load()
+			if h == nil {
+				return nil, nil, errors.New("the daemon is still starting")
+			}
+			return h.ResolveQuickSendSpawns(spawnCtx, sess, blocks)
+		},
+		PutAsset:           assetStore.Put,
+		SaveUpload:         agents.Save,
+		HasUploadDirectory: agents.HasConfiguredDirectory,
 		InboxWake: func() {
 			schedulePaddlerBroadcast()
 			paddlerInbox.Wake()

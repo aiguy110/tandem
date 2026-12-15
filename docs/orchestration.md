@@ -264,7 +264,7 @@ archiving discards unfinished inbox work. Direct session messages retain their e
 delivery modes.
 
 **Quick send.** The user can queue a message for any registered paddler without
-opening a session: `mod+shift+s`, the ConductorBar's send (paper plane) button, or the
+opening a session: `q`, the ConductorBar's "Quick Send" button, or the
 "Quick send to a paddler…" palette command opens a composer. The text is committed to
 the paddler's inbox as a `quick_send` item, keyed by a browser-generated ID so a resend
 is idempotent, and acknowledged as `queued`. When the inbox reaches it, it is delivered
@@ -273,10 +273,18 @@ transcript as the user's, not as an agent message). Paused paddlers keep it queu
 resumed; archiving discards it. The composer shows the last 20 sends with their status
 (queued, delivered, failed), updated from inbox settlement.
 
-No session is attached by default. `@session:`/`@paddler:` completion works in the
-composer, and an "@current-session" row inserts the focused session's reference; a
-literal `@current-session` is expanded by the browser at send time to the session
-focused then. The target picker lists paddlers on every readable federated host, with
+No session is attached by default. `@session:`, `@paddler:`, `@new-repo-session:` and
+`@new-paddler-session:` completion works in the composer, and an "@current-session" row
+inserts the focused session's reference; a literal `@current-session` is expanded by the
+browser at send time to the session focused then. Spawn references resolve when the
+item is delivered: the paddler's host spawns the agents, links them to the receiving
+session, and rewrites each reference to the new agent's `@session:` reference, as for a
+typed prompt (docs/agent-messaging.md). A spawn that fails fails the send; a send
+relayed from another host may contain spawn references only when that host has `admin`
+access. The composer shows only the selected target (initially the default); Tab or a
+click on it drops down the target picker, which takes typed keys as its filter until
+Enter picks the highlighted paddler, Escape or a click elsewhere closes it. The picker
+lists paddlers on every readable federated host, with
 the user's default first and the rest by most recent use; the default and recent-use
 order are stored on the daemon the browser is connected to. Quick sends to another
 host require `operate` access.

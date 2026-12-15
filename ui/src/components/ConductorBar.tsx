@@ -32,12 +32,12 @@ export function ConductorBar({ version }: { version: string | null }) {
       <div className="brand">
         <b>Tandem</b><span className="version" aria-label={version ? `Version ${version}` : 'Loading version'}>{version ?? '…'}</span>
       </div>
+      <button className="btn ghost" onClick={() => setModal('quick-send')} title={`Quick send to a paddler (${prettyBinding(b['quick.send'])})`}>
+        <SendIcon />
+        Quick Send <span className="kbd">{prettyBinding(b['quick.send'])}</span>
+      </button>
       <button className="btn primary" onClick={() => setModal('spawn')} title={`Spawn session (${prettyBinding(b['agent.spawn'])})`}>
         + Session <span className="kbd">{prettyBinding(b['agent.spawn'])}</span>
-      </button>
-      <button className="btn ghost" onClick={() => setModal('quick-send')} title={`Quick send to a paddler (${prettyBinding(b['quick.send'])})`} aria-label="Quick send">
-        <SendIcon />
-        <span className="kbd">{prettyBinding(b['quick.send'])}</span>
       </button>
       <button className="btn ghost" onClick={() => setModal('command')} title="Command palette">
         <PaletteIcon />

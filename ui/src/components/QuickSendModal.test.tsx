@@ -32,20 +32,37 @@ function setup() {
   return { messages, ref: sessionRef(session, hosts) };
 }
 
-const selected = () => screen.getByRole('option', { selected: true }).textContent;
+const highlighted = () => screen.getByRole('option', { selected: true }).textContent;
+const target = () => document.querySelector('.quick-send-target')?.textContent;
 
-it('preselects the default, cycles with Tab, and sends to a federated paddler', async () => {
+it('shows only the default until Tab opens the picker, then sends to the picked federated paddler', async () => {
   const { messages, ref } = setup();
-  expect(screen.getAllByRole('option').map((row) => row.textContent?.split('/')[0])).toEqual(['Visalocal', 'DeployBuilder', 'Taxeslocal']);
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(target()).toContain('Visa');
   expect(messages()).toContainEqual(expect.objectContaining({ t: 'list_paddlers', hostId: 'builder' }));
   const input = screen.getByLabelText('Message');
   fireEvent.keyDown(input, { key: 'Tab' });
-  expect(selected()).toContain('Deploy');
-  fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
-  fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
-  expect(selected()).toContain('Taxes');
-  expect(selected()).toContain('paused');
-  fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+  expect(screen.getAllByRole('option').map((row) => row.textContent?.split('/')[0])).toEqual(['Visalocal', 'DeployBuilder', 'Taxeslocal']);
+  const filter = screen.getByLabelText('Filter paddlers');
+  expect(document.activeElement).toBe(filter);
+  fireEvent.keyDown(filter, { key: 'Tab' });
+  fireEvent.keyDown(filter, { key: 'Tab' });
+  expect(highlighted()).toContain('Taxes');
+  expect(highlighted()).toContain('paused');
+  // Escape leaves the picker, not the modal, and keeps the target.
+  fireEvent.keyDown(filter, { key: 'Escape' });
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(useStore.getState().modal).toBe('quick-send');
+  expect(target()).toContain('Visa');
+
+  fireEvent.keyDown(input, { key: 'Tab' });
+  fireEvent.change(screen.getByLabelText('Filter paddlers'), { target: { value: 'dep' } });
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  expect((input as HTMLTextAreaElement).value).toBe('');
+  fireEvent.keyDown(screen.getByLabelText('Filter paddlers'), { key: 'Enter' });
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(target()).toContain('Deploy');
+  expect(document.activeElement).toBe(input);
 
   fireEvent.change(input, { target: { value: 'see @current-session, then ship' } });
   fireEvent.keyDown(input, { key: 'Enter' });
@@ -57,6 +74,25 @@ it('preselects the default, cycles with Tab, and sends to a federated paddler', 
   expect(useStore.getState().modal).toBe('none');
   expect(useStore.getState().quickSends[0]).toMatchObject({ id: send.id, key: 'builder/deploy', status: 'queued' });
   expect(messages()).toContainEqual({ t: 'quick_send_used', target: 'builder/deploy' });
+});
+
+it('closes the picker on a click elsewhere', () => {
+  setup();
+  fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Tab' });
+  fireEvent.blur(screen.getByLabelText('Filter paddlers'));
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(target()).toContain('Visa');
+});
+
+it('completes @new-repo-session: references', () => {
+  setup();
+  const input = screen.getByLabelText('Message') as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: 'ask @new-repo', selectionStart: 13, selectionEnd: 13 } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(input.value).toBe('ask @new-repo-session:');
+  // Hosts to spawn on follow.
+  expect(screen.getAllByText('host to spawn on').length).toBeGreaterThan(0);
+  fireEvent.change(input, { target: { value: '' } });
 });
 
 it('completes @current-session to the focused session reference', () => {
