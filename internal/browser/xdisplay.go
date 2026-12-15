@@ -124,9 +124,15 @@ func dialXDisplay(display string, cookie []byte) (*xDisplay, error) {
 	if number == "" {
 		return nil, fmt.Errorf("invalid X display %q", display)
 	}
-	netConn, err := net.DialTimeout("unix", "/tmp/.X11-unix/X"+number, 3*time.Second)
+	// Prefer the Linux abstract socket, as libxcb does: another X server
+	// probing for a free display with -displayfd unlinks and rebinds the
+	// socket file of one already in use, but cannot take its abstract name.
+	path := "/tmp/.X11-unix/X" + number
+	netConn, err := net.DialTimeout("unix", "@"+path, 3*time.Second)
 	if err != nil {
-		return nil, err
+		if netConn, err = net.DialTimeout("unix", path, 3*time.Second); err != nil {
+			return nil, err
+		}
 	}
 	conn, err := xgb.NewConnNetWithCookieHex(netConn, hex.EncodeToString(cookie))
 	if err != nil {
