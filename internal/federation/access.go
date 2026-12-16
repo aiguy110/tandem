@@ -193,6 +193,12 @@ var commandLevels = map[string]Level{
 	"set_agent_listed":     LevelOperate,
 	"set_messaging_paused": LevelOperate,
 
+	// Pausing, resuming, or re-registering a scheduled script from its own
+	// frontmatter changes when existing code runs, not what it may do.
+	// Unregistering it is left at the admin default.
+	"set_automation_enabled": LevelOperate,
+	"sync_automation_job":    LevelOperate,
+
 	"refresh_history":           LevelOperate,
 	"enter_terminal":            LevelOperate,
 	"leave_terminal":            LevelOperate,

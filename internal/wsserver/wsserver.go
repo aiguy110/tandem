@@ -2754,6 +2754,7 @@ var asyncForwards = map[string]bool{
 	"list_cleanup":              true,
 	"cleanup_disk_usage":        true,
 	"list_paddlers":             true,
+	"list_automation":           true,
 	"paddler_files":             true,
 	"paddler_history":           true,
 	"paddler_details":           true,

@@ -465,6 +465,12 @@ if the script needs a repository MCP grant that only a session can approve, and 
 the user paused stays paused. Each replies with the `automation` snapshot or
 `{t:'automation', error}`.
 
+All four take an optional `hostId` and route to that federated host, whose reply is
+that host's own snapshot (the UI keys it by host; there is no push). The federation
+access level is view for `list_automation`, operate for `set_automation_enabled` and
+`sync_automation_job`, and admin for `delete_automation_job`. The Schedules tab groups
+scripts by host, and a paddler's details list every script on any host that wakes it.
+
 Validation: a trigger `name` and a `notify` title are at most 80 characters, prompts at
 most 4,000. `prompt_session` needs a non-empty prompt, `run_script` an absolute repo.
 `debounceSec` is 0–3600 (default 30) and `maxPerHour` is 1–60 (default 6). A paddler's

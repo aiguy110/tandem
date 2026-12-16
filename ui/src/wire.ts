@@ -1245,9 +1245,9 @@ export type ClientMsg =
   | { t: 'list_sessions'; hostId?: string; corrId?: string }
   | { t: 'list_artifacts'; hostId?: string; limit?: number; corrId?: string }
   | { t: 'list_artifact_revisions'; artifactId: string; hostId?: string; corrId?: string }
-  | { t: 'list_automation'; repositoryId?: string; corrId?: string }
-  | { t: 'set_automation_enabled'; id: string; enabled: boolean; corrId?: string }
-  | { t: 'delete_automation_job' | 'sync_automation_job'; id: string; corrId?: string }
+  | { t: 'list_automation'; repositoryId?: string; hostId?: string; corrId?: string }
+  | { t: 'set_automation_enabled'; id: string; enabled: boolean; hostId?: string; corrId?: string }
+  | { t: 'delete_automation_job' | 'sync_automation_job'; id: string; hostId?: string; corrId?: string }
   | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number; hostId?: string; corrId?: string }
   | { t: 'refresh_history'; agent: string; reindex?: boolean; corrId?: string }
   | { t: 'history_status'; agent?: string; corrId?: string }

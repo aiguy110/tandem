@@ -228,8 +228,7 @@ function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: 
         <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {title}{hostBadge}</div>
         {message && <div className="notification-message" title={message}>{message}</div>}
         <div className="acts">
-          <button className="btn-approve" disabled={remote} title={remote ? hostHint : undefined}
-            onClick={() => useStore.getState().openOrchestration({ tab: 'schedules' })}>Open schedules</button>
+          <button className="btn-approve" onClick={() => useStore.getState().openOrchestration({ tab: 'schedules' })}>Open schedules</button>
         </div>
       </div>
     );

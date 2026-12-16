@@ -380,7 +380,7 @@ export interface DraftAttachment {
   error?: string;
 }
 
-export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'automation' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
+export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
   | 'paddler-new' | 'paddler-details' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal' | 'quick-send';
 
 // This daemon's triggers, timers, standing intents, and paddler.md schedules
@@ -484,10 +484,8 @@ export interface StoreState {
   agentCatalogByHost: Record<string, AgentCatalog | null>;
   // Captured browser snapshots (seed states), refreshed on demand.
   snapshots: BrowserSnapshot[];
-  automationJobs: AutomationJob[];
-  automationRuns: AutomationRun[];
-  automationLoading: boolean;
-  automationError: string | null;
+  // Scheduled scripts per host (LOCAL_HOST_ID for this daemon).
+  automationByHost: Record<string, HostAutomation>;
   // Resume palette: the resumable-session catalog (null until first fetched) and
   // a loading flag while the daemon probes sessions for external sessions.
   resumeCatalog: ResumeCatalog | null;
@@ -601,10 +599,11 @@ export interface StoreState {
   refreshSessions: (hostId?: string) => void;
   // Re-lists one host's catalog in place: rows stay visible while it loads.
   reloadSessions: (hostId: string) => void;
-  refreshAutomation: (repositoryId?: string) => Promise<void>;
-  setAutomationEnabled: (id: string, enabled: boolean) => Promise<void>;
+  /** Re-lists one host's scheduled scripts, or every reachable host's without one. */
+  refreshAutomation: (hostId?: string) => Promise<void>;
+  setAutomationEnabled: (hostId: string, id: string, enabled: boolean) => Promise<void>;
   /** Unregister a scheduled script, or re-register it from its current frontmatter. */
-  automationJobCommand: (t: 'delete_automation_job' | 'sync_automation_job', id: string) => Promise<void>;
+  automationJobCommand: (hostId: string, t: 'delete_automation_job' | 'sync_automation_job', id: string) => Promise<void>;
   searchSessions: (query: string, hostId?: string) => Promise<SessionSearchResult[]>;
   resumeSession: (s: ResumableSession) => Promise<AckResult>;
   enterTerminal: (sessionId: string, interrupt?: boolean) => Promise<AckResult>;
@@ -952,7 +951,7 @@ const dirsRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProfiles = new Map<string, { resolve: (r: { profiles: Profile[]; recent: string[] }) => void; reject: (error: Error) => void }>();
 const pendingNewRepoSessionTargets = new Map<string, { resolve: (targets: NewRepoSessionTargets) => void; reject: (error: Error) => void }>();
 const pendingSessionSearches = new Map<string, { resolve: (results: SessionSearchResult[]) => void; reject: (error: Error) => void }>();
-const pendingAutomation = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
+const pendingAutomation = new Map<string, { hostId: string; listing: boolean; resolve: () => void; reject: (error: Error) => void }>();
 const pendingAgentDistributions = new Map<string, { resolve: (result: AgentDistributions) => void; reject: (error: Error) => void }>();
 const pendingMcpServers = new Map<string, { resolve: (servers: McpServerStatus[]) => void; reject: (error: Error) => void }>();
 const pendingMcpAuth = new Map<string, { resolve: (url: string) => void; reject: (error: Error) => void }>();
@@ -999,6 +998,19 @@ export function __testApplyServerMsg(msg: ServerMsg): void {
 
 const GIT_REFRESH_INTERVAL_MS = 15_000;
 export const LOCAL_HOST_ID = 'local';
+
+// One host's scheduled scripts and their recent runs (list_automation).
+export interface HostAutomation {
+  jobs: AutomationJob[];
+  runs: AutomationRun[];
+  loading: boolean;
+  error: string | null;
+}
+const EMPTY_HOST_AUTOMATION: HostAutomation = { jobs: [], runs: [], loading: false, error: null };
+type AutomationCommand =
+  | { t: 'list_automation' }
+  | { t: 'set_automation_enabled'; id: string; enabled: boolean }
+  | { t: 'delete_automation_job' | 'sync_automation_job'; id: string };
 
 // Never put the synthesized local ID on the wire: an older daemon sees the
 // exact commands it has always seen. Federation-aware parents may explicitly
@@ -1566,25 +1578,9 @@ export const useStore = create<StoreState>((set, get, api) => {
       case 'history_updated':
         set((st) => ({ historyUpdate: { revision: st.historyUpdate.revision + 1, hostId: msg.hostId ?? LOCAL_HOST_ID } }));
         return;
-      case 'automation': {
-        if (msg.error) {
-          set({ automationLoading: false, automationError: msg.error });
-        } else {
-          set({
-            automationJobs: msg.jobs ?? [],
-            automationRuns: msg.runs ?? [],
-            automationLoading: false,
-            automationError: null,
-          });
-        }
-        const pending = msg.corrId ? pendingAutomation.get(msg.corrId) : undefined;
-        if (pending && msg.corrId) {
-          pendingAutomation.delete(msg.corrId);
-          if (msg.error) pending.reject(new Error(msg.error));
-          else pending.resolve();
-        }
+      case 'automation':
+        settleAutomation(msg.corrId, msg.error, msg.error ? undefined : { jobs: msg.jobs ?? [], runs: msg.runs ?? [] });
         return;
-      }
       case 'session_search': {
         const pending = msg.corrId ? pendingSessionSearches.get(msg.corrId) : undefined;
         if (pending && msg.corrId) {
@@ -1753,6 +1749,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         return;
       }
       case 'ack': {
+        if (msg.corrId && pendingAutomation.has(msg.corrId)) {
+          // An unreachable or refusing host answers a routed command with an error ack.
+          settleAutomation(msg.corrId, msg.error ?? 'automation request failed');
+          return;
+        }
         const dashboardPending = msg.corrId ? pendingDashboardReads.get(msg.corrId) : undefined;
         if (dashboardPending) {
           dashboardPending(undefined, msg.error ?? 'Dashboard unavailable');
@@ -2167,6 +2168,32 @@ export const useStore = create<StoreState>((set, get, api) => {
     });
     client.send({ ...msg, corrId });
   });
+  // Every automation command answers with its host's fresh job list (or an
+  // error), so the reply settles that host's entry.
+  const sendAutomation = (hostId: string, msg: AutomationCommand) => new Promise<void>((resolve, reject) => {
+    const corrId = nextCorr();
+    const key = isLocalHost(hostId) ? LOCAL_HOST_ID : hostId;
+    const listing = msg.t === 'list_automation';
+    pendingAutomation.set(corrId, { hostId: key, listing, resolve, reject });
+    if (listing) set((st) => ({ automationByHost: { ...st.automationByHost, [key]: { ...(st.automationByHost[key] ?? EMPTY_HOST_AUTOMATION), loading: true, error: null } } }));
+    client.send({ ...msg, ...(key === LOCAL_HOST_ID ? {} : { hostId: key }), corrId });
+  });
+  const settleAutomation = (corrId: string | undefined, error: string | undefined, listing?: { jobs: AutomationJob[]; runs: AutomationRun[] }) => {
+    const pending = corrId ? pendingAutomation.get(corrId) : undefined;
+    // Only correlated replies are sent; one without a pending request is stale.
+    if (!pending || !corrId) return;
+    pendingAutomation.delete(corrId);
+    // A failed job command leaves the host's list as it was; the row shows the error.
+    if (listing || pending.listing) {
+      set((st) => {
+        const previous = st.automationByHost[pending.hostId] ?? EMPTY_HOST_AUTOMATION;
+        const next: HostAutomation = listing ? { ...listing, loading: false, error: null } : { ...previous, loading: false, error: error ?? null };
+        return { automationByHost: { ...st.automationByHost, [pending.hostId]: next } };
+      });
+    }
+    if (error) pending.reject(new Error(error));
+    else pending.resolve();
+  };
   // Paddler commands answer with a plain ack. A remote host's broadcast does
   // not reach this browser, so re-list it after a successful change.
   const sendPaddlerCommand = (msg: Extract<ClientMsg, { t: `paddler_${string}` }>, hostId?: string) => new Promise<AckResult>((resolve) => {
@@ -2302,10 +2329,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     profilesByHost: spawnCache.profilesByHost,
     agentCatalogByHost: {},
     snapshots: [],
-    automationJobs: [],
-    automationRuns: [],
-    automationLoading: false,
-    automationError: null,
+    automationByHost: {},
     resumeCatalog: null,
     resumeCatalogByHost: {},
     resumePendingHostIds: {},
@@ -2511,7 +2535,6 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (m === 'spawn') get().refreshHosts();
       if (m === 'fleet') get().refreshHosts();
       if (m === 'resume') get().refreshSessions();
-      if (m === 'automation') void get().refreshAutomation().catch(() => undefined);
       set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposalId: null });
     },
     hoverPaddler: (key, on) => set((st) => (on ? { hoveredPaddler: key } : st.hoveredPaddler === key ? { hoveredPaddler: null } : {})),
@@ -2607,27 +2630,18 @@ export const useStore = create<StoreState>((set, get, api) => {
       for (const host of targets) client.send(isLocalHost(host.id) ? { t: 'list_sessions' } : { t: 'list_sessions', hostId: host.id });
     },
     reloadSessions: (hostId) => client.send(isLocalHost(hostId) ? { t: 'list_sessions' } : { t: 'list_sessions', hostId }),
-    refreshAutomation: (repositoryId) =>
-      new Promise<void>((resolve, reject) => {
-        const corrId = nextCorr();
-        pendingAutomation.set(corrId, { resolve, reject });
-        set({ automationLoading: true, automationError: null });
-        client.send({ t: 'list_automation', repositoryId, corrId });
-      }),
-    setAutomationEnabled: (id, enabled) =>
-      new Promise<void>((resolve, reject) => {
-        const corrId = nextCorr();
-        pendingAutomation.set(corrId, { resolve, reject });
-        set({ automationLoading: true, automationError: null });
-        client.send({ t: 'set_automation_enabled', id, enabled, corrId });
-      }),
-    automationJobCommand: (t, id) =>
-      new Promise<void>((resolve, reject) => {
-        const corrId = nextCorr();
-        pendingAutomation.set(corrId, { resolve, reject });
-        set({ automationLoading: true, automationError: null });
-        client.send({ t, id, corrId });
-      }),
+    refreshAutomation: (hostId) => {
+      const targets = hostId ? [hostId] : [LOCAL_HOST_ID, ...get().hosts
+        .filter((host) => !host.local && !isLocalHost(host.id) && (host.status === 'connected' || host.status === 'accepted'))
+        .map((host) => host.id)];
+      if (!hostId) {
+        // A full refresh drops hosts that are no longer reachable.
+        set((st) => ({ automationByHost: Object.fromEntries(targets.map((id) => [id, st.automationByHost[id] ?? EMPTY_HOST_AUTOMATION])) }));
+      }
+      return Promise.all(targets.map((target) => sendAutomation(target, { t: 'list_automation' }))).then(() => undefined);
+    },
+    setAutomationEnabled: (hostId, id, enabled) => sendAutomation(hostId, { t: 'set_automation_enabled', id, enabled }),
+    automationJobCommand: (hostId, t, id) => sendAutomation(hostId, { t, id }),
     searchSessions: (query, hostId) => {
       const targets = get().hosts.filter((host) => (hostId ? host.id === hostId : host.local || host.status === 'connected' || host.status === 'accepted'));
       return Promise.all(targets.map((host) => new Promise<SessionSearchResult[]>((resolve, reject) => {

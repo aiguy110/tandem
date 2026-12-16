@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { useStore } from '../store';
+import { LOCAL_HOST_ID, useStore } from '../store';
 import type { AckResult, OrchestrationTab, OrchestrationView } from '../store';
 import type { IntentView, ScheduleView, TimerView, TriggerView } from '../wire';
 import { absoluteTime, matchSummary, relativeFromNow, triggerSummary } from '../orchestration';
-import { jobWakePaddler, ScriptJobRows } from './AutomationModal';
+import { jobWakesPaddler, paddlerRefNode, ScriptJobRows, scriptsByHost } from './ScriptJobs';
+import { hostLabel } from '../paddlers';
 
 const TABS: { id: OrchestrationTab; label: string }[] = [
   { id: 'triggers', label: 'Triggers' },
@@ -32,9 +33,12 @@ function OrchestrationLists({ view }: { view: OrchestrationView | null }) {
   const openOrchestration = useStore((s) => s.openOrchestration);
   const refreshOrchestration = useStore((s) => s.refreshOrchestration);
   const refreshAutomation = useStore((s) => s.refreshAutomation);
-  const automationJobs = useStore((s) => s.automationJobs);
+  const automationByHost = useStore((s) => s.automationByHost);
+  const hosts = useStore((s) => s.hosts);
   const [tab, setTab] = useState<OrchestrationTab>(view?.tab ?? 'triggers');
   const paddler = view?.paddler;
+  // The filter names a local paddler; scripts on other hosts reach it by node ID.
+  const paddlerRef = useStore((s) => (paddler ? s.paddlersByHost[LOCAL_HOST_ID]?.paddlers.find((entry) => entry.slug === paddler)?.ref : undefined));
 
   const triggers = (orchestration?.triggers ?? [])
     .filter((trigger) => !paddler || trigger.owner === paddler || (trigger.action.type === 'wake_paddler' && trigger.action.slug === paddler))
@@ -48,10 +52,14 @@ function OrchestrationLists({ view }: { view: OrchestrationView | null }) {
   const schedules = (orchestration?.schedules ?? [])
     .filter((schedule) => !paddler || schedule.paddler === paddler)
     .sort((a, b) => a.nextAt.localeCompare(b.nextAt));
-  const scripts = automationJobs
-    .filter((job) => !paddler || jobWakePaddler(job) === paddler)
-    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextAt ?? 0) - (b.nextAt ?? 0));
-  const counts: Record<OrchestrationTab, number> = { triggers: triggers.length, schedules: schedules.length + scripts.length, timers: timers.length, intents: intents.length };
+  const paddlerNode = paddlerRef ? paddlerRefNode(paddlerRef) : '';
+  const scriptGroups = scriptsByHost(automationByHost, (job, hostId) => !paddler || jobWakesPaddler(job, hostId, paddler, LOCAL_HOST_ID, paddlerNode))
+    // A filtered view hides hosts with nothing for the paddler; the full view
+    // keeps every host so a failed listing still shows its error.
+    .filter((group) => !paddler || group.jobs.length > 0);
+  const scriptCount = scriptGroups.reduce((sum, group) => sum + group.jobs.length, 0);
+  const scriptErrors = scriptGroups.some((group) => automationByHost[group.hostId]?.error);
+  const counts: Record<OrchestrationTab, number> = { triggers: triggers.length, schedules: schedules.length + scriptCount, timers: timers.length, intents: intents.length };
 
   return <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && setModal('none')}>
     <div className="modal adapter-modal paddler-modal orchestration-modal" role="dialog" aria-modal="true" aria-labelledby="orchestration-title" onKeyDown={(e) => { if (e.key === 'Escape') setModal('none'); }}>
@@ -61,7 +69,7 @@ function OrchestrationLists({ view }: { view: OrchestrationView | null }) {
           <div className="sub">
             {paddler
               ? <>Filtered to <code>{paddler}</code> · <button type="button" className="orch-link" onClick={() => openOrchestration({ tab })}>Show all</button></>
-              : 'What wakes your agents on this host'}
+              : 'What wakes your agents on this host, plus scheduled scripts on every connected host'}
           </div>
         </div>
         <button type="button" className="automation-close" onClick={() => setModal('none')} aria-label="Close triggers, schedules, timers & intents" autoFocus>×</button>
@@ -74,12 +82,19 @@ function OrchestrationLists({ view }: { view: OrchestrationView | null }) {
       <div className="rows automation-rows orch-rows">
         {!orchestration && !loadError && <div className="empty">Loading…</div>}
         {orchestration && tab === 'triggers' && (triggers.length ? triggers.map((trigger) => <TriggerRow key={trigger.id} trigger={trigger} />) : <div className="empty">No triggers. Agents propose them; you approve them.</div>)}
-        {orchestration && tab === 'schedules' && (schedules.length || scripts.length
+        {orchestration && tab === 'schedules' && (schedules.length || scriptCount || scriptErrors
           ? <>
             {schedules.length > 0 && <div className="orch-group">Paddler schedules · paddler.md</div>}
             {schedules.map((schedule) => <ScheduleRow key={`${schedule.paddler}/${schedule.name}`} schedule={schedule} />)}
-            {scripts.length > 0 && <div className="orch-group">{paddler ? `Scripts that wake ${paddler}` : 'Scheduled scripts'} · .tandem/scripts</div>}
-            <ScriptJobRows jobs={scripts} />
+            {scriptGroups.map((group) => {
+              const entry = automationByHost[group.hostId];
+              if (group.jobs.length === 0 && !entry?.error) return null;
+              return <section key={group.hostId} aria-label={`Scheduled scripts on ${hostLabel(hosts, group.hostId)}`}>
+                <div className="orch-group">{paddler ? `Scripts that wake ${paddler}` : 'Scheduled scripts'} · {hostLabel(hosts, group.hostId)}</div>
+                {entry?.error && <div className="paddlers-error">{entry.error}</div>}
+                <ScriptJobRows hostId={group.hostId} jobs={group.jobs} />
+              </section>;
+            })}
           </>
           : <div className="empty">No schedules. Paddlers declare them under <code>wake.schedules</code> in paddler.md; scripts with an <code>@tandem</code> schedule appear once registered.</div>)}
         {orchestration && tab === 'timers' && (timers.length ? timers.map((timer) => <TimerRow key={timer.id} timer={timer} />) : <div className="empty">No timers. Paddlers set them on themselves.</div>)}

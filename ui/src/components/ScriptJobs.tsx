@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { useStore } from '../store';
+import { LOCAL_HOST_ID, useStore } from '../store';
+import type { HostAutomation } from '../store';
 import type { AutomationJob, AutomationRun } from '../wire';
 
 const RECENT_RUNS = 5;
@@ -42,11 +43,32 @@ const wakePaddlerTarget = (job: AutomationJob): { host: string; slug: string } |
   return slash < 0 ? { host: '', slug: rest } : { host: rest.slice(0, slash), slug: rest.slice(slash + 1) };
 };
 
-// The local paddler a job's wake target names, or ''.
-export const jobWakePaddler = (job: AutomationJob): string => {
+// Whether a job on host jobHost wakes paddler slug living on paddlerHost,
+// whose federation node ID is paddlerNode (the host part of its @paddler ref).
+export const jobWakesPaddler = (job: AutomationJob, jobHost: string, slug: string, paddlerHost: string, paddlerNode: string): boolean => {
   const target = wakePaddlerTarget(job);
-  return target && !target.host ? target.slug : '';
+  if (!target || target.slug !== slug) return false;
+  return target.host ? target.host === paddlerNode : jobHost === paddlerHost;
 };
+
+// The federation node in a paddler ref (`@paddler:<node>/<slug>`), or ''.
+export const paddlerRefNode = (ref: string): string => {
+  const rest = ref.replace(/^@paddler:/, '');
+  const slash = rest.indexOf('/');
+  return slash < 0 ? '' : rest.slice(0, slash);
+};
+
+// Scheduled scripts on every listed host, local host first, each sorted with
+// enabled jobs first and then by next run.
+export function scriptsByHost(byHost: Record<string, HostAutomation>, keep: (job: AutomationJob, hostId: string) => boolean = () => true): { hostId: string; jobs: AutomationJob[] }[] {
+  return Object.entries(byHost)
+    .sort(([a], [b]) => Number(b === LOCAL_HOST_ID) - Number(a === LOCAL_HOST_ID) || a.localeCompare(b))
+    .map(([hostId, entry]) => ({
+      hostId,
+      jobs: entry.jobs.filter((job) => keep(job, hostId))
+        .sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextAt ?? 0) - (b.nextAt ?? 0)),
+    }));
+}
 
 // What a report requesting a wake (or a failed run) does for this job.
 function wakeSummary(job: AutomationJob): { text: string; title: string } {
@@ -58,9 +80,11 @@ function wakeSummary(job: AutomationJob): { text: string; title: string } {
   return { text: `wakes ${job.defaultAgentProfile}`, title: `Spawns a ${job.defaultAgentProfile} session; scheduled runs are skipped ${held}` };
 }
 
-// The most recent runs of each job, newest first.
-function useRunsByJob(): Map<string, AutomationRun[]> {
-  const runs = useStore((s) => s.automationRuns);
+const NO_RUNS: AutomationRun[] = [];
+
+// The most recent runs of each of a host's jobs, newest first.
+function useRunsByJob(hostId: string): Map<string, AutomationRun[]> {
+  const runs = useStore((s) => s.automationByHost[hostId]?.runs ?? NO_RUNS);
   return useMemo(() => {
     const byJob = new Map<string, AutomationRun[]>();
     for (const run of runs) {
@@ -74,43 +98,10 @@ function useRunsByJob(): Map<string, AutomationRun[]> {
   }, [runs]);
 }
 
-export function AutomationModal() {
-  const setModal = useStore((s) => s.setModal);
-  const jobs = useStore((s) => s.automationJobs);
-  const loading = useStore((s) => s.automationLoading);
-  const error = useStore((s) => s.automationError);
-  const refresh = useStore((s) => s.refreshAutomation);
-  const runsByJob = useRunsByJob();
-
-  return (
-    <div className="modal-scrim" onMouseDown={(event) => event.target === event.currentTarget && setModal('none')}>
-      <div className="modal automation-modal" role="dialog" aria-modal="true" aria-labelledby="automation-title" onKeyDown={(event) => event.key === 'Escape' && setModal('none')}>
-        <div className="automation-header">
-          <div>
-            <div className="primary" id="automation-title">Automation</div>
-            <div className="sub">Scheduled scripts, what they wake, and their recent runs</div>
-          </div>
-          <button type="button" className="automation-close" onClick={() => setModal('none')} aria-label="Close automation">×</button>
-        </div>
-        <div className="rows automation-rows">
-          {loading && jobs.length === 0 && <div className="empty">Loading automation…</div>}
-          {!loading && !error && jobs.length === 0 && <div className="empty">No scheduled scripts are registered.</div>}
-          {jobs.map((job) => <ScriptJobRow key={job.id} job={job} runs={runsByJob.get(job.id) ?? []} />)}
-        </div>
-        {error && <div className="modal-err">{error}</div>}
-        <div className="foot automation-foot">
-          <span>{jobs.length} {jobs.length === 1 ? 'job' : 'jobs'}</span>
-          <button type="button" disabled={loading} onClick={() => void refresh().catch(() => undefined)}>Refresh</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// Scheduled scripts as rows, for the orchestration modal's schedules tab.
-export function ScriptJobRows({ jobs }: { jobs: AutomationJob[] }) {
-  const runsByJob = useRunsByJob();
-  return <>{jobs.map((job) => <ScriptJobRow key={job.id} job={job} runs={runsByJob.get(job.id) ?? []} />)}</>;
+// One host's scheduled scripts as rows; commands go to that host.
+export function ScriptJobRows({ hostId, jobs }: { hostId: string; jobs: AutomationJob[] }) {
+  const runsByJob = useRunsByJob(hostId);
+  return <>{jobs.map((job) => <ScriptJobRow key={job.id} hostId={hostId} job={job} runs={runsByJob.get(job.id) ?? NO_RUNS} />)}</>;
 }
 
 const HEALTH_LABEL: Record<NonNullable<AutomationJob['health']>['state'], string> = {
@@ -135,12 +126,13 @@ function healthClass(job: AutomationJob): string {
   return 'unhealthy';
 }
 
-function ScriptJobRow({ job, runs }: { job: AutomationJob; runs: AutomationRun[] }) {
+function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJob; runs: AutomationRun[] }) {
   const setEnabled = useStore((s) => s.setAutomationEnabled);
   const jobCommand = useStore((s) => s.automationJobCommand);
   const [changing, setChanging] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [confirmUnregister, setConfirmUnregister] = useState(false);
+  const [error, setError] = useState('');
   const last = runs[0];
   const wake = wakeSummary(job);
   const state = job.health?.state;
@@ -149,10 +141,11 @@ function ScriptJobRow({ job, runs }: { job: AutomationJob; runs: AutomationRun[]
 
   const act = async (action: () => Promise<void>) => {
     setChanging(true);
+    setError('');
     try {
       await action();
-    } catch {
-      // The correlated response is rendered through automationError.
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setChanging(false);
       setConfirmUnregister(false);
@@ -191,19 +184,20 @@ function ScriptJobRow({ job, runs }: { job: AutomationJob; runs: AutomationRun[]
             {(run.error || run.reason) && <span className="automation-run-reason" title={run.error || run.reason}>{run.error || run.reason}</span>}
           </div>)}
         </div>}
+        {error && <div className="paddlers-error">{error}</div>}
       </div>
       <div className="orch-acts">
         <button type="button" className="automation-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? 'Hide runs' : 'Runs'}</button>
         {canSync && <button type="button" className="automation-toggle" disabled={changing}
           title="Register again from the script's current frontmatter"
-          onClick={() => void act(() => jobCommand('sync_automation_job', job.id))}>Sync from file</button>}
-        <button type="button" className="automation-toggle" disabled={changing} onClick={() => void act(() => setEnabled(job.id, !job.enabled))}>
+          onClick={() => void act(() => jobCommand(hostId, 'sync_automation_job', job.id))}>Sync from file</button>}
+        <button type="button" className="automation-toggle" disabled={changing} onClick={() => void act(() => setEnabled(hostId, job.id, !job.enabled))}>
           {changing ? '…' : job.enabled ? 'Pause' : 'Resume'}
         </button>
         {confirmUnregister
           ? <>
             <button type="button" className="automation-toggle danger" disabled={changing}
-              onClick={() => void act(() => jobCommand('delete_automation_job', job.id))}>Confirm unregister</button>
+              onClick={() => void act(() => jobCommand(hostId, 'delete_automation_job', job.id))}>Confirm unregister</button>
             <button type="button" className="automation-toggle" disabled={changing} onClick={() => setConfirmUnregister(false)}>Cancel</button>
           </>
           : <button type="button" className="automation-toggle" disabled={changing}

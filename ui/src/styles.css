@@ -1418,7 +1418,6 @@ body.dock-resizing .app { transition: none; }
 .secret-modal label { display: flex; flex-direction: column; gap: 5px; margin: 14px 0 8px; color: var(--text-dim); }
 .secret-modal input { padding: 9px 10px; color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-sm); font: var(--fs-sm) var(--font-mono); }
 .modal .foot .kbd { margin-right: 4px; }
-.automation-modal { width: min(760px, 92vw); }
 .adapter-modal { width: min(820px, 94vw); }
 .adapter-rows { max-height: 62vh !important; }
 .adapter-row { display: flex; align-items: center; gap: 18px; padding: 14px 16px; border-bottom: 1px solid var(--border); }

@@ -26,7 +26,7 @@ export function buildCommands(): Command[] {
   return [
     { id: 'agent.spawn', title: 'Spawn session…', subtitle: 'Open the dir-first quick-spawn palette', run: () => s().setModal('spawn') },
     { id: 'agent.resume', title: 'Resume session…', subtitle: 'Search past and active sessions, grouped by repo', run: () => s().setModal('resume') },
-    { id: 'automation.open', title: 'Automation…', subtitle: 'Scheduled scripts: next run, wake target, recent runs', run: () => s().setModal('automation') },
+    { id: 'automation.open', title: 'Automation…', subtitle: 'Scheduled scripts on every host: health, next run, wake target, recent runs', run: () => s().openOrchestration({ tab: 'schedules' }) },
     { id: 'artifacts.gallery', title: 'Artifacts Gallery', subtitle: 'Browse HTML artifacts published by every session', run: () => s().setModal('artifacts') },
     { id: 'fleet.open', title: 'Fleet View', subtitle: 'See Tandem nodes and their child → parent links', run: () => s().setModal('fleet') },
     { id: 'adapters.manage', title: 'Manage ACP adapters…', subtitle: 'Update or roll back managed ACP bridge versions', run: () => s().setModal('adapters') },

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { __testApplyServerMsg, LOCAL_HOST_ID, useStore } from '../store';
-import type { ClientMsg, PaddlerView } from '../wire';
+import type { AutomationJob, ClientMsg, PaddlerView } from '../wire';
 import { WsClient } from '../ws/client';
 import { PaddlerDetailsModal } from './PaddlerDetailsModal';
 import { PaddlersSection } from './PaddlersSection';
@@ -63,6 +63,23 @@ it('opens a remote paddler\'s details from its rail row and focuses its sessions
   fireEvent.click(dialog.getByRole('button', { name: 'Pause' }));
   expect(sent.mock.lastCall?.[0]).toEqual({ t: 'paddler_action', slug: paddler.slug, action: 'pause', hostId: owner, corrId: expect.any(String) });
 
+  // Scripts on the paddler's host that wake it are listed, and their
+  // commands are routed to that host.
+  const listing = sent.mock.calls.map(([message]) => message)
+    .find((message) => message.t === 'list_automation' && message.hostId === owner) as Extract<ClientMsg, { t: 'list_automation' }>;
+  expect(listing).toBeTruthy();
+  const job = (id: string, wake: string): AutomationJob => ({
+    id, repositoryId: '/repo/.git', scriptPath: `.tandem/scripts/${id}.ts`, name: id, cron: '*/30 * * * *', timezone: '',
+    browserSnapshotId: '', defaultAgentProfile: wake, wakePrompt: '', wakeSuppression: 'while_open', concurrency: 'skip',
+    manifestHash: '', enabled: true, createdAt: 0, updatedAt: 0, health: { state: 'ok' },
+  });
+  act(() => __testApplyServerMsg({ t: 'automation', corrId: listing.corrId, jobs: [job('release-watch', 'paddler:release-captain'), job('other-watch', 'paddler:triage')], runs: [] }));
+  const scripts = within(dialog.getByRole('region', { name: 'Scheduled scripts' }));
+  expect(await scripts.findByText('release-watch')).toBeTruthy();
+  expect(scripts.queryByText('other-watch')).toBeNull();
+  fireEvent.click(scripts.getByRole('button', { name: 'Pause' }));
+  expect(sent.mock.lastCall?.[0]).toEqual({ t: 'set_automation_enabled', id: 'release-watch', enabled: false, hostId: owner, corrId: expect.any(String) });
+
   fireEvent.click(dialog.getByRole('button', { name: 'Release work' }));
   expect(focus).toHaveBeenCalledWith(primaryId);
   expect(useStore.getState().modal).toBe('none');
@@ -73,7 +90,7 @@ it('shows a details load error', async () => {
   __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });
   useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
   render(<PaddlerDetailsModal />);
-  const request = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'paddler_details' }>;
+  const request = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'paddler_details') as Extract<ClientMsg, { t: 'paddler_details' }>;
   expect(request).toEqual({ t: 'paddler_details', slug: paddler.slug, corrId: expect.any(String) });
   act(() => __testApplyServerMsg({ t: 'ack', corrId: request.corrId, ok: false, error: 'unknown paddler' }));
   expect(await screen.findByText('unknown paddler')).toBeTruthy();

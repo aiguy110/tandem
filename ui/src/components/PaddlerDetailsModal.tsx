@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { isLocalHost, useStore } from '../store';
+import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
 import type { PaddlerAction, PaddlerDetails } from '../wire';
 import { addressHostLabel, addressLabel } from '../messaging';
 import { formatBytes, hostLabel, railSession, relativeTime } from '../paddlers';
 import { openDashboard } from '../artifacts';
+import { jobWakesPaddler, paddlerRefNode, ScriptJobRows, scriptsByHost } from './ScriptJobs';
 
 // Everything the compact rail row leaves out: facts, sessions and threads,
 // recent inbox items, messaging links, and the non-destructive actions.
@@ -22,6 +23,8 @@ export function PaddlerDetailsModal() {
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const openOrchestration = useStore((s) => s.openOrchestration);
   const getDetails = useStore((s) => s.getPaddlerDetails);
+  const automationByHost = useStore((s) => s.automationByHost);
+  const refreshAutomation = useStore((s) => s.refreshAutomation);
   const [details, setDetails] = useState<PaddlerDetails | null>(null);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -39,6 +42,8 @@ export function PaddlerDetailsModal() {
       .catch((err: unknown) => { if (gen === generation.current) setLoadError(err instanceof Error ? err.message : String(err)); });
   }, [slug, remote, rosterKey, getDetails]);
   useEffect(() => () => { generation.current++; }, []);
+  // A script on any host may wake this paddler, so list every reachable host.
+  useEffect(() => { void refreshAutomation().catch(() => undefined); }, [refreshAutomation]);
 
   if (!slug) return null;
   const close = () => setModal('none');
@@ -77,6 +82,11 @@ export function PaddlerDetailsModal() {
   ];
   const inbox = details?.inbox ?? [];
   const threads = details?.threads ?? [];
+  const paddlerHost = isLocalHost(hostId) ? LOCAL_HOST_ID : hostId;
+  const paddlerNode = paddlerRefNode(paddler.ref);
+  const scriptGroups = scriptsByHost(automationByHost, (job, jobHost) => jobWakesPaddler(job, jobHost, paddler.slug, paddlerHost, paddlerNode))
+    .filter((group) => group.jobs.length > 0);
+  const scriptCount = scriptGroups.reduce((sum, group) => sum + group.jobs.length, 0);
 
   return <Shell
     title={<>{paddler.name} <span className={`paddler-status paddler-status-${paddler.status}`}>{paddler.status}</span></>}
@@ -155,6 +165,15 @@ export function PaddlerDetailsModal() {
             </span>
           </li>)}
         </ul>
+      </section>
+
+      <section aria-label="Scheduled scripts">
+        <h3>Scheduled scripts <span className="count">{scriptCount}</span></h3>
+        {scriptCount === 0 && <div className="paddlers-empty">No registered script wakes this paddler.</div>}
+        {scriptGroups.map((group) => <div key={group.hostId} className="rows automation-rows">
+          {group.hostId !== paddlerHost && <div className="orch-group">On {hostLabel(hosts, group.hostId)}</div>}
+          <ScriptJobRows hostId={group.hostId} jobs={group.jobs} />
+        </div>)}
       </section>
 
       <section aria-label="Links">
