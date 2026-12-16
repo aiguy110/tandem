@@ -728,6 +728,10 @@ func Open(path string) (*Store, error) {
 DROP TRIGGER IF EXISTS history_entries_ad;
 DROP TRIGGER IF EXISTS history_entries_au;`, "history_entries unconditional FTS triggers"},
 		{"ALTER TABLE automation_jobs ADD COLUMN wakeSuppression TEXT NOT NULL DEFAULT 'until_closed'", "automation_jobs.wakeSuppression"},
+		{"CREATE INDEX IF NOT EXISTS automation_runs_job ON automation_runs(jobId, startedAt)", "automation_runs job index"},
+		// The identities-to-paddlers migration (paddler.go) missed scheduled
+		// jobs' wake targets, which then failed as unknown agent profiles.
+		{"UPDATE automation_jobs SET defaultAgentProfile = 'paddler:' || substr(defaultAgentProfile, 10) WHERE defaultAgentProfile LIKE 'identity:%'", "automation_jobs identity wake targets"},
 		{"ALTER TABLE message_audio ADD COLUMN durationMs INTEGER NOT NULL DEFAULT 0", "message_audio.durationMs"},
 		{"ALTER TABLE message_audio ADD COLUMN sourceText TEXT NOT NULL DEFAULT ''", "message_audio.sourceText"},
 		{"ALTER TABLE message_audio ADD COLUMN preparationInstructions TEXT NOT NULL DEFAULT ''", "message_audio.preparationInstructions"},

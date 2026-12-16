@@ -242,6 +242,9 @@ var commandLevels = map[string]Level{
 	"clear_annotations":         LevelOperate,
 	// A user message to a paddler: like a prompt, it drives what exists.
 	"quick_send": LevelOperate,
+	// A scheduled script on another host waking a paddler here: like a quick
+	// send, it drives an existing paddler.
+	"paddler_script_report": LevelOperate,
 
 	// Inference (docs/inference.md) needs no level: each shared model's own
 	// shareWith list decides who may use it, so lending a GPU does not also

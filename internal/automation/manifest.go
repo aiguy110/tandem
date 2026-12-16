@@ -54,6 +54,43 @@ const (
 
 var ErrNoFrontmatter = errors.New("script has no leading @tandem frontmatter")
 
+// paddlerWakePrefix marks a wake profile that names a standing paddler.
+const paddlerWakePrefix = "paddler:"
+
+// ParsePaddlerWake splits a paddler wake target: "paddler:<slug>" names a
+// paddler on this host, "paddler:<host>/<slug>" one on a federated host
+// (<host> as in an @paddler:<host>/<slug> reference). ok is false for any
+// other profile.
+func ParsePaddlerWake(profile string) (host, slug string, ok bool) {
+	rest, ok := strings.CutPrefix(profile, paddlerWakePrefix)
+	if !ok {
+		return "", "", false
+	}
+	if h, s, qualified := strings.Cut(rest, "/"); qualified {
+		return h, s, true
+	}
+	return "", rest, true
+}
+
+// checkWakeProfile rejects wake targets that can never be delivered.
+func checkWakeProfile(profile string) error {
+	if slug, legacy := strings.CutPrefix(profile, "identity:"); legacy {
+		return fmt.Errorf("identity: targets were renamed; use paddler:%s (or paddler:<host>/%s for a paddler on another host)", slug, slug)
+	}
+	rest, ok := strings.CutPrefix(profile, paddlerWakePrefix)
+	if !ok {
+		return nil
+	}
+	host, slug, qualified := strings.Cut(rest, "/")
+	if !qualified {
+		host, slug = "", rest
+	}
+	if slug == "" || strings.Contains(slug, "/") || (qualified && host == "") {
+		return fmt.Errorf("paddler wake target %q must be paddler:<slug> or paddler:<host>/<slug>", profile)
+	}
+	return nil
+}
+
 // ParseManifest parses YAML from a leading documentation comment whose first
 // meaningful line is @tandem. Unknown YAML fields are rejected to catch grant
 // and scheduling typos before a script is registered.
@@ -134,6 +171,9 @@ func (m Manifest) Validate() error {
 	if m.Wake != nil {
 		if strings.TrimSpace(m.Wake.AgentProfile) == "" {
 			return errors.New("@tandem wake.agentProfile is required when wake is present")
+		}
+		if err := checkWakeProfile(m.Wake.AgentProfile); err != nil {
+			return fmt.Errorf("@tandem wake.agentProfile: %w", err)
 		}
 		switch m.Wake.Suppression {
 		case "", WakeSuppressionUntilClosed, WakeSuppressionWhileActive:

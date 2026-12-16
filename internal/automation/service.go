@@ -81,9 +81,6 @@ type ScriptReport struct {
 	Handoff string
 }
 
-// paddlerWakePrefix marks a wake profile that names a standing paddler.
-const paddlerWakePrefix = "paddler:"
-
 type RunRequest struct {
 	SessionID    string   `json:"agentId"`
 	WorkspaceCWD string   `json:"workspaceCwd"`
@@ -337,10 +334,13 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	if err := s.Store.SaveAutomationRun(run); err != nil {
 		return InvocationResult{}, err
 	}
+	// A script acts for a paddler on this host only: a remote paddler's
+	// collections live on its own host.
 	var paddler string
 	if manifest.Wake != nil {
-		profile := manifest.Wake.AgentProfile
-		paddler, _ = strings.CutPrefix(profile, paddlerWakePrefix)
+		if host, slug, ok := ParsePaddlerWake(manifest.Wake.AgentProfile); ok && host == "" {
+			paddler = slug
+		}
 	}
 	s.activeRuns.Store(runID, paddler)
 	defer s.activeRuns.Delete(runID)
@@ -394,6 +394,9 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 		profile = process.Report.EffectiveAgentProfile(manifest)
 		if profile == "" {
 			return s.failRun(ctx, repo, run, "runner_failed", errors.New("wakeAgent requested without an agent profile"))
+		}
+		if err := checkWakeProfile(profile); err != nil {
+			return s.failRun(ctx, repo, run, "runner_failed", fmt.Errorf("report agentProfile: %w", err))
 		}
 		run.Outcome, reason = "succeeded_wake_requested", "report"
 	} else {

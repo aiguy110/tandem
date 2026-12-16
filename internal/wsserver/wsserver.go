@@ -33,6 +33,7 @@ import (
 	"github.com/aiguy110/tandem/internal/inference"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/paddler"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
@@ -595,6 +596,9 @@ type clientMessage struct {
 	// FederationOrigin is set only by this daemon's own federation bridge on
 	// a command it relays; see federation.OriginField.
 	FederationOrigin string `json:"federationOrigin,omitempty"`
+	// paddler_script_report: a scheduled script on another host woke one of
+	// this host's paddlers.
+	ScriptReport *orchestration.ScriptReport `json:"scriptReport,omitempty"`
 	All              bool   `json:"all"`
 	// inference_embed: the model and the texts to embed.
 	Model      string   `json:"model,omitempty"`
@@ -1493,6 +1497,9 @@ type automationJobView struct {
 	NextAt int64 `json:"nextAt,omitempty"`
 }
 
+// automationRunsPerJob is how many recent runs list_automation returns per job.
+const automationRunsPerJob = 10
+
 func (c *connection) sendAutomation(repositoryID string, corrID json.RawMessage) {
 	if c.server.opts.Automation == nil {
 		c.send(withCorr(map[string]any{"t": "automation", "error": "automation unavailable"}, corrID))
@@ -1503,13 +1510,16 @@ func (c *connection) sendAutomation(repositoryID string, corrID json.RawMessage)
 		c.send(withCorr(map[string]any{"t": "automation", "error": err.Error()}, corrID))
 		return
 	}
-	runs, err := c.server.opts.Automation.AutomationRuns("", 100)
-	if err != nil {
-		c.send(withCorr(map[string]any{"t": "automation", "error": err.Error()}, corrID))
-		return
-	}
-	if runs == nil {
-		runs = []store.AutomationRun{}
+	// Recent runs per job: a job that runs (or skips) every minute must not
+	// push every other job's history out of a shared window.
+	runs := []store.AutomationRun{}
+	for _, job := range jobs {
+		jobRuns, err := c.server.opts.Automation.AutomationRuns(job.ID, automationRunsPerJob)
+		if err != nil {
+			c.send(withCorr(map[string]any{"t": "automation", "error": err.Error()}, corrID))
+			return
+		}
+		runs = append(runs, jobRuns...)
 	}
 	now := time.Now()
 	views := make([]automationJobView, 0, len(jobs))
@@ -2346,6 +2356,8 @@ func (c *connection) handle(m clientMessage) {
 		go c.handlePaddlers(m)
 	case "paddler_create", "paddler_register", "paddler_action", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve":
 		c.handlePaddlers(m)
+	case "paddler_script_report":
+		go c.handleRemoteScriptReport(m)
 	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel", "list_collections":
 		c.handleOrchestration(m)
 	case "quick_send", "quick_send_states", "get_quick_send", "set_quick_send_default", "quick_send_used":

@@ -222,16 +222,16 @@ func (s *Service) PublishMessage(m Message) {
 
 // ScriptReport describes a finished automation run.
 type ScriptReport struct {
-	RunID   string
-	Repo    string
-	Script  string
-	Outcome string
+	RunID   string `json:"runId"`
+	Repo    string `json:"repo"`
+	Script  string `json:"script"`
+	Outcome string `json:"outcome"`
 	// Wake is the run's effective wake profile, "" for none.
-	Wake string
+	Wake string `json:"wake"`
 	// Context is the report context (only its first 4 KiB is matched).
-	Context string
+	Context string `json:"context,omitempty"`
 	// Handoff is the prompt and run metadata a paddler wake receives.
-	Handoff string
+	Handoff string `json:"handoff,omitempty"`
 }
 
 const scriptContextLimit = 4 << 10

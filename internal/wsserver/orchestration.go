@@ -19,6 +19,41 @@ type Orchestration interface {
 	CancelTimer(ctx context.Context, id string) error
 	CancelIntent(ctx context.Context, id string) error
 	CollectionsOf(slug, collection, cursor string) (map[string]any, error)
+	PublishScriptReport(context.Context, orchestration.ScriptReport) error
+}
+
+// handleRemoteScriptReport queues a script run from another host in one of
+// this host's paddlers' inboxes: the run's wake target was
+// paddler:<this host>/<slug>. The repository is labelled with the origin
+// host, since its path means nothing here.
+func (c *connection) handleRemoteScriptReport(m clientMessage) {
+	svc := c.server.opts.Orchestration
+	r := m.ScriptReport
+	switch {
+	case svc == nil:
+		c.commandError(m, errors.New("orchestration is unavailable"))
+		return
+	case r == nil || m.Slug == "":
+		c.commandError(m, errors.New("scriptReport and slug are required"))
+		return
+	}
+	report := *r
+	report.Wake = "paddler:" + m.Slug
+	origin := m.FederationOrigin
+	if origin == "" {
+		origin = "local"
+	}
+	report.Repo = origin + ":" + report.Repo
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	log := slog.With("connection_id", c.id, "origin", origin, "paddler", m.Slug, "run_id", report.RunID, "script", report.Script)
+	if err := svc.PublishScriptReport(ctx, report); err != nil {
+		log.Warn("remote script report not queued", "error", err)
+		c.commandError(m, err)
+		return
+	}
+	log.Info("remote script report queued for paddler")
+	c.commandAck(m, "")
 }
 
 func (c *connection) handleOrchestration(m clientMessage) {

@@ -31,8 +31,14 @@ Tandem's MCP tools (browser and so on) only through grants the user approved.
 
 `wake.agentProfile` is either a saved launch profile (each wake spawns a new
 session) or `paddler:<slug>` (the run lands in that paddler's inbox as a
-`script_reported` item; nothing is spawned). A failed run also goes to the wake
-target, so the paddler hears when its poller breaks.
+`script_reported` item; nothing is spawned). A paddler on another federated
+host is `paddler:<host>/<slug>`, with `<host>` as in an `@paddler:<host>/<slug>`
+reference; that host must grant this one the operate level. A failed run also
+goes to the wake target, so the paddler hears when its poller breaks.
+
+The schedule and wake target are copied when the job is registered. After
+editing them in the frontmatter, register again with `scripts_preapprove
+{path, registerSchedule: true}`; until then the old values apply.
 
 ## Reporting
 

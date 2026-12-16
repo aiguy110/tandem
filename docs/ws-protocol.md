@@ -365,6 +365,7 @@ Queues user text in a paddler's inbox ([`orchestration.md`](orchestration.md),
 | Request `t` | Fields | Result |
 |---|---|---|
 | `quick_send` | `id` (client-generated, idempotency key), `slug`, `text`, optional `attachments` (`[{name, mimeType, dataB64}]`; text or an attachment is required; limits in `docs/orchestration.md`), optional `hostId` | `{t:'ack', corrId, ok:true, id, slug, state}` once committed; `state` is the item's inbox state (`pending`, `done`, `failed`, `discarded`) so a resend learns the outcome |
+| `paddler_script_report` | `slug`, `scriptReport` (`{runId, repo, script, outcome, context?, handoff?}`); sent host-to-host when a scheduled script's wake target is `paddler:<host>/<slug>` | Ack once queued in the paddler's inbox (`repo` is prefixed with the origin host); `ok:false` error when the paddler is missing or archived |
 | `quick_send_states` | `ids` (at most 100), optional `hostId` | `{t:'quick_send_states', corrId, states}`: inbox state per id the host knows; a browser sends it on connect and when the quick-send modal opens, for sends whose `quick_send_status` it may have missed |
 | `get_quick_send` | — | `{t:'quick_send_prefs', default?, recent?}` |
 | `set_quick_send_default` | `target` (`"<hostId>/<slug>"`, empty clears) | Ack; broadcasts `quick_send_prefs` |

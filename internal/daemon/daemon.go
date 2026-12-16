@@ -115,6 +115,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}
 	defer db.Close()
 	var orchRef atomic.Pointer[orchestration.Service]
+	var msgRef atomic.Pointer[messaging.Service]
 	var attentionEventMu sync.Mutex
 	var bootAttentionEvents []attention.Item
 	attentionFeed, err := attention.NewFeed(db, func(item attention.Item) {
@@ -424,11 +425,26 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// Orchestration is built after messaging and paddlers; runs that finish
 	// before then are reported once it exists.
 	automationService.Reported = func(reportCtx context.Context, r automation.ScriptReport) error {
+		report := orchestration.ScriptReport{RunID: r.RunID, Repo: r.Repo, Script: r.Script, Outcome: r.Outcome, Wake: r.Wake, Context: r.Context, Handoff: r.Handoff}
+		if host, slug, ok := automation.ParsePaddlerWake(r.Wake); ok && host != "" {
+			msgr := msgRef.Load()
+			if msgr == nil {
+				return errors.New("agent messaging is not running yet")
+			}
+			nodeID, local, err := msgr.MatchHost(host)
+			if err != nil {
+				return fmt.Errorf("wake target host %q: %w", host, err)
+			}
+			if !local {
+				return deliverRemoteScriptReport(reportCtx, msgr, nodeID, slug, report)
+			}
+			report.Wake = "paddler:" + slug
+		}
 		orch := orchRef.Load()
 		if orch == nil {
 			return errors.New("orchestration is not running yet")
 		}
-		return orch.PublishScriptReport(reportCtx, orchestration.ScriptReport{RunID: r.RunID, Repo: r.Repo, Script: r.Script, Outcome: r.Outcome, Wake: r.Wake, Context: r.Context, Handoff: r.Handoff})
+		return orch.PublishScriptReport(reportCtx, report)
 	}
 	automationScheduler := &automation.Scheduler{Service: automationService}
 	automationScheduler.Start(ctx)
@@ -548,6 +564,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return fmt.Errorf("configure agent messaging: %w", err)
 	}
 	agents.SetMessaging(messagingService)
+	msgRef.Store(messagingService)
 	var restored <-chan struct{}
 	var orchService *orchestration.Service
 	paddlerInbox := inbox.New(inbox.Options{

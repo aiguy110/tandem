@@ -38,6 +38,12 @@
     },
     {
       "type": "index",
+      "name": "automation_runs_job",
+      "tableName": "automation_runs",
+      "sql": "CREATE INDEX automation_runs_job ON automation_runs(jobId, startedAt)"
+    },
+    {
+      "type": "index",
       "name": "events_kind_ts",
       "tableName": "events",
       "sql": "CREATE INDEX events_kind_ts ON events(kind, ts)"

@@ -33,14 +33,26 @@ const repositoryName = (repositoryId: string): string => {
 
 const PADDLER_WAKE = 'paddler:';
 
-// The paddler a job's wake target names, or '' for a profile session/none.
-export const jobWakePaddler = (job: AutomationJob): string =>
-  job.defaultAgentProfile.startsWith(PADDLER_WAKE) ? job.defaultAgentProfile.slice(PADDLER_WAKE.length) : '';
+// The paddler a job's wake target names (paddler:<slug> on this host, or
+// paddler:<host>/<slug> on another), or null for a profile session/none.
+const wakePaddlerTarget = (job: AutomationJob): { host: string; slug: string } | null => {
+  if (!job.defaultAgentProfile.startsWith(PADDLER_WAKE)) return null;
+  const rest = job.defaultAgentProfile.slice(PADDLER_WAKE.length);
+  const slash = rest.indexOf('/');
+  return slash < 0 ? { host: '', slug: rest } : { host: rest.slice(0, slash), slug: rest.slice(slash + 1) };
+};
+
+// The local paddler a job's wake target names, or ''.
+export const jobWakePaddler = (job: AutomationJob): string => {
+  const target = wakePaddlerTarget(job);
+  return target && !target.host ? target.slug : '';
+};
 
 // What a report requesting a wake (or a failed run) does for this job.
 function wakeSummary(job: AutomationJob): { text: string; title: string } {
-  const slug = jobWakePaddler(job);
-  if (slug) return { text: `wakes paddler ${slug}`, title: `Failed runs and wake reports go to ${slug}'s inbox` };
+  const target = wakePaddlerTarget(job);
+  if (target?.host) return { text: `wakes paddler ${target.slug} on ${target.host}`, title: `Failed runs and wake reports go to ${target.slug}'s inbox on host ${target.host}` };
+  if (target) return { text: `wakes paddler ${target.slug}`, title: `Failed runs and wake reports go to ${target.slug}'s inbox` };
   if (!job.defaultAgentProfile) return { text: 'no default wake', title: 'Only a report naming an agent profile wakes anyone' };
   const held = job.wakeSuppression === 'while_active' ? 'while its last wake session is working' : 'while its last wake session is open';
   return { text: `wakes ${job.defaultAgentProfile}`, title: `Spawns a ${job.defaultAgentProfile} session; scheduled runs are skipped ${held}` };
