@@ -79,3 +79,33 @@ func TestParseManifestRejectsUnknownAndInvalidFields(t *testing.T) {
 		})
 	}
 }
+
+func TestWakeProfileTargets(t *testing.T) {
+	for _, tc := range []struct {
+		profile, host, slug, err string
+	}{
+		{profile: "paddler:shepherd", slug: "shepherd"},
+		{profile: "paddler:llu-d4tfbvm4/shepherd", host: "llu-d4tfbvm4", slug: "shepherd"},
+		{profile: "inbox-triage"},
+		{profile: "identity:shepherd", err: "use paddler:shepherd"},
+		{profile: "paddler:/shepherd", err: "must be paddler:<slug>"},
+		{profile: "paddler:a/b/c", err: "must be paddler:<slug>"},
+		{profile: "paddler:", err: "must be paddler:<slug>"},
+	} {
+		m := Manifest{Name: "x", Wake: &WakeSpec{AgentProfile: tc.profile}}
+		err := m.Validate()
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%s: error %v, want %q", tc.profile, err, tc.err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", tc.profile, err)
+		}
+		host, slug, _ := ParsePaddlerWake(tc.profile)
+		if host != tc.host || slug != tc.slug {
+			t.Errorf("%s: parsed %q/%q, want %q/%q", tc.profile, host, slug, tc.host, tc.slug)
+		}
+	}
+}

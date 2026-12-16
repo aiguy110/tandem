@@ -171,3 +171,26 @@ func TestAutomationRunWakeupAndToolAudit(t *testing.T) {
 		t.Fatal("malformed tool arguments were accepted")
 	}
 }
+
+// Jobs registered before the identities-to-paddlers rename kept identity:
+// wake targets, which no longer resolve; reopening the store rewrites them.
+func TestAutomationJobIdentityWakeMigrates(t *testing.T) {
+	s, path := openTestStore(t)
+	for id, profile := range map[string]string{"job-legacy": "identity:shepherd", "job-profile": "triage"} {
+		if err := s.UpsertAutomationJob(AutomationJob{ID: id, RepositoryID: "repo-a", ScriptPath: id + ".ts", Cron: "every 15m", DefaultAgentProfile: profile, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	for id, want := range map[string]string{"job-legacy": "paddler:shepherd", "job-profile": "triage"} {
+		job, err := reopened.AutomationJob(id)
+		if err != nil || job == nil || job.DefaultAgentProfile != want {
+			t.Fatalf("%s: job=%#v err=%v, want wake %q", id, job, err, want)
+		}
+	}
+}

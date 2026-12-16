@@ -599,7 +599,7 @@ type clientMessage struct {
 	// paddler_script_report: a scheduled script on another host woke one of
 	// this host's paddlers.
 	ScriptReport *orchestration.ScriptReport `json:"scriptReport,omitempty"`
-	All              bool   `json:"all"`
+	All          bool                        `json:"all"`
 	// inference_embed: the model and the texts to embed.
 	Model      string   `json:"model,omitempty"`
 	Texts      []string `json:"texts,omitempty"`
