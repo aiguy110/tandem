@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/aiguy110/tandem/internal/automation"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -732,7 +733,7 @@ func setupWSOptions(t *testing.T, queue int, history HistoryLifecycle, tweak fun
 		t.Fatal(err)
 	}
 	b := &testBackend{sessions: map[string]*session.Session{"a": s}}
-	opts := Options{PromptRequests: db, Token: "secret", Registry: b, WriteQueue: queue, History: history, Automation: db}
+	opts := Options{PromptRequests: db, Token: "secret", Registry: b, WriteQueue: queue, History: history, Automation: &automation.Service{Store: db}}
 	if tweak != nil {
 		tweak(&opts)
 	}
@@ -772,7 +773,7 @@ func TestSystemNotificationsSnapshotBroadcastAndAction(t *testing.T) {
 	center.Upsert(notifications.Notification{ID: "update", Severity: "attention", Title: "Update available"})
 	var actedID, actedAction string
 	handler := New(Options{
-		Token: "secret", Registry: backend, Automation: db, Notifications: center,
+		Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Notifications: center,
 		NotificationAction: func(_ context.Context, id, action string) (string, error) {
 			actedID, actedAction = id, action
 			return "a", nil
@@ -814,7 +815,7 @@ func TestRemoteSystemNotificationsAreNamespacedAndRouted(t *testing.T) {
 	fed := &testFederation{hosts: []federation.Host{{ID: "host-one", Name: "builder", Status: "connected"}}}
 	center := notifications.New()
 	handler := New(Options{
-		Token: "secret", Registry: backend, Automation: db, Notifications: center, Federation: fed,
+		Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Notifications: center, Federation: fed,
 		NotificationAction: func(context.Context, string, string) (string, error) {
 			t.Error("remote notification action was handled locally")
 			return "", nil
@@ -910,7 +911,7 @@ func TestFederationRoutesNamespacesAndRelaysRemoteProtocol(t *testing.T) {
 		ID: "host-one", Name: "builder", Status: "connected",
 		Snapshot: json.RawMessage(`{"t":"agents","agents":[{"id":"remote-agent","name":"Remote","adapter":"acp","canHandoff":true,"status":"idle","controlMode":"transcript"}]}`),
 	}}}
-	handler := New(Options{Token: "secret", Registry: backend, Automation: db, Federation: fed})
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Federation: fed})
 	t.Cleanup(handler.Close)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -1011,7 +1012,7 @@ func TestRoutedHostTopologyChangeRefreshesAgents(t *testing.T) {
 	db, backend, _, _, _ := setupWS(t, 0)
 	routed := federation.Host{ID: "route@relay,leaf", Name: "leaf", Status: "connected", Snapshot: json.RawMessage(`{"t":"agents","agents":[{"id":"gone","name":"Gone","adapter":"acp","status":"blocked"}]}`)}
 	fed := &testFederation{hosts: []federation.Host{routed}}
-	handler := New(Options{Token: "secret", Registry: backend, Automation: db, Federation: fed})
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Federation: fed})
 	t.Cleanup(handler.Close)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -2062,7 +2063,7 @@ func TestRemoteSubscribeTimeoutKeepsLiveEvents(t *testing.T) {
 		ID: "host-one", Name: "builder", Status: "connected",
 		Snapshot: json.RawMessage(`{"t":"agents","agents":[{"id":"remote-agent","name":"Remote","adapter":"acp","status":"idle","controlMode":"transcript"}]}`),
 	}}}
-	handler := New(Options{Token: "secret", Registry: backend, Automation: db, Federation: fed})
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Federation: fed})
 	t.Cleanup(handler.Close)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -2111,7 +2112,7 @@ func TestRemoteHostReconnectRequestsResubscribe(t *testing.T) {
 		ID: "host-one", Name: "builder", Status: "connected",
 		Snapshot: json.RawMessage(`{"t":"agents","agents":[{"id":"remote-agent","name":"Remote","adapter":"acp","status":"idle","controlMode":"transcript"}]}`),
 	}}}
-	handler := New(Options{Token: "secret", Registry: backend, Automation: db, Federation: fed})
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Federation: fed})
 	t.Cleanup(handler.Close)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -2157,7 +2158,7 @@ func TestDescendantNotificationsRefreshWhenIntermediatePushes(t *testing.T) {
 		},
 		notificationLists: map[string]string{"middle": `[]`, leaf: update},
 	}
-	handler := New(Options{Token: "secret", Registry: backend, Automation: db, Notifications: notifications.New(), Federation: fed})
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Notifications: notifications.New(), Federation: fed})
 	t.Cleanup(handler.Close)
 	handler.fetchHostNotifications(leaf)
 	if items := handler.systemNotifications(); len(items) != 1 || items[0].HostID != leaf {
@@ -2186,7 +2187,7 @@ func TestRemoteNotificationActionRefreshesHostList(t *testing.T) {
 		hosts:             []federation.Host{{ID: "host-one", Name: "builder", Status: "connected", Route: []string{"host-one"}}},
 		notificationLists: map[string]string{"host-one": `[{"id":"agent-update:claude","title":"claude ACP update available"}]`},
 	}
-	handler := New(Options{Token: "secret", Registry: backend, Automation: db, Notifications: notifications.New(), Federation: fed})
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Notifications: notifications.New(), Federation: fed})
 	t.Cleanup(handler.Close)
 	handler.fetchHostNotifications("host-one")
 	server := httptest.NewServer(handler)

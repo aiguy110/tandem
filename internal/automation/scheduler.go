@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"sync"
 	"time"
@@ -22,11 +23,25 @@ type Scheduler struct {
 	PollInterval time.Duration
 	Now          func() time.Time
 
-	mu      sync.Mutex
-	next    map[string]time.Time
-	running map[string]bool
-	pending map[string]bool
+	mu        sync.Mutex
+	next      map[string]time.Time
+	running   map[string]bool
+	pending   map[string]bool
+	alerted   map[string]bool // alert keys already published this process
+	lastPrune time.Time
 }
+
+const (
+	// brokenAfter consecutive occurrences whose script cannot be loaded pause
+	// the job.
+	brokenAfter = 3
+	// suppressionAlertAfter is how long a wake agent may keep suppressing a
+	// job's runs before the user hears about it.
+	suppressionAlertAfter = 6 * time.Hour
+	// runRetention bounds the run history kept for runs that woke no agent.
+	runRetention  = 30 * 24 * time.Hour
+	pruneInterval = time.Hour
+)
 
 func (s *Scheduler) Start(ctx context.Context) {
 	if s.Service == nil || s.Service.Store == nil {
@@ -37,7 +52,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}
 	s.mu.Lock()
 	if s.next == nil {
-		s.next, s.running, s.pending = map[string]time.Time{}, map[string]bool{}, map[string]bool{}
+		s.next, s.running, s.pending, s.alerted = map[string]time.Time{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	}
 	s.mu.Unlock()
 	s.reconcileInterruptedRuns()
@@ -81,6 +96,7 @@ func (s *Scheduler) reconcileInterruptedRuns() {
 
 func (s *Scheduler) tick(ctx context.Context) {
 	now := s.now()
+	s.prune(now)
 	jobs, err := s.Service.Store.AutomationJobs("")
 	if err != nil {
 		return
@@ -116,13 +132,18 @@ func (s *Scheduler) tick(ctx context.Context) {
 			continue
 		}
 		if active {
-			s.recordSkip(job, scheduled, "skipped_concurrency", "previous script execution is active")
+			s.recordSkip(job, scheduled, "skipped_concurrency", "previous script execution is active", "")
 			continue
 		}
 		if s.activeWakeup(job) {
-			s.recordSkip(job, scheduled, "skipped_agent_active", s.wakeSuppressionReason(job))
+			run := s.recordSkip(job, scheduled, "skipped_agent_active", s.wakeSuppressionReason(job), "")
+			if run.RepeatCount > 1 && now.Sub(time.UnixMilli(run.StartedAt)) >= suppressionAlertAfter {
+				s.alertOnce(JobAlert{Kind: JobAlertSuppressed, Job: job, Key: run.ID,
+					Detail: fmt.Sprintf("skipped %d times since %s: %s", run.RepeatCount, time.UnixMilli(run.StartedAt).Format(time.RFC3339), run.Reason)})
+			}
 			continue
 		}
+		s.Service.clearAlerts(job.ID, JobAlertSuppressed)
 		s.startRun(ctx, job, scheduled)
 	}
 	s.mu.Lock()
@@ -157,14 +178,17 @@ func (s *Scheduler) startRun(ctx context.Context, job storepkg.AutomationJob, sc
 
 func (s *Scheduler) runJob(ctx context.Context, job storepkg.AutomationJob, scheduled time.Time) error {
 	repoRoot, err := repositoryRootFromID(job.RepositoryID)
+	var script Script
+	if err == nil {
+		script, err = LoadScript(repoRoot, job.ScriptPath)
+	}
 	if err != nil {
-		s.recordSkip(job, scheduled, "runner_failed", err.Error())
+		s.scriptUnavailable(job, scheduled, err)
 		return err
 	}
-	script, err := LoadScript(repoRoot, job.ScriptPath)
-	if err != nil {
-		s.recordSkip(job, scheduled, "runner_failed", err.Error())
-		return err
+	if hash := registeredSpecHash(script.Manifest); hash != job.ManifestHash {
+		s.alertOnce(JobAlert{Kind: JobAlertDrifted, Job: job, Key: hash,
+			Detail: "the schedule, browser or wake frontmatter changed since registration and is not applied; register the script again"})
 	}
 	for _, tool := range script.Manifest.Tools {
 		granted, grantErr := s.Service.Store.RepositoryHasToolGrant(job.RepositoryID, tool.Name)
@@ -173,7 +197,7 @@ func (s *Scheduler) runJob(ctx context.Context, job storepkg.AutomationJob, sche
 			if grantErr != nil {
 				reason = grantErr.Error()
 			}
-			s.recordSkip(job, scheduled, "awaiting_approval", reason)
+			s.recordSkip(job, scheduled, "awaiting_approval", reason, "")
 			return grantErr
 		}
 	}
@@ -194,7 +218,54 @@ func (s *Scheduler) runJob(ctx context.Context, job storepkg.AutomationJob, sche
 	return err
 }
 
-func (s *Scheduler) recordSkip(job storepkg.AutomationJob, scheduled time.Time, outcome, reason string) {
+// scriptUnavailable records an occurrence whose repository or script cannot
+// be loaded, and pauses the job once that has happened brokenAfter times in a
+// row: a deleted or broken script must not fail silently forever.
+func (s *Scheduler) scriptUnavailable(job storepkg.AutomationJob, scheduled time.Time, loadErr error) {
+	run := s.recordSkip(job, scheduled, "runner_failed", "script_unavailable", loadErr.Error())
+	if run.RepeatCount < brokenAfter {
+		return
+	}
+	detail := fmt.Sprintf("paused after %d consecutive failures to load the script: %v", run.RepeatCount, loadErr)
+	if err := s.Service.Store.SetAutomationJobEnabled(job.ID, false, PausedByScheduler, detail); err != nil {
+		slog.Error("automation job auto-pause failed", "job_id", job.ID, "error", err)
+		return
+	}
+	slog.Warn("automation job paused by scheduler", "job_id", job.ID, "script", job.ScriptPath, "repository", job.RepositoryID, "failures", run.RepeatCount, "error", loadErr)
+	s.alertOnce(JobAlert{Kind: JobAlertBroken, Job: job, Key: run.ID, Detail: detail})
+}
+
+func (s *Scheduler) alertOnce(a JobAlert) {
+	key := a.Kind + ":" + a.Job.ID + ":" + a.Key
+	s.mu.Lock()
+	if s.alerted == nil {
+		s.alerted = map[string]bool{}
+	}
+	seen := s.alerted[key]
+	s.alerted[key] = true
+	s.mu.Unlock()
+	if !seen {
+		s.Service.alert(a)
+	}
+}
+
+func (s *Scheduler) prune(now time.Time) {
+	if now.Sub(s.lastPrune) < pruneInterval {
+		return
+	}
+	s.lastPrune = now
+	removed, err := s.Service.Store.PruneAutomationRuns(now.Add(-runRetention).UnixMilli())
+	if err != nil {
+		slog.Warn("automation run pruning failed", "error", err)
+	} else if removed > 0 {
+		slog.Info("automation runs pruned", "removed", removed, "retention_days", int(runRetention.Hours()/24))
+	}
+}
+
+// recordSkip records a scheduled occurrence that did not execute, folded
+// into the previous row when it is the same skip. detail, when set, is the
+// error text; otherwise the reason is.
+func (s *Scheduler) recordSkip(job storepkg.AutomationJob, scheduled time.Time, outcome, reason, detail string) storepkg.AutomationRun {
 	when := scheduled.UnixMilli()
 	now := s.now().UnixMilli()
 	sourceHash := ""
@@ -205,10 +276,17 @@ func (s *Scheduler) recordSkip(job storepkg.AutomationJob, scheduled time.Time, 
 		}
 	}
 	message := reason
-	_ = s.Service.Store.SaveAutomationRun(storepkg.AutomationRun{ID: "run-" + randomID(), JobID: &job.ID,
+	if detail != "" {
+		message = detail
+	}
+	run, err := s.Service.Store.RecordAutomationSkip(storepkg.AutomationRun{ID: "run-" + randomID(), JobID: &job.ID,
 		RepositoryID: job.RepositoryID, ScriptPath: job.ScriptPath, Trigger: "scheduled", SourceHash: sourceHash,
 		BrowserSnapshotID: job.BrowserSnapshotID, ScheduledAt: &when, StartedAt: now, CompletedAt: &now,
 		Outcome: outcome, Reason: reason, Error: &message})
+	if err != nil {
+		slog.Warn("automation skip not recorded", "job_id", job.ID, "outcome", outcome, "error", err)
+	}
+	return run
 }
 
 func (s *Scheduler) activeWakeup(job storepkg.AutomationJob) bool {

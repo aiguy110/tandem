@@ -3,11 +3,13 @@ package daemon
 import (
 	"encoding/json"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/attention"
+	"github.com/aiguy110/tandem/internal/automation"
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/notifications"
@@ -254,6 +256,38 @@ func (a *attentionProducers) triggerProposal(p store.OrchTrigger) {
 	a.raise(attention.Item{ID: "trigger_proposal:" + p.ID, Kind: "trigger_proposal", Subject: subject,
 		SourceRef: p.ID, RaisedAt: p.CreatedAt, Title: "Trigger proposal: " + p.Name + " from " + name,
 		Message: p.Reason, Severity: "attention", Blocking: true})
+}
+
+// automationAttentionID is one scheduled-script job's attention item for one
+// alert kind.
+func automationAttentionID(kind, jobID string) string {
+	return "automation_job:" + kind + ":" + jobID
+}
+
+var automationAlertTitles = map[string]string{
+	automation.JobAlertBroken:     "Scheduled script paused",
+	automation.JobAlertDrifted:    "Scheduled script out of date",
+	automation.JobAlertSuppressed: "Scheduled script held by its wake session",
+}
+
+func (a *attentionProducers) automationAlert(alert automation.JobAlert, repo string) {
+	name := alert.Job.Name
+	if name == "" {
+		name = filepath.Base(alert.Job.ScriptPath)
+	}
+	details, _ := json.Marshal(map[string]string{"alert": alert.Kind, "jobId": alert.Job.ID, "repositoryId": alert.Job.RepositoryID})
+	a.raise(attention.Item{ID: automationAttentionID(alert.Kind, alert.Job.ID), Kind: "automation_job", Subject: "host:local",
+		SourceRef: alert.Job.ID, Title: automationAlertTitles[alert.Kind] + ": " + name + " (" + filepath.Base(repo) + ")",
+		Message: alert.Detail, Severity: "attention", Details: details})
+}
+
+func (a *attentionProducers) automationAlertsCleared(jobID string, kinds []string) {
+	for _, kind := range kinds {
+		id := automationAttentionID(kind, jobID)
+		if item, ok := a.Get(id); ok && item.ResolvedAt == 0 {
+			a.resolve(id, "resolved")
+		}
+	}
 }
 
 func (a *attentionProducers) proposalDecided(p orchestration.ProposalDecision) {

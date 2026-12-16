@@ -1,6 +1,7 @@
 package wsserver
 
 import (
+	"github.com/aiguy110/tandem/internal/automation"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -38,7 +39,7 @@ func setupMessagingWS(t *testing.T) (*messaging.Service, *websocket.Conn, *Handl
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler = New(Options{Token: "secret", Registry: backend, Automation: db, Messaging: svc})
+	handler = New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Messaging: svc})
 	t.Cleanup(handler.Close)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)

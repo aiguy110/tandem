@@ -661,10 +661,21 @@ export interface AutomationJob {
   concurrency: string;
   manifestHash: string;
   enabled: boolean;
+  // Who paused the job ('user' or 'scheduler'), when, and why.
+  pausedBy?: string;
+  pausedAt?: number;
+  pausedReason?: string;
   createdAt: number;
   // Unix ms of the next scheduled run; absent while paused.
   nextAt?: number;
   updatedAt: number;
+  health?: AutomationJobHealth;
+}
+
+// Whether a registered job can run as registered.
+export interface AutomationJobHealth {
+  state: 'ok' | 'paused' | 'broken' | 'missing' | 'invalid' | 'awaiting_approval' | 'drifted';
+  detail?: string;
 }
 
 export interface AutomationRun {
@@ -686,6 +697,9 @@ export interface AutomationRun {
   stderr: string;
   report?: unknown;
   error?: string;
+  // Consecutive identical skips this row stands for: startedAt is the first,
+  // completedAt the latest.
+  repeatCount?: number;
 }
 
 // Profile is a daemon-owned, auto-created, renamable bundle of launch settings.
@@ -980,7 +994,8 @@ export interface PaddlerCreateInput {
 }
 
 // Proactive orchestration (docs/orchestration.md, "Step 3 design"). Local host only.
-export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired' | 'collection_changed' | 'proposal_decided' | 'rate_limited';
+export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired' | 'collection_changed' | 'proposal_decided' | 'rate_limited'
+  | 'automation_job_broken' | 'automation_job_drifted' | 'automation_job_suppressed';
 
 export interface OrchMatch {
   kind: OrchEventKind;

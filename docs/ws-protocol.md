@@ -449,9 +449,13 @@ type IntentView = {
 
 Scheduled scripts are not part of this snapshot. `list_automation` returns them as
 `{t:'automation', corrId, jobs, runs}`. Each job carries `nextAt` (unix ms of the next
-cron occurrence, absent while paused) and its wake target `defaultAgentProfile` (an
-agent profile, or `paddler:<slug>`); `runs` holds the 100 most recent runs. The
-orchestration modal's Schedules tab lists both kinds.
+cron occurrence, absent while paused), its wake target `defaultAgentProfile` (an
+agent profile, `paddler:<slug>`, or `paddler:<host>/<slug>`), `pausedBy`/`pausedAt`/
+`pausedReason` (`user` or `scheduler`), and `health: {state, detail?}` with state `ok`,
+`paused`, `broken` (paused by the scheduler), `missing`, `invalid`,
+`awaiting_approval`, or `drifted`. `runs` holds each job's 10 most recent runs; a run
+with `repeatCount` > 1 stands for that many identical consecutive skips (`startedAt`
+first, `completedAt` latest). The orchestration modal's Schedules tab lists both kinds.
 
 Validation: a trigger `name` and a `notify` title are at most 80 characters, prompts at
 most 4,000. `prompt_session` needs a non-empty prompt, `run_script` an absolute repo.

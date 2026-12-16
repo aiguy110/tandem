@@ -13,6 +13,9 @@ const KIND_LABEL: Record<OrchEventKind, string> = {
   collection_changed: 'a collection document changes',
   proposal_decided: 'a proposal is approved or denied',
   rate_limited: 'a session hits a rate limit',
+  automation_job_broken: 'a scheduled script is paused because it keeps failing to load',
+  automation_job_drifted: 'a scheduled script\'s frontmatter drifts from its registration',
+  automation_job_suppressed: 'a wake session holds a scheduled script for hours',
 };
 
 // The scope a match applies to; an omitted scope defaults to 'own' for an

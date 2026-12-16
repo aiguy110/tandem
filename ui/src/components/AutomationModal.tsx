@@ -113,6 +113,28 @@ export function ScriptJobRows({ jobs }: { jobs: AutomationJob[] }) {
   return <>{jobs.map((job) => <ScriptJobRow key={job.id} job={job} runs={runsByJob.get(job.id) ?? []} />)}</>;
 }
 
+const HEALTH_LABEL: Record<NonNullable<AutomationJob['health']>['state'], string> = {
+  ok: 'enabled',
+  paused: 'paused',
+  broken: 'paused: script failing',
+  missing: 'script missing',
+  invalid: 'script invalid',
+  awaiting_approval: 'awaiting approval',
+  drifted: 'out of date',
+};
+
+function healthLabel(job: AutomationJob): string {
+  if (!job.health) return job.enabled ? 'enabled' : 'paused';
+  return HEALTH_LABEL[job.health.state] ?? job.health.state;
+}
+
+function healthClass(job: AutomationJob): string {
+  const state = job.health?.state ?? (job.enabled ? 'ok' : 'paused');
+  if (state === 'ok') return 'enabled';
+  if (state === 'paused') return 'paused';
+  return 'unhealthy';
+}
+
 function ScriptJobRow({ job, runs }: { job: AutomationJob; runs: AutomationRun[] }) {
   const setEnabled = useStore((s) => s.setAutomationEnabled);
   const [changing, setChanging] = useState(false);
@@ -136,10 +158,13 @@ function ScriptJobRow({ job, runs }: { job: AutomationJob; runs: AutomationRun[]
       <div className="automation-main">
         <div className="automation-title-line">
           <span className="primary">{job.name || job.scriptPath.split('/').pop()}</span>
-          <span className={`automation-state ${job.enabled ? 'enabled' : 'paused'}`}>{job.enabled ? 'enabled' : 'paused'}</span>
+          <span className={`automation-state ${healthClass(job)}`} title={job.health?.detail}>{healthLabel(job)}</span>
           <span className="orch-owner" title={job.repositoryId}>{repositoryName(job.repositoryId)}</span>
         </div>
         <div className="automation-path" title={job.scriptPath}>{job.scriptPath}</div>
+        {job.health && job.health.state !== 'ok' && job.health.detail && (
+          <div className="automation-health-detail" title={job.health.detail}>{job.health.detail}</div>
+        )}
         <div className="automation-details">
           <span title="@tandem schedule">{job.cron}{job.timezone ? ` (${job.timezone})` : ''}</span>
           {job.nextAt ? <span title={formatTime(job.nextAt)}>next {relativeMs(job.nextAt)}</span> : null}
@@ -154,6 +179,7 @@ function ScriptJobRow({ job, runs }: { job: AutomationJob; runs: AutomationRun[]
           {runs.slice(0, RECENT_RUNS).map((run) => <div className="automation-run" key={run.id}>
             <span className={`automation-outcome outcome-${run.outcome}`}>{run.outcome.replaceAll('_', ' ')}</span>
             <span title={formatTime(lastTimestamp(run))}>{relativeMs(lastTimestamp(run))}</span>
+            {(run.repeatCount ?? 1) > 1 && <span title={`first ${formatTime(run.startedAt)}`}>×{run.repeatCount} since {relativeMs(run.startedAt)}</span>}
             <span>{run.trigger}</span>
             {run.exitCode !== undefined && run.exitCode !== null && <span>exit {run.exitCode}</span>}
             {(run.error || run.reason) && <span className="automation-run-reason" title={run.error || run.reason}>{run.error || run.reason}</span>}

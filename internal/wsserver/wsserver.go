@@ -25,6 +25,7 @@ import (
 	"github.com/aiguy110/tandem/internal/artifacts"
 	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/attention"
+	"github.com/aiguy110/tandem/internal/automation"
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/cron"
 	"github.com/aiguy110/tandem/internal/eventlog"
@@ -211,6 +212,7 @@ type AutomationStore interface {
 	AutomationJobs(string) ([]store.AutomationJob, error)
 	AutomationRuns(string, int) ([]store.AutomationRun, error)
 	SetAutomationJobEnabled(string, bool) error
+	JobHealth(store.AutomationJob) automation.JobHealth
 }
 
 type HistoryLifecycle interface {
@@ -1495,6 +1497,8 @@ type automationJobView struct {
 	// NextAt (unix ms) is the next cron occurrence; 0 while paused or when the
 	// expression no longer parses.
 	NextAt int64 `json:"nextAt,omitempty"`
+	// Health says whether the job can run as registered.
+	Health automation.JobHealth `json:"health"`
 }
 
 // automationRunsPerJob is how many recent runs list_automation returns per job.
@@ -1524,7 +1528,7 @@ func (c *connection) sendAutomation(repositoryID string, corrID json.RawMessage)
 	now := time.Now()
 	views := make([]automationJobView, 0, len(jobs))
 	for _, job := range jobs {
-		view := automationJobView{AutomationJob: job}
+		view := automationJobView{AutomationJob: job, Health: c.server.opts.Automation.JobHealth(job)}
 		if job.Enabled {
 			next, err := cron.Next(job.Cron, job.Timezone, now)
 			if err != nil {

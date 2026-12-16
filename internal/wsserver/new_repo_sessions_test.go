@@ -2,6 +2,7 @@ package wsserver
 
 import (
 	"context"
+	"github.com/aiguy110/tandem/internal/automation"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -59,7 +60,7 @@ func setupNewRepoSessionWS(t *testing.T) (*newRepoSessionBackend, *testAdapter, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := New(Options{PromptRequests: db, Token: "secret", Registry: rb, Automation: db, Messaging: svc})
+	handler := New(Options{PromptRequests: db, Token: "secret", Registry: rb, Automation: &automation.Service{Store: db}, Messaging: svc})
 	t.Cleanup(handler.Close)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)

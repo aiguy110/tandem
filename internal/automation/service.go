@@ -46,6 +46,10 @@ type Service struct {
 	// delivered through it to that paddler's inbox instead of spawning a
 	// profile session.
 	Reported func(context.Context, ScriptReport) error
+	// Alerted receives job alerts (broken, drifted, suppressed); AlertsCleared
+	// says the given alert kinds no longer apply to a job.
+	Alerted       func(JobAlert)
+	AlertsCleared func(jobID string, kinds []string)
 
 	// activeRuns maps a run ID to the paddler its manifest wakes, if any.
 	activeRuns sync.Map
@@ -591,8 +595,6 @@ func (s *Service) registerJob(repo repository, script Script) (storepkg.Automati
 	if _, err := cron.Next(script.Manifest.Schedule.Cron, script.Manifest.Schedule.Timezone, s.now()); err != nil {
 		return storepkg.AutomationJob{}, err
 	}
-	manifestJSON := MarshalRegisteredSpec(script.Manifest)
-	manifestSum := sha256.Sum256(manifestJSON)
 	jobID := "job-" + randomID()
 	createdAt := int64(0)
 	if jobs, err := s.Store.AutomationJobs(repo.ID); err == nil {
@@ -605,7 +607,7 @@ func (s *Service) registerJob(repo repository, script Script) (storepkg.Automati
 	}
 	job := storepkg.AutomationJob{ID: jobID, RepositoryID: repo.ID, ScriptPath: script.Path,
 		Name: script.Manifest.Name, Cron: script.Manifest.Schedule.Cron, Timezone: script.Manifest.Schedule.Timezone,
-		Concurrency: script.Manifest.Schedule.Concurrency, ManifestHash: hex.EncodeToString(manifestSum[:]), Enabled: true, CreatedAt: createdAt}
+		Concurrency: script.Manifest.Schedule.Concurrency, ManifestHash: registeredSpecHash(script.Manifest), Enabled: true, CreatedAt: createdAt}
 	if job.Concurrency == "" {
 		job.Concurrency = "skip"
 	}
@@ -622,6 +624,7 @@ func (s *Service) registerJob(repo repository, script Script) (storepkg.Automati
 	if err := s.Store.UpsertAutomationJob(job); err != nil {
 		return storepkg.AutomationJob{}, err
 	}
+	s.clearAlerts(job.ID, JobAlertBroken, JobAlertDrifted)
 	return job, nil
 }
 

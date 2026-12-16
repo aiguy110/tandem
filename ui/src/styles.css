@@ -1602,6 +1602,8 @@ body.dock-resizing .app { transition: none; }
 .automation-state, .automation-outcome { padding: 1px 6px; border-radius: 999px; font-size: calc(10px * var(--ui-scale)); line-height: 1.5; text-transform: uppercase; letter-spacing: .04em; }
 .automation-state.enabled { background: var(--ok-soft); color: var(--ok); }
 .automation-state.paused { background: var(--surface-2); color: var(--text-faint); }
+.automation-state.unhealthy { background: var(--warn-soft); color: var(--warn); }
+.automation-health-detail { margin-top: 3px; overflow: hidden; color: var(--warn); font-size: var(--fs-xs); text-overflow: ellipsis; white-space: nowrap; }
 .automation-path { margin-top: 3px; overflow: hidden; color: var(--text-dim); font: var(--fs-xs) var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 .automation-details { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; color: var(--text-faint); font-size: var(--fs-xs); }
 .automation-details > span + span::before { content: '·'; margin-right: 12px; color: var(--border-strong); }

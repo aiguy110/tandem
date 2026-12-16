@@ -513,6 +513,9 @@ publishing the same event twice is a no-op.
 | `collection_changed` | `col:<paddler>:<collection>:<doc>:<revision>:<ms>:<op>` | `paddler`, `collection`, `docId`, `op` | collection name, document ID |
 | `proposal_decided` | `proposal:<proposalId>` | `proposal` (`paddler` or `trigger`), `proposalId`, `name`, `outcome` (`approved` or `denied`), `proposerSession`, `proposerPaddler` | paddler slug or trigger name, outcome |
 | `rate_limited` | `<session>:ratelimit:<limitId>` | session fields, plus `harness`, `resetAt` (RFC 3339 UTC, empty if unknown), `autoContinue` | session name, harness |
+| `automation_job_broken` | `<jobId>:<runId>` | `repo`, `script`, `jobId` | detail (paused after repeated script load failures) |
+| `automation_job_drifted` | `<jobId>:<frontmatter hash>` | same | detail |
+| `automation_job_suppressed` | `<jobId>:<runId>` | same | detail (skip count, since when) |
 | `attention_raised` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` | none |
 | `attention_resolved` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking`, `resolution` | none |
 

@@ -446,6 +446,15 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		return orch.PublishScriptReport(reportCtx, report)
 	}
+	automationService.Alerted = func(a automation.JobAlert) {
+		repo := filepath.Dir(a.Job.RepositoryID)
+		if orch := orchRef.Load(); orch != nil {
+			orch.PublishAutomationAlert(orchestration.AutomationAlert{Kind: "automation_job_" + a.Kind, Key: a.Key,
+				JobID: a.Job.ID, Repo: repo, Script: a.Job.ScriptPath, Detail: a.Detail})
+		}
+		attentionSources.automationAlert(a, repo)
+	}
+	automationService.AlertsCleared = attentionSources.automationAlertsCleared
 	automationScheduler := &automation.Scheduler{Service: automationService}
 	automationScheduler.Start(ctx)
 	var historyLifecycle *historyimport.Lifecycle
@@ -955,7 +964,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}, ResolveBrowserInstance: func(resolveCtx context.Context, sessionID, requestID string, granted bool, savedProfileID string, always bool) error {
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
-	}, History: historyLifecycle, Semantic: semanticIndex, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction,
+	}, History: historyLifecycle, Semantic: semanticIndex, HostMetrics: metricsService, Automation: automationService, Notifications: notificationCenter, NotificationAction: notificationAction,
 		Attention: attentionFeed, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
 			attentionService.UserPrompted(sessionID)
 			messagingService.UserPrompted(sessionID)

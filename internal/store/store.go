@@ -251,7 +251,10 @@ CREATE TABLE IF NOT EXISTS automation_jobs (
         manifestHash        TEXT NOT NULL DEFAULT '',
         enabled             INTEGER NOT NULL DEFAULT 1,
         createdAt           INTEGER NOT NULL,
-        updatedAt           INTEGER NOT NULL
+        updatedAt           INTEGER NOT NULL,
+        pausedBy            TEXT NOT NULL DEFAULT '',
+        pausedAt            INTEGER NOT NULL DEFAULT 0,
+        pausedReason        TEXT NOT NULL DEFAULT ''
       );
 CREATE TABLE IF NOT EXISTS automation_runs (
         id                TEXT PRIMARY KEY,
@@ -272,6 +275,7 @@ CREATE TABLE IF NOT EXISTS automation_runs (
         stderr            TEXT NOT NULL DEFAULT '',
         report            TEXT,
         error             TEXT,
+        repeatCount       INTEGER NOT NULL DEFAULT 1,
         FOREIGN KEY (jobId) REFERENCES automation_jobs(id) ON DELETE SET NULL
       );
 CREATE TABLE IF NOT EXISTS automation_wakeups (
@@ -729,6 +733,10 @@ DROP TRIGGER IF EXISTS history_entries_ad;
 DROP TRIGGER IF EXISTS history_entries_au;`, "history_entries unconditional FTS triggers"},
 		{"ALTER TABLE automation_jobs ADD COLUMN wakeSuppression TEXT NOT NULL DEFAULT 'until_closed'", "automation_jobs.wakeSuppression"},
 		{"CREATE INDEX IF NOT EXISTS automation_runs_job ON automation_runs(jobId, startedAt)", "automation_runs job index"},
+		{"ALTER TABLE automation_jobs ADD COLUMN pausedBy TEXT NOT NULL DEFAULT ''", "automation_jobs.pausedBy"},
+		{"ALTER TABLE automation_jobs ADD COLUMN pausedAt INTEGER NOT NULL DEFAULT 0", "automation_jobs.pausedAt"},
+		{"ALTER TABLE automation_jobs ADD COLUMN pausedReason TEXT NOT NULL DEFAULT ''", "automation_jobs.pausedReason"},
+		{"ALTER TABLE automation_runs ADD COLUMN repeatCount INTEGER NOT NULL DEFAULT 1", "automation_runs.repeatCount"},
 		// The identities-to-paddlers migration (paddler.go) missed scheduled
 		// jobs' wake targets, which then failed as unknown agent profiles.
 		{"UPDATE automation_jobs SET defaultAgentProfile = 'paddler:' || substr(defaultAgentProfile, 10) WHERE defaultAgentProfile LIKE 'identity:%'", "automation_jobs identity wake targets"},

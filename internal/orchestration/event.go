@@ -25,6 +25,12 @@ const (
 	KindRateLimited           = "rate_limited"
 	KindAttentionRaised       = "attention_raised"
 	KindAttentionResolved     = "attention_resolved"
+	// Scheduled-script job alerts: the job was paused because its script
+	// kept failing to load, its frontmatter drifted from the registered
+	// schedule, or a wake agent kept suppressing its runs.
+	KindAutomationJobBroken     = "automation_job_broken"
+	KindAutomationJobDrifted    = "automation_job_drifted"
+	KindAutomationJobSuppressed = "automation_job_suppressed"
 )
 
 // Inbox item kinds produced here (message_received items belong to
@@ -36,17 +42,20 @@ const (
 
 // kindFields lists the predicate fields each event kind carries.
 var kindFields = map[string][]string{
-	KindSessionIdle:           {"sessionId", "sessionName", "repo", "paddler"},
-	KindSessionRequiresAction: {"sessionId", "sessionName", "repo", "paddler", "title"},
-	KindTurnEnded:             {"sessionId", "sessionName", "repo", "paddler", "stopReason"},
-	KindMessageReceived:       {"to", "from", "messageKind", "threadId"},
-	KindScriptReported:        {"repo", "script", "outcome", "wake"},
-	KindTimerFired:            {"paddler", "timerId"},
-	KindCollectionChanged:     {"paddler", "collection", "docId", "op"},
-	KindProposalDecided:       {"proposal", "proposalId", "name", "outcome", "proposerSession", "proposerPaddler"},
-	KindRateLimited:           {"sessionId", "sessionName", "repo", "paddler", "harness", "resetAt", "autoContinue"},
-	KindAttentionRaised:       {"kind", "subject", "itemId", "sourceRef", "blocking"},
-	KindAttentionResolved:     {"kind", "subject", "itemId", "sourceRef", "blocking", "resolution"},
+	KindSessionIdle:             {"sessionId", "sessionName", "repo", "paddler"},
+	KindSessionRequiresAction:   {"sessionId", "sessionName", "repo", "paddler", "title"},
+	KindTurnEnded:               {"sessionId", "sessionName", "repo", "paddler", "stopReason"},
+	KindMessageReceived:         {"to", "from", "messageKind", "threadId"},
+	KindScriptReported:          {"repo", "script", "outcome", "wake"},
+	KindTimerFired:              {"paddler", "timerId"},
+	KindCollectionChanged:       {"paddler", "collection", "docId", "op"},
+	KindProposalDecided:         {"proposal", "proposalId", "name", "outcome", "proposerSession", "proposerPaddler"},
+	KindRateLimited:             {"sessionId", "sessionName", "repo", "paddler", "harness", "resetAt", "autoContinue"},
+	KindAttentionRaised:         {"kind", "subject", "itemId", "sourceRef", "blocking"},
+	KindAttentionResolved:       {"kind", "subject", "itemId", "sourceRef", "blocking", "resolution"},
+	KindAutomationJobBroken:     {"repo", "script", "jobId"},
+	KindAutomationJobDrifted:    {"repo", "script", "jobId"},
+	KindAutomationJobSuppressed: {"repo", "script", "jobId"},
 }
 
 // Event is one bus event. Fields are matched exactly by predicates, Text by
@@ -117,6 +126,12 @@ func (e Event) summary(owner string) string {
 		if at := f["resetAt"]; at != "" {
 			out += ", resets " + at
 		}
+	case KindAutomationJobBroken, KindAutomationJobDrifted, KindAutomationJobSuppressed:
+		out = "scheduled script " + f["script"]
+		if repo := f["repo"]; repo != "" {
+			out += " in " + filepath.Base(repo)
+		}
+		out += ": " + strings.TrimPrefix(e.Kind, "automation_job_") + ": " + oneLine(e.Text)
 	case KindAttentionRaised, KindAttentionResolved:
 		out = e.Kind + ": " + f["kind"] + " for " + f["subject"]
 		if f["resolution"] != "" {

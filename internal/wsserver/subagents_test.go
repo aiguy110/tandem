@@ -3,6 +3,7 @@ package wsserver
 import (
 	"encoding/json"
 	"errors"
+	"github.com/aiguy110/tandem/internal/automation"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ func TestFederatedSubagentParentIDIsNamespacedLikeItsID(t *testing.T) {
 			`{"id":"root","name":"root","adapter":"acp","status":"working","controlMode":"transcript"},` +
 			`{"id":"root-0-Task","name":"root-0-Task","adapter":"acp","status":"working","controlMode":"transcript","parentId":"root","subagent":{"externalId":"s/0-Task","state":"running","canPrompt":false}}]}`),
 	}}}
-	handler := New(Options{Token: "secret", Registry: backend, Automation: db, Federation: fed})
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Federation: fed})
 	t.Cleanup(handler.Close)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)

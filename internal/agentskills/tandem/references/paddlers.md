@@ -114,6 +114,7 @@ inside Tandem". For changes outside Tandem (Jira, GitHub, CI), see
 | `collection_changed` | `paddler`, `collection`, `docId`, `op` (`created`, `updated`, `deleted`) |
 | `proposal_decided` | `proposal` (`paddler`, `trigger`), `proposalId`, `name`, `outcome` (`approved`, `denied`), `proposerSession`, `proposerPaddler` |
 | `rate_limited` | `sessionId`, `sessionName`, `repo`, `paddler`, `harness`, `resetAt` (RFC 3339 UTC or empty), `autoContinue` (`true`, `false`) |
+| `automation_job_broken`, `automation_job_drifted`, `automation_job_suppressed` | `repo`, `script`, `jobId` |
 | `attention_raised` | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` (`true`, `false`) |
 | `attention_resolved` | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` (`true`, `false`), `resolution` |
 

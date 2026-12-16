@@ -38,7 +38,17 @@ goes to the wake target, so the paddler hears when its poller breaks.
 
 The schedule and wake target are copied when the job is registered. After
 editing them in the frontmatter, register again with `scripts_preapprove
-{path, registerSchedule: true}`; until then the old values apply.
+{path, registerSchedule: true}`; until then the old values apply, and the
+job shows as *out of date* and raises an `automation_job_drifted` alert.
+
+If the script or its repository cannot be loaded (deleted, renamed, or
+frontmatter that no longer validates) on 3 scheduled occurrences in a row, the
+scheduler pauses the job and raises `automation_job_broken`. If a wake session
+stays open and keeps suppressing runs for 6 hours, it raises
+`automation_job_suppressed`. Each alert is a bus event (fields `repo`,
+`script`, `jobId`) and an attention card. Repeated identical skips are kept as
+one run row with a count, and runs older than 30 days that woke nobody are
+pruned.
 
 ## Reporting
 

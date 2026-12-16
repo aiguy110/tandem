@@ -273,6 +273,24 @@ func (s *Service) PublishScriptReport(ctx context.Context, r ScriptReport) error
 	}
 }
 
+// AutomationAlert is a scheduled-script job alert.
+type AutomationAlert struct {
+	Kind   string // KindAutomationJob*
+	Key    string // identifies this occurrence; republishing it is a no-op
+	JobID  string
+	Repo   string
+	Script string
+	Detail string
+}
+
+// PublishAutomationAlert publishes an automation_job_* event.
+func (s *Service) PublishAutomationAlert(a AutomationAlert) {
+	ev := Event{Kind: a.Kind, ID: a.JobID + ":" + a.Key, At: s.now(),
+		Fields: map[string]string{"repo": a.Repo, "script": a.Script, "jobId": a.JobID},
+		Text:   a.Detail, Scope: Scope{Repo: a.Repo}}
+	s.enqueue(publication{build: func() (Event, bool) { return ev, true }})
+}
+
 func truncateBytes(s string, n int) string {
 	if len(s) <= n {
 		return s

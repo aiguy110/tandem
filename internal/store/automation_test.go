@@ -75,7 +75,7 @@ func TestAutomationJobLifecycle(t *testing.T) {
 	if got.CreatedAt != 100 || got.UpdatedAt != 200 || got.Cron != "0 * * * *" {
 		t.Fatalf("updated job=%#v", got)
 	}
-	if err := s.SetAutomationJobEnabled(job.ID, false); err != nil {
+	if err := s.SetAutomationJobEnabled(job.ID, false, "user", ""); err != nil {
 		t.Fatal(err)
 	}
 	jobs, err := s.AutomationJobs("repo-a")
@@ -107,7 +107,7 @@ func TestAutomationRunWakeupAndToolAudit(t *testing.T) {
 		ID: "run-1", JobID: ptr("job-1"), RepositoryID: "repo-a", ScriptPath: job.ScriptPath,
 		Trigger: "schedule", SourceHash: "source-1", BrowserSnapshotID: "snap-1", BrowserCloneID: "clone-1", ScheduledAt: &scheduled,
 		StartedAt: 20, CompletedAt: &completed, Outcome: "succeeded_wake_requested", Reason: "report", ExitCode: &exitCode,
-		Stdout: "found\n", Report: json.RawMessage(`{"wakeAgent":true,"agentProfile":"special","context":{"messageId":"m-1"}}`),
+		Stdout: "found\n", Report: json.RawMessage(`{"wakeAgent":true,"agentProfile":"special","context":{"messageId":"m-1"}}`), RepeatCount: 1,
 	}
 	if err := s.SaveAutomationRun(run); err != nil {
 		t.Fatal(err)
@@ -146,7 +146,7 @@ func TestAutomationRunWakeupAndToolAudit(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].ID != run.ID {
 		t.Fatalf("runs=%#v err=%v", runs, err)
 	}
-	active := AutomationRun{ID: "run-active", JobID: ptr(job.ID), RepositoryID: "repo-a", ScriptPath: job.ScriptPath, Trigger: "schedule", StartedAt: 40, Outcome: "running"}
+	active := AutomationRun{ID: "run-active", JobID: ptr(job.ID), RepositoryID: "repo-a", ScriptPath: job.ScriptPath, Trigger: "schedule", StartedAt: 40, Outcome: "running", RepeatCount: 1}
 	if err := s.SaveAutomationRun(active); err != nil {
 		t.Fatal(err)
 	}
@@ -192,5 +192,47 @@ func TestAutomationJobIdentityWakeMigrates(t *testing.T) {
 		if err != nil || job == nil || job.DefaultAgentProfile != want {
 			t.Fatalf("%s: job=%#v err=%v, want wake %q", id, job, err, want)
 		}
+	}
+}
+
+func TestAutomationSkipCoalescesAndPrunes(t *testing.T) {
+	s, _ := openTestStore(t)
+	job := AutomationJob{ID: "job-1", RepositoryID: "/repo/.git", ScriptPath: ".tandem/scripts/a.ts", Cron: "every 5m", Enabled: true, CreatedAt: 1}
+	if err := s.UpsertAutomationJob(job); err != nil {
+		t.Fatal(err)
+	}
+	skip := func(id string, at int64, reason string) AutomationRun {
+		msg := reason
+		run, err := s.RecordAutomationSkip(AutomationRun{ID: id, JobID: &job.ID, RepositoryID: job.RepositoryID, Trigger: "scheduled",
+			ScheduledAt: &at, StartedAt: at, CompletedAt: &at, Outcome: "skipped_agent_active", Reason: reason, Error: &msg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	skip("run-1", 100, "open")
+	if run := skip("run-2", 200, "open"); run.ID != "run-1" || run.RepeatCount != 2 || run.StartedAt != 100 || *run.CompletedAt != 200 {
+		t.Fatalf("coalesced run=%+v", run)
+	}
+	if run := skip("run-3", 300, "other"); run.ID != "run-3" || run.RepeatCount != 1 {
+		t.Fatalf("a different skip must start a new row: %+v", run)
+	}
+	if run := skip("run-4", 400, "open"); run.ID != "run-4" {
+		t.Fatalf("only the newest row absorbs a repeat: %+v", run)
+	}
+	runs, err := s.AutomationRuns(job.ID, 0)
+	if err != nil || len(runs) != 3 {
+		t.Fatalf("runs=%+v err=%v", runs, err)
+	}
+	// run-1 woke an agent, so pruning keeps it.
+	if err := s.SaveAutomationWakeup(AutomationWakeup{RunID: "run-1", JobID: &job.ID, Reason: "report", Status: "working", CreatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := s.PruneAutomationRuns(350)
+	if err != nil || removed != 1 {
+		t.Fatalf("removed=%d err=%v, want run-3 only", removed, err)
+	}
+	if run, _ := s.AutomationRun("run-3"); run != nil {
+		t.Fatalf("run-3 survived pruning: %+v", run)
 	}
 }

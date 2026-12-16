@@ -37,8 +37,14 @@ type AutomationJob struct {
 	Concurrency         string `json:"concurrency"`
 	ManifestHash        string `json:"manifestHash"`
 	Enabled             bool   `json:"enabled"`
-	CreatedAt           int64  `json:"createdAt"`
-	UpdatedAt           int64  `json:"updatedAt"`
+	// PausedBy is who disabled the job: "user", "scheduler" (it kept failing
+	// to load its script), or "" while enabled. PausedAt (unix ms) and
+	// PausedReason describe that pause.
+	PausedBy     string `json:"pausedBy,omitempty"`
+	PausedAt     int64  `json:"pausedAt,omitempty"`
+	PausedReason string `json:"pausedReason,omitempty"`
+	CreatedAt    int64  `json:"createdAt"`
+	UpdatedAt    int64  `json:"updatedAt"`
 }
 
 // AutomationRun records both executions and non-executing scheduled
@@ -64,6 +70,9 @@ type AutomationRun struct {
 	Stderr            string          `json:"stderr"`
 	Report            json.RawMessage `json:"report,omitempty"`
 	Error             *string         `json:"error,omitempty"`
+	// RepeatCount is how many consecutive identical skipped occurrences this
+	// row stands for: StartedAt is the first, CompletedAt the latest.
+	RepeatCount int `json:"repeatCount"`
 }
 
 // AutomationWakeup links a run to the agent selected by report() (or the
@@ -173,14 +182,16 @@ func (s *Store) UpsertAutomationJob(job AutomationJob) error {
 		job.WakeSuppression = "until_closed"
 	}
 	_, err := s.db.Exec(`INSERT INTO automation_jobs
-(id, repositoryId, scriptPath, name, cron, timezone, browserSnapshotId, defaultAgentProfile, wakePrompt, wakeSuppression, concurrency, manifestHash, enabled, createdAt, updatedAt)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+(id, repositoryId, scriptPath, name, cron, timezone, browserSnapshotId, defaultAgentProfile, wakePrompt, wakeSuppression, concurrency, manifestHash, enabled, pausedBy, pausedAt, pausedReason, createdAt, updatedAt)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET repositoryId=excluded.repositoryId, scriptPath=excluded.scriptPath,
 name=excluded.name, cron=excluded.cron, timezone=excluded.timezone, browserSnapshotId=excluded.browserSnapshotId,
 defaultAgentProfile=excluded.defaultAgentProfile, wakePrompt=excluded.wakePrompt, wakeSuppression=excluded.wakeSuppression, concurrency=excluded.concurrency,
-manifestHash=excluded.manifestHash, enabled=excluded.enabled, updatedAt=excluded.updatedAt`,
+manifestHash=excluded.manifestHash, enabled=excluded.enabled, pausedBy=excluded.pausedBy, pausedAt=excluded.pausedAt,
+pausedReason=excluded.pausedReason, updatedAt=excluded.updatedAt`,
 		job.ID, job.RepositoryID, job.ScriptPath, job.Name, job.Cron, job.Timezone, job.BrowserSnapshotID,
-		job.DefaultAgentProfile, job.WakePrompt, job.WakeSuppression, job.Concurrency, job.ManifestHash, boolToInt(job.Enabled), job.CreatedAt, job.UpdatedAt)
+		job.DefaultAgentProfile, job.WakePrompt, job.WakeSuppression, job.Concurrency, job.ManifestHash, boolToInt(job.Enabled),
+		job.PausedBy, job.PausedAt, job.PausedReason, job.CreatedAt, job.UpdatedAt)
 	return err
 }
 
@@ -212,8 +223,16 @@ func (s *Store) AutomationJobs(repositoryID string) ([]AutomationJob, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) SetAutomationJobEnabled(id string, enabled bool) error {
-	_, err := s.db.Exec("UPDATE automation_jobs SET enabled=?, updatedAt=? WHERE id=?", boolToInt(enabled), s.now().UnixMilli(), id)
+// SetAutomationJobEnabled resumes a job or pauses it, recording who paused it
+// and why. Resuming clears the pause record.
+func (s *Store) SetAutomationJobEnabled(id string, enabled bool, pausedBy, reason string) error {
+	now := s.now().UnixMilli()
+	pausedAt := now
+	if enabled {
+		pausedBy, reason, pausedAt = "", "", 0
+	}
+	_, err := s.db.Exec("UPDATE automation_jobs SET enabled=?, pausedBy=?, pausedAt=?, pausedReason=?, updatedAt=? WHERE id=?",
+		boolToInt(enabled), pausedBy, pausedAt, reason, now, id)
 	return err
 }
 
@@ -223,14 +242,14 @@ func (s *Store) DeleteAutomationJob(id string) error {
 }
 
 const automationJobSelect = `SELECT id, repositoryId, scriptPath, name, cron, timezone, browserSnapshotId,
-defaultAgentProfile, wakePrompt, wakeSuppression, concurrency, manifestHash, enabled, createdAt, updatedAt FROM automation_jobs`
+defaultAgentProfile, wakePrompt, wakeSuppression, concurrency, manifestHash, enabled, pausedBy, pausedAt, pausedReason, createdAt, updatedAt FROM automation_jobs`
 
 func scanAutomationJob(row scanner) (*AutomationJob, error) {
 	var job AutomationJob
 	var enabled int
 	if err := row.Scan(&job.ID, &job.RepositoryID, &job.ScriptPath, &job.Name, &job.Cron, &job.Timezone,
 		&job.BrowserSnapshotID, &job.DefaultAgentProfile, &job.WakePrompt, &job.WakeSuppression, &job.Concurrency, &job.ManifestHash,
-		&enabled, &job.CreatedAt, &job.UpdatedAt); err != nil {
+		&enabled, &job.PausedBy, &job.PausedAt, &job.PausedReason, &job.CreatedAt, &job.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -246,17 +265,59 @@ func (s *Store) SaveAutomationRun(run AutomationRun) error {
 	if err != nil {
 		return err
 	}
+	if run.RepeatCount < 1 {
+		run.RepeatCount = 1
+	}
 	_, err = s.db.Exec(`INSERT INTO automation_runs
-(id, jobId, repositoryId, scriptPath, trigger, sourceHash, browserSnapshotId, browserCloneId, scheduledAt, startedAt, completedAt, outcome, reason, exitCode, stdout, stderr, report, error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+(id, jobId, repositoryId, scriptPath, trigger, sourceHash, browserSnapshotId, browserCloneId, scheduledAt, startedAt, completedAt, outcome, reason, exitCode, stdout, stderr, report, error, repeatCount)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET jobId=excluded.jobId, repositoryId=excluded.repositoryId, scriptPath=excluded.scriptPath,
 trigger=excluded.trigger, sourceHash=excluded.sourceHash, browserSnapshotId=excluded.browserSnapshotId, browserCloneId=excluded.browserCloneId,
 scheduledAt=excluded.scheduledAt, startedAt=excluded.startedAt, completedAt=excluded.completedAt,
 outcome=excluded.outcome, reason=excluded.reason, exitCode=excluded.exitCode, stdout=excluded.stdout, stderr=excluded.stderr,
-report=excluded.report, error=excluded.error`,
+report=excluded.report, error=excluded.error, repeatCount=excluded.repeatCount`,
 		run.ID, run.JobID, run.RepositoryID, run.ScriptPath, run.Trigger, run.SourceHash, run.BrowserSnapshotID,
-		run.BrowserCloneID, run.ScheduledAt, run.StartedAt, run.CompletedAt, run.Outcome, run.Reason, run.ExitCode, run.Stdout, run.Stderr, report, run.Error)
+		run.BrowserCloneID, run.ScheduledAt, run.StartedAt, run.CompletedAt, run.Outcome, run.Reason, run.ExitCode, run.Stdout, run.Stderr, report, run.Error, run.RepeatCount)
 	return err
+}
+
+// RecordAutomationSkip saves a scheduled occurrence that did not execute.
+// When the job's newest run is the same skip (outcome, reason, error, and
+// script source), that row absorbs the occurrence instead: its RepeatCount
+// grows and CompletedAt/ScheduledAt move to this occurrence. It returns the
+// row as stored. Only the scheduler writes a job's skips, one tick at a time.
+func (s *Store) RecordAutomationSkip(run AutomationRun) (AutomationRun, error) {
+	if run.JobID != nil {
+		prev, err := scanAutomationRun(s.db.QueryRow(automationRunSelect+" WHERE jobId=? ORDER BY startedAt DESC, id DESC LIMIT 1", *run.JobID))
+		if err != nil {
+			return AutomationRun{}, err
+		}
+		if prev != nil && prev.CompletedAt != nil && prev.ExitCode == nil && prev.Trigger == run.Trigger &&
+			prev.Outcome == run.Outcome && prev.Reason == run.Reason && prev.SourceHash == run.SourceHash &&
+			(prev.Error == nil) == (run.Error == nil) && (prev.Error == nil || *prev.Error == *run.Error) {
+			if _, err := s.db.Exec("UPDATE automation_runs SET repeatCount=repeatCount+1, completedAt=?, scheduledAt=? WHERE id=?",
+				run.CompletedAt, run.ScheduledAt, prev.ID); err != nil {
+				return AutomationRun{}, err
+			}
+			prev.RepeatCount++
+			prev.CompletedAt, prev.ScheduledAt = run.CompletedAt, run.ScheduledAt
+			return *prev, nil
+		}
+	}
+	run.RepeatCount = 1
+	return run, s.SaveAutomationRun(run)
+}
+
+// PruneAutomationRuns deletes finished runs that completed before the cutoff
+// (unix ms), keeping runs that woke an agent: wake suppression and the
+// wakeup history read them. Tool calls go with their run.
+func (s *Store) PruneAutomationRuns(before int64) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM automation_runs WHERE completedAt IS NOT NULL AND completedAt < ?
+AND id NOT IN (SELECT runId FROM automation_wakeups)`, before)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func (s *Store) AutomationRun(id string) (*AutomationRun, error) {
@@ -301,7 +362,7 @@ func (s *Store) AutomationRuns(jobID string, limit int) ([]AutomationRun, error)
 }
 
 const automationRunSelect = `SELECT id, jobId, repositoryId, scriptPath, trigger, sourceHash, browserSnapshotId,
-browserCloneId, scheduledAt, startedAt, completedAt, outcome, reason, exitCode, stdout, stderr, report, error FROM automation_runs`
+browserCloneId, scheduledAt, startedAt, completedAt, outcome, reason, exitCode, stdout, stderr, report, error, repeatCount FROM automation_runs`
 
 func scanAutomationRun(row scanner) (*AutomationRun, error) {
 	var run AutomationRun
@@ -309,7 +370,7 @@ func scanAutomationRun(row scanner) (*AutomationRun, error) {
 	var scheduledAt, completedAt, exitCode sql.NullInt64
 	if err := row.Scan(&run.ID, &jobID, &run.RepositoryID, &run.ScriptPath, &run.Trigger, &run.SourceHash,
 		&run.BrowserSnapshotID, &run.BrowserCloneID, &scheduledAt, &run.StartedAt, &completedAt, &run.Outcome, &run.Reason, &exitCode,
-		&run.Stdout, &run.Stderr, &report, &runError); err != nil {
+		&run.Stdout, &run.Stderr, &report, &runError, &run.RepeatCount); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}

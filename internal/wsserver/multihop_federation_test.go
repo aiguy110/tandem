@@ -3,6 +3,7 @@ package wsserver
 import (
 	"context"
 	"encoding/json"
+	"github.com/aiguy110/tandem/internal/automation"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -92,7 +93,7 @@ func TestFederationRoutesDescendantHostCommandsAndEvents(t *testing.T) {
 			Snapshot: json.RawMessage(`{"t":"agents","agents":[{"id":"leaf-agent","name":"Leaf agent","adapter":"acp","status":"idle","controlMode":"transcript"}]}`),
 		},
 	}}
-	handler := New(Options{Token: "secret", Registry: backend, Automation: db, Federation: fed})
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Federation: fed})
 	t.Cleanup(handler.Close)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -157,7 +158,7 @@ func TestFederationListDirsIsAsyncAndRelaysRefresh(t *testing.T) {
 		hosts:    []federation.Host{{ID: hostID, NodeID: hostID, Name: "child", Status: "connected", Depth: 1, Route: []string{hostID}}},
 		dirsGate: make(chan struct{}),
 	}
-	handler := New(Options{Token: "secret", Registry: backend, Automation: db, Federation: fed})
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Federation: fed})
 	t.Cleanup(handler.Close)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)

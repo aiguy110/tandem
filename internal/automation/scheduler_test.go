@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -77,5 +78,60 @@ func TestSchedulerWakeSuppressionWhileActiveAllowsIdleAgent(t *testing.T) {
 	}
 	if (&Scheduler{Service: service}).activeWakeup(job) {
 		t.Fatal("while_active must not suppress an idle wake agent")
+	}
+}
+
+func TestSchedulerPausesJobWhoseScriptKeepsFailingToLoad(t *testing.T) {
+	service, repo := testAutomationService(t)
+	var alerts []JobAlert
+	var cleared []string
+	service.Alerted = func(a JobAlert) { alerts = append(alerts, a) }
+	service.AlertsCleared = func(_ string, kinds []string) { cleared = append(cleared, kinds...) }
+	job := storepkg.AutomationJob{ID: "job-1", RepositoryID: repo.ID, ScriptPath: ".tandem/scripts/gone.ts", Cron: "every 5m", Enabled: true}
+	if err := service.Store.UpsertAutomationJob(job); err != nil {
+		t.Fatal(err)
+	}
+	if got := service.JobHealth(job).State; got != JobStateMissing {
+		t.Fatalf("health=%q, want missing", got)
+	}
+	scheduler := &Scheduler{Service: service}
+	start := time.Date(2026, time.August, 2, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < brokenAfter; i++ {
+		if err := scheduler.runJob(context.Background(), job, start.Add(time.Duration(i)*5*time.Minute)); err == nil {
+			t.Fatal("runJob of a missing script succeeded")
+		}
+		if i < brokenAfter-1 && len(alerts) != 0 {
+			t.Fatalf("alerted after %d failures: %+v", i+1, alerts)
+		}
+	}
+	runs, err := service.Store.AutomationRuns(job.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].RepeatCount != brokenAfter || runs[0].Reason != "script_unavailable" {
+		t.Fatalf("runs=%+v, want one coalesced script_unavailable row", runs)
+	}
+	stored, err := service.Store.AutomationJob(job.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("job=%+v err=%v", stored, err)
+	}
+	if stored.Enabled || stored.PausedBy != PausedByScheduler || stored.PausedAt == 0 || stored.PausedReason == "" {
+		t.Fatalf("job=%+v, want paused by the scheduler", stored)
+	}
+	if len(alerts) != 1 || alerts[0].Kind != JobAlertBroken {
+		t.Fatalf("alerts=%+v, want one broken alert", alerts)
+	}
+	if got := service.JobHealth(*stored).State; got != JobStateBroken {
+		t.Fatalf("health=%q, want broken", got)
+	}
+	if err := service.SetAutomationJobEnabled(job.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ = service.Store.AutomationJob(job.ID)
+	if !stored.Enabled || stored.PausedBy != "" || stored.PausedReason != "" {
+		t.Fatalf("resumed job=%+v", stored)
+	}
+	if len(cleared) != 1 || cleared[0] != JobAlertBroken {
+		t.Fatalf("cleared=%v, want the broken alert", cleared)
 	}
 }
