@@ -220,6 +220,34 @@ func TestRequestAttentionListedAndPostsSessionCard(t *testing.T) {
 	}
 }
 
+func TestRequestAttentionWithQuestionsReturnsOutcomeText(t *testing.T) {
+	var got attention.Request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_ = json.NewEncoder(w).Encode(attention.Outcome{NotificationID: "attention:api-58", Status: "unanswered", Text: attention.UnansweredText})
+	}))
+	defer server.Close()
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_attention","arguments":{"title":"Pick","questions":[{"prompt":"Which?","options":["a","b"],"multiple":true},{"prompt":"Why?","type":"text"}]}}}` + "\n")
+	var out strings.Builder
+	if err := Run(context.Background(), in, &out, Config{ControlURL: server.URL, Token: "secret", SessionID: "api-58"}); err != nil {
+		t.Fatal(err)
+	}
+	var resp struct {
+		Result struct {
+			Content []struct{ Text string } `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Result.Content) != 1 || resp.Result.Content[0].Text != attention.UnansweredText {
+		t.Fatalf("result = %s", out.String())
+	}
+	if len(got.Questions) != 2 || got.Questions[0].Prompt != "Which?" || !got.Questions[0].Multiple || len(got.Questions[0].Options) != 2 || got.Questions[1].Type != "text" {
+		t.Fatalf("daemon got %+v", got)
+	}
+}
+
 func TestAttentionListTool(t *testing.T) {
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != attention.ListPath || r.Header.Get("Authorization") != "Bearer tok" {

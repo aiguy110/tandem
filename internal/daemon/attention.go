@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/attention"
@@ -27,6 +28,23 @@ const (
 	attentionSecret     = "secret_request"
 	attentionInstance   = "browser_instance_request"
 )
+
+// codexAttentionWait stays under Codex's default 60s MCP tool timeout
+// (tool_timeout_sec), past which Codex abandons the call itself.
+const codexAttentionWait = 50 * time.Second
+
+// attentionAnswerWait picks how long a request_attention call with questions
+// blocks: below the harness's own MCP tool-call timeout, so the agent gets
+// attention.UnansweredText rather than a timeout error. omp allows 10 minutes;
+// other harnesses get attention.DefaultAnswerWait.
+func attentionAnswerWait(get func(string) *session.Session) func(string) time.Duration {
+	return func(sessionID string) time.Duration {
+		if s := get(sessionID); s != nil && strings.EqualFold(strings.TrimSpace(s.Spec.Agent), "codex") {
+			return codexAttentionWait
+		}
+		return attention.DefaultAnswerWait
+	}
+}
 
 type attentionProducers struct {
 	*attention.Feed

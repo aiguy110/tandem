@@ -112,13 +112,16 @@ type Options struct {
 	DismissTakeover func(sessionID, reqID string) error
 	History         HistoryLifecycle
 	// Semantic is nil when semantic history search is disabled.
-	Semantic                 SemanticIndex
-	HostMetrics              HostMetrics
-	Automation               AutomationStore
-	Notifications            *notifications.Center
-	Attention                *attention.Feed
-	OnSessionRead            func(sessionID string, seq int64)
-	NotificationAction       func(context.Context, string, string) (string, error)
+	Semantic           SemanticIndex
+	HostMetrics        HostMetrics
+	Automation         AutomationStore
+	Notifications      *notifications.Center
+	Attention          *attention.Feed
+	OnSessionRead      func(sessionID string, seq int64)
+	NotificationAction func(context.Context, string, string) (string, error)
+	// AnswerAttention submits the user's answers to a request_attention
+	// card's questions.
+	AnswerAttention          func(context.Context, string, []attention.Answer) error
 	AgentDistributions       func(context.Context) ([]runtimeinstall.AdapterStatus, error)
 	InstallAgentDistribution func(context.Context, string, string) error
 	// ACPForkRebaseProfile reports the agent profile spawned to rebase a
@@ -596,7 +599,9 @@ type clientMessage struct {
 	Path           string `json:"path"`
 	PositionMs     int64  `json:"positionMs"`
 	NotificationID string `json:"notificationId"`
-	HostID         string `json:"hostId"`
+	// attention_answer: the user's answers to a request_attention form.
+	Answers []attention.Answer `json:"answers,omitempty"`
+	HostID  string             `json:"hostId"`
 	// FederationOrigin is set only by this daemon's own federation bridge on
 	// a command it relays; see federation.OriginField.
 	FederationOrigin string `json:"federationOrigin,omitempty"`
@@ -2178,6 +2183,23 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		if err := c.server.opts.InstallAgentDistribution(context.Background(), m.Agent, m.Version); err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.commandAck(m, "")
+	case "attention_answer":
+		// The card's own daemon holds the blocked call or the session the
+		// answers go to.
+		if hostID, localID, ok := SplitRemoteSessionID(m.NotificationID); ok {
+			m.HostID, m.NotificationID = hostID, localID
+			c.forwardFederation(m)
+			return
+		}
+		if c.server.opts.AnswerAttention == nil {
+			c.commandError(m, errors.New("attention answers are unavailable"))
+			return
+		}
+		if err := c.server.opts.AnswerAttention(context.Background(), m.NotificationID, m.Answers); err != nil {
 			c.commandError(m, err)
 			return
 		}

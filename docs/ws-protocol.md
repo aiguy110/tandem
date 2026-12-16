@@ -487,9 +487,12 @@ characters, and messages are at most two sentences and 200 characters.
 An agent's `request_attention` call (see [agent messaging](agent-messaging.md#asking-the-human-for-attention-request_attention))
 posts `attention:<sessionId>`, or `attention:<sessionId>:<key>` when the call names a
 key (up to 5 cards per session), with buttons `ui:focus-session:<sessionId>` and
-`dismiss`. Dismiss clears that card; the user's next prompt to that session, or closing
-it, clears all of the session's cards. Cards are saved and shown again after a daemon
-restart.
+`dismiss`. Dismiss clears that card; the user's next prompt to that session clears its
+cards without questions, and closing it clears all of them. Cards are saved and shown
+again after a daemon restart. A card whose item carries `details.questions` is answered
+with `{t:'attention_answer', notificationId, answers: [{id, choices?, text?}]}` (operate
+level, acked; a host-namespaced id is routed to its host); see
+[questions](agent-messaging.md#questions).
 
 A message an agent sends to the owner's user endpoint posts `usermsg:<host>/<agent>`, one
 card per sending agent, with `ui:focus-session:<sessionId>` (or

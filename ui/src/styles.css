@@ -1107,6 +1107,13 @@ body.dock-resizing .app { transition: none; }
 .attention-request-body { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .attention-request-body > :first-child { margin-top: 2px; }
 .attention-request-body > :last-child { margin-bottom: 0; }
+.attention-form { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.attention-question { display: flex; flex-direction: column; gap: 3px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.attention-question legend { padding: 0; margin-bottom: 3px; font-size: var(--fs-sm); font-weight: 600; overflow-wrap: anywhere; }
+.attention-option { display: flex; align-items: baseline; gap: 6px; font-size: var(--fs-sm); cursor: pointer; overflow-wrap: anywhere; }
+.attention-question textarea { width: 100%; resize: vertical; font: inherit; font-size: var(--fs-sm); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 5px 7px; }
+.attention-form-error { color: var(--err); font-size: var(--fs-xs); }
+.attention-form-actions { display: flex; justify-content: flex-end; }
 .attention-panel-note { padding-top: 6px; border-top: 1px dashed var(--warn); color: var(--muted); font-size: var(--fs-xs); font-style: italic; }
 .annotation-row { display: flex; align-items: flex-start; gap: 8px; }
 .annotation-row.editing { flex-direction: column; align-items: stretch; gap: 5px; }
