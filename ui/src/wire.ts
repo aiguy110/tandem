@@ -294,6 +294,21 @@ export interface AttentionItem {
   details?: unknown;
 }
 
+// A request_attention card's form, saved in its details.questions.
+export interface AttentionQuestion {
+  id: string;
+  type: 'choice' | 'text';
+  prompt: string;
+  options?: string[];
+  multiple?: boolean;
+}
+
+export interface AttentionAnswer {
+  id: string;
+  choices?: string[];
+  text?: string;
+}
+
 export interface RepoInfo {
   path: string;
   name: string;
@@ -1126,6 +1141,7 @@ export type ClientMsg =
   | { t: 'spawn_agent'; spec: SpawnSpec; corrId?: string }
   | { t: 'list_attention'; corrId?: string }
   | { t: 'system_notification_action'; notificationId: string; action: string; corrId?: string }
+  | { t: 'attention_answer'; notificationId: string; answers: AttentionAnswer[]; corrId?: string }
   | { t: 'list_agent_distributions'; hostId?: string; corrId?: string }
   | { t: 'install_agent_distribution'; agent: string; version: string; hostId?: string; corrId?: string }
   // Agent profile (ID or name; '' clears it) spawned to rebase a tracked ACP fork.

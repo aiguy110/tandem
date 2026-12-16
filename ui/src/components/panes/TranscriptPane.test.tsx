@@ -1678,6 +1678,44 @@ describe('TranscriptPane annotations', () => {
     expect(view.queryByText('OK to add Kit actions?')).toBeNull();
   });
 
+  it("submits an attention request's questions as answers", async () => {
+    const answerAttention = vi.fn().mockResolvedValue({ error: 'session gone' });
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': agent() },
+      order: ['session-1'],
+      focusedId: 'session-1',
+      answerAttention,
+      attentionItems: [
+        { id: 'attention:session-1:deploy', kind: 'request_attention', subject: 'session-1', title: 'Deploy?', severity: 'attention', blocking: true, raisedAt: 1, details: { actions: [], questions: [
+          { id: 'env', type: 'choice', prompt: 'Which environment?', options: ['staging', 'prod'] },
+          { id: 'regions', type: 'choice', prompt: 'Regions', options: ['us', 'eu'], multiple: true },
+          { id: 'note', type: 'text', prompt: 'Anything else?' },
+        ] } },
+      ],
+    }, true);
+
+    const view = render(<TranscriptPane />);
+    // The collapsed state is remembered per session across tests.
+    const header = view.getByRole('button', { name: 'Attention requested' });
+    if (header.getAttribute('aria-expanded') !== 'true') fireEvent.click(header);
+    expect(view.container.querySelector('.attention-panel-note')).toBeNull();
+    fireEvent.click(view.getByLabelText('staging'));
+    fireEvent.click(view.getByLabelText('prod'));
+    fireEvent.click(view.getByLabelText('eu'));
+    fireEvent.click(view.getByLabelText('us'));
+    fireEvent.change(view.getByLabelText('Anything else?'), { target: { value: 'soon' } });
+    fireEvent.click(view.getByRole('button', { name: 'Submit' }));
+
+    expect(answerAttention).toHaveBeenCalledWith('attention:session-1:deploy', [
+      { id: 'env', choices: ['prod'] },
+      { id: 'regions', choices: ['eu', 'us'] },
+      { id: 'note', text: 'soon' },
+    ]);
+    expect((await view.findByRole('alert')).textContent).toBe('session gone');
+    expect((view.getByRole('button', { name: 'Submit' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('offers the comment action when native selection emits selectionchange', async () => {
     vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }));
     vi.stubGlobal('PointerEvent', MouseEvent);

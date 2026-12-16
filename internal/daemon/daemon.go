@@ -709,7 +709,17 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	agents.OnSessionStarted(func(s *session.Session) { attentionSources.watchSession(s, agents.ReadSeq) })
 	agents.OnSessionClosed(attentionSources.sessionClosed)
 	attentionService, err := attention.New(attention.Options{Token: token, Center: notificationCenter, Store: db, Feed: attentionFeed,
-		SessionExists: func(id string) bool { return agents.Get(id) != nil }})
+		SessionExists: func(id string) bool { return agents.Get(id) != nil },
+		AnswerWait:    attentionAnswerWait(agents.Get),
+		Deliver: func(_ context.Context, sessionID, text string) error {
+			s := agents.Get(sessionID)
+			if s == nil {
+				return errors.New("no such session")
+			}
+			// The prompt outlives the submit request that queued it.
+			_, err := s.EnqueuePrompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: text}})
+			return err
+		}})
 	if err != nil {
 		return err
 	}
@@ -956,7 +966,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
 	}, History: historyLifecycle, Semantic: semanticIndex, HostMetrics: metricsService, Automation: db, Notifications: notificationCenter, NotificationAction: notificationAction,
-		Attention: attentionFeed, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
+		Attention: attentionFeed, AnswerAttention: attentionService.Submit, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
 			attentionService.UserPrompted(sessionID)
 			messagingService.UserPrompted(sessionID)
 		}, AgentDistributions: agentUpdateService.Catalog, InstallAgentDistribution: agentUpdateService.InstallVersion,

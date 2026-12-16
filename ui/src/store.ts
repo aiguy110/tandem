@@ -80,6 +80,7 @@ import type {
   SessionConfigOption,
   SessionModeState,
   AttentionItem,
+  AttentionAnswer,
   SlashCommand,
   SpawnSpec,
   SpawnOptions,
@@ -613,6 +614,8 @@ export interface StoreState {
   signIn: (sessionId: string, methodId: string) => Promise<AckResult>;
   spawn: (spec: SpawnSpec) => Promise<AckResult>;
   actOnSystemNotification: (notificationId: string, action: string) => Promise<AckResult>;
+  // Submits the user's answers to a request_attention card's questions.
+  answerAttention: (notificationId: string, answers: AttentionAnswer[]) => Promise<AckResult>;
   listAgentDistributions: (hostId?: string) => Promise<AgentDistributions>;
   installAgentDistribution: (agent: string, version: string, hostId?: string) => Promise<void>;
   setAcpForkRebaseProfile: (profile: string, hostId?: string) => Promise<void>;
@@ -2779,6 +2782,12 @@ export const useStore = create<StoreState>((set, get, api) => {
           resolve(result);
         });
         client.send({ t: 'system_notification_action', notificationId, action, corrId });
+      }),
+    answerAttention: (notificationId, answers) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, resolve);
+        client.send({ t: 'attention_answer', notificationId, answers, corrId });
       }),
     listAgentDistributions: (hostId) => new Promise<AgentDistributions>((resolve,reject) => {
       const corrId=nextCorr(); pendingAgentDistributions.set(corrId,{resolve,reject});

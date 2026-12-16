@@ -1,8 +1,8 @@
 # Asking the user for attention
 
-`request_attention {title, message?, key?}` (server `tandem-control`) raises a
-notification card with an **Open session** button, then returns at once. It does
-not wait for the user.
+`request_attention {title, message?, key?, questions?}` (server `tandem-control`)
+raises a notification card with an **Open session** button. Without `questions`
+it returns at once and does not wait for the user.
 
 - Use it when you are blocked on the human and they may not be watching: an
   expired SSO token, a login only they can do, a decision you cannot make.
@@ -19,6 +19,26 @@ not wait for the user.
 - Dismissing clears one card. The user sending this session a prompt, or the
   session closing, clears all of its cards. Cards survive a daemon restart.
 - After calling it, end your turn or keep working on what you can. Do not poll.
+
+## Asking questions
+
+Add `questions` to get structured answers through a form with a Submit button:
+up to 10 of `{id?, type?, prompt, options?, multiple?}`, where `type` is
+`choice` (2-20 `options`; `multiple: true` allows several picks) or `text`.
+
+```json
+{"key": "deploy", "title": "Where should I deploy?", "questions": [
+  {"id": "env", "prompt": "Environment", "options": ["staging", "prod"]},
+  {"id": "notes", "type": "text", "prompt": "Anything I should know?"}]}
+```
+
+- The call blocks until the user submits, then returns their answers.
+- If they have not answered within a few minutes (under a minute on Codex), it
+  returns "User didn't answer yet. You will be notified when they do." End your
+  turn or continue independent work: a later Submit arrives as a user message
+  quoting your questions and their answers. Do not ask again.
+- Dismissing the card, replacing it with the same key, or the session closing
+  also ends the wait. The user's other prompts do not clear a question card.
 
 Not for routine progress or "done" messages: Tandem already notifies on
 completed turns. A paddler whose run found nothing to do should reply exactly
