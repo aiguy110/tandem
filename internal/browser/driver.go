@@ -2,6 +2,7 @@
 package browser
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -408,10 +409,14 @@ func launchXvfb(ctx context.Context, exe string) (x *xserver, stderr *tailBuffer
 		err     error
 	}
 	ch := make(chan result, 1)
+	// Xvfb writes the number and its newline in two writes and exits if the
+	// second fails, so the pipe must stay open until the newline arrives.
 	go func() {
-		var b [16]byte
-		n, err := r.Read(b[:])
-		ch <- result{strings.TrimSpace(string(b[:n])), err}
+		line, err := bufio.NewReader(r).ReadString('\n')
+		if err != nil {
+			line = ""
+		}
+		ch <- result{strings.TrimSpace(line), err}
 	}()
 	select {
 	case res := <-ch:
