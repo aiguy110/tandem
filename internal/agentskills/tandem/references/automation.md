@@ -48,7 +48,10 @@ If the script or its repository cannot be loaded (deleted, renamed, or
 frontmatter that no longer validates) on 3 scheduled occurrences in a row, the
 scheduler pauses the job and raises `automation_job_broken`. If a wake session
 stays open and keeps suppressing runs for 6 hours, it raises
-`automation_job_suppressed`. Each alert is a bus event (fields `repo`,
+`automation_job_suppressed`; after 12 hours the wake stops suppressing and
+scheduled runs resume even if the session is still open. The user can also
+*Run now* from the Schedules tab, which ignores pause and suppression. Each
+alert is a bus event (fields `repo`,
 `script`, `jobId`) and an attention card. Repeated identical skips are kept as
 one run row with a count, and runs older than 30 days that woke nobody are
 pruned.

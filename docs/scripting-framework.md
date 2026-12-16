@@ -122,7 +122,8 @@ The fields are:
 - `wake.suppression`: controls when a prior wake stops suppressing scheduled
   ticks. `until_closed` (the default) waits until the agent is explicitly
   closed; `while_active` preserves the older behavior and only suppresses while
-  the agent is working or blocked.
+  the agent is working or blocked. Either way a wake stops suppressing 12 hours
+  after it happened.
 
 Reasons are explanatory, untrusted script text. The approval UI separately
 shows Tandem's normalized description of each capability. Frontmatter does not
@@ -314,7 +315,10 @@ durable `wake.suppression` policy. The default, `until_closed`, suppresses
 ticks while the linked agent remains open—even after it becomes idle—so a
 polling script does not create another agent for the same unresolved condition.
 Set `while_active` when a new tick should be allowed as soon as the prior agent
-is no longer working or blocked. The scheduler does not replay missed
+is no longer working or blocked. A wake stops suppressing 12 hours after it
+happened, so a forgotten session cannot stop a job for good. *Run now* (WS
+`run_automation_job`) starts a manual run that ignores pause, schedule, and
+suppression. The scheduler does not replay missed
 occurrences after daemon downtime; it computes the next future cron occurrence.
 
 ## Immutable browser snapshots

@@ -218,6 +218,9 @@ type AutomationStore interface {
 	UnregisterJob(string) error
 	SyncJob(string) (store.AutomationJob, error)
 	JobHealth(store.AutomationJob) automation.JobHealth
+	WakeHold(store.AutomationJob) *automation.WakeHold
+	AutomationWakeup(string) (*store.AutomationWakeup, error)
+	RunJobNow(string) error
 }
 
 type HistoryLifecycle interface {
@@ -1506,6 +1509,20 @@ type automationJobView struct {
 	NextAt int64 `json:"nextAt,omitempty"`
 	// Health says whether the job can run as registered.
 	Health automation.JobHealth `json:"health"`
+	// WakeHold is the open wake session holding back scheduled runs.
+	WakeHold *automation.WakeHold `json:"wakeHold,omitempty"`
+}
+
+// automationRunView is a run plus the agent or paddler it woke.
+type automationRunView struct {
+	store.AutomationRun
+	Wakeup *automationRunWakeup `json:"wakeup,omitempty"`
+}
+
+type automationRunWakeup struct {
+	AgentProfile string `json:"agentProfile"`
+	SessionID    string `json:"sessionId,omitempty"`
+	Status       string `json:"status"`
 }
 
 // automationRunsPerJob is how many recent runs list_automation returns per job.
@@ -1523,20 +1540,35 @@ func (c *connection) sendAutomation(repositoryID string, corrID json.RawMessage)
 	}
 	// Recent runs per job: a job that runs (or skips) every minute must not
 	// push every other job's history out of a shared window.
-	runs := []store.AutomationRun{}
+	runs := []automationRunView{}
 	for _, job := range jobs {
 		jobRuns, err := c.server.opts.Automation.AutomationRuns(job.ID, automationRunsPerJob)
 		if err != nil {
 			c.send(withCorr(map[string]any{"t": "automation", "error": err.Error()}, corrID))
 			return
 		}
-		runs = append(runs, jobRuns...)
+		for _, run := range jobRuns {
+			view := automationRunView{AutomationRun: run}
+			if run.Outcome == "succeeded_wake_requested" || run.Outcome == "failed" {
+				wakeup, err := c.server.opts.Automation.AutomationWakeup(run.ID)
+				if err != nil {
+					slog.Warn("automation run wakeup lookup failed", "run_id", run.ID, "error", err)
+				} else if wakeup != nil {
+					view.Wakeup = &automationRunWakeup{AgentProfile: wakeup.AgentProfile, Status: wakeup.Status}
+					if wakeup.SessionID != nil {
+						view.Wakeup.SessionID = *wakeup.SessionID
+					}
+				}
+			}
+			runs = append(runs, view)
+		}
 	}
 	now := time.Now()
 	views := make([]automationJobView, 0, len(jobs))
 	for _, job := range jobs {
 		view := automationJobView{AutomationJob: job, Health: c.server.opts.Automation.JobHealth(job)}
 		if job.Enabled {
+			view.WakeHold = c.server.opts.Automation.WakeHold(job)
 			next, err := cron.Next(job.Cron, job.Timezone, now)
 			if err != nil {
 				slog.Warn("automation job schedule does not parse", "job_id", job.ID, "cron", job.Cron, "timezone", job.Timezone, "error", err)
@@ -1743,7 +1775,7 @@ func (c *connection) handle(m clientMessage) {
 		c.send(withCorr(map[string]any{"t": "workspace_entries", "entries": entries}, m.CorrID))
 	case "list_automation":
 		c.sendAutomation(m.RepositoryID, m.CorrID)
-	case "set_automation_enabled", "delete_automation_job", "sync_automation_job":
+	case "set_automation_enabled", "delete_automation_job", "sync_automation_job", "run_automation_job":
 		if c.server.opts.Automation == nil {
 			c.send(withCorr(map[string]any{"t": "automation", "error": "automation unavailable"}, m.CorrID))
 			return
@@ -1758,6 +1790,8 @@ func (c *connection) handle(m clientMessage) {
 			err = c.server.opts.Automation.SetAutomationJobEnabled(m.ID, m.Enabled)
 		case "delete_automation_job":
 			err = c.server.opts.Automation.UnregisterJob(m.ID)
+		case "run_automation_job":
+			err = c.server.opts.Automation.RunJobNow(m.ID)
 		default:
 			_, err = c.server.opts.Automation.SyncJob(m.ID)
 		}

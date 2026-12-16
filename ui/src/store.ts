@@ -603,7 +603,7 @@ export interface StoreState {
   refreshAutomation: (hostId?: string) => Promise<void>;
   setAutomationEnabled: (hostId: string, id: string, enabled: boolean) => Promise<void>;
   /** Unregister a scheduled script, or re-register it from its current frontmatter. */
-  automationJobCommand: (hostId: string, t: 'delete_automation_job' | 'sync_automation_job', id: string) => Promise<void>;
+  automationJobCommand: (hostId: string, t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job', id: string) => Promise<void>;
   searchSessions: (query: string, hostId?: string) => Promise<SessionSearchResult[]>;
   resumeSession: (s: ResumableSession) => Promise<AckResult>;
   enterTerminal: (sessionId: string, interrupt?: boolean) => Promise<AckResult>;
@@ -1010,7 +1010,7 @@ const EMPTY_HOST_AUTOMATION: HostAutomation = { jobs: [], runs: [], loading: fal
 type AutomationCommand =
   | { t: 'list_automation' }
   | { t: 'set_automation_enabled'; id: string; enabled: boolean }
-  | { t: 'delete_automation_job' | 'sync_automation_job'; id: string };
+  | { t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job'; id: string };
 
 // Never put the synthesized local ID on the wire: an older daemon sees the
 // exact commands it has always seen. Federation-aware parents may explicitly
@@ -3283,7 +3283,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       }
       if (action.startsWith(FOCUS_SESSION_PREFIX)) {
         const sessionId = action.slice(FOCUS_SESSION_PREFIX.length);
-        const session = notificationSession(get().sessions, hostId, sessionId);
+        const session = hostSession(get().sessions, hostId, sessionId);
         if (!session) return { error: 'That session is no longer open.' };
         get().focus(session.id);
         get().setPane('chat');
@@ -3531,8 +3531,9 @@ const OPEN_TRIGGERS_ACTION = 'ui:open-triggers';
 const OPEN_PADDLER_PREFIX = 'ui:open-paddler:';
 const FOCUS_SESSION_PREFIX = 'ui:focus-session:';
 
-// The rail session for a session ID named by a host's notification.
-function notificationSession(sessions: Record<string, SessionView>, hostId: string | undefined, sessionId: string): SessionView | undefined {
+// The rail session for a host-local session ID that host named (in a
+// notification, an automation run, …).
+export function hostSession(sessions: Record<string, SessionView>, hostId: string | undefined, sessionId: string): SessionView | undefined {
   if (isLocalHost(hostId)) return sessions[sessionId];
   return sessions[`fed~${hostId}~${sessionId}`]
     ?? Object.values(sessions).find((session) => {

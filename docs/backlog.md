@@ -228,16 +228,13 @@ validate it at parse time like `wake:`. Decide what a wake during quiet hours do
 defer to the end of the window (as paused schedules already hold), or queue to the inbox
 without starting a turn. Escalations and `request_attention` probably stay exempt.
 
-### Automation UI does not show approvals or wake links
+### Automation UI does not show pending grant approvals
 
-**What.** The Automation modal and the orchestration Schedules tab show each scheduled
-script's schedule, next run, wake target, last outcome, and recent runs. They do not show
-pending tool-grant approvals behind `awaiting_approval` skips, or which session a wake
-spawned (`automation_wakeups`), so "why is this script suppressed" still means reading
-the database. This is the remainder of Phase 4 in
-[`scripting-framework.md`](scripting-framework.md).
+**What.** The Schedules tab shows each scheduled script's schedule, next run, wake
+target, wake hold, recent runs with their output, and the session each wake spawned. It
+does not show the pending tool-grant approval behind `awaiting_approval` skips. This is
+the remainder of Phase 4 in [`scripting-framework.md`](scripting-framework.md).
 
-**Cost.** Add wakeups (and the linked session's status) to the `list_automation` reply.
-Render an *Open session* link on runs that woke an agent, and a *Review grant* action on
-`awaiting_approval` runs. Optionally broadcast automation changes the way the
+**Cost.** Render a *Review grant* action on `awaiting_approval` runs. Optionally
+broadcast automation changes the way the
 orchestration snapshot is broadcast, so the tab updates live.

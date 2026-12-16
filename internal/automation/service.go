@@ -53,6 +53,8 @@ type Service struct {
 
 	// activeRuns maps a run ID to the paddler its manifest wakes, if any.
 	activeRuns sync.Map
+	// scheduler is set by Scheduler.Start; RunJobNow goes through it.
+	scheduler *Scheduler
 }
 
 // RunPaddler returns the paddler a running script acts for: the slug of its

@@ -685,6 +685,9 @@ export interface AutomationJob {
   nextAt?: number;
   updatedAt: number;
   health?: AutomationJobHealth;
+  // The open wake session holding back scheduled runs, until it closes (or
+  // goes idle, for while_active) or `until` (unix ms) passes.
+  wakeHold?: { sessionId: string; since: number; until: number };
 }
 
 // Whether a registered job can run as registered.
@@ -715,6 +718,8 @@ export interface AutomationRun {
   // Consecutive identical skips this row stands for: startedAt is the first,
   // completedAt the latest.
   repeatCount?: number;
+  // The agent profile or paddler this run woke, and its session when one started.
+  wakeup?: { agentProfile: string; sessionId?: string; status: string };
 }
 
 // Profile is a daemon-owned, auto-created, renamable bundle of launch settings.
@@ -1247,7 +1252,7 @@ export type ClientMsg =
   | { t: 'list_artifact_revisions'; artifactId: string; hostId?: string; corrId?: string }
   | { t: 'list_automation'; repositoryId?: string; hostId?: string; corrId?: string }
   | { t: 'set_automation_enabled'; id: string; enabled: boolean; hostId?: string; corrId?: string }
-  | { t: 'delete_automation_job' | 'sync_automation_job'; id: string; hostId?: string; corrId?: string }
+  | { t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job'; id: string; hostId?: string; corrId?: string }
   | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number; hostId?: string; corrId?: string }
   | { t: 'refresh_history'; agent: string; reindex?: boolean; corrId?: string }
   | { t: 'history_status'; agent?: string; corrId?: string }

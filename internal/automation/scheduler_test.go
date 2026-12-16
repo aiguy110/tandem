@@ -34,6 +34,9 @@ func TestSchedulerReconcilesInterruptedRuns(t *testing.T) {
 
 func TestSchedulerWakeSuppressionUntilClosed(t *testing.T) {
 	service, repo := testAutomationService(t)
+	now := time.Date(2026, time.August, 2, 12, 0, 0, 0, time.UTC)
+	service.Now = func() time.Time { return now }
+	woke := now.Add(-time.Hour).UnixMilli()
 	job := storepkg.AutomationJob{ID: "job-1", RepositoryID: repo.ID, ScriptPath: ".tandem/scripts/check.ts", Cron: "every 5m", Enabled: true}
 	if err := service.Store.UpsertAutomationJob(job); err != nil {
 		t.Fatal(err)
@@ -45,10 +48,20 @@ func TestSchedulerWakeSuppressionUntilClosed(t *testing.T) {
 	if err := service.Store.SaveAutomationRun(storepkg.AutomationRun{ID: "run-1", JobID: &jobID, RepositoryID: repo.ID, ScriptPath: job.ScriptPath, Trigger: "scheduled", StartedAt: 1, Outcome: "succeeded_wake_requested"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Store.SaveAutomationWakeup(storepkg.AutomationWakeup{RunID: "run-1", JobID: &jobID, SessionID: &sessionID, Status: "working", CreatedAt: 1}); err != nil {
+	if err := service.Store.SaveAutomationWakeup(storepkg.AutomationWakeup{RunID: "run-1", JobID: &jobID, SessionID: &sessionID, Status: "working", CreatedAt: woke}); err != nil {
 		t.Fatal(err)
 	}
 	scheduler := &Scheduler{Service: service}
+	hold := service.WakeHold(job)
+	if hold == nil || hold.SessionID != sessionID || hold.Since != woke || hold.Until != woke+wakeHoldCap.Milliseconds() {
+		t.Fatalf("hold=%+v, want agent-1 holding the job for wakeHoldCap", hold)
+	}
+	// The hold lapses wakeHoldCap after the wake even if the session stays open.
+	now = time.UnixMilli(hold.Until).Add(time.Minute)
+	if scheduler.activeWakeup(job) {
+		t.Fatal("a wake session open past wakeHoldCap must no longer suppress ticks")
+	}
+	now = time.UnixMilli(woke).Add(time.Hour)
 	if !scheduler.activeWakeup(job) {
 		t.Fatal("an idle but open wake agent must suppress later ticks")
 	}
@@ -97,7 +110,7 @@ func TestSchedulerPausesJobWhoseScriptKeepsFailingToLoad(t *testing.T) {
 	scheduler := &Scheduler{Service: service}
 	start := time.Date(2026, time.August, 2, 12, 0, 0, 0, time.UTC)
 	for i := 0; i < brokenAfter; i++ {
-		if err := scheduler.runJob(context.Background(), job, start.Add(time.Duration(i)*5*time.Minute)); err == nil {
+		if err := scheduler.runJob(context.Background(), job, start.Add(time.Duration(i)*5*time.Minute), "scheduled"); err == nil {
 			t.Fatal("runJob of a missing script succeeded")
 		}
 		if i < brokenAfter-1 && len(alerts) != 0 {
@@ -133,5 +146,30 @@ func TestSchedulerPausesJobWhoseScriptKeepsFailingToLoad(t *testing.T) {
 	}
 	if len(cleared) != 1 || cleared[0] != JobAlertBroken {
 		t.Fatalf("cleared=%v, want the broken alert", cleared)
+	}
+}
+
+func TestRunNowRefusesWithoutRecording(t *testing.T) {
+	service, repo := testAutomationService(t)
+	job := storepkg.AutomationJob{ID: "job-1", RepositoryID: repo.ID, ScriptPath: ".tandem/scripts/gone.ts", Cron: "every 5m", Enabled: true}
+	if err := service.Store.UpsertAutomationJob(job); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RunJobNow(job.ID); err == nil {
+		t.Fatal("RunJobNow without a running scheduler succeeded")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	scheduler := &Scheduler{Service: service, PollInterval: time.Hour}
+	scheduler.Start(ctx)
+	if err := service.RunJobNow("job-unknown"); err == nil {
+		t.Fatal("RunJobNow of an unknown job succeeded")
+	}
+	if err := service.RunJobNow(job.ID); err == nil {
+		t.Fatal("RunJobNow of a missing script succeeded")
+	}
+	runs, err := service.Store.AutomationRuns(job.ID, 0)
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("runs=%+v err=%v, want a refused manual run to record nothing", runs, err)
 	}
 }

@@ -1,0 +1,84 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { __testApplyServerMsg, LOCAL_HOST_ID, useStore } from '../store';
+import type { AutomationJob, AutomationRun, ClientMsg } from '../wire';
+import { WsClient } from '../ws/client';
+import { ScriptJobRows } from './ScriptJobs';
+
+const initialState = useStore.getState();
+const owner = 'builder';
+const wakeSessionId = 'fed~builder~wake-1';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  useStore.setState(initialState, true);
+});
+
+const job: AutomationJob = {
+  id: 'ad-watch', repositoryId: '/repo/.git', scriptPath: '.tandem/scripts/ad-watch.ts', name: 'ad-watch', cron: 'every 30m', timezone: '',
+  browserSnapshotId: '', defaultAgentProfile: 'omp', wakePrompt: '', wakeSuppression: 'until_closed', concurrency: 'skip',
+  manifestHash: '', enabled: true, createdAt: 0, updatedAt: 0, health: { state: 'ok' },
+  wakeHold: { sessionId: 'wake-1', since: Date.now() - 60_000, until: Date.now() + 11 * 3_600_000 },
+};
+
+const run: AutomationRun = {
+  id: 'run-1', jobId: job.id, repositoryId: job.repositoryId, scriptPath: job.scriptPath, trigger: 'manual', sourceHash: 'abc',
+  browserSnapshotId: '', browserCloneId: '', startedAt: Date.now() - 60_000, completedAt: Date.now() - 59_000,
+  outcome: 'succeeded_wake_requested', reason: '', exitCode: 0, stdout: 'found 2 new ads', stderr: '', report: { wake: true },
+  wakeup: { agentProfile: 'omp', sessionId: 'wake-1', status: 'working' },
+};
+
+function setup() {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+  const closeAgent = vi.fn(async () => ({}));
+  const focus = vi.fn();
+  useStore.setState({ hosts: [{ id: LOCAL_HOST_ID, local: true }, { id: owner, name: 'Builder', status: 'connected' }], closeAgent, focus });
+  __testApplyServerMsg({ t: 'agents', sessions: [{
+    id: wakeSessionId, name: 'Ad triage', hostId: owner, status: 'idle',
+    pendingApprovals: 0, controlMode: 'transcript', adapter: 'acp', canHandoff: false,
+    workspace: { kind: 'worktree', repo: '', repoPath: '', cwd: '', branch: '' },
+  }] });
+  void useStore.getState().refreshAutomation(owner);
+  const listing = sent.mock.calls.map(([message]) => message)
+    .find((message) => message.t === 'list_automation') as Extract<ClientMsg, { t: 'list_automation' }>;
+  act(() => __testApplyServerMsg({ t: 'automation', corrId: listing.corrId, jobs: [job], runs: [run] }));
+  render(<ScriptJobRows hostId={owner} jobs={[job]} />);
+  return { sent, closeAgent, focus };
+}
+
+it('runs a job now on its host and shows a run\'s output and woken session', async () => {
+  const { sent, focus } = setup();
+  expect(screen.getByText('woke agent')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+  const request = sent.mock.lastCall?.[0];
+  expect(request).toEqual({ t: 'run_automation_job', id: job.id, hostId: owner, corrId: expect.any(String) });
+  if (request?.t !== 'run_automation_job') throw new Error('Run now sent no run_automation_job');
+  act(() => __testApplyServerMsg({ t: 'automation', corrId: request.corrId, jobs: [job], runs: [run] }));
+
+  // A successful Run now opens the run list; a run opens its detail.
+  const row = await screen.findByRole('button', { name: /run now/, expanded: false });
+  fireEvent.click(row);
+  expect(screen.getByText('found 2 new ads')).toBeTruthy();
+  expect(screen.getByText('woke omp (working)')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Open session' }));
+  expect(focus).toHaveBeenCalledWith(wakeSessionId);
+});
+
+it('closes the wake session holding a job and refreshes its host', async () => {
+  const { sent, closeAgent } = setup();
+  expect(screen.getByText('Ad triage')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Close wake session' }));
+  expect(closeAgent).toHaveBeenCalledWith(wakeSessionId);
+  await vi.waitFor(() => expect(sent.mock.lastCall?.[0]).toEqual({ t: 'list_automation', hostId: owner, corrId: expect.any(String) }));
+});
+
+it('surfaces a close error instead of refreshing', async () => {
+  const { sent, closeAgent } = setup();
+  closeAgent.mockResolvedValueOnce({ error: 'session is busy' });
+  const before = sent.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Close wake session' }));
+  expect(await screen.findByText('session is busy')).toBeTruthy();
+  expect(sent.mock.calls.length).toBe(before);
+});

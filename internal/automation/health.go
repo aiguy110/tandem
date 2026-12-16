@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"time"
 
 	storepkg "github.com/aiguy110/tandem/internal/store"
 )
@@ -50,6 +51,72 @@ type JobAlert struct {
 	Job    storepkg.AutomationJob
 	Key    string
 	Detail string
+}
+
+// wakeHoldCap bounds how long one wake session holds back a job's scheduled
+// runs: a wake session left open must not stop a script for good.
+const wakeHoldCap = 12 * time.Hour
+
+// WakeHold is the wake session currently holding back a job's scheduled
+// runs (its wake.suppression policy).
+type WakeHold struct {
+	SessionID string `json:"sessionId"`
+	// Since is when the run woke the session; Until is when the hold lapses
+	// even if the session stays open (unix ms).
+	Since int64 `json:"since"`
+	Until int64 `json:"until"`
+}
+
+// WakeHold reports the wake session holding back job's scheduled runs, or nil
+// when the next occurrence may run. Under until_closed any open wake session
+// holds the job; under while_active only a working or blocked one does. A
+// session woken more than wakeHoldCap ago holds nothing.
+func (s *Service) WakeHold(job storepkg.AutomationJob) *WakeHold {
+	wakeups, err := s.Store.AutomationWakeups(job.ID)
+	if err != nil {
+		slog.Warn("automation wake hold lookup failed", "job_id", job.ID, "error", err)
+		return nil
+	}
+	oldest := s.now().Add(-wakeHoldCap).UnixMilli()
+	for _, wakeup := range wakeups { // newest first
+		if wakeup.CreatedAt < oldest {
+			break
+		}
+		if wakeup.SessionID == nil || !s.wakeSessionHolds(job, *wakeup.SessionID) {
+			continue
+		}
+		return &WakeHold{SessionID: *wakeup.SessionID, Since: wakeup.CreatedAt, Until: wakeup.CreatedAt + wakeHoldCap.Milliseconds()}
+	}
+	return nil
+}
+
+func (s *Service) wakeSessionHolds(job storepkg.AutomationJob, sessionID string) bool {
+	if job.WakeSuppression == WakeSuppressionWhileActive {
+		if s.Agents == nil {
+			return false
+		}
+		agent := s.Agents.Get(sessionID)
+		if agent == nil {
+			return false
+		}
+		status := string(agent.Status())
+		return status == "working" || status == "blocked"
+	}
+	agent, err := s.Store.Session(sessionID)
+	return err == nil && agent != nil && agent.ClosedAt == nil
+}
+
+// RunJobNow runs a registered job at once (Scheduler.RunNow).
+func (s *Service) RunJobNow(id string) error {
+	if s.scheduler == nil {
+		return errors.New("the automation scheduler is not running")
+	}
+	return s.scheduler.RunNow(id)
+}
+
+// AutomationWakeup is the wakeup a run caused, or nil.
+func (s *Service) AutomationWakeup(runID string) (*storepkg.AutomationWakeup, error) {
+	return s.Store.AutomationWakeup(runID)
 }
 
 func isMissingScript(err error) bool { return errors.Is(err, fs.ErrNotExist) }

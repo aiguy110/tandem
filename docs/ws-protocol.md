@@ -453,22 +453,31 @@ cron occurrence, absent while paused), its wake target `defaultAgentProfile` (an
 agent profile, `paddler:<slug>`, or `paddler:<host>/<slug>`), `pausedBy`/`pausedAt`/
 `pausedReason` (`user` or `scheduler`), and `health: {state, detail?}` with state `ok`,
 `paused`, `broken` (paused by the scheduler), `missing`, `invalid`,
-`awaiting_approval`, or `drifted`. `runs` holds each job's 10 most recent runs; a run
-with `repeatCount` > 1 stands for that many identical consecutive skips (`startedAt`
-first, `completedAt` latest). The orchestration modal's Schedules tab lists both kinds.
+`awaiting_approval`, or `drifted`. An enabled job held back by an open wake session
+carries `wakeHold: {sessionId, since, until}` (unix ms; `until` is the 12-hour cap after
+which scheduled runs resume even if the session stays open). `runs` holds each job's 10
+most recent runs; a run with `repeatCount` > 1 stands for that many identical
+consecutive skips (`startedAt` first, `completedAt` latest). A run that woke a target
+or failed carries `wakeup: {agentProfile, sessionId?, status}` (`sessionId` is
+host-local and absent for paddler wakes). A run's `trigger` is `scheduled` or `manual`.
+The orchestration modal's Schedules tab lists both kinds.
 
 `set_automation_enabled {id, enabled}` pauses or resumes a job (a resume clears its
 broken alert). `delete_automation_job {id}` unregisters it; its runs stay with a
 cleared job reference and its alerts resolve. `sync_automation_job {id}` registers it
 again from the script's current frontmatter (clearing broken and drifted); it fails
 if the script needs a repository MCP grant that only a session can approve, and a job
-the user paused stays paused. Each replies with the `automation` snapshot or
+the user paused stays paused. `run_automation_job {id}` starts one manual run now,
+regardless of pause, schedule, or wake hold; it fails without recording a run if the
+script cannot load, needs an unapproved grant, or is already running, and the reply
+snapshot shows the run as `running`. Each replies with the `automation` snapshot or
 `{t:'automation', error}`.
 
-All four take an optional `hostId` and route to that federated host, whose reply is
+All five take an optional `hostId` and route to that federated host, whose reply is
 that host's own snapshot (the UI keys it by host; there is no push). The federation
-access level is view for `list_automation`, operate for `set_automation_enabled` and
-`sync_automation_job`, and admin for `delete_automation_job`. The Schedules tab groups
+access level is view for `list_automation`, operate for `set_automation_enabled`,
+`sync_automation_job`, and `run_automation_job`, and admin for
+`delete_automation_job`. The Schedules tab groups
 scripts by host, and a paddler's details list every script on any host that wakes it.
 
 Validation: a trigger `name` and a `notify` title are at most 80 characters, prompts at

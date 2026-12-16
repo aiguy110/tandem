@@ -198,6 +198,7 @@ var commandLevels = map[string]Level{
 	// Unregistering it is left at the admin default.
 	"set_automation_enabled": LevelOperate,
 	"sync_automation_job":    LevelOperate,
+	"run_automation_job":     LevelOperate,
 
 	"refresh_history":           LevelOperate,
 	"enter_terminal":            LevelOperate,
