@@ -1123,6 +1123,7 @@ export function TranscriptPane() {
             />
           ))}
         </div>
+        {attentionRequests.length > 0 && <AttentionPanel sessionId={agent.id} requests={attentionRequests} />}
         {annotations.length > 0 && (
           <AnnotationTray
             sessionId={agent.id}
@@ -1134,7 +1135,6 @@ export function TranscriptPane() {
           />
         )}
         {taskList && <TaskList key={agent.id} item={taskList} sessionId={agent.id} />}
-        {attentionRequests.length > 0 && <AttentionPanel sessionId={agent.id} requests={attentionRequests} />}
       </div>
       {audioPlaylist.length > 0 && <GlobalAudioPlayer sessionId={agent.id} />}
       {agent.subagent?.canSendToParent && <SubagentParentBar sessionId={agent.id} canSendText={agent.subagent.canPrompt} />}
