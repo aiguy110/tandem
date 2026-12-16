@@ -108,6 +108,12 @@ type PreapproveRequest struct {
 	RegisterSchedule bool   `json:"registerSchedule,omitempty"`
 }
 
+type UnregisterRequest struct {
+	SessionID    string `json:"agentId"`
+	WorkspaceCWD string `json:"workspaceCwd"`
+	Path         string `json:"path"`
+}
+
 type InvocationResult struct {
 	RunID        string          `json:"runId,omitempty"`
 	Status       string          `json:"status"`
@@ -179,6 +185,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			result, err = s.Preapprove(r.Context(), req)
 		}
+	case "unregister":
+		var req UnregisterRequest
+		if decodeErr := dec.Decode(&req); decodeErr != nil {
+			err = fmt.Errorf("invalid unregister request: %w", decodeErr)
+		} else {
+			result, err = s.Unregister(r.Context(), req)
+		}
 	default:
 		writeAutomationJSON(w, http.StatusNotFound, map[string]string{"error": "unknown automation operation"})
 		return
@@ -235,6 +248,33 @@ func (s *Service) Preapprove(ctx context.Context, req PreapproveRequest) (Invoca
 		result.JobID = job.ID
 	}
 	return result, nil
+}
+
+// Unregister removes the schedule registered for a script in the calling
+// session's repository. The script file may already be gone.
+func (s *Service) Unregister(ctx context.Context, req UnregisterRequest) (InvocationResult, error) {
+	repo, _, err := s.repositoryAndSession(ctx, req.SessionID, req.WorkspaceCWD)
+	if err != nil {
+		return InvocationResult{}, err
+	}
+	_, relative, err := ResolveScriptPath(repo.Root, req.Path)
+	if err != nil {
+		return InvocationResult{}, err
+	}
+	relative = filepath.ToSlash(relative)
+	jobs, err := s.Store.AutomationJobs(repo.ID)
+	if err != nil {
+		return InvocationResult{}, err
+	}
+	for _, job := range jobs {
+		if job.ScriptPath == relative {
+			if err := s.UnregisterJob(job.ID); err != nil {
+				return InvocationResult{}, err
+			}
+			return InvocationResult{Status: "unregistered", JobID: job.ID}, nil
+		}
+	}
+	return InvocationResult{}, fmt.Errorf("%s has no registered schedule in this repository", relative)
 }
 
 func (s *Service) repositoryAndSession(ctx context.Context, sessionID, cwd string) (repository, interface {

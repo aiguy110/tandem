@@ -137,19 +137,25 @@ function healthClass(job: AutomationJob): string {
 
 function ScriptJobRow({ job, runs }: { job: AutomationJob; runs: AutomationRun[] }) {
   const setEnabled = useStore((s) => s.setAutomationEnabled);
+  const jobCommand = useStore((s) => s.automationJobCommand);
   const [changing, setChanging] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [confirmUnregister, setConfirmUnregister] = useState(false);
   const last = runs[0];
   const wake = wakeSummary(job);
+  const state = job.health?.state;
+  // Re-registering helps only when the script loads but its registration is stale.
+  const canSync = state === 'drifted' || state === 'broken';
 
-  const toggle = async () => {
+  const act = async (action: () => Promise<void>) => {
     setChanging(true);
     try {
-      await setEnabled(job.id, !job.enabled);
+      await action();
     } catch {
       // The correlated response is rendered through automationError.
     } finally {
       setChanging(false);
+      setConfirmUnregister(false);
     }
   };
 
@@ -188,9 +194,21 @@ function ScriptJobRow({ job, runs }: { job: AutomationJob; runs: AutomationRun[]
       </div>
       <div className="orch-acts">
         <button type="button" className="automation-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? 'Hide runs' : 'Runs'}</button>
-        <button type="button" className="automation-toggle" disabled={changing} onClick={() => void toggle()}>
+        {canSync && <button type="button" className="automation-toggle" disabled={changing}
+          title="Register again from the script's current frontmatter"
+          onClick={() => void act(() => jobCommand('sync_automation_job', job.id))}>Sync from file</button>}
+        <button type="button" className="automation-toggle" disabled={changing} onClick={() => void act(() => setEnabled(job.id, !job.enabled))}>
           {changing ? '…' : job.enabled ? 'Pause' : 'Resume'}
         </button>
+        {confirmUnregister
+          ? <>
+            <button type="button" className="automation-toggle danger" disabled={changing}
+              onClick={() => void act(() => jobCommand('delete_automation_job', job.id))}>Confirm unregister</button>
+            <button type="button" className="automation-toggle" disabled={changing} onClick={() => setConfirmUnregister(false)}>Cancel</button>
+          </>
+          : <button type="button" className="automation-toggle" disabled={changing}
+            title="Remove this schedule. The script file is left alone; past runs stay in history."
+            onClick={() => setConfirmUnregister(true)}>Unregister</button>}
       </div>
     </div>
   );

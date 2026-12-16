@@ -602,6 +602,8 @@ export interface StoreState {
   reloadSessions: (hostId: string) => void;
   refreshAutomation: (repositoryId?: string) => Promise<void>;
   setAutomationEnabled: (id: string, enabled: boolean) => Promise<void>;
+  /** Unregister a scheduled script, or re-register it from its current frontmatter. */
+  automationJobCommand: (t: 'delete_automation_job' | 'sync_automation_job', id: string) => Promise<void>;
   searchSessions: (query: string, hostId?: string) => Promise<SessionSearchResult[]>;
   resumeSession: (s: ResumableSession) => Promise<AckResult>;
   enterTerminal: (sessionId: string, interrupt?: boolean) => Promise<AckResult>;
@@ -2615,6 +2617,13 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAutomation.set(corrId, { resolve, reject });
         set({ automationLoading: true, automationError: null });
         client.send({ t: 'set_automation_enabled', id, enabled, corrId });
+      }),
+    automationJobCommand: (t, id) =>
+      new Promise<void>((resolve, reject) => {
+        const corrId = nextCorr();
+        pendingAutomation.set(corrId, { resolve, reject });
+        set({ automationLoading: true, automationError: null });
+        client.send({ t, id, corrId });
       }),
     searchSessions: (query, hostId) => {
       const targets = get().hosts.filter((host) => (hostId ? host.id === hostId : host.local || host.status === 'connected' || host.status === 'accepted'));

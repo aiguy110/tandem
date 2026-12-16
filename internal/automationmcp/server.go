@@ -19,6 +19,7 @@ const (
 	ToolRun        = "scripts_run"
 	ToolEvaluate   = "scripts_evaluate"
 	ToolPreapprove = "scripts_preapprove"
+	ToolUnregister = "scripts_unregister"
 )
 
 // Config identifies the calling agent and workspace. The daemon derives the
@@ -121,7 +122,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 }
 
 func knownTool(name string) bool {
-	return name == ToolRun || name == ToolEvaluate || name == ToolPreapprove
+	return name == ToolRun || name == ToolEvaluate || name == ToolPreapprove || name == ToolUnregister
 }
 
 func endpointFor(name string) string {
@@ -130,13 +131,15 @@ func endpointFor(name string) string {
 		return "run"
 	case ToolEvaluate:
 		return "evaluate"
+	case ToolUnregister:
+		return "unregister"
 	default:
 		return "preapprove"
 	}
 }
 
 // call defines the daemon contract: POST /internal/automation/{run,evaluate,
-// preapprove}, bearer-authenticated, with agentId and workspaceCwd added to the
+// preapprove,unregister}, bearer-authenticated, with agentId and workspaceCwd added to the
 // MCP arguments. A successful response is any JSON value. A non-2xx response
 // may return {"error":"..."} or plain text.
 func (s *server) call(ctx context.Context, tool string, args map[string]any) (any, error) {
@@ -209,6 +212,7 @@ func toolDeclarations() []any {
 		map[string]any{"name": ToolRun, "description": "Run a TypeScript automation script from this repository's .tandem/scripts directory.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string", "description": "Repository-relative script path."}, "args": map[string]any{"type": "array", "items": map[string]string{"type": "string"}}}, "required": []string{"path"}}},
 		map[string]any{"name": ToolEvaluate, "description": "Evaluate ephemeral TypeScript in this repository workspace, optionally requesting approved MCP tools.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"source": map[string]any{"type": "string"}, "args": map[string]any{"type": "array", "items": map[string]string{"type": "string"}}, "requestedTools": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "reason": map[string]any{"type": "string"}}, "required": []string{"name", "reason"}}}}, "required": []string{"source"}}},
 		map[string]any{"name": ToolPreapprove, "description": "Ask the user to approve a saved script's requested MCP tools and optionally register its declared schedule. This never grants approval by itself.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "registerSchedule": map[string]any{"type": "boolean", "default": false}}, "required": []string{"path"}}},
+		map[string]any{"name": ToolUnregister, "description": "Remove the schedule registered for a script in this repository. The script file is left alone and may already be deleted; past runs stay in history.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string", "description": "Repository-relative script path."}}, "required": []string{"path"}}},
 	}
 }
 

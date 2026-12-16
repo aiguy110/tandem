@@ -26,7 +26,7 @@ local edits are overwritten on the next daemon start.
 | Server | Tools | Use |
 |---|---|---|
 | `tandem-paddlers` | `paddlers_propose`, `memory_*`, `timer_*`, `intent_*`, `triggers_*` | Standing roles and what wakes them. See [paddlers](references/paddlers.md). |
-| `tandem-scripts` | `scripts_run`, `scripts_evaluate`, `scripts_preapprove` | TypeScript automations under `.tandem/scripts/`. See [automation](references/automation.md). |
+| `tandem-scripts` | `scripts_run`, `scripts_evaluate`, `scripts_preapprove`, `scripts_unregister` | TypeScript automations under `.tandem/scripts/`. See [automation](references/automation.md). |
 | `tandem-messages` | `messages_directory`, `messages_send` (asks are `expectsReply: true`; interim updates on an ask you owe are `progress: true`), `messages_request_link`, `messages_set_card` | Talk to other sessions and paddlers over human-granted links. A message from `@user:<host>/owner` is the user writing from a channel (phone, voice); answer it with `messages_send` to that ref. |
 | `tandem-control` | `request_attention`, `attention_list`, `browser_request_takeover`, `secret_*` | Ask the human for something or read the host's attention feed. See [attention](references/attention.md). |
 | `tandem-artifacts` | `artifact_*` | Publish rendered HTML to the user. Call `artifact_docs` first. |

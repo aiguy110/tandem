@@ -212,6 +212,8 @@ type AutomationStore interface {
 	AutomationJobs(string) ([]store.AutomationJob, error)
 	AutomationRuns(string, int) ([]store.AutomationRun, error)
 	SetAutomationJobEnabled(string, bool) error
+	UnregisterJob(string) error
+	SyncJob(string) (store.AutomationJob, error)
 	JobHealth(store.AutomationJob) automation.JobHealth
 }
 
@@ -1736,7 +1738,7 @@ func (c *connection) handle(m clientMessage) {
 		c.send(withCorr(map[string]any{"t": "workspace_entries", "entries": entries}, m.CorrID))
 	case "list_automation":
 		c.sendAutomation(m.RepositoryID, m.CorrID)
-	case "set_automation_enabled":
+	case "set_automation_enabled", "delete_automation_job", "sync_automation_job":
 		if c.server.opts.Automation == nil {
 			c.send(withCorr(map[string]any{"t": "automation", "error": "automation unavailable"}, m.CorrID))
 			return
@@ -1745,7 +1747,17 @@ func (c *connection) handle(m clientMessage) {
 			c.send(withCorr(map[string]any{"t": "automation", "error": "id is required"}, m.CorrID))
 			return
 		}
-		if err := c.server.opts.Automation.SetAutomationJobEnabled(m.ID, m.Enabled); err != nil {
+		var err error
+		switch m.T {
+		case "set_automation_enabled":
+			err = c.server.opts.Automation.SetAutomationJobEnabled(m.ID, m.Enabled)
+		case "delete_automation_job":
+			err = c.server.opts.Automation.UnregisterJob(m.ID)
+		default:
+			_, err = c.server.opts.Automation.SyncJob(m.ID)
+		}
+		if err != nil {
+			slog.Warn("automation job command failed", "command", m.T, "job_id", m.ID, "err", err)
 			c.send(withCorr(map[string]any{"t": "automation", "error": err.Error()}, m.CorrID))
 			return
 		}

@@ -182,6 +182,75 @@ report({wakeAgent: true, agentProfile: "`+profile+`", context: {slots: 2}});
 	}
 }
 
+func TestSyncJobReregistersAndKeepsUserPause(t *testing.T) {
+	service, repo := testAutomationService(t)
+	var cleared []string
+	service.AlertsCleared = func(_ string, kinds []string) { cleared = append(cleared, kinds...) }
+	dir := filepath.Join(repo.Root, ".tandem", "scripts")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "poll.ts"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("/**\n * @tandem\n * name: poll\n * schedule:\n *   cron: \"every 5m\"\n */\nconsole.log('hi');\n")
+	script, err := LoadScript(repo.Root, ".tandem/scripts/poll.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := service.registerJob(repo, script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("/**\n * @tandem\n * name: poll\n * schedule:\n *   cron: \"every 10m\"\n */\nconsole.log('hi');\n")
+	if got := service.JobHealth(job).State; got != JobStateDrifted {
+		t.Fatalf("health=%q, want drifted", got)
+	}
+	if err := service.SetAutomationJobEnabled(job.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	cleared = nil
+	synced, err := service.SyncJob(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := service.Store.AutomationJob(job.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("stored=%+v err=%v", stored, err)
+	}
+	if synced.ID != job.ID || stored.Cron != "every 10m" || stored.Enabled || stored.PausedBy != PausedByUser {
+		t.Fatalf("stored=%+v, want the new cron and the user's pause kept", stored)
+	}
+	if got := service.JobHealth(*stored).State; got != JobStatePaused {
+		t.Fatalf("health=%q, want paused", got)
+	}
+	if strings.Join(cleared, ",") != JobAlertBroken+","+JobAlertDrifted {
+		t.Fatalf("cleared=%v", cleared)
+	}
+
+	write("/**\n * @tandem\n * name: poll\n * schedule:\n *   cron: \"every 10m\"\n * tools:\n *   - name: tandem-playwright.browser_navigate\n *     reason: look\n */\nconsole.log('hi');\n")
+	if _, err := service.SyncJob(job.ID); err == nil || !strings.Contains(err.Error(), "scripts_preapprove") {
+		t.Fatalf("sync with an ungranted tool: err=%v", err)
+	}
+
+	cleared = nil
+	if err := service.UnregisterJob(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := service.Store.AutomationJob(job.ID); err != nil || stored != nil {
+		t.Fatalf("after unregister job=%+v err=%v", stored, err)
+	}
+	if len(cleared) != 3 {
+		t.Fatalf("cleared=%v, want every alert kind", cleared)
+	}
+	if err := service.UnregisterJob(job.ID); err == nil {
+		t.Fatal("unregistering a missing job succeeded")
+	}
+}
+
 func TestRunTriggeredRefusesUngrantedTools(t *testing.T) {
 	service, repo := testAutomationService(t)
 	dir := filepath.Join(repo.Root, ".tandem", "scripts")

@@ -765,6 +765,14 @@ func TestAutomationListAndEnableToggle(t *testing.T) {
 	if _, ok := jobs[0].(map[string]any)["nextAt"]; ok {
 		t.Fatalf("paused job has nextAt: %#v", jobs[0])
 	}
+	send(t, c, map[string]any{"t": "sync_automation_job", "id": "job-1", "corrId": "auto-3"})
+	if got = recv(t, c); got["corrId"] != "auto-3" || got["error"] == nil {
+		t.Fatalf("sync of a job whose repository is gone=%#v, want an error", got)
+	}
+	send(t, c, map[string]any{"t": "delete_automation_job", "id": "job-1", "corrId": "auto-4"})
+	if got = recv(t, c); got["corrId"] != "auto-4" || got["error"] != nil || len(got["jobs"].([]any)) != 0 {
+		t.Fatalf("after delete=%#v", got)
+	}
 }
 
 func TestSystemNotificationsSnapshotBroadcastAndAction(t *testing.T) {

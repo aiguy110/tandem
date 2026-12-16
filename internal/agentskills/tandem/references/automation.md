@@ -11,6 +11,9 @@ Tandem's MCP tools (browser and so on) only through grants the user approved.
 - `scripts_preapprove {path, registerSchedule?}`: ask the user to approve the
   script's requested tools and, with `registerSchedule: true`, its schedule.
   Adding a file never activates anything.
+- `scripts_unregister {path}`: remove a script's registered schedule (the file
+  may already be deleted; past runs stay in history). Unregister before
+  deleting or renaming a scheduled script.
 
 ## Frontmatter
 

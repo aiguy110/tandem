@@ -48,7 +48,7 @@ func TestToolsAndAuthenticatedRunRequest(t *testing.T) {
 	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")
 	list := receive(t, responses)
 	tools := list["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 3 {
+	if len(tools) != 4 {
 		t.Fatalf("tools = %#v", tools)
 	}
 	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scripts_run","arguments":{"path":".tandem/scripts/check.ts","args":["now"]}}}`+"\n")

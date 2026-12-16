@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 
@@ -114,6 +115,68 @@ func (s *Service) SetAutomationJobEnabled(id string, enabled bool) error {
 		s.clearAlerts(id, JobAlertBroken)
 	}
 	return nil
+}
+
+// UnregisterJob deletes a registered job. Its runs stay in history (the run's
+// job reference is cleared) and its alerts are resolved.
+func (s *Service) UnregisterJob(id string) error {
+	job, err := s.Store.AutomationJob(id)
+	if err != nil {
+		return err
+	}
+	if job == nil {
+		return fmt.Errorf("no such automation job: %s", id)
+	}
+	if err := s.Store.DeleteAutomationJob(id); err != nil {
+		return err
+	}
+	slog.Info("automation job unregistered", "job_id", id, "script", job.ScriptPath, "repository", job.RepositoryID)
+	s.clearAlerts(id, JobAlertBroken, JobAlertDrifted, JobAlertSuppressed)
+	return nil
+}
+
+// SyncJob registers a job again from its script's current frontmatter, as
+// scripts_preapprove {registerSchedule: true} would. No session is present to
+// approve repository MCP grants, so a script that needs a missing grant is
+// refused. A job the user paused stays paused; a job the scheduler paused is
+// resumed, since its script loads again.
+func (s *Service) SyncJob(id string) (storepkg.AutomationJob, error) {
+	job, err := s.Store.AutomationJob(id)
+	if err != nil {
+		return storepkg.AutomationJob{}, err
+	}
+	if job == nil {
+		return storepkg.AutomationJob{}, fmt.Errorf("no such automation job: %s", id)
+	}
+	root, err := repositoryRootFromID(job.RepositoryID)
+	if err != nil {
+		return storepkg.AutomationJob{}, err
+	}
+	script, err := LoadScript(root, job.ScriptPath)
+	if err != nil {
+		return storepkg.AutomationJob{}, err
+	}
+	for _, tool := range script.Manifest.Tools {
+		granted, err := s.Store.RepositoryHasToolGrant(job.RepositoryID, tool.Name)
+		if err != nil {
+			return storepkg.AutomationJob{}, err
+		}
+		if !granted {
+			return storepkg.AutomationJob{}, fmt.Errorf("%s needs the repository MCP grant for %s; approve it from a session with scripts_preapprove", script.Path, tool.Name)
+		}
+	}
+	synced, err := s.registerJob(repository{ID: job.RepositoryID, Root: root}, script)
+	if err != nil {
+		return storepkg.AutomationJob{}, err
+	}
+	if !job.Enabled && job.PausedBy == PausedByUser {
+		if err := s.Store.SetAutomationJobEnabled(id, false, PausedByUser, job.PausedReason); err != nil {
+			return storepkg.AutomationJob{}, err
+		}
+		synced.Enabled = false
+	}
+	slog.Info("automation job synced from script", "job_id", id, "script", job.ScriptPath, "repository", job.RepositoryID, "enabled", synced.Enabled)
+	return synced, nil
 }
 
 func (s *Service) alert(a JobAlert) {
