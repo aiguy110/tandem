@@ -28,6 +28,9 @@ type SendResult struct {
 func (s *Service) liveSession(sessionID string) (*session.Session, error) {
 	sess := s.opts.Sessions.Get(sessionID)
 	if sess == nil {
+		if _, ok := s.scriptRun(sessionID); ok {
+			return nil, scriptOnly(sessionID)
+		}
 		return nil, &Rejection{Code: ErrInvalid, Message: "unknown calling agent " + sessionID}
 	}
 	return sess, nil
@@ -84,6 +87,11 @@ func (s *Service) Send(ctx context.Context, sessionID, to, body, threadID string
 // open with the sender: it travels tied to that ask, like an answer, but
 // leaves it open on both sides.
 func (s *Service) SendMessage(ctx context.Context, sessionID, to, body, threadID string, expectsReply, progress bool, timeoutMinutes int) (SendResult, error) {
+	if s.opts.Sessions.Get(sessionID) == nil {
+		if slug, ok := s.scriptRun(sessionID); ok {
+			return s.scriptSend(ctx, sessionID, slug, to, body, threadID, expectsReply, progress)
+		}
+	}
 	if progress {
 		if expectsReply {
 			return SendResult{}, &Rejection{Code: ErrInvalid, Message: "progress and expectsReply cannot be combined: a progress update answers an ask, it does not open one"}

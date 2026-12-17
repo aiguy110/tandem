@@ -356,7 +356,9 @@ func TestPublishScriptReportWakesPaddler(t *testing.T) {
 	}
 	claim := h.claim(KindScriptReported)
 	text, _, err := inboxPrompt(claim.Item)
-	if claim.Item.ID != "run-1" || err != nil || !strings.Contains(text, "Look at the slots.") || !strings.Contains(text, "script check.ts in visa reported succeeded_wake_requested") {
+	// Every report of one script continues one thread, so a per-thread
+	// paddler works them in one session rather than one session per run.
+	if claim.Item.ID != "run-1" || claim.Item.Lane != ScriptThread("/repos/visa", "check.ts") || err != nil || !strings.Contains(text, "Look at the slots.") || !strings.Contains(text, "script check.ts in visa reported succeeded_wake_requested") {
 		t.Fatalf("item=%+v prompt=%q err=%v", claim.Item, text, err)
 	}
 	for _, wake := range []string{"paddler:gone", "paddler:nobody"} {

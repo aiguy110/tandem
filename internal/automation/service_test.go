@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	storepkg "github.com/aiguy110/tandem/internal/store"
 )
@@ -179,6 +181,58 @@ report({wakeAgent: true, agentProfile: "`+profile+`", context: {slots: 2}});
 	}
 	if len(reports) != 1 || reports[0].Wake != "" || reports[0].Outcome != "succeeded_quiet" || reports[0].RunID != quiet.RunID {
 		t.Fatalf("quiet run reports = %+v", reports)
+	}
+}
+
+// A scheduled job failing the same way every run wakes its agent once, again
+// when the error changes, and again once failureRewake has passed.
+func TestRepeatedScheduledFailureWakesOnce(t *testing.T) {
+	service, repo := testAutomationService(t)
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	service.Now = func() time.Time { return now }
+	var woke []string
+	service.Reported = func(_ context.Context, r ScriptReport) error {
+		if r.Wake != "" {
+			woke = append(woke, r.RunID)
+		}
+		return nil
+	}
+	manifest := Manifest{Name: "roster", Schedule: &ScheduleSpec{Cron: "every 30m"}, Wake: &WakeSpec{AgentProfile: "paddler:generalist"}}
+	job, err := service.registerJob(repo, Script{Path: ".tandem/scripts/roster.ts", Manifest: manifest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fail := func(message string) storepkg.AutomationRun {
+		t.Helper()
+		// The run ID in the error differs every run, as a real caller ID does.
+		result, err := service.execute(context.Background(), repo, "<evaluate>", []byte(`
+console.error("`+message+` run-" + crypto.randomUUID().replaceAll("-", "").slice(0, 20));
+process.exit(1);
+	`), manifest, nil, "scheduled", &job.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := service.Store.AutomationRun(result.RunID)
+		if err != nil || run == nil {
+			t.Fatalf("run = %+v err=%v", run, err)
+		}
+		now = now.Add(30 * time.Minute)
+		return *run
+	}
+	first := fail("unknown calling agent")
+	second := fail("unknown calling agent")
+	changed := fail("permission denied")
+	if first.Reason != reasonScriptFailed || second.Reason != reasonScriptFailedRepeat || changed.Reason != reasonScriptFailed {
+		t.Fatalf("reasons = %q, %q, %q", first.Reason, second.Reason, changed.Reason)
+	}
+	repeat := fail("permission denied")
+	now = now.Add(failureRewake)
+	later := fail("permission denied")
+	if repeat.Reason != reasonScriptFailedRepeat || later.Reason != reasonScriptFailed {
+		t.Fatalf("repeat reason = %q, after rewake = %q", repeat.Reason, later.Reason)
+	}
+	if want := []string{first.ID, changed.ID, later.ID}; !slices.Equal(woke, want) {
+		t.Fatalf("woke = %v, want %v", woke, want)
 	}
 }
 

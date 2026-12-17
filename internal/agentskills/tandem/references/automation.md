@@ -37,7 +37,19 @@ session) or `paddler:<slug>` (the run lands in that paddler's inbox as a
 `script_reported` item; nothing is spawned). A paddler on another federated
 host is `paddler:<host>/<slug>`, with `<host>` as in an `@paddler:<host>/<slug>`
 reference; that host must grant this one the operate level. A failed run also
-goes to the wake target, so the paddler hears when its poller breaks.
+goes to the wake target, so the paddler hears when its poller breaks. A
+scheduled run that fails exactly as the run that last woke the target (same
+exit code and stderr, numbers and IDs aside) does not wake it again for 6
+hours; a different error wakes it at once. Every report of one script reaches
+a per-thread paddler on the same thread, so its runs share one session.
+
+A script acting for a local paddler (`wake.agentProfile: paddler:<slug>`) may
+request `tandem-messages.messages_directory` and
+`tandem-messages.messages_send`. It sees the directory as that paddler and
+sends plain messages from it, over the paddler's own links, to paddlers only
+(`@paddler:<host>/<slug>`, not sessions, not its own paddler). It cannot
+request links or ask; replies go to the paddler. A script with no paddler can
+only read the directory.
 
 The schedule and wake target are copied when the job is registered. After
 editing them in the frontmatter, register again with `scripts_preapprove

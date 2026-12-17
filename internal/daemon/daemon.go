@@ -550,6 +550,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}
 	messagingService, err := messaging.New(messaging.Options{
 		Store: db, Sessions: agents, Federation: federationService, LocalName: federationName, Token: token, Notifications: notificationCenter,
+		ScriptRun: automationService.ActiveRun,
 		OnSummaryChange: func() {
 			if h := wsHandler.Load(); h != nil {
 				h.BroadcastAgents()
