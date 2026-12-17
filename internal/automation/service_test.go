@@ -265,3 +265,14 @@ func TestRunTriggeredRefusesUngrantedTools(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestRepositoryNameIsMainCheckoutNotWorktree(t *testing.T) {
+	for _, tc := range []struct{ id, root, want string }{
+		{"/home/u/Projects/home-base/.git", "/home/u/.tandem/worktrees/home-base/rutherford-654", "home-base"},
+		{"/srv/git/tools.git", "/home/u/.tandem/worktrees/tools/x-1", "tools"},
+	} {
+		if got := (repository{ID: tc.id, Root: tc.root}).Name(); got != tc.want {
+			t.Errorf("Name(%q) = %q, want %q", tc.id, got, tc.want)
+		}
+	}
+}

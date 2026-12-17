@@ -131,7 +131,19 @@ type InvocationResult struct {
 	ApprovalID   string          `json:"approvalId,omitempty"`
 }
 
+// repository identifies a Git repository by its common directory (ID), shared
+// by all of its worktrees; Root is the worktree a request resolved from.
 type repository struct{ ID, Root string }
+
+// Name is the repository's human name: the main checkout's directory, not the
+// requesting worktree's (which is usually a generated session name).
+func (r repository) Name() string {
+	id := filepath.Clean(r.ID)
+	if filepath.Base(id) == ".git" {
+		return filepath.Base(filepath.Dir(id))
+	}
+	return strings.TrimSuffix(filepath.Base(id), ".git")
+}
 
 func (s *Service) Run(ctx context.Context, req RunRequest) (InvocationResult, error) {
 	repo, sess, err := s.repositoryAndSession(ctx, req.SessionID, req.WorkspaceCWD)
@@ -345,10 +357,14 @@ func (s *Service) ensureGrants(ctx context.Context, sess interface {
 	sort.Slice(missing, func(i, j int) bool { return missing[i].Name < missing[j].Name })
 	approvalID := "automation-grant-" + randomID()
 	var details strings.Builder
-	fmt.Fprintf(&details, "Allow %s to use Tandem MCP tools for repository %s?", scriptPath, filepath.Base(repo.Root))
+	name := repo.Name()
+	fmt.Fprintf(&details, "Allow %s to use Tandem MCP tools for repository %s?", scriptPath, name)
 	for _, tool := range missing {
 		fmt.Fprintf(&details, "\n• %s — %s", tool.Name, tool.Reason)
 	}
+	// Grants are keyed by the Git common directory, so they cover every
+	// worktree of the repository, not only the one the request came from.
+	fmt.Fprintf(&details, "\nThe grant covers every script in %s, in all of its checkouts and worktrees, including scheduled runs.", name)
 	details.WriteString("\nScripts are trusted programs with the Tandem process's normal host access; this grant controls only brokered MCP calls.")
 	choice, err := sess.RequestPermission(ctx, approvalID, details.String(), []agentadapter.ApprovalOption{
 		{OptionID: "allow", Name: "Allow all"}, {OptionID: "deny", Name: "Deny"},
