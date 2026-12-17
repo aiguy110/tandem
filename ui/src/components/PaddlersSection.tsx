@@ -3,6 +3,7 @@ import { isLocalHost, paddlerKey, useStore } from '../store';
 import type { AvailablePaddler, PaddlerAction, PaddlerView } from '../wire';
 import { readableHosts } from '../messaging';
 import { openDashboard } from '../artifacts';
+import { quickSendKey, quickSendTargets } from '../quickSend';
 
 const COLLAPSED_KEY = 'tandem.paddlersCollapsed';
 
@@ -21,6 +22,14 @@ const CONFIRM: Partial<Record<PaddlerAction, { label: string; text: (paddler: Pa
     text: (paddler) => `Delete ${paddler.name}? Its sessions close, its unfinished inbox messages are discarded, its links on this host are revoked, and its home directory ${paddler.home} is removed in a commit (recoverable from git history).`,
   },
 };
+
+// Sent, after the user can edit it, to a paddler with no pinned dashboard.
+export const DASHBOARD_REQUEST = `Propose a dashboard for yourself. You don't have one pinned yet.
+
+1. Look at your collections and your charter, and decide what I would most want to see at a glance about your work.
+2. Read the tandem-artifacts artifact_docs on dashboards and build a self-contained page that reads your collections live through the dashboard/v1 bridge. Don't bake collection values into the HTML.
+3. Publish it, and pin it with tandem-paddlers dashboard_set.
+4. Reply with what it shows, why you chose that, and anything you'd add to your collections to make it more useful.`;
 
 function collapsedKey(hostId: string): string {
   return isLocalHost(hostId) ? COLLAPSED_KEY : `${COLLAPSED_KEY}:${hostId}`;
@@ -91,6 +100,8 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
   const act = useStore((s) => s.actOnPaddler);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const openOrchestration = useStore((s) => s.openOrchestration);
+  const quickSend = useStore((s) => s.quickSend);
+  const showToast = useStore((s) => s.showToast);
   const key = paddlerKey(hostId, paddler.slug);
   const highlighted = useStore((s) => s.hoveredPaddler === key);
   const hoverPaddler = useStore((s) => s.hoverPaddler);
@@ -98,6 +109,8 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
   const [confirm, setConfirm] = useState<PaddlerAction | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // The editable prompt asking the paddler to propose a dashboard, while offered.
+  const [dashboardRequest, setDashboardRequest] = useState<string | null>(null);
   const remote = isLocalHost(hostId) ? undefined : hostId;
 
   useEffect(() => {
@@ -127,6 +140,28 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
   const choose = (action: PaddlerAction) => {
     setMenu(null);
     if (CONFIRM[action]) { setError(''); setConfirm(action); } else void run(action);
+  };
+  const requestDashboard = async (text: string) => {
+    const { hosts, paddlersByHost } = useStore.getState();
+    const targetKey = quickSendKey(hostId, paddler.slug);
+    const target = quickSendTargets(hosts, paddlersByHost).find((candidate) => candidate.key === targetKey);
+    if (!target) {
+      setError(`${paddler.name} can't receive messages right now.`);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const result = await quickSend(target, text);
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      setDashboardRequest(null);
+      showToast(`Asked ${paddler.name} to propose a dashboard`);
+    } finally {
+      setBusy(false);
+    }
   };
   const openModal = (modal: 'paddler-files' | 'paddler-history' | 'paddler-collections', file?: 'paddler' | 'memory') => {
     setMenu(null);
@@ -177,6 +212,23 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
         <button type="button" className="btn danger" disabled={busy} onClick={() => void run(confirm)}>{CONFIRM[confirm]!.label}</button>
       </div>
     </div>}
+    {dashboardRequest !== null && <div className="paddler-confirm paddler-dashboard-request" role="dialog" aria-label={`Ask ${paddler.name} for a dashboard`}>
+      <p>
+        {paddler.name} has no dashboard. Send it this message to propose one?
+        {paddler.status === 'paused' && ' It is paused, so the message waits until you resume it.'}
+      </p>
+      <textarea
+        aria-label="Dashboard request"
+        rows={7}
+        value={dashboardRequest}
+        disabled={busy}
+        onChange={(event) => setDashboardRequest(event.target.value)}
+      />
+      <div className="paddler-confirm-acts">
+        <button type="button" className="btn" disabled={busy} onClick={() => { setDashboardRequest(null); setError(''); }}>Cancel</button>
+        <button type="button" className="btn primary" disabled={busy || !dashboardRequest.trim()} onClick={() => void requestDashboard(dashboardRequest.trim())}>Send</button>
+      </div>
+    </div>}
     {error && <div className="paddlers-error">{error}</div>}
     {menu && <div
       className="session-context-menu"
@@ -193,7 +245,15 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
       <button type="button" role="menuitem" onClick={() => openModal('paddler-files', 'memory')}>Edit memory</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-history')}>Memory history</button>
       {!remote && <button type="button" role="menuitem" onClick={() => openModal('paddler-collections')}>Collections…</button>}
-      {!remote && paddler.dashboardArtifactId && <button type="button" role="menuitem" onClick={() => { setMenu(null); openDashboard(paddler.slug); }}>Dashboard</button>}
+      {!remote && (paddler.dashboardArtifactId
+        ? <button type="button" role="menuitem" onClick={() => { setMenu(null); openDashboard(paddler.slug); }}>Dashboard</button>
+        : <button
+          type="button"
+          role="menuitem"
+          className="paddler-menu-muted"
+          title={`${paddler.name} has not pinned a dashboard. Ask it to propose one.`}
+          onClick={() => { setMenu(null); setError(''); setDashboardRequest(DASHBOARD_REQUEST); }}
+        >Dashboard (none pinned)…</button>)}
       {!remote && <button type="button" role="menuitem" onClick={() => { setMenu(null); openOrchestration({ tab: 'schedules', paddler: paddler.slug }); }}>Schedules, timers & intents…</button>}
       <button type="button" role="menuitem" className="danger" onClick={() => choose('reset_memory')}>Reset memory…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('archive')}>Archive…</button>

@@ -1,79 +1,74 @@
+interface PermissionTool {
+  name: string;
+  reason?: string;
+}
+
 interface PermissionRequest {
   actor?: string;
   capability?: string;
   repository?: string;
-  tool?: string;
-  scope?: string;
-  purpose?: string;
-  note?: string;
+  tools: PermissionTool[];
+  notes: string[];
   fallback: string;
 }
 
-const TRUSTED_SCRIPTS_NOTICE = 'Scripts are trusted programs with the Tandem process\'s normal host access; this grant controls only brokered MCP calls.';
-
-// ACP permission titles are free-form strings, but Tandem's MCP broker emits
-// this stable shape. Keep a graceful fallback for every other agent/tool.
+// ACP permission titles are free-form strings, but Tandem's automation grant
+// (internal/automation/service.go ensureGrants) emits this stable shape:
+//
+//   Allow <script> to use Tandem MCP tools for repository <name>?
+//   • <tool> — <reason>        (one line per tool)
+//   <note>                     (any other line)
+//
+// Keep a graceful fallback for every other agent/tool.
 export function parsePermissionRequest(title: string): PermissionRequest {
-  const [headline, ...details] = title.split(' · ');
-  const parsed: PermissionRequest = { fallback: headline };
-  const match = headline.match(/^Allow <(.+?)> to use (.+?) for repository (.+?)\??$/);
-  if (match) {
-    parsed.actor = match[1];
-    parsed.capability = match[2];
-    parsed.repository = match[3];
-  }
+  const [headline, ...lines] = title.split('\n');
+  const parsed: PermissionRequest = { tools: [], notes: [], fallback: title };
+  const match = headline.match(/^Allow (.+?) to use (.+?) for repository (.+?)\??$/);
+  if (!match) return parsed;
 
-  const detail = details.join(' · ').trim();
-  if (!detail) return parsed;
-
-  const scopeMatch = detail.match(/^(.*?)\s+-\s+([A-Za-z][\w -]*):\s*(.*)$/s);
-  if (!scopeMatch) {
-    parsed.purpose = detail;
-    return parsed;
-  }
-
-  parsed.tool = scopeMatch[1].trim();
-  parsed.scope = scopeMatch[2].trim();
-  const explanation = scopeMatch[3].trim();
-  if (explanation.endsWith(TRUSTED_SCRIPTS_NOTICE)) {
-    parsed.note = TRUSTED_SCRIPTS_NOTICE;
-    parsed.purpose = explanation.slice(0, -TRUSTED_SCRIPTS_NOTICE.length).trim();
-  } else {
-    parsed.purpose = explanation;
+  parsed.actor = match[1];
+  parsed.capability = match[2];
+  parsed.repository = match[3];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('• ')) {
+      const [name, ...reason] = line.slice(2).split(' — ');
+      parsed.tools.push({ name: name.trim(), reason: reason.join(' — ').trim() || undefined });
+    } else {
+      parsed.notes.push(line);
+    }
   }
   return parsed;
 }
 
 export function PermissionRequestDetails({ title }: { title: string }) {
   const request = parsePermissionRequest(title);
-  const hasStructuredContent = request.actor || request.tool || request.purpose;
 
-  if (!hasStructuredContent) return <div className="permission-request-fallback">{title}</div>;
+  if (!request.actor) return <div className="permission-request-fallback">{title}</div>;
 
   return (
     <div className="permission-request-details">
       <div className="permission-request-title">
         <span className="permission-request-icon" aria-hidden="true">⚠</span>
-        {request.actor && request.capability ? (
-          <span>Allow <code>{request.actor}</code> to use {request.capability}</span>
-        ) : (
-          <span>{request.fallback}</span>
-        )}
+        <span>Allow <code>{request.actor}</code> to use {request.capability}</span>
       </div>
-      {(request.repository || request.scope) && (
-        <div className="permission-request-meta">
-          {request.repository && <span><b>Repository</b> {request.repository}</span>}
-          {request.scope && <span><b>Scope</b> {request.scope}</span>}
-        </div>
+      <div className="permission-request-meta">
+        <span><b>Repository</b> {request.repository}</span>
+      </div>
+      {request.tools.length > 0 && (
+        <ul className="permission-request-tools">
+          {request.tools.map((tool) => (
+            <li key={tool.name} className="permission-request-tool">
+              <code>{tool.name}</code>
+              {tool.reason && <span>{tool.reason}</span>}
+            </li>
+          ))}
+        </ul>
       )}
-      {request.tool && (
-        <div className="permission-request-tool">
-          <span>MCP tool</span>
-          <code>{request.tool}</code>
-        </div>
-      )}
-      {request.purpose && <p className="permission-request-purpose">{request.purpose}</p>}
-      {request.note && <p className="permission-request-note"><span aria-hidden="true">ⓘ</span> {request.note}</p>}
+      {request.notes.map((note) => (
+        <p key={note} className="permission-request-note"><span aria-hidden="true">ⓘ</span> {note}</p>
+      ))}
     </div>
   );
 }

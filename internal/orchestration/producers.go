@@ -239,6 +239,13 @@ const scriptContextLimit = 4 << 10
 // ErrPaddlerUnavailable reports a wake for a missing or archived paddler.
 var ErrPaddlerUnavailable = errors.New("paddler is missing or archived")
 
+// ScriptThread is the paddler thread every report of one script continues,
+// so a per-thread paddler works a script's reports in one session (reloaded
+// or replaced if it closed) instead of starting a session per run.
+func ScriptThread(repo, script string) string {
+	return "script:" + repo + ":" + script
+}
+
 // PublishScriptReport publishes script_reported. A wake profile written as
 // paddler:<slug> also queues the report in that paddler's inbox; the call
 // then waits until that is durable and reports ErrPaddlerUnavailable when
@@ -264,7 +271,7 @@ func (s *Service) PublishScriptReport(ctx context.Context, r ScriptReport) error
 	}
 	ev.Scope.Paddler, ev.Detail = slug, r.Handoff
 	result := make(chan error, 1)
-	s.enqueue(publication{build: func() (Event, bool) { return ev, true }, inbox: []string{slug}, result: result})
+	s.enqueue(publication{build: func() (Event, bool) { return ev, true }, inbox: []string{slug}, thread: ScriptThread(r.Repo, r.Script), result: result})
 	select {
 	case err := <-result:
 		return err

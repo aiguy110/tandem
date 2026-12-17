@@ -121,8 +121,10 @@ type sessionChain struct {
 // publication is one queued event. build runs on the service goroutine, so
 // producers on latency-sensitive goroutines only enqueue.
 type publication struct {
-	build  func() (Event, bool)
-	inbox  []string
+	build func() (Event, bool)
+	inbox []string
+	// thread is the conversation the inbox items continue ("" for a new one).
+	thread string
 	result chan error
 }
 
@@ -236,7 +238,7 @@ func (s *Service) drain() {
 		var err error
 		if ok {
 			var result store.OrchJournalResult
-			result, err = s.publish(ev, p.inbox, "")
+			result, err = s.publish(ev, p.inbox, "", p.thread)
 			if err == nil && len(p.inbox) > 0 && result.Inserted && result.Admitted == 0 {
 				err = ErrPaddlerUnavailable
 			}
@@ -312,8 +314,9 @@ func (s *Service) tick() time.Time {
 
 // publish matches ev against active triggers and live intents and journals
 // it with its deliveries. direct paddlers receive the event itself as an
-// inbox item; fireTimer marks the timer that produced it.
-func (s *Service) publish(ev Event, direct []string, fireTimer string) (store.OrchJournalResult, error) {
+// inbox item, continuing thread when set; fireTimer marks the timer that
+// produced it (its thread wins).
+func (s *Service) publish(ev Event, direct []string, fireTimer, thread string) (store.OrchJournalResult, error) {
 	var result store.OrchJournalResult
 	log := slog.With("event_kind", ev.Kind, "event_id", ev.ID, "chain", ev.Chain)
 	if len(ev.Chain) > maxChain {
@@ -339,7 +342,7 @@ func (s *Service) publish(ev Event, direct []string, fireTimer string) (store.Or
 		data, _ := json.Marshal(ev.Chain)
 		chainJSON = string(data)
 	}
-	journal := store.OrchJournal{Kind: ev.Kind, ID: ev.ID, Inbox: direct, FireTimer: fireTimer, NoteLimit: maxNotes, At: ev.At.UnixMilli()}
+	journal := store.OrchJournal{Kind: ev.Kind, ID: ev.ID, Inbox: direct, Thread: thread, FireTimer: fireTimer, NoteLimit: maxNotes, At: ev.At.UnixMilli()}
 	for _, t := range triggers {
 		if slices.Contains(ev.Chain, t.ID) {
 			continue
@@ -559,7 +562,7 @@ func (s *Service) promptSession(log *slog.Logger, fire *store.OrchTriggerFire, a
 
 func (s *Service) fireTimer(t store.OrchTimer, now time.Time) {
 	ev := Event{Kind: KindTimerFired, ID: t.ID, At: now, Fields: map[string]string{"paddler": t.Slug, "timerId": t.ID}, Text: t.Note, Scope: Scope{Paddler: t.Slug}}
-	result, err := s.publish(ev, []string{t.Slug}, t.ID)
+	result, err := s.publish(ev, []string{t.Slug}, t.ID, "")
 	if err != nil {
 		slog.Error("timer fire failed", "timer_id", t.ID, "paddler", t.Slug, "error", err)
 		return

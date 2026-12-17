@@ -182,6 +182,11 @@ func sortEntries(entries []DirectoryEntry) {
 // those of every reachable host that grants this host the message level,
 // cached for 30 seconds.
 func (s *Service) Directory(ctx context.Context, sessionID, query string) ([]DirectoryEntry, error) {
+	if s.opts.Sessions.Get(sessionID) == nil {
+		if slug, ok := s.scriptRun(sessionID); ok {
+			return s.scriptDirectory(ctx, slug, query), nil
+		}
+	}
 	sess, err := s.liveSession(sessionID)
 	if err != nil {
 		return nil, err

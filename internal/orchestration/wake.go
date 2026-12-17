@@ -149,7 +149,7 @@ func (s *Service) fireSchedule(sc store.OrchSchedule, now time.Time) {
 	log := slog.With("paddler", sc.Slug, "schedule", sc.Name)
 	id := fmt.Sprintf("sch-%s-%s-%d", sc.Slug, sc.Name, sc.NextAt)
 	ev := Event{Kind: KindTimerFired, ID: id, At: now, Fields: map[string]string{"paddler": sc.Slug, "timerId": schedulePrefix + sc.Name}, Text: sc.Note, Scope: Scope{Paddler: sc.Slug}}
-	result, err := s.publish(ev, []string{sc.Slug}, "")
+	result, err := s.publish(ev, []string{sc.Slug}, "", "")
 	if err != nil {
 		log.Error("schedule fire failed", "error", err)
 		return

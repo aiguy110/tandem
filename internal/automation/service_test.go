@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	storepkg "github.com/aiguy110/tandem/internal/store"
 )
@@ -182,6 +184,58 @@ report({wakeAgent: true, agentProfile: "`+profile+`", context: {slots: 2}});
 	}
 }
 
+// A scheduled job failing the same way every run wakes its agent once, again
+// when the error changes, and again once failureRewake has passed.
+func TestRepeatedScheduledFailureWakesOnce(t *testing.T) {
+	service, repo := testAutomationService(t)
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	service.Now = func() time.Time { return now }
+	var woke []string
+	service.Reported = func(_ context.Context, r ScriptReport) error {
+		if r.Wake != "" {
+			woke = append(woke, r.RunID)
+		}
+		return nil
+	}
+	manifest := Manifest{Name: "roster", Schedule: &ScheduleSpec{Cron: "every 30m"}, Wake: &WakeSpec{AgentProfile: "paddler:generalist"}}
+	job, err := service.registerJob(repo, Script{Path: ".tandem/scripts/roster.ts", Manifest: manifest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fail := func(message string) storepkg.AutomationRun {
+		t.Helper()
+		// The run ID in the error differs every run, as a real caller ID does.
+		result, err := service.execute(context.Background(), repo, "<evaluate>", []byte(`
+console.error("`+message+` run-" + crypto.randomUUID().replaceAll("-", "").slice(0, 20));
+process.exit(1);
+	`), manifest, nil, "scheduled", &job.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := service.Store.AutomationRun(result.RunID)
+		if err != nil || run == nil {
+			t.Fatalf("run = %+v err=%v", run, err)
+		}
+		now = now.Add(30 * time.Minute)
+		return *run
+	}
+	first := fail("unknown calling agent")
+	second := fail("unknown calling agent")
+	changed := fail("permission denied")
+	if first.Reason != reasonScriptFailed || second.Reason != reasonScriptFailedRepeat || changed.Reason != reasonScriptFailed {
+		t.Fatalf("reasons = %q, %q, %q", first.Reason, second.Reason, changed.Reason)
+	}
+	repeat := fail("permission denied")
+	now = now.Add(failureRewake)
+	later := fail("permission denied")
+	if repeat.Reason != reasonScriptFailedRepeat || later.Reason != reasonScriptFailed {
+		t.Fatalf("repeat reason = %q, after rewake = %q", repeat.Reason, later.Reason)
+	}
+	if want := []string{first.ID, changed.ID, later.ID}; !slices.Equal(woke, want) {
+		t.Fatalf("woke = %v, want %v", woke, want)
+	}
+}
+
 func TestSyncJobReregistersAndKeepsUserPause(t *testing.T) {
 	service, repo := testAutomationService(t)
 	var cleared []string
@@ -263,5 +317,16 @@ func TestRunTriggeredRefusesUngrantedTools(t *testing.T) {
 	}
 	if _, err := service.RunTriggered(context.Background(), repo.Root, ".tandem/scripts/check.ts", nil); err == nil || !strings.Contains(err.Error(), "run it once from a session") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRepositoryNameIsMainCheckoutNotWorktree(t *testing.T) {
+	for _, tc := range []struct{ id, root, want string }{
+		{"/home/u/Projects/home-base/.git", "/home/u/.tandem/worktrees/home-base/rutherford-654", "home-base"},
+		{"/srv/git/tools.git", "/home/u/.tandem/worktrees/tools/x-1", "tools"},
+	} {
+		if got := (repository{ID: tc.id, Root: tc.root}).Name(); got != tc.want {
+			t.Errorf("Name(%q) = %q, want %q", tc.id, got, tc.want)
+		}
 	}
 }

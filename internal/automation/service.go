@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -131,7 +132,19 @@ type InvocationResult struct {
 	ApprovalID   string          `json:"approvalId,omitempty"`
 }
 
+// repository identifies a Git repository by its common directory (ID), shared
+// by all of its worktrees; Root is the worktree a request resolved from.
 type repository struct{ ID, Root string }
+
+// Name is the repository's human name: the main checkout's directory, not the
+// requesting worktree's (which is usually a generated session name).
+func (r repository) Name() string {
+	id := filepath.Clean(r.ID)
+	if filepath.Base(id) == ".git" {
+		return filepath.Base(filepath.Dir(id))
+	}
+	return strings.TrimSuffix(filepath.Base(id), ".git")
+}
 
 func (s *Service) Run(ctx context.Context, req RunRequest) (InvocationResult, error) {
 	repo, sess, err := s.repositoryAndSession(ctx, req.SessionID, req.WorkspaceCWD)
@@ -345,10 +358,14 @@ func (s *Service) ensureGrants(ctx context.Context, sess interface {
 	sort.Slice(missing, func(i, j int) bool { return missing[i].Name < missing[j].Name })
 	approvalID := "automation-grant-" + randomID()
 	var details strings.Builder
-	fmt.Fprintf(&details, "Allow %s to use Tandem MCP tools for repository %s?", scriptPath, filepath.Base(repo.Root))
+	name := repo.Name()
+	fmt.Fprintf(&details, "Allow %s to use Tandem MCP tools for repository %s?", scriptPath, name)
 	for _, tool := range missing {
 		fmt.Fprintf(&details, "\n• %s — %s", tool.Name, tool.Reason)
 	}
+	// Grants are keyed by the Git common directory, so they cover every
+	// worktree of the repository, not only the one the request came from.
+	fmt.Fprintf(&details, "\nThe grant covers every script in %s, in all of its checkouts and worktrees, including scheduled runs.", name)
 	details.WriteString("\nScripts are trusted programs with the Tandem process's normal host access; this grant controls only brokered MCP calls.")
 	choice, err := sess.RequestPermission(ctx, approvalID, details.String(), []agentadapter.ApprovalOption{
 		{OptionID: "allow", Name: "Allow all"}, {OptionID: "deny", Name: "Deny"},
@@ -432,9 +449,14 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	profile, reason := "", ""
 	if process.ExitCode != 0 {
 		run.Outcome = "failed"
-		reason = "script_failed"
+		reason = reasonScriptFailed
 		if manifest.Wake != nil {
 			profile = manifest.Wake.AgentProfile
+		}
+		if profile != "" && s.repeatsWokenFailure(run) {
+			slog.Info("automation run failed as before; not waking again", "run_id", run.ID, "script", run.ScriptPath,
+				"profile", profile, "exit_code", process.ExitCode, "rewake_after", failureRewake.String())
+			profile, reason = "", reasonScriptFailedRepeat
 		}
 	} else if process.Report != nil && process.Report.WakeAgent {
 		profile = process.Report.EffectiveAgentProfile(manifest)
@@ -509,6 +531,58 @@ func (s *Service) auditToolHandler(runID string, allowed []string, tools ToolSes
 		_ = s.Store.SaveAutomationToolCall(call)
 		return value, err
 	}
+}
+
+// Failure reasons of a run that exited non-zero.
+const (
+	reasonScriptFailed = "script_failed"
+	// reasonScriptFailedRepeat: the run failed exactly as an earlier run
+	// that already woke an agent, so it woke no one.
+	reasonScriptFailedRepeat = "script_failed_repeat"
+)
+
+// failureRewake is how long an unchanged failure of a scheduled job stays
+// quiet after it woke an agent. A job failing every few minutes would
+// otherwise wake its agent (and, for a paddler, a session) every time.
+const failureRewake = 6 * time.Hour
+
+// repeatsWokenFailure reports whether run, a failed scheduled run, repeats a
+// failure that woke an agent less than failureRewake ago: every run of its
+// job since that wake failed with the same exit code and stderr (ignoring
+// numbers and IDs, which differ run to run). Manual and triggered runs (no
+// job) always wake.
+func (s *Service) repeatsWokenFailure(run storepkg.AutomationRun) bool {
+	if run.JobID == nil || run.ExitCode == nil {
+		return false
+	}
+	runs, err := s.Store.AutomationRuns(*run.JobID, 200)
+	if err != nil {
+		slog.Warn("automation failure history lookup failed; waking", "run_id", run.ID, "job_id", *run.JobID, "error", err)
+		return false
+	}
+	signature := failureSignature(run.Stderr)
+	since := s.now().Add(-failureRewake).UnixMilli()
+	for _, prev := range runs {
+		if prev.ID == run.ID || prev.ExitCode == nil {
+			// Occurrences the scheduler skipped never executed.
+			continue
+		}
+		if prev.Outcome != "failed" || *prev.ExitCode != *run.ExitCode || failureSignature(prev.Stderr) != signature {
+			return false
+		}
+		if prev.Reason == reasonScriptFailed {
+			return prev.StartedAt >= since
+		}
+	}
+	return false
+}
+
+// volatileToken matches the parts of an error that change between runs of
+// the same failure: hex IDs and numbers.
+var volatileToken = regexp.MustCompile(`[0-9a-fA-F]{8,}|[0-9]+`)
+
+func failureSignature(stderr string) string {
+	return volatileToken.ReplaceAllString(strings.TrimSpace(stderr), "#")
 }
 
 // handoff is the prompt a woken agent receives: the wake prompt plus the run's

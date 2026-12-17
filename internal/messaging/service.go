@@ -75,6 +75,9 @@ type Options struct {
 	// Notifications, when set, shows messages to the owner as cards (see
 	// user_cards.go).
 	Notifications *notifications.Center
+	// ScriptRun reports whether id is a running automation script and the
+	// local paddler it acts for ("" for none); see script.go.
+	ScriptRun func(id string) (paddler string, active bool)
 }
 
 // Service routes agent messages for one daemon.

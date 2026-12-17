@@ -93,7 +93,9 @@ the owner can update or pin them. A paddler can pin one with
 `tandem-paddlers.dashboard_set {artifactId}`, or unpin with an empty ID.
 Open **Dashboard** from the local paddler's menu. It shows the current
 revision and can read collections without a session. Other hosts' dashboards
-must be opened on their own Tandem host.
+must be opened on their own Tandem host. A local paddler with nothing pinned
+shows **Dashboard (none pinned)…** instead, which offers to send the paddler
+an editable quick-send message asking it to build, publish, and pin one.
 
 The `dashboard/v1` bridge is available only in the pinned view. See
 `artifact_docs` for the `postMessage` API. It can read the owner's private

@@ -419,6 +419,9 @@ type OrchJournal struct {
 	Intents           []OrchIntentMatch
 	// Inbox lists paddlers that receive the event itself as an inbox item.
 	Inbox []string
+	// Thread is the conversation those inbox items continue; "" gives each
+	// item a lane of its own.
+	Thread string
 	// FireTimer, when set, is the armed timer this event fires; the event is
 	// dropped if the timer is no longer armed.
 	FireTimer string
@@ -457,7 +460,7 @@ func (s *Store) JournalOrchestrationEvent(j OrchJournal) (OrchJournalResult, err
 		return result, err
 	}
 	// A timer's event continues the thread that set it.
-	var thread string
+	thread := j.Thread
 	if j.FireTimer != "" {
 		err := tx.QueryRow(`UPDATE orchestration_timers SET status = 'fired', finishedAt = ? WHERE id = ? AND status = 'armed' RETURNING thread`, at, j.FireTimer).Scan(&thread)
 		if errors.Is(err, sql.ErrNoRows) {

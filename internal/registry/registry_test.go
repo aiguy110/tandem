@@ -31,6 +31,8 @@ type fakeFactory struct {
 	requests map[string]agentadapter.StartRequest
 	// failEntry makes every launch of this ACP entry point fail.
 	failEntry string
+	// starts counts successful launches, including repeats of one session ID.
+	starts int
 }
 
 func (f *fakeFactory) Start(_ context.Context, r agentadapter.StartRequest) (agentadapter.Adapter, error) {
@@ -53,6 +55,7 @@ func (f *fakeFactory) Start(_ context.Context, r agentadapter.StartRequest) (age
 	}
 	f.adapters[r.SessionID] = a
 	f.requests[r.SessionID] = r
+	f.starts++
 	f.mu.Unlock()
 	return a, nil
 }

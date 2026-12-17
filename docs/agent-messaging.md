@@ -378,6 +378,13 @@ Declared for every ACP agent (`tandem mcp-messages`), bridging to
 `ask`, `reply` and `decline` are no longer declared but still served on
 `/internal/messages/` for agents whose tool list predates that.
 
+An automation script calls these with its run ID instead of a session ID
+(`messaging/script.go`). It may use `messages_directory` and plain
+`messages_send` only, acting as the local paddler its manifest wakes: it lists
+the directory as that paddler and sends from the paddler's endpoint, over the
+paddler's links, to other paddlers only. A script that wakes no local paddler
+can read the directory but not send.
+
 Pass the `ref` from `messages_directory` as `to`, e.g. `@session:bifrost/api-worker` or
 `@paddler:bifrost/release-manager`. See [Address and agent reference](#address-and-agent-reference).
 

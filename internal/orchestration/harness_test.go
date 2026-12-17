@@ -248,7 +248,7 @@ func (h *harness) publish(ev Event) store.OrchJournalResult {
 	if ev.At.IsZero() {
 		ev.At = h.clock.Now()
 	}
-	result, err := h.svc.publish(ev, nil, "")
+	result, err := h.svc.publish(ev, nil, "", "")
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -2,23 +2,29 @@ import { describe, expect, it } from 'vitest';
 import { parsePermissionRequest } from './PermissionRequest';
 
 describe('parsePermissionRequest', () => {
-  it('separates Tandem MCP broker permission details into display fields', () => {
-    const request = parsePermissionRequest(
-      "Allow <evaluate> to use Tandem MCP tools for repository einstein-1? · mcp__claude_ai_Microsoft_365__outlook_email_search - One-off: page the latest 1000 inbox messages and report which are unread (isRead == false), since the server-side search cannot filter by read state. Scripts are trusted programs with the Tandem process's normal host access; this grant controls only brokered MCP calls.",
-    );
+  it('splits an automation grant into tools and notes', () => {
+    const request = parsePermissionRequest([
+      'Allow .tandem/scripts/generalist-roster.ts to use Tandem MCP tools for repository home-base?',
+      '• tandem-messages.messages_directory — List every paddler on this host — with its card.',
+      '• tandem-paddlers.collection_query',
+      'The grant covers every script in home-base, in all of its checkouts and worktrees, including scheduled runs.',
+      "Scripts are trusted programs with the Tandem process's normal host access; this grant controls only brokered MCP calls.",
+    ].join('\n'));
 
     expect(request).toMatchObject({
-      actor: 'evaluate',
+      actor: '.tandem/scripts/generalist-roster.ts',
       capability: 'Tandem MCP tools',
-      repository: 'einstein-1',
-      tool: 'mcp__claude_ai_Microsoft_365__outlook_email_search',
-      scope: 'One-off',
-      purpose: 'page the latest 1000 inbox messages and report which are unread (isRead == false), since the server-side search cannot filter by read state.',
+      repository: 'home-base',
+      tools: [
+        { name: 'tandem-messages.messages_directory', reason: 'List every paddler on this host — with its card.' },
+        { name: 'tandem-paddlers.collection_query' },
+      ],
     });
-    expect(request.note).toContain('trusted programs');
+    expect(request.notes).toHaveLength(2);
+    expect(request.notes[0]).toContain('all of its checkouts and worktrees');
   });
 
-  it('preserves unfamiliar permission titles as a fallback', () => {
-    expect(parsePermissionRequest('Run deploy command')).toEqual({ fallback: 'Run deploy command' });
+  it('keeps unfamiliar permission titles as a fallback', () => {
+    expect(parsePermissionRequest('Run deploy command')).toEqual({ fallback: 'Run deploy command', tools: [], notes: [] });
   });
 });

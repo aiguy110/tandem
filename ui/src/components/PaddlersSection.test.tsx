@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { __testApplyServerMsg, LOCAL_HOST_ID, useStore } from '../store';
 import type { ClientMsg, PaddlerView } from '../wire';
 import { WsClient } from '../ws/client';
-import { PaddlersSection } from './PaddlersSection';
+import { DASHBOARD_REQUEST, PaddlersSection } from './PaddlersSection';
 
 const initialState = useStore.getState();
 const owner = 'builder';
@@ -46,6 +46,39 @@ it('opens a dashboard only for a local paddler with a pin', () => {
   expect(window.location.hash).toBe('#/dashboard/release-captain');
   expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
   history.replaceState(null, '', '/');
+});
+
+it('offers an unpinned local paddler an editable request to propose its dashboard', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+  useStore.setState({ conn: 'connected', hosts: [{ id: LOCAL_HOST_ID, local: true }] });
+  __testApplyServerMsg({ t: 'paddlers', paddlers: [{ ...paddler, status: 'paused' }], available: [], proposals: [] });
+  render(<PaddlersSection hostId={LOCAL_HOST_ID} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Actions for Release Captain' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Dashboard (none pinned)…' }));
+  const offer = screen.getByRole('dialog', { name: 'Ask Release Captain for a dashboard' });
+  expect(within(offer).getByText(/paused, so the message waits/)).toBeTruthy();
+  const box = within(offer).getByRole('textbox', { name: 'Dashboard request' }) as HTMLTextAreaElement;
+  expect(box.value).toBe(DASHBOARD_REQUEST);
+
+  fireEvent.change(box, { target: { value: '  ' } });
+  expect((within(offer).getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(box, { target: { value: ' Show open releases. ' } });
+  sent.mockClear();
+  fireEvent.click(within(offer).getByRole('button', { name: 'Send' }));
+  const request = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'quick_send') as Extract<ClientMsg, { t: 'quick_send' }>;
+  expect(request).toEqual({ t: 'quick_send', id: expect.any(String), slug: paddler.slug, text: 'Show open releases.', corrId: expect.any(String) });
+
+  act(() => __testApplyServerMsg({ t: 'ack', corrId: request.corrId, ok: false, error: 'inbox full' }));
+  expect(await screen.findByText('inbox full')).toBeTruthy();
+  expect(screen.getByRole('dialog', { name: 'Ask Release Captain for a dashboard' })).toBeTruthy();
+
+  sent.mockClear();
+  fireEvent.click(within(offer).getByRole('button', { name: 'Send' }));
+  const retry = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'quick_send') as Extract<ClientMsg, { t: 'quick_send' }>;
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: retry.corrId, ok: true, state: 'queued' }));
+  expect(screen.queryByRole('dialog', { name: 'Ask Release Captain for a dashboard' })).toBeNull();
+  expect(useStore.getState().toast?.text).toBe('Asked Release Captain to propose a dashboard');
 });
 
 it('lists paddlers and available homes, routes actions to their owner, and shows ack errors', async () => {
