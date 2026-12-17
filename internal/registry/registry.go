@@ -148,6 +148,8 @@ type Registry struct {
 	onSubagentsChanged func()
 	// titles is the auto-title state (titles.go).
 	titles titles
+	// spawnOptions caches spawn-options probes (spawn_options.go).
+	spawnOptions spawnOptionsCache
 }
 
 type restoringAgent struct {
@@ -1019,18 +1021,11 @@ func (r *Registry) AgentCatalog() Catalog {
 	return c
 }
 
-// SpawnOptions probes an ACP session without registering an agent or
-// provisioning a workspace. It mirrors the advanced spawn palette's Node
-// behavior and always tears the probe process down.
-func (r *Registry) SpawnOptions(ctx context.Context, agent, harness string, acpArgs []string, cwd string) (SpawnOptions, error) {
-	spec, err := r.resolve(agentadapter.Spec{Adapter: "acp", Agent: agent, Harness: harness, ACPArgs: acpArgs, Workspace: workspace.Workspace{Kind: workspace.KindExisting, CWD: cwd}})
-	if err != nil {
-		return SpawnOptions{}, err
-	}
-	if err := r.resolveManagedDistribution(ctx, &spec); err != nil {
-		return SpawnOptions{}, fmt.Errorf("provision agent %s for spawn options: %w", spec.Agent, err)
-	}
-	a, err := r.factory.Start(ctx, agentadapter.StartRequest{SessionID: "spawn-options-" + agent, CWD: cwd, Spec: spec})
+// probeSpawnOptions starts an ACP session without registering an agent or
+// provisioning a workspace, reads its modes and config options, and always
+// tears the probe process down. SpawnOptions caches its results.
+func (r *Registry) probeSpawnOptions(ctx context.Context, spec agentadapter.Spec) (SpawnOptions, error) {
+	a, err := r.factory.Start(ctx, agentadapter.StartRequest{SessionID: "spawn-options-" + spec.Agent, CWD: spec.Workspace.CWD, Spec: spec})
 	if err != nil {
 		return SpawnOptions{}, err
 	}

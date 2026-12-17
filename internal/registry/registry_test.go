@@ -53,6 +53,7 @@ func (f *fakeFactory) Start(_ context.Context, r agentadapter.StartRequest) (age
 	}
 	f.adapters[r.SessionID] = a
 	f.requests[r.SessionID] = r
+	f.starts++
 	f.mu.Unlock()
 	return a, nil
 }

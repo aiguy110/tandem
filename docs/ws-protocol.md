@@ -795,7 +795,7 @@ type ServerMsg =
   | { t: 'mcp_servers'; servers?: McpServerStatus[]; error?: string }   // reply to list_mcp_servers; also broadcast on every change
   | { t: 'mcp_auth_url'; url?: string; error?: string }                 // reply to begin_mcp_auth: the provider sign-in page
   | { t: 'dirs';     dirs: RepoInfo[] }                                 // reply to list_dirs
-  | { t: 'spawn_options'; options?: SpawnOptions; error?: string }      // reply to get_spawn_options
+  | { t: 'spawn_options'; options?: SpawnOptions; error?: string }      // reply to get_spawn_options; served from the daemon's last successful probe of that launch + cwd when it has one (re-probed in the background once a minute old, so changes appear on the next request)
   | { t: 'sessions'; catalog: ResumeCatalog }                           // reply to list_sessions
   | { t: 'session_search'; query?: string; results?: SessionSearchResult[]; error?: string }
   // Phase 5 browser channel (only sent to subscribers of that agent's 'browser' channel):
