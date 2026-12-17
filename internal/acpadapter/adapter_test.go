@@ -416,6 +416,9 @@ func TestPromptCancellationRestoresIdleStatus(t *testing.T) {
 }
 
 func TestLiveClientServicesRoundTripEscapeAndTerminalLifecycle(t *testing.T) {
+	// The workspace lives under /tmp; move the approval-free temp root away so
+	// the escape write below still needs approval.
+	setTempWriteRoot(t, t.TempDir())
 	a, workspace, host, durable := startServiceMock(t)
 	stop, err := a.Prompt(context.Background(), []PromptBlock{{Type: "text", Text: "DERISK_SERVICES"}})
 	if err != nil || stop != "end_turn" {
@@ -514,6 +517,44 @@ func TestLiveClientServicesRoundTripEscapeAndTerminalLifecycle(t *testing.T) {
 	// The directory grant covers the next write without asking.
 	if got := escapePrompt(""); got != "ESCAPE_ALLOWED" {
 		t.Fatalf("granted escape response = %q", got)
+	}
+}
+
+func setTempWriteRoot(t *testing.T, dir string) {
+	t.Helper()
+	prev := tempWriteRoot
+	tempWriteRoot = dir
+	t.Cleanup(func() { tempWriteRoot = prev })
+}
+
+func TestWriteTempFile(t *testing.T) {
+	tmp := t.TempDir()
+	setTempWriteRoot(t, tmp)
+	elsewhere := t.TempDir()
+
+	path := filepath.Join(tmp, "sub", "dash.html")
+	if handled, err := writeTempFile(path, "hi"); !handled || err != nil {
+		t.Fatalf("temp write = %v, %v", handled, err)
+	}
+	if body, err := os.ReadFile(path); err != nil || string(body) != "hi" {
+		t.Fatalf("temp file = %q, %v", body, err)
+	}
+
+	for _, p := range []string{tmp, filepath.Join(elsewhere, "x.txt"), filepath.Join(tmp+"2", "x")} {
+		if handled, err := writeTempFile(p, "no"); handled || err != nil {
+			t.Errorf("writeTempFile(%s) = %v, %v; want unhandled", p, handled, err)
+		}
+	}
+
+	// A symlink planted under the temp root must not redirect the write.
+	if err := os.Symlink(elsewhere, filepath.Join(tmp, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if handled, err := writeTempFile(filepath.Join(tmp, "link", "x.txt"), "no"); handled || err != nil {
+		t.Fatalf("symlinked temp write = %v, %v; want unhandled", handled, err)
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, "x.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("symlinked write reached target: %v", err)
 	}
 }
 

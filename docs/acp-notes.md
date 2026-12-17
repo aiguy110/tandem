@@ -37,7 +37,9 @@ An agent's `acp.fs` block in `config.yml` can withhold either fs capability
 `readTextFile`. omp's `read` uses `fs/read_text_file` when it is offered, so every
 read outside the workspace raised Tandem's approval, while omp's grep and bash read the
 same files directly. Writes stay routed, so omp `write`/`edit` outside the
-workspace still ask for approval.
+workspace still ask for approval, except writes below `/tmp`, which never ask. Those go
+through an `os.Root` on `/tmp`, so a symlink under `/tmp` that points elsewhere falls
+back to the approval.
 
 > **Historical real-agent note:** `@agentclientprotocol/claude-agent-acp` 0.59.0 issued **no**
 > `fs/*` or `terminal/*` client requests at all — its dist contains no `terminal/create` or

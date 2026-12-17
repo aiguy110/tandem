@@ -1237,9 +1237,14 @@ func (a *Adapter) dispatchService(ctx context.Context, method string, raw json.R
 		}
 		err := a.cfg.WorkspaceFS.WriteTextFile(p.Path, *p.Content)
 		if workspacefs.IsPathEscape(err) {
-			var path string
-			if path, err = a.authorizeOutside(ctx, p.SessionID, "write", p.Path); err == nil {
-				err = workspacefs.WriteTextFileOutside(path, *p.Content)
+			path := a.cfg.WorkspaceFS.Abs(p.Path)
+			var handled bool
+			if handled, err = writeTempFile(path, *p.Content); handled {
+				slog.Info("acp temp-dir file write allowed without approval", "session", a.cfg.SessionID, "path", path)
+			} else if err == nil {
+				if path, err = a.authorizeOutside(ctx, p.SessionID, "write", p.Path); err == nil {
+					err = workspacefs.WriteTextFileOutside(path, *p.Content)
+				}
 			}
 		}
 		if err != nil {

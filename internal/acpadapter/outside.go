@@ -7,7 +7,35 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/aiguy110/tandem/internal/workspacefs"
 )
+
+// tempWriteRoot is the directory agents may always write below without an
+// outside-workspace approval. A variable so tests can point it elsewhere.
+var tempWriteRoot = "/tmp"
+
+// writeTempFile writes path when it lies below tempWriteRoot, contained by an
+// os.Root so a symlink planted under /tmp cannot redirect the write elsewhere.
+// It reports false, with no error, when path is not below tempWriteRoot or the
+// contained write would escape it; the caller then asks the user as usual.
+func writeTempFile(path, content string) (bool, error) {
+	rel, err := filepath.Rel(tempWriteRoot, path)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false, nil
+	}
+	tmp, err := workspacefs.Open(tempWriteRoot)
+	if err != nil {
+		return false, err
+	}
+	defer tmp.Close()
+	err = tmp.WriteTextFile(rel, content)
+	if workspacefs.IsPathEscape(err) {
+		slog.Warn("acp temp-dir write escapes temp root; asking for approval", "path", path, "error", err)
+		return false, nil
+	}
+	return true, err
+}
 
 // Option IDs of the approval Tandem raises when an agent's fs/read_text_file
 // or fs/write_text_file names a path outside the workspace.
