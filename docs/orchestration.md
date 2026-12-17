@@ -516,6 +516,7 @@ publishing the same event twice is a no-op.
 | `automation_job_broken` | `<jobId>:<runId>` | `repo`, `script`, `jobId` | detail (paused after repeated script load failures) |
 | `automation_job_drifted` | `<jobId>:<frontmatter hash>` | same | detail |
 | `automation_job_suppressed` | `<jobId>:<runId>` | same | detail (skip count, since when) |
+| `source_update_diverged` | `update:<repo>:<release>:<ns>` | `repo` (the source checkout), `release` | why it cannot fast-forward |
 | `attention_raised` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` | none |
 | `attention_resolved` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking`, `resolution` | none |
 

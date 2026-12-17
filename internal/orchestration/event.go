@@ -31,6 +31,9 @@ const (
 	KindAutomationJobBroken     = "automation_job_broken"
 	KindAutomationJobDrifted    = "automation_job_drifted"
 	KindAutomationJobSuppressed = "automation_job_suppressed"
+	// The user chose to update Tandem, but its source checkout has local
+	// commits the upstream branch lacks, so it needs a merge.
+	KindSourceUpdateDiverged = "source_update_diverged"
 )
 
 // Inbox item kinds produced here (message_received items belong to
@@ -56,6 +59,7 @@ var kindFields = map[string][]string{
 	KindAutomationJobBroken:     {"repo", "script", "jobId"},
 	KindAutomationJobDrifted:    {"repo", "script", "jobId"},
 	KindAutomationJobSuppressed: {"repo", "script", "jobId"},
+	KindSourceUpdateDiverged:    {"repo", "release"},
 }
 
 // Event is one bus event. Fields are matched exactly by predicates, Text by
@@ -132,6 +136,8 @@ func (e Event) summary(owner string) string {
 			out += " in " + filepath.Base(repo)
 		}
 		out += ": " + strings.TrimPrefix(e.Kind, "automation_job_") + ": " + oneLine(e.Text)
+	case KindSourceUpdateDiverged:
+		out = "Tandem " + f["release"] + " needs a merge in " + f["repo"] + ": " + oneLine(e.Text)
 	case KindAttentionRaised, KindAttentionResolved:
 		out = e.Kind + ": " + f["kind"] + " for " + f["subject"]
 		if f["resolution"] != "" {

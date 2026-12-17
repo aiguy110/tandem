@@ -41,6 +41,10 @@ type ServiceOptions struct {
 	// nil treats the setup agent as open until it records the configuration.
 	SessionOpen func(id string) bool
 	Restart     func()
+	// Diverged is told when an update finds the source checkout has local
+	// commits its upstream lacks, so something (e.g. a paddler woken by a
+	// trigger) can merge it; nil does nothing beyond the notification.
+	Diverged    func(*DivergedError)
 	Log         io.Writer
 	Interval    time.Duration
 	Check       func(context.Context, Options) (CheckResult, error)
@@ -72,6 +76,11 @@ func NewService(opts ServiceOptions) *Service {
 	}
 	if opts.Interval <= 0 {
 		opts.Interval = CheckInterval
+	}
+	if opts.Updater.Executable == "" {
+		if executable, err := os.Executable(); err == nil {
+			opts.Updater.Executable = executable
+		}
 	}
 	if opts.Check == nil {
 		opts.Check = Check
@@ -219,15 +228,31 @@ func (s *Service) install(ctx context.Context) error {
 	}
 	s.installed = true // also serializes concurrent clicks and suppresses old-version polls
 	s.mu.Unlock()
-	s.opts.Center.Upsert(notifications.Notification{ID: notificationID, Severity: "attention", Title: "Updating Tandem", Message: "Downloading and verifying the latest release…"})
+	progress := "Downloading and verifying the latest release…"
+	if _, ok := SourceCheckout(s.opts.Updater.Executable); ok {
+		progress = "Fast-forwarding the source checkout and rebuilding…"
+	}
+	s.opts.Center.Upsert(notifications.Notification{ID: notificationID, Severity: "attention", Title: "Updating Tandem", Message: progress})
 	updated, err := s.opts.Update(ctx, s.opts.Updater)
 	if err != nil {
 		s.mu.Lock()
 		s.installed = false
 		s.mu.Unlock()
+		retry := []notifications.Action{{ID: "install", Label: "Retry", Primary: true}, {ID: "dismiss", Label: "Dismiss"}}
+		var diverged *DivergedError
+		if errors.As(err, &diverged) {
+			slog.Warn("tandem update needs a merge", "checkout", diverged.Checkout, "release", diverged.Release, "detail", diverged.Detail)
+			s.opts.Center.Upsert(notifications.Notification{ID: notificationID, Severity: "attention", Title: "Tandem update needs a merge",
+				Message: fmt.Sprintf("%s is upstream, but the source checkout cannot fast-forward to it: %s. Merge upstream in %s, then retry.", diverged.Release, diverged.Detail, diverged.Checkout),
+				Actions: retry})
+			if s.opts.Diverged != nil {
+				s.opts.Diverged(diverged)
+			}
+			return err
+		}
 		slog.Error("tandem update failed", "error", err)
 		s.opts.Center.Upsert(notifications.Notification{ID: notificationID, Severity: "failure", Title: "Tandem update failed", Message: err.Error(),
-			Actions: []notifications.Action{{ID: "install", Label: "Retry", Primary: true}, {ID: "dismiss", Label: "Dismiss"}}})
+			Actions: retry})
 		return err
 	}
 	if !updated {

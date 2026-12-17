@@ -777,6 +777,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		Updater: updater.Options{CurrentVersion: buildinfo.Version, Log: stdout},
 		Home:    cfg.Home, Center: notificationCenter, Agents: agents, SetupAgent: cfg.SetupAgent, Log: stdout,
 		Restart: func() { deferred.Request() },
+		Diverged: func(d *updater.DivergedError) {
+			orchService.PublishSourceUpdateDiverged(d.Checkout, d.Release, d.Detail)
+		},
 		SessionOpen: func(id string) bool {
 			rec, err := db.Session(id)
 			return err == nil && rec != nil && rec.ClosedAt == nil

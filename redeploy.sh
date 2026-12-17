@@ -9,6 +9,17 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
+# Pick up commits (e.g. a release) pushed to the upstream branch from another
+# machine. Only a fast-forward is attempted; otherwise build what is here.
+echo "==> Fast-forwarding to upstream"
+sync_status=0
+./scripts/sync-upstream.sh || sync_status=$?
+case "$sync_status" in
+  0) ;;
+  3) echo "==> WARNING: this checkout has diverged from upstream; merge it to pick up upstream changes. Building the local tree." >&2 ;;
+  *) echo "==> WARNING: could not fast-forward to upstream (see above). Building the local tree." >&2 ;;
+esac
+
 echo "==> Prebuilding while the current daemon keeps running"
 if ! ./scripts/build-daemon.sh; then
   echo "==> Build failed; leaving the running daemon untouched." >&2

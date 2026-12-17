@@ -291,6 +291,19 @@ func (s *Service) PublishAutomationAlert(a AutomationAlert) {
 	s.enqueue(publication{build: func() (Event, bool) { return ev, true }})
 }
 
+// PublishSourceUpdateDiverged publishes a source_update_diverged event: an
+// update of the source checkout repo to release could not fast-forward.
+// Every attempt is a distinct event, so a retry after a failed merge wakes
+// its triggers again.
+func (s *Service) PublishSourceUpdateDiverged(repo, release, detail string) {
+	at := s.now()
+	ev := Event{Kind: KindSourceUpdateDiverged, ID: "update:" + repo + ":" + release + ":" + strconv.FormatInt(at.UnixNano(), 10), At: at,
+		Fields: map[string]string{"repo": repo, "release": release},
+		Text:   detail, Scope: Scope{Repo: repo},
+		Detail: "Merge the upstream branch into this checkout, verify it, push it, and redeploy; then the user's Tandem update can be retried."}
+	s.enqueue(publication{build: func() (Event, bool) { return ev, true }})
+}
+
 func truncateBytes(s string, n int) string {
 	if len(s) <= n {
 		return s

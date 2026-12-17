@@ -16,6 +16,7 @@ const KIND_LABEL: Record<OrchEventKind, string> = {
   automation_job_broken: 'a scheduled script is paused because it keeps failing to load',
   automation_job_drifted: 'a scheduled script\'s frontmatter drifts from its registration',
   automation_job_suppressed: 'a wake session holds a scheduled script for hours',
+  source_update_diverged: 'a Tandem update needs its source checkout merged',
 };
 
 // The scope a match applies to; an omitted scope defaults to 'own' for an

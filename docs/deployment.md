@@ -59,7 +59,13 @@ needs review. Compatible updates offer a deferred restart; configuration changes
 offer to start the configured default ACP agent in `$TANDEM_HOME`. Unversioned development
 builds (`dev`) and installations with `TANDEM_NO_UPDATE_CHECK` set do not make update-check
 requests. A source build stamped from its nearest release, such as `v0.8.0.f1817c0c`, checks
-for and can install newer releases.
+for newer releases too, but updates by source: `scripts/sync-upstream.sh` fast-forwards the
+checkout's current branch to its upstream, and `scripts/build-daemon.sh` rebuilds `./tandem`
+before the restart is offered. A checkout with uncommitted changes to tracked files, or
+without an upstream branch, is not updated. When the branch has local commits that upstream
+lacks, the notification asks for a merge, and a `source_update_diverged` event is published,
+so a trigger can wake an agent to do that merge. `redeploy.sh` also tries the fast-forward
+first. If it cannot, it warns and builds the local tree.
 
 Managed ACP adapters are checked when the daemon starts and every six hours. On the first
 check that succeeds, omp switches to Tandem's in-house fork

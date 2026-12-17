@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,6 +120,35 @@ func TestDismissedFailedUpdateIsNotReoffered(t *testing.T) {
 	service.poll(context.Background())
 	if items := center.List(); len(items) != 0 {
 		t.Fatalf("notifications after dismissed failure = %#v", items)
+	}
+}
+
+// TestDivergedCheckoutAsksForMergeAndReportsIt covers an update of a source
+// checkout that cannot fast-forward: the user is asked for a merge with a
+// retry, and the hook that publishes source_update_diverged is told.
+func TestDivergedCheckoutAsksForMergeAndReportsIt(t *testing.T) {
+	center := notifications.New()
+	var reported []*DivergedError
+	diverged := &DivergedError{Checkout: "/src/tandem", Release: "v1.1.0", Detail: "master has diverged from origin/master"}
+	service := NewService(ServiceOptions{
+		Center:  center,
+		Updater: Options{CurrentVersion: "v1.0.0.0123abcd"},
+		Check: func(context.Context, Options) (CheckResult, error) {
+			return CheckResult{CurrentVersion: "v1.0.0.0123abcd", LatestVersion: "v1.1.0", Available: true}, nil
+		},
+		Update:   func(context.Context, Options) (bool, error) { return false, diverged },
+		Diverged: func(d *DivergedError) { reported = append(reported, d) },
+	})
+	service.poll(context.Background())
+	if _, err := service.HandleAction(context.Background(), notificationID, "install"); !errors.Is(err, diverged) {
+		t.Fatalf("install err = %v", err)
+	}
+	item := onlyNotification(t, center)
+	if item.Title != "Tandem update needs a merge" || item.Actions[0].ID != "install" || !strings.Contains(item.Message, "/src/tandem") {
+		t.Fatalf("merge notification = %#v", item)
+	}
+	if len(reported) != 1 || reported[0] != diverged {
+		t.Fatalf("diverged hook calls = %#v", reported)
 	}
 }
 
