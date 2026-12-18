@@ -45,6 +45,12 @@ it('opens a dashboard only for a local paddler with a pin', () => {
   fireEvent.click(screen.getByRole('menuitem', { name: 'Dashboard' }));
   expect(window.location.hash).toBe('#/dashboard/release-captain');
   expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
+
+  expect(screen.queryByRole('button', { name: "Open Remote Release's dashboard" })).toBeNull();
+  expect(screen.queryByRole('button', { name: "Open No Pin's dashboard" })).toBeNull();
+  history.replaceState(null, '', '/');
+  fireEvent.click(screen.getByRole('button', { name: "Open Release Captain's dashboard" }));
+  expect(window.location.hash).toBe('#/dashboard/release-captain');
   history.replaceState(null, '', '/');
 });
 
