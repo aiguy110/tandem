@@ -2883,6 +2883,12 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// download and verify a release, so they get the same budget rather
 		// than reporting a timeout for work the child goes on to finish.
 		callTimeout = 10 * time.Minute
+	case "get_spawn_options":
+		// The options probe starts the agent's harness, so on a host whose
+		// managed distribution changed it first builds the fork from source
+		// and installs it, which takes minutes. The child finishes that work
+		// regardless; a short deadline only fails the spawn that waited on it.
+		callTimeout = 10 * time.Minute
 	case "restart_harness", "generate_agent_name", "auth_terminal":
 		// A restart onto a changed managed distribution may build a fork from
 		// source and install it before the replacement process starts, which
