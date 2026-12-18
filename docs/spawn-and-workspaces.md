@@ -35,6 +35,15 @@ external entry creates a Tandem agent in its reported working directory and capt
 loaded transcript. External discovery is best-effort, and adapters without ACP session
 listing are identified in the picker.
 
+Removing a worktree keeps its branch and also records the checked-out commit under
+`refs/tandem/worktree-tips/<branch>`. If the branch was deleted before the session is
+resumed, Tandem recreates it at that commit, so no work is lost. Without a recorded tip,
+because the worktree closed on an older version or was removed outside Tandem, it falls
+back to the branch's integration target (e.g. current `main`), then to the commit the
+session started from. Commits that were never merged are then missing from the checkout.
+The transcript notes which fallback was used. The tip ref is deleted once the branch
+exists again.
+
 ## SpawnSpec
 
 An agent is defined by a small spec; almost everything is defaulted or inferred:
