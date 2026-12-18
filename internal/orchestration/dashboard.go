@@ -90,6 +90,49 @@ type DashboardRead struct {
 	Limit                          int
 }
 
+// pinnedDashboard resolves slug's pinned dashboard revision, checking the
+// artifact still belongs to that paddler.
+func (s *Service) pinnedDashboard(ctx context.Context, slug string) (*store.Paddler, artifacts.Revision, error) {
+	row, err := s.opts.Store.Paddler(slug)
+	if err != nil {
+		return nil, artifacts.Revision{}, err
+	}
+	if row == nil || row.Status == "archived" || row.DashboardArtifactID == "" {
+		return nil, artifacts.Revision{}, errors.New("no pinned dashboard for this paddler")
+	}
+	if s.opts.Artifacts == nil {
+		return nil, artifacts.Revision{}, artifacts.ErrUnavailable
+	}
+	rev, err := s.opts.Artifacts.Latest(ctx, row.DashboardArtifactID)
+	if err != nil {
+		return nil, artifacts.Revision{}, err
+	}
+	owns, err := s.ownsDashboard(row, rev.PaddlerOwner)
+	if err != nil {
+		return nil, artifacts.Revision{}, err
+	}
+	if !owns {
+		return nil, artifacts.Revision{}, errors.New("pinned artifact is not owned by this paddler")
+	}
+	return row, rev, nil
+}
+
+// CheckDashboardPin reports whether artifactID at revision is still slug's
+// pinned dashboard: the bridge acts only for the document the user opened.
+func (s *Service) CheckDashboardPin(ctx context.Context, slug, artifactID, revision string) error {
+	_, rev, err := s.pinnedDashboard(ctx, slug)
+	if err != nil {
+		return err
+	}
+	if artifactID != rev.ArtifactID || revision == "" {
+		return errors.New("dashboard pin changed; reopen it")
+	}
+	if revision != rev.Revision {
+		return errors.New("dashboard revision changed; reopen it")
+	}
+	return nil
+}
+
 func (s *Service) ReadDashboard(ctx context.Context, req DashboardRead) (any, error) {
 	var op string
 	switch req.Op {
@@ -103,32 +146,15 @@ func (s *Service) ReadDashboard(ctx context.Context, req DashboardRead) (any, er
 	default:
 		return nil, errors.New("dashboard operation must be view, list, get or query")
 	}
-	row, err := s.opts.Store.Paddler(req.Slug)
+	row, rev, err := s.pinnedDashboard(ctx, req.Slug)
 	if err != nil {
 		return nil, err
-	}
-	if row == nil || row.Status == "archived" || row.DashboardArtifactID == "" {
-		return nil, errors.New("no pinned dashboard for this paddler")
-	}
-	if op != "" && (req.ArtifactID != row.DashboardArtifactID || req.Revision == "") {
-		return nil, errors.New("dashboard pin changed; reopen it to read collections")
-	}
-	if s.opts.Artifacts == nil {
-		return nil, artifacts.ErrUnavailable
-	}
-	rev, err := s.opts.Artifacts.Latest(ctx, row.DashboardArtifactID)
-	if err != nil {
-		return nil, err
-	}
-	owns, err := s.ownsDashboard(row, rev.PaddlerOwner)
-	if err != nil {
-		return nil, err
-	}
-	if !owns {
-		return nil, errors.New("pinned artifact is not owned by this paddler")
 	}
 	if op == "" {
 		return rev, nil
+	}
+	if req.ArtifactID != rev.ArtifactID || req.Revision == "" {
+		return nil, errors.New("dashboard pin changed; reopen it to read collections")
 	}
 	if req.Revision != rev.Revision {
 		return nil, errors.New("dashboard revision changed; reopen it to read collections")

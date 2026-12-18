@@ -1659,6 +1659,11 @@ func (c *connection) handle(m clientMessage) {
 			m.HostID, m.SessionID = hostID, sessionID
 		}
 	}
+	if m.T == "dashboard_spawn" {
+		// Local only; never forward the dashboard prompt to another host.
+		go c.handleDashboardSpawn(m)
+		return
+	}
 	if m.TargetSessionID != "" {
 		// A reorder target must live on the same daemon as the moved session:
 		// each host owns the order of its own sessions.

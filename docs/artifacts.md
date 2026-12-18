@@ -99,8 +99,14 @@ an editable quick-send message asking it to build, publish, and pin one.
 
 The `dashboard/v1` bridge is available only in the pinned view. See
 `artifact_docs` for the `postMessage` API. It can read the owner's private
-collections and other paddlers' shared ones; it cannot change documents or
-perform actions. Pin trusted, preferably self-contained HTML: scripts run in
+collections and other paddlers' shared ones; it cannot change documents.
+Its one action, `spawn`, asks to start a new session of the owning paddler
+with a prompt the dashboard composes. Tandem never starts it silently: a
+dialog shows the paddler and the prompt and session name, both editable,
+with **Cancel** and **Start**. The daemon
+(`dashboard_spawn`, `docs/ws-protocol.md`) starts it only for the current pin
+and revision, and closes the session again if the prompt cannot be queued.
+Pin trusted, preferably self-contained HTML: scripts run in
 the dashboard can read and transmit any collection data made available to it.
 Artifacts, including the HTML of pinned dashboards, are readable independently
 of the bridge, so don't bake private collection values into published HTML.

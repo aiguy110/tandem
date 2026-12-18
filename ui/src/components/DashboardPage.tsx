@@ -1,11 +1,22 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ARTIFACT_SANDBOX, useArtifactContent } from '../artifacts';
-import { useStore } from '../store';
+import { LOCAL_HOST_ID, useStore } from '../store';
 import type { ArtifactRevisionInfo, DashboardCollectionRead } from '../wire';
 import { ArtifactPageSurface } from './ArtifactView';
 
 const PROTOCOL = 'dashboard/v1';
 const MAX_IN_FLIGHT = 8;
+// Mirrors the daemon's dashboard_spawn limits (internal/wsserver/dashboard.go).
+const MAX_SPAWN_PROMPT_BYTES = 32 << 10;
+const MAX_SPAWN_TITLE = 200;
+const MAX_SESSION_NAME = 80;
+
+// A dashboard's request to start a session, awaiting the user's confirmation.
+interface SpawnRequest {
+  port: MessagePort;
+  prompt: string;
+  name: string;
+}
 
 export function DashboardPage({ slug }: { slug: string }) {
   const conn = useStore((s) => s.conn);
@@ -86,9 +97,19 @@ function collectionRead(message: Record<string, unknown>): DashboardCollectionRe
   return { op, paddler, collection, where: filters, orderBy, limit, cursor };
 }
 
+function spawnRequest(message: Record<string, unknown>): Omit<SpawnRequest, 'port'> | undefined {
+  const { prompt, title } = message;
+  if (typeof prompt !== 'string' || prompt.length > MAX_SPAWN_PROMPT_BYTES || !prompt.trim() || new TextEncoder().encode(prompt).length > MAX_SPAWN_PROMPT_BYTES) return;
+  if (title !== undefined && (typeof title !== 'string' || title.length > MAX_SPAWN_TITLE * 2 || Array.from(title).length > MAX_SPAWN_TITLE)) return;
+  // The title is only a hint for the session name, which is shorter.
+  return { prompt, name: Array.from(title?.trim() ?? '').slice(0, MAX_SESSION_NAME).join('') };
+}
+
 function DashboardFrame({ slug, revision, version, html }: { slug: string; revision: ArtifactRevisionInfo; version: number; html: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const notify = useRef<(() => void) | null>(null);
+  const spawn = useRef<MessagePort | null>(null);
+  const [confirm, setConfirm] = useState<SpawnRequest | null>(null);
   const [token] = useState(() => crypto.randomUUID());
   const doc = useMemo(() => dashboardDocument(html, token), [html, token]);
   const { artifactId, revision: revisionId } = revision;
@@ -103,6 +124,9 @@ function DashboardFrame({ slug, revision, version, html }: { slug: string; revis
       controller.abort();
       watch?.close();
       watch = undefined;
+      spawn.current?.close();
+      spawn.current = null;
+      setConfirm(null);
       for (const port of ports) port.close();
       ports.clear();
     };
@@ -120,6 +144,18 @@ function DashboardFrame({ slug, revision, version, html }: { slug: string; revis
       if (message.op === 'watch') {
         watch?.close();
         watch = port;
+        return;
+      }
+      if (message.op === 'spawn') {
+        // Nothing starts without the user confirming in Tandem's own dialog.
+        const request = spawn.current ? undefined : spawnRequest(message);
+        if (!request) {
+          port.postMessage({ tandem: PROTOCOL, error: spawn.current ? 'Another session request is awaiting confirmation' : 'Invalid dashboard session request' });
+          port.close();
+          return;
+        }
+        spawn.current = port;
+        setConfirm({ port, ...request });
         return;
       }
       const read = ports.size < MAX_IN_FLIGHT ? collectionRead(message) : undefined;
@@ -156,5 +192,72 @@ function DashboardFrame({ slug, revision, version, html }: { slug: string; revis
 
   useLayoutEffect(() => { notify.current?.(); }, [version]);
 
-  return <iframe ref={frame} title={revision.title} sandbox={ARTIFACT_SANDBOX} srcDoc={doc} />;
+  const settle = (reply: { result: { sessionId: string; ref: string } } | { error: string }) => {
+    if (!confirm || spawn.current !== confirm.port) return;
+    confirm.port.postMessage({ tandem: PROTOCOL, ...reply });
+    confirm.port.close();
+    spawn.current = null;
+    setConfirm(null);
+  };
+
+  return <>
+    <iframe ref={frame} title={revision.title} sandbox={ARTIFACT_SANDBOX} srcDoc={doc} />
+    {confirm && <DashboardSpawnDialog slug={slug} revision={revision} request={confirm} onSettle={settle} />}
+  </>;
+}
+
+function DashboardSpawnDialog({ slug, revision, request, onSettle }: {
+  slug: string;
+  revision: ArtifactRevisionInfo;
+  request: SpawnRequest;
+  onSettle: (reply: { result: { sessionId: string; ref: string } } | { error: string }) => void;
+}) {
+  const paddlerName = useStore((s) => s.paddlersByHost[LOCAL_HOST_ID]?.paddlers.find((p) => p.slug === slug)?.name);
+  const start = useStore((s) => s.startDashboardSession);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => { dialog.current!.showModal(); }, []);
+  const [prompt, setPrompt] = useState(request.prompt);
+  const [name, setName] = useState(request.name);
+  const [busy, setBusy] = useState(false);
+  const tooLong = new TextEncoder().encode(prompt).length > MAX_SPAWN_PROMPT_BYTES;
+  const nameTooLong = Array.from(name.trim()).length > MAX_SESSION_NAME;
+  const canStart = !busy && !!prompt.trim() && !tooLong && !nameTooLong;
+  const cancel = () => { if (!busy) onSettle({ error: 'cancelled' }); };
+  const submit = async () => {
+    if (!canStart) return;
+    setBusy(true);
+    const result = await start({ slug, artifactId: revision.artifactId, revision: revision.revision, text: prompt, ...(name.trim() ? { name: name.trim() } : {}) });
+    setBusy(false);
+    if (result.error || !result.sessionId || !result.ref) {
+      onSettle({ error: result.error || 'Tandem did not confirm the session start' });
+      return;
+    }
+    onSettle({ result: { sessionId: result.sessionId, ref: result.ref } });
+  };
+
+  return <dialog ref={dialog} className="modal adapter-modal paddler-modal dashboard-spawn-dialog" aria-labelledby="dashboard-spawn-title"
+    onCancel={(e) => { e.preventDefault(); cancel(); }}
+    onKeyDown={(e) => { e.stopPropagation(); }}>
+      <div className="automation-header">
+        <div>
+          <div className="primary" id="dashboard-spawn-title">Start a session of {paddlerName || slug}?</div>
+          <div className="sub">Requested by the dashboard <q>{revision.title}</q>. The new session runs as <code>@paddler:{slug}</code> with its charter, memory, and collections.</div>
+        </div>
+        <button type="button" className="automation-close" aria-label="Close and cancel" disabled={busy} onClick={cancel}>×</button>
+      </div>
+      <div className="paddler-form">
+        <label>Session name (optional)
+          <input value={name} maxLength={MAX_SESSION_NAME * 2} onChange={(e) => setName(e.target.value)} disabled={busy} spellCheck={false} aria-invalid={nameTooLong} />
+        </label>
+        <label>Prompt
+          <textarea value={prompt} rows={12} maxLength={MAX_SPAWN_PROMPT_BYTES} onChange={(e) => setPrompt(e.target.value)} disabled={busy} aria-invalid={tooLong} />
+        </label>
+        {tooLong && <div className="paddlers-error">The prompt is limited to 32 KiB.</div>}
+        {nameTooLong && <div className="paddlers-error">The session name is limited to 80 characters.</div>}
+        <div className="paddler-confirm-acts">
+          <button type="button" className="btn" disabled={busy} onClick={cancel}>Cancel</button>
+          <button type="button" className="btn primary" disabled={!canStart} onClick={() => void submit()}>{busy ? 'Starting…' : 'Start'}</button>
+        </div>
+      </div>
+  </dialog>;
 }

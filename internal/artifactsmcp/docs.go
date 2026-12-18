@@ -87,13 +87,14 @@ window.tandemDashboardToken to the token field and transfer the second port.
 The first port receives {tandem: "dashboard/v1", result} or
 {tandem: "dashboard/v1", error}. For example:
 
-    async function read(op, args = {}) {
+    async function dashboardRequest(op, args = {}) {
       const token = window.tandemDashboardToken;
       if (!token) throw new Error("Open this page from the paddler's Dashboard menu");
       const { port1, port2 } = new MessageChannel();
       try {
         return await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error("Dashboard read timed out")), 15000);
+          const timer = op === "spawn" ? undefined :
+            setTimeout(() => reject(new Error("Dashboard read timed out")), 15000);
           port1.onmessage = ({ data }) => {
             clearTimeout(timer);
             if (data.error) reject(new Error(data.error));
@@ -105,7 +106,7 @@ The first port receives {tandem: "dashboard/v1", result} or
         port1.close();
       }
     }
-    const { docs, nextCursor } = await read("query", {
+    const { docs, nextCursor } = await dashboardRequest("query", {
       collection: "work", where: { status: "open" }, orderBy: "-_updatedAt"
     });
 
@@ -116,6 +117,20 @@ To refresh, send op: "watch" with a separate channel, and keep its first port
 open. It receives {tandem: "dashboard/v1", type: "changed"}; fetch again using
 the reads above. Notifications carry no data and may combine several changes.
 Use textContent for untrusted collection values rather than innerHTML.
+
+To start a new session of the owning paddler (with its charter, memory and
+collections), send op: "spawn" with prompt (a non-empty string, at most
+32 KiB of UTF-8) and optionally title (at most 200 characters; the first 80
+become the session name). Tandem shows the user a confirmation dialog where
+they can edit both, and replies only once they decide: result
+{sessionId, ref} (ref is the session's @session: reference) after Start, or
+error "cancelled". The user may take a while, so don't set a timer like you
+would for reads. Only one spawn may await
+confirmation at a time. Older Tandem versions reply with an error ("Invalid
+dashboard read"), so handle errors. Send it from a user action such as a
+"Start session" button:
+
+    const { sessionId, ref } = await dashboardRequest("spawn", { prompt, title });
 
 ## Making it look good
 

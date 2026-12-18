@@ -51,6 +51,12 @@ func (s *Service) SessionRef(host, sessionID, name string) string {
 	return s.Ref(Address{Host: host, Agent: sessionID, Name: name})
 }
 
+// LocalSessionRef is the canonical `@session:` reference to agent sessionID on
+// this host.
+func (s *Service) LocalSessionRef(sessionID, name string) string {
+	return s.SessionRef(s.selfID(), sessionID, name)
+}
+
 // LinkSpawned links sess and a freshly spawned agent in both directions,
 // synchronously, as mentioning it does: the user's reference is the approval.
 // It addresses the agent directly because a cached directory may predate it.

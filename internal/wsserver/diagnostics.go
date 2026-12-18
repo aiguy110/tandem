@@ -89,6 +89,7 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"spawn_agent":               true,
 	"spawn_new_repo_session":    true,
 	"spawn_new_paddler_session": true,
+	"dashboard_spawn":           true,
 	"close_agent":               true,
 	"get_close_preview":         true,
 	"get_spawn_options":         true,

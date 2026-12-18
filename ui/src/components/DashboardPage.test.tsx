@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { parseDashboardRoute } from '../artifacts';
 import { __testApplyServerMsg, useStore } from '../store';
 import type { ArtifactRevisionInfo, ClientMsg } from '../wire';
@@ -166,4 +166,55 @@ it('bounds pending reads and closes the watch and outstanding ports when the doc
     expect(read.close).toHaveBeenCalledOnce();
     expect(read.postMessage).not.toHaveBeenCalled();
   }
+});
+
+it('starts a paddler session only after the user confirms the edited prompt, and reports a cancel', async () => {
+  // JSDOM lacks the native dialog top layer; Chrome smoke covers it.
+  const previous = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+    configurable: true, value(this: HTMLDialogElement) { this.open = true; },
+  });
+  onTestFinished(() => {
+    if (previous) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', previous);
+    else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+  });
+  const spawns: Extract<ClientMsg, { t: 'dashboard_spawn' }>[] = [];
+  vi.mocked(WsClient.prototype.send).mockImplementation((message) => {
+    if (message.t === 'dashboard_read') requests.push(message);
+    if (message.t === 'dashboard_spawn') spawns.push(message);
+    return true;
+  });
+  render(<DashboardPage slug={slug} />);
+  await reply(requests[0], revision(6));
+  const { source, token } = await frameFor(6);
+
+  for (const args of [{ prompt: '   ' }, { prompt: 'é'.repeat(16_385) }, { prompt: 'Fix', title: 'x'.repeat(201) }]) {
+    const invalid = mockPort();
+    send(source, { tandem: protocol, token, op: 'spawn', ...args }, invalid.port);
+    expect(invalid.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Invalid dashboard session request' });
+  }
+
+  const cancelled = mockPort();
+  send(source, { tandem: protocol, token, op: 'spawn', prompt: 'Fix TND-1', title: 'TND-1' }, cancelled.port);
+  const second = mockPort();
+  send(source, { tandem: protocol, token, op: 'spawn', prompt: 'Another' }, second.port);
+  expect(second.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Another session request is awaiting confirmation' });
+  await screen.findByRole('dialog', { name: /Start a session/ });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(cancelled.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'cancelled' });
+  expect(spawns).toHaveLength(0);
+  expect(location.hash).toBe('#/dashboard/releases');
+
+  const started = mockPort();
+  send(source, { tandem: protocol, token, op: 'spawn', prompt: 'é'.repeat(16_384), title: 'x'.repeat(200), slug: 'other', revision: 'r1' }, started.port);
+  const prompt = await screen.findByRole('textbox', { name: 'Prompt' });
+  expect(screen.getByRole('textbox', { name: /Session name/ })).toHaveProperty('value', 'x'.repeat(80));
+  fireEvent.change(prompt, { target: { value: 'Fix TND-2 carefully' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  expect(spawns).toEqual([{ t: 'dashboard_spawn', corrId: expect.any(String), slug, artifactId: 'pinned', revision: 'r6', text: 'Fix TND-2 carefully', name: 'x'.repeat(80) }]);
+  expect(started.postMessage).not.toHaveBeenCalled();
+  await act(async () => { __testApplyServerMsg({ t: 'ack', corrId: spawns[0].corrId, sessionId: 's-new', ref: '@session:host/s-new' }); });
+  expect(started.postMessage).toHaveBeenCalledWith({ tandem: protocol, result: { sessionId: 's-new', ref: '@session:host/s-new' } });
+  expect(started.close).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('dialog', { name: /Start a session/ })).toBeNull();
 });

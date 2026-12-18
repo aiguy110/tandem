@@ -964,6 +964,16 @@ export type DashboardRead = { slug: string } & (
   | ({ artifactId: string; revision: string } & DashboardCollectionRead)
 );
 
+// A user-confirmed request from a pinned dashboard to start a session of its
+// paddler. text is the prompt; name optionally names the session.
+export interface DashboardSpawn {
+  slug: string;
+  artifactId: string;
+  revision: string;
+  text: string;
+  name?: string;
+}
+
 export interface PaddlerCommit {
   sha: string;
   subject: string;
@@ -1223,6 +1233,7 @@ export type ClientMsg =
   | { t: 'intent_cancel'; id: string; corrId?: string }
   | { t: 'list_collections'; slug: string; collection?: string; cursor?: string; corrId?: string }
   | ({ t: 'dashboard_read'; corrId: string } & DashboardRead)
+  | ({ t: 'dashboard_spawn'; corrId: string } & DashboardSpawn)
   | { t: 'merge_back'; sessionId: string; mode: 'merge' | 'pr'; corrId?: string }
   | { t: 'browser_control'; sessionId: string; browserId?: string; action: 'grab' | 'release'; corrId?: string }
   | { t: 'restart_browser'; sessionId: string; browserId?: string; snapshotId?: string; corrId?: string }
@@ -1323,7 +1334,7 @@ export type ServerMsg =
   | { t: 'prompt_queue'; sessionId: string; queuedPrompts: QueuedPrompt[] }
   | { t: 'annotations'; sessionId: string; annotations: Annotation[] }
   | { t: 'event'; sessionId: string; seq: number; event: WireEvent }
-  | { t: 'ack'; corrId?: string; ok?: boolean; sessionId?: string; error?: string; promptId?: string; disposition?: 'started' | 'queued' | 'steered'; position?: number; cleared?: number; state?: string }
+  | { t: 'ack'; corrId?: string; ok?: boolean; sessionId?: string; ref?: string; error?: string; promptId?: string; disposition?: 'started' | 'queued' | 'steered'; position?: number; cleared?: number; state?: string }
   | { t: 'spawn_progress'; corrId?: string; phase: string }
   // A phase of the `@new-repo-session:` spawns a prompt asked for; resent
   // periodically while it lasts.

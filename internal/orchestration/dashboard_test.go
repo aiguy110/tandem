@@ -119,13 +119,22 @@ func TestDashboardPinAndReadPermissions(t *testing.T) {
 		t.Fatal("dashboard accepted a write")
 	}
 	read.Op = "query"
+	if err := h.svc.CheckDashboardPin(ctx, "briefing", rev.ArtifactID, rev.Revision); err != nil {
+		t.Fatalf("current pin check: %v", err)
+	}
 	next := publish("run-dashboard", rev.ArtifactID)
 	if _, err := h.svc.ReadDashboard(ctx, read); err == nil || !strings.Contains(err.Error(), "revision changed") {
 		t.Fatalf("old revision read: %v", err)
+	}
+	if err := h.svc.CheckDashboardPin(ctx, "briefing", rev.ArtifactID, rev.Revision); err == nil || !strings.Contains(err.Error(), "revision changed") {
+		t.Fatalf("old revision pin check: %v", err)
 	}
 	read.Revision = next.Revision
 	pin("run-dashboard", "", 200)
 	if _, err := h.svc.ReadDashboard(ctx, read); err == nil || !strings.Contains(err.Error(), "no pinned dashboard") {
 		t.Fatalf("read after unpin: %v", err)
+	}
+	if err := h.svc.CheckDashboardPin(ctx, "briefing", rev.ArtifactID, next.Revision); err == nil || !strings.Contains(err.Error(), "no pinned dashboard") {
+		t.Fatalf("pin check after unpin: %v", err)
 	}
 }

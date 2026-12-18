@@ -52,6 +52,7 @@ import type {
   PaddlerDetails,
   CollectionsPage,
   DashboardRead,
+  DashboardSpawn,
   PaddlerCreateInput,
   PaddlerProposal,
   PaddlerView,
@@ -420,6 +421,8 @@ export interface PaddlerTarget {
 export interface AckResult {
   recoveryId?: string;
   sessionId?: string;
+  // dashboard_spawn: the new session's `@session:` reference.
+  ref?: string;
   error?: string;
   promptId?: string;
   disposition?: 'started' | 'queued' | 'steered';
@@ -702,6 +705,8 @@ export interface StoreState {
   getPaddlerCollections: (slug: string, collection?: string, cursor?: string) => Promise<CollectionsPage>;
   getPaddlerDashboard: (slug: string, signal: AbortSignal) => Promise<ArtifactRevisionInfo>;
   readDashboardCollections: (read: Exclude<DashboardRead, { op: 'view' }>, signal: AbortSignal) => Promise<unknown>;
+  // Starts a session of the dashboard's paddler with a user-confirmed prompt.
+  startDashboardSession: (request: DashboardSpawn) => Promise<AckResult>;
   revertPaddler: (slug: string, sha: string, hostId?: string) => Promise<AckResult>;
   // Asks a rail session to draft a paddler from what it has learned.
   promoteToPaddler: (sessionId: string) => Promise<AckResult>;
@@ -1878,6 +1883,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (msg.corrId && pendingAcks.has(msg.corrId)) {
           pendingAcks.get(msg.corrId)!({
             sessionId: msg.sessionId,
+            ref: msg.ref,
             error: msg.error,
             promptId: msg.promptId,
             disposition: msg.disposition,
@@ -3241,6 +3247,21 @@ export const useStore = create<StoreState>((set, get, api) => {
     }),
     getPaddlerDashboard: (slug, signal) => requestDashboard({ slug, op: 'view' }, signal) as Promise<ArtifactRevisionInfo>,
     readDashboardCollections: requestDashboard,
+    startDashboardSession: (request) => new Promise<AckResult>((resolve) => {
+      const corrId = nextCorr();
+      pendingAcks.set(corrId, (result) => {
+        inFlightSpawns.delete(corrId);
+        if (!result.error) get().refreshAgents();
+        resolve(result);
+      });
+      // Never queued for replay: a reconnect must not start a second session.
+      if (!client.send({ t: 'dashboard_spawn', ...request, corrId })) {
+        pendingAcks.delete(corrId);
+        resolve({ error: 'Not connected to Tandem' });
+        return;
+      }
+      inFlightSpawns.add(corrId);
+    }),
     revertPaddler: (slug, sha, hostId) => sendPaddlerCommand({ t: 'paddler_revert', slug, sha }, hostId),
     promoteToPaddler: (sessionId) => {
       const route = routeFor(sessionId);
