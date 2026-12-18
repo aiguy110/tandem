@@ -3,6 +3,7 @@ package wsserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/orchestration"
+	"github.com/aiguy110/tandem/internal/registry"
 )
 
 // DashboardReader handles local dashboard metadata, read-only collection
@@ -65,10 +67,15 @@ type localSessionRefs interface {
 // the user confirmed the prompt in Tandem's own dialog; the daemon checks the
 // request still comes from the current pin. A failed prompt closes the session.
 func (c *connection) handleDashboardSpawn(m clientMessage) {
-	log := slog.With("connection_id", c.id, "paddler", m.Slug, "artifact_id", m.ArtifactID, "revision", m.Revision)
+	fmtErrorType := func(err error) string { return fmt.Sprintf("%T", err) }
+	log := slog.With("connection_id", c.id, "corr_id", rawCorr(m.CorrID), "paddler", m.Slug, "artifact_id", m.ArtifactID, "revision", m.Revision)
 	fail := func(err error) {
-		log.Warn("dashboard session start refused", "error", err)
+		log.Warn("dashboard session launch refused", "error_type", fmtErrorType(err))
 		c.commandError(m, err)
+	}
+	uncertain := func() {
+		c.server.broadcastAgents()
+		c.send(withCorr(map[string]any{"t": "ack", "state": "dashboard_spawn_uncertain", "error": "Tandem could not clean up the session. Check the session list before starting another."}, m.CorrID))
 	}
 	svc := c.server.opts.Dashboards
 	spawner, canSpawn := c.server.opts.Paddlers.(newPaddlerSessionSpawner)
@@ -91,42 +98,72 @@ func (c *connection) handleDashboardSpawn(m clientMessage) {
 		fail(errors.New("dashboard session names are limited to 80 characters"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.ctx, newRepoSessionSpawnTimeout)
+	// Once confirmed and received, finish the single attempt even if the
+	// client disconnects. The client cannot know the outcome and must not replay.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), newRepoSessionSpawnTimeout)
 	defer cancel()
 	if err := svc.CheckDashboardPin(ctx, m.Slug, m.ArtifactID, m.Revision); err != nil {
 		fail(err)
 		return
 	}
+	temperature := "cold"
+	if _, warm := c.server.dashboardSpawns.Load(m.Slug); warm {
+		temperature = "warm"
+	}
+	log = log.With("launch", temperature)
+	progress := func(phase string, elapsed time.Duration) {
+		c.send(withCorr(map[string]any{"t": "dashboard_spawn_progress", "phase": phase, "elapsedMs": elapsed.Milliseconds(), "launch": temperature}, m.CorrID))
+	}
 	started := time.Now()
-	log.Info("starting paddler session from dashboard", "prompt_bytes", len(m.Text), "named", name != "")
+	log.Info("creating dashboard session")
+	progress("creating_session", 0)
 	sess, err := spawner.SpawnMentioned(ctx, m.Slug, "")
 	if err != nil {
-		fail(err)
+		log.Warn("dashboard session creation failed", "duration", time.Since(started), "error_type", fmtErrorType(err))
+		if errors.Is(err, registry.ErrSpawnRollback) {
+			uncertain()
+		} else {
+			c.commandError(m, err)
+		}
 		return
 	}
+	c.server.dashboardSpawns.Store(m.Slug, struct{}{})
 	log = log.With("session_id", sess.ID)
+	rollback := func(err error) {
+		start := time.Now()
+		closeCtx, cancelClose := context.WithTimeout(context.Background(), time.Minute)
+		defer cancelClose()
+		closed, closeErr := c.server.opts.Registry.Close(closeCtx, sess.ID, true, true, false)
+		if closeErr != nil || !closed {
+			log.Warn("dashboard session rollback unconfirmed", "duration", time.Since(start), "closed", closed, "error_type", fmtErrorType(closeErr))
+			uncertain()
+			return
+		}
+		log.Info("dashboard session rolled back", "duration", time.Since(start))
+		c.server.broadcastClosed(sess.ID)
+		c.commandError(m, err)
+	}
 	if name != "" {
 		if err := c.server.opts.Registry.Rename(sess.ID, name); err != nil {
-			log.Warn("dashboard session name not applied", "error", err)
+			log.Warn("dashboard session name rejected", "duration", time.Since(started), "error_type", fmtErrorType(err))
+			rollback(err)
+			return
 		}
 	}
+	submitting := time.Now()
+	log.Info("submitting dashboard prompt", "create_duration", submitting.Sub(started))
+	progress("submitting_prompt", submitting.Sub(started))
 	if _, err := sess.EnqueuePrompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: m.Text}}); err != nil {
-		log.Warn("dashboard session prompt failed; closing the session", "error", err)
-		closeCtx, cancelClose := context.WithTimeout(context.Background(), time.Minute)
-		if closed, closeErr := c.server.opts.Registry.Close(closeCtx, sess.ID, true, true, false); closeErr != nil || !closed {
-			log.Warn("closing dashboard session after failed prompt failed", "closed", closed, "error", closeErr)
-		} else {
-			c.server.broadcastClosed(sess.ID)
-		}
-		cancelClose()
-		c.commandError(m, err)
+		log.Warn("dashboard prompt rejected", "duration", time.Since(submitting), "error_type", fmtErrorType(err))
+		rollback(err)
 		return
 	}
+	log.Info("dashboard prompt queued", "submit_duration", time.Since(submitting), "total_duration", time.Since(started))
+	progress("prompt_queued", time.Since(submitting))
 	if c.server.opts.OnUserPrompt != nil {
 		c.server.opts.OnUserPrompt(sess.ID)
 	}
 	c.server.broadcastAgents()
 	ref := refs.LocalSessionRef(sess.ID, sess.DisplayName())
-	log.Info("paddler session started from dashboard", "ref", ref, "elapsed_ms", time.Since(started).Milliseconds())
 	c.send(withCorr(map[string]any{"t": "ack", "sessionId": sess.ID, "ref": ref}, m.CorrID))
 }

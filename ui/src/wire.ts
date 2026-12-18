@@ -977,6 +977,8 @@ export interface DashboardSpawn {
   name?: string;
 }
 
+export type DashboardSpawnPhase = 'creating_session' | 'submitting_prompt' | 'prompt_queued';
+
 export interface PaddlerCommit {
   sha: string;
   subject: string;
@@ -1383,6 +1385,7 @@ export type ServerMsg =
   | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[] }
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
   | { t: 'dashboard_read_result'; corrId: string; result?: unknown; error?: string }
+  | { t: 'dashboard_spawn_progress'; corrId: string; phase: DashboardSpawnPhase; elapsedMs: number; launch: 'cold' | 'warm' }
   | { t: 'dashboard_changed'; hostId?: string }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
   // A host's history index changed (sessions imported or purged); an open

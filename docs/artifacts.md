@@ -102,10 +102,14 @@ The `dashboard/v1` bridge is available only in the pinned view. See
 collections and other paddlers' shared ones; it cannot change documents.
 Its one action, `spawn`, asks to start a new session of the owning paddler
 with a prompt the dashboard composes. Tandem never starts it silently: a
-dialog shows the paddler and the prompt and session name, both editable,
-with **Cancel** and **Start**. The daemon
-(`dashboard_spawn`, `docs/ws-protocol.md`) starts it only for the current pin
-and revision, and closes the session again if the prompt cannot be queued.
+dialog shows the paddler, the editable prompt, and an editable lowercase
+kebab-case name suggestion if the dashboard supplied a title. Once confirmed,
+Tandem shows **Creating session**, **Submitting prompt**, and **Prompt queued**
+as they happen. A definite failure preserves the edits; if Tandem can't
+confirm the outcome, check the session list before starting another.
+The daemon starts sessions only for the current pin and revision. After success,
+the dashboard stays open with **Open session**, unless its `spawn` request sets
+`autoOpen: true`. Both paths open normal chat with **Back to dashboard**.
 Pin trusted, preferably self-contained HTML: scripts run in
 the dashboard can read and transmit any collection data made available to it.
 Artifacts, including the HTML of pinned dashboards, are readable independently

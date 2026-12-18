@@ -39,6 +39,15 @@ export function openDashboard(slug: string): void {
   openArtifactSurface(`${DASHBOARD_PREFIX}${encodeURIComponent(slug)}`);
 }
 
+export function dashboardSessionOrigin(hash: string): { slug: string; sessionId: string } | undefined {
+  return hash === '' ? history.state?.tandemDashboardSession : undefined;
+}
+
+export function openDashboardSessionRoute(slug: string, sessionId: string): void {
+  history.pushState({ tandemDashboardSession: { slug, sessionId } }, '', location.pathname + location.search);
+  window.dispatchEvent(new Event(ROUTE_EVENT));
+}
+
 export function artifactHash(sessionId: string, artifactId: string, revision?: string): string {
   const base = `${ROUTE_PREFIX}${encodeURIComponent(sessionId)}/${encodeURIComponent(artifactId)}`;
   return revision ? `${base}/${encodeURIComponent(revision)}` : base;

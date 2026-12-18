@@ -15,7 +15,7 @@ export type ConnState = 'connecting' | 'connected' | 'reconnecting' | 'need-toke
 const TOKEN_KEY = 'tandem.token';
 
 // Resolve the token: URL fragment (#t=…) wins and is persisted, else localStorage.
-export function resolveToken(): string | null {
+export function resolveToken({ fragmentOnly = false } = {}): string | null {
   const frag = window.location.hash;
   const m = frag.match(/[#&]t=([^&]+)/);
   if (m) {
@@ -25,7 +25,7 @@ export function resolveToken(): string | null {
     history.replaceState(null, '', window.location.pathname + window.location.search);
     return tok;
   }
-  return localStorage.getItem(TOKEN_KEY);
+  return fragmentOnly ? null : storedToken();
 }
 
 export function storeToken(tok: string): void {

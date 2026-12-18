@@ -11,6 +11,7 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/orchestration"
+	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -32,14 +33,19 @@ func (pinnedDashboards) CheckDashboardPin(_ context.Context, slug, artifactID, r
 // mentionPaddlers starts paddler sessions backed by a test adapter.
 type mentionPaddlers struct {
 	Paddlers
-	backend *testBackend
-	adapter *testAdapter
-	db      *store.Store
-	spawned atomic.Int32
+	backend      *testBackend
+	adapter      *testAdapter
+	db           *store.Store
+	spawned      atomic.Int32
+	rejectPrompt bool
+	spawnErr     error
 }
 
 func (p *mentionPaddlers) SpawnMentioned(_ context.Context, slug, _ string) (*session.Session, error) {
 	p.spawned.Add(1)
+	if p.spawnErr != nil {
+		return nil, p.spawnErr
+	}
 	log, err := eventlog.New("worker", p.db, 2)
 	if err != nil {
 		return nil, err
@@ -47,6 +53,9 @@ func (p *mentionPaddlers) SpawnMentioned(_ context.Context, slug, _ string) (*se
 	s, err := session.New("worker", "worker", agentadapter.Spec{Paddler: &agentadapter.PaddlerSpec{Slug: slug}}, p.adapter, log)
 	if err != nil {
 		return nil, err
+	}
+	if p.rejectPrompt {
+		s.SetControlMode("switching")
 	}
 	p.backend.mu.Lock()
 	p.backend.sessions["worker"] = s
@@ -91,6 +100,7 @@ func TestDashboardSpawnStartsPromptedSessionOnlyForCurrentPin(t *testing.T) {
 	}
 
 	send(t, c, map[string]any{"t": "dashboard_spawn", "slug": "board", "artifactId": "pinned", "revision": "r1", "text": "Work TND-1", "name": "TND-1", "corrId": "ok"})
+	assertDashboardPhases(t, func() map[string]any { return reply("ok") }, "cold", "creating_session", "submitting_prompt", "prompt_queued")
 	if got := reply("ok"); got["error"] != nil || got["sessionId"] != "worker" || got["ref"] != "@session:hostA/worker" {
 		t.Fatalf("spawn reply = %#v", got)
 	}
@@ -104,5 +114,80 @@ func TestDashboardSpawnStartsPromptedSessionOnlyForCurrentPin(t *testing.T) {
 	}
 	if !strings.Contains(sent, "Work TND-1") || backend.Get("worker").Spec.Paddler.Slug != "board" || paddlers.spawned.Load() != 1 {
 		t.Fatalf("prompt %q, spawned %d sessions", sent, paddlers.spawned.Load())
+	}
+}
+
+func assertDashboardPhases(t *testing.T, next func() map[string]any, launch string, phases ...string) {
+	t.Helper()
+	for _, phase := range phases {
+		got := next()
+		elapsed, ok := got["elapsedMs"].(float64)
+		if got["t"] != "dashboard_spawn_progress" || got["phase"] != phase || got["launch"] != launch || !ok || elapsed < 0 {
+			t.Fatalf("progress for %s (%s) = %#v", phase, launch, got)
+		}
+	}
+}
+
+type dashboardCloseFailure struct{ Backend }
+
+func (dashboardCloseFailure) Close(context.Context, string, bool, bool, bool) (bool, error) {
+	return false, errors.New("cleanup failed")
+}
+
+func TestDashboardSpawnFailureOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failClose bool
+		spawnErr  error
+		wantState string
+	}{
+		{name: "prompt rejection rolled back"},
+		{name: "prompt rejection rollback failed", failClose: true, wantState: "dashboard_spawn_uncertain"},
+		{name: "creation rollback failed", spawnErr: registry.ErrSpawnRollback, wantState: "dashboard_spawn_uncertain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paddlers := &mentionPaddlers{
+				adapter:      &testAdapter{events: make(chan eventlog.Event, 16), done: make(chan struct{})},
+				rejectPrompt: true, spawnErr: tc.spawnErr,
+			}
+			db, backend, _, _, url := setupWSOptions(t, 0, nil, func(o *Options) {
+				o.Dashboards = pinnedDashboards{}
+				o.Paddlers = paddlers
+				o.Messaging = dashboardRefs{}
+				if tc.failClose {
+					o.Registry = dashboardCloseFailure{o.Registry}
+				}
+			})
+			paddlers.backend, paddlers.db = backend, db
+			c := dial(t, url)
+			launch := func(corr, temperature string) {
+				t.Helper()
+				send(t, c, map[string]any{"t": "dashboard_spawn", "slug": "board", "artifactId": "pinned", "revision": "r1", "text": "Do not queue this", "corrId": corr})
+				next := func() map[string]any {
+					for {
+						if got := recv(t, c); got["corrId"] == corr {
+							return got
+						}
+					}
+				}
+				phases := []string{"creating_session"}
+				if tc.spawnErr == nil {
+					phases = append(phases, "submitting_prompt")
+				}
+				assertDashboardPhases(t, next, temperature, phases...)
+				got := next()
+				state, _ := got["state"].(string)
+				if got["t"] != "ack" || got["error"] == nil || got["sessionId"] != nil || state != tc.wantState {
+					t.Fatalf("failure outcome = %#v", got)
+				}
+				if exists := backend.Get("worker") != nil; exists != tc.failClose {
+					t.Fatalf("session exists after rollback: %v", exists)
+				}
+			}
+			launch("cold", "cold")
+			if tc.wantState == "" {
+				launch("warm", "warm")
+			}
+		})
 	}
 }

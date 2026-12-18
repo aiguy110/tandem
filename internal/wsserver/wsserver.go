@@ -262,7 +262,8 @@ type Handler struct {
 	// agentsMu orders session-list snapshots: each is computed and queued
 	// under it, so a list computed earlier can never reach a browser after a
 	// newer one (which briefly dropped just-created sessions from the rail).
-	agentsMu sync.Mutex
+	agentsMu        sync.Mutex
+	dashboardSpawns sync.Map // paddler slug → first successful dashboard creation observed
 }
 
 func (h *Handler) federationHosts() []federation.Host {
