@@ -884,6 +884,29 @@ func TestPerThreadSessionsAndSeededReplacement(t *testing.T) {
 	}
 }
 
+func TestWorkspaceIsWhereNewSessionsStart(t *testing.T) {
+	svc, fs := testService(t)
+	var spawned string
+	fs.spawn = func(_ context.Context, req registry.PaddlerSpawn) error {
+		spawned = req.Repo
+		return nil
+	}
+	createRelease(t, svc, perThread, "")
+	root, err := svc.Workspace(t.Context(), "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SessionFor(t.Context(), "release", "thread-a"); err != nil {
+		t.Fatal(err)
+	}
+	if root == "" || root != spawned {
+		t.Fatalf("Workspace = %q, session repo %q", root, spawned)
+	}
+	if _, err := svc.Workspace(t.Context(), "missing"); err == nil {
+		t.Fatal("Workspace(missing) succeeded")
+	}
+}
+
 func TestMentionedSessionHoldsItsThreadUnderAnyPolicy(t *testing.T) {
 	svc, _ := testService(t)
 	createRelease(t, svc, persistent, "")

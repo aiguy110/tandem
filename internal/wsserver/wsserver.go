@@ -1761,19 +1761,13 @@ func (c *connection) handle(m clientMessage) {
 	case "spawn_new_paddler_session":
 		c.handleSpawnNewPaddlerSession(m)
 	case "list_workspace_entries":
-		if m.SessionID == "" {
-			c.send(withCorr(map[string]any{"t": "workspace_entries", "error": "sessionId is required"}, m.CorrID))
+		if m.SessionID == "" && m.Paddler != "" {
+			// Resolving a paddler's workspace reads its home through Git;
+			// keep that off the read loop.
+			go c.sendWorkspaceEntries(m)
 			return
 		}
-		entries, err := c.server.opts.Registry.ListWorkspaceEntries(context.Background(), m.SessionID, m.Path)
-		if err != nil {
-			c.send(withCorr(map[string]any{"t": "workspace_entries", "error": err.Error()}, m.CorrID))
-			return
-		}
-		if entries == nil {
-			entries = []registry.WorkspaceEntry{}
-		}
-		c.send(withCorr(map[string]any{"t": "workspace_entries", "entries": entries}, m.CorrID))
+		c.sendWorkspaceEntries(m)
 	case "list_automation":
 		c.sendAutomation(m.RepositoryID, m.CorrID)
 	case "set_automation_enabled", "delete_automation_job", "sync_automation_job", "run_automation_job":
@@ -3562,6 +3556,33 @@ func (s *subscription) stop() {
 			stateOff()
 		}
 	}
+}
+
+// sendWorkspaceEntries answers list_workspace_entries for a session's
+// workspace or, from quick send, the repository a paddler's sessions start in.
+func (c *connection) sendWorkspaceEntries(m clientMessage) {
+	var entries []registry.WorkspaceEntry
+	var err error
+	switch {
+	case m.SessionID != "":
+		entries, err = c.server.opts.Registry.ListWorkspaceEntries(context.Background(), m.SessionID, m.Path)
+	case m.Paddler != "" && c.server.opts.Paddlers != nil:
+		var root string
+		if root, err = c.server.opts.Paddlers.Workspace(context.Background(), m.Paddler); err == nil {
+			entries, err = registry.ListDirEntries(context.Background(), root, m.Path)
+		}
+	default:
+		err = errors.New("sessionId or paddler is required")
+	}
+	if err != nil {
+		slog.Debug("workspace entries unavailable", "session_id", m.SessionID, "paddler", m.Paddler, "path", m.Path, "err", err)
+		c.send(withCorr(map[string]any{"t": "workspace_entries", "error": err.Error()}, m.CorrID))
+		return
+	}
+	if entries == nil {
+		entries = []registry.WorkspaceEntry{}
+	}
+	c.send(withCorr(map[string]any{"t": "workspace_entries", "entries": entries}, m.CorrID))
 }
 
 func (c *connection) subscribe(m clientMessage) {
