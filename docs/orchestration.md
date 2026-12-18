@@ -303,9 +303,10 @@ relayed from another host may contain spawn references only when that host has `
 access. The composer shows only the selected target (initially the default); Tab or a
 click on it drops down the target picker, which takes typed keys as its filter until
 Enter picks the highlighted paddler, Escape or a click elsewhere closes it. The picker
-lists paddlers on every readable federated host, with
-the user's default first and the rest by most recent use; the default and recent-use
-order are stored on the daemon the browser is connected to. Quick sends to another
+lists paddlers across readable federated hosts from most to least recently used,
+followed by unused paddlers in alphabetical order. The default stays preselected
+without changing the list order. The default and recent-use order are stored on
+the daemon the browser is connected to. Quick sends to another
 host require `operate` access.
 
 Files can be attached (picker, paste, or drop; at most 10 files and 20 MiB in

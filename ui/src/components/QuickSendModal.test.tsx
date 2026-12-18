@@ -42,9 +42,10 @@ it('shows only the default until Tab opens the picker, then sends to the picked 
   expect(messages()).toContainEqual(expect.objectContaining({ t: 'list_paddlers', hostId: 'builder' }));
   const input = screen.getByLabelText('Message');
   fireEvent.keyDown(input, { key: 'Tab' });
-  expect(screen.getAllByRole('option').map((row) => row.textContent?.split('/')[0])).toEqual(['Visalocal', 'DeployBuilder', 'Taxeslocal']);
+  expect(screen.getAllByRole('option').map((row) => row.textContent?.split('/')[0])).toEqual(['DeployBuilder', 'Taxeslocal', 'Visalocal']);
   const filter = screen.getByLabelText('Filter paddlers');
   expect(document.activeElement).toBe(filter);
+  expect(highlighted()).toContain('Visa');
   fireEvent.keyDown(filter, { key: 'Tab' });
   fireEvent.keyDown(filter, { key: 'Tab' });
   expect(highlighted()).toContain('Taxes');

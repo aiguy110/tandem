@@ -111,9 +111,12 @@ export function QuickSendModal() {
     }
   }, [refreshPaddlers]);
 
-  const ordered = useMemo(() => orderQuickSendTargets(quickSendTargets(hosts, paddlersByHost), prefs), [hosts, paddlersByHost, prefs]);
+  const recent = prefs?.recent;
+  const ordered = useMemo(() => orderQuickSendTargets(quickSendTargets(hosts, paddlersByHost), recent), [hosts, paddlersByHost, recent]);
   const targets = useMemo(() => filterQuickSendTargets(query, ordered), [query, ordered]);
-  const target = ordered.find((candidate) => candidate.key === selectedKey) ?? ordered[0];
+  const target = ordered.find((candidate) => candidate.key === selectedKey)
+    ?? ordered.find((candidate) => candidate.key === prefs?.default)
+    ?? ordered[0];
   const highlighted = targets.find((candidate) => candidate.key === highlightKey) ?? targets[0];
   const canSend = !!target && (text.trim() !== '' || files.length > 0) && !sending;
   const currentSession = useMemo(() => (focused ? { ref: sessionRef(focused, hosts), name: focused.name || focused.id } : null), [focused, hosts]);

@@ -23,11 +23,12 @@ it('lists registered paddlers on readable hosts, excluding archived and invalid 
   expect(targets.map((t) => [t.key, t.paused])).toEqual([['local/visa', false], ['local/taxes', true], ['builder/deploy', false]]);
 });
 
-it('orders the default first, then most recent, then by name', () => {
+it('orders most recent first, followed by unused paddlers by name', () => {
   const targets = quickSendTargets(hosts, byHost);
-  expect(orderQuickSendTargets(targets, null).map((t) => t.slug)).toEqual(['deploy', 'taxes', 'visa']);
-  const ordered = orderQuickSendTargets(targets, { default: 'local/visa', recent: { 'local/taxes': 5, 'builder/deploy': 9, 'local/visa': 1 } });
-  expect(ordered.map((t) => t.slug)).toEqual(['visa', 'deploy', 'taxes']);
+  expect(orderQuickSendTargets(targets).map((t) => t.slug)).toEqual(['deploy', 'taxes', 'visa']);
+  const ordered = orderQuickSendTargets(targets, { 'local/taxes': 9, 'builder/deploy': 5, 'local/visa': 1 });
+  expect(ordered.map((t) => t.slug)).toEqual(['taxes', 'deploy', 'visa']);
+  expect(orderQuickSendTargets(targets, { 'local/visa': 1 }).map((t) => t.slug)).toEqual(['visa', 'deploy', 'taxes']);
   // Filtering matches the host label too, keeping the order for an empty query.
   expect(filterQuickSendTargets('', ordered)).toEqual(ordered);
   expect(filterQuickSendTargets('builder', ordered).map((t) => t.slug)).toEqual(['deploy']);

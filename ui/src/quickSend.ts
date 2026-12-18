@@ -55,13 +55,11 @@ export function quickSendTargets(hosts: FederationHost[], paddlersByHost: Record
   });
 }
 
-// The default first, then most recently used, then by display name.
-export function orderQuickSendTargets(targets: QuickSendTarget[], prefs: QuickSendPrefs | null): QuickSendTarget[] {
-  const recent = prefs?.recent ?? {};
-  const rank = (target: QuickSendTarget) => (target.key === prefs?.default ? Infinity : recent[target.key] ?? -Infinity);
+// Most recently used first; break ties and order unused targets by display name.
+export function orderQuickSendTargets(targets: QuickSendTarget[], recent?: QuickSendPrefs['recent']): QuickSendTarget[] {
   return [...targets].sort((a, b) => {
-    const ra = rank(a);
-    const rb = rank(b);
+    const ra = recent?.[a.key] ?? -Infinity;
+    const rb = recent?.[b.key] ?? -Infinity;
     if (ra !== rb) return rb > ra ? 1 : -1;
     return a.name.localeCompare(b.name) || a.key.localeCompare(b.key);
   });
