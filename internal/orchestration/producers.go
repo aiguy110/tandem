@@ -139,6 +139,8 @@ type ProposalDecision struct {
 	ProposerSession string
 	// ProposerPaddler is the proposer session's paddler, "" for none.
 	ProposerPaddler string
+	// Replaces is the trigger a replacement proposal updates in place.
+	Replaces string
 }
 
 // PublishProposalDecision publishes proposal_decided. Call it only once the
@@ -153,7 +155,7 @@ func (s *Service) PublishProposalDecision(d ProposalDecision) {
 	}
 	ev := Event{Kind: KindProposalDecided, ID: "proposal:" + d.ID, At: s.now(),
 		Fields: map[string]string{"proposal": d.Proposal, "proposalId": d.ID, "name": d.Name, "outcome": outcome,
-			"proposerSession": d.ProposerSession, "proposerPaddler": d.ProposerPaddler},
+			"proposerSession": d.ProposerSession, "proposerPaddler": d.ProposerPaddler, "replaces": d.Replaces},
 		Text:  d.Name + " " + outcome,
 		Scope: Scope{SessionID: d.ProposerSession, Paddler: d.ProposerPaddler}}
 	s.enqueue(publication{build: func() (Event, bool) { return ev, true }})

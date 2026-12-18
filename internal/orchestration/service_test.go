@@ -440,6 +440,100 @@ func TestResolveTriggerApprovesEditedSpec(t *testing.T) {
 	}
 }
 
+func TestTriggerReplacement(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	h.paddler("taxes", "active")
+	h.session("primary", "visa")
+	zero := 0
+	target := h.trigger("visa", TriggerSpec{Name: "turns", Match: Match{Kind: KindTurnEnded}, DebounceSec: &zero,
+		Action: TriggerAction{Type: ActionWakePaddler, Slug: "visa", Prompt: "old"}})
+	h.publish(turnEnded("primary", "p1", "visa"))
+	h.svc.tick()
+	h.claim(InboxTriggerFired)
+	if err := h.svc.TriggerAction(context.Background(), target, "pause"); err != nil {
+		t.Fatal(err)
+	}
+	propose := func(replaces, prompt string) (string, error) {
+		out, err := h.svc.tool("triggers_propose", toolRequest{SessionID: "primary", Name: "turns v2", Replaces: replaces,
+			Match: json.RawMessage(`{"kind":"turn_ended"}`), Action: json.RawMessage(`{"type":"wake_paddler","slug":"visa","prompt":"` + prompt + `"}`)})
+		if err != nil {
+			return "", err
+		}
+		return out.(map[string]any)["triggerId"].(string), nil
+	}
+
+	other := h.trigger("taxes", TriggerSpec{Name: "theirs", Match: Match{Kind: KindTurnEnded}, Action: TriggerAction{Type: ActionWakePaddler, Slug: "taxes"}})
+	pending, err := propose("", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.ReplaceDeclaredWake("visa", []store.OrchTrigger{{ID: "trg-declared", Name: "declared", Spec: h.triggerRow(target).Spec, DebounceSec: 30, MaxPerHour: 6}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, id := range map[string]string{"another owner's": other, "a missing": "trg-missing", "a proposed": pending, "a declared": "trg-declared"} {
+		if _, err := propose(id, "x"); err == nil || !strings.Contains(err.Error(), "replaces:") {
+			t.Fatalf("replacing %s trigger: err = %v", name, err)
+		}
+	}
+
+	firstID, err := propose(target, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := propose(target, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := h.db.OrchestrationTrigger(firstID); row != nil {
+		t.Fatalf("a newer replacement left the older one pending: %+v", row)
+	}
+	if err := h.svc.ResolveTrigger(context.Background(), secondID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if row := h.triggerRow(target); row.Name != "turns" || !strings.Contains(row.Spec, `"prompt":"old"`) {
+		t.Fatalf("denial changed the target: %+v", row)
+	}
+
+	thirdID, err := propose(target, "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.ResolveTrigger(context.Background(), thirdID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	row := h.triggerRow(target)
+	if row.Name != "turns v2" || !strings.Contains(row.Spec, `"prompt":"new"`) || row.Status != TriggerPaused || row.Fires != 1 || row.DebounceSec != DefaultDebounceSec {
+		t.Fatalf("replaced trigger = %+v", row)
+	}
+	if gone, _ := h.db.OrchestrationTrigger(thirdID); gone != nil {
+		t.Fatalf("approved replacement left its proposal row: %+v", gone)
+	}
+	events := h.queued(KindProposalDecided)
+	if last := events[len(events)-1]; last.Fields["replaces"] != target || last.Fields["outcome"] != "approved" {
+		t.Fatalf("proposal_decided = %+v", last)
+	}
+
+	// The target is deleted while a replacement waits: approval fails and
+	// the proposal stays pending for a denial.
+	fourthID, err := propose(target, "newer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.TriggerAction(context.Background(), target, "delete"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.ResolveTrigger(context.Background(), fourthID, true, nil); err == nil || !strings.Contains(err.Error(), "is gone") {
+		t.Fatalf("approving a replacement of a deleted trigger: err = %v", err)
+	}
+	if row := h.triggerRow(fourthID); row.Status != TriggerProposed {
+		t.Fatalf("failed approval changed the proposal: %+v", row)
+	}
+	if err := h.svc.ResolveTrigger(context.Background(), fourthID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // queued builds the publications waiting for the service goroutine and
 // returns the events of kind.
 func (h *harness) queued(kind string) []Event {

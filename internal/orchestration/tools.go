@@ -60,6 +60,8 @@ type toolRequest struct {
 	DebounceSec *int            `json:"debounceSec"`
 	MaxPerHour  *int            `json:"maxPerHour"`
 	Reason      string          `json:"reason"`
+	// Replaces names the caller's trigger the proposal updates in place.
+	Replaces string `json:"replaces"`
 	// timer_set
 	At   string `json:"at"`
 	In   string `json:"in"`
@@ -222,16 +224,45 @@ func (s *Service) proposeTrigger(req toolRequest, owner string) (any, error) {
 	}
 	id := newID("trg")
 	row := store.OrchTrigger{ID: id, Owner: owner, Name: spec.Name, Spec: string(data), DebounceSec: *spec.DebounceSec,
-		MaxPerHour: *spec.MaxPerHour, Status: TriggerProposed, Reason: reason, ProposerSession: req.SessionID, CreatedAt: s.now().UnixMilli()}
-	if err := s.opts.Store.AddOrchestrationTrigger(row); err != nil {
-		return nil, err
+		MaxPerHour: *spec.MaxPerHour, Status: TriggerProposed, Reason: reason, ProposerSession: req.SessionID, CreatedAt: s.now().UnixMilli(),
+		Replaces: strings.TrimSpace(req.Replaces)}
+	if row.Replaces == "" {
+		if err := s.opts.Store.AddOrchestrationTrigger(row); err != nil {
+			return nil, err
+		}
+	} else {
+		target, err := s.opts.Store.OrchestrationTrigger(row.Replaces)
+		switch {
+		case err != nil:
+			return nil, err
+		case target == nil || target.Owner != owner:
+			return nil, fmt.Errorf("replaces: you own no trigger %s; see triggers_list", row.Replaces)
+		case target.Declared:
+			return nil, errors.New("replaces: that trigger is declared in your paddler.md; propose a paddler.md revision instead")
+		case target.Status == TriggerProposed:
+			return nil, errors.New("replaces: that trigger is still a proposal; replace an approved trigger")
+		}
+		superseded, err := s.opts.Store.ProposeOrchestrationTriggerReplacement(row)
+		if err != nil {
+			return nil, err
+		}
+		for _, old := range superseded {
+			slog.Info("trigger replacement proposal superseded", "trigger_id", old, "by", id, "replaces", row.Replaces, "owner", owner)
+			if s.opts.OnTriggerDeleted != nil {
+				s.opts.OnTriggerDeleted(old)
+			}
+		}
 	}
 	if s.opts.OnTriggerProposed != nil {
 		s.opts.OnTriggerProposed(row)
 	}
-	slog.Info("trigger proposed", "trigger_id", id, "owner", owner, "session_id", req.SessionID, "event_kind", spec.Match.Kind, "action", spec.Action.Type)
+	slog.Info("trigger proposed", "trigger_id", id, "owner", owner, "session_id", req.SessionID, "event_kind", spec.Match.Kind, "action", spec.Action.Type, "replaces", row.Replaces)
 	s.changed()
-	return map[string]any{"triggerId": id, "status": TriggerProposed}, nil
+	out := map[string]any{"triggerId": id, "status": TriggerProposed}
+	if row.Replaces != "" {
+		out["replaces"] = row.Replaces
+	}
+	return out, nil
 }
 
 func (s *Service) setTimer(req toolRequest, owner string) (any, error) {

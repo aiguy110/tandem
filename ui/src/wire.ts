@@ -1058,6 +1058,9 @@ export interface TriggerView extends TriggerSpec {
   // Declared in the owner paddler's paddler.md wake block: pause only;
   // removing it from the file deletes it.
   declared?: boolean;
+  // On a proposal: the trigger approval updates in place (same id, status
+  // and fire history).
+  replaces?: string;
   // RFC3339.
   createdAt: string;
   lastFiredAt?: string;

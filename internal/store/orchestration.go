@@ -113,13 +113,16 @@ type OrchTrigger struct {
 	// Declared marks a trigger written in its paddler's paddler.md; the
 	// paddler's wake reconciliation owns it.
 	Declared bool
+	// Replaces is, on a proposal, the trigger it updates in place once
+	// approved; "" for a new trigger.
+	Replaces string
 }
 
-const orchTriggerColumns = `id, owner, name, spec, debounceSec, maxPerHour, status, reason, proposerSession, createdAt, COALESCE(lastFiredAt, 0), fires, declared`
+const orchTriggerColumns = `id, owner, name, spec, debounceSec, maxPerHour, status, reason, proposerSession, createdAt, COALESCE(lastFiredAt, 0), fires, declared, replaces`
 
 func scanOrchTrigger(row scanner) (*OrchTrigger, error) {
 	var t OrchTrigger
-	if err := row.Scan(&t.ID, &t.Owner, &t.Name, &t.Spec, &t.DebounceSec, &t.MaxPerHour, &t.Status, &t.Reason, &t.ProposerSession, &t.CreatedAt, &t.LastFiredAt, &t.Fires, &t.Declared); err != nil {
+	if err := row.Scan(&t.ID, &t.Owner, &t.Name, &t.Spec, &t.DebounceSec, &t.MaxPerHour, &t.Status, &t.Reason, &t.ProposerSession, &t.CreatedAt, &t.LastFiredAt, &t.Fires, &t.Declared, &t.Replaces); err != nil {
 		return nil, err
 	}
 	return &t, nil
@@ -129,9 +132,70 @@ func (s *Store) AddOrchestrationTrigger(t OrchTrigger) error {
 	if t.CreatedAt == 0 {
 		t.CreatedAt = s.now().UnixMilli()
 	}
-	_, err := s.db.Exec(`INSERT INTO orchestration_triggers (id, owner, name, spec, debounceSec, maxPerHour, status, reason, proposerSession, createdAt)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, t.ID, t.Owner, t.Name, t.Spec, t.DebounceSec, t.MaxPerHour, t.Status, t.Reason, t.ProposerSession, t.CreatedAt)
+	_, err := s.db.Exec(`INSERT INTO orchestration_triggers (id, owner, name, spec, debounceSec, maxPerHour, status, reason, proposerSession, createdAt, replaces)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, t.ID, t.Owner, t.Name, t.Spec, t.DebounceSec, t.MaxPerHour, t.Status, t.Reason, t.ProposerSession, t.CreatedAt, t.Replaces)
 	return err
+}
+
+// ProposeOrchestrationTriggerReplacement records a proposal that replaces
+// another trigger and deletes older pending proposals for the same target,
+// returning their IDs. A target may have one pending replacement.
+func (s *Store) ProposeOrchestrationTriggerReplacement(t OrchTrigger) ([]string, error) {
+	if t.CreatedAt == 0 {
+		t.CreatedAt = s.now().UnixMilli()
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id FROM orchestration_triggers WHERE replaces = ? AND status = 'proposed'`, t.Replaces)
+	if err != nil {
+		return nil, err
+	}
+	var superseded []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		superseded = append(superseded, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM orchestration_triggers WHERE replaces = ? AND status = 'proposed'`, t.Replaces); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`INSERT INTO orchestration_triggers (id, owner, name, spec, debounceSec, maxPerHour, status, reason, proposerSession, createdAt, replaces)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, t.ID, t.Owner, t.Name, t.Spec, t.DebounceSec, t.MaxPerHour, t.Status, t.Reason, t.ProposerSession, t.CreatedAt, t.Replaces); err != nil {
+		return nil, err
+	}
+	return superseded, tx.Commit()
+}
+
+// ReplaceOrchestrationTrigger approves a replacement proposal: the target
+// takes the final spec and keeps its ID, status, fire history and pending
+// window, and the proposal row is deleted. It reports false when the
+// proposal is no longer pending or the target is gone or declared.
+func (s *Store) ReplaceOrchestrationTrigger(proposalID, targetID, name, spec string, debounceSec, maxPerHour int) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM orchestration_triggers WHERE id = ? AND status = 'proposed' AND replaces = ?`, proposalID, targetID)
+	if ok, err := affected(res, err); err != nil || !ok {
+		return false, err
+	}
+	res, err = tx.Exec(`UPDATE orchestration_triggers SET name = ?, spec = ?, debounceSec = ?, maxPerHour = ?
+WHERE id = ? AND status != 'proposed' AND declared = 0`, name, spec, debounceSec, maxPerHour, targetID)
+	if ok, err := affected(res, err); err != nil || !ok {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // OrchestrationTrigger returns the trigger, or nil when there is none.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -29,6 +30,8 @@ type TriggerView struct {
 	PendingCount      int           `json:"pendingCount"`
 	// Declared marks a trigger written in its paddler's paddler.md.
 	Declared bool `json:"declared,omitempty"`
+	// Replaces is, on a proposal, the trigger approval updates in place.
+	Replaces string `json:"replaces,omitempty"`
 }
 
 type TimerView struct {
@@ -114,7 +117,7 @@ func (s *Service) triggerViews(owner string) ([]TriggerView, error) {
 		}
 		view := TriggerView{ID: t.ID, Owner: t.Owner, Name: t.Name, Match: spec.Match, Action: spec.Action, DebounceSec: t.DebounceSec, MaxPerHour: t.MaxPerHour,
 			Status: t.Status, Reason: t.Reason, ProposerSessionID: t.ProposerSession, CreatedAt: formatTime(t.CreatedAt), LastFiredAt: formatTime(t.LastFiredAt),
-			FiresLastHour: stats[t.ID].Fires, PendingCount: stats[t.ID].Pending, Declared: t.Declared}
+			FiresLastHour: stats[t.ID].Fires, PendingCount: stats[t.ID].Pending, Declared: t.Declared, Replaces: t.Replaces}
 		if id := t.ProposerSession; id != "" {
 			name, ok := names[id]
 			if !ok {
@@ -171,6 +174,8 @@ func intentView(in store.OrchIntent) IntentView {
 
 // ResolveTrigger approves or denies a proposed trigger. spec, when set, is
 // the user's edit and replaces the proposal; the user may retarget it.
+// Approving a replacement updates the trigger it replaces in place, which
+// keeps that trigger's ID, status and fire history.
 func (s *Service) ResolveTrigger(_ context.Context, id string, approve bool, spec *TriggerSpec) error {
 	t, err := s.opts.Store.OrchestrationTrigger(id)
 	if err != nil {
@@ -179,8 +184,8 @@ func (s *Service) ResolveTrigger(_ context.Context, id string, approve bool, spe
 	if t == nil || t.Status != TriggerProposed {
 		return errors.New("no pending trigger proposal with that id")
 	}
-	log := slog.With("trigger_id", id, "trigger", t.Name, "owner", t.Owner)
-	decision := ProposalDecision{Proposal: ProposalTrigger, ID: id, Name: t.Name, Approved: approve, ProposerSession: t.ProposerSession}
+	log := slog.With("trigger_id", id, "trigger", t.Name, "owner", t.Owner, "replaces", t.Replaces)
+	decision := ProposalDecision{Proposal: ProposalTrigger, ID: id, Name: t.Name, Approved: approve, ProposerSession: t.ProposerSession, Replaces: t.Replaces}
 	if t.Owner != OwnerUser {
 		decision.ProposerPaddler = t.Owner
 	}
@@ -207,9 +212,25 @@ func (s *Service) ResolveTrigger(_ context.Context, id string, approve bool, spe
 	if err != nil {
 		return err
 	}
-	ok, err := s.opts.Store.ApproveOrchestrationTrigger(id, final.Name, string(data), *final.DebounceSec, *final.MaxPerHour)
-	if err != nil || !ok {
-		return firstErr(err, "the trigger proposal was already resolved")
+	if t.Replaces != "" {
+		ok, err := s.opts.Store.ReplaceOrchestrationTrigger(id, t.Replaces, final.Name, string(data), *final.DebounceSec, *final.MaxPerHour)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			if p, err := s.opts.Store.OrchestrationTrigger(id); err != nil || p == nil || p.Status != TriggerProposed {
+				return firstErr(err, "the trigger proposal was already resolved")
+			}
+			log.Warn("trigger replacement not approved: the trigger it replaces is gone")
+			return fmt.Errorf("the trigger it replaces (%s) is gone; deny this proposal and ask for a new one", t.Replaces)
+		}
+		// Matches already waiting in the window may now fire sooner or later.
+		s.wake()
+	} else {
+		ok, err := s.opts.Store.ApproveOrchestrationTrigger(id, final.Name, string(data), *final.DebounceSec, *final.MaxPerHour)
+		if err != nil || !ok {
+			return firstErr(err, "the trigger proposal was already resolved")
+		}
 	}
 	log.Info("trigger proposal approved", "edited", spec != nil, "action", final.Action.Type, "event_kind", final.Match.Kind)
 	s.changed()

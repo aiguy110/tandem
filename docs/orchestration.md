@@ -595,6 +595,13 @@ is a paddler slug or `user`.
   can review it, edit the spec, and approve or deny it. Statuses are
   `proposed → active ⇄ paused`, plus `escalated`. Denied proposals are deleted. Nothing
   fires until a human approves. Either decision publishes `proposal_decided`.
+- **Replacement.** A proposal with `replaces: <triggerId>` changes one of the proposer's
+  own approved triggers (not one declared in `paddler.md`). Approval updates that trigger
+  in place in one transaction: it keeps its ID, status, fire history and pending window,
+  and the proposal row is deleted. A target has at most one pending replacement; a newer
+  proposal deletes the older one. Denial leaves the target alone. If the target was
+  deleted before approval, approval fails and the proposal stays pending until denied.
+  `proposal_decided` carries `replaces`.
 - **Debounce.** Uses a trailing window, 30 s by default. Matches inside the window
   coalesce into one fire that lists up to 20 event summaries and a total count. Pending
   fires are durable.

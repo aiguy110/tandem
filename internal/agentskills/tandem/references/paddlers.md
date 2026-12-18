@@ -152,7 +152,13 @@ the user. Matches inside the debounce window (30 s) coalesce into one wake.
   maxFires?, expiresIn?}`. `inject` adds a short note to your next prompt;
   `wake` starts a turn.
 - **More triggers.** `triggers_propose` adds a trigger outside `paddler.md`;
-  the user approves it separately.
+  the user approves it separately. To change one of these triggers, propose
+  the complete new definition with `replaces: <triggerId>` (from
+  `triggers_list`). Approval updates that trigger in place, keeping its ID,
+  status and fire history, so the user does not have to delete the old one.
+  Proposing again for the same trigger cancels your earlier pending
+  replacement. If the old trigger was deleted meanwhile, approval fails; find
+  out why before proposing a new trigger.
 - **Collections.** Durable JSON documents for state that outgrows memory: a work
   queue, tracked tickets, a dedupe set. `collection_put {collection, id?, data,
   ifRevision?}` creates or replaces a document; `collection_patch {collection,
