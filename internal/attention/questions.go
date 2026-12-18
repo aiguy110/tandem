@@ -288,7 +288,24 @@ func (s *Service) signalLocked(id string, out Outcome) {
 // blocked on the card returns them; otherwise they reach the session as a
 // user message. The card resolves as answered either way.
 func (s *Service) Submit(ctx context.Context, id string, in []Answer) error {
+	return s.submit(ctx, id, nil, in)
+}
+
+// SubmitCurrent answers the exact form shown by an external channel, not a
+// replacement raised under the same key after the user saw it.
+func (s *Service) SubmitCurrent(ctx context.Context, shown Item, in []Answer) error {
+	return s.submit(ctx, shown.ID, &shown, in)
+}
+
+func (s *Service) submit(ctx context.Context, id string, shown *Item, in []Answer) error {
 	s.mu.Lock()
+	if shown != nil {
+		current, ok := s.opts.Feed.Get(id)
+		if !ok || current.ResolvedAt != 0 || current.RaisedAt != shown.RaisedAt || !sameSourceData(current, *shown) {
+			s.mu.Unlock()
+			return errNoForm
+		}
+	}
 	form := s.forms[id]
 	sessionID, open := s.cards[id]
 	if form == nil || !open {

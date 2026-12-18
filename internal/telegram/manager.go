@@ -1,0 +1,552 @@
+package telegram
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/attention"
+	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/store"
+)
+
+// Messaging is the part of the messaging service the bridge uses.
+type Messaging interface {
+	UserSend(ctx context.Context, handle, channel string, allowed []string, to, body, threadID string) (messaging.UserSendResult, error)
+	UserMessages(ctx context.Context, handle string, after int64, threadID string, limit int, wait time.Duration) ([]messaging.UserMessage, error)
+}
+
+// Options wires a Manager to the daemon.
+type Options struct {
+	Store     *store.Store
+	Messaging Messaging
+	// PaddlerOfSession reports the paddler a live session speaks for.
+	PaddlerOfSession func(sessionID string) (string, bool)
+	// Card returns an attention item by ID.
+	Card func(id string) (attention.Item, bool)
+	// OpenCards lists the attention items eligible for delivery.
+	OpenCards func() []attention.Item
+	// Submit answers a card's questions if the displayed form is still current.
+	Submit func(ctx context.Context, shown attention.Item, answers []attention.Answer) error
+	// Raise puts an item in the attention feed.
+	Raise func(attention.Item)
+	// Token is the daemon bearer token the admin route requires.
+	Token string
+	// APIBase overrides the Bot API URL (tests).
+	APIBase string
+	HTTP    *http.Client
+	// PollTimeout is the getUpdates long-poll; 0 means 50s.
+	PollTimeout time.Duration
+	// ReadWait is how long an outbound reader waits for messages; 0 means
+	// 50s.
+	ReadWait time.Duration
+}
+
+// Manager runs every connected bot.
+type Manager struct {
+	opts Options
+	kick chan struct{}
+	// cardWake coalesces feed changes; reconciliation reads the durable state.
+	cardWake chan struct{}
+
+	mu      sync.Mutex
+	running map[string]context.CancelFunc
+	// cardMu serializes changes to cards sent to Telegram.
+	cardMu sync.Mutex
+}
+
+// ChannelPrefix starts the messaging channel name of a paddler's bot
+// ("telegram:<slug>"); each linked person reads after their own position
+// on it.
+const ChannelPrefix = "telegram:"
+
+// New returns a Manager; Run starts it.
+func New(opts Options) *Manager {
+	if opts.PollTimeout == 0 {
+		opts.PollTimeout = 50 * time.Second
+	}
+	if opts.ReadWait == 0 {
+		opts.ReadWait = 50 * time.Second
+	}
+	if opts.HTTP == nil {
+		opts.HTTP = &http.Client{Timeout: opts.PollTimeout + 25*time.Second}
+	}
+	return &Manager{opts: opts, kick: make(chan struct{}, 1), cardWake: make(chan struct{}, 1), running: map[string]context.CancelFunc{}}
+}
+
+// Kick makes Run reconcile its bots and readers with the store now.
+func (m *Manager) Kick() {
+	select {
+	case m.kick <- struct{}{}:
+	default:
+	}
+}
+
+// AttentionChanged schedules reconciliation without blocking the feed.
+func (m *Manager) AttentionChanged() {
+	select {
+	case m.cardWake <- struct{}{}:
+	default:
+	}
+}
+
+// Run starts and stops bot pollers and outbound readers to match the store
+// until ctx ends. A paddler renamed or deleted elsewhere is picked up by the
+// periodic reconcile.
+func (m *Manager) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-m.cardWake:
+				m.syncCards(ctx)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	tick := time.NewTicker(30 * time.Second)
+	defer tick.Stop()
+	lastPrune := time.Time{}
+	for {
+		m.reconcile(ctx, &wg)
+		if time.Since(lastPrune) > 6*time.Hour {
+			lastPrune = time.Now()
+			if err := m.opts.Store.PruneTelegram(time.Now().Add(-30 * 24 * time.Hour).UnixMilli()); err != nil {
+				slog.Warn("telegram prune failed", "error", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			m.mu.Lock()
+			for _, cancel := range m.running {
+				cancel()
+			}
+			m.mu.Unlock()
+			wg.Wait()
+			return
+		case <-tick.C:
+			m.AttentionChanged()
+		case <-m.kick:
+			m.AttentionChanged()
+		}
+	}
+}
+
+func tokenKey(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (m *Manager) reconcile(ctx context.Context, wg *sync.WaitGroup) {
+	bots, err := m.opts.Store.TelegramBots()
+	if err != nil {
+		slog.Error("telegram bots load failed", "error", err)
+		return
+	}
+	links, err := m.opts.Store.TelegramLinks("")
+	if err != nil {
+		slog.Error("telegram links load failed", "error", err)
+		return
+	}
+	want := map[string]func(context.Context){}
+	byPaddler := map[string]store.TelegramBot{}
+	for _, b := range bots {
+		b := b
+		byPaddler[b.Paddler] = b
+		want[fmt.Sprintf("bot|%s|%d|%s|%t", b.Paddler, b.BotID, tokenKey(b.Token), b.Topics)] = func(ctx context.Context) { m.poll(ctx, b) }
+	}
+	for _, l := range links {
+		l := l
+		b, ok := byPaddler[l.Paddler]
+		if !ok {
+			continue
+		}
+		want[fmt.Sprintf("out|%s|%d|%s|%t|%s|%d|%d", l.Paddler, b.BotID, tokenKey(b.Token), b.Topics, l.Handle, l.TgUserID, l.LinkedAt)] = func(ctx context.Context) { m.deliverLoop(ctx, b, l) }
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, cancel := range m.running {
+		if _, ok := want[key]; !ok {
+			cancel()
+			delete(m.running, key)
+			slog.Info("telegram worker stopped", "worker", workerLabel(key))
+		}
+	}
+	for key, run := range want {
+		if _, ok := m.running[key]; ok {
+			continue
+		}
+		wctx, cancel := context.WithCancel(ctx)
+		m.running[key] = cancel
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			run(wctx)
+		}()
+		slog.Info("telegram worker started", "worker", workerLabel(key))
+	}
+}
+
+// workerLabel drops the token fingerprint from a worker key for logs.
+func workerLabel(key string) string {
+	parts := strings.Split(key, "|")
+	if len(parts) > 3 {
+		parts = append(parts[:3], parts[4:]...)
+	}
+	return strings.Join(parts, "|")
+}
+
+func (m *Manager) client(b store.TelegramBot) *Client {
+	return NewClient(m.opts.APIBase, b.Token, m.opts.HTTP)
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// poll long-polls one bot and handles its updates in order.
+func (m *Manager) poll(ctx context.Context, b store.TelegramBot) {
+	log := slog.With("paddler", b.Paddler, "bot", b.Username, "bot_id", b.BotID)
+	c := m.client(b)
+	offset := b.Offset
+	backoff := time.Second
+	for ctx.Err() == nil {
+		pctx, cancel := context.WithTimeout(ctx, m.opts.PollTimeout+20*time.Second)
+		ups, err := c.GetUpdates(pctx, offset, m.opts.PollTimeout)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			wait := backoff
+			switch {
+			case IsAPIError(err, http.StatusUnauthorized, http.StatusNotFound):
+				wait = 5 * time.Minute
+				log.Error("telegram bot token rejected; reconnect the bot", "error", err)
+			case IsAPIError(err, http.StatusConflict):
+				wait = 30 * time.Second
+				log.Warn("telegram getUpdates conflict: another poller or a webhook uses this bot", "error", err)
+			default:
+				log.Warn("telegram getUpdates failed", "error", err, "retry_in", wait)
+				backoff = min(backoff*2, time.Minute)
+			}
+			if !sleepCtx(ctx, wait) {
+				return
+			}
+			continue
+		}
+		backoff = time.Second
+		for _, u := range ups {
+			if ctx.Err() != nil {
+				return
+			}
+			current, err := m.opts.Store.TelegramBot(b.Paddler)
+			if err != nil {
+				log.Warn("telegram poller could not check bot registration", "error", err)
+				break
+			}
+			if current == nil || current.BotID != b.BotID || current.Token != b.Token || current.Topics != b.Topics {
+				// Reconcile owns replacement; stop this obsolete stream immediately.
+				m.Kick()
+				return
+			}
+			m.handleUpdate(ctx, c, b, u)
+			offset = u.UpdateID + 1
+			if err := m.opts.Store.SetTelegramOffset(b.Paddler, b.BotID, offset); err != nil {
+				log.Warn("telegram offset save failed", "offset", offset, "error", err)
+			}
+		}
+	}
+}
+
+func (m *Manager) handleUpdate(ctx context.Context, c *Client, b store.TelegramBot, u Update) {
+	log := slog.With("paddler", b.Paddler, "bot", b.Username, "update_id", u.UpdateID)
+	if u.CallbackQuery != nil {
+		m.handleCallback(ctx, c, b, *u.CallbackQuery, log)
+		return
+	}
+	msg := u.Message
+	if msg == nil || msg.From == nil || msg.From.IsBot {
+		return
+	}
+	log = log.With("tg_user_id", msg.From.ID, "chat_id", msg.Chat.ID, "topic_id", msg.MessageThreadID)
+	if msg.Chat.Type != "private" || msg.Chat.ID != msg.From.ID {
+		log.Info("telegram message outside a private chat ignored", "chat_type", msg.Chat.Type)
+		return
+	}
+	text := strings.TrimSpace(msg.Text)
+	if code, ok := strings.CutPrefix(text, "/start "); ok {
+		m.redeem(ctx, c, b, *msg, strings.TrimSpace(code), log)
+		return
+	}
+	link, err := m.opts.Store.TelegramLinkByUser(b.Paddler, msg.From.ID)
+	if err != nil {
+		log.Error("telegram link lookup failed", "error", err)
+		return
+	}
+	if link == nil {
+		m.stranger(b, *msg.From, log)
+		return
+	}
+	log = log.With("person", link.Handle)
+	if ok, err := m.mayReach(link.Handle, b.Paddler); err != nil || !ok {
+		log.Warn("telegram message ignored; paddler grant unavailable", "error", err)
+		return
+	}
+	topic := int64(0)
+	if msg.IsTopicMessage {
+		topic = msg.MessageThreadID
+	}
+	reply := func(text string) {
+		if _, err := c.SendMessage(ctx, msg.Chat.ID, topic, text, nil); err != nil {
+			log.Warn("telegram reply failed", "error", err)
+		}
+	}
+	if text == "/start" {
+		reply(fmt.Sprintf("You are linked as %s. Messages here go to %s.", link.Handle, b.Paddler))
+		return
+	}
+	if text == "" {
+		reply("Only text messages reach " + b.Paddler + " for now.")
+		return
+	}
+	if link.Handle == messaging.OwnerHandle && m.answerText(ctx, c, b, msg.Chat.ID, topic, text, log) {
+		return
+	}
+	m.forward(ctx, c, b, *link, msg.Chat.ID, topic, text, log)
+}
+
+// forward sends a linked person's text to the paddler on the thread of its
+// topic, opening a topic for a message written outside any.
+func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, link store.TelegramLink, chatID, topic int64, text string, log *slog.Logger) {
+	threadID := ""
+	opened := false
+	if topic == 0 && b.Topics {
+		// A message in the main chat starts a conversation in a new topic.
+		t, err := c.CreateForumTopic(ctx, chatID, topicName(text))
+		if err != nil {
+			log.Warn("telegram topic creation failed; continuing the main chat's thread", "error", err)
+		} else {
+			opened = true
+			topic = t.MessageThreadID
+			log = log.With("topic_id", topic)
+			if _, err := c.SendMessage(ctx, chatID, topic, "You wrote:\n"+text, nil); err != nil {
+				log.Warn("telegram topic echo failed", "error", err)
+			}
+		}
+	}
+	if !opened {
+		t, err := m.opts.Store.TelegramTopic(b.Paddler, chatID, topic)
+		if err != nil {
+			log.Error("telegram topic lookup failed", "error", err)
+			return
+		}
+		if t != nil {
+			threadID = t.ThreadID
+		}
+	}
+	if threadID == "" {
+		var entropy [10]byte
+		if _, err := rand.Read(entropy[:]); err != nil {
+			log.Error("telegram thread ID generation failed", "error", err)
+			return
+		}
+		threadID = "thr_" + hex.EncodeToString(entropy[:])
+		// A paddler may answer before UserSend returns. Bind the topic first.
+		if err := m.opts.Store.PutTelegramTopic(store.TelegramTopic{Paddler: b.Paddler, ChatID: chatID, TopicID: topic, ThreadID: threadID}); err != nil {
+			log.Error("telegram topic map failed", "thread_id", threadID, "error", err)
+			return
+		}
+	}
+	res, err := m.opts.Messaging.UserSend(ctx, link.Handle, ChannelPrefix+b.Paddler, []string{messaging.PaddlerEndpointID(b.Paddler)}, "", text, threadID)
+	if err != nil {
+		log.Warn("telegram message not delivered", "thread_id", threadID, "error", err)
+		if _, serr := c.SendMessage(ctx, chatID, topic, "Not delivered: "+err.Error(), nil); serr != nil {
+			log.Warn("telegram reply failed", "error", serr)
+		}
+		return
+	}
+	log.Info("telegram message forwarded", "thread_id", res.ThreadID, "envelope_id", res.ID, "status", res.Status)
+}
+
+func hashCode(code string) string {
+	sum := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(sum[:])
+}
+
+// redeem links the sender to the person an invite names.
+func (m *Manager) redeem(ctx context.Context, c *Client, b store.TelegramBot, msg Message, code string, log *slog.Logger) {
+	reply := func(text string) {
+		if _, err := c.SendMessage(ctx, msg.Chat.ID, 0, text, nil); err != nil {
+			log.Warn("telegram reply failed", "error", err)
+		}
+	}
+	handle, err := m.opts.Store.RedeemTelegramInvite(hashCode(code), b.Paddler, store.TelegramLink{
+		TgUserID: msg.From.ID, ChatID: msg.Chat.ID, TgName: msg.From.DisplayName(),
+	})
+	if errors.Is(err, store.ErrTelegramInvite) {
+		log.Info("telegram invite refused", "reason", "unknown, used or expired")
+		reply("This invite is unknown, used or expired. Ask for a new one.")
+		return
+	}
+	if err != nil {
+		log.Error("telegram invite redemption failed", "error", err)
+		reply("Linking failed. Try again later.")
+		return
+	}
+	log.Info("telegram user linked", "person", handle, "tg_name", msg.From.DisplayName())
+	m.Kick()
+	if handle == messaging.OwnerHandle {
+		reply(fmt.Sprintf("Linked as the owner. Messages here go to %s, and its attention requests come here.", b.Paddler))
+		return
+	}
+	reply(fmt.Sprintf("Linked as %s. Messages here go to %s.", handle, b.Paddler))
+}
+
+// stranger tells the owner, once per bot, that someone not linked wrote.
+func (m *Manager) stranger(b store.TelegramBot, from User, log *slog.Logger) {
+	log.Info("telegram message from an unlinked user ignored", "tg_name", from.DisplayName())
+	first, err := m.opts.Store.NoteTelegramStranger(b.Paddler, b.BotID)
+	if err != nil {
+		log.Error("telegram stranger note failed", "error", err)
+		return
+	}
+	if !first || m.opts.Raise == nil {
+		return
+	}
+	m.opts.Raise(attention.Item{
+		ID: "telegram_stranger:" + b.Paddler, Kind: "telegram_stranger", Subject: "paddler:" + b.Paddler, SourceRef: fmt.Sprint(b.BotID),
+		Title:    "Unknown Telegram user wrote to @" + b.Username,
+		Message:  fmt.Sprintf("%s (Telegram ID %d) messaged %s's bot and was ignored. To let them in, add them as a person and run: tandem telegram invite %s <person>", from.DisplayName(), from.ID, b.Paddler, b.Paddler),
+		Severity: "attention",
+	})
+}
+
+// deliverLoop sends the paddler's messages to one linked person.
+func (m *Manager) deliverLoop(ctx context.Context, b store.TelegramBot, l store.TelegramLink) {
+	log := slog.With("paddler", b.Paddler, "bot", b.Username, "person", l.Handle, "chat_id", l.ChatID)
+	c := m.client(b)
+	channel := ChannelPrefix + b.Paddler
+	endpoint := messaging.PaddlerEndpointID(b.Paddler)
+	backoff := time.Second
+	for ctx.Err() == nil {
+		after, err := m.opts.Store.UserCursor(l.Handle, channel)
+		if err != nil {
+			log.Error("telegram cursor read failed", "error", err)
+			if !sleepCtx(ctx, time.Minute) {
+				return
+			}
+			continue
+		}
+		msgs, err := m.opts.Messaging.UserMessages(ctx, l.Handle, after, "", 50, m.opts.ReadWait)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Error("telegram message read failed", "error", err)
+				sleepCtx(ctx, time.Minute)
+			}
+			continue
+		}
+		for _, msg := range msgs {
+			if msg.Direction == "in" && msg.PeerEndpoint == endpoint {
+				current, err := m.opts.Store.TelegramLinkByUser(b.Paddler, l.TgUserID)
+				if err != nil {
+					log.Error("telegram delivery link check failed", "error", err)
+					sleepCtx(ctx, time.Second)
+					break
+				}
+				if current == nil || *current != l {
+					m.Kick()
+					return
+				}
+				ok, err := m.mayReach(l.Handle, b.Paddler)
+				if err != nil || !ok {
+					log.Warn("telegram delivery skipped; paddler grant unavailable", "error", err)
+					sleepCtx(ctx, time.Second)
+					break
+				}
+				if err := m.deliver(ctx, c, b, l, msg, log); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					if IsAPIError(err, http.StatusBadRequest, http.StatusForbidden) {
+						// Permanent for this message (the person blocked the
+						// bot, or the text was refused): skip it.
+						log.Warn("telegram delivery refused; message skipped", "seq", msg.Seq, "envelope_id", msg.ID, "error", err)
+					} else {
+						log.Warn("telegram delivery failed; will retry", "seq", msg.Seq, "envelope_id", msg.ID, "error", err, "retry_in", backoff)
+						sleepCtx(ctx, backoff)
+						backoff = min(backoff*2, 5*time.Minute)
+						break
+					}
+				}
+			}
+			backoff = time.Second
+			if _, err := m.opts.Store.AdvanceUserCursor(l.Handle, channel, msg.Seq); err != nil {
+				log.Error("telegram cursor advance failed", "seq", msg.Seq, "error", err)
+			}
+		}
+	}
+}
+
+// deliver shows one message from the paddler in the topic of its thread.
+func (m *Manager) deliver(ctx context.Context, c *Client, b store.TelegramBot, l store.TelegramLink, msg messaging.UserMessage, log *slog.Logger) error {
+	log = log.With("seq", msg.Seq, "envelope_id", msg.ID, "thread_id", msg.ThreadID, "kind", msg.Kind)
+	topic := int64(0)
+	if b.Topics {
+		if msg.ThreadID != "" {
+			t, err := m.opts.Store.TelegramTopicForThread(b.Paddler, l.ChatID, msg.ThreadID)
+			if err != nil {
+				return err
+			}
+			if t != nil {
+				topic = t.TopicID
+			}
+		}
+		if topic == 0 {
+			t, err := c.CreateForumTopic(ctx, l.ChatID, topicName(msg.Body))
+			if err != nil {
+				log.Warn("telegram topic creation failed; sending to the main chat", "error", err)
+			} else {
+				topic = t.MessageThreadID
+				if err := m.opts.Store.PutTelegramTopic(store.TelegramTopic{Paddler: b.Paddler, ChatID: l.ChatID, TopicID: topic, ThreadID: msg.ThreadID}); err != nil {
+					log.Error("telegram topic map failed", "topic_id", topic, "error", err)
+				}
+			}
+		}
+	} else if msg.ThreadID != "" {
+		// Without topics the chat continues the paddler's latest thread.
+		if err := m.opts.Store.PutTelegramTopic(store.TelegramTopic{Paddler: b.Paddler, ChatID: l.ChatID, ThreadID: msg.ThreadID}); err != nil {
+			log.Error("telegram chat thread map failed", "error", err)
+		}
+	}
+	if _, err := c.SendMessage(ctx, l.ChatID, topic, msg.Body, nil); err != nil {
+		if topic != 0 && IsAPIError(err, http.StatusBadRequest) {
+			// The topic may have been deleted; fall back to the main chat.
+			log.Warn("telegram send to topic failed; sending to the main chat", "topic_id", topic, "error", err)
+			_, err = c.SendMessage(ctx, l.ChatID, 0, msg.Body, nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	log.Info("telegram message delivered", "topic_id", topic)
+	return nil
+}

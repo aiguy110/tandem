@@ -321,8 +321,9 @@ export class WsClient {
       return true;
     }
     // Input and diagnostics describe the moment they were produced; dashboard
-    // requests are scoped to an open document and are cancelled on disconnect.
-    if (m.t !== 'browser_input' && m.t !== 'client_diag' && m.t !== 'dashboard_read' && m.t !== 'dashboard_spawn') this.outbox.push({ m, queuedAt: Date.now() });
+    // requests are scoped to an open document. Never queue Telegram commands:
+    // they can change bot access or carry a BotFather token.
+    if (m.t !== 'browser_input' && m.t !== 'client_diag' && m.t !== 'dashboard_read' && m.t !== 'dashboard_spawn' && m.t !== 'telegram_admin') this.outbox.push({ m, queuedAt: Date.now() });
     return false;
   }
 

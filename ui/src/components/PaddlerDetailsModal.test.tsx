@@ -97,6 +97,68 @@ it('shows a details load error', async () => {
   expect(await screen.findByText('unknown paddler')).toBeTruthy();
 });
 
+it('connects a Telegram bot and creates owner and granted-person invites on its host', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  useStore.setState({ hosts: [{ id: owner, name: 'Builder', status: 'connected', access: 'admin' }] });
+  __testApplyServerMsg({ t: 'paddlers', hostId: owner, paddlers: [paddler], available: [], proposals: [] });
+  useStore.getState().openPaddlerModal('paddler-details', { hostId: owner, slug: paddler.slug });
+  render(<PaddlerDetailsModal />);
+
+  const telegram = within(screen.getByRole('region', { name: 'Telegram' }));
+  expect(telegram.getByRole('status').textContent).toContain('Loading');
+  const status = sent.mock.calls.map(([msg]) => msg).find((msg) => msg.t === 'telegram_admin');
+  expect(status).toEqual({ t: 'telegram_admin', action: 'status', slug: paddler.slug, hostId: owner, corrId: expect.any(String) });
+  await act(async () => __testApplyServerMsg({ t: 'telegram_admin', corrId: status!.corrId!, bots: [] }));
+
+  const token = '123456:fake-bot-token';
+  const field = telegram.getByLabelText('BotFather token') as HTMLInputElement;
+  expect(field.type).toBe('password');
+  fireEvent.change(field, { target: { value: token } });
+  fireEvent.click(telegram.getByRole('button', { name: 'Connect bot' }));
+  const connect = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'telegram_admin' }>;
+  expect(connect).toEqual({ t: 'telegram_admin', action: 'connect', slug: paddler.slug, hostId: owner, corrId: expect.any(String), botToken: token });
+  expect(field.value).toBe('');
+  const bots = [{ paddler: paddler.slug, username: 'captain_bot', topics: true, links: [] }];
+  await act(async () => __testApplyServerMsg({ t: 'telegram_admin', corrId: connect.corrId!, bots }));
+  expect(telegram.getByText('@captain_bot')).toBeTruthy();
+  expect(telegram.queryByLabelText('BotFather token')).toBeNull();
+  expect(JSON.stringify(useStore.getState())).not.toContain(token);
+
+  const submit = telegram.getByRole('button', { name: 'Create invite' }) as HTMLButtonElement;
+  fireEvent.click(submit);
+  const invite = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'telegram_admin' }>;
+  expect(invite).toEqual({ t: 'telegram_admin', action: 'invite', person: 'owner', slug: paddler.slug, hostId: owner, corrId: expect.any(String) });
+  expect(submit.disabled).toBe(true);
+  const link = 'https://t.me/captain_bot?start=test-invite';
+  await act(async () => __testApplyServerMsg({ t: 'telegram_admin', corrId: invite.corrId!, bots, invite: { link, expiresAt: '2026-12-18T16:55:00Z' } }));
+  const inviteLink = telegram.getByRole('textbox', { name: 'Telegram invite link' }) as HTMLInputElement;
+  expect(inviteLink.value).toBe(link);
+  expect(inviteLink.readOnly).toBe(true);
+
+  fireEvent.change(telegram.getByRole('textbox', { name: 'Person handle' }), { target: { value: '  tien  ' } });
+  fireEvent.click(submit);
+  const grantedInvite = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'telegram_admin' }>;
+  expect(grantedInvite).toEqual({ ...invite, person: 'tien', corrId: expect.any(String) });
+  expect(telegram.queryByRole('textbox', { name: 'Telegram invite link' })).toBeNull();
+  await act(async () => __testApplyServerMsg({
+    t: 'ack', corrId: grantedInvite.corrId, ok: false, error: 'person does not have a grant for this paddler',
+  }));
+  expect(telegram.getByRole('alert').textContent).toBe('person does not have a grant for this paddler');
+  expect(submit.disabled).toBe(false);
+});
+
+it('returns Telegram bot metadata without retaining the bot token', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  const token = '123456:fake-bot-token';
+  const result = useStore.getState().requestTelegramAdmin(paddler.slug, { action: 'connect', botToken: token });
+  const command = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'telegram_admin' }>;
+  const bots = [{ paddler: paddler.slug, username: 'captain_bot', topics: false, links: [] }];
+  const reply = { t: 'telegram_admin' as const, corrId: command.corrId!, bots, botToken: token };
+  __testApplyServerMsg(reply);
+  expect(await result).toEqual({ bots });
+  expect(JSON.stringify(useStore.getState())).not.toContain(token);
+});
+
 it('renames from the remote rail menu, keeps the form open on conflict, and refreshes the owner on success', async () => {
   const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
   useStore.setState({ hosts: [{ id: owner, name: 'Builder', status: 'connected' }] });

@@ -806,6 +806,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{agentMessagingSchema, "agent messaging tables"},
 		{userEndpointSchema, "user endpoint message, cursor and channel tables"},
 		{peopleSchema, "people, grant and acting-for tables"},
+		{telegramSchema, "telegram bot, link, invite, topic and card tables"},
 		{paddlerSchema, "paddler tables"},
 		{"ALTER TABLE paddler_proposals ADD COLUMN basePaddlerMd TEXT", "paddler_proposals.basePaddlerMd"},
 		{orchestrationInboxSchema, "orchestration inbox tables"},

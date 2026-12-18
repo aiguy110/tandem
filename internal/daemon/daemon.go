@@ -57,6 +57,7 @@ import (
 	"github.com/aiguy110/tandem/internal/semantic"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/telegram"
 	"github.com/aiguy110/tandem/internal/updater"
 	"github.com/aiguy110/tandem/internal/voice"
 	"github.com/aiguy110/tandem/internal/wsserver"
@@ -91,6 +92,26 @@ func Serve(ctx context.Context, cfg config.Config, stdout io.Writer) error {
 	return ServeWithOptions(ctx, cfg, stdout, RunOptions{})
 }
 
+// The database now holds Telegram credentials. SQLite derives permissions of
+// new journal files from the database; tighten existing sidecars too.
+func protectDatabase(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	err = f.Chmod(0o600)
+	closeErr := f.Close()
+	if err := errors.Join(err, closeErr); err != nil {
+		return err
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := os.Chmod(path+suffix, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 // ServeWithOptions is Serve with ephemeral command-line options.
 func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, runOpts RunOptions) error {
 	boot := newBootTimer()
@@ -109,6 +130,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		slog.Warn("agent skill install incomplete", "error", err)
 	}
 	boot.phase("home_base")
+	if err := protectDatabase(cfg.DBPath); err != nil {
+		return fmt.Errorf("protect Tandem database: %w", err)
+	}
 	db, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return err
@@ -735,6 +759,22 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return err
 	}
 	agents.OnSessionClosed(attentionService.SessionClosed)
+	telegramManager := telegram.New(telegram.Options{
+		Store: db, Messaging: messagingService, PaddlerOfSession: paddlerService.PaddlerOfSession,
+		Card: attentionFeed.Get, OpenCards: func() []attention.Item { return attentionFeed.List("open", 0, nil) },
+		Submit: attentionService.SubmitCurrent, Raise: attentionSources.raise, Token: token,
+	})
+	defer attentionFeed.Subscribe(telegramManager.AttentionChanged)()
+	telegramCtx, stopTelegram := context.WithCancel(ctx)
+	telegramDone := make(chan struct{})
+	go func() {
+		defer close(telegramDone)
+		telegramManager.Run(telegramCtx)
+	}()
+	defer func() {
+		stopTelegram()
+		<-telegramDone
+	}()
 	httpHandler := httpserver.New(httpserver.Options{
 		// A federated agent's images live on the host that owns it; the
 		// federated store fetches them over the tunnel on a local miss.
@@ -861,6 +901,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			messagingService.ServePeopleAdmin(w, r)
 			return
 		}
+		if r.URL.Path == telegram.Path {
+			telegramManager.ServeHTTP(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, mcpauth.ProxyPrefix) {
 			mcpAuth.ServeProxy(w, r)
 			return
@@ -984,7 +1028,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
 	}, History: historyLifecycle, Semantic: semanticIndex, HostMetrics: metricsService, Automation: automationService, Notifications: notificationCenter, NotificationAction: notificationAction,
-		Attention: attentionFeed, AnswerAttention: attentionService.Submit, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
+		Attention: attentionFeed, AnswerAttention: attentionService.Submit, Telegram: telegramManager, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
 			attentionService.UserPrompted(sessionID)
 			messagingService.UserPrompted(sessionID)
 		}, AgentDistributions: agentUpdateService.Catalog, InstallAgentDistribution: agentUpdateService.InstallVersion,
@@ -1092,6 +1136,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		// Saved attention cards come back for the sessions that did.
 		attentionService.Restore()
+		telegramManager.AttentionChanged()
 		messagingService.RestoreUserCards()
 		for _, summary := range agents.List() {
 			reconcileOrphanedSecrets(summary.ID, db.EventsOfKinds, func(sessionID, requestID string) {

@@ -66,12 +66,23 @@ ON CONFLICT(handle) DO UPDATE SET name = CASE WHEN excluded.name = '' THEN name 
 
 // RevokePersonGrant removes one paddler grant; it reports whether it existed.
 func (s *Store) RevokePersonGrant(handle, slug string) (bool, error) {
-	res, err := s.db.Exec(`DELETE FROM agent_msg_person_grants WHERE handle = ? AND slug = ?`, handle, slug)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM agent_msg_person_grants WHERE handle = ? AND slug = ?`, handle, slug)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if _, err := deleteTelegramPerson(tx, slug, handle); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // DeletePerson forgets a person, their grants, and every channel acting for
@@ -94,6 +105,11 @@ func (s *Store) DeletePerson(handle string) (bool, error) {
 		`DELETE FROM agent_msg_person_grants WHERE handle = ?`,
 		`DELETE FROM agent_msg_user_cursors WHERE channel IN (SELECT name FROM agent_msg_channels WHERE handle = ?)`,
 		`DELETE FROM agent_msg_channels WHERE handle = ?`,
+		`DELETE FROM telegram_topics AS t WHERE EXISTS (SELECT 1 FROM telegram_links l WHERE l.handle = ? AND l.paddler = t.paddler AND l.chatId = t.chatId)`,
+		`DELETE FROM telegram_cards AS c WHERE EXISTS (SELECT 1 FROM telegram_links l WHERE l.handle = ? AND l.paddler = c.paddler AND l.chatId = c.chatId)`,
+		`DELETE FROM telegram_links WHERE handle = ?`,
+		`DELETE FROM telegram_invites WHERE handle = ?`,
+		`DELETE FROM agent_msg_user_cursors WHERE handle = ? AND channel LIKE 'telegram:%'`,
 	} {
 		if _, err := tx.Exec(q, handle); err != nil {
 			return false, err

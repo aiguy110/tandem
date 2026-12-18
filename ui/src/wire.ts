@@ -1012,6 +1012,29 @@ export interface PaddlerDetails {
   threads: PaddlerThread[];
 }
 
+export type TelegramAdminAction =
+  | { action: 'status' | 'disconnect' }
+  | { action: 'connect'; botToken: string }
+  | { action: 'invite'; person?: string }
+  | { action: 'unlink'; person: string };
+
+export interface TelegramBotStatus {
+  paddler: string;
+  username: string;
+  topics: boolean;
+  links: { person: string; telegramName: string }[];
+}
+
+export interface TelegramInvite {
+  link: string;
+  expiresAt: string;
+}
+
+export interface TelegramAdminResult {
+  bots: TelegramBotStatus[];
+  invite?: TelegramInvite;
+}
+
 export interface PaddlerCreateInput {
   slug: string;
   name: string;
@@ -1220,6 +1243,7 @@ export type ClientMsg =
   | { t: 'paddler_update'; slug: string; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   | { t: 'paddler_history'; slug: string; hostId?: string; corrId?: string }
   | { t: 'paddler_details'; slug: string; hostId?: string; corrId?: string }
+  | ({ t: 'telegram_admin'; slug: string; hostId?: string; corrId?: string } & TelegramAdminAction)
   | { t: 'paddler_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
   | { t: 'paddler_promote'; sessionId: string; hostId?: string; corrId?: string }
   | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
@@ -1381,6 +1405,7 @@ export type ServerMsg =
   | { t: 'paddler_files'; corrId: string; hostId?: string; slug: string; paddlerMd: string; memoryMd: string }
   | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
   | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[] }
+  | ({ t: 'telegram_admin'; corrId: string; error?: string } & Partial<TelegramAdminResult>)
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
   | { t: 'dashboard_read_result'; corrId: string; result?: unknown; error?: string }
   | { t: 'dashboard_changed'; hostId?: string }

@@ -125,8 +125,9 @@ do not use the Tandem UI (the owner's wife, Tien).
 
 ### Decisions (2026-12-18)
 
-- **One bot per paddler.** The user creates each bot in BotFather. Its token is a Tandem
-  secret referenced from that paddler's settings. Each paddler then has its own chat,
+- **One bot per paddler.** The user creates each bot in BotFather. Tandem stores the
+  token in its owner-readable local database, never in `paddler.md` or in status
+  responses. Treat database backups as credentials. Each paddler then has its own chat,
   name, and avatar, and the bot a message arrives on fixes which paddler gets it: the
   model never picks the destination.
 - **Runs inside the daemon.** One goroutine per bot long-polls `getUpdates`, so the host
@@ -135,6 +136,27 @@ do not use the Tandem UI (the owner's wife, Tien).
   messages addressed to people it serves.
 - **Channels target paddlers only.** `tandem channel add` takes `--to PADDLER`; a session
   is not a channel target, because it can close.
+
+### Set up private chat
+
+1. Create a dedicated bot in BotFather. Enable private-chat topics there if you want
+   separate conversations. If you change that setting later, reconnect so Tandem
+   reads it again.
+2. In **Paddler Details → Telegram**, connect the bot with the BotFather token.
+   Or pass the token through stdin: `tandem telegram connect PADDLER < TOKEN_FILE`.
+3. Create an invite in the same panel, or run `tandem telegram invite PADDLER [PERSON]`.
+   Omit `PERSON` for yourself (`owner`). Other people must already have a grant for
+   the paddler. Open the invite with the intended Telegram account and tap **Start**.
+   The link is usable once within 24 hours; keep it private.
+
+`tandem telegram status` lists bots and linked people. Use `tandem telegram unlink
+PADDLER PERSON` to remove a pairing or `tandem telegram disconnect PADDLER` to remove
+the bot and its pairings. These actions do not delete messages from Telegram.
+
+Step 2 supports private text chats, private-chat topics and `request_attention` forms.
+Without topics, chat replies continue the latest delivered thread; the next message
+takes precedence as a text answer when an attention form is waiting for one. Approval
+buttons and groups described below are later steps.
 
 ### Threads are topics
 
@@ -204,8 +226,8 @@ paddlers they may reach, and at most one linked Telegram account per bot.
   - A group invite, `t.me/<bot>?startgroup=<code>`, opens Telegram's "add this bot to a
     group" screen and marks that group as authorized by the owner.
 - **Strangers are ignored.** Messages from unlinked Telegram accounts go nowhere. The first
-  one per bot raises a card so the owner knows the bot was found. A bot added to a group
-  without a valid group code leaves it and raises a card.
+  one per bot raises a card so the owner knows the bot was found. Group messages are
+  ignored in step 2.
 - **Framing.** A message from a person other than the owner reaches the paddler as coming
   from someone the owner granted access to it, whom it helps as it would the owner, within
   its normal permissions. People without a grant never get through, so they need no other

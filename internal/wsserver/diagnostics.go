@@ -104,6 +104,7 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"paddler_update":            true,
 	"paddler_history":           true,
 	"paddler_details":           true,
+	"telegram_admin":            true,
 	"paddler_revert":            true,
 	"paddler_promote":           true,
 	"paddler_proposal_resolve":  true,

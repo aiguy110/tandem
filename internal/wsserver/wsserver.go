@@ -40,6 +40,7 @@ import (
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/telegram"
 	"github.com/aiguy110/tandem/internal/voice"
 	"github.com/aiguy110/tandem/internal/workspace"
 	"github.com/gorilla/websocket"
@@ -134,6 +135,9 @@ type Options struct {
 	// error.
 	Messaging Messaging
 	Paddlers  Paddlers
+	Telegram  interface {
+		Admin(context.Context, telegram.AdminRequest) (telegram.AdminResult, error)
+	}
 	// Orchestration serves triggers, timers and intents; nil answers those
 	// commands with an error.
 	Orchestration Orchestration
@@ -639,6 +643,8 @@ type clientMessage struct {
 	// Paddler lifecycle and home files.
 	paddler.CreateRequest
 	NewSlug   string  `json:"newSlug,omitempty"`
+	BotToken  string  `json:"botToken,omitempty"`
+	Person    string  `json:"person,omitempty"`
 	PaddlerMd *string `json:"paddlerMd,omitempty"`
 	MemoryMd  *string `json:"memoryMd,omitempty"`
 	SHA       string  `json:"sha,omitempty"`
@@ -2428,6 +2434,8 @@ func (c *connection) handle(m clientMessage) {
 		go c.handlePaddlers(m)
 	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve":
 		c.handlePaddlers(m)
+	case "telegram_admin":
+		go c.handleTelegramAdmin(m)
 	case "paddler_script_report":
 		go c.handleRemoteScriptReport(m)
 	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel", "list_collections":

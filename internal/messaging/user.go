@@ -322,13 +322,16 @@ type UserMessage struct {
 	Direction string `json:"direction"`
 	ThreadID  string `json:"threadId,omitempty"`
 	// Peer is the agent on the other side, as this host refers to it.
-	Peer      string `json:"peer"`
-	PeerName  string `json:"peerName,omitempty"`
-	Kind      string `json:"kind"`
-	RequestID string `json:"requestId,omitempty"`
-	Body      string `json:"body"`
-	Channel   string `json:"channel,omitempty"`
-	At        string `json:"at"`
+	Peer     string `json:"peer"`
+	PeerName string `json:"peerName,omitempty"`
+	// PeerEndpoint is the peer's endpoint ID when it is on this host
+	// ("paddler:<slug>" or a session ID), for in-process channels.
+	PeerEndpoint string `json:"-"`
+	Kind         string `json:"kind"`
+	RequestID    string `json:"requestId,omitempty"`
+	Body         string `json:"body"`
+	Channel      string `json:"channel,omitempty"`
+	At           string `json:"at"`
 }
 
 // MaxUserMessagesPage bounds one read.
@@ -356,6 +359,7 @@ func (s *Service) UserMessages(ctx context.Context, handle string, after int64, 
 		}
 		if len(rows) > 0 || deadline == nil {
 			names := s.hostNames()
+			self := s.selfID()
 			out := make([]UserMessage, len(rows))
 			for i, m := range rows {
 				out[i] = UserMessage{
@@ -363,6 +367,9 @@ func (s *Service) UserMessages(ctx context.Context, handle string, after int64, 
 					Peer: refFor(names, Address{Host: m.PeerHost, Agent: m.PeerAgent, Name: m.PeerName}), PeerName: m.PeerName,
 					Kind: m.Kind, RequestID: m.RequestID, Body: m.Body, Channel: m.Channel,
 					At: time.UnixMilli(m.At).UTC().Format(time.RFC3339),
+				}
+				if m.PeerHost == self {
+					out[i].PeerEndpoint = m.PeerAgent
 				}
 			}
 			return out, nil

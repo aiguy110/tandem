@@ -1,0 +1,113 @@
+package app
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/aiguy110/tandem/internal/telegram"
+)
+
+const telegramUsage = `usage: tandem telegram status
+       tandem telegram connect PADDLER < TOKEN_FILE
+       tandem telegram disconnect PADDLER
+       tandem telegram invite PADDLER [PERSON]
+       tandem telegram unlink PADDLER PERSON
+
+Connect reads a BotFather token from standard input, not from arguments.
+An invite defaults to owner and can be redeemed once within 24 hours.`
+
+func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	usage := func() int {
+		fmt.Fprintln(stderr, telegramUsage)
+		return 2
+	}
+	if len(args) == 0 {
+		return usage()
+	}
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprintln(stdout, telegramUsage)
+		return 0
+	}
+	req := telegram.AdminRequest{Action: args[0]}
+	if len(args) > 1 {
+		req.Slug = args[1]
+	}
+	if len(args) > 2 {
+		req.Person = args[2]
+	}
+	switch req.Action {
+	case "status":
+		if len(args) != 1 {
+			return usage()
+		}
+	case "connect", "disconnect":
+		if len(args) != 2 || req.Slug == "" {
+			return usage()
+		}
+	case "invite":
+		if len(args) < 2 || len(args) > 3 || req.Slug == "" {
+			return usage()
+		}
+	case "unlink":
+		if len(args) != 3 || req.Slug == "" || req.Person == "" {
+			return usage()
+		}
+	default:
+		return usage()
+	}
+	if req.Action == "connect" {
+		if stdinIsTerminal() {
+			fmt.Fprintln(stderr, "Pipe the BotFather token to stdin or connect in Paddler Details; an interactive terminal would echo the token.")
+			return 2
+		}
+		s := bufio.NewScanner(stdin)
+		s.Buffer(make([]byte, 256), 4096)
+		if !s.Scan() || strings.TrimSpace(s.Text()) == "" {
+			fmt.Fprintln(stderr, "telegram connect: expected a BotFather token on stdin")
+			return 2
+		}
+		req.BotToken = strings.TrimSpace(s.Text())
+	}
+	var raw []byte
+	var err error
+	if req.Action == "status" {
+		raw, err = callDaemon(http.MethodGet, telegram.Path, nil)
+	} else {
+		raw, err = callDaemon(http.MethodPost, telegram.Path, req)
+	}
+	var out telegram.AdminResult
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "telegram %s: %v\n", req.Action, err)
+		return 1
+	}
+	switch req.Action {
+	case "invite":
+		if out.Invite == nil {
+			fmt.Fprintln(stderr, "telegram invite: daemon did not return an invite")
+			return 1
+		}
+		fmt.Fprintln(stdout, out.Invite.Link)
+	case "disconnect":
+		fmt.Fprintf(stdout, "%s: Telegram disconnected\n", req.Slug)
+	case "unlink":
+		fmt.Fprintf(stdout, "%s: %s unlinked\n", req.Slug, req.Person)
+	default:
+		if len(out.Bots) == 0 {
+			fmt.Fprintln(stdout, "No Telegram bots connected.")
+		}
+		for _, b := range out.Bots {
+			fmt.Fprintf(stdout, "%s: @%s (topics: %t)\n", b.Paddler, b.Username, b.Topics)
+			for _, l := range b.Links {
+				fmt.Fprintf(stdout, "  %s: %s\n", l.Person, l.TelegramName)
+			}
+		}
+	}
+	return 0
+}

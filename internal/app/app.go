@@ -24,7 +24,7 @@ import (
 	"github.com/mattn/go-isatty"
 )
 
-const usage = "usage: tandem [--parent URL|setup [--agent|--complete]|mcp add [--project] [--transport stdio|http] [--header 'Name: Value']... NAME COMMAND-or-URL [ARGS...]|acp status|acp fork AGENT [flags]|acp upstream AGENT|channel list|channel add NAME [--user HANDLE] [--to AGENT]...|channel revoke NAME|update|version|debug config]"
+const usage = "usage: tandem [--parent URL|setup [--agent|--complete]|mcp add [--project] [--transport stdio|http] [--header 'Name: Value']... NAME COMMAND-or-URL [ARGS...]|acp status|acp fork AGENT [flags]|acp upstream AGENT|channel list|channel add NAME [--user HANDLE] [--to AGENT]...|channel revoke NAME|telegram COMMAND|update|version|debug config]"
 
 var stdinIsTerminal = func() bool {
 	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
@@ -136,6 +136,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) >= 1 && args[0] == "person" {
 		return runPerson(args[1:], stdout, stderr)
+	}
+	if len(args) >= 1 && args[0] == "telegram" {
+		return runTelegram(args[1:], os.Stdin, stdout, stderr)
 	}
 	if len(args) == 0 {
 		return runDaemon(stdout, stderr, "")

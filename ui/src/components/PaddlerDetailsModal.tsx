@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
-import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
-import type { PaddlerAction, PaddlerDetails } from '../wire';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { isLocalHost, LOCAL_HOST_ID, paddlerKey, useStore } from '../store';
+import type { PaddlerAction, PaddlerDetails, TelegramAdminAction, TelegramBotStatus, TelegramInvite } from '../wire';
 import { addressHostLabel, addressLabel } from '../messaging';
 import { formatBytes, hostLabel, railSession, relativeTime } from '../paddlers';
 import { openDashboard } from '../artifacts';
@@ -87,6 +87,7 @@ export function PaddlerDetailsModal() {
   const scriptGroups = scriptsByHost(automationByHost, (job, jobHost) => jobWakesPaddler(job, jobHost, paddler.slug, paddlerHost, paddlerNode))
     .filter((group) => group.jobs.length > 0);
   const scriptCount = scriptGroups.reduce((sum, group) => sum + group.jobs.length, 0);
+  const hostAccess = remote ? hosts.find((host) => host.id === remote)?.access : undefined;
 
   return <Shell
     title={<>{paddler.name} <span className={`paddler-status paddler-status-${paddler.status}`}>{paddler.status}</span></>}
@@ -177,6 +178,8 @@ export function PaddlerDetailsModal() {
         </div>)}
       </section>
 
+      {(!hostAccess || hostAccess === 'admin') && <TelegramSection key={paddlerKey(hostId, slug)} slug={slug} hostId={remote} />}
+
       <section aria-label="Links">
         <h3>Links <span className="count">{paddler.linkCount}</span></h3>
         {!paddler.links?.length && <div className="paddlers-empty">{paddler.linkCount ? 'Link peers are not listed by this host.' : 'No messaging links.'}</div>}
@@ -188,6 +191,109 @@ export function PaddlerDetailsModal() {
       </section>
     </div>
   </Shell>;
+}
+
+function TelegramSection({ slug, hostId }: { slug: string; hostId?: string }) {
+  const request = useStore((s) => s.requestTelegramAdmin);
+  const [bot, setBot] = useState<TelegramBotStatus | null | undefined>();
+  const [pending, setPending] = useState<TelegramAdminAction['action'] | null>('status');
+  const [error, setError] = useState('');
+  const [invite, setInvite] = useState<TelegramInvite>();
+  const [copiedLink, setCopiedLink] = useState<string>();
+
+  const run = useCallback(async (action: TelegramAdminAction, signal?: AbortSignal) => {
+    setPending(action.action);
+    setError('');
+    if (action.action === 'invite') {
+      setInvite(undefined);
+      setCopiedLink(undefined);
+    }
+    try {
+      const result = await request(slug, action, hostId, signal);
+      if (signal?.aborted) return;
+      const next = result.bots.find((item) => item.paddler === slug);
+      setBot(next ?? null);
+      if (!next || action.action === 'invite') {
+        setInvite(result.invite);
+        setCopiedLink(undefined);
+      }
+    } catch (err) {
+      if (!signal?.aborted) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!signal?.aborted) setPending(null);
+    }
+  }, [request, slug, hostId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void run({ action: 'status' }, controller.signal);
+    return () => controller.abort();
+  }, [run]);
+
+  const connect = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const botToken = String(new FormData(form).get('botToken') ?? '').trim();
+    form.reset();
+    if (botToken) void run({ action: 'connect', botToken });
+    else setError('Enter your BotFather token.');
+  };
+  const createInvite = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const person = String(new FormData(event.currentTarget).get('person') ?? '').trim() || 'owner';
+    void run({ action: 'invite', person });
+  };
+  const copy = async (link: string) => {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedLink(link);
+    } catch {
+      setError('Could not copy the invite. Select the link and copy it manually.');
+    }
+  };
+
+  const busy = pending !== null;
+  return <section aria-label="Telegram" aria-busy={busy}>
+    <h3>Telegram</h3>
+    {error && <div className="paddlers-error" role="alert">{error}</div>}
+    {pending === 'status' && <div className="paddlers-empty" role="status">Loading Telegram status…</div>}
+    {pending && pending !== 'status' && <div className="paddlers-empty" role="status">Updating Telegram…</div>}
+    {bot === null && <>
+      <div className="paddlers-empty">No Telegram bot connected.</div>
+      <form className="paddler-form" onSubmit={connect}>
+        <label>BotFather token<input type="password" name="botToken" autoComplete="new-password" spellCheck={false} required disabled={busy} /></label>
+        <div className="paddler-details-acts"><button type="submit" className="btn" disabled={busy}>Connect bot</button></div>
+      </form>
+    </>}
+    {bot && <>
+      <p className="paddler-details-card">Connected as <strong>@{bot.username}</strong> · {bot.topics ? 'Topics enabled' : 'Topics disabled'}</p>
+      <form className="paddler-form" onSubmit={createInvite}>
+        <label>Person handle<input name="person" autoComplete="off" spellCheck={false} placeholder="owner" disabled={busy} /></label>
+        <p className="paddler-details-card">Leave blank for the owner, or enter the handle of someone already granted access to this paddler.</p>
+        <div className="paddler-details-acts"><button type="submit" className="btn" disabled={busy}>Create invite</button></div>
+        {invite && <>
+          <label>Telegram invite link<input readOnly value={invite.link} onFocus={(event) => event.currentTarget.select()} /></label>
+          <p className="paddler-details-card">One-time link · Expires {new Date(invite.expiresAt).toLocaleString()}</p>
+          <div className="paddler-details-acts">
+            <button type="button" className="btn" disabled={busy} onClick={() => void copy(invite.link)}>Copy invite link</button>
+            {copiedLink === invite.link && <span role="status">Copied</span>}
+          </div>
+        </>}
+      </form>
+      {bot.links.length === 0
+        ? <div className="paddlers-empty">No Telegram accounts linked.</div>
+        : <ul className="paddler-details-list" aria-label="Linked Telegram accounts">
+          {bot.links.map(({ person, telegramName }) => <li key={person}>
+            <span>{person}{telegramName && ` · ${telegramName}`}</span>
+            <button type="button" className="btn" aria-label={`Unlink ${person}`} disabled={busy} onClick={() => void run({ action: 'unlink', person })}>Unlink</button>
+          </li>)}
+        </ul>}
+    </>}
+    <div className="paddler-details-acts">
+      <button type="button" className="btn" disabled={busy} onClick={() => void run({ action: 'status' })}>Refresh status</button>
+      {bot && <button type="button" className="btn" disabled={busy} onClick={() => void run({ action: 'disconnect' })}>Disconnect bot</button>}
+    </div>
+  </section>;
 }
 
 function Shell({ title, sub, onClose, children }: { title: ReactNode; sub: ReactNode; onClose: () => void; children: ReactNode }) {

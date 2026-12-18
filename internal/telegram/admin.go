@@ -1,0 +1,239 @@
+package telegram
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/store"
+)
+
+const Path = "/internal/telegram"
+
+var tokenPattern = regexp.MustCompile(`^[0-9]{1,20}:[A-Za-z0-9_-]{1,128}$`)
+
+type BotStatus struct {
+	Paddler  string       `json:"paddler"`
+	Username string       `json:"username"`
+	Topics   bool         `json:"topics"`
+	Links    []LinkStatus `json:"links"`
+}
+
+type LinkStatus struct {
+	Person       string `json:"person"`
+	TelegramName string `json:"telegramName"`
+}
+
+type Invite struct {
+	Link      string    `json:"link"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+func (m *Manager) Status(slug string) ([]BotStatus, error) {
+	bots, err := m.opts.Store.TelegramBots()
+	if err != nil {
+		return nil, err
+	}
+	links, err := m.opts.Store.TelegramLinks(slug)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BotStatus, 0, len(bots))
+	for _, b := range bots {
+		if slug != "" && slug != b.Paddler {
+			continue
+		}
+		status := BotStatus{Paddler: b.Paddler, Username: b.Username, Topics: b.Topics, Links: []LinkStatus{}}
+		for _, l := range links {
+			if l.Paddler == b.Paddler {
+				status.Links = append(status.Links, LinkStatus{Person: l.Handle, TelegramName: l.TgName})
+			}
+		}
+		out = append(out, status)
+	}
+	return out, nil
+}
+
+func (m *Manager) Connect(ctx context.Context, slug, token string) error {
+	p, err := m.opts.Store.Paddler(slug)
+	if err != nil {
+		return err
+	}
+	if p == nil || p.Status == "archived" {
+		return errors.New("paddler is not registered or is archived")
+	}
+	token = strings.TrimSpace(token)
+	if !tokenPattern.MatchString(token) {
+		return errors.New("invalid BotFather token format")
+	}
+	c := m.client(store.TelegramBot{Token: token})
+	u, err := c.GetMe(ctx)
+	if err != nil {
+		return err
+	}
+	if !u.IsBot || u.ID == 0 || u.Username == "" {
+		return errors.New("Telegram did not identify a bot with a username")
+	}
+	bots, err := m.opts.Store.TelegramBots()
+	if err != nil {
+		return err
+	}
+	for _, b := range bots {
+		if b.BotID == u.ID && b.Paddler != slug {
+			return errors.New("this bot is already connected to another paddler")
+		}
+	}
+	// Do not delete somebody else's webhook. A bot dedicated to Tandem must
+	// not have one configured.
+	if err := c.checkWebhook(ctx); err != nil {
+		return err
+	}
+	if err := m.opts.Store.PutTelegramBot(store.TelegramBot{Paddler: slug, Token: token, BotID: u.ID, Username: u.Username, Topics: u.HasTopicsEnabled}); err != nil {
+		return err
+	}
+	m.Kick()
+	slog.Info("telegram bot connected", "paddler", slug, "bot", u.Username, "bot_id", u.ID, "topics", u.HasTopicsEnabled)
+	return nil
+}
+
+func (m *Manager) Invite(slug, person string) (Invite, error) {
+	if person == "" {
+		person = messaging.OwnerHandle
+	}
+	b, err := m.opts.Store.TelegramBot(slug)
+	if err != nil {
+		return Invite{}, err
+	}
+	if b == nil {
+		return Invite{}, errors.New("paddler has no connected Telegram bot")
+	}
+	ok, err := m.mayReach(person, slug)
+	if err != nil {
+		return Invite{}, err
+	}
+	if !ok {
+		return Invite{}, errors.New("person does not have a grant for this paddler")
+	}
+	var secret [16]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return Invite{}, err
+	}
+	code := base64.RawURLEncoding.EncodeToString(secret[:])
+	expires := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)
+	if err := m.opts.Store.AddTelegramInvite(hashCode(code), slug, person, expires.UnixMilli()); err != nil {
+		return Invite{}, err
+	}
+	slog.Info("telegram invite created", "paddler", slug, "person", person, "expires_at", expires)
+	return Invite{Link: "https://t.me/" + b.Username + "?start=" + code, ExpiresAt: expires}, nil
+}
+
+func (m *Manager) mayReach(person, slug string) (bool, error) {
+	if person == messaging.OwnerHandle {
+		return true, nil
+	}
+	return m.opts.Store.PersonMayReach(person, slug)
+}
+
+// AdminRequest is shared by the CLI and browser admin transports.
+type AdminRequest struct {
+	Action   string `json:"action"`
+	Slug     string `json:"slug"`
+	BotToken string `json:"botToken,omitempty"`
+	Person   string `json:"person,omitempty"`
+}
+
+type AdminResult struct {
+	Bots   []BotStatus `json:"bots"`
+	Invite *Invite     `json:"invite,omitempty"`
+}
+
+func (m *Manager) Admin(ctx context.Context, req AdminRequest) (AdminResult, error) {
+	var out AdminResult
+	if req.Action != "status" && req.Slug == "" {
+		return out, errors.New("paddler is required")
+	}
+	switch req.Action {
+	case "status":
+	case "connect":
+		if err := m.Connect(ctx, req.Slug, req.BotToken); err != nil {
+			return out, err
+		}
+	case "disconnect":
+		removed, err := m.opts.Store.DeleteTelegramBot(req.Slug)
+		if err != nil {
+			return out, err
+		}
+		if removed {
+			m.Kick()
+			slog.Info("telegram bot disconnected", "paddler", req.Slug)
+		}
+	case "invite":
+		invite, err := m.Invite(req.Slug, req.Person)
+		if err != nil {
+			return out, err
+		}
+		out.Invite = &invite
+	case "unlink":
+		if req.Person == "" {
+			return out, errors.New("person is required")
+		}
+		removed, err := m.opts.Store.DeleteTelegramLink(req.Slug, req.Person)
+		if err != nil {
+			return out, err
+		}
+		if removed {
+			m.Kick()
+			slog.Info("telegram person unlinked", "paddler", req.Slug, "person", req.Person)
+		}
+	default:
+		return out, errors.New("unknown Telegram admin action")
+	}
+	var err error
+	out.Bots, err = m.Status(req.Slug)
+	return out, err
+}
+
+func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	fail := func(code int, message string) {
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+	}
+	if m.opts.Token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+m.opts.Token)) != 1 {
+		fail(http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req AdminRequest
+	switch r.Method {
+	case http.MethodGet:
+		req = AdminRequest{Action: "status", Slug: r.URL.Query().Get("paddler")}
+	case http.MethodPost:
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+			fail(http.StatusBadRequest, "invalid Telegram admin request")
+			return
+		}
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		fail(http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	out, err := m.Admin(ctx, req)
+	if err != nil {
+		slog.Warn("telegram admin action failed", "action", req.Action, "paddler", req.Slug, "error", err)
+		fail(http.StatusBadRequest, err.Error())
+		return
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}

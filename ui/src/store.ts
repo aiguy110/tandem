@@ -50,6 +50,8 @@ import type {
   PaddlerAction,
   PaddlerCommit,
   PaddlerDetails,
+  TelegramAdminAction,
+  TelegramAdminResult,
   CollectionsPage,
   DashboardRead,
   DashboardSpawn,
@@ -701,6 +703,7 @@ export interface StoreState {
   updatePaddlerFiles: (slug: string, files: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
   getPaddlerHistory: (slug: string, hostId?: string) => Promise<PaddlerCommit[]>;
   getPaddlerDetails: (slug: string, hostId?: string) => Promise<PaddlerDetails>;
+  requestTelegramAdmin: (slug: string, action: TelegramAdminAction, hostId?: string, signal?: AbortSignal) => Promise<TelegramAdminResult>;
   // Local host only: a paddler's collections, plus one page of collection's documents.
   getPaddlerCollections: (slug: string, collection?: string, cursor?: string) => Promise<CollectionsPage>;
   getPaddlerDashboard: (slug: string, signal: AbortSignal) => Promise<ArtifactRevisionInfo>;
@@ -938,6 +941,7 @@ const pendingPaddlerLists = new Map<string, string>();
 const pendingPaddlerFiles = new Map<string, { resolve: (files: { paddlerMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
 const pendingPaddlerHistory = new Map<string, { resolve: (commits: PaddlerCommit[]) => void; reject: (error: Error) => void }>();
 const pendingPaddlerDetails = new Map<string, { resolve: (details: PaddlerDetails) => void; reject: (error: Error) => void }>();
+const pendingTelegramAdmin = new Map<string, (result?: TelegramAdminResult, error?: string) => void>();
 const pendingCollections = new Map<string, { resolve: (page: CollectionsPage) => void; reject: (error: Error) => void }>();
 const pendingDashboardReads = new Map<string, (result?: unknown, error?: string) => void>();
 // list_orchestration requests in flight.
@@ -1713,6 +1717,17 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'telegram_admin': {
+        const finish = pendingTelegramAdmin.get(msg.corrId);
+        if (finish) {
+          if (msg.error) finish(undefined, msg.error);
+          else finish({
+            bots: msg.bots ?? [],
+            ...(msg.invite ? { invite: msg.invite } : {}),
+          });
+        }
+        return;
+      }
       case 'collections': {
         const pending = pendingCollections.get(msg.corrId);
         if (pending) {
@@ -1778,6 +1793,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         return;
       }
       case 'ack': {
+        const telegramPending = msg.corrId ? pendingTelegramAdmin.get(msg.corrId) : undefined;
+        if (telegramPending) {
+          telegramPending(undefined, msg.error ?? 'Telegram request failed');
+          return;
+        }
         if (msg.corrId && pendingAutomation.has(msg.corrId)) {
           // An unreachable or refusing host answers a routed command with an error ack.
           settleAutomation(msg.corrId, msg.error ?? 'automation request failed');
@@ -2267,6 +2287,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     onState: (conn) => {
       if (conn !== 'connected') {
         for (const finish of pendingDashboardReads.values()) finish(undefined, 'Disconnected from Tandem');
+        for (const finish of pendingTelegramAdmin.values()) finish(undefined, 'Disconnected from Tandem');
         for (const pending of pendingNewRepoSessionTargets.values()) pending.reject(new Error('Disconnected from Tandem'));
         pendingNewRepoSessionTargets.clear();
         failInFlightSpawns();
@@ -3239,6 +3260,24 @@ export const useStore = create<StoreState>((set, get, api) => {
       const corrId = nextCorr();
       pendingPaddlerDetails.set(corrId, { resolve, reject });
       client.send(isLocalHost(hostId) ? { t: 'paddler_details', slug, corrId } : { t: 'paddler_details', slug, hostId, corrId });
+    }),
+    requestTelegramAdmin: (slug, action, hostId, signal) => new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
+      const corrId = nextCorr();
+      const finish = (result?: TelegramAdminResult, error?: string) => {
+        pendingTelegramAdmin.delete(corrId);
+        clearTimeout(timeout);
+        signal?.removeEventListener('abort', abort);
+        if (result) resolve(result);
+        else reject(new Error(error ?? 'Telegram request failed'));
+      };
+      const abort = () => finish(undefined, 'Telegram request cancelled');
+      const timeout = setTimeout(() => finish(undefined, 'Telegram request timed out'), 30_000);
+      signal?.addEventListener('abort', abort, { once: true });
+      pendingTelegramAdmin.set(corrId, finish);
+      if (!client.send({ t: 'telegram_admin', slug, ...action, ...(isLocalHost(hostId) ? {} : { hostId }), corrId })) {
+        finish(undefined, 'Not connected to Tandem');
+      }
     }),
     getPaddlerCollections: (slug, collection, cursor) => new Promise((resolve, reject) => {
       const corrId = nextCorr();
