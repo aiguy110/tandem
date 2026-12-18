@@ -4,13 +4,15 @@ import { __testApplyServerMsg, LOCAL_HOST_ID, useStore, type SessionView } from 
 import { WsClient } from '../ws/client';
 import type { ClientMsg, PaddlerView } from '../wire';
 import { sessionRef } from '../messaging';
-import { QuickSendModal } from './QuickSendModal';
+import { QuickSendModal, __testForgetQuickSendDraft } from './QuickSendModal';
 
 const initialState = useStore.getState();
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   useStore.setState(initialState, true);
+  localStorage.clear();
+  __testForgetQuickSendDraft();
 });
 
 const paddler = (slug: string, name: string, status: PaddlerView['status'] = 'active') => ({ slug, name, status }) as PaddlerView;
@@ -179,6 +181,39 @@ it('offers the photo gallery and files from the attachment menu', () => {
   expect(screen.getByText('shot.png')).toBeTruthy();
   // The draft outlives the modal; leave it empty for the next test.
   fireEvent.click(screen.getByRole('button', { name: 'Remove shot.png' }));
+});
+
+it('restores the text, picked paddler and pasted image after a reload', async () => {
+  setup();
+  const input = screen.getByLabelText('Message');
+  fireEvent.keyDown(input, { key: 'Tab' });
+  fireEvent.change(screen.getByLabelText('Filter paddlers'), { target: { value: 'dep' } });
+  fireEvent.keyDown(screen.getByLabelText('Filter paddlers'), { key: 'Enter' });
+  fireEvent.change(input, { target: { value: 'see this' } });
+  const image = new File(['png bytes'], 'shot.png', { type: 'image/png' });
+  await act(async () => {
+    fireEvent.paste(input, { clipboardData: { files: [image] } });
+    await vi.waitFor(() => {
+      if (!localStorage.getItem('tandem.quickSendDraftFiles')) throw new Error('not saved yet');
+    });
+  });
+
+  cleanup();
+  __testForgetQuickSendDraft();
+  const { messages } = setup();
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('see this');
+  expect(target()).toContain('Deploy');
+  expect(screen.getByText('shot.png')).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const send = messages().find((m) => m.t === 'quick_send');
+  expect(send).toMatchObject({ slug: 'deploy', hostId: 'builder', text: 'see this', attachments: [{ name: 'shot.png', mimeType: 'image/png', dataB64: btoa('png bytes') }] });
+  if (send?.t !== 'quick_send') throw new Error('no quick_send');
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: send.corrId, ok: true, state: 'pending' }));
+  expect(localStorage.getItem('tandem.quickSendDraft')).toBeNull();
+  expect(localStorage.getItem('tandem.quickSendDraftFiles')).toBeNull();
 });
 
 it('refuses attachments over the image limit', () => {

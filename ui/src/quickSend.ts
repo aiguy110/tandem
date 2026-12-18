@@ -119,6 +119,98 @@ export function quickSendFilesError(files: File[]): string | null {
   return large ? `${large.name} is larger than 10 MB.` : null;
 }
 
+// The unsent draft survives a reload: the text and chosen paddler under one
+// key, rewritten as the user types, and the attachments under another,
+// rewritten only when they change. Attachments are base64 and can outgrow the
+// storage quota; then only the text and paddler are kept.
+const DRAFT_KEY = 'tandem.quickSendDraft';
+const DRAFT_FILES_KEY = 'tandem.quickSendDraftFiles';
+
+export interface QuickSendDraft {
+  text: string;
+  // Target key chosen in the picker; null follows the default.
+  target: string | null;
+  files: File[];
+}
+
+interface StoredFile extends QuickSendAttachment {
+  lastModified: number;
+}
+
+function decodeFile(stored: StoredFile): File {
+  const binary = atob(stored.dataB64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new File([bytes], stored.name, { type: stored.mimeType, lastModified: stored.lastModified });
+}
+
+export function readQuickSendDraft(): QuickSendDraft {
+  const draft: QuickSendDraft = { text: '', target: null, files: [] };
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
+    if (saved && typeof saved === 'object') {
+      const { text, target } = saved as Record<string, unknown>;
+      if (typeof text === 'string') draft.text = text;
+      if (typeof target === 'string') draft.target = target;
+    }
+    const files: unknown = JSON.parse(localStorage.getItem(DRAFT_FILES_KEY) ?? '[]');
+    if (Array.isArray(files)) {
+      draft.files = files
+        .filter((file): file is StoredFile => !!file && typeof file.name === 'string' && typeof file.mimeType === 'string' && typeof file.dataB64 === 'string')
+        .map(decodeFile);
+    }
+  } catch (err) {
+    console.warn('quick send: discarding unreadable saved draft', err);
+  }
+  return draft;
+}
+
+export function writeQuickSendDraftText(text: string, target: string | null) {
+  try {
+    if (text === '' && target === null) localStorage.removeItem(DRAFT_KEY);
+    else localStorage.setItem(DRAFT_KEY, JSON.stringify({ text, target }));
+  } catch (err) {
+    console.warn('quick send: could not save draft', err);
+  }
+}
+
+// Encodings per File, so re-saving after a removal does not re-read the rest.
+const encoded = new WeakMap<File, Promise<QuickSendAttachment>>();
+let filesWrite = 0;
+
+// Saves the attachments; resolves false when they do not fit in storage (the
+// saved list is then cleared). A later call supersedes one still encoding.
+export async function writeQuickSendDraftFiles(files: File[]): Promise<boolean> {
+  const write = ++filesWrite;
+  if (files.length === 0) {
+    try { localStorage.removeItem(DRAFT_FILES_KEY); } catch { /* storage unavailable */ }
+    return true;
+  }
+  let stored: StoredFile[];
+  try {
+    stored = await Promise.all(files.map(async (file) => {
+      let pending = encoded.get(file);
+      if (!pending) {
+        pending = encodeQuickSendFile(file);
+        encoded.set(file, pending);
+      }
+      return { ...(await pending), lastModified: file.lastModified };
+    }));
+  } catch (err) {
+    console.warn('quick send: could not read attachments to save', err);
+    return false;
+  }
+  if (write !== filesWrite) return true;
+  try {
+    localStorage.setItem(DRAFT_FILES_KEY, JSON.stringify(stored));
+    return true;
+  } catch (err) {
+    console.warn('quick send: attachments do not fit in storage', err);
+    try { localStorage.removeItem(DRAFT_FILES_KEY); } catch { /* storage unavailable */ }
+    return false;
+  }
+}
+
 export function encodeQuickSendFile(file: File): Promise<QuickSendAttachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

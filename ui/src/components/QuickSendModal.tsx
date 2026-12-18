@@ -13,12 +13,23 @@ import {
   orderQuickSendTargets,
   quickSendFilesError,
   quickSendTargets,
+  readQuickSendDraft,
+  writeQuickSendDraftFiles,
+  writeQuickSendDraftText,
+  type QuickSendDraft,
   type QuickSendStatus,
 } from '../quickSend';
 
-// The unsent draft outlives the modal, so an accidental Escape loses nothing.
-let draft = '';
-let draftFiles: File[] = [];
+// The unsent draft outlives the modal, so an accidental Escape loses nothing,
+// and is saved in localStorage, so a reload loses nothing either. Read once,
+// then kept here so reopening keeps the same File objects.
+let draft: QuickSendDraft | null = null;
+const loadDraft = () => (draft ??= readQuickSendDraft());
+
+// Test seam: forgets the in-memory draft, as a page reload does.
+export function __testForgetQuickSendDraft() {
+  draft = null;
+}
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -63,8 +74,8 @@ export function QuickSendModal() {
   const refreshPaddlers = useStore((s) => s.refreshPaddlers);
   const showToast = useStore((s) => s.showToast);
   const focused = useStore((s) => (s.focusedId ? s.sessions[s.focusedId] : undefined));
-  const [text, setTextState] = useState(draft);
-  const [files, setFilesState] = useState<File[]>(draftFiles);
+  const [text, setTextState] = useState(() => loadDraft().text);
+  const [files, setFilesState] = useState<File[]>(() => loadDraft().files);
   const [dragging, setDragging] = useState(false);
   const [showAllSends, setShowAllSends] = useState(false);
   const previews = usePreviews(files);
@@ -73,19 +84,30 @@ export function QuickSendModal() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKeyState] = useState<string | null>(() => loadDraft().target);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const close = () => setModal('none');
   const setText = (next: string) => {
-    draft = next;
+    const saved = loadDraft();
+    saved.text = next;
+    writeQuickSendDraftText(next, saved.target);
     setTextState(next);
     setError(null);
   };
+  const setSelectedKey = (next: string | null) => {
+    const saved = loadDraft();
+    saved.target = next;
+    writeQuickSendDraftText(saved.text, next);
+    setSelectedKeyState(next);
+  };
   const setFiles = (next: File[]) => {
-    draftFiles = next;
+    loadDraft().files = next;
     setFilesState(next);
+    void writeQuickSendDraftFiles(next).then((fits) => {
+      if (!fits && loadDraft().files === next) setError('The attachments are too large to keep across a page reload.');
+    });
   };
   const addFiles = (added: File[]) => {
     if (added.length === 0) return;
@@ -178,8 +200,9 @@ export function QuickSendModal() {
       setError(result.error);
       return;
     }
-    draft = '';
-    draftFiles = [];
+    draft = { text: '', target: null, files: [] };
+    writeQuickSendDraftText('', null);
+    void writeQuickSendDraftFiles([]);
     showToast(`Queued for ${target.name}`);
     close();
   };

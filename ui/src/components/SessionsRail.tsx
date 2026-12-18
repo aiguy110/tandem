@@ -6,7 +6,7 @@ import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSever
 import type { NotifSeverity, RailNode, SessionPaddler } from '../store';
 import type { PendingSpawn, SessionView } from '../store';
 import type { AgentWaitingOn, ClosePreview, FederationHost, SessionBuild, SubagentInfo } from '../wire';
-import { addressLabel, addressOf, formatElapsed } from '../messaging';
+import { addressLabel, addressOf, findAgentByAddress, formatElapsed } from '../messaging';
 import { usesSoftKeyboard } from '../mobile';
 import { dockOrder, dockedBlock, linkGroups, railHost } from '../linkGroups';
 import type { LinkPeer } from '../linkGroups';
@@ -1758,8 +1758,11 @@ function subagentTone(info: SubagentInfo): 'running' | 'waiting' | 'unknown' | '
 }
 
 // "waiting on @x" for an agent whose ask has not been answered yet, with the
-// time since the oldest open ask ticking once a second.
+// time since the oldest open ask ticking once a second. A name whose session is
+// in the rail focuses that session and reveals it, like the focus pane title.
 function WaitingOnLine({ waiting }: { waiting: AgentWaitingOn[] }) {
+  const sessions = useStore((s) => s.sessions);
+  const hosts = useStore((s) => s.hosts);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -1769,7 +1772,30 @@ function WaitingOnLine({ waiting }: { waiting: AgentWaitingOn[] }) {
   const names = waiting.map((w) => addressLabel(w.to)).join(', ');
   return (
     <div className="session-waiting" title={`Waiting on ${names}`}>
-      ⏳ waiting on {names} · {formatElapsed(now - since)}
+      ⏳ waiting on {waiting.map((w, index) => {
+        const label = addressLabel(w.to);
+        const peer = findAgentByAddress(sessions, hosts, w.to);
+        return (
+          <Fragment key={w.requestId}>
+            {index > 0 && ', '}
+            {peer ? (
+              <button
+                type="button"
+                className="session-waiting-peer"
+                title={`Show ${label} in the sessions rail`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const { focus, revealInRail } = useStore.getState();
+                  focus(peer.id);
+                  revealInRail(peer.id);
+                }}
+              >
+                {label}
+              </button>
+            ) : label}
+          </Fragment>
+        );
+      })} · {formatElapsed(now - since)}
     </div>
   );
 }

@@ -497,6 +497,9 @@ body.dock-resizing .app { transition: none; }
 .session-host-badge { max-width: 7.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 5px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-dim); font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 500; }
 /* Agent messaging in the rail: an open outbound ask, and unanswered inbound asks. */
 .session-waiting { margin-top: 2px; color: var(--warn); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-waiting-peer { all: unset; cursor: pointer; }
+.session-waiting-peer:hover { text-decoration: underline; }
+.session-waiting-peer:focus-visible { outline: 1px solid var(--accent, currentColor); outline-offset: 2px; }
 .session-ask-badge { padding: 0 5px; border-radius: 9px; background: var(--human-soft); color: var(--human); font-size: var(--fs-xs); font-weight: 600; }
 /* Shown in the focused session's header only, never in the rail. */
 .session-build-badge { flex-shrink: 0; padding: 0 6px; border: 0; border-radius: 9px; background: var(--warn-soft); color: var(--warn); font-family: inherit; font-size: var(--fs-xs); font-weight: 600; line-height: 1.6; white-space: nowrap; cursor: pointer; }

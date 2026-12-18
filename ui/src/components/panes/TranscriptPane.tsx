@@ -860,10 +860,10 @@ export function TranscriptPane() {
     setAtBottom(nearBottom || stick.current);
   };
 
-  // Clicking the peer on an agent-message card focuses that agent and scrolls
-  // its transcript to the card carrying the same envelope id. The target
-  // transcript may not be on screen yet, so the id waits here until the pane
-  // shows that agent's loaded history.
+  // Clicking the peer on an agent-message card focuses that agent, reveals it
+  // in the sessions rail, and scrolls its transcript to the card carrying the
+  // same envelope id. The target transcript may not be on screen yet, so the
+  // id waits here until the pane shows that agent's loaded history.
   const pendingEnvelope = useRef<string | null>(null);
   const [scrollTick, setScrollTick] = useState(0);
   const focusAgent = useStore((s) => s.focus);
@@ -874,6 +874,7 @@ export function TranscriptPane() {
     pendingEnvelope.current = envelopeId;
     if (target.id === agent?.id) setScrollTick((n) => n + 1);
     else focusAgent(target.id);
+    state.revealInRail(target.id);
   };
   useEffect(() => {
     const id = pendingEnvelope.current;
@@ -1868,7 +1869,7 @@ function SessionMessageCard({ item, sessionId, enterClass }: { item: Extract<Ite
       <header className="agent-msg-head">
         <span className="agent-msg-dir">{item.direction === 'in' ? '✉ from' : '→'}</span>
         {peer ? (
-          <button type="button" className="agent-msg-peer" title={`Open ${label}`} onClick={() => focus(peer.id)}>{label}</button>
+          <button type="button" className="agent-msg-peer" title={`Open ${label}`} onClick={() => { focus(peer.id); useStore.getState().revealInRail(peer.id); }}>{label}</button>
         ) : (
           <span className="agent-msg-peer">{label}</span>
         )}
@@ -1898,7 +1899,7 @@ function SubagentLinks({ sessionId, externalIds }: { sessionId: string; external
           type="button"
           className="subagent-link"
           title={`Open subagent session ${target.subagent?.title || target.name}`}
-          onClick={(event) => { event.stopPropagation(); focus(target.id); }}
+          onClick={(event) => { event.stopPropagation(); focus(target.id); useStore.getState().revealInRail(target.id); }}
         >
           Open {target.subagent?.title || target.name} ↗
         </button>
