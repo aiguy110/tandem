@@ -65,7 +65,10 @@ before the restart is offered. A checkout with uncommitted changes to tracked fi
 without an upstream branch, is not updated. When the branch has local commits that upstream
 lacks, the notification asks for a merge, and a `source_update_diverged` event is published,
 so a trigger can wake an agent to do that merge. `redeploy.sh` also tries the fast-forward
-first. If it cannot, it warns and builds the local tree.
+first. If it cannot, it warns and builds the local tree. `sync-upstream.sh` holds the same
+landing lock as `scripts/land.sh`, which agents wrap their merge, push, and redeploy in. An
+update that starts while an agent is landing waits for it (up to `TANDEM_LAND_WAIT` seconds,
+default 1800) and then sees the finished result instead of a half-merged `master`.
 
 Managed ACP adapters are checked when the daemon starts and every six hours. On the first
 check that succeeds, omp switches to Tandem's in-house fork
