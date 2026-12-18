@@ -537,9 +537,6 @@ export interface StoreState {
   // list_paddlers and replaced wholesale by each host's broadcasts.
   paddlersByHost: Record<string, HostPaddlers>;
   paddlerTarget: PaddlerTarget | null;
-  // The paddler (paddlerKey) whose rail row or session row is hovered: its
-  // row and all its sessions' rows highlight together.
-  hoveredPaddler: string | null;
   dashboardVersion: number;
   // null until the first list_orchestration reply or broadcast.
   orchestration: OrchestrationState | null;
@@ -693,7 +690,6 @@ export interface StoreState {
   // Standing paddlers (docs/orchestration.md). hostId omitted = this daemon.
   refreshPaddlers: (hostId?: string) => void;
   openPaddlerModal: (modal: 'paddler-new' | 'paddler-details' | 'paddler-rename' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal', target: PaddlerTarget) => void;
-  hoverPaddler: (key: string, on: boolean) => void;
   createPaddler: (input: PaddlerCreateInput, hostId?: string) => Promise<AckResult>;
   registerPaddler: (home: string, hostId?: string) => Promise<AckResult>;
   actOnPaddler: (slug: string, action: PaddlerAction, hostId?: string) => Promise<AckResult>;
@@ -1035,22 +1031,39 @@ export function paddlerKey(hostId: string, slug: string): string {
   return `${hostId}\n${slug}`;
 }
 
+// Ring colors that tell paddlers apart in the rail: each non-archived paddler,
+// in key order across hosts, steps the hue by the golden angle so neighbors
+// stay far apart however many there are.
+export function paddlerColors(paddlersByHost: Record<string, HostPaddlers>): Map<string, string> {
+  const keys: string[] = [];
+  for (const [hostId, list] of Object.entries(paddlersByHost)) {
+    for (const paddler of list.paddlers) {
+      if (paddler.status !== 'archived') keys.push(paddlerKey(hostId, paddler.slug));
+    }
+  }
+  keys.sort();
+  return new Map(keys.map((key, index) => [key, `oklch(70% 0.16 ${Math.round((25 + index * 137.508) % 360)})`]));
+}
+
 // The standing paddler a rail session speaks for, from its host's roster.
 // `primary` is false for a per-thread paddler's other sessions.
 export interface SessionPaddler {
   key: string;
   name: string;
   primary: boolean;
+  color: string;
 }
 
 export function sessionPaddlers(sessions: Record<string, SessionView>, paddlersByHost: Record<string, HostPaddlers>): Map<string, SessionPaddler> {
   const byRoute = new Map<string, SessionPaddler>();
+  const colors = paddlerColors(paddlersByHost);
   for (const [hostId, list] of Object.entries(paddlersByHost)) {
     for (const paddler of list.paddlers) {
       if (paddler.status === 'archived') continue;
       const key = paddlerKey(hostId, paddler.slug);
+      const color = colors.get(key)!;
       for (const id of paddler.sessionIds) {
-        byRoute.set(`${hostId}\n${id}`, { key, name: paddler.name, primary: id === paddler.primarySessionId });
+        byRoute.set(`${hostId}\n${id}`, { key, name: paddler.name, primary: id === paddler.primarySessionId, color });
       }
     }
   }
@@ -2373,7 +2386,6 @@ export const useStore = create<StoreState>((set, get, api) => {
     messagingPausedByHost: {},
     paddlersByHost: {},
     paddlerTarget: null,
-    hoveredPaddler: null,
     dashboardVersion: 0,
     orchestration: null,
     orchestrationError: null,
@@ -2560,7 +2572,6 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (m === 'resume') get().refreshSessions();
       set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposalId: null });
     },
-    hoverPaddler: (key, on) => set((st) => (on ? { hoveredPaddler: key } : st.hoveredPaddler === key ? { hoveredPaddler: null } : {})),
     openPaddlerModal: (modal, target) => {
       set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: target, orchestrationView: null, triggerProposalId: null });
     },

@@ -45,9 +45,10 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   (the chip for a cross-host peer); replayed history does not. See `src/linkGroups.ts`.
 - **Paddler sessions.** A session speaking for a standing paddler has a ring around its status
   dot (solid on the paddler's primary session, dashed on per-thread sessions); the tooltip
-  names the paddler. Hovering a paddler's row in the Paddlers list, or any of its sessions,
-  highlights the paddler row and all its sessions. Membership comes from each host's paddler
-  roster (`sessionIds`), so it needs no extra width on the row.
+  names the paddler. Each paddler gets its own ring color (`paddlerColors`), shared by its
+  dot in the Paddlers list and all its sessions; that dot pulses like a working session while
+  any of its sessions is working. Membership comes from each host's paddler roster
+  (`sessionIds`), so it needs no extra width on the row.
 - **Center — Focus.** The selected agent, with pane tabs:
   - **Chat** (default) — structured ACP transcript or the agent's resumable CLI, selected
     whose selected tab becomes an ACP/CLI switch, with guarded confirmations around

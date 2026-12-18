@@ -1032,9 +1032,12 @@ describe('sessionPaddlers', () => {
       [LOCAL_HOST_ID]: { paddlers: [paddler('dev', ['s1', 's2'], 's1')], available: [], proposals: [] },
       host: { paddlers: [paddler('ops', ['s1']), paddler('old', ['s3'], undefined, 'archived')], available: [], proposals: [] },
     });
-    expect(map.get('s1')).toEqual({ key: paddlerKey(LOCAL_HOST_ID, 'dev'), name: 'dev', primary: true });
-    expect(map.get('s2')).toEqual({ key: paddlerKey(LOCAL_HOST_ID, 'dev'), name: 'dev', primary: false });
-    expect(map.get('fed~host~s1')).toEqual({ key: paddlerKey('host', 'ops'), name: 'ops', primary: false });
+    expect(map.get('s1')).toMatchObject({ key: paddlerKey(LOCAL_HOST_ID, 'dev'), name: 'dev', primary: true });
+    expect(map.get('s2')).toMatchObject({ key: paddlerKey(LOCAL_HOST_ID, 'dev'), name: 'dev', primary: false });
+    expect(map.get('fed~host~s1')).toMatchObject({ key: paddlerKey('host', 'ops'), name: 'ops', primary: false });
     expect(map.has('fed~host~s3')).toBe(false);
+    // Sessions of one paddler share its ring color; different paddlers differ.
+    expect(map.get('s2')!.color).toBe(map.get('s1')!.color);
+    expect(map.get('fed~host~s1')!.color).not.toBe(map.get('s1')!.color);
   });
 });

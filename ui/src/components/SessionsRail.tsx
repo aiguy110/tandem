@@ -1130,8 +1130,6 @@ function SessionRow({
   // The standing paddler this session speaks for.
   paddler?: SessionPaddler;
 }) {
-  const paddlerHighlighted = useStore((s) => !!paddler && s.hoveredPaddler === paddler.key);
-  const hoverPaddler = useStore((s) => s.hoverPaddler);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(agent.name);
   const [renameError, setRenameError] = useState('');
@@ -1265,15 +1263,9 @@ function SessionRow({
   return (
     <div
       ref={rowRef}
-      className={`session-row${child ? ' subagent' : ''}${fold && !fold.folded ? ' expanded' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}${link ? ` linked${link.first ? ' link-first' : ''}${link.last ? ' link-last' : ''}${link.state ? ` link-${link.state}` : ''}${link.toHovered?.paused ? ' link-paused' : ''}` : ''}${paddlerHighlighted ? ' paddler-highlight' : ''}`}
-      onMouseEnter={(link || paddler) && (() => {
-        link?.onHover(true);
-        if (paddler) hoverPaddler(paddler.key, true);
-      })}
-      onMouseLeave={(link || paddler) && (() => {
-        link?.onHover(false);
-        if (paddler) hoverPaddler(paddler.key, false);
-      })}
+      className={`session-row${child ? ' subagent' : ''}${fold && !fold.folded ? ' expanded' : ''}${active ? ' active' : ''}${dragging ? ' dragging' : ''}${deleting ? ' deleting' : ''}${dropPosition ? ` drop-${dropPosition}` : ''}${link ? ` linked${link.first ? ' link-first' : ''}${link.last ? ' link-last' : ''}${link.state ? ` link-${link.state}` : ''}${link.toHovered?.paused ? ' link-paused' : ''}` : ''}`}
+      onMouseEnter={link && (() => link.onHover(true))}
+      onMouseLeave={link && (() => link.onHover(false))}
       style={child ? ({ '--rail-depth': Math.max(1, depth) } as CSSProperties) : undefined}
       draggable={!child && !editing && !deleting}
       title={editing || child ? undefined : 'Drag to reorder session'}
@@ -1339,6 +1331,7 @@ function SessionRow({
     >
       <span
         className={`dot ${agent.status}${paddler ? ` paddler-ring${paddler.primary ? '' : ' thread'}` : ''}`}
+        style={paddler ? ({ '--paddler-color': paddler.color } as CSSProperties) : undefined}
         title={paddler ? `${agent.status} · ${paddler.name} paddler (${paddler.primary ? 'primary' : 'thread'} session)` : agent.status}
       />
       {link?.pulse && !link.pulse.remote && <span key={link.pulse.at} className="link-pulse" aria-hidden="true" />}

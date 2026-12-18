@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { isLocalHost, paddlerKey, useStore } from '../store';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { hostSession, isLocalHost, paddlerColors, paddlerKey, useStore } from '../store';
 import type { AvailablePaddler, PaddlerAction, PaddlerView } from '../wire';
 import { readableHosts } from '../messaging';
 import { openDashboard } from '../artifacts';
@@ -47,6 +47,8 @@ export function PaddlersSection({ hostId }: { hostId: string }) {
   const conn = useStore((s) => s.conn);
   const refresh = useStore((s) => s.refreshPaddlers);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
+  const paddlersByHost = useStore((s) => s.paddlersByHost);
+  const colors = useMemo(() => paddlerColors(paddlersByHost), [paddlersByHost]);
   const [collapsed, setCollapsed] = useState(() => readCollapsed(hostId));
   const remote = isLocalHost(hostId) ? undefined : hostId;
 
@@ -86,7 +88,7 @@ export function PaddlersSection({ hostId }: { hostId: string }) {
     </div>
     {!collapsed && <div className="paddlers-body">
       {paddlers.length === 0 && available.length === 0 && <div className="paddlers-empty">No standing paddlers.</div>}
-      {paddlers.map((paddler) => <PaddlerRow key={paddler.slug} hostId={hostId} paddler={paddler} />)}
+      {paddlers.map((paddler) => <PaddlerRow key={paddler.slug} hostId={hostId} paddler={paddler} color={colors.get(paddlerKey(hostId, paddler.slug))} />)}
       {available.length > 0 && <div className="paddlers-available">
         <div className="paddlers-subhead">Available</div>
         {available.map((entry) => <AvailableRow key={entry.home} hostId={hostId} entry={entry} />)}
@@ -96,15 +98,14 @@ export function PaddlersSection({ hostId }: { hostId: string }) {
   </section>;
 }
 
-function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView }) {
+function PaddlerRow({ hostId, paddler, color }: { hostId: string; paddler: PaddlerView; color?: string }) {
   const act = useStore((s) => s.actOnPaddler);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const openOrchestration = useStore((s) => s.openOrchestration);
   const quickSend = useStore((s) => s.quickSend);
   const showToast = useStore((s) => s.showToast);
-  const key = paddlerKey(hostId, paddler.slug);
-  const highlighted = useStore((s) => s.hoveredPaddler === key);
-  const hoverPaddler = useStore((s) => s.hoverPaddler);
+  // Pulses like a working session while any of its sessions is working.
+  const working = useStore((s) => paddler.sessionIds.some((id) => hostSession(s.sessions, hostId, id)?.status === 'working'));
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [confirm, setConfirm] = useState<PaddlerAction | null>(null);
   const [busy, setBusy] = useState(false);
@@ -168,11 +169,7 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
     openPaddlerModal(modal, { hostId, slug: paddler.slug, ...(file ? { file } : {}) });
   };
 
-  return <div
-    className={`paddler-row status-${paddler.status}${highlighted ? ' paddler-highlight' : ''}`}
-    onMouseEnter={() => hoverPaddler(key, true)}
-    onMouseLeave={() => hoverPaddler(key, false)}
-  >
+  return <div className={`paddler-row status-${paddler.status}`}>
     <div className="paddler-line">
       <button
         type="button"
@@ -180,7 +177,12 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
         title={paddler.card || paddler.ref}
         onClick={() => openPaddlerModal('paddler-details', { hostId, slug: paddler.slug })}
       >
-        <span className={`paddler-dot paddler-dot-${paddler.status}`} role="img" aria-label={paddler.status} />
+        <span
+          className={`paddler-dot paddler-dot-${paddler.status}${working ? ' working' : ''}`}
+          style={color ? ({ '--paddler-color': color } as CSSProperties) : undefined}
+          role="img"
+          aria-label={working ? `${paddler.status}, working` : paddler.status}
+        />
         <span className="paddler-name">{paddler.name}</span>
         {!!paddler.inboxPending && <span className="paddler-badge" title="Inbox messages not yet processed">{paddler.inboxPending} queued</span>}
         {!!paddler.inboxFailed && <span className="paddler-badge paddler-over" title="Inbox messages that could not be processed">{paddler.inboxFailed} failed</span>}
