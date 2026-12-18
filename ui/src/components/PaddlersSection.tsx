@@ -163,7 +163,7 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
       setBusy(false);
     }
   };
-  const openModal = (modal: 'paddler-files' | 'paddler-history' | 'paddler-collections', file?: 'paddler' | 'memory') => {
+  const openModal = (modal: 'paddler-rename' | 'paddler-files' | 'paddler-history' | 'paddler-collections', file?: 'paddler' | 'memory') => {
     setMenu(null);
     openPaddlerModal(modal, { hostId, slug: paddler.slug, ...(file ? { file } : {}) });
   };
@@ -194,7 +194,7 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
         onClick={(event) => {
           const rect = event.currentTarget.getBoundingClientRect();
           const width = 190;
-          const height = 300;
+          const height = 330;
           setMenu(menu ? null : {
             x: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
             y: Math.max(8, Math.min(rect.bottom + 2, window.innerHeight - height - 8)),
@@ -241,6 +241,7 @@ function PaddlerRow({ hostId, paddler }: { hostId: string; paddler: PaddlerView 
         ? <button type="button" role="menuitem" onClick={() => void run('resume')}>Resume</button>
         : <button type="button" role="menuitem" onClick={() => void run('pause')}>Pause</button>}
       <button type="button" role="menuitem" onClick={() => void run('new_session')}>New session</button>
+      <button type="button" role="menuitem" onClick={() => openModal('paddler-rename')}>Rename…</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-files', 'paddler')}>Edit charter</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-files', 'memory')}>Edit memory</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-history')}>Memory history</button>

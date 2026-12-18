@@ -101,6 +101,7 @@ export function PaddlerDetailsModal() {
           ? <button type="button" className="btn" disabled={busy} onClick={() => void run('resume')}>Resume</button>
           : <button type="button" className="btn" disabled={busy} onClick={() => void run('pause')}>Pause</button>}
         <button type="button" className="btn" disabled={busy} onClick={() => void run('new_session')}>New session</button>
+        {paddler.status !== 'archived' && <button type="button" className="btn" disabled={busy} onClick={() => openPaddlerModal('paddler-rename', { hostId, slug })}>Rename…</button>}
         <button type="button" className="btn" onClick={() => open('paddler-files', 'paddler')}>Edit charter</button>
         <button type="button" className="btn" onClick={() => open('paddler-files', 'memory')}>Edit memory</button>
         <button type="button" className="btn" onClick={() => open('paddler-history')}>Memory history</button>

@@ -21,7 +21,18 @@ func (s *Service) scriptRun(id string) (paddler string, ok bool) {
 	if s.opts.ScriptRun == nil || id == "" {
 		return "", false
 	}
-	return s.opts.ScriptRun(id)
+	slug, ok := s.opts.ScriptRun(id)
+	if ok && slug != "" {
+		current, err := s.st.CurrentPaddlerSlug(slug)
+		if err != nil {
+			slog.Warn("resolve automation paddler slug failed", "paddler", slug, "error", err)
+			return "", true
+		}
+		if current != "" {
+			slug = current
+		}
+	}
+	return slug, ok
 }
 
 // scriptOnly rejects a tool scripts may not call.

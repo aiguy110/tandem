@@ -21,6 +21,7 @@ func TestOpenMigratesLegacyIdentityNames(t *testing.T) {
 		"ALTER TABLE paddler_audit RENAME TO identity_audit",
 		"ALTER TABLE paddler_proposals RENAME TO identity_proposals",
 		"ALTER TABLE identity_proposals RENAME COLUMN paddlerMd TO identityMd",
+		"ALTER TABLE identity_proposals DROP COLUMN basePaddlerMd",
 		"ALTER TABLE orchestration_paddler_inbox RENAME TO orchestration_identity_inbox",
 		"INSERT INTO identities (slug, home, status, primarySession, createdAt, updatedAt) VALUES ('visa', '/h/identities/visa', 'active', 's1', 1, 2)",
 		"INSERT INTO identity_proposals (id, slug, identityMd, status, createdAt) VALUES ('p1', 'visa', '# Visa', 'pending', 1)",
@@ -44,7 +45,7 @@ func TestOpenMigratesLegacyIdentityNames(t *testing.T) {
 		t.Fatalf("paddler = %+v, err = %v", p, err)
 	}
 	proposal, err := s.PaddlerProposal("p1")
-	if err != nil || proposal == nil || proposal.PaddlerMd != "# Visa" {
+	if err != nil || proposal == nil || proposal.PaddlerMd != "# Visa" || proposal.BasePaddlerMd != nil {
 		t.Fatalf("proposal = %+v, err = %v", proposal, err)
 	}
 	var spec, sessionSpec, link string

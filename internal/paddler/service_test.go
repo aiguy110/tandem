@@ -545,6 +545,129 @@ func TestProposerRevisesPendingDraftAndApprovalAppliesWake(t *testing.T) {
 	}
 }
 
+func TestApprovePaddlerSelfRevisionPreservesMemoryAndRegistration(t *testing.T) {
+	svc, fs := testService(t)
+	ctx := t.Context()
+	createRelease(t, svc, persistent, "durable memory\n")
+	proposer, err := svc.SessionFor(ctx, "release", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := fs.open("peer", agentadapter.Spec{Agent: "claude", Paddler: &agentadapter.PaddlerSpec{Slug: "release"}}, newAdapter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsider, err := fs.open("outsider", agentadapter.Spec{Agent: "claude"}, newAdapter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := svc.Files(ctx, "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wake orchestration.Wake
+	svc.opts.ApplyWake = func(_ string, w orchestration.Wake) error { wake = w; return nil }
+	req := ProposalRequest{Slug: "release", PaddlerMd: "---\nname: Draft\n---\nDraft charter"}
+	if _, err := svc.Propose(ctx, outsider.ID, req); err == nil || !strings.Contains(err.Error(), "only its own sessions") {
+		t.Fatalf("unauthorized proposal error = %v", err)
+	}
+	withMemory := req
+	withMemory.MemoryMd = "replacement memory"
+	if _, err := svc.Propose(ctx, proposer.ID, withMemory); err == nil || !strings.Contains(err.Error(), "only replace paddler.md") {
+		t.Fatalf("memory in self-revision error = %v", err)
+	}
+	p, err := svc.Propose(ctx, proposer.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revised := "---\nname: Release lead\nwake:\n  schedules:\n    - {name: sweep, cron: '0 9 * * 1-5', note: Check releases}\n---\nRevised charter"
+	revise := ProposalRequest{ProposalID: p.ProposalID, Slug: req.Slug, PaddlerMd: revised}
+	if _, err := svc.Propose(ctx, peer.ID, revise); err == nil {
+		t.Fatal("another session of the same paddler revised the pending draft")
+	}
+	retarget := revise
+	retarget.Slug = "unused"
+	if _, err := svc.Propose(ctx, proposer.ID, retarget); err == nil {
+		t.Fatal("retargeted a self-revision into a create proposal")
+	}
+	if again, err := svc.Propose(ctx, proposer.ID, revise); err != nil || again != p {
+		t.Fatalf("revised proposal = %+v, %v", again, err)
+	}
+	pending, err := svc.proposals()
+	if err != nil || len(pending) != 1 || pending[0].BasePaddlerMd == nil || *pending[0].BasePaddlerMd != before.PaddlerMd || pending[0].PaddlerMd != revised {
+		t.Fatalf("review after revision = %+v, %v", pending, err)
+	}
+	if len(wake.Schedules) != 0 {
+		t.Fatal("pending self-revision applied its wake policy")
+	}
+	if got, err := svc.Files(ctx, req.Slug); err != nil || got != before {
+		t.Fatalf("pending self-revision wrote files: %+v, %v", got, err)
+	}
+	if err := svc.Resolve(ctx, p.ProposalID, true, &req.PaddlerMd, nil); err == nil || !strings.Contains(err.Error(), "changed during review") {
+		t.Fatalf("approval of superseded draft error = %v", err)
+	}
+	if err := svc.Resolve(ctx, p.ProposalID, true, &revised, &withMemory.MemoryMd); err == nil || !strings.Contains(err.Error(), "cannot change MEMORY.md") {
+		t.Fatalf("approval with memory error = %v", err)
+	}
+	newMemory := "memory updated independently while the proposal was pending\n"
+	if err := svc.Update(ctx, req.Slug, nil, &newMemory); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Action(ctx, req.Slug, "pause"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Resolve(ctx, p.ProposalID, true, &revised, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.Files(ctx, req.Slug); err != nil || got.PaddlerMd != revised || got.MemoryMd != newMemory {
+		t.Fatalf("approved files = %+v, %v", got, err)
+	}
+	if got, err := svc.opts.Store.Paddler(req.Slug); err != nil || got == nil || got.Status != paused || got.PrimarySession != proposer.ID {
+		t.Fatalf("approved revision changed registration: %+v, %v", got, err)
+	}
+	if len(wake.Schedules) != 1 || wake.Schedules[0].Name != "sweep" {
+		t.Fatalf("approved revision wake = %+v", wake)
+	}
+	if got := runGit(t, svc.opts.HomeBaseDir, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"); got != "paddlers/release/paddler.md" {
+		t.Fatalf("approval committed paths %q", got)
+	}
+	if decision, err := svc.opts.Store.PaddlerProposal(p.ProposalID); err != nil || decision == nil || decision.Status != "approved" {
+		t.Fatalf("persisted decision = %+v, %v", decision, err)
+	}
+}
+
+func TestPaddlerSelfRevisionRejectsChangedWorkingTreeBase(t *testing.T) {
+	svc, _ := testService(t)
+	ctx := t.Context()
+	createRelease(t, svc, persistent, "durable\n")
+	proposer, err := svc.SessionFor(ctx, "release", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ProposalRequest{Slug: "release", PaddlerMd: "---\nname: Proposal\n---\nProposed charter"}
+	p, err := svc.Propose(ctx, proposer.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := "---\nname: Release lead\n---\nEdited manually while the proposal was pending"
+	if err := os.WriteFile(filepath.Join(svc.opts.HomeBaseDir, "paddlers", "release", "paddler.md"), []byte(current), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	req.ProposalID = p.ProposalID
+	if _, err := svc.Propose(ctx, proposer.ID, req); !errors.Is(err, errStaleProposalBase) {
+		t.Fatalf("revision with stale base error = %v", err)
+	}
+	if err := svc.Resolve(ctx, p.ProposalID, true, &req.PaddlerMd, nil); !errors.Is(err, errStaleProposalBase) {
+		t.Fatalf("approval with stale base error = %v", err)
+	}
+	if got, err := svc.Files(ctx, req.Slug); err != nil || got.PaddlerMd != current {
+		t.Fatalf("stale approval replaced the working tree charter: %+v, %v", got, err)
+	}
+	if err := svc.Resolve(ctx, p.ProposalID, false, nil, nil); err != nil {
+		t.Fatalf("deny stale proposal: %v", err)
+	}
+}
+
 func take[T any](t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {

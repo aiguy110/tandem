@@ -315,6 +315,7 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 | `paddler_create` | `slug`, `name`, `charter`, optional `card`, `home`, `workspaces`, `defaultRepo`, `profile`, `permissionMode`, `browser`, `sessionPolicy`, `memory` | Ack |
 | `paddler_register` | `home` (absolute directory from `available`) | Ack |
 | `paddler_action` | `slug`, `action`: `pause`, `resume`, `new_session`, `reset_memory`, `archive`, or `delete` | Ack |
+| `paddler_rename` | `slug`, `newSlug` | Ack; requires admin access on a federated host |
 | `paddler_files` | `slug` | `{t:'paddler_files', slug, paddlerMd, memoryMd}` |
 | `paddler_update` | `slug`, `paddlerMd?`, `memoryMd?` | Ack |
 | `paddler_history` | `slug` | `{t:'paddler_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |
@@ -343,6 +344,7 @@ interface AvailablePaddler {
 interface PaddlerProposal {
   id: string; proposerSessionId: string; proposerName: string; promote: boolean;
   slug: string; home: string; paddlerMd: string; memoryMd: string; createdAt: string;
+  basePaddlerMd?: string;
 }
 ```
 
@@ -355,7 +357,11 @@ and replaces it without removing its worktree. Edits apply to the next
 session; `MEMORY.md` is capped at 12,288 bytes. Revert commits a restoration
 of the home to its state before `sha`, without reverting other repo paths.
 Approving a promotion attaches the proposer session as the paddler's
-primary. Only browser operators can approve or deny proposals.
+primary. A self-revision proposal includes `basePaddlerMd`, the charter text
+it was proposed against. Approval updates only `paddler.md` and fails if the
+base no longer matches. When approving a self-revision, `memoryMd` must be
+omitted; `paddlerMd`, if sent, must match the reviewed draft. Only browser
+operators can approve or deny proposals.
 
 ### Quick send
 

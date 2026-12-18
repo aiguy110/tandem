@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS paddler_proposals (
         resolvedAt      INTEGER NOT NULL DEFAULT 0
       );
 CREATE INDEX IF NOT EXISTS paddler_proposals_status ON paddler_proposals(status, createdAt);
+CREATE TABLE IF NOT EXISTS paddler_former_slugs (
+        formerSlug TEXT NOT NULL,
+        slug       TEXT NOT NULL,
+        createdAt  INTEGER NOT NULL,
+        renamedAt  INTEGER NOT NULL,
+        PRIMARY KEY (formerSlug, createdAt)
+      );
+CREATE INDEX IF NOT EXISTS paddler_former_slugs_slug ON paddler_former_slugs(slug);
 `
 
 // migrateLegacyIdentityNames carries a database from before paddlers were
@@ -199,6 +207,7 @@ type PaddlerProposal struct {
 	Home            string
 	PaddlerMd       string
 	MemoryMd        string
+	BasePaddlerMd   *string // non-nil only for a revision of a registered paddler
 	Status          string
 	CreatedAt       int64
 	ResolvedAt      int64
@@ -461,6 +470,9 @@ func (s *Store) DeletePaddler(slug string) error {
 	if _, err := tx.Exec(`DELETE FROM collection_settings WHERE owner = ?`, slug); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM paddler_former_slugs WHERE slug = ?`, slug); err != nil {
+		return err
+	}
 	return commitPaddlerInboxDiscard(tx, slug, s.now().UnixMilli())
 }
 
@@ -512,12 +524,12 @@ func (s *Store) PaddlerAuditLog(slug string, limit int) ([]PaddlerAudit, error) 
 	return out, rows.Err()
 }
 
-const paddlerProposalColumns = `id, proposerSession, promote, slug, home, paddlerMd, memoryMd, status, createdAt, resolvedAt`
+const paddlerProposalColumns = `id, proposerSession, promote, slug, home, paddlerMd, memoryMd, basePaddlerMd, status, createdAt, resolvedAt`
 
 func scanPaddlerProposal(row interface{ Scan(...any) error }) (PaddlerProposal, error) {
 	var p PaddlerProposal
 	var promote int
-	err := row.Scan(&p.ID, &p.ProposerSession, &promote, &p.Slug, &p.Home, &p.PaddlerMd, &p.MemoryMd, &p.Status, &p.CreatedAt, &p.ResolvedAt)
+	err := row.Scan(&p.ID, &p.ProposerSession, &promote, &p.Slug, &p.Home, &p.PaddlerMd, &p.MemoryMd, &p.BasePaddlerMd, &p.Status, &p.CreatedAt, &p.ResolvedAt)
 	p.Promote = promote != 0
 	return p, err
 }
@@ -551,8 +563,8 @@ func (s *Store) AddPaddlerProposal(p PaddlerProposal) error {
 	if p.Promote {
 		promote = 1
 	}
-	_, err := s.db.Exec(`INSERT INTO paddler_proposals (`+paddlerProposalColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.ProposerSession, promote, p.Slug, p.Home, p.PaddlerMd, p.MemoryMd, p.Status, p.CreatedAt, p.ResolvedAt)
+	_, err := s.db.Exec(`INSERT INTO paddler_proposals (`+paddlerProposalColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.ProposerSession, promote, p.Slug, p.Home, p.PaddlerMd, p.MemoryMd, p.BasePaddlerMd, p.Status, p.CreatedAt, p.ResolvedAt)
 	return err
 }
 
@@ -598,8 +610,9 @@ func (s *Store) ResolvePaddlerProposal(id, status, paddlerMd, memoryMd string) (
 	return n == 1, err
 }
 
-// ApprovePaddlerProposal registers the new paddler, attaches its promoter
-// if any, and records the approval and audit trail as one transition.
+// ApprovePaddlerProposal records the approval and audit trail as one
+// transition. For a new paddler it also registers it and attaches its
+// promoter, if any.
 func (s *Store) ApprovePaddlerProposal(p PaddlerProposal, home string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -617,6 +630,12 @@ func (s *Store) ApprovePaddlerProposal(p PaddlerProposal, home string) error {
 			return err
 		}
 		return errors.New("paddler proposal is no longer pending")
+	}
+	if p.BasePaddlerMd != nil {
+		if err := appendPaddlerAudit(tx, PaddlerAudit{Slug: p.Slug, Actor: "user", Action: "approve", Detail: p.ID}, now); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	i := Paddler{Slug: p.Slug, Home: home, Status: "active"}
 	audit := []PaddlerAudit{

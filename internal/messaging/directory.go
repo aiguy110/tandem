@@ -129,7 +129,7 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 		addr := Address{Host: self, Agent: ep, Name: firstNonEmpty(e.Name, e.Slug)}
 		entry := DirectoryEntry{
 			Ref: refFor(names, addr), Address: addr, HostName: s.opts.LocalName,
-			Card: e.Card, Status: "idle",
+			Card: e.Card, Status: "idle", FormerNames: e.FormerSlugs,
 		}
 		if e.Status == "paused" {
 			entry.Status = "paused"
@@ -377,8 +377,14 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 	if err != nil {
 		return Address{}, err
 	}
-	if own, ok := s.paddlerOfSession(sess.ID); ok && kind == refPaddler && hostID == s.selfID() && agentSel == own {
-		return Address{}, &Rejection{Code: ErrInvalid, Message: ownPaddlerMessage(names, own, sess.ID, entries, s.paddlerOfSession)}
+	if own, ok := s.paddlerOfSession(sess.ID); ok && kind == refPaddler && hostID == s.selfID() {
+		current, err := s.st.CurrentPaddlerSlug(strings.ToLower(agentSel))
+		if err != nil {
+			return Address{}, err
+		}
+		if strings.EqualFold(agentSel, own) || current == own {
+			return Address{}, &Rejection{Code: ErrInvalid, Message: ownPaddlerMessage(names, own, sess.ID, entries, s.paddlerOfSession)}
+		}
 	}
 	matches := matchRef(entries, kind, hostID, wantID, agentSel)
 	if len(matches) == 0 && hostID != s.selfID() {
@@ -489,7 +495,7 @@ func (s *Service) resolveLinkPeer(sess *session.Session, raw string, miss error)
 // matchRef finds the directory entries a reference names on hostID. A
 // session is matched by ID, else by its current name, else by a name it held
 // before a rename (auto-titling renames sessions after references to them
-// were already handed out). A paddler is matched by its endpoint ID only.
+// were already handed out). A paddler is matched by endpoint ID, then by former slug.
 func matchRef(entries []DirectoryEntry, kind refKind, hostID, wantID, agentSel string) []DirectoryEntry {
 	var byID, byName, byFormer []DirectoryEntry
 	for _, e := range entries {
@@ -499,8 +505,7 @@ func matchRef(entries []DirectoryEntry, kind refKind, hostID, wantID, agentSel s
 		switch {
 		case strings.EqualFold(e.Address.Agent, wantID):
 			byID = append(byID, e)
-		case kind != refSession:
-		case strings.EqualFold(e.Address.Name, agentSel):
+		case kind == refSession && strings.EqualFold(e.Address.Name, agentSel):
 			byName = append(byName, e)
 		case hadName(e, agentSel):
 			byFormer = append(byFormer, e)

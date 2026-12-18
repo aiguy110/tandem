@@ -638,6 +638,7 @@ type clientMessage struct {
 
 	// Paddler lifecycle and home files.
 	paddler.CreateRequest
+	NewSlug   string  `json:"newSlug,omitempty"`
 	PaddlerMd *string `json:"paddlerMd,omitempty"`
 	MemoryMd  *string `json:"memoryMd,omitempty"`
 	SHA       string  `json:"sha,omitempty"`
@@ -2426,7 +2427,7 @@ func (c *connection) handle(m clientMessage) {
 		c.server.broadcastProfiles("delete_profile")
 	case "list_paddlers", "paddler_files", "paddler_history", "paddler_details":
 		go c.handlePaddlers(m)
-	case "paddler_create", "paddler_register", "paddler_action", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve":
+	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve":
 		c.handlePaddlers(m)
 	case "paddler_script_report":
 		go c.handleRemoteScriptReport(m)

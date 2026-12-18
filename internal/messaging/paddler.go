@@ -12,7 +12,12 @@ import (
 
 // PaddlerEndpoint is a registered paddler as the messaging directory shows
 // it.
-type PaddlerEndpoint struct{ Slug, Name, Card, Status, PrimarySession string }
+type PaddlerEndpoint struct {
+	Slug, Name, Card, Status, PrimarySession string
+	// FormerSlugs are slugs the paddler was renamed from; references to them
+	// still resolve to it.
+	FormerSlugs []string
+}
 
 // Paddlers is the paddler registry messaging routes through. A paddler is
 // a stable messaging endpoint ("paddler:<slug>") whose messages are presented

@@ -253,12 +253,16 @@ func (a *attentionProducers) paddlerProposal(p store.PaddlerProposal) {
 	if m, err := paddler.Parse(p.Slug, p.PaddlerMd); err == nil && m.Name != "" {
 		name = m.Name
 	}
+	kind := "Paddler proposal"
 	message := "New standing paddler"
-	if p.Promote {
+	if p.BasePaddlerMd != nil {
+		kind = "Paddler self-revision"
+		message = "Review proposed changes to paddler.md"
+	} else if p.Promote {
 		message = "Promote this session to a standing paddler"
 	}
 	a.raise(attention.Item{ID: "paddler_proposal:" + p.ID, Kind: "paddler_proposal", Subject: "paddler:" + p.Slug,
-		SourceRef: p.ID, RaisedAt: p.CreatedAt, Title: "Paddler proposal: " + name + " from " + a.proposerName(p.ProposerSession),
+		SourceRef: p.ID, RaisedAt: p.CreatedAt, Title: kind + ": " + name + " from " + a.proposerName(p.ProposerSession),
 		Message: message, Severity: "attention", Blocking: true})
 }
 

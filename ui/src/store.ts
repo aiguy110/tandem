@@ -381,7 +381,7 @@ export interface DraftAttachment {
 }
 
 export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
-  | 'paddler-new' | 'paddler-details' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal' | 'quick-send';
+  | 'paddler-new' | 'paddler-details' | 'paddler-rename' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal' | 'quick-send';
 
 // This daemon's triggers, timers, standing intents, and paddler.md schedules
 // (docs/orchestration.md, "Step 3 design"), as last listed or broadcast. Local host only.
@@ -691,11 +691,12 @@ export interface StoreState {
   setMessagingPaused: (paused: boolean) => Promise<AckResult>;
   // Standing paddlers (docs/orchestration.md). hostId omitted = this daemon.
   refreshPaddlers: (hostId?: string) => void;
-  openPaddlerModal: (modal: 'paddler-new' | 'paddler-details' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal', target: PaddlerTarget) => void;
+  openPaddlerModal: (modal: 'paddler-new' | 'paddler-details' | 'paddler-rename' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal', target: PaddlerTarget) => void;
   hoverPaddler: (key: string, on: boolean) => void;
   createPaddler: (input: PaddlerCreateInput, hostId?: string) => Promise<AckResult>;
   registerPaddler: (home: string, hostId?: string) => Promise<AckResult>;
   actOnPaddler: (slug: string, action: PaddlerAction, hostId?: string) => Promise<AckResult>;
+  renamePaddler: (slug: string, newSlug: string, hostId: string) => Promise<AckResult>;
   getPaddlerFiles: (slug: string, hostId?: string) => Promise<{ paddlerMd: string; memoryMd: string }>;
   updatePaddlerFiles: (slug: string, files: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
   getPaddlerHistory: (slug: string, hostId?: string) => Promise<PaddlerCommit[]>;
@@ -2194,15 +2195,18 @@ export const useStore = create<StoreState>((set, get, api) => {
     if (error) pending.reject(new Error(error));
     else pending.resolve();
   };
-  // Paddler commands answer with a plain ack. A remote host's broadcast does
-  // not reach this browser, so re-list it after a successful change.
+  // Paddler commands answer with a plain ack. Re-list remote hosts because
+  // their broadcasts don't reach this browser, and re-list after any rename.
   const sendPaddlerCommand = (msg: Extract<ClientMsg, { t: `paddler_${string}` }>, hostId?: string) => new Promise<AckResult>((resolve) => {
     const corrId = nextCorr();
     pendingAcks.set(corrId, (result) => {
-      if (!result.error && !isLocalHost(hostId)) get().refreshPaddlers(hostId);
+      if (!result.error && (msg.t === 'paddler_rename' || !isLocalHost(hostId))) get().refreshPaddlers(hostId);
       resolve(result);
     });
-    client.send({ ...msg, ...(isLocalHost(hostId) ? {} : { hostId }), corrId });
+    if (!client.send({ ...msg, ...(isLocalHost(hostId) ? {} : { hostId }), corrId })) {
+      pendingAcks.delete(corrId);
+      resolve({ error: 'Not connected to Tandem' });
+    }
   });
   const requestDashboard = (request: DashboardRead, signal: AbortSignal) => new Promise<unknown>((resolve, reject) => {
     signal.throwIfAborted();
@@ -3167,6 +3171,15 @@ export const useStore = create<StoreState>((set, get, api) => {
     createPaddler: (input, hostId) => sendPaddlerCommand({ t: 'paddler_create', ...input }, hostId),
     registerPaddler: (home, hostId) => sendPaddlerCommand({ t: 'paddler_register', home }, hostId),
     actOnPaddler: (slug, action, hostId) => sendPaddlerCommand({ t: 'paddler_action', slug, action }, hostId),
+    renamePaddler: async (slug, newSlug, hostId) => {
+      const result = await sendPaddlerCommand({ t: 'paddler_rename', slug, newSlug }, hostId);
+      if (!result.error) {
+        const { modal, paddlerTarget, setModal } = get();
+        if ((modal === 'paddler-rename' || modal === 'paddler-details')
+          && paddlerTarget?.hostId === hostId && paddlerTarget.slug === slug) setModal('none');
+      }
+      return result;
+    },
     getPaddlerFiles: (slug, hostId) => new Promise((resolve, reject) => {
       const corrId = nextCorr();
       pendingPaddlerFiles.set(corrId, { resolve, reject });

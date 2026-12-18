@@ -189,6 +189,9 @@ func (p peerSel) names(t hostNameTable, a Address) bool {
 		}
 		if isPaddler {
 			agent, name = slug, ""
+			if strings.EqualFold(slug, p.agent) {
+				return true
+			}
 		}
 	}
 	return strings.EqualFold(agent, p.agent) || (name != "" && strings.EqualFold(name, p.agent))

@@ -24,6 +24,13 @@ user's approvals rail. You cannot approve it.
   the user approves or denies it. When the user asks for changes, do this rather
   than asking them to edit the draft in the card.
 
+To revise your own charter from a paddler session, pass your current `slug` and
+the complete replacement `paddlerMd`. Omit `home`, `memoryMd`, and `promote`.
+Other paddlers' charters cannot be revised this way. The human reviews the diff
+and approval updates `paddler.md` without changing `MEMORY.md`. Use the same
+slug and `proposalId` to revise your pending draft. If `paddler.md` has changed
+since you proposed it, read the new version and submit a new proposal instead.
+
 To hear the decision, `intent_create` on `proposal_decided` with
 `fields: {proposalId: "<id>"}`; it fires once the user approves or denies.
 

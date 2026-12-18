@@ -98,6 +98,7 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"paddler_create":            true,
 	"paddler_register":          true,
 	"paddler_action":            true,
+	"paddler_rename":            true,
 	"paddler_files":             true,
 	"paddler_update":            true,
 	"paddler_history":           true,

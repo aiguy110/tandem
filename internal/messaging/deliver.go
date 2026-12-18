@@ -65,6 +65,9 @@ func (s *Service) Deliver(ctx context.Context, origin string, env Envelope) Resu
 		log.Warn("agent message rejected: messaging paused on this host")
 		return rejected(env.ID, ErrMessagingPaused, "agent messaging is paused on this host")
 	}
+	if env.Kind == KindSystem && env.System != nil && env.System.Event == EventEndpointRenamed {
+		return s.acceptEndpointRename(origin, env, log)
+	}
 	res := s.accept(ctx, env, log)
 	if res.OK() {
 		log.Info("agent message accepted", "status", res.Status)
@@ -87,6 +90,18 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 		return s.admitUserMessage(env, handle, log)
 	}
 	slug, isPaddler := paddlerSlug(to)
+	if isPaddler {
+		current, err := s.st.CurrentPaddlerSlug(slug)
+		if err != nil {
+			log.Error("resolve former paddler slug failed", "error", err)
+			return rejected(env.ID, ErrHostUnreachable, "paddler lookup failed")
+		}
+		if current != "" {
+			log.Info("resolved former paddler slug", "paddler", current, "former_slug", slug)
+			slug, to = current, PaddlerEndpointID(current)
+			env.To.Agent = to
+		}
+	}
 	if isPaddler && env.Kind != KindSystem {
 		return s.admitPaddlerMessage(env, slug, log)
 	}

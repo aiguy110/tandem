@@ -262,13 +262,15 @@ func (s *Service) PublishScriptReport(ctx context.Context, r ScriptReport) error
 	if !slugPattern.MatchString(slug) {
 		return ErrPaddlerUnavailable
 	}
-	row, err := s.opts.Store.Paddler(slug)
+	row, err := s.opts.Store.PaddlerByRef(slug)
 	if err != nil {
 		return err
 	}
 	if row == nil || row.Status == "archived" {
 		return ErrPaddlerUnavailable
 	}
+	slug = row.Slug
+	ev.Fields["wake"] = "paddler:" + slug
 	ev.Scope.Paddler, ev.Detail = slug, r.Handoff
 	result := make(chan error, 1)
 	s.enqueue(publication{build: func() (Event, bool) { return ev, true }, inbox: []string{slug}, thread: ScriptThread(r.Repo, r.Script), result: result})

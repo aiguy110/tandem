@@ -4,6 +4,7 @@ import { __testApplyServerMsg, LOCAL_HOST_ID, useStore } from '../store';
 import type { AutomationJob, ClientMsg, PaddlerView } from '../wire';
 import { WsClient } from '../ws/client';
 import { PaddlerDetailsModal } from './PaddlerDetailsModal';
+import { PaddlerRenameModal } from './PaddlerRenameModal';
 import { PaddlersSection } from './PaddlersSection';
 
 const initialState = useStore.getState();
@@ -94,4 +95,86 @@ it('shows a details load error', async () => {
   expect(request).toEqual({ t: 'paddler_details', slug: paddler.slug, corrId: expect.any(String) });
   act(() => __testApplyServerMsg({ t: 'ack', corrId: request.corrId, ok: false, error: 'unknown paddler' }));
   expect(await screen.findByText('unknown paddler')).toBeTruthy();
+});
+
+it('renames from the remote rail menu, keeps the form open on conflict, and refreshes the owner on success', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  useStore.setState({ hosts: [{ id: owner, name: 'Builder', status: 'connected' }] });
+  __testApplyServerMsg({ t: 'paddlers', hostId: owner, paddlers: [paddler], available: [], proposals: [] });
+  render(<><PaddlersSection hostId={owner} /><PaddlerRenameModal /></>);
+  fireEvent.click(screen.getByRole('button', { name: `Actions for ${paddler.name}` }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }));
+
+  const dialog = within(screen.getByRole('dialog', { name: 'Rename paddler' }));
+  const input = dialog.getByRole('textbox', { name: 'New slug' }) as HTMLInputElement;
+  const submit = dialog.getByRole('button', { name: 'Rename' }) as HTMLButtonElement;
+  expect(dialog.getByText(/Builder/)).toBeTruthy();
+  expect(input.value).toBe(paddler.slug);
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(input, { target: { value: 'Not a slug' } });
+  expect(submit.disabled).toBe(true);
+
+  sent.mockClear();
+  fireEvent.change(input, { target: { value: 'release-lead' } });
+  fireEvent.click(submit);
+  expect(submit.disabled).toBe(true);
+  const first = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'paddler_rename' }>;
+  expect(first).toEqual({ t: 'paddler_rename', slug: paddler.slug, newSlug: 'release-lead', hostId: owner, corrId: expect.any(String) });
+
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: first.corrId, ok: false, error: 'Slug already in use' }));
+  expect(dialog.getByRole('alert').textContent).toBe('Slug already in use');
+  expect(input.value).toBe('release-lead');
+  expect(sent).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(input, { target: { value: 'shipping-lead' } });
+  fireEvent.click(submit);
+  const retry = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'paddler_rename' }>;
+  expect(retry.newSlug).toBe('shipping-lead');
+  expect(retry.corrId).not.toBe(first.corrId);
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: retry.corrId, ok: true }));
+  const refresh = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'list_paddlers' }>;
+  expect(refresh).toEqual({ t: 'list_paddlers', hostId: owner, corrId: expect.any(String) });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  act(() => __testApplyServerMsg({
+    t: 'paddlers', corrId: refresh.corrId, paddlers: [{ ...paddler, slug: retry.newSlug }], available: [], proposals: [],
+  }));
+  fireEvent.click(screen.getByTitle('Ships releases'));
+  expect(useStore.getState().paddlerTarget).toEqual({ hostId: owner, slug: retry.newSlug });
+});
+
+it('closes local details for the old slug even if they were reopened before the rename ack', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  const target = { hostId: LOCAL_HOST_ID, slug: paddler.slug };
+  const { openPaddlerModal } = useStore.getState();
+  __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });
+  openPaddlerModal('paddler-details', target);
+  function Modal() {
+    const modal = useStore((s) => s.modal);
+    if (modal === 'paddler-details') return <PaddlerDetailsModal />;
+    if (modal === 'paddler-rename') return <PaddlerRenameModal />;
+    return null;
+  }
+  render(<Modal />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Rename…' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'New slug' }), { target: { value: 'release-lead' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+  const request = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'paddler_rename' }>;
+  expect(request).toEqual({ t: 'paddler_rename', slug: paddler.slug, newSlug: 'release-lead', corrId: expect.any(String) });
+
+  act(() => openPaddlerModal('paddler-details', target));
+  expect(screen.getByRole('dialog', { name: /Release Captain/ })).toBeTruthy();
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: request.corrId, ok: true }));
+  expect(sent.mock.lastCall?.[0]).toEqual({ t: 'list_paddlers', corrId: expect.any(String) });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('does not offer rename for an archived paddler', () => {
+  vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  __testApplyServerMsg({ t: 'paddlers', paddlers: [{ ...paddler, status: 'archived' }], available: [], proposals: [] });
+  useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
+  render(<><PaddlersSection hostId={LOCAL_HOST_ID} /><PaddlerDetailsModal /></>);
+  const dialog = within(screen.getByRole('dialog', { name: /Release Captain/ }));
+  expect(dialog.queryByRole('button', { name: 'Rename…' })).toBeNull();
+  expect(screen.queryByRole('button', { name: `Actions for ${paddler.name}` })).toBeNull();
 });

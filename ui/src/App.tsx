@@ -17,6 +17,7 @@ import { NewPaddlerModal } from './components/NewPaddlerModal';
 import { PaddlerFilesModal } from './components/PaddlerFilesModal';
 import { PaddlerHistoryModal } from './components/PaddlerHistoryModal';
 import { PaddlerDetailsModal } from './components/PaddlerDetailsModal';
+import { PaddlerRenameModal } from './components/PaddlerRenameModal';
 import { PaddlerCollectionsModal } from './components/PaddlerCollectionsModal';
 import { PaddlerProposalModal } from './components/PaddlerProposalModal';
 import { OrchestrationModal } from './components/OrchestrationModal';
@@ -158,6 +159,7 @@ function ModalHost({ modal }: { modal: string }) {
       {rendered === 'paddler-new' && <NewPaddlerModal />}
       {rendered === 'paddler-files' && <PaddlerFilesModal />}
       {rendered === 'paddler-details' && <PaddlerDetailsModal />}
+      {rendered === 'paddler-rename' && <PaddlerRenameModal />}
       {rendered === 'paddler-history' && <PaddlerHistoryModal />}
       {rendered === 'paddler-collections' && <PaddlerCollectionsModal />}
       {rendered === 'paddler-proposal' && <PaddlerProposalModal />}

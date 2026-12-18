@@ -24,6 +24,22 @@ func (s *Session) IdleForRotation() bool {
 	return s.idleForRotationLocked()
 }
 
+// HoldIdleForPaddlerRename stops new prompts from racing the close of an
+// idle session. A busy session is left untouched.
+func (s *Session) HoldIdleForPaddlerRename() (release func(), ok bool) {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	if !s.idleForRotationLocked() {
+		return nil, false
+	}
+	s.handoffSnapshotting = true
+	return func() {
+		s.promptMu.Lock()
+		s.handoffSnapshotting = false
+		s.promptMu.Unlock()
+	}, true
+}
+
 func (s *Session) idleForRotationLocked() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

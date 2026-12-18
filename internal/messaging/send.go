@@ -23,6 +23,22 @@ type SendResult struct {
 	ThreadID  string `json:"threadId,omitempty"`
 	RequestID string `json:"requestId,omitempty"`
 	Status    string `json:"status"`
+	// Note tells the agent something about how its reference resolved,
+	// e.g. that the paddler it named was renamed.
+	Note string `json:"note,omitempty"`
+}
+
+// renameNote explains a paddler reference that resolved by a former slug.
+func renameNote(to, ref string) string {
+	kind, _, slug, ok := parseRef(to)
+	if !ok || kind != refPaddler || ref == "" {
+		return ""
+	}
+	resolvedKind, _, current, ok := parseRef(ref)
+	if !ok || resolvedKind != refPaddler || strings.EqualFold(current, slug) {
+		return ""
+	}
+	return fmt.Sprintf("paddler %q was renamed to %q; use %s from now on", slug, current, ref)
 }
 
 func (s *Service) liveSession(sessionID string) (*session.Session, error) {
@@ -87,6 +103,14 @@ func (s *Service) Send(ctx context.Context, sessionID, to, body, threadID string
 // open with the sender: it travels tied to that ask, like an answer, but
 // leaves it open on both sides.
 func (s *Service) SendMessage(ctx context.Context, sessionID, to, body, threadID string, expectsReply, progress bool, timeoutMinutes int) (SendResult, error) {
+	res, err := s.sendMessage(ctx, sessionID, to, body, threadID, expectsReply, progress, timeoutMinutes)
+	if err == nil {
+		res.Note = renameNote(to, res.Ref)
+	}
+	return res, err
+}
+
+func (s *Service) sendMessage(ctx context.Context, sessionID, to, body, threadID string, expectsReply, progress bool, timeoutMinutes int) (SendResult, error) {
 	if s.opts.Sessions.Get(sessionID) == nil {
 		if slug, ok := s.scriptRun(sessionID); ok {
 			return s.scriptSend(ctx, sessionID, slug, to, body, threadID, expectsReply, progress)

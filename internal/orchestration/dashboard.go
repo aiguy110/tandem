@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/aiguy110/tandem/internal/artifacts"
 	"github.com/aiguy110/tandem/internal/paddlermcp"
+	"github.com/aiguy110/tandem/internal/store"
 )
 
 // DashboardArtifacts resolves the current revision without reading its HTML.
@@ -19,6 +23,18 @@ func (s *Service) dashboardChanged() {
 	if s.opts.DashboardChanged != nil {
 		s.opts.DashboardChanged()
 	}
+}
+
+func (s *Service) ownsDashboard(row *store.Paddler, key string) (bool, error) {
+	slug, createdAt, ok := strings.Cut(key, ":")
+	if !ok || createdAt != strconv.FormatInt(row.CreatedAt, 10) {
+		return false, nil
+	}
+	if slug == row.Slug {
+		return true, nil
+	}
+	former, err := s.opts.Store.FormerPaddlerSlugs(row.Slug)
+	return slices.Contains(former, slug), err
 }
 
 func (s *Service) setDashboard(ctx context.Context, req toolRequest) (any, error) {
@@ -45,7 +61,11 @@ func (s *Service) setDashboard(ctx context.Context, req toolRequest) (any, error
 		if err != nil {
 			return nil, err
 		}
-		if rev.PaddlerOwner != artifacts.PaddlerOwner(row.Slug, row.CreatedAt) {
+		owns, err := s.ownsDashboard(row, rev.PaddlerOwner)
+		if err != nil {
+			return nil, err
+		}
+		if !owns {
 			return nil, errors.New("only an artifact published by your own paddler can be pinned; publish a new artifact to pin it")
 		}
 	}
@@ -100,7 +120,11 @@ func (s *Service) ReadDashboard(ctx context.Context, req DashboardRead) (any, er
 	if err != nil {
 		return nil, err
 	}
-	if rev.PaddlerOwner != artifacts.PaddlerOwner(row.Slug, row.CreatedAt) {
+	owns, err := s.ownsDashboard(row, rev.PaddlerOwner)
+	if err != nil {
+		return nil, err
+	}
+	if !owns {
 		return nil, errors.New("pinned artifact is not owned by this paddler")
 	}
 	if op == "" {

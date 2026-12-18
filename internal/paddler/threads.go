@@ -192,7 +192,14 @@ func (s *Service) NoteThread(sessionID, thread string) {
 
 // threadSession finds or starts the session holding one thread.
 func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, name string) (*session.Session, error) {
-	defer s.gate("thread\x00" + slug + "\x00" + lane)()
+	defer s.gate(slug)()
+	row, err := s.lookup(slug)
+	if err != nil {
+		return nil, err
+	}
+	if row.Status == paused {
+		return nil, messaging.ErrPaddlerPaused
+	}
 	log := slog.With("paddler", slug, "thread", lane)
 	t, err := s.opts.Store.PaddlerThread(slug, lane)
 	if err != nil {

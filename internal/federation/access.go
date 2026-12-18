@@ -263,6 +263,7 @@ var commandLevels = map[string]Level{
 	"paddler_create":           LevelAdmin,
 	"paddler_register":         LevelAdmin,
 	"paddler_action":           LevelAdmin,
+	"paddler_rename":           LevelAdmin,
 	"paddler_update":           LevelAdmin,
 	"paddler_revert":           LevelAdmin,
 	"paddler_promote":          LevelAdmin,

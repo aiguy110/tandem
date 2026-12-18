@@ -52,7 +52,9 @@ the `ref` of directory entries, and the `from` of delivered messages.
   host's stable node ID.
 - `<agent>` is the agent's display name if it matches the same pattern, otherwise its
   session ID.
-- `<slug>` is the paddler's registered slug, not its display name.
+- `<slug>` is the paddler's registered slug, not its display name. A former slug from
+  a rename still resolves unless another paddler now uses it, and the send result's
+  `note` gives the current reference.
 
 References are therefore viewer-relative: the recipient's host renders the sender with its
 own names for the sender's host. Resolution (case-insensitive; the leading `@` is optional)

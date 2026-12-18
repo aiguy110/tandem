@@ -46,12 +46,24 @@ func (s *Service) Update(ctx context.Context, slug string, paddlerMd, memoryMd *
 }
 
 func (s *Service) update(ctx context.Context, path string, paddlerMd, memoryMd *string, action string) error {
-	if paddlerMd == nil && memoryMd == nil {
-		return errors.New("no paddler files to update")
-	}
 	h, err := s.existingHome(ctx, path)
 	if err != nil {
 		return err
+	}
+	if err := s.saveUpdate(ctx, h, paddlerMd, memoryMd, nil, action); err != nil {
+		return err
+	}
+	if paddlerMd == nil {
+		return nil
+	}
+	return s.applyWake(h.slug, *paddlerMd)
+}
+
+// saveUpdate shares the file and audit path between direct edits and approved
+// proposals. If supplied, base must still match when the repository is locked.
+func (s *Service) saveUpdate(ctx context.Context, h home, paddlerMd, memoryMd, base *string, action string) error {
+	if paddlerMd == nil && memoryMd == nil {
+		return errors.New("no paddler files to update")
 	}
 	if paddlerMd != nil {
 		if _, err := Parse(h.slug, *paddlerMd); err != nil {
@@ -71,16 +83,10 @@ func (s *Service) update(ctx context.Context, path string, paddlerMd, memoryMd *
 			return err
 		}
 	}
-	if err := h.write(ctx, action, "user", "", paddlerMd, memoryMd); err != nil {
+	if err := h.write(ctx, action, "user", "", paddlerMd, memoryMd, base); err != nil {
 		return err
 	}
-	if err := s.audit(h.slug, "user", action, ""); err != nil {
-		return err
-	}
-	if paddlerMd == nil {
-		return nil
-	}
-	return s.applyWake(h.slug, *paddlerMd)
+	return s.audit(h.slug, "user", action, "")
 }
 
 func (s *Service) History(ctx context.Context, slug string) ([]Commit, error) {
@@ -165,7 +171,7 @@ func (s *Service) memory(ctx context.Context, sessionID, op, text, replacement, 
 	if err := checkMemory(memory, next); err != nil {
 		return MemoryResult{}, err
 	}
-	if err := h.write(ctx, op, sessionID, reason, nil, &next); err != nil {
+	if err := h.write(ctx, op, sessionID, reason, nil, &next, nil); err != nil {
 		return MemoryResult{}, err
 	}
 	return MemoryResult{OK: true, Bytes: len(next), Limit: MemoryLimit}, s.audit(ident.Slug, sessionID, op, reason)

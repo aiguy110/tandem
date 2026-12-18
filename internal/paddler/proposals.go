@@ -29,51 +29,101 @@ type ProposalResult struct {
 }
 
 type Proposal struct {
-	ID                string `json:"id"`
-	ProposerSessionID string `json:"proposerSessionId"`
-	ProposerName      string `json:"proposerName"`
-	Promote           bool   `json:"promote"`
-	Slug              string `json:"slug"`
-	Home              string `json:"home"`
-	PaddlerMd         string `json:"paddlerMd"`
-	MemoryMd          string `json:"memoryMd"`
-	CreatedAt         string `json:"createdAt"`
+	ID                string  `json:"id"`
+	ProposerSessionID string  `json:"proposerSessionId"`
+	ProposerName      string  `json:"proposerName"`
+	Promote           bool    `json:"promote"`
+	Slug              string  `json:"slug"`
+	Home              string  `json:"home"`
+	PaddlerMd         string  `json:"paddlerMd"`
+	MemoryMd          string  `json:"memoryMd"`
+	BasePaddlerMd     *string `json:"basePaddlerMd,omitempty"`
+	CreatedAt         string  `json:"createdAt"`
 }
 
 func (s *Service) Propose(ctx context.Context, sessionID string, req ProposalRequest) (ProposalResult, error) {
-	if s.opts.Sessions.Get(sessionID) == nil {
-		return ProposalResult{}, errors.New("no such live session")
-	}
-	if req.Promote && s.opts.Sessions.SessionPaddler(sessionID) != nil {
-		return ProposalResult{}, errors.New("session already belongs to a paddler")
-	}
 	if err := validateSlug(req.Slug); err != nil {
 		return ProposalResult{}, err
 	}
 	if _, err := Parse(req.Slug, req.PaddlerMd); err != nil {
 		return ProposalResult{}, err
 	}
-	if err := checkMemory("", req.MemoryMd); err != nil {
-		return ProposalResult{}, err
-	}
-	if req.Home != "" {
-		repo, err := canonicalRepo(ctx, req.Home)
+	var previous *store.PaddlerProposal
+	if req.ProposalID != "" {
+		defer s.gate("proposal:" + req.ProposalID)()
+		var err error
+		previous, err = s.opts.Store.PaddlerProposal(req.ProposalID)
 		if err != nil {
 			return ProposalResult{}, err
 		}
-		req.Home = repo
+		if previous == nil || previous.ProposerSession != sessionID || previous.Status != "pending" {
+			return ProposalResult{}, errors.New("no pending proposal with that id was made by this session; it may already be resolved")
+		}
+	}
+	changed := false
+	defer func() {
+		if changed {
+			s.changed()
+		}
+	}()
+	defer s.gate(req.Slug)()
+	if s.opts.Sessions.Get(sessionID) == nil {
+		return ProposalResult{}, errors.New("no such live session")
+	}
+	ident := s.opts.Sessions.SessionPaddler(sessionID)
+	if req.Promote && ident != nil {
+		return ProposalResult{}, errors.New("session already belongs to a paddler")
 	}
 	row, err := s.opts.Store.Paddler(req.Slug)
 	if err != nil {
 		return ProposalResult{}, err
 	}
-	if row != nil {
-		return ProposalResult{}, fmt.Errorf("paddler %q is already registered", req.Slug)
+	self := row != nil
+	if self && (ident == nil || ident.Slug != req.Slug || row.Status == archived) {
+		return ProposalResult{}, fmt.Errorf("cannot propose a revision to paddler %q: only its own sessions may revise a registered, non-archived paddler", req.Slug)
+	}
+	if previous != nil && (self != (previous.BasePaddlerMd != nil) || (self && previous.Slug != req.Slug)) {
+		return ProposalResult{}, errors.New("a pending proposal cannot change between creation and self-revision or change its self-revision target")
 	}
 	p := store.PaddlerProposal{ID: req.ProposalID, ProposerSession: sessionID, Promote: req.Promote, Slug: req.Slug,
 		Home: req.Home, PaddlerMd: req.PaddlerMd, MemoryMd: req.MemoryMd, Status: "pending"}
-	if req.ProposalID != "" {
-		defer s.gate("proposal:" + p.ID)()
+	if self {
+		if req.Home != "" || req.MemoryMd != "" {
+			return ProposalResult{}, errors.New("a self-revision may only replace paddler.md; omit home and memoryMd")
+		}
+		h, err := s.existingHome(ctx, row.Home)
+		if err != nil {
+			return ProposalResult{}, err
+		}
+		unlock := h.lock()
+		current, err := h.manifest()
+		unlock()
+		if err != nil {
+			return ProposalResult{}, err
+		}
+		if previous != nil && current != *previous.BasePaddlerMd {
+			return ProposalResult{}, errStaleProposalBase
+		}
+		p.BasePaddlerMd = &current
+		if h.repo != s.opts.HomeBaseDir {
+			p.Home = h.repo
+		}
+	} else {
+		if err := checkMemory("", req.MemoryMd); err != nil {
+			return ProposalResult{}, err
+		}
+		if req.Home != "" {
+			repo, err := canonicalRepo(ctx, req.Home)
+			if err != nil {
+				return ProposalResult{}, err
+			}
+			p.Home = repo
+		}
+	}
+	action := "propose"
+	if previous != nil {
+		action = "revise"
+		p.CreatedAt = previous.CreatedAt
 		ok, err := s.opts.Store.RevisePaddlerProposal(p)
 		if err != nil {
 			return ProposalResult{}, err
@@ -81,22 +131,17 @@ func (s *Service) Propose(ctx context.Context, sessionID string, req ProposalReq
 		if !ok {
 			return ProposalResult{}, errors.New("no pending proposal with that id was made by this session; it may already be resolved")
 		}
-		if s.opts.ProposalRaised != nil {
-			s.opts.ProposalRaised(p)
+	} else {
+		p.ID = rand.Text()
+		if err := s.opts.Store.AddPaddlerProposal(p); err != nil {
+			return ProposalResult{}, err
 		}
-		slog.Info("paddler proposal revised", "paddler", req.Slug, "proposal_id", req.ProposalID, "session_id", sessionID)
-		defer s.changed()
-		return ProposalResult{ProposalID: req.ProposalID, Status: "pending"}, s.audit(req.Slug, sessionID, "revise", req.ProposalID)
 	}
-	p.ID = rand.Text()
-	if err := s.opts.Store.AddPaddlerProposal(p); err != nil {
-		return ProposalResult{}, err
-	}
+	changed = true
 	if s.opts.ProposalRaised != nil {
 		s.opts.ProposalRaised(p)
 	}
-	defer s.changed()
-	return ProposalResult{ProposalID: p.ID, Status: "pending"}, s.audit(req.Slug, sessionID, "propose", p.ID)
+	return ProposalResult{ProposalID: p.ID, Status: "pending"}, s.audit(req.Slug, sessionID, action, p.ID)
 }
 
 func (s *Service) Resolve(ctx context.Context, id string, approve bool, paddlerMd, memoryMd *string) error {
@@ -114,18 +159,24 @@ func (s *Service) Resolve(ctx context.Context, id string, approve bool, paddlerM
 		defer s.gate("promote:" + p.ProposerSession)()
 	}
 	defer s.changed()
-	defer s.gate(p.Slug)()
+	slug := p.Slug
+	defer s.gate(slug)()
 	p, err = s.opts.Store.PaddlerProposal(id)
 	if err != nil {
 		return err
 	}
-	if p.Status != "pending" {
+	if p == nil || p.Status != "pending" {
 		return errors.New("paddler proposal has already been resolved")
+	}
+	if p.Slug != slug {
+		return errors.New("the paddler was renamed; review the proposal again")
 	}
 	// The proposer's paddler as it was when it proposed: approving a promote
 	// proposal makes the session the new paddler's.
 	decision := orchestration.ProposalDecision{Proposal: orchestration.ProposalPaddler, ID: p.ID, Name: p.Slug, Approved: approve, ProposerSession: p.ProposerSession}
-	if ident := s.opts.Sessions.SessionPaddler(p.ProposerSession); ident != nil {
+	if p.BasePaddlerMd != nil {
+		decision.ProposerPaddler = p.Slug
+	} else if ident := s.opts.Sessions.SessionPaddler(p.ProposerSession); ident != nil {
 		decision.ProposerPaddler = ident.Slug
 	}
 	if !approve {
@@ -134,6 +185,33 @@ func (s *Service) Resolve(ctx context.Context, id string, approve bool, paddlerM
 		}
 		s.proposalDecided(decision)
 		return s.audit(p.Slug, "user", "deny", p.ID)
+	}
+	if p.BasePaddlerMd != nil {
+		if memoryMd != nil {
+			return errors.New("a self-revision cannot change MEMORY.md")
+		}
+		// The review dialog sends the text it displayed, not an edit. A
+		// concurrent revision of the draft must get a fresh review.
+		if paddlerMd != nil && *paddlerMd != p.PaddlerMd {
+			return errors.New("the proposed paddler.md changed during review; review the latest revision")
+		}
+		row, err := s.lookup(p.Slug)
+		if err != nil {
+			return err
+		}
+		h, err := s.existingHome(ctx, row.Home)
+		if err != nil {
+			return err
+		}
+		if err := s.saveUpdate(ctx, h, &p.PaddlerMd, nil, p.BasePaddlerMd, "update"); err != nil {
+			return err
+		}
+		if err := s.opts.Store.ApprovePaddlerProposal(*p, h.dir); err != nil {
+			return err
+		}
+		s.proposalDecided(decision)
+		slog.Info("paddler self-revision approved", "paddler", p.Slug, "proposal_id", p.ID, "session_id", p.ProposerSession)
+		return s.applyWake(p.Slug, p.PaddlerMd)
 	}
 	if p.Promote {
 		if s.opts.Sessions.Get(p.ProposerSession) == nil {
@@ -200,7 +278,7 @@ func (s *Service) proposals() ([]Proposal, error) {
 		if rec, err := s.opts.Store.Session(row.ProposerSession); err == nil && rec != nil {
 			name = rec.Name
 		}
-		out = append(out, Proposal{ID: row.ID, ProposerSessionID: row.ProposerSession, ProposerName: name, Promote: row.Promote, Slug: row.Slug, Home: row.Home, PaddlerMd: row.PaddlerMd, MemoryMd: row.MemoryMd, CreatedAt: formatTime(row.CreatedAt)})
+		out = append(out, Proposal{ID: row.ID, ProposerSessionID: row.ProposerSession, ProposerName: name, Promote: row.Promote, Slug: row.Slug, Home: row.Home, PaddlerMd: row.PaddlerMd, MemoryMd: row.MemoryMd, BasePaddlerMd: row.BasePaddlerMd, CreatedAt: formatTime(row.CreatedAt)})
 	}
 	return out, nil
 }

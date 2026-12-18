@@ -194,6 +194,21 @@ the default repo (then the first workspace, then the home repo) with the charter
 `MEMORY.md` snapshot injected. `MEMORY.md` is capped at 12 KiB (12288 bytes), including
 the initial memory in a proposal.
 
+### Renaming
+
+A human can rename a paddler from its rail menu or details dialog when none of its
+sessions are working. Tandem moves the home directory to the new slug, records the
+move in Git, and rewrites the registration, inbox, timers, standing intents,
+schedules, triggers, collections, and messaging endpoint. Its idle live sessions are
+closed because their system prompt contains the old slug, so its next wake starts a
+fresh session.
+
+The old slug remains a former slug of that registration. Messaging references,
+automation `wake.agentProfile` targets, and collection reads still resolve it unless a
+new paddler later registers that slug. Federated peers receive an
+`endpoint_renamed` notice from the owning host and update their stored links and
+requests for that endpoint.
+
 ### Creating and managing paddlers
 
 Every creation path ends in the same human approval, as with script grants. Agents can
@@ -227,6 +242,10 @@ propose; only humans approve.
    again with `proposalId`; the card updates in place. Only the session that proposed it
    can revise it, and only while it is pending. The user asks the agent for changes
    instead of editing long markdown in the approval card.
+   A paddler session can also propose a replacement `paddler.md` for its own
+   slug. The operator reviews a diff; approval updates only the charter and its
+   frontmatter, without touching `MEMORY.md`. If the charter changed after the
+   proposal was made, the proposer must submit a new draft against the new charter.
 4. **Declared in a repo.** `<repo>/.tandem/paddlers/<slug>/paddler.md` is discovered and
    shown as "available", but stays inactive until the user registers it.
 

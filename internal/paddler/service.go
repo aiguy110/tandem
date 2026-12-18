@@ -53,6 +53,9 @@ type Options struct {
 	// after a human approves or saves paddler.md (and with an empty policy
 	// on archive), never on files read from disk at startup.
 	ApplyWake func(slug string, w orchestration.Wake) error
+	// EndpointRenamed is called after a paddler's slug changed, so messaging
+	// can refresh its directory and tell federated peers.
+	EndpointRenamed func(from, to string)
 	// ProposalDecided is called once the user's decision on a paddler
 	// proposal is recorded.
 	ProposalDecided func(orchestration.ProposalDecision)
@@ -256,7 +259,7 @@ func (s *Service) writeDraft(ctx context.Context, h home, paddlerMd, memoryMd, a
 		}
 		return fmt.Errorf("paddler files already exist at %s; register them instead", h.dir)
 	}
-	return h.write(ctx, "create", actor, reason, &paddlerMd, &memoryMd)
+	return h.write(ctx, "create", actor, reason, &paddlerMd, &memoryMd, nil)
 }
 
 func (s *Service) Register(ctx context.Context, path string) error {
@@ -349,6 +352,112 @@ func (s *Service) Action(ctx context.Context, slug, action string) error {
 	default:
 		return fmt.Errorf("unknown paddler action %q", action)
 	}
+}
+
+// ErrRenameBusy refuses a rename while one of the paddler's sessions is
+// working.
+var ErrRenameBusy = errors.New("a session of this paddler is working; rename it when its sessions are idle")
+
+// Rename changes a paddler's slug. The paddler keeps everything it owns:
+// its home moves to the new slug's directory (one commit), and every stored
+// row keyed by the slug moves with it. Its live sessions carry the old slug in
+// their system prompt, so they are closed; the next wake starts fresh ones.
+// The old slug stays a former slug of the paddler: references to it keep
+// resolving (messaging, automation wakes, collections) until another paddler
+// registers it.
+func (s *Service) Rename(ctx context.Context, slug, newSlug string) error {
+	newSlug = strings.TrimSpace(newSlug)
+	if err := validateSlug(slug); err != nil {
+		return err
+	}
+	if err := validateSlug(newSlug); err != nil {
+		return err
+	}
+	if slug == newSlug {
+		return errors.New("the new slug is the paddler's current slug")
+	}
+	// Lock both slugs in a fixed order: the new one must not be registered
+	// concurrently, and a reverse rename must not deadlock.
+	first, second := slug, newSlug
+	if second < first {
+		first, second = second, first
+	}
+	defer s.changed()
+	defer s.gate(first)()
+	defer s.gate(second)()
+	log := slog.With("paddler", slug, "new_slug", newSlug)
+	row, err := s.opts.Store.Paddler(slug)
+	if err != nil {
+		return err
+	}
+	if row == nil || row.Status == archived {
+		return messaging.ErrPaddlerUnknown
+	}
+	if taken, err := s.opts.Store.Paddler(newSlug); err != nil {
+		return err
+	} else if taken != nil {
+		return fmt.Errorf("paddler %q is already registered", newSlug)
+	}
+	live := s.liveSessions(row)
+	for _, agent := range live {
+		release, ok := agent.HoldIdleForPaddlerRename()
+		if !ok {
+			log.Info("paddler rename refused: a session is working", "session_id", agent.ID)
+			return ErrRenameBusy
+		}
+		defer release()
+	}
+	h, err := s.existingHome(ctx, row.Home)
+	if err != nil {
+		return err
+	}
+	for _, agent := range live {
+		if err := s.close(ctx, agent.ID); err != nil {
+			return err
+		}
+	}
+	unlock := h.lock()
+	next, err := h.rename(ctx, newSlug)
+	if err != nil {
+		unlock()
+		log.Error("paddler home rename failed", "home", h.dir, "error", err)
+		return err
+	}
+	host := ""
+	if s.opts.HostID != nil {
+		host = s.opts.HostID()
+	}
+	if err := s.opts.Store.RenamePaddler(store.PaddlerRename{From: slug, To: newSlug, Home: next.dir, SelfHost: host}); err != nil {
+		log.Error("paddler rename failed after its home moved; rolling back", "home", next.dir, "error", err)
+		_, rollbackErr := next.rename(context.WithoutCancel(ctx), slug)
+		unlock()
+		return errors.Join(err, rollbackErr)
+	}
+	unlock()
+	log.Info("paddler renamed", "home", next.dir, "closed_sessions", len(live))
+	if s.opts.EndpointRenamed != nil {
+		s.opts.EndpointRenamed(slug, newSlug)
+	}
+	return nil
+}
+
+// liveSessions lists the paddler's live sessions: its primary and any
+// thread or promoted session speaking for it.
+func (s *Service) liveSessions(row *store.Paddler) []*session.Session {
+	var out []*session.Session
+	seen := map[string]bool{}
+	if primary := s.livePrimary(row); primary != nil {
+		out, seen[primary.ID] = append(out, primary), true
+	}
+	for _, agent := range s.opts.Sessions.List() {
+		if seen[agent.ID] {
+			continue
+		}
+		if ident := s.opts.Sessions.SessionPaddler(agent.ID); ident != nil && ident.Slug == row.Slug {
+			out, seen[agent.ID] = append(out, agent), true
+		}
+	}
+	return out
 }
 
 func (s *Service) archive(ctx context.Context, row *store.Paddler) error {

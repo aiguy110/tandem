@@ -58,14 +58,14 @@ func (s *Service) collectionOwner(callerID string) (owner string, chain []string
 		owner = s.callerOwner(callerID)
 		chain = s.currentChain(callerID)
 	} else if slug != "" {
-		row, err := s.opts.Store.Paddler(slug)
+		row, err := s.opts.Store.PaddlerByRef(slug)
 		if err != nil {
 			return "", nil, err
 		}
 		if row == nil || row.Status == "archived" {
 			return "", nil, fmt.Errorf("the script's paddler %q is not registered or is archived", slug)
 		}
-		owner = slug
+		owner = row.Slug
 	} else {
 		return "", nil, errors.New("collections are available to a paddler's live sessions and to running scripts whose wake.agentProfile is paddler:<slug>")
 	}
@@ -86,16 +86,19 @@ func (s *Service) collectionTool(op string, req toolRequest) (any, error) {
 func (s *Service) collectionAs(op string, req toolRequest, owner string, chain []string) (any, error) {
 	foreign := false
 	if req.Paddler != "" && req.Paddler != owner {
-		// Any paddler may read another's collections; only the owner writes.
-		if !collectionReadOps[op] {
-			return nil, errors.New("only your own paddler's collections can be changed; paddler is allowed on collection_get, collection_list and collection_query")
-		}
-		row, err := s.opts.Store.Paddler(req.Paddler)
+		row, err := s.opts.Store.PaddlerByRef(req.Paddler)
 		if err != nil {
 			return nil, err
 		}
 		if row == nil {
 			return nil, fmt.Errorf("no paddler %q", req.Paddler)
+		}
+		req.Paddler = row.Slug
+	}
+	if req.Paddler != "" && req.Paddler != owner {
+		// Any paddler may read another's collections; only the owner writes.
+		if !collectionReadOps[op] {
+			return nil, errors.New("only your own paddler's collections can be changed; paddler is allowed on collection_get, collection_list and collection_query")
 		}
 		slog.Info("collection read by another paddler", "reader", owner, "paddler", req.Paddler, "op", op, "collection", req.Collection, "caller", req.SessionID)
 		owner, foreign = req.Paddler, true

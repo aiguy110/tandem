@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,7 +48,8 @@ type Sessions interface {
 
 // Publisher is the daemon-resolved identity of a session or a script run.
 type Publisher struct {
-	Owner string
+	Owner        string
+	FormerOwners []string
 	// Transcript is empty when the publisher has no session transcript.
 	Transcript string
 }
@@ -163,7 +165,7 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 	owner := publisher.Owner
 	title, filename := req.Title, req.Filename
 	if previous != nil {
-		if previous.PaddlerOwner != "" && previous.PaddlerOwner != owner {
+		if previous.PaddlerOwner != "" && previous.PaddlerOwner != owner && !slices.Contains(publisher.FormerOwners, previous.PaddlerOwner) {
 			return Revision{}, ErrNotOwner
 		}
 		owner = previous.PaddlerOwner

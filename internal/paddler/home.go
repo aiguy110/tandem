@@ -19,6 +19,8 @@ import (
 const paddlerFile = "paddler.md"
 const memoryFile = "MEMORY.md"
 
+var errStaleProposalBase = errors.New("paddler.md changed since this revision was proposed; submit a new proposal against the current file")
+
 type home struct{ slug, dir, repo string }
 
 var repoLocks sync.Map // canonical repository path -> *sync.Mutex
@@ -102,16 +104,21 @@ func (h home) checkPath() error {
 
 func (h home) files() (Files, error) {
 	f := Files{Slug: h.slug}
-	if err := h.checkPath(); err != nil {
-		return f, err
-	}
-	manifest, err := os.ReadFile(filepath.Join(h.dir, paddlerFile))
+	manifest, err := h.manifest()
 	if err != nil {
 		return f, err
 	}
-	f.PaddlerMd = string(manifest)
+	f.PaddlerMd = manifest
 	f.MemoryMd, err = h.memory()
 	return f, err
+}
+
+func (h home) manifest() (string, error) {
+	if err := h.checkPath(); err != nil {
+		return "", err
+	}
+	manifest, err := os.ReadFile(filepath.Join(h.dir, paddlerFile))
+	return string(manifest), err
 }
 
 func (h home) memory() (string, error) {
@@ -146,12 +153,14 @@ func (h home) commit(ctx context.Context, action, actor, reason string, paths ..
 	return err
 }
 
-func (h home) write(ctx context.Context, action, actor, reason string, manifest, memory *string) (err error) {
+func (h home) write(ctx context.Context, action, actor, reason string, manifest, memory, base *string) (err error) {
 	if err := h.checkPath(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(h.dir, 0o755); err != nil {
-		return err
+	if base == nil {
+		if err := os.MkdirAll(h.dir, 0o755); err != nil {
+			return err
+		}
 	}
 	paths := make([]string, 0, 2)
 	type original struct {
@@ -192,6 +201,9 @@ func (h home) write(ctx context.Context, action, actor, reason string, manifest,
 		data, readErr := os.ReadFile(path)
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			return readErr
+		}
+		if item.name == paddlerFile && base != nil && (readErr != nil || string(data) != *base) {
+			return errStaleProposalBase
 		}
 		if readErr != nil || string(data) != *item.text {
 			originals = append(originals, original{path: path, data: data, existed: readErr == nil})
@@ -295,6 +307,32 @@ func (h home) revert(ctx context.Context, sha string) error {
 		return err
 	}
 	return h.commit(ctx, "revert "+full[:7], "user", "", rel)
+}
+
+// rename moves the home to the sibling directory named slug and commits the
+// move. It returns the new home.
+func (h home) rename(ctx context.Context, slug string) (home, error) {
+	next := home{slug: slug, dir: filepath.Join(filepath.Dir(h.dir), slug), repo: h.repo}
+	if err := h.checkPath(); err != nil {
+		return home{}, err
+	}
+	if err := next.checkPath(); err != nil {
+		return home{}, err
+	}
+	if _, err := os.Lstat(next.dir); err == nil {
+		return home{}, fmt.Errorf("paddler home %s already exists", next.dir)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return home{}, err
+	}
+	from, to := h.rel(h.dir), next.rel(next.dir)
+	if _, err := git(ctx, h.repo, "mv", "--", from, to); err != nil {
+		return home{}, err
+	}
+	if err := next.commit(ctx, "rename", "user", "renamed from "+h.slug, from, to); err != nil {
+		_, rollbackErr := git(context.WithoutCancel(ctx), h.repo, "mv", "--", to, from)
+		return home{}, errors.Join(err, rollbackErr)
+	}
+	return next, nil
 }
 
 func (h home) delete(ctx context.Context) error {

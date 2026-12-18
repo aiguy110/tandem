@@ -26,6 +26,9 @@ const (
 	EventTimeout       = "timeout"
 	EventRecipientGone = "recipient_gone"
 	EventUndeliverable = "undeliverable"
+	// EventEndpointRenamed tells a peer host that the sender's endpoint was
+	// renamed from SystemInfo.Former to the envelope's From.Agent.
+	EventEndpointRenamed = "endpoint_renamed"
 )
 
 // Limits and defaults.
@@ -126,6 +129,8 @@ func ParseAddress(raw string) (Address, bool) {
 // SystemInfo marks a kind=system envelope (or a decline made by the daemon).
 type SystemInfo struct {
 	Event string `json:"event"`
+	// Former lists the endpoint IDs an endpoint_renamed sender had before.
+	Former []string `json:"former,omitempty"`
 }
 
 // Envelope is the unit of agent messaging.

@@ -612,6 +612,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		Store: db, Sessions: agents, HomeBaseDir: cfg.HomeBaseDir, UserHome: userHome,
 		ProjectRoots: cfg.ProjectRoots, DirScanDepth: cfg.DirScanDepth, Token: token,
 		HostID: messagingService.SelfID, Ref: messagingService.Ref, LinkRevoker: messagingService.RevokePaddlerLinks,
+		EndpointRenamed: messagingService.PaddlerRenamed,
 		OnChange: func() {
 			schedulePaddlerBroadcast()
 			paddlerInbox.Wake()
@@ -1331,7 +1332,7 @@ func artifactPublisher(db *store.Store, agents *registry.Registry, scripts *auto
 		}
 	}
 	if slug != "" {
-		row, err := db.Paddler(slug)
+		row, err := db.PaddlerByRef(slug)
 		if err != nil {
 			return publisher, err
 		}
@@ -1339,6 +1340,13 @@ func artifactPublisher(db *store.Store, agents *registry.Registry, scripts *auto
 			return publisher, errors.New("invalid: publishing paddler is not registered or is archived")
 		}
 		publisher.Owner = artifacts.PaddlerOwner(row.Slug, row.CreatedAt)
+		former, err := db.FormerPaddlerSlugs(row.Slug)
+		if err != nil {
+			return publisher, err
+		}
+		for _, slug := range former {
+			publisher.FormerOwners = append(publisher.FormerOwners, artifacts.PaddlerOwner(slug, row.CreatedAt))
+		}
 	}
 	return publisher, nil
 }

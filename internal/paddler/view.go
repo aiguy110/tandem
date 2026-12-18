@@ -107,6 +107,10 @@ func (s *Service) ListPaddlers() []messaging.PaddlerEndpoint {
 			continue
 		}
 		e := messaging.PaddlerEndpoint{Slug: row.Slug, Name: row.Slug, Status: row.Status}
+		e.FormerSlugs, err = s.opts.Store.FormerPaddlerSlugs(row.Slug)
+		if err != nil {
+			slog.Warn("paddler former slugs lookup failed", "paddler", row.Slug, "error", err)
+		}
 		if m, _, err := s.paddlerMetadata(s.recordedHome(row)); err == nil {
 			e.Name, e.Card = m.Name, m.Card
 		}
