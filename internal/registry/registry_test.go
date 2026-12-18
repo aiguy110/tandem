@@ -855,7 +855,7 @@ func TestRefreshDistributionRepinsWhenTheResolutionMoved(t *testing.T) {
 	oldEntry := filepath.Join(cfg.RuntimeRoot, "agents", "codex", "0.0.31", "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
 	spec := codexSpecPinnedTo(t.TempDir(), "0.0.31", oldEntry)
 
-	from := r.refreshDistribution(context.Background(), "agent-1", &spec, "harness_restart")
+	from := r.refreshDistribution(context.Background(), "agent-1", &spec, "harness_restart", true)
 	if from != "0.0.31" {
 		t.Fatalf("expected a repin away from 0.0.31, got %q", from)
 	}
@@ -872,7 +872,7 @@ func TestRefreshDistributionIsANoopWhenAlreadyCurrent(t *testing.T) {
 	entry := writeCodexDist(t, cfg.RuntimeRoot, "0.0.33", nil)
 	spec := codexSpecPinnedTo(t.TempDir(), "0.0.33", entry)
 
-	if from := r.refreshDistribution(context.Background(), "agent-1", &spec, "harness_restart"); from != "" {
+	if from := r.refreshDistribution(context.Background(), "agent-1", &spec, "harness_restart", true); from != "" {
 		t.Fatalf("expected no repin, got %q", from)
 	}
 	if got := spec.ResolvedLaunch.ACP.Args[0]; got != entry {
@@ -886,7 +886,7 @@ func TestRefreshDistributionLeavesUnmanagedAndMalformedSpecsAlone(t *testing.T) 
 	custom := existing(t.TempDir())
 	custom.Agent = "some-custom-agent"
 	custom.ResolvedLaunch = &agentadapter.ResolvedLaunch{ACP: &agentadapter.Launch{Cmd: "custom", Args: []string{"serve"}}}
-	if from := r.refreshDistribution(context.Background(), "agent-1", &custom, "harness_restart"); from != "" {
+	if from := r.refreshDistribution(context.Background(), "agent-1", &custom, "harness_restart", true); from != "" {
 		t.Fatalf("unmanaged agent was repinned: %q", from)
 	}
 	if custom.ResolvedLaunch.ACP.Args[0] != "serve" {
@@ -895,7 +895,7 @@ func TestRefreshDistributionLeavesUnmanagedAndMalformedSpecsAlone(t *testing.T) 
 	// A spec with nothing to rewrite must not panic.
 	bare := existing(t.TempDir())
 	bare.Agent = "codex"
-	if from := r.refreshDistribution(context.Background(), "agent-1", &bare, "harness_restart"); from != "" {
+	if from := r.refreshDistribution(context.Background(), "agent-1", &bare, "harness_restart", true); from != "" {
 		t.Fatalf("bare spec was repinned: %q", from)
 	}
 }

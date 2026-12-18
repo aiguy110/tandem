@@ -1277,7 +1277,9 @@ func (r *Registry) spawn(ctx context.Context, spec agentadapter.Spec, nameSource
 // currently selected in the managed-adapter lockfile. This includes ephemeral
 // spawn-option probes: querying a legacy shared node_modules tree can otherwise
 // show a stale model/mode list even though the subsequent session launches on
-// the adapter installed by the updater.
+// the adapter installed by the updater. A re-pinned fork that is not built yet
+// does not hold the spawn: it starts on the installed build while the new one
+// builds in the background (runtimeinstall.ResolveManaged).
 func (r *Registry) resolveManagedDistribution(ctx context.Context, spec *agentadapter.Spec) error {
 	if spec.Adapter != "acp" || spec.ResolvedLaunch == nil || spec.ResolvedLaunch.Distribution != nil {
 		return nil
@@ -1285,7 +1287,7 @@ func (r *Registry) resolveManagedDistribution(ctx context.Context, spec *agentad
 	if spec.ResolvedLaunch.ACP == nil || !runtimeinstall.ManagedLaunch(spec.Agent, spec.ResolvedLaunch.ACP.Args) {
 		return nil
 	}
-	distribution, err := runtimeinstall.EnsureManaged(ctx, r.config, spec.Agent, os.Stderr)
+	distribution, err := runtimeinstall.ResolveManaged(ctx, r.config, spec.Agent, os.Stderr)
 	if err != nil {
 		return err
 	}
@@ -1508,7 +1510,7 @@ func (r *Registry) waker(id string) session.Waker {
 		pinned, repinnedFrom := spec, ""
 		if r.takeRepinOnWake(id) {
 			next := cloneSpec(spec)
-			if repinnedFrom = r.refreshDistribution(ctx, id, &next, "wake_after_restore"); repinnedFrom != "" {
+			if repinnedFrom = r.refreshDistribution(ctx, id, &next, "wake_after_restore", false); repinnedFrom != "" {
 				spec = next
 			}
 		}
@@ -2889,7 +2891,7 @@ func (r *Registry) RestartHarness(ctx context.Context, id string) error {
 		if resume == "" {
 			resume = s.ExternalSessionID()
 		}
-		repinnedFrom = r.refreshDistribution(ctx, id, &spec, "harness_restart")
+		repinnedFrom = r.refreshDistribution(ctx, id, &spec, "harness_restart", true)
 	} else if spec.ResolvedLaunch != nil && spec.ResolvedLaunch.Terminal != nil {
 		// StartArgs may contain an old expansion. Rebuild them for this process;
 		// prefer the resume command when the agent exposes one.
@@ -2944,6 +2946,11 @@ func (r *Registry) recordRepin(id string, rec *store.Session, spec agentadapter.
 // refreshDistribution re-resolves a managed ACP distribution before a harness
 // process starts, updating spec in place and returning the version it moved
 // away from (empty when nothing changed). trigger names the occasion in logs.
+// wait makes it wait for a current build that is not installed yet; without it
+// the session moves to the newest installed build while the current one builds
+// in the background. Only an explicit harness restart waits: the operator asked
+// to move onto the current build, whereas a wake is a prompt nobody expects to
+// sit behind a fork build.
 //
 // A session's distribution is pinned into its spec so the code running
 // underneath it never changes behind its back. It moves only at a harness
@@ -2957,7 +2964,7 @@ func (r *Registry) recordRepin(id string, rec *store.Session, spec agentadapter.
 // Provisioning failures are not fatal. Starting on the distribution the session
 // already had is far better than refusing to start because npm or the network
 // is unavailable.
-func (r *Registry) refreshDistribution(ctx context.Context, id string, spec *agentadapter.Spec, trigger string) string {
+func (r *Registry) refreshDistribution(ctx context.Context, id string, spec *agentadapter.Spec, trigger string, wait bool) string {
 	if spec.ResolvedLaunch == nil || spec.ResolvedLaunch.ACP == nil || len(spec.ResolvedLaunch.ACP.Args) == 0 {
 		return ""
 	}
@@ -2967,7 +2974,11 @@ func (r *Registry) refreshDistribution(ctx context.Context, id string, spec *age
 		return ""
 	}
 	current := spec.ResolvedLaunch.Distribution
-	next, err := runtimeinstall.EnsureManaged(ctx, r.config, spec.Agent, os.Stderr)
+	resolve := runtimeinstall.ResolveManaged
+	if wait {
+		resolve = runtimeinstall.EnsureManaged
+	}
+	next, err := resolve(ctx, r.config, spec.Agent, os.Stderr)
 	if err != nil {
 		slog.Warn("could not re-resolve ACP distribution; keeping the pinned one",
 			"session", id, "agent", spec.Agent, "trigger", trigger, "pinned_version", distributionVersion(current), "error", err)

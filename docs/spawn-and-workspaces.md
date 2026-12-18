@@ -347,6 +347,14 @@ harness starts at a turn boundary:
   blocked on an approval) keeps its pinned build. If the current build fails to
   start the session, it falls back to the pinned one.
 
+A re-pinned fork is built from source, which takes minutes. Spawns, spawn-option
+probes, and the post-restart wake above do not wait for it: while the current
+build is missing they start on the build the lockfile still names and begin
+building the current one in the background (one build per agent at a time), so
+a later spawn gets it. Only a host with no installed build of the agent waits,
+and **Restart harness** always waits, since it is the explicit request to move
+onto the current build.
+
 An open session whose pinned build differs from the current one shows an "old
 build" badge in its header (clicking it restarts the harness onto the current
 build); the rail does not flag it. Its details panel shows both versions and the
