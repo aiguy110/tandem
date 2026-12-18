@@ -250,7 +250,8 @@ reciprocal links.
   ask is armed for its actual delivery turn, not while it is waiting in the inbox.
   When the recipient's turn ends with an obligation still open, it enqueues one
   `reply_reminder` prompt suggesting a status update with `progress: true` (which keeps
-  the ask open) or an answer (which closes it). Nothing more happens if
+  the ask open) or an answer (which closes it). A progress update already sent counts
+  as acknowledgement, so no reminder follows it. Nothing more happens if
   that turn also ends unanswered: the obligation stays open so the agent can
   still answer, and lapses silently after 24 hours (`MaxAskTimeoutSec`). Inbox
   waiting does not extend the asker's deadline. An ask may still be shown after

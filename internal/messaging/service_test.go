@@ -1204,6 +1204,13 @@ func TestProgressUpdateKeepsAskOpen(t *testing.T) {
 	if _, asks := h.svc.SummaryState("bob"); asks != 1 {
 		t.Fatalf("bob openAsks after progress = %d", asks)
 	}
+	// The progress update acknowledged the ask: ending the turn sends no reminder.
+	bobAd.release()
+	time.Sleep(50 * time.Millisecond)
+	h.svc.Wait()
+	if got := bobAd.promptTexts(); len(got) != 1 {
+		t.Fatalf("no reminder may follow a progress update, prompts=%q", got)
+	}
 
 	if _, err := h.svc.SendMessage(ctx, "bob", "@alice", "done: 42", "", false, false, 0); err != nil {
 		t.Fatal(err)

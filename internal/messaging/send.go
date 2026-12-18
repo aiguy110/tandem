@@ -285,6 +285,11 @@ func (s *Service) answer(ctx context.Context, sessionID, requestID, kind, body s
 		return SendResult{}, err
 	}
 	if progress {
+		// The agent has acknowledged the ask, which is what the reminder
+		// asks for; it would otherwise still fire when this turn ends.
+		if err := s.st.RemindAgentMsgObligation(requestID, ""); err != nil {
+			slog.Error("agent obligation acknowledgement record failed", "request_id", requestID, "error", err)
+		}
 		slog.Info("agent progress update sent; request stays open", "session_id", sess.ID, "request_id", requestID)
 	} else {
 		s.closeObligation(requestID)
