@@ -1,8 +1,9 @@
 # Channels: reaching Tandem from outside
 
-**Status: planning (2026-12-13).** Nothing here is built. This collects what is known
-about letting the user talk to Tandem (in practice, to the broker paddler) from a phone,
-by voice or chat, and what Tandem needs to support it. The design principles are in
+**Status: planning (2026-12-13; Telegram design settled 2026-12-18).** Apart from the
+user endpoint, nothing here is built. This collects what is known about letting the user
+talk to Tandem (in practice, to the broker paddler) from a phone, by voice or chat, and
+what Tandem needs to support it. The design principles are in
 [`orchestration.md`](orchestration.md#channels-and-voice-later).
 
 ## Order
@@ -12,7 +13,7 @@ by voice or chat, and what Tandem needs to support it. The design principles are
    agents' messages to the user as notification cards; it has no conversation view yet.
 2. A Gemini spike: a small server on outpost with single-user OAuth, a `send` tool, and a
    read-only `check_replies` tool, used to answer the open questions below.
-3. Telegram.
+3. Telegram: design settled below; not built.
 
 The Tandem web UI already works on the user's phone, so a channel is not needed just to
 reach Tandem from a phone. Channels add what the UI cannot: hands-free voice (Gemini),
@@ -117,19 +118,160 @@ does not document how Gemini scopes it. So do not key threads on it. Instead:
 
 ## Telegram
 
-A Telegram bot is a full two-way chat: text, voice notes, inline buttons (for example,
-approve or deny), and replies attached to a specific earlier message, which map naturally
-onto threads. The bot can push replies as soon as they arrive. It runs as a small adapter
-holding the bot token, polling or taking webhooks, and sending to the broker through the
-same narrow credential. Pairing is by Telegram user ID.
+A Telegram bot is a full two-way chat: text, inline buttons, topics, and push
+notifications. What it adds, given that the web UI already runs on the user's phone:
+push when a reply, attention request, or approval is waiting, and a way in for people who
+do not use the Tandem UI (the owner's wife, Tien).
 
-What Telegram adds for this user, given that the web UI already runs on their phone:
+### Decisions (2026-12-18)
 
-- **Push notifications** when a reply or a decision is waiting.
-- **Other people (aspiration).** Sharing a channel with someone who does not use the
-  Tandem UI, for example the user's wife, so she can ask the broker or a paddler for
-  something and get the answer back. This needs per-person pairing, an endpoint per
-  person, and limits on which paddlers each person can reach; none of it is designed yet.
+- **One bot per paddler.** The user creates each bot in BotFather. Its token is a Tandem
+  secret referenced from that paddler's settings. Each paddler then has its own chat,
+  name, and avatar, and the bot a message arrives on fixes which paddler gets it: the
+  model never picks the destination.
+- **Runs inside the daemon.** One goroutine per bot long-polls `getUpdates`, so the host
+  needs no public URL or webhook. The bot acts through the same narrow channel
+  permissions as an outside bridge: it can message only its paddler, and read only
+  messages addressed to people it serves.
+- **Channels target paddlers only.** `tandem channel add` takes `--to PADDLER`; a session
+  is not a channel target, because it can close.
+
+### Threads are topics
+
+Telegram chats can be split into topics: in a private chat with a bot since Bot API 9.3
+(December 2025; bots create them since 9.4), and in forum groups since 2022. Each Tandem
+thread gets its own topic, named with the thread's title, and anything written in a topic
+goes to that thread. The user never has to use reply-to to stay in a conversation. A
+paddler starting a new conversation (an attention request, a finished task) opens a new
+topic, so the chat list mirrors the paddler's threads, and a `per-thread` paddler runs one
+session per topic.
+
+Private-chat topics are new. They failed for about 20 hours on 2026-11-09/10
+(`BOT_TOPIC_WRONG_HOME`, [tdlib/telegram-bot-api#944](https://github.com/tdlib/telegram-bot-api/issues/944)),
+and topics created during the outage never recovered. So the bot reads
+`has_topics_enabled` from `getMe`, takes `message_thread_id` only from messages with
+`is_topic_message`, and falls back to the main chat when creating or sending to a topic
+fails, logging the topic ID and Telegram's error. The Bot API has no call that lists a
+chat's topics, so Tandem stores each topic ID next to its thread.
+
+If topics prove insufficient in use, the alternatives, in order of preference:
+
+1. **A decision model picks the thread.** Decision models (TypeSafe's
+   [Jev](https://docs.typesafe.ai/introduction), September 2026, proprietary; Base Labs'
+   open-weight [elephant-1](https://huggingface.co/baselabs/elephant-1) 9B and mammoth-1
+   27B, October 2026, which score higher on the Jev Decision Index) answer typed
+   questions about a state in one forward pass, with calibrated probabilities and a
+   trained "I don't know" option. Routing is a `choice` question over the open threads
+   plus "new thread", with the recent messages as state. Calibration is what makes it
+   safe: route only when the top probability clears a threshold, and otherwise ask the
+   user which thread they mean. elephant-1 in bf16 needs about 18 GB, more than bifrost's
+   RTX 3080, so it would run hosted (Baseten, OpenRouter) or quantized; neither is tested.
+2. **A conversation window in the main chat.** A message continues the current thread if
+   the last exchange was within N minutes, `/new` starts a thread, and a reply-to pins a
+   message to the replied message's thread. Messages from a thread other than the
+   current one carry a label, and only the user's own writing moves the current thread.
+
+### What the bot sends
+
+- Messages from the paddler to the people the bot serves, in the thread's topic.
+- `request_attention` cards: title and body. A card's questions become inline buttons
+  where they are a choice, and otherwise are answered by writing in the topic.
+- Approvals for the paddler's sessions on this host, as **Approve** / **Deny** buttons in
+  the thread's topic. Only the owner can approve:
+  - A button press reaches the bot with the presser's Telegram user ID, which Telegram
+    sets and the sender cannot fake. Tandem checks that ID against the owner's linked
+    account, not the chat the press came from.
+  - Anyone else who presses (for example in a group) gets a popup ("only the owner can
+    approve") through `answerCallbackQuery`, and nothing happens.
+  - Each button carries a one-use, expiring code, so an old button cannot approve a new
+    request.
+  - A paddler can opt out of Telegram approvals.
+
+  The remaining risk is a compromised Telegram account, which could approve. Approving
+  sessions on another host needs that host to accept the owner (see
+  [Hosts and people](#hosts-and-people)).
+
+### People
+
+A **person** is a human Tandem knows about, with the address `@user:<host>/<handle>`.
+The owner is `owner`; the first other person is Tien (`tien`). Each person has a list of
+paddlers they may reach, and at most one linked Telegram account per bot.
+
+- **Pairing by invite link.** Tandem mints invite links from the CLI and the UI:
+  - A person invite, `t.me/<bot>?start=<code>`, tapped once in a private chat, links that
+    Telegram account (by its numeric user ID, which never changes) to the person. Codes
+    work once and expire.
+  - A group invite, `t.me/<bot>?startgroup=<code>`, opens Telegram's "add this bot to a
+    group" screen and marks that group as authorized by the owner.
+- **Strangers are ignored.** Messages from unlinked Telegram accounts go nowhere. The first
+  one per bot raises a card so the owner knows the bot was found. A bot added to a group
+  without a valid group code leaves it and raises a card.
+- **Framing.** A message from a person other than the owner reaches the paddler as coming
+  from someone the owner granted access to it. The paddler treats their requests as
+  legitimate and acts on them within its normal permissions, pushing back only on a
+  clearly harmful request. This replaces the "untrusted person" wording for granted
+  people. People without a grant never get through, so they need no such framing.
+- **Visibility.** The owner can read every person's conversations in Tandem.
+- Which paddlers a person may reach is the owner's choice per paddler; nothing is shared
+  or separated by default.
+
+### Group chats
+
+A bot can serve a group, for example the owner, Tien, and the bot. Every group message
+carries its sender's Telegram user ID, so Tandem knows who said what.
+
+- The group should be a forum (topics on), with the bot as an admin allowed to manage
+  topics. Admin also lets the bot see ordinary messages; otherwise a bot in a group sees
+  only commands, mentions, and replies to itself.
+- Only members linked to a person are heard. Adding someone to the group grants them
+  nothing.
+- Approve/Deny buttons appear in the thread's topic, under the owner-only check above.
+- Several paddler bots can share a group. A topic belongs to the bot that opened it, so
+  messages there go only to that paddler. In the main chat, a message goes to the bot it
+  @mentions or replies to, otherwise to the group's default paddler if one is set, and is
+  otherwise ignored.
+- A thread's replies go to the chat and topic it started in. Messages for the owner alone
+  (an attention card from a session outside any group) go to the owner's private chat with
+  that paddler's bot.
+
+### Hosts and people
+
+A person reaching a paddler on another host must be a deliberate grant by that host, not
+an unbuilt feature. Two paths need closing.
+
+**Direct sends.** A channel's paddlers must be on its own host. Reaching a paddler on
+another host would need the other host to accept the person.
+
+**Indirect sends through agents.** Tien asks broker something; broker has a link to a
+paddler on the work laptop and passes the request on. To catch this, every thread records
+the people it acts for:
+
+- A thread acts for everyone who has written in it. A thread both the owner and Tien wrote
+  in acts for both.
+- Every message sent from a session working on a thread carries the thread's people, and
+  a thread that message starts inherits them.
+- The receiving host rejects a message carrying anyone it has not authorized, and the
+  sending agent gets the reason. Being in a thread with an authorized person grants
+  nothing: a thread Tien wrote in cannot reach the laptop even though the owner is in it.
+- A host accepts another host's `owner` automatically when its federation policy gives
+  that host `operate` or higher, since that owner could prompt the sessions directly
+  anyway. Everyone else is listed explicitly in the receiving host's `config.yml`; the
+  default is nobody. One host's owner is not assumed to be the same person as another
+  host's owner.
+- Messages started by agents alone (timers, triggers, schedules) carry no people and
+  behave as before.
+- Local paddlers further down a chain see whom the request came from.
+
+The tracking follows sessions and threads, not a model's memory: something Tien asks
+today could resurface through a paddler's memory in an unrelated session later.
+`per-thread` paddlers keep that boundary cleanest.
+
+### Follow-ups
+
+- **Voice notes.** Transcribe Telegram voice messages to text (a turnstile job on
+  bifrost's GPU, or CPU) before they reach the paddler.
+- **Thread routing without topics**, if topics prove insufficient (see
+  [Threads are topics](#threads-are-topics)).
 
 ## ntfy
 
