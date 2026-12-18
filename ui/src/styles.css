@@ -1596,6 +1596,12 @@ body.dock-resizing .app { transition: none; }
 .trigger-summary { color: var(--text); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .trigger-reason { color: var(--text-dim); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .trigger-reason span { color: var(--text-faint); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .04em; margin-right: 4px; }
+.trigger-replaces { display: flex; flex-direction: column; gap: 6px; }
+.trigger-diff { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); table-layout: fixed; }
+.trigger-diff th, .trigger-diff td { padding: 4px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.trigger-diff thead th { color: var(--text-faint); font-size: var(--fs-xs); font-weight: normal; text-transform: uppercase; letter-spacing: .04em; }
+.trigger-diff tbody th { width: 7em; color: var(--text-dim); font-weight: normal; }
+.trigger-diff code { white-space: pre-wrap; }
 .paddler-commit .paddler-confirm { margin-top: 6px; }
 .mcp-state-error { border: 0; background: var(--err-soft); color: var(--err); }
 .mcp-row.mcp-needs_auth { border-left: 2px solid var(--warn); }

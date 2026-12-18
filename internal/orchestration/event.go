@@ -52,7 +52,7 @@ var kindFields = map[string][]string{
 	KindScriptReported:          {"repo", "script", "outcome", "wake"},
 	KindTimerFired:              {"paddler", "timerId"},
 	KindCollectionChanged:       {"paddler", "collection", "docId", "op"},
-	KindProposalDecided:         {"proposal", "proposalId", "name", "outcome", "proposerSession", "proposerPaddler"},
+	KindProposalDecided:         {"proposal", "proposalId", "name", "outcome", "proposerSession", "proposerPaddler", "replaces"},
 	KindRateLimited:             {"sessionId", "sessionName", "repo", "paddler", "harness", "resetAt", "autoContinue"},
 	KindAttentionRaised:         {"kind", "subject", "itemId", "sourceRef", "blocking"},
 	KindAttentionResolved:       {"kind", "subject", "itemId", "sourceRef", "blocking", "resolution"},

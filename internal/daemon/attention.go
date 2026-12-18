@@ -275,8 +275,12 @@ func (a *attentionProducers) triggerProposal(p store.OrchTrigger) {
 	if name == "" {
 		name = p.Owner
 	}
+	kind := "Trigger proposal"
+	if p.Replaces != "" {
+		kind = "Trigger change"
+	}
 	a.raise(attention.Item{ID: "trigger_proposal:" + p.ID, Kind: "trigger_proposal", Subject: subject,
-		SourceRef: p.ID, RaisedAt: p.CreatedAt, Title: "Trigger proposal: " + p.Name + " from " + name,
+		SourceRef: p.ID, RaisedAt: p.CreatedAt, Title: kind + ": " + p.Name + " from " + name,
 		Message: p.Reason, Severity: "attention", Blocking: true})
 }
 

@@ -55,3 +55,23 @@ it('reviews a proposed trigger from its card, rejects invalid JSON, and approves
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();
 });
+
+it('shows what a replacement changes and warns when the replaced trigger is gone', () => {
+  vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+  const current: TriggerView = { ...proposal, id: 'trig-old', status: 'paused', action: { type: 'wake_paddler', slug: 'reviewer', prompt: 'old' } };
+  const change: TriggerView = { ...proposal, id: 'trig-2', replaces: current.id, maxPerHour: 2, action: { type: 'wake_paddler', slug: 'reviewer', prompt: 'new' } };
+  __testApplyServerMsg({ t: 'orchestration', triggers: [current, change], timers: [], intents: [] });
+  useStore.setState({ triggerProposalId: change.id });
+  render(<TriggerProposalModal />);
+
+  expect(screen.getByText('Trigger change: Review finished work from Planner')).toBeTruthy();
+  expect(screen.getByText('trig-old')).toBeTruthy();
+  const rows = screen.getAllByRole('row').slice(1).map((row) => row.textContent);
+  expect(rows).toEqual([
+    'action{"type":"wake_paddler","slug":"reviewer","prompt":"old"}{"type":"wake_paddler","slug":"reviewer","prompt":"new"}',
+    'maxPerHour62',
+  ]);
+
+  act(() => __testApplyServerMsg({ t: 'orchestration', triggers: [change], timers: [], intents: [] }));
+  expect(screen.getByText(/which no longer exists, so approving will fail/)).toBeTruthy();
+});

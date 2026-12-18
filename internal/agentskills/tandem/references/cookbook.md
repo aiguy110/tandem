@@ -139,7 +139,8 @@ writing back to Jira.
 - Growth: 10000 documents per paddler. Delete `done` items older than 30 days
   in the sweep.
 - Human approval: none for the collection. A poller script needs
-  `scripts_preapprove`; an added trigger needs `triggers_propose`.
+  `scripts_preapprove`; an added trigger needs `triggers_propose`, and a changed
+  one needs `triggers_propose` with `replaces`.
 
 ---
 
