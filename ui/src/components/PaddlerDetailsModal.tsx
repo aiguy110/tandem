@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
 import type { PaddlerAction, PaddlerDetails } from '../wire';
@@ -87,13 +87,14 @@ export function PaddlerDetailsModal() {
   const scriptGroups = scriptsByHost(automationByHost, (job, jobHost) => jobWakesPaddler(job, jobHost, paddler.slug, paddlerHost, paddlerNode))
     .filter((group) => group.jobs.length > 0);
   const scriptCount = scriptGroups.reduce((sum, group) => sum + group.jobs.length, 0);
+  const links = paddler.links ?? [];
 
   return <Shell
     title={<>{paddler.name} <span className={`paddler-status paddler-status-${paddler.status}`}>{paddler.status}</span></>}
     sub={<><code>{paddler.ref}</code> · {hostLabel(hosts, hostId)}</>}
     onClose={close}
   >
-    <div className="paddler-details">
+    <div key={`${hostId}/${slug}`} className="paddler-details">
       {paddler.card && <p className="paddler-details-card">{paddler.card}</p>}
       {paddler.error && <div className="paddlers-error">{paddler.error}</div>}
       <div className="paddler-details-acts">
@@ -115,11 +116,9 @@ export function PaddlerDetailsModal() {
         {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
 
-      <section aria-label="Sessions">
-        <h3>Sessions <span className="count">{paddler.sessionIds.length}</span></h3>
-        {paddler.sessionIds.length === 0 && <div className="paddlers-empty">No live session.</div>}
-        <ul className="paddler-details-list">
-          {paddler.sessionIds.map((id) => {
+      <DetailSection title="Sessions" count={paddler.sessionIds.length}>
+        {(limit) => paddler.sessionIds.length === 0 ? <div className="paddlers-empty">No live session.</div> : <ul className="paddler-details-list">
+          {firstItems(paddler.sessionIds, limit).map((id) => {
             const session = railSession(sessions, hostId, id);
             return <li key={id}>
               {session
@@ -128,13 +127,12 @@ export function PaddlerDetailsModal() {
               {id === paddler.primarySessionId && <span className="paddler-tag">primary</span>}
             </li>;
           })}
-        </ul>
-      </section>
+        </ul>}
+      </DetailSection>
 
-      {threads.length > 0 && <section aria-label="Threads">
-        <h3>Threads <span className="count">{threads.length}</span></h3>
-        <ul className="paddler-details-list">
-          {threads.map((thread) => {
+      {threads.length > 0 && <DetailSection title="Threads" count={threads.length}>
+        {(limit) => <ul className="paddler-details-list">
+          {firstItems(threads, limit).map((thread) => {
             const session = thread.live ? railSession(sessions, hostId, thread.sessionId) : undefined;
             return <li key={thread.thread}>
               <code title={thread.thread}>{thread.thread}</code>
@@ -144,50 +142,84 @@ export function PaddlerDetailsModal() {
               <span className="paddler-faint">{relativeTime(thread.lastActiveAt)}</span>
             </li>;
           })}
-        </ul>
-      </section>}
-
-      <section aria-label="Inbox">
-        <h3>Inbox
-          {!!paddler.inboxPending && <span className="count">{paddler.inboxPending} queued</span>}
-          {!!paddler.inboxFailed && <span className="count paddler-over">{paddler.inboxFailed} failed</span>}
-        </h3>
-        {loadError && <div className="paddlers-error">{loadError}</div>}
-        {!details && !loadError && <div className="paddlers-empty">Loading…</div>}
-        {details && inbox.length === 0 && <div className="paddlers-empty">Nothing received recently.</div>}
-        <ul className="paddler-details-list paddler-inbox">
-          {inbox.map((item) => <li key={item.id}>
-            <span className={`paddler-inbox-state paddler-inbox-${item.state}`}>{item.claimed ? 'delivering' : item.state}</span>
-            <span className="paddler-inbox-summary" title={`${item.kind} · ${item.lane}`}>{item.summary}</span>
-            <span className="paddler-faint">
-              {relativeTime(item.createdAt)}
-              {(item.attempts ?? 0) > 1 && ` · ${item.attempts} attempts`}
-              {item.retryAt && ` · retry ${relativeTime(item.retryAt)}`}
-            </span>
-          </li>)}
-        </ul>
-      </section>
-
-      <section aria-label="Scheduled scripts">
-        <h3>Scheduled scripts <span className="count">{scriptCount}</span></h3>
-        {scriptCount === 0 && <div className="paddlers-empty">No registered script wakes this paddler.</div>}
-        {scriptGroups.map((group) => <div key={group.hostId} className="rows automation-rows">
-          {group.hostId !== paddlerHost && <div className="orch-group">On {hostLabel(hosts, group.hostId)}</div>}
-          <ScriptJobRows hostId={group.hostId} jobs={group.jobs} />
-        </div>)}
-      </section>
-
-      <section aria-label="Links">
-        <h3>Links <span className="count">{paddler.linkCount}</span></h3>
-        {!paddler.links?.length && <div className="paddlers-empty">{paddler.linkCount ? 'Link peers are not listed by this host.' : 'No messaging links.'}</div>}
-        {!!paddler.links?.length && <ul className="paddler-details-list" aria-label={`Messaging links for ${paddler.name}`}>
-          {paddler.links.map(({ peer, outgoing, paused }) => <li key={`${peer.host}/${peer.agent}/${!!outgoing}`}>
-            {outgoing ? 'Can message' : 'Can receive from'} {addressLabel(peer)} ({addressHostLabel(hosts, peer)}){paused && ' · paused'}
-          </li>)}
         </ul>}
-      </section>
+      </DetailSection>}
+
+      <DetailSection title="Inbox" count={inbox.length} badges={<>
+        {!!paddler.inboxPending && <span className="count">{paddler.inboxPending} queued</span>}
+        {!!paddler.inboxFailed && <span className="count paddler-over">{paddler.inboxFailed} failed</span>}
+      </>}>
+        {(limit) => <>
+          {loadError && <div className="paddlers-error">{loadError}</div>}
+          {!details && !loadError && <div className="paddlers-empty">Loading…</div>}
+          {details && inbox.length === 0 && <div className="paddlers-empty">Nothing received recently.</div>}
+          {inbox.length > 0 && <ul className="paddler-details-list paddler-inbox">
+            {firstItems(inbox, limit).map((item) => <li key={item.id}>
+              <span className={`paddler-inbox-state paddler-inbox-${item.state}`}>{item.claimed ? 'delivering' : item.state}</span>
+              <span className="paddler-inbox-summary" title={`${item.kind} · ${item.lane}`}>{item.summary}</span>
+              <span className="paddler-faint">
+                {relativeTime(item.createdAt)}
+                {(item.attempts ?? 0) > 1 && ` · ${item.attempts} attempts`}
+                {item.retryAt && ` · retry ${relativeTime(item.retryAt)}`}
+              </span>
+            </li>)}
+          </ul>}
+        </>}
+      </DetailSection>
+
+      <DetailSection title="Scheduled scripts" count={scriptCount}>
+        {(limit) => {
+          if (scriptCount === 0) return <div className="paddlers-empty">No registered script wakes this paddler.</div>;
+          const groups = [];
+          let remaining = limit;
+          for (const { hostId: jobHost, jobs } of scriptGroups) {
+            if (remaining <= 0) break;
+            groups.push(<div key={jobHost} className="rows automation-rows">
+              {jobHost !== paddlerHost && <div className="orch-group">On {hostLabel(hosts, jobHost)}</div>}
+              <ScriptJobRows hostId={jobHost} jobs={firstItems(jobs, remaining)} />
+            </div>);
+            remaining -= jobs.length;
+          }
+          return groups;
+        }}
+      </DetailSection>
+
+      <DetailSection title="Links" count={links.length} badges={<span className="count">{paddler.linkCount}</span>}>
+        {(limit) => links.length === 0 ? <div className="paddlers-empty">{paddler.linkCount ? 'Link peers are not listed by this host.' : 'No messaging links.'}</div>
+          : <ul className="paddler-details-list" aria-label={`Messaging links for ${paddler.name}`}>
+            {firstItems(links, limit).map(({ peer, outgoing, paused }) => <li key={`${peer.host}/${peer.agent}/${!!outgoing}`}>
+              {outgoing ? 'Can message' : 'Can receive from'} {addressLabel(peer)} ({addressHostLabel(hosts, peer)}){paused && ' · paused'}
+            </li>)}
+          </ul>}
+      </DetailSection>
     </div>
   </Shell>;
+}
+
+const PREVIEW_SIZE = 5;
+
+function firstItems<T>(items: T[], limit: number): T[] {
+  return items.length > limit ? items.slice(0, limit) : items;
+}
+
+function DetailSection({ title, count, badges = <span className="count">{count}</span>, children }: {
+  title: string;
+  count: number;
+  badges?: ReactNode;
+  children: (limit: number) => ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  return <section aria-label={title}>
+    <div className="paddler-details-heading">
+      <h3>{title} {badges}</h3>
+      {count > PREVIEW_SIZE && <button type="button" className="orch-link"
+        aria-controls={id} aria-expanded={expanded} onClick={() => setExpanded((all) => !all)}>
+        {expanded ? 'Show less' : `Show ${count - PREVIEW_SIZE} more`}
+      </button>}
+    </div>
+    <div id={id}>{children(expanded ? count : PREVIEW_SIZE)}</div>
+  </section>;
 }
 
 function Shell({ title, sub, onClose, children }: { title: ReactNode; sub: ReactNode; onClose: () => void; children: ReactNode }) {

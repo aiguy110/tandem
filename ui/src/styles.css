@@ -1568,6 +1568,7 @@ body.dock-resizing .app { transition: none; }
 .paddler-details-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); }
 .paddler-details-list li { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .paddler-details-list code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.paddler-details-heading { display: flex; align-items: baseline; gap: 10px; font-size: var(--fs-sm); }
 .paddler-tag { padding: 0 5px; border-radius: 999px; background: var(--surface-3); color: var(--text-dim); font-size: var(--fs-xs); }
 .paddler-inbox-summary { flex: 1 1 auto; min-width: 0; }
 .paddler-inbox li > .paddler-faint { flex: none; white-space: nowrap; }

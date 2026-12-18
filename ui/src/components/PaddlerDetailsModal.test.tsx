@@ -86,6 +86,60 @@ it('opens a remote paddler\'s details from its rail row and focuses its sessions
   expect(useStore.getState().modal).toBe('none');
 });
 
+it('previews five items per section and expands only the selected section', async () => {
+  const ids = ['1', '2', '3', '4', '5', '6', '7'];
+  const at = paddler.createdAt;
+  const target = { hostId: owner, slug: paddler.slug };
+  const job = (id: string, wake: string): AutomationJob => ({
+    id, repositoryId: '/repo/.git', scriptPath: `${id}.ts`, name: `script-${id}`, cron: '*/30 * * * *', timezone: '',
+    browserSnapshotId: '', defaultAgentProfile: wake, wakePrompt: '', wakeSuppression: 'while_open', concurrency: 'skip',
+    manifestHash: '', enabled: true, createdAt: 0, updatedAt: 0,
+  });
+  const hostAutomation = { runs: [], loading: false, error: null };
+  useStore.setState({
+    refreshAutomation: async () => undefined,
+    getPaddlerDetails: async () => ({
+      threads: ids.map((id) => ({ thread: `thread-${id}`, sessionId: id, createdAt: at, lastActiveAt: at })),
+      inbox: ids.map((id) => ({ id, kind: 'quick_send', state: 'done', lane: 'default', summary: `message-${id}`, createdAt: at })),
+    }),
+    automationByHost: {
+      [LOCAL_HOST_ID]: { ...hostAutomation, jobs: ids.slice(0, 3).map((id) => job(id, `paddler:${owner}/${paddler.slug}`)) },
+      [owner]: { ...hostAutomation, jobs: ids.slice(3).map((id) => job(id, `paddler:${paddler.slug}`)) },
+    },
+  });
+  __testApplyServerMsg({ t: 'paddlers', hostId: owner, available: [], proposals: [], paddlers: [{
+    ...paddler, sessionIds: ids.slice(0, 5).map((id) => `session-${id}`), linkCount: ids.length,
+    links: ids.map((id) => ({ peer: { host: owner, agent: `peer-${id}` } })),
+  }] });
+  useStore.getState().openPaddlerModal('paddler-details', target);
+  render(<PaddlerDetailsModal />);
+
+  const section = (name: string) => within(screen.getByRole('region', { name }));
+  await screen.findByRole('region', { name: 'Threads' });
+  expect(section('Sessions').getAllByRole('listitem')).toHaveLength(5);
+  expect(section('Sessions').queryByRole('button', { name: /Show/ })).toBeNull();
+
+  for (const name of ['Threads', 'Inbox', 'Links']) {
+    expect(section(name).getAllByRole('listitem')).toHaveLength(5);
+  }
+  const scripts = section('Scheduled scripts');
+  expect(scripts.getAllByRole('button', { name: 'Run now' })).toHaveLength(5);
+  expect(scripts.getByText('script-5')).toBeTruthy();
+  expect(scripts.queryByText('script-6')).toBeNull();
+  fireEvent.click(scripts.getByRole('button', { name: 'Show 2 more' }));
+  expect(scripts.getAllByRole('button', { name: 'Run now' })).toHaveLength(7);
+  expect(scripts.getByText('script-7')).toBeTruthy();
+
+  const threads = section('Threads');
+  fireEvent.click(threads.getByRole('button', { name: 'Show 2 more' }));
+  expect(threads.getByText('thread-7')).toBeTruthy();
+  expect(section('Inbox').queryByText('message-6')).toBeNull();
+  expect(section('Links').getAllByRole('listitem')).toHaveLength(5);
+  fireEvent.click(threads.getByRole('button', { name: 'Show less' }));
+  expect(threads.queryByText('thread-6')).toBeNull();
+  expect(scripts.getByText('script-7')).toBeTruthy();
+});
+
 it('shows a details load error', async () => {
   const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
   __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });
