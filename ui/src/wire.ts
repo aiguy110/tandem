@@ -1244,6 +1244,8 @@ export type ClientMsg =
   | { t: 'browser_pages' | 'browser_select_page' | 'browser_new_page'; sessionId: string; browserId?: string; event?: { targetId: string }; corrId?: string }
   | { t: 'list_dirs'; hostId?: string; corrId?: string }
   | { t: 'list_workspace_entries'; sessionId: string; path: string; corrId?: string }
+  // Quick send: entries under the repository a paddler's sessions start in.
+  | { t: 'list_workspace_entries'; paddler: string; hostId?: string; path: string; corrId?: string }
   | { t: 'list_git_refs'; repo: string; hostId?: string; corrId?: string }
   | { t: 'list_agents'; corrId?: string }
   | { t: 'list_agent_catalog'; hostId?: string; corrId?: string }

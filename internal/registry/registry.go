@@ -802,6 +802,22 @@ func (r *Registry) ListDirs(ctx context.Context) ([]workspace.RepoInfo, error) {
 // workspacefs boundary protects each root from path and symlink escapes even
 // though this is a browser-facing convenience API.
 func (r *Registry) ListWorkspaceEntries(ctx context.Context, id, dir string) ([]WorkspaceEntry, error) {
+	r.awaitRestore(id)
+	r.mu.RLock()
+	_, found := r.sessions[id]
+	cwd := r.cwds[id]
+	r.mu.RUnlock()
+	if !found || cwd == "" {
+		return nil, errors.New("no such live agent")
+	}
+	return ListDirEntries(ctx, cwd, dir)
+}
+
+// ListDirEntries returns the direct children of dir resolved against cwd,
+// its immediate parent, or the daemon user's home directory, under the same
+// rules as ListWorkspaceEntries. Quick send uses it with a paddler's
+// workspace, which has no live session to name.
+func ListDirEntries(ctx context.Context, cwd, dir string) ([]WorkspaceEntry, error) {
 	// This browser protocol is deliberately relative even though workspacefs can
 	// safely accept an absolute path within the root. Keeping the public result
 	// relative makes it directly insertable as an @ mention and prevents a
@@ -810,14 +826,6 @@ func (r *Registry) ListWorkspaceEntries(ctx context.Context, id, dir string) ([]
 	// daemon user's home directory; neither can escape its selected root.
 	if filepath.IsAbs(dir) {
 		return nil, errors.New("workspace path must be relative")
-	}
-	r.awaitRestore(id)
-	r.mu.RLock()
-	_, found := r.sessions[id]
-	cwd := r.cwds[id]
-	r.mu.RUnlock()
-	if !found || cwd == "" {
-		return nil, errors.New("no such live agent")
 	}
 	root, fsDir := cwd, ""
 	if dir == "~" || strings.HasPrefix(dir, "~"+string(filepath.Separator)) {

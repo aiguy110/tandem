@@ -3094,8 +3094,9 @@ function paddlerDetail(paddler: PaddlerView): string {
 // `@new-repo-session:` and `@new-paddler-session:` tokens. The prompt composer
 // and annotation comments share it; comments omit `commands`, since a slash
 // command only runs from the prompt. The quick-send composer (`quickSend`) has
-// no session of its own: it completes no `@file`s, and adds an
-// `@current-session` row naming the focused session.
+// no session of its own: it completes `@file`s against the selected paddler's
+// workspace on that paddler's host, and adds an `@current-session` row naming
+// the focused session.
 export function useMentionCompletion({ sessionId, text, setText, inputRef, commands, popupClassName = 'slash-popup', quickSend }: {
   sessionId: string;
   text: string;
@@ -3103,10 +3104,12 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   commands?: SlashCommand[];
   popupClassName?: string;
-  quickSend?: { currentSession: { ref: string; name: string } | null };
+  quickSend?: { currentSession: { ref: string; name: string } | null; target: { hostId: string; slug: string } | null };
 }) {
   const restricted = quickSend !== undefined;
+  const quickSendTarget = quickSend?.target ?? null;
   const listWorkspaceEntries = useStore((s) => s.listWorkspaceEntries);
+  const listPaddlerEntries = useStore((s) => s.listPaddlerEntries);
   const listNewRepoSessionTargets = useStore((s) => s.listNewRepoSessionTargets);
   const refreshPaddlers = useStore((s) => s.refreshPaddlers);
   const [caret, setCaret] = useState(0);
@@ -3117,8 +3120,10 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
   const slashEnabled = commands !== undefined;
   const slash = useMemo(() => (slashEnabled ? findSlashToken(text, caret) : null), [slashEnabled, text, caret]);
   const file = useMemo(() => findFileToken(text, caret), [text, caret]);
-  // Files are relative to a session the quick-send composer does not have.
-  const fileRequest = useMemo(() => file && !restricted ? fileCompletionRequest(file.query) : null, [file, restricted]);
+  // Quick send has no session: its files are relative to the target paddler's workspace.
+  const fileRequest = useMemo(() => file && (!restricted || quickSendTarget) ? fileCompletionRequest(file.query) : null, [file, restricted, quickSendTarget]);
+  const fileTargetHost = quickSendTarget?.hostId;
+  const fileTargetSlug = quickSendTarget?.slug;
   const commandMatches = useMemo(() => (slash && commands ? fuzzyFilter(slash.query, commands, (c) => c.name).slice(0, 8) : []), [slash, commands]);
   const fileMatches = useMemo(() => (fileRequest && fileEntriesDir === fileRequest.dir
     ? fuzzyFilter(fileRequest.filter, fileEntries, (entry) => entry.path).slice(0, 8)
@@ -3307,7 +3312,10 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
     setFileEntries([]);
     setFileEntriesDir(fileRequest.dir);
     const timer = window.setTimeout(() => {
-      void listWorkspaceEntries(sessionId, fileRequest.dir).then(
+      const listing = fileTargetSlug !== undefined && fileTargetHost !== undefined
+        ? listPaddlerEntries(fileTargetHost, fileTargetSlug, fileRequest.dir)
+        : listWorkspaceEntries(sessionId, fileRequest.dir);
+      void listing.then(
         (entries) => { if (current) setFileEntries(entries); },
         () => { if (current) setFileEntries([]); },
       );
@@ -3316,7 +3324,7 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
       current = false;
       window.clearTimeout(timer);
     };
-  }, [sessionId, file?.start, fileRequest?.dir, listWorkspaceEntries]);
+  }, [sessionId, file?.start, fileRequest?.dir, listWorkspaceEntries, listPaddlerEntries, fileTargetHost, fileTargetSlug]);
 
   // Re-arm the popup (and reset the highlighted row) whenever the token itself
   // changes — a fresh "/" or continued typing should reopen it even if the

@@ -105,6 +105,25 @@ it('completes @current-session to the focused session reference', () => {
   expect(input.value).toBe(`look at ${ref} `);
 });
 
+it('completes @files from the selected paddler workspace on its host', async () => {
+  const { messages } = setup();
+  const input = screen.getByLabelText('Message') as HTMLTextAreaElement;
+  fireEvent.keyDown(input, { key: 'Tab' });
+  fireEvent.change(screen.getByLabelText('Filter paddlers'), { target: { value: 'dep' } });
+  fireEvent.keyDown(screen.getByLabelText('Filter paddlers'), { key: 'Enter' });
+  fireEvent.change(input, { target: { value: 'read @src/ma', selectionStart: 12, selectionEnd: 12 } });
+  const list = await vi.waitFor(() => {
+    const request = messages().find((m) => m.t === 'list_workspace_entries');
+    if (!request) throw new Error('not requested yet');
+    return request;
+  });
+  expect(list).toEqual({ t: 'list_workspace_entries', paddler: 'deploy', hostId: 'builder', path: 'src', corrId: expect.any(String) });
+  await act(async () => __testApplyServerMsg({ t: 'workspace_entries', corrId: list.corrId, entries: [{ path: 'src/main.go', isDir: false }] }));
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(input.value).toBe('read @src/main.go ');
+  fireEvent.change(input, { target: { value: '' } });
+});
+
 it('keeps the draft and shows the error when the daemon refuses', async () => {
   const { messages } = setup();
   const input = screen.getByLabelText('Message');

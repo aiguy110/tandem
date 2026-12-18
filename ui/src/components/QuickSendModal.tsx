@@ -120,13 +120,14 @@ export function QuickSendModal() {
   const highlighted = targets.find((candidate) => candidate.key === highlightKey) ?? targets[0];
   const canSend = !!target && (text.trim() !== '' || files.length > 0) && !sending;
   const currentSession = useMemo(() => (focused ? { ref: sessionRef(focused, hosts), name: focused.name || focused.id } : null), [focused, hosts]);
+  const fileTarget = useMemo(() => (target ? { hostId: target.hostId, slug: target.slug } : null), [target?.hostId, target?.slug]);
   const mention = useMentionCompletion({
     sessionId: '',
     text,
     setText,
     inputRef,
     popupClassName: 'slash-popup mention-popup',
-    quickSend: { currentSession },
+    quickSend: { currentSession, target: fileTarget },
   });
   const remoteErrors = Object.entries(paddlersByHost).filter(([hostId, listed]) => listed.error && hostId !== LOCAL_HOST_ID);
 

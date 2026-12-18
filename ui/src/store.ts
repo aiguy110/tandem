@@ -629,6 +629,7 @@ export interface StoreState {
   getSpawnOptions: (agent: string, cwd: string, harness?: string, hostId?: string) => Promise<SpawnOptions>;
   listGitRefs: (repo: string, hostId?: string) => Promise<GitRefInfo[]>;
   listWorkspaceEntries: (sessionId: string, path: string) => Promise<WorkspaceEntry[]>;
+  listPaddlerEntries: (hostId: string, slug: string, path: string) => Promise<WorkspaceEntry[]>;
   // Browser snapshots + agent profiles.
   captureSnapshot: (sessionId: string, name: string) => Promise<BrowserSnapshot[]>; // captures the viewed browser
   // hostId scopes to a federated host; only this daemon's list feeds `snapshots`.
@@ -2890,6 +2891,14 @@ export const useStore = create<StoreState>((set, get, api) => {
         const corrId = nextCorr();
         pendingWorkspaceEntries.set(corrId, { resolve, reject });
         client.send({ t: 'list_workspace_entries', sessionId, path, corrId });
+      }),
+    listPaddlerEntries: (hostId, slug, path) =>
+      new Promise<WorkspaceEntry[]>((resolve, reject) => {
+        const corrId = nextCorr();
+        pendingWorkspaceEntries.set(corrId, { resolve, reject });
+        client.send(isLocalHost(hostId)
+          ? { t: 'list_workspace_entries', paddler: slug, path, corrId }
+          : { t: 'list_workspace_entries', paddler: slug, hostId, path, corrId });
       }),
     captureSnapshot: (sessionId, name) =>
       new Promise<BrowserSnapshot[]>((resolve, reject) => {

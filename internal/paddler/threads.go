@@ -288,6 +288,25 @@ func (s *Service) revive(ctx context.Context, slug, sessionID string) (*session.
 	return revived, nil
 }
 
+// Workspace is the repository a new session of slug starts in. Quick-send
+// file mentions complete against it, since the session a message will reach
+// may not exist yet.
+func (s *Service) Workspace(ctx context.Context, slug string) (string, error) {
+	row, err := s.lookup(slug)
+	if err != nil {
+		return "", err
+	}
+	h, err := s.existingHome(ctx, row.Home)
+	if err != nil {
+		return "", err
+	}
+	m, err := s.manifest(h)
+	if err != nil {
+		return "", err
+	}
+	return s.workspaceFor(m, h, ""), nil
+}
+
 // workspaceFor picks the repository a new paddler session starts in: repo
 // when set, else the charter's default, else its first workspace, else the
 // repository holding the paddler's home.

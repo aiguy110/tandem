@@ -295,7 +295,10 @@ resumed; archiving discards it. The composer shows the last 20 sends with their 
 No session is attached by default. `@session:`, `@paddler:`, `@new-repo-session:` and
 `@new-paddler-session:` completion works in the composer, and an "@current-session" row
 inserts the focused session's reference; a literal `@current-session` is expanded by the
-browser at send time to the session focused then. Spawn references resolve when the
+browser at send time to the session focused then. `@file` mentions complete on the
+selected paddler's host, against the repository its new sessions start in (`defaultRepo`,
+else its first workspace, else its home's repository), plus `../` and `~/` as in a
+session composer. Spawn references resolve when the
 item is delivered: the paddler's host spawns the agents, links them to the receiving
 session, and rewrites each reference to the new agent's `@session:` reference, as for a
 typed prompt (docs/agent-messaging.md). A spawn that fails fails the send; a send

@@ -22,6 +22,8 @@ type Paddlers interface {
 	Revert(context.Context, string, string) error
 	Promote(context.Context, string) error
 	Resolve(context.Context, string, bool, *string, *string) error
+	// Workspace is the repository a new session of the paddler starts in.
+	Workspace(context.Context, string) (string, error)
 }
 
 func (c *connection) handlePaddlers(m clientMessage) {
