@@ -212,7 +212,8 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
 
 // Shared chrome for full-page HTML. Only the dashboard supplies a custom frame;
 // previews and revision history never receive a dashboard capability.
-export function ArtifactPageSurface({ title, filename, content, meta, header, frame }: {
+export function ArtifactPageSurface({ title, filename, content, meta, header, frame, active = true }: {
+  active?: boolean;
   title: string;
   filename?: string;
   content: ArtifactContent;
@@ -223,16 +224,18 @@ export function ArtifactPageSurface({ title, filename, content, meta, header, fr
   const backRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    backRef.current?.focus();
-  }, []);
+    if (active) backRef.current?.focus();
+  }, [active]);
 
   useEffect(() => {
+    if (!active) return;
     const previous = document.title;
     document.title = `${title} · Tandem`;
     return () => { document.title = previous; };
-  }, [title]);
+  }, [active, title]);
 
   useEffect(() => {
+    if (!active) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -241,7 +244,7 @@ export function ArtifactPageSurface({ title, filename, content, meta, header, fr
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [active]);
 
   return (
     <div className="artifact-page" role="dialog" aria-modal="true" aria-label={title}>

@@ -120,17 +120,21 @@ Use textContent for untrusted collection values rather than innerHTML.
 
 To start a new session of the owning paddler (with its charter, memory and
 collections), send op: "spawn" with prompt (a non-empty string, at most
-32 KiB of UTF-8) and optionally title (at most 200 characters; the first 80
-become the session name). Tandem shows the user a confirmation dialog where
-they can edit both, and replies only once they decide: result
-{sessionId, ref} (ref is the session's @session: reference) after Start, or
-error "cancelled". The user may take a while, so don't set a timer like you
-would for reads. Only one spawn may await
-confirmation at a time. Older Tandem versions reply with an error ("Invalid
-dashboard read"), so handle errors. Send it from a user action such as a
-"Start session" button:
+32 KiB of UTF-8) and optionally title (at most 200 characters; converted to
+a lowercase kebab-case name suggestion). Tandem owns the confirmation and
+progress; do not add another confirmation in the page. The user can edit the
+prompt and name. After the prompt is queued, the iframe gets the same
+{sessionId, ref} result (ref is the @session: reference). By default Tandem
+stays on the dashboard with a native Open session button. Set autoOpen: true
+to open chat immediately on success, with Back to dashboard.
 
-    const { sessionId, ref } = await dashboardRequest("spawn", { prompt, title });
+Don't time out or automatically resend a spawn, even on error or disconnect:
+Tandem may have created the session, and the user may still be editing or
+correcting a failed attempt. Cancel returns an error (usually "cancelled").
+Only one spawn can be outstanding at a time. Older Tandem versions can ignore
+autoOpen or reply "Invalid dashboard read". Send the request from a button:
+
+    const { sessionId, ref } = await dashboardRequest("spawn", { prompt, title, autoOpen: true });
 
 ## Making it look good
 

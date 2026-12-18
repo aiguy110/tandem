@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { dashboardSessionOrigin, useLocationHash } from '../artifacts';
 import { useStore, PANES, agentBlockedOn, buildExplanation } from '../store';
 import type { PaneId } from '../store';
 import { ChatPane } from './panes/ChatPane';
@@ -32,6 +33,7 @@ function SpawnElapsed({ since }: { since: number }) {
 
 export function FocusArea() {
   const focusedId = useStore((s) => s.focusedId);
+  const dashboardSession = dashboardSessionOrigin(useLocationHash());
   const agent = useStore((s) => (s.focusedId ? s.sessions[s.focusedId] : undefined));
   const pane = useStore((s) => s.pane);
   const setPane = useStore((s) => s.setPane);
@@ -109,6 +111,9 @@ export function FocusArea() {
   return (
     <div className="focus">
       <div className="focus-head">
+        {dashboardSession?.sessionId === agent.id && (
+          <button type="button" className="btn ghost" onClick={() => history.back()}>← Back to dashboard</button>
+        )}
         <span className="focus-title">
           <button
             type="button"

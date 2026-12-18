@@ -53,6 +53,7 @@ import type {
   CollectionsPage,
   DashboardRead,
   DashboardSpawn,
+  DashboardSpawnPhase,
   PaddlerCreateInput,
   PaddlerProposal,
   PaddlerView,
@@ -706,7 +707,7 @@ export interface StoreState {
   getPaddlerDashboard: (slug: string, signal: AbortSignal) => Promise<ArtifactRevisionInfo>;
   readDashboardCollections: (read: Exclude<DashboardRead, { op: 'view' }>, signal: AbortSignal) => Promise<unknown>;
   // Starts a session of the dashboard's paddler with a user-confirmed prompt.
-  startDashboardSession: (request: DashboardSpawn) => Promise<AckResult>;
+  startDashboardSession: (request: DashboardSpawn, onProgress: (phase: DashboardSpawnPhase) => void) => Promise<AckResult>;
   revertPaddler: (slug: string, sha: string, hostId?: string) => Promise<AckResult>;
   // Asks a rail session to draft a paddler from what it has learned.
   promoteToPaddler: (sessionId: string) => Promise<AckResult>;
@@ -816,7 +817,7 @@ function failInFlightSpawns(): void {
     inFlightSpawns.delete(corrId);
     const ack = pendingAcks.get(corrId);
     pendingAcks.delete(corrId);
-    ack?.({ error: SPAWN_CONNECTION_LOST });
+    ack?.({ error: SPAWN_CONNECTION_LOST, state: 'connection_lost' });
   }
 }
 const PROMPT_ACK_TIMEOUT_MS = 15_000;
@@ -940,6 +941,7 @@ const pendingPaddlerHistory = new Map<string, { resolve: (commits: PaddlerCommit
 const pendingPaddlerDetails = new Map<string, { resolve: (details: PaddlerDetails) => void; reject: (error: Error) => void }>();
 const pendingCollections = new Map<string, { resolve: (page: CollectionsPage) => void; reject: (error: Error) => void }>();
 const pendingDashboardReads = new Map<string, (result?: unknown, error?: string) => void>();
+const dashboardSpawnProgress = new Map<string, (phase: DashboardSpawnPhase) => void>();
 // list_orchestration requests in flight.
 const pendingOrchestrationLists = new Set<string>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
@@ -1721,6 +1723,9 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'dashboard_spawn_progress':
+        dashboardSpawnProgress.get(msg.corrId)?.(msg.phase);
+        return;
       case 'dashboard_read_result':
         pendingDashboardReads.get(msg.corrId)?.(msg.result, msg.error);
         return;
@@ -2412,7 +2417,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (!hashListenerAttached) {
         hashListenerAttached = true;
         window.addEventListener('hashchange', () => {
-          const next = resolveToken();
+          const next = resolveToken({ fragmentOnly: true });
           if (next) client.setToken(next);
         });
       }
@@ -3247,17 +3252,19 @@ export const useStore = create<StoreState>((set, get, api) => {
     }),
     getPaddlerDashboard: (slug, signal) => requestDashboard({ slug, op: 'view' }, signal) as Promise<ArtifactRevisionInfo>,
     readDashboardCollections: requestDashboard,
-    startDashboardSession: (request) => new Promise<AckResult>((resolve) => {
+    startDashboardSession: (request, onProgress) => new Promise<AckResult>((resolve) => {
       const corrId = nextCorr();
+      dashboardSpawnProgress.set(corrId, onProgress);
       pendingAcks.set(corrId, (result) => {
         inFlightSpawns.delete(corrId);
-        if (!result.error) get().refreshAgents();
+        dashboardSpawnProgress.delete(corrId);
         resolve(result);
       });
       // Never queued for replay: a reconnect must not start a second session.
       if (!client.send({ t: 'dashboard_spawn', ...request, corrId })) {
+        const finish = pendingAcks.get(corrId);
         pendingAcks.delete(corrId);
-        resolve({ error: 'Not connected to Tandem' });
+        finish?.({ error: 'Not connected to Tandem' });
         return;
       }
       inFlightSpawns.add(corrId);

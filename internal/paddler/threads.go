@@ -239,7 +239,10 @@ func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, 
 		return nil, err
 	}
 	if err := s.opts.Store.SetPaddlerThread(slug, lane, fresh.ID); err != nil {
-		return nil, errors.Join(err, s.close(context.WithoutCancel(ctx), fresh.ID))
+		if closeErr := s.close(context.WithoutCancel(ctx), fresh.ID); closeErr != nil {
+			err = errors.Join(err, registry.ErrSpawnRollback, closeErr)
+		}
+		return nil, err
 	}
 	action := "thread_session"
 	switch {

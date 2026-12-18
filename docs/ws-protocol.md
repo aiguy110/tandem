@@ -700,7 +700,10 @@ type ClientMsg =
   | { t: 'spawn_agent'; spec: SpawnSpec }                               // see spawn-and-workspaces.md
   | { t: 'new_repo_session_targets'; hostId?: string }                         // → { t:'new_repo_session_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@new-repo-session:` reference may name (agent-messaging.md)
   | { t: 'spawn_new_repo_session'; repo: string; profile?: string; name?: string } // spawn for an `@new-repo-session:` reference by slug → { t:'new_repo_session_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
-  | { t: 'dashboard_spawn'; slug: string; artifactId: string; revision: string; text: string; name?: string } // local only, after the user confirms a pinned dashboard's `spawn` request: a new session of paddler `slug`, prompted with `text`, if artifactId/revision is still its pin → `{ t:'ack', sessionId, ref }`
+  | { t: 'dashboard_spawn'; slug: string; artifactId: string; revision: string; text: string; name?: string } // local only, after native confirmation, current pin/revision only; never replay
+  // Same corrId for dashboard_spawn_progress phases creating_session, submitting_prompt, prompt_queued (elapsedMs of the preceding phase; zero for creating_session).
+  // launch: cold until the first successful dashboard session creation for this paddler in this daemon, warm thereafter (not a harness cache probe).
+  // Final ack supplies sessionId and ref, or error. state: 'dashboard_spawn_uncertain' means rollback was not confirmed.
   | { t: 'spawn_new_paddler_session'; slug: string; name?: string }             // fresh session of a paddler for an `@new-paddler-session:` reference → { t:'new_paddler_session_spawned', sessionId, name, repo, paddler }; admin by default
   // A `prompt`/`steer` with `@new-repo-session:` or `@new-paddler-session:` references gets { t:'prompt_progress', corrId, sessionId, phase } before its ack while the agents spawn (latest phase resent every 5 s)
   | { t: 'rename_agent'; sessionId: string; name: string }                // display name only; stable id/worktree unchanged

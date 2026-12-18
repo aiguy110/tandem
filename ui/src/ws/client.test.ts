@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WsClient } from './client';
+import { clearToken, resolveToken, storeToken, WsClient } from './client';
 
 // A frozen (screen-off) mobile page can come back with a WebSocket the OS
 // silently killed while the client itself never saw a close event — see
@@ -56,6 +56,22 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('adopts only a new bootstrap token on hash changes, not the saved token on dashboard Back', () => {
+  storeToken('old-token');
+  try {
+    history.replaceState(null, '', '#/dashboard/board');
+    expect(resolveToken()).toBe('old-token');
+    expect(resolveToken({ fragmentOnly: true })).toBeNull();
+    history.replaceState(null, '', '#t=new-token');
+    expect(resolveToken({ fragmentOnly: true })).toBe('new-token');
+    expect(location.hash).toBe('');
+    expect(resolveToken()).toBe('new-token');
+  } finally {
+    history.replaceState(null, '', '/');
+    clearToken();
+  }
 });
 
 describe('WsClient.wake', () => {
@@ -131,6 +147,23 @@ describe('WsClient.wake', () => {
     receive({ t: 'snapshot_end', sessionId: 'host-a/child-local', replayId: 'same' });
     receive({ t: 'snapshot_end', sessionId: 'host-b/child-local', replayId: 'same' });
     expect(handlers.onMessage.mock.calls.map(([msg]) => msg.sessionId)).toEqual(['host-a/child-local', 'host-b/child-local']);
+  });
+
+  it('never replays dashboard launch requests across reconnect', () => {
+    vi.useFakeTimers();
+    const client = new WsClient(opts());
+    client.start('tok');
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    const launch = { t: 'dashboard_spawn' as const, corrId: 'launch', slug: 'board', artifactId: 'pin', revision: 'rev', text: 'work' };
+    expect(client.send(launch)).toBe(true);
+    first.close();
+    expect(client.send({ ...launch, corrId: 'offline-launch' })).toBe(false);
+    vi.runOnlyPendingTimers();
+    const second = FakeWebSocket.instances[1];
+    second.open();
+    expect(first.sent.filter((msg) => JSON.parse(msg).t === 'dashboard_spawn')).toHaveLength(1);
+    expect(second.sent.filter((msg) => JSON.parse(msg).t === 'dashboard_spawn')).toEqual([]);
   });
 
   it('does not replay offline mouse input into a replacement browser', () => {

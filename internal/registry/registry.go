@@ -1102,7 +1102,7 @@ func (r *Registry) Rename(sessionID, name string) error {
 	if st := r.titles.sessions[sessionID]; st != nil {
 		st.source, st.suggestion = store.NameUser, ""
 	}
-	slog.Info("agent renamed", "session_id", sessionID, "name", name)
+	slog.Info("agent renamed", "session_id", sessionID)
 	return nil
 }
 
@@ -1267,7 +1267,9 @@ func (r *Registry) spawn(ctx context.Context, spec agentadapter.Spec, nameSource
 	}
 	s, err := r.start(ctx, rec, spec, "")
 	if err != nil {
-		_ = r.store.DeleteSession(id)
+		if deleteErr := r.store.DeleteSession(id); deleteErr != nil {
+			err = errors.Join(err, ErrSpawnRollback, deleteErr)
+		}
 		r.rollback(ctx, spec.Workspace, provisioned)
 		r.releaseKnown(id)
 		return nil, err
