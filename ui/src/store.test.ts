@@ -867,6 +867,16 @@ describe('spawn palette data', () => {
     sendSpy.mockRestore();
   });
 
+  it('fails a remote spawn options request the relay answered with an error ack', async () => {
+    const sendSpy = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+    const pending = useStore.getState().getSpawnOptions('omp', '/r/a', undefined, 'worker-1');
+    const [req] = sentOf(sendSpy, 'get_spawn_options');
+    expect(req.hostId).toBe('worker-1');
+    __testApplyServerMsg({ t: 'ack', corrId: req.corrId, error: 'context deadline exceeded' });
+    await expect(pending).rejects.toThrow('context deadline exceeded');
+    sendSpy.mockRestore();
+  });
+
   it('caches batch profiles per host and applies broadcasts', () => {
     const sendSpy = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
     useStore.getState().refreshProfiles('worker-1');

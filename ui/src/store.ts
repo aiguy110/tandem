@@ -960,6 +960,15 @@ const pendingHostMetrics = new Map<string, { resolve: (metrics: HostMetric[]) =>
 const pendingEmbeddingStatus = new Map<string, { resolve: (status: EmbeddingStatus) => void; reject: (error: Error) => void }>();
 const pendingArtifactRevisions = new Map<string, { resolve: (revisions: ArtifactRevisionInfo[]) => void; reject: (error: Error) => void }>();
 const pendingArtifacts = new Map<string, { resolve: (artifacts: GalleryArtifact[]) => void; reject: (error: Error) => void }>();
+// Requests answered by a typed reply and needing no ack handling of their own.
+// A command that fails before reaching its handler (a federation relay
+// timeout, an unreachable host) is answered with a plain error `ack` instead,
+// which must still settle the caller's promise.
+const pendingRequests: Map<string, { reject: (error: Error) => void }>[] = [
+  pendingSpawnOptions, pendingGitRefs, pendingWorkspaceEntries, pendingClosePreviews, pendingDiffs,
+  pendingSnapshots, pendingProfiles, pendingSessionSearches, pendingAgentDistributions, pendingMcpServers,
+  pendingMcpAuth,
+];
 
 let client: WsClient;
 
@@ -1827,6 +1836,15 @@ export const useStore = create<StoreState>((set, get, api) => {
           pendingArtifacts.delete(msg.corrId);
           artifactsPending.reject(new Error(msg.error ?? 'artifacts unavailable'));
           return;
+        }
+        if (msg.corrId) {
+          const requests = pendingRequests.find((pending) => pending.has(msg.corrId!));
+          if (requests) {
+            const pending = requests.get(msg.corrId)!;
+            requests.delete(msg.corrId);
+            pending.reject(new Error(msg.error ?? 'request failed'));
+            return;
+          }
         }
         const dirsHost = msg.corrId ? pendingDirs.get(msg.corrId) : undefined;
         if (msg.corrId && dirsHost !== undefined) {
