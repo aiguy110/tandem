@@ -244,6 +244,7 @@ var commandLevels = map[string]Level{
 	"browser_pages":             LevelView,
 	"browser_select_page":       LevelView,
 	"browser_new_page":          LevelOperate,
+	"browser_close_page":        LevelOperate,
 	"add_annotation":            LevelOperate,
 	"update_annotation":         LevelOperate,
 	"delete_annotation":         LevelOperate,

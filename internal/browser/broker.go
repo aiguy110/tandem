@@ -663,6 +663,18 @@ func (b *Broker) OpenUserPage(ctx context.Context, id string) error {
 	return shared.NewPage(ctx)
 }
 
+// CloseUserPage closes a tab only while the human holds browser control.
+func (b *Broker) CloseUserPage(ctx context.Context, id, targetID string) error {
+	if b.Owner(id) != ControlUser {
+		return errors.New("take browser control before closing a tab")
+	}
+	shared, err := b.SharedBrowser(ctx, id)
+	if err != nil {
+		return err
+	}
+	return shared.closePage(ctx, targetID)
+}
+
 func (b *Broker) resolveBrowserWS(ctx context.Context, cdp string) (string, error) {
 	if strings.HasPrefix(cdp, "ws://") || strings.HasPrefix(cdp, "wss://") {
 		return cdp, nil

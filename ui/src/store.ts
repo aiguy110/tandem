@@ -740,8 +740,8 @@ export interface StoreState {
   restartHarness: (sessionId: string) => Promise<AckResult>;
   forkSession: (sessionId: string, at?: { seq: number; edit?: PromptBlock[] }) => Promise<AckResult>;
   browserInput: (sessionId: string, event: BrowserInputWire) => void;
-  /** Lists the viewed browser's tabs; a `targetId` selects one, `{ newPage: true }` opens a blank one. */
-  browserPages: (sessionId: string, targetId?: string | { newPage: true }) => Promise<BrowserPages>;
+  /** Lists tabs in the viewed browser, optionally after selecting, opening, or closing one. */
+  browserPages: (sessionId: string, action?: string | { newPage: true } | { closePage: string }) => Promise<BrowserPages>;
   browserNavigate: (sessionId: string, event: BrowserInputWire) => Promise<AckResult>;
   toggleWheel: (sessionId: string) => void;
   setBrowserControl: (sessionId: string, browserId: string, action: 'grab' | 'release') => void;
@@ -3415,7 +3415,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       const surface = get().sessions[sessionId]?.browserSurface;
       client.send({ t: 'browser_input', sessionId, browserId: viewedBrowser(sessionId), event: surface ? { ...event, surface } : event });
     },
-    browserPages: (sessionId, targetId) => new Promise<BrowserPages>((resolve, reject) => {
+    browserPages: (sessionId, action) => new Promise<BrowserPages>((resolve, reject) => {
       const corrId = nextCorr();
       const timer = setTimeout(() => { pendingBrowserPages.delete(corrId); reject(new Error('Browser tabs request timed out')); }, 7000);
       pendingBrowserPages.set(corrId, {
@@ -3423,8 +3423,12 @@ export const useStore = create<StoreState>((set, get, api) => {
         reject: (error) => { clearTimeout(timer); reject(error); },
       });
       const browserId = viewedBrowser(sessionId);
-      if (typeof targetId === 'object') client.send({ t: 'browser_new_page', sessionId, browserId, corrId });
-      else client.send({ t: targetId ? 'browser_select_page' : 'browser_pages', sessionId, browserId, ...(targetId ? { event: { targetId } } : {}), corrId });
+      if (typeof action === 'object') {
+        if ('closePage' in action) client.send({ t: 'browser_close_page', sessionId, browserId, event: { targetId: action.closePage }, corrId });
+        else client.send({ t: 'browser_new_page', sessionId, browserId, corrId });
+      } else {
+        client.send({ t: action ? 'browser_select_page' : 'browser_pages', sessionId, browserId, ...(action ? { event: { targetId: action } } : {}), corrId });
+      }
     }),
     browserNavigate: (sessionId, event) => new Promise<AckResult>((resolve) => {
       const corrId = nextCorr();

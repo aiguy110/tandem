@@ -782,7 +782,7 @@ func (c *connection) run() {
 			default:
 				c.commandError(m, errors.New("subscription queue full"))
 			}
-		case "browser_input", "browser_control", "restart_browser", "browser_pages", "browser_select_page", "browser_new_page":
+		case "browser_input", "browser_control", "restart_browser", "browser_pages", "browser_select_page", "browser_new_page", "browser_close_page":
 			c.enqueueBrowser(m)
 		case "browser_dialog":
 			// Not queued behind input: while a dialog is open, every queued
@@ -2632,7 +2632,7 @@ func (c *connection) handle(m clientMessage) {
 		}
 		c.server.broadcastAgents()
 		c.commandAck(m, m.SessionID)
-	case "browser_pages", "browser_select_page", "browser_new_page":
+	case "browser_pages", "browser_select_page", "browser_new_page", "browser_close_page":
 		if c.server.opts.Browser == nil {
 			c.send(withCorr(map[string]any{"t": "browser_pages", "sessionId": m.SessionID, "error": "browser subsystem disabled"}, m.CorrID))
 			return
@@ -2649,8 +2649,11 @@ func (c *connection) handle(m clientMessage) {
 		var pages browser.BrowserPages
 		var shared *browser.SharedBrowser
 		var err error
-		if m.T == "browser_new_page" {
+		switch m.T {
+		case "browser_new_page":
 			err = c.server.opts.Browser.OpenUserPage(ctx, key)
+		case "browser_close_page":
+			err = c.server.opts.Browser.CloseUserPage(ctx, key, m.Event.TargetID)
 		}
 		if err == nil {
 			shared, err = c.server.opts.Browser.SharedBrowser(ctx, key)
