@@ -46,6 +46,7 @@ type Item =
   | { kind: 'permission'; key: string; reqId: string; title: string; options: { optionId: string; name: string }[] }
   | { kind: 'error'; key: string; message: string; authMethods?: AuthMethod[] }
   | { kind: 'mcp-auth'; key: string; server: string; serverKey: string }
+  | { kind: 'workspace-rebuilt'; key: string; branch: string; from: 'saved-tip' | 'integration' | 'source'; ref: string; commit: string }
   | { kind: 'agent-message'; key: string; id: string; direction: 'in' | 'out'; envelope: AgentEnvelope; status: string; error?: string }
   | { kind: 'session-message'; key: string; direction: 'in' | 'out'; peer: string; text: string }
   | { kind: 'spawn-prompt'; key: string; text: string }
@@ -316,6 +317,9 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
           mcpNotices.add(ev.serverKey);
           items.push({ kind: 'mcp-auth', key: `mcp${seq}`, server: ev.server, serverKey: ev.serverKey });
         }
+        break;
+      case 'workspace_rebuilt':
+        items.push({ kind: 'workspace-rebuilt', key: `wsrb${seq}`, branch: ev.branch, from: ev.from, ref: ev.ref, commit: ev.commit });
         break;
       case 'rate_limit': {
         const existing = rateLimits.get(ev.id);
@@ -1778,6 +1782,18 @@ function Row({
       return <div className="err-banner">⛔ {item.message}</div>;
     case 'mcp-auth':
       return <McpAuthNotice server={item.server} serverKey={item.serverKey} />;
+    case 'workspace-rebuilt': {
+      const at = item.commit.slice(0, 10);
+      return (
+        <div className="warn-banner">
+          {item.from === 'saved-tip'
+            ? <>Branch <code>{item.branch}</code> had been deleted. Recreated it at its last commit <code>{at}</code>, so nothing was lost.</>
+            : <>Branch <code>{item.branch}</code> had been deleted and its last commit was not recorded. Recreated it from{' '}
+                {item.from === 'integration' ? <code>{item.ref.replace(/^refs\/(heads|remotes)\//, '')}</code> : 'the commit this session started from'}{' '}
+                (<code>{at}</code>). Commits that were not merged there are missing from this checkout.</>}
+        </div>
+      );
+    }
     case 'agent-message':
       return <AgentMessageCard item={item} enterClass={enterClass} onOpenPeer={onOpenPeer} />;
     case 'session-message':

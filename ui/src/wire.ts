@@ -205,6 +205,9 @@ export type SessionEvent =
   // An HTTP MCP server was withheld from this session because it needs a
   // sign-in Tandem does not hold yet (docs/mcp-auth.md).
   | { kind: 'mcp_auth_required'; server: string; serverKey: string }
+  // Resuming found the worktree's branch deleted and recreated it at `commit`
+  // (docs/spawn-and-workspaces.md).
+  | { kind: 'workspace_rebuilt'; branch: string; from: 'saved-tip' | 'integration' | 'source'; ref: string; commit: string }
   | { kind: 'takeover_request'; reqId: string; reason: string; browserId?: string }
   // Durable full list of the session's browser instances (newest wins).
   | { kind: 'browser_instances'; instances: BrowserInstance[] }

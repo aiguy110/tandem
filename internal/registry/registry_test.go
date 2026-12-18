@@ -763,6 +763,32 @@ func TestResumeTandemSessionRecreatesMissingWorktreeByDurableID(t *testing.T) {
 	if got := run(cwd, "branch", "--show-current"); got != branch {
 		t.Fatalf("recreated branch=%q want %q", got, branch)
 	}
+	if ev, err := r.store.LatestEventOfKind(original.ID, "workspace_rebuilt"); err != nil || ev != nil {
+		t.Fatalf("intact branch noted as rebuilt: %+v err=%v", ev, err)
+	}
+
+	// A branch deleted after the close comes back at the commit the worktree
+	// last had, and the transcript says so.
+	run(cwd, "commit", "--allow-empty", "-m", "unmerged work")
+	work := run(cwd, "rev-parse", "HEAD")
+	if ok, err := r.Close(context.Background(), original.ID, false, true, false); !ok || err != nil {
+		t.Fatalf("second close ok=%v err=%v", ok, err)
+	}
+	run(repo, "branch", "-D", branch)
+	if _, err := r.Resume(context.Background(), original.ID, "fake", cwd, "tandem"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(cwd, "rev-parse", "HEAD"); got != work {
+		t.Fatalf("rebuilt at %s want %s", got, work)
+	}
+	ev, err := r.store.LatestEventOfKind(original.ID, "workspace_rebuilt")
+	if err != nil || ev == nil {
+		t.Fatalf("rebuilt event=%+v err=%v", ev, err)
+	}
+	var note struct{ Branch, From, Commit string }
+	if err := json.Unmarshal([]byte(ev.Payload), &note); err != nil || note.Branch != branch || note.From != "saved-tip" || note.Commit != work {
+		t.Fatalf("rebuilt note=%s err=%v", ev.Payload, err)
+	}
 }
 
 func TestACPEnvironmentInheritsDaemonAndAppliesLaunchOverlay(t *testing.T) {

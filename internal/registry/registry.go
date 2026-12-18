@@ -1845,10 +1845,13 @@ func (r *Registry) restoreOne(ctx context.Context, rec store.Session, workspaceM
 		}
 		return err
 	}
+	var rebuilt *workspace.RebuiltBranch
 	if err == nil {
 		workspaceMu.Lock()
-		rec.CWD, err = r.workspace.Reattach(ctx, spec.Workspace, rec.CWD)
+		var back workspace.Reattached
+		back, err = r.workspace.Reattach(ctx, spec.Workspace, rec.CWD)
 		workspaceMu.Unlock()
+		rec.CWD, rebuilt = back.CWD, back.Rebuilt
 	}
 	if err == nil {
 		resume := ""
@@ -1874,11 +1877,17 @@ func (r *Registry) restoreOne(ctx context.Context, rec store.Session, workspaceM
 				// repin before the session is registered, so whatever wakes
 				// it first already sees the plan.
 				r.planRestoreRepin(rec, spec)
-				if _, err = r.startDormant(ctx, rec, spec); err != nil {
+				var s *session.Session
+				if s, err = r.startDormant(ctx, rec, spec); err != nil {
 					r.takeRepinOnWake(rec.ID)
+				} else {
+					noteRebuiltBranch(s, rebuilt)
 				}
 			} else {
-				_, err = r.start(ctx, rec, spec, resume)
+				var s *session.Session
+				if s, err = r.start(ctx, rec, spec, resume); err == nil {
+					noteRebuiltBranch(s, rebuilt)
+				}
 			}
 		}
 	}
@@ -1887,6 +1896,20 @@ func (r *Registry) restoreOne(ctx context.Context, rec store.Session, workspaceM
 	}
 	slog.Info("restored agent", "session_id", rec.ID, "agent", spec.Agent, "dormant", spec.Adapter == "acp", "resume", rec.ExternalSessionID != nil, "duration_ms", time.Since(started).Milliseconds(), "error", err)
 	return err
+}
+
+// noteRebuiltBranch tells the transcript that the session's worktree branch
+// had been deleted and was recreated, and from what, since unmerged work may
+// be missing from the checkout.
+func noteRebuiltBranch(s *session.Session, rebuilt *workspace.RebuiltBranch) {
+	if rebuilt == nil {
+		return
+	}
+	payload, _ := json.Marshal(struct {
+		Kind string `json:"kind"`
+		*workspace.RebuiltBranch
+	}{"workspace_rebuilt", rebuilt})
+	s.PushEvent(eventlog.Event{Kind: "workspace_rebuilt", Payload: payload})
 }
 
 // idleReapInterval is how often StartIdleReaper looks for idle agents.
@@ -2546,8 +2569,8 @@ func (r *Registry) resumeTandemRecord(ctx context.Context, rec *store.Session) (
 	originalCWD := rec.CWD
 	_, statErr := os.Stat(originalCWD)
 	missingWorktree := spec.Workspace.Kind == workspace.KindWorktree && os.IsNotExist(statErr)
-	var err error
-	rec.CWD, err = r.workspace.Reattach(ctx, spec.Workspace, rec.CWD)
+	back, err := r.workspace.Reattach(ctx, spec.Workspace, rec.CWD)
+	rec.CWD = back.CWD
 	if err != nil {
 		slog.Warn("failed to reattach Tandem session workspace", "session_id", rec.ID, "workspace_kind", spec.Workspace.Kind, "workspace_cwd", originalCWD, "branch", spec.Workspace.Branch, "error", err)
 		return nil, err
@@ -2574,6 +2597,7 @@ func (r *Registry) resumeTandemRecord(ctx context.Context, rec *store.Session) (
 	if err != nil {
 		return nil, err
 	}
+	noteRebuiltBranch(s, back.Rebuilt)
 	// Its close cascaded to its subagents; bring their transcripts back too.
 	r.reopenSubagents(rec.ID)
 	return s, nil

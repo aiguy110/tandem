@@ -727,6 +727,7 @@ func (m *Manager) Teardown(ctx context.Context, ws Workspace, cwd string, force,
 			return fmt.Errorf("deinitialize submodules before removing worktree: %w", err)
 		}
 	}
+	m.saveTip(ctx, repo, ws.Branch, cwd)
 	_, err := m.git.Run(ctx, repo, args...)
 	if err == nil || !strings.Contains(err.Error(), "working trees containing submodules cannot be moved or removed") {
 		return err
@@ -796,29 +797,118 @@ func (m *Manager) removeOrphanedWorktree(cwd string) error {
 	return nil
 }
 
-func (m *Manager) Reattach(ctx context.Context, ws Workspace, cwd string) (string, error) {
+// tipRefPrefix holds, per branch, the commit a Tandem worktree had checked
+// out when Teardown removed it. Branch deletion (git branch -d/-D) leaves
+// these refs alone, so a session whose branch was deleted after its close
+// can still be resumed at its last commit, and gc keeps those commits.
+const tipRefPrefix = "refs/tandem/worktree-tips/"
+
+// saveTip records the commit checked out at cwd under branch's tip ref in
+// repo. It is best effort: failing to save only loses the fallback.
+func (m *Manager) saveTip(ctx context.Context, repo, branch, cwd string) {
+	if branch == "" {
+		return
+	}
+	head, err := m.git.Run(ctx, cwd, "rev-parse", "--verify", "HEAD^{commit}")
+	if err == nil {
+		_, err = m.git.Run(ctx, repo, "update-ref", tipRefPrefix+branch, head)
+	}
+	if err != nil {
+		slog.Warn("could not save worktree tip before removal", "repo", repo, "worktree", cwd, "branch", branch, "error", err)
+		return
+	}
+	slog.Info("saved worktree tip before removal", "repo", repo, "worktree", cwd, "branch", branch, "commit", head)
+}
+
+// Reattached reports how Reattach brought a workspace back.
+type Reattached struct {
+	CWD string
+	// Rebuilt is set when the worktree's branch no longer existed and
+	// Reattach recreated it.
+	Rebuilt *RebuiltBranch
+}
+
+// RebuiltBranch describes a branch Reattach had to recreate.
+type RebuiltBranch struct {
+	Branch string `json:"branch"`
+	// From says what the branch was recreated at: "saved-tip" (the commit
+	// the worktree had when it was removed, so nothing was lost),
+	// "integration" (the branch it merges into) or "source" (the commit the
+	// session started from).
+	From string `json:"from"`
+	// Ref is the ref the commit was resolved from.
+	Ref    string `json:"ref"`
+	Commit string `json:"commit"`
+}
+
+func (m *Manager) Reattach(ctx context.Context, ws Workspace, cwd string) (Reattached, error) {
 	if ws.Kind == KindExisting {
 		info, err := os.Stat(cwd)
 		if err != nil || !info.IsDir() {
-			return "", &Error{"no_such_dir", "directory no longer exists: " + cwd}
+			return Reattached{}, &Error{"no_such_dir", "directory no longer exists: " + cwd}
 		}
-		return cwd, nil
+		return Reattached{CWD: cwd}, nil
 	}
 	if _, err := os.Stat(cwd); err == nil {
-		return cwd, nil
+		return Reattached{CWD: cwd}, nil
 	}
 	if ws.Branch == "" {
-		return "", &Error{"branch_missing", "persisted worktree has no branch"}
+		return Reattached{}, &Error{"branch_missing", "persisted worktree has no branch"}
 	}
 	if err := os.MkdirAll(filepath.Dir(cwd), 0o755); err != nil {
-		return "", err
+		return Reattached{}, err
 	}
 	_, _ = m.git.Run(ctx, ws.Repo, "worktree", "prune")
-	_, err := m.git.Run(ctx, ws.Repo, "worktree", "add", cwd, ws.Branch)
-	if err != nil {
-		return "", err
+	tip := tipRefPrefix + ws.Branch
+	if _, err := m.git.Run(ctx, ws.Repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+ws.Branch); err == nil {
+		if _, err := m.git.Run(ctx, ws.Repo, "worktree", "add", cwd, ws.Branch); err != nil {
+			return Reattached{}, err
+		}
+		m.dropTip(ctx, ws.Repo, tip)
+		return Reattached{CWD: cwd}, nil
 	}
-	return cwd, nil
+	rebuilt, err := m.rebuildPoint(ctx, ws, tip)
+	if err != nil {
+		slog.Warn("cannot rebuild missing worktree branch", "repo", ws.Repo, "branch", ws.Branch, "worktree", cwd, "error", err)
+		return Reattached{}, err
+	}
+	if _, err := m.git.Run(ctx, ws.Repo, "worktree", "add", "-b", ws.Branch, cwd, rebuilt.Commit); err != nil {
+		return Reattached{}, err
+	}
+	m.dropTip(ctx, ws.Repo, tip)
+	slog.Warn("worktree branch was missing; recreated it", "repo", ws.Repo, "worktree", cwd, "branch", ws.Branch, "from", rebuilt.From, "ref", rebuilt.Ref, "commit", rebuilt.Commit)
+	return Reattached{CWD: cwd, Rebuilt: &rebuilt}, nil
+}
+
+// rebuildPoint picks the commit to recreate ws's missing branch at: its
+// saved tip, else its integration target, else the commit it started from.
+func (m *Manager) rebuildPoint(ctx context.Context, ws Workspace, tip string) (RebuiltBranch, error) {
+	candidates := []struct{ from, ref string }{{"saved-tip", tip}}
+	if ws.Integration != nil {
+		candidates = append(candidates, struct{ from, ref string }{"integration", ws.Integration.Ref})
+	}
+	if ws.Source != nil {
+		candidates = append(candidates, struct{ from, ref string }{"source", ws.Source.Commit})
+	}
+	candidates = append(candidates, struct{ from, ref string }{"source", ws.BaseRef})
+	for _, c := range candidates {
+		if c.ref == "" {
+			continue
+		}
+		commit, err := m.git.Run(ctx, ws.Repo, "rev-parse", "--verify", "--quiet", c.ref+"^{commit}")
+		if err != nil || commit == "" {
+			continue
+		}
+		return RebuiltBranch{Branch: ws.Branch, From: c.from, Ref: c.ref, Commit: commit}, nil
+	}
+	return RebuiltBranch{}, &Error{"branch_missing", fmt.Sprintf("branch %s no longer exists and neither its saved tip, its integration target nor its starting commit resolves in %s", ws.Branch, ws.Repo)}
+}
+
+// dropTip forgets a saved tip once a branch carries the work again.
+func (m *Manager) dropTip(ctx context.Context, repo, tip string) {
+	if _, err := m.git.Run(ctx, repo, "update-ref", "-d", tip); err != nil {
+		slog.Warn("could not delete saved worktree tip", "repo", repo, "ref", tip, "error", err)
+	}
 }
 
 type resolvedRef struct {

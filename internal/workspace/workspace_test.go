@@ -134,6 +134,91 @@ func TestWorkspaceLifecycleBlackBox(t *testing.T) {
 	}
 }
 
+func TestReattachRebuildsDeletedBranch(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	m := workspace.New(workspace.Config{WorktreesDir: filepath.Join(f.home, "worktrees")})
+	provision := func(name string) workspace.ProvisionResult {
+		t.Helper()
+		p, err := m.Provision(ctx, workspace.Workspace{Kind: workspace.KindWorktree, Repo: f.repo}, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("saved tip restores unmerged work", func(t *testing.T) {
+		p := provision("tip")
+		write(t, filepath.Join(p.CWD, "work.txt"), "work\n")
+		git(t, p.CWD, "add", ".")
+		git(t, p.CWD, "commit", "-q", "-m", "unmerged work")
+		work := git(t, p.CWD, "rev-parse", "HEAD")
+		if err := m.Teardown(ctx, p.Workspace, p.CWD, false, false); err != nil {
+			t.Fatal(err)
+		}
+		git(t, f.repo, "branch", "-D", p.Workspace.Branch)
+		got, err := m.Reattach(ctx, p.Workspace, p.CWD)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Rebuilt == nil || got.Rebuilt.From != "saved-tip" || got.Rebuilt.Commit != work {
+			t.Fatalf("rebuilt %+v", got.Rebuilt)
+		}
+		if head := git(t, p.CWD, "rev-parse", "--abbrev-ref", "HEAD"); head != p.Workspace.Branch {
+			t.Fatalf("checked out %s", head)
+		}
+		if head := git(t, p.CWD, "rev-parse", "HEAD"); head != work {
+			t.Fatalf("at %s, want %s", head, work)
+		}
+		if refs := git(t, f.repo, "for-each-ref", "refs/tandem/"); refs != "" {
+			t.Fatalf("saved tip kept after rebuild: %s", refs)
+		}
+	})
+
+	t.Run("without saved tip falls back to integration target", func(t *testing.T) {
+		p := provision("nosave")
+		// Removed behind Tandem's back: no tip was saved.
+		git(t, f.repo, "worktree", "remove", p.CWD)
+		git(t, f.repo, "branch", "-D", p.Workspace.Branch)
+		write(t, filepath.Join(f.repo, "LATER.md"), "later\n")
+		git(t, f.repo, "add", ".")
+		git(t, f.repo, "commit", "-q", "-m", "later on main")
+		main := git(t, f.repo, "rev-parse", "main")
+		got, err := m.Reattach(ctx, p.Workspace, p.CWD)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Rebuilt == nil || got.Rebuilt.From != "integration" || got.Rebuilt.Commit != main {
+			t.Fatalf("rebuilt %+v", got.Rebuilt)
+		}
+		if head := git(t, p.CWD, "rev-parse", "HEAD"); head != main {
+			t.Fatalf("at %s, want %s", head, main)
+		}
+	})
+
+	t.Run("existing branch is reused and saved tip dropped", func(t *testing.T) {
+		p := provision("keep")
+		if err := m.Teardown(ctx, p.Workspace, p.CWD, false, false); err != nil {
+			t.Fatal(err)
+		}
+		got, err := m.Reattach(ctx, p.Workspace, p.CWD)
+		if err != nil || got.Rebuilt != nil {
+			t.Fatalf("got %+v err=%v", got, err)
+		}
+		if refs := git(t, f.repo, "for-each-ref", "refs/tandem/"); refs != "" {
+			t.Fatalf("saved tip kept: %s", refs)
+		}
+	})
+
+	t.Run("nothing to rebuild from", func(t *testing.T) {
+		ws := workspace.Workspace{Kind: workspace.KindWorktree, Repo: f.repo, Branch: "tandem/gone"}
+		_, err := m.Reattach(ctx, ws, filepath.Join(f.home, "worktrees", "gone"))
+		if !workspace.IsCode(err, "branch_missing") {
+			t.Fatalf("got %v", err)
+		}
+	})
+}
+
 func TestTeardownDeinitializesSubmodulesOnlyAfterExplicitConfirmation(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
