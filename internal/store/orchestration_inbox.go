@@ -52,8 +52,10 @@ type PaddlerInboxItem struct {
 	Lane string
 }
 
+// PaddlerInboxSummary counts a paddler's inbox. Pending items wait for a
+// turn; Delivering items are claimed and being presented to a session.
 type PaddlerInboxSummary struct {
-	Pending, Failed int
+	Pending, Delivering, Failed int
 }
 
 // AdmitPaddlerMessage commits the journal event, destination, inbound receipt
@@ -177,9 +179,9 @@ WHERE requestId = ? AND messageId = ? AND status IN ('pending', 'open')`, prompt
 }
 
 func (s *Store) PaddlerInboxCounts() (map[string]PaddlerInboxSummary, error) {
-	rows, err := s.db.Query(`SELECT slug, COUNT(*), 0 FROM orchestration_paddler_inbox WHERE state = 'pending' GROUP BY slug
+	rows, err := s.db.Query(`SELECT slug, SUM(claimed = 0), SUM(claimed = 1), 0 FROM orchestration_paddler_inbox WHERE state = 'pending' GROUP BY slug
 UNION ALL
-SELECT slug, 0, failed FROM orchestration_inbox_failures`)
+SELECT slug, 0, 0, failed FROM orchestration_inbox_failures`)
 	if err != nil {
 		return nil, err
 	}
@@ -187,12 +189,13 @@ SELECT slug, 0, failed FROM orchestration_inbox_failures`)
 	counts := make(map[string]PaddlerInboxSummary)
 	for rows.Next() {
 		var slug string
-		var pending, failed int
-		if err := rows.Scan(&slug, &pending, &failed); err != nil {
+		var pending, delivering, failed int
+		if err := rows.Scan(&slug, &pending, &delivering, &failed); err != nil {
 			return nil, err
 		}
 		summary := counts[slug]
 		summary.Pending += pending
+		summary.Delivering += delivering
 		summary.Failed += failed
 		counts[slug] = summary
 	}

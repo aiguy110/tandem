@@ -160,7 +160,7 @@ func waitPaddlerInboxEmpty(h *testHost) {
 	h.t.Helper()
 	eventually(h.t, "paddler inbox to finish all turns", func() bool {
 		counts, err := h.db.PaddlerInboxCounts()
-		return err == nil && counts[paddlerTestSlug].Pending == 0 && counts[paddlerTestSlug].Failed == 0
+		return err == nil && counts[paddlerTestSlug] == (store.PaddlerInboxSummary{})
 	})
 }
 
@@ -584,7 +584,7 @@ func TestPaddlerInboxRecordsTurnThatEndsAsShutdownBegins(t *testing.T) {
 	if n, err := h.db.RecoverPaddlerInbox(ctx); err != nil || n != 0 {
 		t.Fatalf("claims left for startup recovery = %d (err %v), want 0", n, err)
 	}
-	if counts, err := h.db.PaddlerInboxCounts(); err != nil || counts[paddlerTestSlug].Pending != 0 {
+	if counts, err := h.db.PaddlerInboxCounts(); err != nil || counts[paddlerTestSlug] != (store.PaddlerInboxSummary{}) {
 		t.Fatalf("pending after shutdown = %+v (err %v), want none", counts[paddlerTestSlug], err)
 	}
 }

@@ -1512,6 +1512,8 @@ body.dock-resizing .app { transition: none; }
 .paddler-status-active { background: var(--ok-soft); color: var(--ok); }
 .paddler-status-paused { background: var(--warn-soft); color: var(--warn); }
 .paddler-menu-btn, .paddler-register { flex: none; margin-left: auto; }
+.paddler-dashboard-btn { flex: none; }
+.paddler-dashboard-btn svg { width: 12px; height: 12px; fill: currentColor; }
 .paddlers-empty, .paddler-busy, .paddler-limit, .paddler-faint { color: var(--text-faint); font-size: var(--fs-xs); }
 .paddler-busy { padding: 0 6px; }
 .paddler-over, .paddlers-error { color: var(--err); }

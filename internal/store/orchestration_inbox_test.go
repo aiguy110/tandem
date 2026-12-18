@@ -121,7 +121,7 @@ func TestPaddlerInboxRecoveryAndRetention(t *testing.T) {
 	registerInboxPaddler(t, s, "alpha", "active")
 	admitInboxMessage(t, s, "first", "alpha")
 	first := claimInboxMessage(t, s, "first")
-	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{Pending: 1})
+	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{Delivering: 1})
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
