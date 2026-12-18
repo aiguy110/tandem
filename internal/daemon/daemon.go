@@ -550,7 +550,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}
 	messagingService, err := messaging.New(messaging.Options{
 		Store: db, Sessions: agents, Federation: federationService, LocalName: federationName, Token: token, Notifications: notificationCenter,
-		ScriptRun: automationService.ActiveRun,
+		ScriptRun: automationService.ActiveRun, AcceptPeople: cfg.FederationAcceptPeople,
 		OnSummaryChange: func() {
 			if h := wsHandler.Load(); h != nil {
 				h.BroadcastAgents()
@@ -855,6 +855,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		if r.URL.Path == messaging.ChannelAdminPath {
 			messagingService.ServeChannelAdmin(w, r)
+			return
+		}
+		if r.URL.Path == messaging.PeopleAdminPath {
+			messagingService.ServePeopleAdmin(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, mcpauth.ProxyPrefix) {

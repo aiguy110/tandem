@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/store"
 )
 
 func channelCall(t *testing.T, h *testHost, token, method, path string, body any) (int, map[string]any) {
@@ -27,12 +28,26 @@ func channelCall(t *testing.T, h *testHost, token, method, path string, body any
 	rec := httptest.NewRecorder()
 	if strings.HasPrefix(path, ChannelAdminPath) {
 		h.svc.ServeChannelAdmin(rec, req)
+	} else if strings.HasPrefix(path, PeopleAdminPath) {
+		h.svc.ServePeopleAdmin(rec, req)
 	} else {
 		h.svc.ServeChannel(rec, req)
 	}
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
+}
+
+// sessionChannel stores an owner channel that may message local sessions, as
+// channels could before they were limited to paddlers; sends through it still
+// work. It returns the channel's token.
+func sessionChannel(t *testing.T, h *testHost, name string, sessions ...string) string {
+	t.Helper()
+	token := "tch_" + name
+	if err := h.db.AddMessageChannel(store.MessageChannel{Name: name, Handle: OwnerHandle, TokenHash: hashChannelToken(token), AllowedTo: sessions}); err != nil {
+		t.Fatal(err)
+	}
+	return token
 }
 
 func TestUserEndpointRoundTripThroughChannel(t *testing.T) {
@@ -46,11 +61,7 @@ func TestUserEndpointRoundTripThroughChannel(t *testing.T) {
 		t.Fatalf("unsolicited message to the user: %v", err)
 	}
 
-	code, created := channelCall(t, h, "tok", http.MethodPost, ChannelAdminPath, map[string]any{"name": "gemini", "allowedTo": []string{"@session:hostA/bob"}})
-	if code != http.StatusOK {
-		t.Fatalf("create channel: %d %v", code, created)
-	}
-	token, _ := created["token"].(string)
+	token := sessionChannel(t, h, "gemini", "bob")
 
 	code, sent := channelCall(t, h, token, http.MethodPost, ChannelPath+"send", map[string]any{"body": "what's on today?"})
 	if code != http.StatusOK || sent["to"] != "@session:hostA/bob" {
@@ -114,8 +125,7 @@ func TestOwnerMessagesShowAsCardsUntilRead(t *testing.T) {
 	h := newTestHost(t, "hostA", hostOpts{})
 	h.addSession("bob", "bob")
 	ctx := context.Background()
-	_, created := channelCall(t, h, "tok", http.MethodPost, ChannelAdminPath, map[string]any{"name": "gemini", "allowedTo": []string{"@session:hostA/bob"}})
-	token, _ := created["token"].(string)
+	token := sessionChannel(t, h, "gemini", "bob")
 	if code, out := channelCall(t, h, token, http.MethodPost, ChannelPath+"send", map[string]any{"body": "hi"}); code != http.StatusOK {
 		t.Fatalf("send: %d %v", code, out)
 	}
@@ -187,27 +197,35 @@ func TestOwnerMessagesShowAsCardsUntilRead(t *testing.T) {
 	gone("the user writing to bob")
 }
 
-// The channel CLI's default target is the endpoint ID "paddler:broker", which
-// must resolve to the local paddler rather than parse as "<host>/<slug>".
+// A channel names its paddlers by slug, endpoint ID or reference; each
+// resolves to the local paddler. Sessions, unknown and remote paddlers are
+// refused.
 func TestChannelAcceptsPaddlerEndpointID(t *testing.T) {
 	h := newTestHost(t, "hostA", hostOpts{})
-	for i, to := range []string{PaddlerEndpointID("broker"), "@paddler:hostA/broker"} {
+	setupPaddler(h)
+	h.addSession("bob", "bob")
+	for i, to := range []string{paddlerTestSlug, paddlerTestID, "@paddler:hostA/" + paddlerTestSlug} {
 		code, created := channelCall(t, h, "tok", http.MethodPost, ChannelAdminPath, map[string]any{"name": fmt.Sprint("c", i), "allowedTo": []string{to}})
 		ch, _ := created["channel"].(map[string]any)
 		allowed, _ := ch["allowedTo"].([]any)
-		if code != http.StatusOK || len(allowed) != 1 || allowed[0] != PaddlerEndpointID("broker") {
+		if code != http.StatusOK || len(allowed) != 1 || allowed[0] != paddlerTestID {
 			t.Fatalf("create with %q: %d %v", to, code, created)
 		}
 	}
-	if code, _ := channelCall(t, h, "tok", http.MethodPost, ChannelAdminPath, map[string]any{"name": "remote", "allowedTo": []string{"@paddler:hostB/broker"}}); code != http.StatusBadRequest {
-		t.Fatalf("remote paddler accepted: %d", code)
+	for _, to := range []string{"@paddler:hostB/" + paddlerTestSlug, "@session:hostA/bob", "bob", "missing"} {
+		if code, _ := channelCall(t, h, "tok", http.MethodPost, ChannelAdminPath, map[string]any{"name": "bad", "allowedTo": []string{to}}); code != http.StatusBadRequest {
+			t.Fatalf("channel to %q accepted: %d", to, code)
+		}
 	}
 }
 
 func TestChannelCredentialsAreSeparateFromDaemonToken(t *testing.T) {
 	h := newTestHost(t, "hostA", hostOpts{})
-	h.addSession("bob", "bob")
-	_, created := channelCall(t, h, "tok", http.MethodPost, ChannelAdminPath, map[string]any{"name": "telegram", "user": "wife", "allowedTo": []string{"bob"}})
+	setupPaddler(h)
+	if code, out := channelCall(t, h, "tok", http.MethodPost, PeopleAdminPath, map[string]any{"handle": "wife", "paddlers": []string{paddlerTestSlug}}); code != http.StatusOK {
+		t.Fatalf("add person: %d %v", code, out)
+	}
+	_, created := channelCall(t, h, "tok", http.MethodPost, ChannelAdminPath, map[string]any{"name": "telegram", "user": "wife", "allowedTo": []string{paddlerTestSlug}})
 	token, _ := created["token"].(string)
 	if token == "" {
 		t.Fatalf("create = %v", created)

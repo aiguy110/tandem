@@ -415,15 +415,15 @@ The user can send and receive messages like an agent, from outside a session. A 
 (Gemini, Telegram, a script) acts for them.
 
 - **Address.** The user's endpoint is `user:<handle>`, shown as `@user:<host>/<handle>`.
-  The owner's handle is `owner`. Other handles (for example another person sharing a
-  Telegram channel) exist once a channel is issued for them.
+  The owner's handle is `owner`. Other handles are [people](#people) the owner added.
 - **Links.** When the user first messages an agent, Tandem grants links both ways (user to
   agent, and agent to user), so the agent can answer with
   `messages_send(to="@user:<host>/owner", ...)`. Existing or paused links are left as they
   are. Without a link, an agent cannot message the user.
 - **Prompt.** The agent sees the owner's message as a message from its user, sent from
-  outside the session. Messages from other handles are marked as coming from an untrusted
-  person.
+  outside the session. A message from another person is marked as coming from someone the
+  user gave access to, whom the agent helps as it would its user, within its normal
+  permissions.
 - **Storage.** Every message to or from the user is stored with an increasing sequence
   number and its thread. Each channel keeps its own read position.
 - **Web UI cards.** A message to the owner shows a card in the notifications rail, one per
@@ -434,10 +434,61 @@ The user can send and receive messages like an agent, from outside a session. A 
   channel, or a channel acknowledges reading past those messages. Unread messages from the
   last 7 days come back as cards after a daemon restart.
 
+### People
+
+A person other than the owner may message, through a channel, only the paddlers on this
+host they are granted:
+
+```
+tandem person add tien --name Tien --paddler broker
+tandem person grant tien household      # add more paddlers
+tandem person revoke tien household
+tandem person remove tien               # also revokes every channel acting for tien
+tandem person list
+```
+
+The admin API behind the CLI is `/internal/people` (daemon token): `GET` lists, `POST
+{handle, name?, paddlers}` adds a person or grants more paddlers, `DELETE ?handle=&paddler=`
+revokes one grant, and `DELETE ?handle=` removes the person. Grants follow a paddler
+rename and go away when the paddler is deleted. A revoked grant takes effect on the next
+send; the channel stays but can no longer reach that paddler.
+
+**Acting for people.** Everything a person's words reach acts for them, so a person cannot
+reach another host by asking an agent to pass a request on:
+
+- A message sent through a channel carries a people tag, `<hostId>/<handle>`, for the
+  person the channel acts for (the owner too). Prompts typed in the web UI carry none.
+- The session that receives a tagged message, and the thread it arrived on, record its
+  people. Every message that session later sends, and every message sent on that thread,
+  carries them in the envelope's `people`. A session keeps its people for as long as it
+  exists, so a timer or trigger that wakes it later still carries them; `per-thread`
+  paddlers keep that boundary narrowest.
+- An agent receiving a tagged message from another agent is told whom the sender acts
+  for.
+- The receiving host checks every tag before accepting the message. A person of its own
+  host always passes. Another host's `owner` passes when this host's federation policy
+  gives that host `operate` or more, since that owner could prompt the sessions directly
+  anyway. Anyone else must match a pattern in `settings.federation.acceptPeople` (default:
+  nobody):
+
+  ```yaml
+  settings:
+    federation:
+      acceptPeople:
+        - bifrost-3f9a1c/tien   # path.Match pattern on <hostId>/<handle>
+  ```
+
+  One tag the host does not accept rejects the whole message with `access_denied`, naming
+  the person; being in a conversation with an accepted person grants nothing. The list is
+  read at startup.
+
 ### Channel credentials
 
-`tandem channel add NAME [--user HANDLE] [--to AGENT]...` issues a channel and prints its
-token once. `--to` defaults to `paddler:broker`; `--user` defaults to `owner`.
+`tandem channel add NAME [--user HANDLE] [--to PADDLER]...` issues a channel and prints its
+token once. Channels message paddlers only, on this host. `--to` takes a slug,
+`paddler:<slug>`, or `@paddler:<host>/<slug>`, and defaults to `broker`; `--user` defaults
+to `owner`. A person other than the owner must be added first, and granted each `--to`
+paddler.
 `tandem channel list` shows channels; `tandem channel revoke NAME` removes one and its
 read position. Tandem stores only a hash of the token.
 

@@ -182,6 +182,10 @@ type Config struct {
 	// FederationAccess is the host-to-host access policy for commands this
 	// daemon executes for other federated hosts; see docs/federation.md.
 	FederationAccess []FederationAccessRule `json:"federationAccess,omitempty"`
+	// FederationAcceptPeople lists the people of other hosts
+	// ("<hostId-glob>/<handle>") whose messages agent messaging accepts; see
+	// docs/agent-messaging.md, "People".
+	FederationAcceptPeople []string `json:"federationAcceptPeople,omitempty"`
 	// FederationChildren are hosts this daemon dials and adopts as children.
 	FederationChildren []FederationChildSettings `json:"federationChildren,omitempty"`
 	// FederationJoinToken lets a parent that presents it adopt this daemon
@@ -218,6 +222,8 @@ type FederationSettings struct {
 	Children  []FederationChildSettings `yaml:"children,omitempty"`
 	JoinToken string                    `yaml:"joinToken,omitempty"`
 	Access    []FederationAccessRule    `yaml:"access,omitempty"`
+	// AcceptPeople lists "<hostId-glob>/<handle>" patterns.
+	AcceptPeople []string `yaml:"acceptPeople,omitempty"`
 }
 
 // LanguageModelConfig is the daemon-side OpenAI-compatible Chat Completions
@@ -841,17 +847,18 @@ func LoadWithOptions(o Options) (Config, error) {
 		ProjectRoots: roots, DirScanDepth: depth,
 		ACP:       ACPConfig{Default: cat.defaultAgent, Agents: acpAgents, Override: override},
 		ResumeCLI: resume, Agents: cat.agents, Harnesses: cat.harnesses, DefaultHarness: cat.defaultHarness, SetupAgent: cat.setupAgent,
-		ACPForkRebaseProfile: strings.TrimSpace(value(env, ACPForkRebaseProfileEnv, settings.ACPForkRebaseProfile)),
-		Browser:              BrowserConfig{Driver: driver, UserDataRoot: filepath.Join(home, "browser-profiles"), SnapshotRoot: filepath.Join(home, "browser-snapshots"), ChromiumExecutable: env["TANDEM_CHROMIUM_EXECUTABLE"], SteelBaseURL: value(env, "STEEL_BASE_URL", settings.SteelBaseURL), SteelAPIKey: value(env, "STEEL_API_KEY", settings.SteelAPIKey), SteelSessionOptions: steelOptions, MCPEnabled: env["TANDEM_BROWSER_MCP"] != "off", JSRuntime: bun.Command, PlaywrightMCPCLI: filepath.Join(o.RuntimeRoot, "node_modules", "@playwright", "mcp", "cli.js")},
-		Bun:                  bun,
-		AgentIdleTimeout:     idleTimeout,
-		LanguageModel:        resolveLanguageModel(env, settings.LanguageModel, settings.Voice),
-		Voice:                resolveVoice(env, settings.Voice),
-		AutoTitle:            resolveAutoTitle(env, settings.AutoTitle),
-		Inference:            inference,
-		FederationAccess:     settings.Federation.Access,
-		FederationChildren:   settings.Federation.Children,
-		FederationJoinToken:  strings.TrimSpace(value(env, "TANDEM_JOIN_TOKEN", settings.Federation.JoinToken)),
+		ACPForkRebaseProfile:   strings.TrimSpace(value(env, ACPForkRebaseProfileEnv, settings.ACPForkRebaseProfile)),
+		Browser:                BrowserConfig{Driver: driver, UserDataRoot: filepath.Join(home, "browser-profiles"), SnapshotRoot: filepath.Join(home, "browser-snapshots"), ChromiumExecutable: env["TANDEM_CHROMIUM_EXECUTABLE"], SteelBaseURL: value(env, "STEEL_BASE_URL", settings.SteelBaseURL), SteelAPIKey: value(env, "STEEL_API_KEY", settings.SteelAPIKey), SteelSessionOptions: steelOptions, MCPEnabled: env["TANDEM_BROWSER_MCP"] != "off", JSRuntime: bun.Command, PlaywrightMCPCLI: filepath.Join(o.RuntimeRoot, "node_modules", "@playwright", "mcp", "cli.js")},
+		Bun:                    bun,
+		AgentIdleTimeout:       idleTimeout,
+		LanguageModel:          resolveLanguageModel(env, settings.LanguageModel, settings.Voice),
+		Voice:                  resolveVoice(env, settings.Voice),
+		AutoTitle:              resolveAutoTitle(env, settings.AutoTitle),
+		Inference:              inference,
+		FederationAccess:       settings.Federation.Access,
+		FederationAcceptPeople: settings.Federation.AcceptPeople,
+		FederationChildren:     settings.Federation.Children,
+		FederationJoinToken:    strings.TrimSpace(value(env, "TANDEM_JOIN_TOKEN", settings.Federation.JoinToken)),
 	}, nil
 }
 

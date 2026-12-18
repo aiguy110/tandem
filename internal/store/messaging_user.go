@@ -275,13 +275,6 @@ func (s *Store) MessageChannels() ([]MessageChannel, error) {
 	return out, rows.Err()
 }
 
-// UserHandleKnown reports whether some channel acts for handle.
-func (s *Store) UserHandleKnown(handle string) (bool, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM agent_msg_channels WHERE handle = ?`, handle).Scan(&n)
-	return n > 0, err
-}
-
 // DeleteMessageChannel revokes a channel credential and forgets its read
 // position. It reports whether the channel existed.
 func (s *Store) DeleteMessageChannel(name string) (bool, error) {

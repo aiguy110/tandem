@@ -78,6 +78,9 @@ type Options struct {
 	// ScriptRun reports whether id is a running automation script and the
 	// local paddler it acts for ("" for none); see script.go.
 	ScriptRun func(id string) (paddler string, active bool)
+	// AcceptPeople lists the people of other hosts (path.Match patterns on
+	// "<hostId>/<handle>") whose messages this host accepts; see people.go.
+	AcceptPeople []string
 }
 
 // Service routes agent messages for one daemon.
@@ -279,7 +282,7 @@ func (s *Service) prune(now time.Time) {
 	for name, fn := range map[string]func(int64) error{
 		"inbound": s.st.PruneAgentMsgInbound, "outbox": s.st.PruneAgentMsgOutbox,
 		"requests": s.st.PruneAgentMsgRequests, "obligations": s.st.PruneAgentMsgObligations,
-		"threads": s.st.PruneAgentMsgThreads,
+		"threads": s.st.PruneAgentMsgThreads, "thread_people": s.st.PruneActingForThreads,
 	} {
 		if err := fn(cutoff); err != nil {
 			slog.Warn("agent messaging prune failed", "table", name, "error", err)

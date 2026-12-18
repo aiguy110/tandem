@@ -148,6 +148,10 @@ type Envelope struct {
 	System     *SystemInfo `json:"system,omitempty"`
 	// Progress marks a reply as an interim update: the ask stays open.
 	Progress bool `json:"progress,omitempty"`
+	// People lists the persons the sender acts for, each "<hostId>/<handle>"
+	// (see people.go). The receiving host rejects a person it has not
+	// authorized.
+	People []string `json:"people,omitempty"`
 }
 
 // Result is the outcome of delivering one envelope. Status is one of

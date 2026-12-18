@@ -473,6 +473,9 @@ func (s *Store) DeletePaddler(slug string) error {
 	if _, err := tx.Exec(`DELETE FROM paddler_former_slugs WHERE slug = ?`, slug); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM agent_msg_person_grants WHERE slug = ?`, slug); err != nil {
+		return err
+	}
 	return commitPaddlerInboxDiscard(tx, slug, s.now().UnixMilli())
 }
 

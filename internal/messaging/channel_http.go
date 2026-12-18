@@ -19,6 +19,10 @@ const ChannelPath = "/channel/v1/"
 // ChannelAdminPath manages channel credentials with the daemon token.
 const ChannelAdminPath = "/internal/channels"
 
+// PeopleAdminPath manages people and their paddler grants with the daemon
+// token.
+const PeopleAdminPath = "/internal/people"
+
 // maxChannelWait bounds a long-polling read.
 const maxChannelWait = 60 * time.Second
 
@@ -144,10 +148,7 @@ func (s *Service) ServeChannel(w http.ResponseWriter, r *http.Request) {
 //	POST   /internal/channels              {"name", "user"?, "allowedTo": [...]} -> {"channel", "token"}
 //	DELETE /internal/channels?name=<name>  revoke
 func (s *Service) ServeChannelAdmin(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	want, got := "Bearer "+s.opts.Token, r.Header.Get("Authorization")
-	if s.opts.Token == "" || len(want) != len(got) || subtle.ConstantTimeCompare([]byte(want), []byte(got)) != 1 {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	if !s.adminAuthorized(w, r) {
 		return
 	}
 	log := slog.With("op", "channel_admin", "method", r.Method)
@@ -188,6 +189,79 @@ func (s *Service) ServeChannelAdmin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+// adminAuthorized checks the daemon token on an admin request and answers
+// 401 when it is wrong.
+func (s *Service) adminAuthorized(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Set("Content-Type", "application/json")
+	want, got := "Bearer "+s.opts.Token, r.Header.Get("Authorization")
+	if s.opts.Token == "" || len(want) != len(got) || subtle.ConstantTimeCompare([]byte(want), []byte(got)) != 1 {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return false
+	}
+	return true
+}
+
+// ServePeopleAdmin manages people (daemon token):
+//
+//	GET    /internal/people                              list
+//	POST   /internal/people                              {"handle", "name"?, "paddlers": [...]} -> {"person"}; adds grants
+//	DELETE /internal/people?handle=<h>&paddler=<slug>    revoke one grant
+//	DELETE /internal/people?handle=<h>                   remove the person and their channels
+func (s *Service) ServePeopleAdmin(w http.ResponseWriter, r *http.Request) {
+	if !s.adminAuthorized(w, r) {
+		return
+	}
+	log := slog.With("op", "people_admin", "method", r.Method)
+	switch r.Method {
+	case http.MethodGet:
+		list, err := s.People()
+		if err != nil {
+			log.Error("people list failed", "error", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"people": nonNil(list)})
+	case http.MethodPost:
+		var req struct {
+			Handle   string   `json:"handle"`
+			Name     string   `json:"name"`
+			Paddlers []string `json:"paddlers"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": ErrInvalid + ": invalid request body"})
+			return
+		}
+		p, err := s.AddPerson(req.Handle, req.Name, req.Paddlers)
+		if err != nil {
+			writeRejection(w, err, log)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"person": p})
+	case http.MethodDelete:
+		handle, paddler := r.URL.Query().Get("handle"), r.URL.Query().Get("paddler")
+		var (
+			ok  bool
+			err error
+		)
+		if paddler != "" {
+			ok, err = s.RevokePersonPaddler(handle, paddler)
+		} else {
+			ok, err = s.RemovePerson(handle)
+		}
+		if err != nil {
+			writeRejection(w, err, log)
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such person or grant"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"removed": true})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 	}

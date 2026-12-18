@@ -19,11 +19,118 @@ import (
 )
 
 const channelUsage = `usage: tandem channel list
-       tandem channel add NAME [--user HANDLE] [--to AGENT]...
+       tandem channel add NAME [--user HANDLE] [--to PADDLER]...
        tandem channel revoke NAME
 
 A channel acts for one person (--user, default "owner") and may message only
-the agents named by --to (default paddler:broker). add prints its token once.`
+the paddlers named by --to (default broker). A person other than the owner
+must be added first (tandem person add) and granted each paddler. add prints
+the channel's token once.`
+
+const personUsage = `usage: tandem person list
+       tandem person add HANDLE [--name NAME] [--paddler PADDLER]...
+       tandem person grant HANDLE PADDLER...
+       tandem person revoke HANDLE PADDLER
+       tandem person remove HANDLE
+
+A person other than the owner may message, through a channel, only the
+paddlers they are granted. add and grant keep existing grants; remove also
+revokes every channel acting for the person.`
+
+// runPerson manages people and their paddler grants on the running daemon.
+func runPerson(args []string, stdout, stderr io.Writer) int {
+	usage := func() int {
+		fmt.Fprintln(stderr, personUsage)
+		return 2
+	}
+	if len(args) == 0 {
+		return usage()
+	}
+	type addRequest struct {
+		Handle   string   `json:"handle"`
+		Name     string   `json:"name,omitempty"`
+		Paddlers []string `json:"paddlers"`
+	}
+	var (
+		method = http.MethodGet
+		query  = ""
+		body   any
+	)
+	switch args[0] {
+	case "list":
+		if len(args) != 1 {
+			return usage()
+		}
+	case "add":
+		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
+			return usage()
+		}
+		req := addRequest{Handle: args[1], Paddlers: []string{}}
+		for i := 2; i < len(args); i += 2 {
+			if i+1 >= len(args) || (args[i] != "--name" && args[i] != "--paddler") {
+				return usage()
+			}
+			if args[i] == "--name" {
+				req.Name = args[i+1]
+			} else {
+				req.Paddlers = append(req.Paddlers, args[i+1])
+			}
+		}
+		method, body = http.MethodPost, req
+	case "grant":
+		if len(args) < 3 {
+			return usage()
+		}
+		method, body = http.MethodPost, addRequest{Handle: args[1], Paddlers: args[2:]}
+	case "revoke":
+		if len(args) != 3 {
+			return usage()
+		}
+		method, query = http.MethodDelete, "?handle="+url.QueryEscape(args[1])+"&paddler="+url.QueryEscape(args[2])
+	case "remove":
+		if len(args) != 2 {
+			return usage()
+		}
+		method, query = http.MethodDelete, "?handle="+url.QueryEscape(args[1])
+	default:
+		return usage()
+	}
+	raw, err := callDaemon(method, messaging.PeopleAdminPath+query, body)
+	if err != nil {
+		fmt.Fprintf(stderr, "person %s: %v\n", args[0], err)
+		return 1
+	}
+	switch args[0] {
+	case "list":
+		var resp struct {
+			People []messaging.PersonInfo `json:"people"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			fmt.Fprintf(stderr, "person list: %v\n", err)
+			return 1
+		}
+		if len(resp.People) == 0 {
+			fmt.Fprintln(stdout, "no people")
+		}
+		for _, p := range resp.People {
+			fmt.Fprintf(stdout, "%s\tname=%s\tpaddlers=%s\n", p.Handle, orNone(p.Name), orNone(strings.Join(p.Paddlers, ",")))
+		}
+	case "add", "grant":
+		var resp struct {
+			Person messaging.PersonInfo `json:"person"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			fmt.Fprintf(stderr, "person %s: %v\n", args[0], err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s may message: %s\n", resp.Person.Handle, orNone(strings.Join(resp.Person.Paddlers, ", ")))
+	case "revoke":
+		fmt.Fprintf(stdout, "%s may no longer message %s\n", args[1], args[2])
+	case "remove":
+		fmt.Fprintf(stdout, "%s removed, with their grants and channels\n", args[1])
+	}
+	return 0
+}
 
 // runChannel manages message channel credentials on the running daemon.
 func runChannel(args []string, stdout, stderr io.Writer) int {
@@ -65,7 +172,7 @@ func runChannel(args []string, stdout, stderr io.Writer) int {
 			i++
 		}
 		if len(req.AllowedTo) == 0 {
-			req.AllowedTo = []string{messaging.PaddlerEndpointID("broker")}
+			req.AllowedTo = []string{"broker"}
 		}
 		method, body = http.MethodPost, req
 	case "revoke":

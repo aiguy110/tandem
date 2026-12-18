@@ -207,10 +207,9 @@ paddlers they may reach, and at most one linked Telegram account per bot.
   one per bot raises a card so the owner knows the bot was found. A bot added to a group
   without a valid group code leaves it and raises a card.
 - **Framing.** A message from a person other than the owner reaches the paddler as coming
-  from someone the owner granted access to it. The paddler treats their requests as
-  legitimate and acts on them within its normal permissions, pushing back only on a
-  clearly harmful request. This replaces the "untrusted person" wording for granted
-  people. People without a grant never get through, so they need no such framing.
+  from someone the owner granted access to it, whom it helps as it would the owner, within
+  its normal permissions. People without a grant never get through, so they need no other
+  framing. (Built: [agent-messaging.md § People](agent-messaging.md#people).)
 - **Visibility.** The owner can read every person's conversations in Tandem.
 - Which paddlers a person may reach is the owner's choice per paddler; nothing is shared
   or separated by default.
@@ -258,9 +257,14 @@ the people it acts for:
   anyway. Everyone else is listed explicitly in the receiving host's `config.yml`; the
   default is nobody. One host's owner is not assumed to be the same person as another
   host's owner.
-- Messages started by agents alone (timers, triggers, schedules) carry no people and
-  behave as before.
+- Messages started by agents alone (timers, triggers, schedules) carry no people unless
+  the session they wake already acts for someone.
 - Local paddlers further down a chain see whom the request came from.
+- Only messages sent through a channel are tagged, the owner's included. The owner's
+  prompts in the web UI are not, so sibling sessions keep messaging each other as before.
+
+Built in step 1: [agent-messaging.md § People](agent-messaging.md#people). People are
+recorded per session as well as per thread, which is stricter than per thread alone.
 
 The tracking follows sessions and threads, not a model's memory: something Tien asks
 today could resurface through a paddler's memory in an unrelated session later.

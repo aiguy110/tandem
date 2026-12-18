@@ -890,6 +890,7 @@ func deleteAgentMessagingForSession(tx interface {
 		"DELETE FROM agent_msg_links WHERE toSession = ?",
 		"DELETE FROM agent_msg_settings WHERE sessionId = ?",
 		"DELETE FROM agent_msg_threads WHERE sessionId = ?",
+		"DELETE FROM agent_msg_session_people WHERE sessionId = ?",
 		"DELETE FROM agent_msg_requests WHERE session = ?",
 		"DELETE FROM agent_msg_obligations WHERE session = ?",
 		"DELETE FROM agent_msg_link_requests WHERE session = ?",

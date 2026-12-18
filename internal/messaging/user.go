@@ -20,7 +20,7 @@ import (
 // messages are kept durably on this host; channels (a Gemini tool, a
 // Telegram bridge) read them after a per-channel position and send on the
 // person's behalf with a narrow credential. OwnerHandle is the Tandem user;
-// other handles exist once a channel acts for them.
+// other handles are people added with AddPerson (people.go).
 
 // userAgentPrefix starts the Address.Agent of a user endpoint.
 const userAgentPrefix = "user:"
@@ -48,7 +48,8 @@ func (s *Service) userKnown(handle string) (bool, error) {
 	if !ValidUserHandle(handle) {
 		return false, nil
 	}
-	return s.st.UserHandleKnown(handle)
+	p, err := s.st.PersonByHandle(handle)
+	return p != nil, err
 }
 
 // userWaiters wakes long-polling readers when a user's messages change.
@@ -183,6 +184,14 @@ func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed 
 	if _, isUser := userHandle(agent); isUser {
 		return fail(ErrInvalid, "a user cannot message a user")
 	}
+	if handle != OwnerHandle {
+		if ok, err := s.personMayReach(handle, agent); err != nil {
+			log.Error("person grant lookup failed", "error", err)
+			return fail(ErrHostUnreachable, "could not check what this person may message")
+		} else if !ok {
+			return fail(ErrAccessDenied, handle+" may not message "+agent)
+		}
+	}
 	from := Address{Host: self, Agent: UserEndpointID(handle), Name: handle}
 	dest := Address{Host: self, Agent: agent}
 	if slug, ok := paddlerSlug(agent); ok {
@@ -199,7 +208,12 @@ func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed 
 	} else if ok {
 		hop = known + 1
 	}
-	env := Envelope{ID: newID("msg_"), ThreadID: threadID, Kind: KindSend, From: from, To: dest, Body: body, Hop: hop, SentAt: s.now().UTC().Format(time.RFC3339)}
+	// The person speaking through a channel is who the conversation acts
+	// for (owner included); the UI's own prompts carry no tag.
+	env := Envelope{
+		ID: newID("msg_"), ThreadID: threadID, Kind: KindSend, From: from, To: dest, Body: body, Hop: hop, SentAt: s.now().UTC().Format(time.RFC3339),
+		People: []string{personTag(self, handle)},
+	}
 	log = log.With("envelope_id", env.ID, "thread_id", threadID)
 	if err := s.st.NoteAgentMsgThreadHop(from.Agent, threadID, hop); err != nil {
 		log.Warn("user thread hop record failed", "error", err)
@@ -393,17 +407,27 @@ func (s *Service) CreateChannel(name, handle string, allowedTo []string) (Channe
 	if !ValidUserHandle(handle) {
 		return ChannelCredential{}, "", &Rejection{Code: ErrInvalid, Message: "user handle must match " + refToken.String()}
 	}
+	if known, err := s.userKnown(handle); err != nil {
+		return ChannelCredential{}, "", err
+	} else if !known {
+		return ChannelCredential{}, "", &Rejection{Code: ErrInvalid, Message: "unknown person " + handle + ": add them first with `tandem person add " + handle + " --paddler SLUG`"}
+	}
 	if len(allowedTo) == 0 {
-		return ChannelCredential{}, "", &Rejection{Code: ErrInvalid, Message: "a channel needs at least one agent it may message"}
+		return ChannelCredential{}, "", &Rejection{Code: ErrInvalid, Message: "a channel needs at least one paddler it may message"}
 	}
 	ids := make([]string, 0, len(allowedTo))
 	for _, to := range allowedTo {
-		id, err := s.localEndpoint(to)
+		slug, err := s.localPaddler(to)
 		if err != nil {
 			return ChannelCredential{}, "", &Rejection{Code: ErrInvalid, Message: err.Error()}
 		}
-		if _, isUser := userHandle(id); isUser {
-			return ChannelCredential{}, "", &Rejection{Code: ErrInvalid, Message: "a channel cannot message a user"}
+		id := PaddlerEndpointID(slug)
+		if handle != OwnerHandle {
+			if ok, err := s.st.PersonMayReach(handle, slug); err != nil {
+				return ChannelCredential{}, "", err
+			} else if !ok {
+				return ChannelCredential{}, "", &Rejection{Code: ErrAccessDenied, Message: handle + " is not granted paddler " + slug + ": run `tandem person grant " + handle + " " + slug + "` first"}
+			}
 		}
 		if !contains(ids, id) {
 			ids = append(ids, id)

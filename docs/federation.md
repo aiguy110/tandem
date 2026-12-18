@@ -248,7 +248,10 @@ below them:
 them messages, but only over a link a human granted on this host; it grants no control
 over agents. It is opt-in for siblings, e.g. `- from: "*"` / `level: message`. A relayed
 envelope's `from.host` must equal the command's origin, so a host cannot send as another
-host.
+host. A message acting for a person (one who wrote through a channel, see
+[agent-messaging.md § People](agent-messaging.md#people)) is accepted only for this host's
+own people, another host's `owner` when that host has `operate` or more here, and the
+people listed in `settings.federation.acceptPeople`.
 
 `from` matches the requesting host's ID as shown in Fleet View (`boremox-3f9a1c`). A
 Tandem without a parent generates a durable ID of the same form for itself. `ancestors`

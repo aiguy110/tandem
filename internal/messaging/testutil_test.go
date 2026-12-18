@@ -305,6 +305,8 @@ type testHost struct {
 	svc      *Service
 	clock    *fakeClock
 	adapters map[string]*fakeAdapter
+	// acceptPeople is settings.federation.acceptPeople.
+	acceptPeople []string
 	// center is the current service's notifications; each restart starts
 	// an empty one, as a daemon restart would.
 	center *notifications.Center
@@ -318,6 +320,8 @@ type hostOpts struct {
 	net   *testNet
 	clock *fakeClock
 	db    *store.Store
+	// acceptPeople is settings.federation.acceptPeople.
+	acceptPeople []string
 }
 
 func newTestHost(t *testing.T, id string, o hostOpts) *testHost {
@@ -333,7 +337,7 @@ func newTestHost(t *testing.T, id string, o hostOpts) *testHost {
 		t.Cleanup(func() { _ = db.Close() })
 		o.db = db
 	}
-	h := &testHost{t: t, id: id, db: o.db, sessions: &testSessions{m: map[string]*session.Session{}}, clock: o.clock, adapters: map[string]*fakeAdapter{}}
+	h := &testHost{t: t, id: id, db: o.db, sessions: &testSessions{m: map[string]*session.Session{}}, clock: o.clock, adapters: map[string]*fakeAdapter{}, acceptPeople: o.acceptPeople}
 	h.svc = h.newService(o.net)
 	if o.net != nil {
 		o.net.mu.Lock()
@@ -346,6 +350,7 @@ func newTestHost(t *testing.T, id string, o hostOpts) *testHost {
 func (h *testHost) newService(net *testNet) *Service {
 	opts := Options{
 		Store: h.db, Sessions: h.sessions, SelfID: h.id, LocalName: strings.ToUpper(h.id), Now: h.clock.Now, Token: "tok", Notifications: notifications.New(),
+		AcceptPeople:    h.acceptPeople,
 		OnSummaryChange: func() { atomic.AddInt32(&h.summaryChanges, 1) },
 		OnLinksChanged:  func(id string) { h.mu.Lock(); h.linkChanges = append(h.linkChanges, id); h.mu.Unlock() },
 	}
