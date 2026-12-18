@@ -1875,8 +1875,40 @@ describe('TranscriptPane annotations', () => {
     expect(selection.toString()).toBe('these');
   });
 
-  it('adds a comment on Enter and preserves a newline on Shift+Enter', async () => {
+  it('saves an edited annotation on Enter, but leaves bare Enter as a newline on soft keyboards', async () => {
+    const updateAnnotation = vi.fn().mockResolvedValue({});
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': agent() },
+      order: ['session-1'],
+      focusedId: 'session-1',
+      annotations: { 'session-1': [{ id: 'a1', sessionId: 'session-1', seq: 1, role: 'assistant', quote: 'Select', comment: 'old', createdAt: 0, updatedAt: 0 }] },
+      updateAnnotation,
+    }, true);
+    const view = render(<TranscriptPane />);
+    const header = view.getByRole('button', { name: /Annotations \(1\)/ });
+    if (header.getAttribute('aria-expanded') !== 'true') fireEvent.click(header);
+
     vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }));
+    fireEvent.click(view.getByRole('button', { name: 'Edit annotation' }));
+    let input = view.container.querySelector('.annotation-edit textarea')!;
+    fireEvent.change(input, { target: { value: 'phone' } });
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true);
+    expect(updateAnnotation).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
+
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
+    fireEvent.click(view.getByRole('button', { name: 'Edit annotation' }));
+    input = view.container.querySelector('.annotation-edit textarea')!;
+    fireEvent.change(input, { target: { value: 'new' } });
+    expect(fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })).toBe(true);
+    expect(updateAnnotation).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
+    expect(updateAnnotation).toHaveBeenCalledWith('session-1', 'a1', 'new');
+  });
+
+  it('adds a comment on Enter and preserves a newline on Shift+Enter', async () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
     const addAnnotation = vi.fn().mockResolvedValue({});
     useStore.setState({
       ...initialState,

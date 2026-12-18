@@ -660,7 +660,7 @@ function CommentPopover({ sessionId, draft, autoFocus, onChange, onCancel, onAdd
         value={draft.text}
         onValueChange={(text) => onChange({ text })}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !usesSoftKeyboard()) {
             e.preventDefault();
             onAdd();
           }
@@ -1373,7 +1373,19 @@ function AnnotationTray({
             </div>
             {editing ? (
               <div className="annotation-edit">
-                <MentionTextarea sessionId={sessionId} rows={2} autoFocus value={editText} onValueChange={setEditText} />
+                <MentionTextarea
+                  sessionId={sessionId}
+                  rows={2}
+                  autoFocus
+                  value={editText}
+                  onValueChange={setEditText}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !usesSoftKeyboard()) {
+                      e.preventDefault();
+                      void saveEdit();
+                    }
+                  }}
+                />
                 <div className="annotation-edit-actions">
                   <button type="button" onClick={() => void saveEdit()}>Save</button>
                   <button type="button" onClick={() => setEditingId(null)}>Cancel</button>
