@@ -324,6 +324,10 @@ other files, and images for sessions without image support, are saved into the
 session's workspace and named in a note, as the prompt bar does. Staging no
 pending item owns is swept when the daemon starts.
 
+A user message's context menu in a transcript offers "Send to paddler…", which queues
+a copy of that message the same way: its text (quotes spelled out) as the quick send's
+text and its images as attachments, to a paddler picked from the same list.
+
 The full bus design includes these producers:
 - a session goes idle or reaches `requires_action`
 - a turn ends

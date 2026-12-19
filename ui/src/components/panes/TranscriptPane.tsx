@@ -11,7 +11,9 @@ import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } fr
 import { parseNewPaddlerSessionQuery, NEW_PADDLER_SESSION_PREFIX } from '../../newPaddlerSession';
 import { renderMarkdown } from '../../markdown';
 import { fuzzyFilter, fuzzyFilterFields } from '../../fuzzy';
-import { CURRENT_SESSION_TOKEN } from '../../quickSend';
+import { CURRENT_SESSION_TOKEN, filterQuickSendTargets, orderQuickSendTargets, quickSendFilesError, quickSendTargets, uploadQuickSendFile } from '../../quickSend';
+import type { QuickSendTarget } from '../../quickSend';
+import type { QuickSendAttachment } from '../../wire';
 import { usesSoftKeyboard } from '../../mobile';
 import { PermissionRequestDetails } from '../PermissionRequest';
 import { usePresence, useUpdateFlash } from '../../transitions';
@@ -1043,6 +1045,7 @@ export function TranscriptPane() {
           ? (edit) => forkSession(agent.id, { seq: it.seq, edit })
           : undefined}
         onSendTo={it.kind === 'user' ? (targetId) => sendMessageTo(agent.id, targetId, it.blocks) : undefined}
+        onSendToPaddler={it.kind === 'user' ? (target) => sendMessageToPaddler(agent.id, target, it.blocks) : undefined}
         sessionId={agent.id}
         canRenderAudio={it.kind === 'message' && !(agent.status === 'working' && it.key === lastMessageItem?.key)}
         cachedAudio={it.kind === 'message' && (agent.audioReadySeqs.includes(it.seq) || (agent.audioState === 'ready' && agent.audioSeq === it.seq))}
@@ -1579,6 +1582,7 @@ function Row({
   onOpenPeer,
   onFork,
   onSendTo,
+  onSendToPaddler,
   subagentActivity,
 }: {
   item: Item;
@@ -1599,6 +1603,7 @@ function Row({
   // and sends them in its place.
   onFork?: (edit?: PromptBlock[]) => Promise<AckResult>;
   onSendTo?: (targetId: string) => Promise<AckResult>;
+  onSendToPaddler?: (target: QuickSendTarget) => Promise<AckResult>;
   // Rendered transcript nodes attributed to this tool call's sub-agent.
   subagentActivity?: React.ReactNode;
 }) {
@@ -1705,7 +1710,7 @@ function Row({
             event.preventDefault();
             const img = (event.target as HTMLElement).closest<HTMLImageElement>('img.transcript-image');
             const image = img ? { src: img.currentSrc || img.src, name: img.alt } : undefined;
-            setUserMenu({ x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - (image ? 210 : 140)), image });
+            setUserMenu({ x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - (image ? 240 : 170)), image });
           } : undefined}
         >
           {item.blocks.map((block, i) => {
@@ -1722,6 +1727,7 @@ function Row({
               onEdit={onFork ? () => { setUserMenu(null); setEditingUser(true); } : undefined}
               onFork={onFork}
               onSendTo={onSendTo}
+              onSendToPaddler={onSendToPaddler}
             />
           )}
         </div>
@@ -2852,8 +2858,7 @@ async function sendMessageTo(sourceId: string, targetId: string, blocks: PromptB
   let copied: PromptBlock[];
   try {
     copied = await Promise.all(blocks.map(async (block): Promise<PromptBlock> => {
-      if (block.type === 'text') return { type: 'text', text: block.text.replace(SESSION_PREAMBLE, '') };
-      if (block.type === 'quote') return { type: 'text', text: `> [${block.role}] "${block.quote}"\n  ${block.comment}` };
+      if (block.type !== 'image') return { type: 'text', text: forwardedText(block) };
       const source = await fetch(assetUrl(sourceId, block.assetId), { headers: auth });
       if (!source.ok) throw new Error(`Could not read ${block.name ?? 'image'} (${source.status}).`);
       const upload = await fetch(`/api/agents/${encodeURIComponent(targetId)}/assets`, {
@@ -2877,6 +2882,41 @@ async function sendMessageTo(sourceId: string, targetId: string, blocks: PromptB
   copied = copied.filter((block) => block.type !== 'text' || block.text);
   if (copied.length === 0) return { error: 'This message has nothing to send.' };
   return useStore.getState().prompt(targetId, copied, { keepDraft: true });
+}
+
+// A forwarded message's text: the session preamble dropped, a quote spelled out.
+function forwardedText(block: Exclude<PromptBlock, { type: 'image' }>): string {
+  if (block.type === 'text') return block.text.replace(SESSION_PREAMBLE, '');
+  return `> [${block.role}] "${block.quote}"\n  ${block.comment}`;
+}
+
+// Queues a copy of a user message in a paddler's inbox as a quick send
+// (delivered to its primary session; held while the paddler is paused). Text
+// blocks are joined in order; images become attachments.
+async function sendMessageToPaddler(sourceId: string, target: QuickSendTarget, blocks: PromptBlock[]): Promise<AckResult> {
+  const text = blocks.flatMap((block) => (block.type === 'image' ? [] : [forwardedText(block).trim()])).filter(Boolean).join('\n\n');
+  const images = blocks.filter((block): block is Extract<PromptBlock, { type: 'image' }> => block.type === 'image');
+  if (!text && images.length === 0) return { error: 'This message has nothing to send.' };
+  const token = storedToken();
+  const auth: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  const hostId = isLocalHost(target.hostId) ? undefined : target.hostId;
+  const attachments: QuickSendAttachment[] = [];
+  try {
+    const files = await Promise.all(images.map(async (block) => {
+      const source = await fetch(assetUrl(sourceId, block.assetId), { headers: auth });
+      if (!source.ok) throw new Error(`Could not read ${block.name ?? 'image'} (${source.status}).`);
+      return new File([await source.blob()], block.name ?? 'image', { type: block.mimeType });
+    }));
+    const problem = quickSendFilesError(files);
+    if (problem) return { error: problem };
+    for (const file of files) attachments.push(await uploadQuickSendFile(file, hostId, () => {}));
+  } catch (err) {
+    console.warn('Copying message to a paddler failed', { sourceId, target: target.key, err });
+    return { error: err instanceof Error ? err.message : 'Could not copy the message.' };
+  }
+  const result = await useStore.getState().quickSend(target, text, attachments);
+  if (!result.error) useStore.getState().showToast(`Queued for ${target.name}`);
+  return result;
 }
 
 function downloadImage(image: MenuImage) {
@@ -2907,7 +2947,7 @@ async function toPng(blob: Blob): Promise<Blob> {
   return new Promise((resolve, reject) => canvas.toBlob((out) => (out ? resolve(out) : reject(new Error('Image conversion failed.'))), 'image/png'));
 }
 
-function UserMessageMenu({ position, image, sessionId, onClose, onEdit, onFork, onSendTo }: {
+function UserMessageMenu({ position, image, sessionId, onClose, onEdit, onFork, onSendTo, onSendToPaddler }: {
   position: { x: number; y: number };
   image?: MenuImage;
   sessionId: string;
@@ -2915,18 +2955,34 @@ function UserMessageMenu({ position, image, sessionId, onClose, onEdit, onFork, 
   onEdit?: () => void;
   onFork?: () => Promise<AckResult>;
   onSendTo?: (targetId: string) => Promise<AckResult>;
+  onSendToPaddler?: (target: QuickSendTarget) => Promise<AckResult>;
 }) {
   const [forking, setForking] = useState(false);
   const [error, setError] = useState('');
-  const [picking, setPicking] = useState(false);
+  const [picking, setPicking] = useState<'session' | 'paddler' | null>(null);
   const [query, setQuery] = useState('');
   const [sending, setSending] = useState<string | null>(null);
   const sessions = useStore((s) => s.sessions);
   const order = useStore((s) => s.order);
+  const hosts = useStore((s) => s.hosts);
+  const paddlersByHost = useStore((s) => s.paddlersByHost);
+  const recent = useStore((s) => s.quickSendPrefs?.recent);
   const targets = useMemo(() => {
     const live = order.map((id) => sessions[id]).filter((s): s is SessionView => !!s && s.id !== sessionId && s.adapter === 'acp');
     return fuzzyFilterFields(query, live, (s) => [[s.name, 3], [s.workspace.repo, 1], [s.hostName ?? '', 1]]);
   }, [order, sessions, sessionId, query]);
+  const paddlerTargets = useMemo(
+    () => (picking === 'paddler' ? filterQuickSendTargets(query, orderQuickSendTargets(quickSendTargets(hosts, paddlersByHost), recent)) : []),
+    [picking, query, hosts, paddlersByHost, recent],
+  );
+  useEffect(() => {
+    if (picking !== 'paddler') return;
+    // The local list arrives on connect; federated hosts' are read on open.
+    const st = useStore.getState();
+    for (const host of readableHosts(st.hosts)) {
+      if (!host.local && !isLocalHost(host.id)) st.refreshPaddlers(host.id);
+    }
+  }, [picking]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -2947,7 +3003,54 @@ function UserMessageMenu({ position, image, sessionId, onClose, onEdit, onFork, 
       else onClose();
     }).finally(() => setSending(null));
   };
-  if (picking) {
+  const sendToPaddler = (target: QuickSendTarget) => {
+    if (!onSendToPaddler || sending) return;
+    setSending(target.key);
+    setError('');
+    void onSendToPaddler(target).then((result) => {
+      if (result.error) setError(result.error);
+      else onClose();
+    }).finally(() => setSending(null));
+  };
+  if (picking === 'paddler') {
+    return createPortal(
+      <div
+        className="session-context-menu send-to-menu"
+        style={{ left: Math.min(position.x, window.innerWidth - 280), top: Math.max(8, Math.min(position.y, window.innerHeight - 380)) }}
+        role="menu"
+        aria-label="Send to paddler"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && paddlerTargets[0]) {
+            event.preventDefault();
+            sendToPaddler(paddlerTargets[0]);
+          }
+        }}
+      >
+        <input
+          className="send-to-filter"
+          autoFocus={!usesSoftKeyboard()}
+          placeholder="Send to paddler…"
+          aria-label="Filter paddlers"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <div className="send-to-list">
+          {paddlerTargets.length === 0 && <div className="send-to-empty">No paddlers.</div>}
+          {paddlerTargets.map((target) => (
+            <button key={target.key} type="button" role="menuitem" disabled={sending !== null} onClick={() => sendToPaddler(target)}>
+              <span className="send-to-name">{sending === target.key ? `Sending to ${target.name}…` : target.name}{target.paused ? ' (paused)' : ''}</span>
+              <span className="send-to-host">{target.hostLabel}</span>
+            </button>
+          ))}
+        </div>
+        {error && <div className="session-rename-error">{error}</div>}
+      </div>,
+      document.body,
+    );
+  }
+  if (picking === 'session') {
     return createPortal(
       <div
         className="session-context-menu send-to-menu"
@@ -3026,8 +3129,13 @@ function UserMessageMenu({ position, image, sessionId, onClose, onEdit, onFork, 
         </button>
       )}
       {onSendTo && (
-        <button type="button" role="menuitem" title="Send this exact message as a new prompt to another session" onClick={() => { setError(''); setPicking(true); }}>
+        <button type="button" role="menuitem" title="Send this exact message as a new prompt to another session" onClick={() => { setError(''); setPicking('session'); }}>
           Send to session…
+        </button>
+      )}
+      {onSendToPaddler && (
+        <button type="button" role="menuitem" title="Queue this message in a paddler's inbox for its primary session" onClick={() => { setError(''); setPicking('paddler'); }}>
+          Send to paddler…
         </button>
       )}
       {error && <div className="session-rename-error">{error}</div>}
