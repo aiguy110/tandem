@@ -195,11 +195,13 @@ export function QuickSendModal() {
       }
     }
     const result = await quickSend(target, body, attachments);
-    setSending(false);
     if (result.error) {
+      setSending(false);
       setError(result.error);
       return;
     }
+    // `sending` stays set: the modal stays mounted, text and all, through its
+    // exit animation, and an Enter there must not queue the message again.
     draft = { text: '', target: null, files: [] };
     writeQuickSendDraftText('', null);
     void writeQuickSendDraftFiles([]);

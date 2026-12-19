@@ -77,6 +77,9 @@ it('shows only the default until Tab opens the picker, then sends to the picked 
   expect(useStore.getState().modal).toBe('none');
   expect(useStore.getState().quickSends[0]).toMatchObject({ id: send.id, key: 'builder/deploy', status: 'queued' });
   expect(messages()).toContainEqual({ t: 'quick_send_used', target: 'builder/deploy' });
+  // The closing modal still holds the text; Enter there must not send it again.
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(messages().filter((m) => m.t === 'quick_send')).toHaveLength(1);
 });
 
 it('closes the picker on a click elsewhere', () => {
