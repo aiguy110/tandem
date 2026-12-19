@@ -312,11 +312,13 @@ without changing the list order. The default and recent-use order are stored on
 the daemon the browser is connected to. Quick sends to another
 host require `operate` access.
 
-Files can be attached (picker, paste, or drop; at most 10 files and 20 MiB in
-total, of which at most 4 PNG/JPEG/GIF/WebP images of 10 MiB each). They
-travel inline in `quick_send` and are staged under `$TANDEM_HOME/quick-send/<id>/`
-until the item settles, since the session that receives them is only known at
-delivery. A session that takes images then gets them as image blocks (kept as
+Files can be attached (picker, paste, or drop; at most 10 files of up to 1000 MiB
+each, of which at most 4 PNG/JPEG/GIF/WebP images of 10 MiB each). The browser
+uploads each one to `POST /api/quick-send/uploads` (with `?hostId=` for a
+federated paddler, which the browsed daemon relays to that host in 8 MiB
+`quick_send_upload` chunks), then names them by `uploadId` in `quick_send`. They
+are staged under `$TANDEM_HOME/quick-send/<id>/` until the item settles, since
+the session that receives them is only known at delivery. A session that takes images then gets them as image blocks (kept as
 workspace files as well when its workspace configures an upload directory);
 other files, and images for sessions without image support, are saved into the
 session's workspace and named in a note, as the prompt bar does. Staging no

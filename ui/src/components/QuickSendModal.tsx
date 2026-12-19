@@ -6,7 +6,6 @@ import { prettyBinding, loadBindings } from '../commands/keymap';
 import { useMentionCompletion } from './panes/TranscriptPane';
 import { AttachmentMenu } from './AttachmentMenu';
 import {
-  encodeQuickSendFile,
   expandCurrentSession,
   filterQuickSendTargets,
   isPromptImage,
@@ -14,6 +13,7 @@ import {
   quickSendFilesError,
   quickSendTargets,
   readQuickSendDraft,
+  uploadQuickSendFile,
   writeQuickSendDraftFiles,
   writeQuickSendDraftText,
   type QuickSendDraft,
@@ -87,6 +87,8 @@ export function QuickSendModal() {
   const [selectedKey, setSelectedKeyState] = useState<string | null>(() => loadDraft().target);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // Percent of the attachments uploaded while a send uploads them.
+  const [uploaded, setUploaded] = useState<number | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const close = () => setModal('none');
   const setText = (next: string) => {
@@ -184,14 +186,23 @@ export function QuickSendModal() {
       return;
     }
     setSending(true);
-    let attachments: QuickSendAttachment[] = [];
+    const attachments: QuickSendAttachment[] = [];
     if (files.length > 0) {
+      const hostId = isLocalHost(target.hostId) ? undefined : target.hostId;
+      const total = files.reduce((sum, file) => sum + file.size, 0) || 1;
+      let done = 0;
+      setUploaded(0);
       try {
-        attachments = await Promise.all(files.map(encodeQuickSendFile));
+        for (const file of files) {
+          attachments.push(await uploadQuickSendFile(file, hostId, (loaded) => setUploaded(Math.floor(((done + loaded) / total) * 100))));
+          done += file.size;
+        }
       } catch (err) {
         setSending(false);
         setError((err as Error).message);
         return;
+      } finally {
+        setUploaded(null);
       }
     }
     const result = await quickSend(target, body, attachments);
@@ -390,7 +401,7 @@ export function QuickSendModal() {
           <span><span className="kbd">{prettyBinding(loadBindings()['quick.send'])}</span>open quick send</span>
           <AttachmentMenu onFiles={addFiles} className="quick-send-attach" />
           <button type="button" className="btn primary quick-send-submit" disabled={!canSend} onClick={() => void send()}>
-            {sending ? 'Sending…' : 'Send'}
+            {uploaded !== null ? `Uploading ${uploaded}%…` : sending ? 'Sending…' : 'Send'}
           </button>
         </div>
         {quickSends.length > 0 && (

@@ -10,12 +10,41 @@ const initialState = useStore.getState();
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   useStore.setState(initialState, true);
   localStorage.clear();
   __testForgetQuickSendDraft();
 });
 
 const paddler = (slug: string, name: string, status: PaddlerView['status'] = 'active') => ({ slug, name, status }) as PaddlerView;
+
+// Accepts every attachment upload; `uploads` records each request.
+function stubUploads() {
+  const uploads: { url: string; body: string }[] = [];
+  class FakeUpload {
+    status = 0;
+    responseText = '';
+    upload: { onprogress?: (event: { loaded: number }) => void } = {};
+    onload?: () => void;
+    onerror?: () => void;
+    url = '';
+    open(_method: string, url: string) { this.url = url; }
+    setRequestHeader() {}
+    send(file: File) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        uploads.push({ url: this.url, body: String(reader.result) });
+        this.upload.onprogress?.({ loaded: file.size });
+        this.status = 201;
+        this.responseText = JSON.stringify({ uploadId: `up-${uploads.length}`, size: file.size });
+        this.onload?.();
+      };
+      reader.readAsText(file);
+    }
+  }
+  vi.stubGlobal('XMLHttpRequest', FakeUpload);
+  return uploads;
+}
 
 function setup() {
   const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
@@ -144,7 +173,8 @@ it('keeps the draft and shows the error when the daemon refuses', async () => {
   expect(useStore.getState().modal).toBe('quick-send');
 });
 
-it('sends attached files inline, even without text', async () => {
+it('uploads attached files and names them in the send, even without text', async () => {
+  const uploads = stubUploads();
   const { messages } = setup();
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: '' } });
   const file = new File(['hello log'], 'run.log', { type: 'text/plain' });
@@ -152,10 +182,13 @@ it('sends attached files inline, even without text', async () => {
   expect(screen.getByText('run.log')).toBeTruthy();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => {
+      if (!messages().some((m) => m.t === 'quick_send')) throw new Error('not sent yet');
+    });
   });
+  expect(uploads).toEqual([{ url: '/api/quick-send/uploads', body: 'hello log' }]);
   const send = messages().find((m) => m.t === 'quick_send');
-  expect(send).toMatchObject({ slug: 'visa', text: '', attachments: [{ name: 'run.log', mimeType: 'text/plain', dataB64: btoa('hello log') }] });
+  expect(send).toMatchObject({ slug: 'visa', text: '', attachments: [{ name: 'run.log', mimeType: 'text/plain', uploadId: 'up-1' }] });
   if (send?.t !== 'quick_send') throw new Error('no quick_send');
   await act(async () => __testApplyServerMsg({ t: 'ack', corrId: send.corrId, ok: true, state: 'pending' }));
   expect(useStore.getState().quickSends[0].preview).toBe('[run.log]');
@@ -187,6 +220,7 @@ it('offers the photo gallery and files from the attachment menu', () => {
 });
 
 it('restores the text, picked paddler and pasted image after a reload', async () => {
+  const uploads = stubUploads();
   setup();
   const input = screen.getByLabelText('Message');
   fireEvent.keyDown(input, { key: 'Tab' });
@@ -209,10 +243,14 @@ it('restores the text, picked paddler and pasted image after a reload', async ()
   expect(screen.getByText('shot.png')).toBeTruthy();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => {
+      if (!messages().some((m) => m.t === 'quick_send')) throw new Error('not sent yet');
+    });
   });
+  // The browsed daemon relays a federated paddler's upload to its host.
+  expect(uploads).toEqual([{ url: '/api/quick-send/uploads?hostId=builder', body: 'png bytes' }]);
   const send = messages().find((m) => m.t === 'quick_send');
-  expect(send).toMatchObject({ slug: 'deploy', hostId: 'builder', text: 'see this', attachments: [{ name: 'shot.png', mimeType: 'image/png', dataB64: btoa('png bytes') }] });
+  expect(send).toMatchObject({ slug: 'deploy', hostId: 'builder', text: 'see this', attachments: [{ name: 'shot.png', mimeType: 'image/png', uploadId: 'up-1' }] });
   if (send?.t !== 'quick_send') throw new Error('no quick_send');
   await act(async () => __testApplyServerMsg({ t: 'ack', corrId: send.corrId, ok: true, state: 'pending' }));
   expect(localStorage.getItem('tandem.quickSendDraft')).toBeNull();

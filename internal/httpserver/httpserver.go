@@ -19,6 +19,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aiguy110/tandem/internal/assets"
@@ -62,6 +63,9 @@ type Options struct {
 	// ArtifactContent returns one artifact revision's document. The session
 	// in the URL only routes the request to the host that owns the artifact.
 	ArtifactContent func(ctx context.Context, sessionID, artifactID, revision string) ([]byte, error)
+	// QuickSendUpload stores a file for a later quick_send to a paddler on
+	// hostID (empty: this host) and returns the id the send names it by.
+	QuickSendUpload func(ctx context.Context, hostID string, body io.Reader) (uploadID string, size int64, err error)
 }
 
 var ErrMessageNotFound = errors.New("transcript message not found")
@@ -117,6 +121,10 @@ func unsafePath(p string) bool {
 func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 	if !bearerMatches(r.Header.Get("Authorization"), h.opts.Token) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if r.URL.Path == "/api/quick-send/uploads" && r.Method == http.MethodPost && h.opts.QuickSendUpload != nil {
+		h.quickSendUpload(w, r)
 		return
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -261,6 +269,21 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request, sessionID strin
 		result["asset"] = map[string]any{"assetId": stored.AssetID, "mimeType": stored.MIMEType, "size": stored.Size, "name": name}
 	}
 	writeJSON(w, http.StatusCreated, result)
+}
+
+// quickSendUpload streams a quick-send attachment to its paddler's host
+// without holding it in memory here.
+func (h *Handler) quickSendUpload(w http.ResponseWriter, r *http.Request) {
+	hostID := r.URL.Query().Get("hostId")
+	started := time.Now()
+	id, size, err := h.opts.QuickSendUpload(r.Context(), hostID, r.Body)
+	if err != nil {
+		slog.Warn("quick-send upload failed", "host_id", hostID, "content_length", r.ContentLength, "error", err)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	slog.Info("quick-send upload stored", "host_id", hostID, "upload_id", id, "bytes", size, "duration", time.Since(started))
+	writeJSON(w, http.StatusCreated, map[string]any{"uploadId": id, "size": size})
 }
 
 func uploadName(raw string) string {

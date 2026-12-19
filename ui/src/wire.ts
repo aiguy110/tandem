@@ -1142,11 +1142,11 @@ export interface ClientDiag {
   detail?: string;
 }
 
-// A file attached to a quick_send, inline.
+// A file attached to a quick_send, uploaded first to POST /api/quick-send/uploads.
 export interface QuickSendAttachment {
   name: string;
   mimeType: string;
-  dataB64: string;
+  uploadId: string;
 }
 
 export type ClientMsg =

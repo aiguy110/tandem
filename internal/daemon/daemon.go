@@ -740,7 +740,15 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		// federated store fetches them over the tunnel on a local miss.
 		Token: token, Version: buildinfo.Version, BootstrapURL: bootstrapURL, UIDir: cfg.UIDir, Assets: federatedAssetStore{local: assetStore, federation: federationService},
 		Uploads: federatedUploadStore{local: agents, federation: federationService},
-		Voice:   voiceRenderer,
+		QuickSendUpload: func(reqCtx context.Context, hostID string, body io.Reader) (string, int64, error) {
+			if hostID == "" {
+				id := orchestration.NewQuickSendUploadID()
+				size, err := orchService.WriteQuickSendUpload(id, 0, body)
+				return id, size, err
+			}
+			return remoteQuickSendUpload(reqCtx, federationService, hostID, body)
+		},
+		Voice: voiceRenderer,
 		MessageText: func(sessionID string, seq int64) (string, error) {
 			return transcriptMessageText(db, sessionID, seq)
 		},
@@ -1416,6 +1424,44 @@ func (s federatedUploadStore) HasConfiguredDirectory(sessionID string) (bool, er
 		return false, err
 	}
 	return envelope.Configured, nil
+}
+
+// quickSendUploadChunk keeps each relayed quick_send_upload, base64 in JSON,
+// well under a host's WebSocket read limit.
+const quickSendUploadChunk = 8 << 20
+
+// remoteQuickSendUpload relays a quick-send attachment to the paddler's host
+// in chunks, so its size is not bounded by one federation message.
+func remoteQuickSendUpload(ctx context.Context, svc *federation.Service, hostID string, body io.Reader) (string, int64, error) {
+	id := orchestration.NewQuickSendUploadID()
+	buf := make([]byte, quickSendUploadChunk)
+	var offset int64
+	for {
+		n, readErr := io.ReadFull(body, buf)
+		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+			return "", 0, fmt.Errorf("read quick-send upload: %w", readErr)
+		}
+		if n > 0 || offset == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", 0, err
+			}
+			var envelope struct {
+				Size int64 `json:"size"`
+			}
+			err := remoteUploadCall(svc, hostID, map[string]any{
+				"t": "quick_send_upload", "uploadId": id, "offset": offset,
+				"bytesB64": base64.StdEncoding.EncodeToString(buf[:n]),
+			}, &envelope)
+			if err != nil {
+				slog.Warn("remote quick-send upload failed", "host_id", hostID, "upload_id", id, "offset", offset, "error", err)
+				return "", 0, err
+			}
+			offset = envelope.Size
+		}
+		if readErr != nil {
+			return id, offset, nil
+		}
+	}
 }
 
 func remoteUploadCall(svc *federation.Service, hostID string, payload any, envelope any) error {
