@@ -52,6 +52,7 @@ import type {
   PaddlerDetails,
   CollectionsPage,
   DashboardRead,
+  DashboardWrite,
   DashboardSpawn,
   DashboardSpawnPhase,
   PaddlerCreateInput,
@@ -708,6 +709,9 @@ export interface StoreState {
   getPaddlerCollections: (slug: string, collection?: string, cursor?: string) => Promise<CollectionsPage>;
   getPaddlerDashboard: (slug: string, signal: AbortSignal) => Promise<ArtifactRevisionInfo>;
   readDashboardCollections: (read: Exclude<DashboardRead, { op: 'view' }>, signal: AbortSignal) => Promise<unknown>;
+  // Changes a document in the pinned dashboard paddler's own collections.
+  // Never queued for replay: a lost connection fails the write instead.
+  writeDashboardCollection: (write: DashboardWrite, signal: AbortSignal) => Promise<unknown>;
   // Starts a session of the dashboard's paddler with a user-confirmed prompt.
   startDashboardSession: (request: DashboardSpawn, onProgress: (phase: DashboardSpawnPhase) => void) => Promise<AckResult>;
   revertPaddler: (slug: string, sha: string, hostId?: string) => Promise<AckResult>;
@@ -1729,6 +1733,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         dashboardSpawnProgress.get(msg.corrId)?.(msg.phase);
         return;
       case 'dashboard_read_result':
+      case 'dashboard_write_result':
         pendingDashboardReads.get(msg.corrId)?.(msg.result, msg.error);
         return;
       case 'dashboard_changed':
@@ -2253,7 +2258,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       resolve({ error: 'Not connected to Tandem' });
     }
   });
-  const requestDashboard = (request: DashboardRead, signal: AbortSignal) => new Promise<unknown>((resolve, reject) => {
+  const requestDashboard = (request: ({ t: 'dashboard_read' } & DashboardRead) | ({ t: 'dashboard_write' } & DashboardWrite), signal: AbortSignal) => new Promise<unknown>((resolve, reject) => {
     signal.throwIfAborted();
     const corrId = nextCorr();
     const finish = (result?: unknown, error?: string) => {
@@ -2267,7 +2272,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     const timeout = setTimeout(() => finish(undefined, 'Dashboard request timed out'), 15_000);
     signal.addEventListener('abort', abort, { once: true });
     pendingDashboardReads.set(corrId, finish);
-    if (!client.send({ t: 'dashboard_read', ...request, corrId })) finish(undefined, 'Not connected to Tandem');
+    if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
   client = new WsClient({
     onMessage: apply,
@@ -3253,8 +3258,9 @@ export const useStore = create<StoreState>((set, get, api) => {
       pendingCollections.set(corrId, { resolve, reject });
       client.send({ t: 'list_collections', slug, ...(collection ? { collection } : {}), ...(cursor ? { cursor } : {}), corrId });
     }),
-    getPaddlerDashboard: (slug, signal) => requestDashboard({ slug, op: 'view' }, signal) as Promise<ArtifactRevisionInfo>,
-    readDashboardCollections: requestDashboard,
+    getPaddlerDashboard: (slug, signal) => requestDashboard({ t: 'dashboard_read', slug, op: 'view' }, signal) as Promise<ArtifactRevisionInfo>,
+    readDashboardCollections: (read, signal) => requestDashboard({ t: 'dashboard_read', ...read }, signal),
+    writeDashboardCollection: (write, signal) => requestDashboard({ t: 'dashboard_write', ...write }, signal),
     startDashboardSession: (request, onProgress) => new Promise<AckResult>((resolve) => {
       const corrId = nextCorr();
       dashboardSpawnProgress.set(corrId, onProgress);

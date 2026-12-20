@@ -415,6 +415,12 @@ accepts the corresponding collection tool's read arguments (`paddler`,
 `collection`, `id`, `where`, `orderBy`, `limit`, `cursor`). The daemon rejects
 old or unpinned revisions and applies collection privacy as the owning
 paddler, distinct from the unrestricted human `list_collections` viewer.
+`dashboard_write {corrId, slug, artifactId, revision, op, collection}` with
+`op:'put'` (`data`, optional `id`), `op:'patch'` (`id`, `merge`) or
+`op:'delete'` (`id`), each with optional `ifRevision`, changes the pinned
+paddler's own collections and receives `{t:'dashboard_write_result', corrId,
+result}` or `error`. It has the same pin and revision checks as reads, takes
+no `paddler`, and is never queued for replay.
 The paddlers roster includes optional `dashboardArtifactId`. Unsolicited
 `{t:'dashboard_changed'}` invalidates open views after artifact, pin or
 collection changes; it contains no collection identifiers or data.

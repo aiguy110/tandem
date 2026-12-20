@@ -14,10 +14,11 @@ import (
 	"github.com/aiguy110/tandem/internal/registry"
 )
 
-// DashboardReader handles local dashboard metadata, read-only collection
-// queries, and checks that a dashboard's request comes from the current pin.
+// DashboardReader handles local dashboard metadata, collection queries and
+// writes, and checks that a dashboard's request comes from the current pin.
 type DashboardReader interface {
 	ReadDashboard(context.Context, orchestration.DashboardRead) (any, error)
+	WriteDashboard(context.Context, orchestration.DashboardWrite) (any, error)
 	CheckDashboardPin(ctx context.Context, slug, artifactID, revision string) error
 }
 
@@ -41,6 +42,33 @@ func (c *connection) handleDashboardRead(m clientMessage) {
 	}
 	if err != nil {
 		slog.Debug("dashboard read refused", "connection_id", c.id, "paddler", m.Slug, "op", m.Op, "error", err)
+		out["error"] = err.Error()
+	}
+	c.send(withCorr(out, m.CorrID))
+}
+
+// handleDashboardWrite changes a document in the pinned dashboard paddler's
+// own collections. The browser sends it without confirmation (checkbox-style
+// UX), so the daemon re-checks the pin like a read; it is never replayed.
+func (c *connection) handleDashboardWrite(m clientMessage) {
+	out := map[string]any{"t": "dashboard_write_result"}
+	var err error
+	svc := c.server.opts.Dashboards
+	switch {
+	case m.FederationOrigin != "" || m.HostID != "":
+		err = errors.New("dashboards are only available on their own host")
+	case svc == nil:
+		err = errors.New("dashboards are unavailable")
+	default:
+		ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+		defer cancel()
+		out["result"], err = svc.WriteDashboard(ctx, orchestration.DashboardWrite{
+			Op: m.Op, Slug: m.Slug, ArtifactID: m.ArtifactID, Revision: m.Revision,
+			Collection: m.Collection, ID: m.ID, Data: m.Data, Merge: m.Merge, IfRevision: m.IfRevision,
+		})
+	}
+	if err != nil {
+		slog.Debug("dashboard write refused", "connection_id", c.id, "paddler", m.Slug, "op", m.Op, "error", err)
 		out["error"] = err.Error()
 	}
 	c.send(withCorr(out, m.CorrID))

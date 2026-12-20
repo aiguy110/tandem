@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ARTIFACT_SANDBOX, openDashboardSessionRoute, parseDashboardRoute, useArtifactContent } from '../artifacts';
 import { LOCAL_HOST_ID, useStore } from '../store';
-import type { ArtifactRevisionInfo, DashboardCollectionRead, DashboardSpawnPhase } from '../wire';
+import type { ArtifactRevisionInfo, DashboardCollectionRead, DashboardCollectionWrite, DashboardSpawnPhase } from '../wire';
 import { ArtifactPageSurface } from './ArtifactView';
 
 const PROTOCOL = 'dashboard/v1';
 const MAX_IN_FLIGHT = 8;
+// Mirrors the daemon's 64 KB document limit (internal/orchestration); the
+// daemon enforces it on the stored document.
+const MAX_WRITE_JSON = 64 << 10;
 // Mirrors the daemon's dashboard_spawn limits (internal/wsserver/dashboard.go).
 const MAX_SPAWN_PROMPT_BYTES = 32 << 10;
 const MAX_SPAWN_TITLE = 200;
@@ -124,6 +127,34 @@ function collectionRead(message: Record<string, unknown>): DashboardCollectionRe
   return { op, paddler, collection, where: filters, orderBy, limit, cursor };
 }
 
+function jsonObject(value: unknown): Record<string, unknown> | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return;
+  try {
+    if (JSON.stringify(value).length > MAX_WRITE_JSON) return;
+  } catch {
+    return;
+  }
+  return value as Record<string, unknown>;
+}
+
+// Writes only ever target the dashboard paddler's own collections, so a
+// frame-supplied paddler is refused rather than ignored.
+function collectionWrite(message: Record<string, unknown>): DashboardCollectionWrite | undefined {
+  const { op, paddler, collection, id, data, merge, ifRevision } = message;
+  if (paddler !== undefined || !validString(collection) || !collection) return;
+  if (ifRevision !== undefined && (typeof ifRevision !== 'number' || !Number.isSafeInteger(ifRevision) || ifRevision < 0)) return;
+  const guard = ifRevision === undefined ? {} : { ifRevision };
+  if (op === 'put') {
+    const doc = jsonObject(data);
+    if (!doc || (id !== undefined && (!validString(id) || !id))) return;
+    return { op, collection, ...(id === undefined ? {} : { id }), data: doc, ...guard };
+  }
+  if (!validString(id) || !id) return;
+  if (op === 'delete') return { op, collection, id, ...guard };
+  const fields = op === 'patch' ? jsonObject(merge) : undefined;
+  return fields && { op: 'patch', collection, id, merge: fields, ...guard };
+}
+
 function spawnRequest(message: Record<string, unknown>): Pick<SpawnRequest, 'prompt' | 'name' | 'autoOpen'> | undefined {
   const { prompt, title, autoOpen } = message;
   if (typeof prompt !== 'string' || prompt.length > MAX_SPAWN_PROMPT_BYTES || !prompt.trim() || new TextEncoder().encode(prompt).length > MAX_SPAWN_PROMPT_BYTES) return;
@@ -195,15 +226,27 @@ function DashboardFrame({ slug, revision, version, html, offer }: {
         port.close();
         return;
       }
-      const read = ports.size < MAX_IN_FLIGHT ? collectionRead(message) : undefined;
-      if (!read) {
-        const error = ports.size >= MAX_IN_FLIGHT ? 'Too many dashboard reads in progress' : 'Invalid dashboard read';
+      const write = message.op === 'put' || message.op === 'patch' || message.op === 'delete';
+      const busy = ports.size >= MAX_IN_FLIGHT;
+      const request = busy ? undefined : write ? collectionWrite(message) : collectionRead(message);
+      if (!request) {
+        const error = busy ? 'Too many dashboard requests in progress' : write ? 'Invalid dashboard write' : 'Invalid dashboard read';
         port.postMessage({ tandem: PROTOCOL, error });
         port.close();
         return;
       }
-      const { dashboardVersion, readDashboardCollections } = useStore.getState();
+      const { dashboardVersion, readDashboardCollections, writeDashboardCollection } = useStore.getState();
       ports.add(port);
+      if (write) {
+        // The write's own change notification bumps dashboardVersion, so its
+        // result is final rather than subject to the stale-read check.
+        void writeDashboardCollection({ ...(request as DashboardCollectionWrite), slug, artifactId, revision: revisionId }, signal).then(
+          (result) => { if (!signal.aborted) port.postMessage({ tandem: PROTOCOL, result }); },
+          (error: Error) => { if (!signal.aborted) port.postMessage({ tandem: PROTOCOL, error: error.message }); },
+        ).finally(() => { if (ports.delete(port)) port.close(); });
+        return;
+      }
+      const read = request as DashboardCollectionRead;
       // Reply on the transferred channel, never to the WindowProxy: a new
       // opaque document may occupy the same iframe by the time this resolves.
       void readDashboardCollections({ ...read, slug, artifactId, revision: revisionId }, signal).then(

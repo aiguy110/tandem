@@ -11,13 +11,16 @@ const protocol = 'dashboard/v1';
 const html = '<!-- authored --><!doctype html><script>/* authored script */</script>';
 const slug = 'releases';
 let requests: Extract<ClientMsg, { t: 'dashboard_read' }>[];
+let writes: Extract<ClientMsg, { t: 'dashboard_write' }>[];
 
 beforeEach(() => {
   history.replaceState(null, '', '#/dashboard/releases');
   useStore.setState({ conn: 'connected' });
   requests = [];
+  writes = [];
   vi.spyOn(WsClient.prototype, 'send').mockImplementation((message) => {
     if (message.t === 'dashboard_read') requests.push(message);
+    if (message.t === 'dashboard_write') writes.push(message);
     return true;
   });
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(html));
@@ -96,7 +99,7 @@ it('forwards only allowlisted read arguments under the pinned reader, not a fram
   await reply(requests[0], revision(2));
   const { source, token } = await frameFor(2);
   const blocked = mockPort();
-  send(source, { tandem: protocol, token, op: 'put', collection: 'checks', data: {} }, blocked.port);
+  send(source, { tandem: protocol, token, op: 'configure', collection: 'checks', private: false }, blocked.port);
   expect(requests).toHaveLength(1);
   expect(blocked.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Invalid dashboard read' });
 
@@ -114,6 +117,38 @@ it('forwards only allowlisted read arguments under the pinned reader, not a fram
   });
   await act(async () => { __testApplyServerMsg({ t: 'dashboard_read_result', corrId: requests[1].corrId, error: 'collection not found' }); });
   expect(query.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'collection not found' });
+});
+
+it('forwards own-collection writes under the pinned dashboard and answers despite their change notification', async () => {
+  render(<DashboardPage slug={slug} />);
+  await reply(requests[0], revision(5));
+  const { source, token } = await frameFor(5);
+  for (const invalid of [
+    { op: 'patch', paddler: 'other', collection: 'shopping', id: 'milk', merge: { status: 'got' } },
+    { op: 'patch', collection: 'shopping', id: 'milk', merge: ['got'] },
+    { op: 'put', collection: 'shopping', data: { note: 'x'.repeat(70_000) } },
+    { op: 'delete', collection: 'shopping', id: 'milk', ifRevision: -1 },
+  ]) {
+    const refused = mockPort();
+    send(source, { tandem: protocol, token, ...invalid }, refused.port);
+    expect(refused.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Invalid dashboard write' });
+  }
+  expect(writes).toEqual([]);
+
+  const tick = mockPort();
+  send(source, {
+    tandem: protocol, token, op: 'patch', collection: 'shopping', id: 'milk', merge: { status: 'got' }, ifRevision: 3,
+    slug: 'other', artifactId: 'other', revision: 'other', hostId: 'remote', corrId: 'spoofed', data: { ignored: true },
+  }, tick.port);
+  expect(writes).toEqual([{
+    t: 'dashboard_write', corrId: expect.not.stringMatching(/^spoofed$/), op: 'patch', slug, artifactId: 'pinned', revision: 'r5',
+    collection: 'shopping', id: 'milk', merge: { status: 'got' }, ifRevision: 3,
+  }]);
+  act(() => __testApplyServerMsg({ t: 'dashboard_changed' }));
+  const result = { doc: { id: 'milk', revision: 4 } };
+  await act(async () => { __testApplyServerMsg({ t: 'dashboard_write_result', corrId: writes[0].corrId, result }); });
+  expect(tick.postMessage).toHaveBeenCalledWith({ tandem: protocol, result });
+  expect(tick.close).toHaveBeenCalledOnce();
 });
 
 it('notifies the existing watch on collection changes and revokes the old frame on a new revision', async () => {
@@ -155,7 +190,7 @@ it('bounds pending reads and closes the watch and outstanding ports when the doc
   const extra = mockPort();
   send(source, { tandem: protocol, token, op: 'list' }, extra.port);
   expect(requests).toHaveLength(9);
-  expect(extra.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Too many dashboard reads in progress' });
+  expect(extra.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Too many dashboard requests in progress' });
 
   send(source, { tandem: protocol, token, type: 'unloaded' });
   send(source, { tandem: protocol, token, op: 'list' }, extra.port);

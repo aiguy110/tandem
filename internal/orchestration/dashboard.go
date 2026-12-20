@@ -133,6 +133,59 @@ func (s *Service) CheckDashboardPin(ctx context.Context, slug, artifactID, revis
 	return nil
 }
 
+// DashboardWrite is a local browser request from a pinned dashboard to change
+// one of its own paddler's collection documents. Op is put, patch or delete;
+// the fields mirror collection_put, collection_patch and collection_delete.
+type DashboardWrite struct {
+	Op, Slug, ArtifactID, Revision string
+	Collection, ID                 string
+	Data, Merge                    json.RawMessage
+	IfRevision                     *int64
+}
+
+// checkDashboardRequest resolves slug's pinned dashboard and checks the
+// request names its current artifact revision.
+func (s *Service) checkDashboardRequest(ctx context.Context, slug, artifactID, revision, verb string) (*store.Paddler, error) {
+	row, rev, err := s.pinnedDashboard(ctx, slug)
+	if err != nil {
+		return nil, err
+	}
+	if artifactID != rev.ArtifactID || revision == "" {
+		return nil, errors.New("dashboard pin changed; reopen it to " + verb + " collections")
+	}
+	if revision != rev.Revision {
+		return nil, errors.New("dashboard revision changed; reopen it to " + verb + " collections")
+	}
+	return row, nil
+}
+
+// WriteDashboard changes a document in the dashboard paddler's own
+// collections. Only the paddler's own collections are writable; the write
+// publishes collection_changed like the agent tools do.
+func (s *Service) WriteDashboard(ctx context.Context, req DashboardWrite) (any, error) {
+	var op string
+	switch req.Op {
+	case "put":
+		op = paddlermcp.ToolCollectionPut
+	case "patch":
+		op = paddlermcp.ToolCollectionPatch
+	case "delete":
+		op = paddlermcp.ToolCollectionDelete
+	default:
+		return nil, errors.New("dashboard write operation must be put, patch or delete")
+	}
+	row, err := s.checkDashboardRequest(ctx, req.Slug, req.ArtifactID, req.Revision, "change")
+	if err != nil {
+		return nil, err
+	}
+	args := toolRequest{SessionID: "dashboard:" + row.Slug, Collection: req.Collection, ID: req.ID, Data: req.Data, Merge: req.Merge, IfRevision: req.IfRevision}
+	out, err := s.collectionAs(op, args, row.Slug, nil)
+	if err != nil {
+		slog.Info("dashboard write refused", "paddler", row.Slug, "op", req.Op, "collection", req.Collection, "doc_id", req.ID, "error", err)
+	}
+	return out, err
+}
+
 func (s *Service) ReadDashboard(ctx context.Context, req DashboardRead) (any, error) {
 	var op string
 	switch req.Op {
@@ -146,18 +199,16 @@ func (s *Service) ReadDashboard(ctx context.Context, req DashboardRead) (any, er
 	default:
 		return nil, errors.New("dashboard operation must be view, list, get or query")
 	}
-	row, rev, err := s.pinnedDashboard(ctx, req.Slug)
-	if err != nil {
-		return nil, err
-	}
 	if op == "" {
+		_, rev, err := s.pinnedDashboard(ctx, req.Slug)
+		if err != nil {
+			return nil, err
+		}
 		return rev, nil
 	}
-	if req.ArtifactID != rev.ArtifactID || req.Revision == "" {
-		return nil, errors.New("dashboard pin changed; reopen it to read collections")
-	}
-	if req.Revision != rev.Revision {
-		return nil, errors.New("dashboard revision changed; reopen it to read collections")
+	row, err := s.checkDashboardRequest(ctx, req.Slug, req.ArtifactID, req.Revision, "read")
+	if err != nil {
+		return nil, err
 	}
 	args := toolRequest{Paddler: req.Paddler, Collection: req.Collection, ID: req.ID, Where: req.Where, OrderBy: req.OrderBy, Cursor: req.Cursor}
 	if req.Limit != 0 {

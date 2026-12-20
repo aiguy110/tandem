@@ -77,8 +77,9 @@ The view follows the newest revision; changing collection data does not
 require a new revision. Pass an empty artifactId to unpin.
 
 Dashboard code can read its owner's collections, including private ones, or
-another paddler's shared collections. Pin only trusted HTML and scripts; an
-external script loaded by the page can read and transmit that data. Do not put
+another paddler's shared collections, and can change its owner's own
+collections. Pin only trusted HTML and scripts; an external script loaded by
+the page can read, change and transmit that data. Do not put
 private records in the artifact itself. Only the pinned view has a bridge;
 the same HTML opened as a normal artifact or download must handle its absence.
 
@@ -94,7 +95,7 @@ The first port receives {tandem: "dashboard/v1", result} or
       try {
         return await new Promise((resolve, reject) => {
           const timer = op === "spawn" ? undefined :
-            setTimeout(() => reject(new Error("Dashboard read timed out")), 15000);
+            setTimeout(() => reject(new Error("Dashboard request timed out")), 15000);
           port1.onmessage = ({ data }) => {
             clearTimeout(timer);
             if (data.error) reject(new Error(data.error));
@@ -117,6 +118,37 @@ To refresh, send op: "watch" with a separate channel, and keep its first port
 open. It receives {tandem: "dashboard/v1", type: "changed"}; fetch again using
 the reads above. Notifications carry no data and may combine several changes.
 Use textContent for untrusted collection values rather than innerHTML.
+
+To change the owning paddler's own collections (never another paddler's), use
+put (collection, data, optional id), patch (collection, id, merge) or delete
+(collection, id). Each takes an optional ifRevision and returns the same result
+as collection_put, collection_patch or collection_delete. data is the whole
+document, a JSON object of at most 64 KB; merge sets top-level fields and
+null removes one; ifRevision applies the write only if the document is at that
+revision (0: only if it does not exist yet). Writes need no confirmation, so
+they suit checkboxes and inline edits. Each write publishes collection_changed
+(triggers and standing intents can match it) and notifies watch, including the
+page that wrote. A write error means the change was not confirmed: show it and
+refetch rather than assume either outcome. Disable a control while its write
+is in flight; at most 8 reads and writes can be outstanding. For example:
+
+    checkbox.onchange = async () => {
+      checkbox.disabled = true;
+      try {
+        await dashboardRequest("patch", {
+          collection: "shopping", id: item.id,
+          merge: { status: checkbox.checked ? "got" : "need" },
+          ifRevision: item.revision,
+        });
+      } catch (e) {
+        showError(e.message);
+      } finally {
+        checkbox.disabled = false;
+        refresh();
+      }
+    };
+
+Older Tandem versions reply "Invalid dashboard read" to put, patch and delete.
 
 To start a new session of the owning paddler (with its charter, memory and
 collections), send op: "spawn" with prompt (a non-empty string, at most

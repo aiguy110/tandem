@@ -91,6 +91,7 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"spawn_new_paddler_session": true,
 	"dashboard_spawn":           true,
 	"dashboard_read":            true,
+	"dashboard_write":           true,
 	"close_agent":               true,
 	"get_close_preview":         true,
 	"get_spawn_options":         true,

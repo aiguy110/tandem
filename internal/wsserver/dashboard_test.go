@@ -23,6 +23,10 @@ func (pinnedDashboards) ReadDashboard(context.Context, orchestration.DashboardRe
 	return nil, errors.New("unused")
 }
 
+func (pinnedDashboards) WriteDashboard(context.Context, orchestration.DashboardWrite) (any, error) {
+	return nil, errors.New("unused")
+}
+
 func (pinnedDashboards) CheckDashboardPin(_ context.Context, slug, artifactID, revision string) error {
 	if slug != "board" || artifactID != "pinned" || revision != "r1" {
 		return errors.New("dashboard revision changed; reopen it")

@@ -99,8 +99,11 @@ an editable quick-send message asking it to build, publish, and pin one.
 
 The `dashboard/v1` bridge is available only in the pinned view. See
 `artifact_docs` for the `postMessage` API. It can read the owner's private
-collections and other paddlers' shared ones; it cannot change documents.
-Its one action, `spawn`, asks to start a new session of the owning paddler
+collections and other paddlers' shared ones. It can also `put`, `patch` and
+`delete` documents in the owner's own collections (never another paddler's),
+with the same arguments, `ifRevision` guard, results and `collection_changed`
+events as the collection tools, and without a confirmation dialog so it works
+for checkboxes. Its `spawn` action asks to start a new session of the owning paddler
 with a prompt the dashboard composes. Tandem never starts it silently: a
 dialog shows the paddler, the editable prompt, and an editable lowercase
 kebab-case name suggestion if the dashboard supplied a title. Once confirmed,

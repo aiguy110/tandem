@@ -322,7 +322,7 @@ export class WsClient {
     }
     // Input and diagnostics describe the moment they were produced; dashboard
     // requests are scoped to an open document and are cancelled on disconnect.
-    if (m.t !== 'browser_input' && m.t !== 'client_diag' && m.t !== 'dashboard_read' && m.t !== 'dashboard_spawn') this.outbox.push({ m, queuedAt: Date.now() });
+    if (m.t !== 'browser_input' && m.t !== 'client_diag' && m.t !== 'dashboard_read' && m.t !== 'dashboard_write' && m.t !== 'dashboard_spawn') this.outbox.push({ m, queuedAt: Date.now() });
     return false;
   }
 

@@ -654,6 +654,11 @@ type clientMessage struct {
 	Paddler string          `json:"paddler,omitempty"`
 	Where   json.RawMessage `json:"where,omitempty"`
 	OrderBy string          `json:"orderBy,omitempty"`
+	// dashboard_write: the document (put) or fields to set (patch), and the
+	// optional optimistic-concurrency revision.
+	Data       json.RawMessage `json:"data,omitempty"`
+	Merge      json.RawMessage `json:"merge,omitempty"`
+	IfRevision *int64          `json:"ifRevision,omitempty"`
 	// Target is a quick-send target key, "<hostId>/<slug>".
 	Target string `json:"target,omitempty"`
 	// Attachments are quick_send's attached files, uploaded beforehand.
@@ -1840,6 +1845,8 @@ func (c *connection) handle(m clientMessage) {
 		c.handleArtifacts(m)
 	case "dashboard_read":
 		c.handleDashboardRead(m)
+	case "dashboard_write":
+		c.handleDashboardWrite(m)
 	case "search_sessions":
 		if c.server.opts.History != nil {
 			c.server.opts.History.TriggerStale("")

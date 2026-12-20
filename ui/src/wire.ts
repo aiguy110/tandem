@@ -967,6 +967,16 @@ export type DashboardRead = { slug: string } & (
   | ({ artifactId: string; revision: string } & DashboardCollectionRead)
 );
 
+// A pinned dashboard's change to one of its own paddler's collection
+// documents, mirroring collection_put / collection_patch / collection_delete.
+export type DashboardCollectionWrite = { collection: string; ifRevision?: number } & (
+  | { op: 'put'; id?: string; data: Record<string, unknown> }
+  | { op: 'patch'; id: string; merge: Record<string, unknown> }
+  | { op: 'delete'; id: string }
+);
+
+export type DashboardWrite = { slug: string; artifactId: string; revision: string } & DashboardCollectionWrite;
+
 // A user-confirmed request from a pinned dashboard to start a session of its
 // paddler. text is the prompt; name optionally names the session.
 export interface DashboardSpawn {
@@ -1243,6 +1253,7 @@ export type ClientMsg =
   | { t: 'intent_cancel'; id: string; corrId?: string }
   | { t: 'list_collections'; slug: string; collection?: string; cursor?: string; corrId?: string }
   | ({ t: 'dashboard_read'; corrId: string } & DashboardRead)
+  | ({ t: 'dashboard_write'; corrId: string } & DashboardWrite)
   | ({ t: 'dashboard_spawn'; corrId: string } & DashboardSpawn)
   | { t: 'merge_back'; sessionId: string; mode: 'merge' | 'pr'; corrId?: string }
   | { t: 'browser_control'; sessionId: string; browserId?: string; action: 'grab' | 'release'; corrId?: string }
@@ -1390,6 +1401,7 @@ export type ServerMsg =
   | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[] }
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
   | { t: 'dashboard_read_result'; corrId: string; result?: unknown; error?: string }
+  | { t: 'dashboard_write_result'; corrId: string; result?: unknown; error?: string }
   | { t: 'dashboard_spawn_progress'; corrId: string; phase: DashboardSpawnPhase; elapsedMs: number; launch: 'cold' | 'warm' }
   | { t: 'dashboard_changed'; hostId?: string }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
