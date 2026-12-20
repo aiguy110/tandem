@@ -407,7 +407,10 @@ such as animations, transitions and video at full frame rate. Native browsers ke
 - The mode is stored on the instance (`Instance.window` in the `browser_instances` event).
   The broker's `WindowMode` hook applies it at every launch, so it survives restarts.
 - `browser_state` reports `window` and `nativeAvailable`. A host without a desktop never
-  offers the toggle, and a stored native mode falls back to mirrored there.
+  offers the toggle, and a stored native mode falls back to mirrored there. An X11 desktop
+  counts only while its server accepts the daemon's `XAUTHORITY` cookie, so a `DISPLAY`
+  left in the service environment after the user logs out (only the login screen is
+  running) is treated as no desktop rather than launching a Chrome that exits at once.
 - The screencast keeps running as a mirror. Input typed directly into the native window
   bypasses the control token, because the broker can only gate input that arrives over CDP.
 
