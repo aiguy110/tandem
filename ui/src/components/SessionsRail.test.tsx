@@ -116,6 +116,29 @@ describe('SessionsRail touch context menu', () => {
     Object.defineProperty(window, 'matchMedia', { configurable: true, value: originalMatchMedia });
   });
 
+  it('selects an unselected row instead of firing the action under a tap', () => {
+    const agent = session();
+    const focus = vi.fn();
+    const getClosePreview = vi.fn().mockResolvedValue({ kind: 'worktree' });
+    useStore.setState({ sessions: { [agent.id]: agent }, order: [agent.id], focus, getClosePreview });
+    const view = render(<SessionsRail />);
+    const tap = (selector: string) => {
+      const button = view.container.querySelector<HTMLButtonElement>(selector)!;
+      button.dispatchEvent(touchPointer('pointerdown', 1, 0, 0));
+      fireEvent.click(button);
+    };
+
+    tap('.delete-btn');
+    tap('.rename-btn');
+    expect(getClosePreview).not.toHaveBeenCalled();
+    expect(view.container.querySelector('.session-rename-input')).toBeNull();
+    expect(focus).toHaveBeenCalledTimes(2);
+
+    act(() => useStore.setState({ focusedId: agent.id }));
+    tap('.rename-btn');
+    expect(view.container.querySelector('.session-rename-input')).toBeTruthy();
+  });
+
   it('opens from a stationary touch long-press and suppresses the following row click', async () => {
     vi.useFakeTimers();
     const agent = session();
