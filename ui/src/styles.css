@@ -978,6 +978,8 @@ body.dock-resizing .app { transition: none; }
 .permission-request-note span { color: var(--agent); }
 .permission-request-fallback { color: var(--text-dim); font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
 .permission-request-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.permission-request-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: var(--fs-sm); color: var(--text-dim); }
+.permission-request-group select { min-width: 0; max-width: 100%; font-family: var(--font-mono); }
 .err-banner { border: 1px solid var(--err); background: var(--err-soft); color: var(--err); border-radius: var(--r-sm); padding: 8px 12px; font-size: var(--fs-sm); }
 .warn-banner { border: 1px solid var(--warn); background: var(--warn-soft); color: var(--warn); border-radius: var(--r-sm); padding: 8px 12px; font-size: var(--fs-sm); }
 

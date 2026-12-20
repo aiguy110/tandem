@@ -20,6 +20,7 @@ type Paddlers interface {
 	History(context.Context, string) ([]paddler.Commit, error)
 	Details(context.Context, string) (paddler.Details, error)
 	DismissInbox(ctx context.Context, slug, kind, id string) error
+	RevokeFileGrant(ctx context.Context, slug, dir string) error
 	Revert(context.Context, string, string) error
 	Promote(context.Context, string) error
 	Resolve(context.Context, string, bool, *string, *string) error
@@ -78,11 +79,13 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		var details paddler.Details
 		details, err = svc.Details(ctx, m.Slug)
 		if err == nil {
-			c.send(withCorr(map[string]any{"t": "paddler_details", "slug": details.Slug, "inbox": details.Inbox, "threads": details.Threads}, m.CorrID))
+			c.send(withCorr(map[string]any{"t": "paddler_details", "slug": details.Slug, "inbox": details.Inbox, "threads": details.Threads, "fileGrants": details.FileGrants}, m.CorrID))
 			return
 		}
 	case "paddler_inbox_dismiss":
 		err = svc.DismissInbox(ctx, m.Slug, m.InboxKind, m.ID)
+	case "paddler_file_grant_revoke":
+		err = svc.RevokeFileGrant(ctx, m.Slug, m.Path)
 	case "paddler_revert":
 		err = svc.Revert(ctx, m.Slug, m.SHA)
 	case "paddler_promote":

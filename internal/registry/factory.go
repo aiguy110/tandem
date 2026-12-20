@@ -33,6 +33,9 @@ type DefaultFactory struct {
 	// OutsideGrants keeps each session's approvals for file access outside
 	// its workspace across agent relaunches. Nil scopes them to one launch.
 	OutsideGrants *acpadapter.OutsideGrantRegistry
+	// PaddlerFileGrants persists outside-workspace grants shared by all
+	// sessions of a paddler. Nil offers no paddler-wide option.
+	PaddlerFileGrants acpadapter.PaddlerFileGrants
 }
 
 func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest) (agentadapter.Adapter, error) {
@@ -122,7 +125,7 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 	if f.OutsideGrants != nil {
 		grants = f.OutsideGrants.For(req.SessionID)
 	}
-	a, err := acpadapter.StartAdapter(ctx, acpadapter.AdapterConfig{SessionID: req.SessionID, Cwd: req.CWD, ResumeSessionID: req.ResumeSessionID, CaptureReplay: req.CaptureReplay, Fork: acpFork(req.Fork), MCPServers: mcpServers, Assets: f.Assets, WorkspaceFS: fs, OutsideGrants: grants, Terminals: host, ParentToolCallIDPath: launch.ACP.ParentToolCallIDPath, FSReadDisabled: launch.ACP.FSReadDisabled, FSWriteDisabled: launch.ACP.FSWriteDisabled, Subagents: req.Subagents, SystemPromptAppend: agentadapter.PaddlerSystemPrompt(req.Spec), Transport: acp.Config{Command: launch.ACP.Cmd, Args: launch.ACP.Args, Dir: req.CWD, Env: envList(env), Stderr: os.Stderr}})
+	a, err := acpadapter.StartAdapter(ctx, acpadapter.AdapterConfig{SessionID: req.SessionID, Cwd: req.CWD, ResumeSessionID: req.ResumeSessionID, CaptureReplay: req.CaptureReplay, Fork: acpFork(req.Fork), MCPServers: mcpServers, Assets: f.Assets, WorkspaceFS: fs, OutsideGrants: grants, PaddlerFileGrants: f.PaddlerFileGrants, Terminals: host, ParentToolCallIDPath: launch.ACP.ParentToolCallIDPath, FSReadDisabled: launch.ACP.FSReadDisabled, FSWriteDisabled: launch.ACP.FSWriteDisabled, Subagents: req.Subagents, SystemPromptAppend: agentadapter.PaddlerSystemPrompt(req.Spec), Transport: acp.Config{Command: launch.ACP.Cmd, Args: launch.ACP.Args, Dir: req.CWD, Env: envList(env), Stderr: os.Stderr}})
 	if err != nil {
 		host.Close(context.Background())
 		fs.Close()

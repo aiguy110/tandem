@@ -319,7 +319,8 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 | `paddler_files` | `slug` | `{t:'paddler_files', slug, paddlerMd, memoryMd}` |
 | `paddler_update` | `slug`, `paddlerMd?`, `memoryMd?` | Ack |
 | `paddler_history` | `slug` | `{t:'paddler_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |
-| `paddler_details` | `slug` | `{t:'paddler_details', slug, inbox:[{id, kind, state, claimed?, attempts?, lane, summary, createdAt, retryAt?, finishedAt?, acknowledged?}], threads:[{thread, sessionId, live?, createdAt, lastActiveAt}]}`: the 50 newest inbox items (`state` is `pending`, `done`, `failed`, or `discarded`; finished items are pruned after 7 days; `acknowledged` marks a dismissed or superseded failure) and the 50 most recently active threads. Unknown or archived slug: error ack |
+| `paddler_details` | `slug` | `{t:'paddler_details', slug, inbox:[{id, kind, state, claimed?, attempts?, lane, summary, createdAt, retryAt?, finishedAt?, acknowledged?}], threads:[{thread, sessionId, live?, createdAt, lastActiveAt}], fileGrants:[{path, createdAt}]}`: the 50 newest inbox items (`state` is `pending`, `done`, `failed`, or `discarded`; finished items are pruned after 7 days; `acknowledged` marks a dismissed or superseded failure) and the 50 most recently active threads. Unknown or archived slug: error ack |
+| `paddler_file_grant_revoke` | `slug`, `path` | Ack. Removes the paddler's standing grant for files below `path` outside its sessions' workspaces; the next access asks again. Unknown grant: error ack. Requires operate access on a federated host |
 | `paddler_inbox_dismiss` | `slug`, optional `inboxKind` + `id` | Ack. Acknowledges that failed inbox item, or every failed item of the paddler without `id`, so it no longer counts in `inboxFailed`; the items stay listed until pruned. Requires operate access on a federated host |
 | `paddler_revert` | `slug`, `sha` | Ack |
 | `paddler_promote` | `sessionId` | Ack after prompting the session to draft a proposal |
@@ -997,7 +998,9 @@ it against the sending host's own names.
 - **`session/request_permission`** → daemon emits a `permission_request` **event** *and*
   records it in that agent's `pendingApprovals`, so it appears in the always-on global
   approvals rail even for unfocused agents. The browser answers with `permission_response`;
-  the daemon calls `adapter.respondPermission`.
+  the daemon calls `adapter.respondPermission`. Options may carry `group`: consecutive
+  options with the same `group` are alternatives of one choice (the UI shows a picker of
+  their `name`s and one button) and are never one-click allow/deny shortcuts.
 - **`terminal/*`** output → `terminal_output` events on the `terminals` channel, buffered by
   the daemon's `TerminalHost`.
 

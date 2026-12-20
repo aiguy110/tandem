@@ -296,7 +296,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return fmt.Errorf("configure MCP authorization: %w", err)
 	}
-	factory = registry.DefaultFactory{Assets: assetStore, Config: cfg, OutsideGrants: acpadapter.NewOutsideGrantRegistry(), MCPServers: func(id, cwd string) ([]browser.MCPServer, error) {
+	factory = registry.DefaultFactory{Assets: assetStore, Config: cfg, OutsideGrants: acpadapter.NewOutsideGrantRegistry(), PaddlerFileGrants: db, MCPServers: func(id, cwd string) ([]browser.MCPServer, error) {
 		return configuredMCPServers(wiring, mcpAuth, cfg.Home, id, cwd)
 	}}
 	audioCache := newMessageAudioCache(ctx, db, voiceRenderer)

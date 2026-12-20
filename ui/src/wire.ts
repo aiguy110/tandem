@@ -194,7 +194,7 @@ export type SessionEvent =
   | { kind: 'compaction_summary_chunk'; id: string; text: string }
   | { kind: 'plan'; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[]; phases?: { name: string; tasks: { content: string; status: 'pending' | 'in_progress' | 'completed' | 'abandoned' }[] }[] }
   | { kind: 'terminal_output'; termId: string; chunk: string; truncated: boolean }
-  | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: { optionId: string; name: string }[] }
+  | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: ApprovalOption[] }
   | { kind: 'permission_resolved'; reqId: string; resolution: string }
   // quiet: an inbox-driven turn that replied exactly NO_REPLY; it raises no
   // completed-turn notification or unread marker (docs/orchestration.md).
@@ -255,11 +255,19 @@ export type WireEvent =
   | { kind: 'shell_pty'; dataB64: string }
   | { kind: 'shell_exit'; message: string };
 
+export interface ApprovalOption {
+  optionId: string;
+  name: string;
+  kind?: string;
+  // Consecutive options sharing a group are alternatives of one choice.
+  group?: string;
+}
+
 export interface Approval {
   reqId: string;
   toolCallId: string;
   title: string;
-  options: { optionId: string; name: string }[];
+  options: ApprovalOption[];
 }
 
 export interface SystemNotificationAction {
@@ -1022,9 +1030,17 @@ export interface PaddlerThread {
   lastActiveAt: string;
 }
 
+// A directory every session of the paddler may access outside its workspace.
+export interface PaddlerFileGrant {
+  path: string;
+  createdAt: string;
+}
+
 export interface PaddlerDetails {
   inbox: PaddlerInboxEntry[];
   threads: PaddlerThread[];
+  // Absent from hosts older than file grants.
+  fileGrants?: PaddlerFileGrant[];
 }
 
 export interface PaddlerCreateInput {
@@ -1240,6 +1256,7 @@ export type ClientMsg =
   | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   // Without id, dismisses every failed inbox item of the paddler.
   | { t: 'paddler_inbox_dismiss'; slug: string; inboxKind?: string; id?: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_file_grant_revoke'; slug: string; path: string; hostId?: string; corrId?: string }
   | { t: 'list_orchestration'; corrId?: string }
   | { t: 'quick_send'; id: string; slug: string; text: string; attachments?: QuickSendAttachment[]; hostId?: string; corrId?: string }
   | { t: 'quick_send_states'; ids: string[]; hostId?: string; corrId?: string }
@@ -1398,7 +1415,7 @@ export type ServerMsg =
   | { t: 'quick_send_states'; corrId?: string; hostId?: string; states?: Record<string, string> }
   | { t: 'paddler_files'; corrId: string; hostId?: string; slug: string; paddlerMd: string; memoryMd: string }
   | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
-  | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[] }
+  | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[]; fileGrants?: PaddlerFileGrant[] }
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
   | { t: 'dashboard_read_result'; corrId: string; result?: unknown; error?: string }
   | { t: 'dashboard_write_result'; corrId: string; result?: unknown; error?: string }

@@ -86,6 +86,7 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		{`UPDATE agent_msg_threads SET sessionId = ? WHERE sessionId = ?`, []any{newEP, oldEP}},
 		{`UPDATE agent_msg_session_people SET sessionId = ? WHERE sessionId = ?`, []any{newEP, oldEP}},
 		{`UPDATE agent_msg_person_grants SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
+		{`UPDATE paddler_file_grants SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE agent_msg_outbox SET envelope = json_set(envelope, '$.from.agent', ?) WHERE status = 'pending' AND json_valid(envelope) AND json_extract(envelope, '$.from.host') = ? AND json_extract(envelope, '$.from.agent') = ? AND json_extract(envelope, '$.system.event') IS NOT 'endpoint_renamed'`, []any{newEP, r.SelfHost, oldEP}},
 		{`UPDATE paddler_former_slugs SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`INSERT INTO paddler_former_slugs (formerSlug, slug, createdAt, renamedAt) SELECT ?, slug, createdAt, ? FROM paddlers WHERE slug = ?

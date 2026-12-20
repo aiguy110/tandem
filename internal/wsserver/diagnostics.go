@@ -110,6 +110,7 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"paddler_promote":           true,
 	"paddler_proposal_resolve":  true,
 	"paddler_inbox_dismiss":     true,
+	"paddler_file_grant_revoke": true,
 	"trigger_resolve":           true,
 	"trigger_action":            true,
 	"timer_cancel":              true,

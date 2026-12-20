@@ -104,7 +104,8 @@ export function buildCommands(): Command[] {
       run: () => {
         const top = allApprovals(s())[0];
         if (top) {
-          const allow = top.approval.options.find((o) => /allow|yes|approve/i.test(o.name)) ?? top.approval.options[0];
+          const plain = top.approval.options.filter((o) => !o.group);
+          const allow = plain.find((o) => /allow|yes|approve/i.test(o.name)) ?? plain[0];
           s().respond(top.sessionId, top.approval.reqId, allow.optionId);
           s().focus(top.sessionId);
         }
@@ -118,7 +119,8 @@ export function buildCommands(): Command[] {
       run: () => {
         const top = allApprovals(s())[0];
         if (top) {
-          const deny = top.approval.options.find((o) => /reject|deny|no/i.test(o.name)) ?? top.approval.options[top.approval.options.length - 1];
+          const plain = top.approval.options.filter((o) => !o.group);
+          const deny = plain.find((o) => /reject|deny|no/i.test(o.name)) ?? plain[plain.length - 1];
           s().respond(top.sessionId, top.approval.reqId, deny.optionId);
           s().focus(top.sessionId);
         }

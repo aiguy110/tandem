@@ -21,6 +21,7 @@ export function PaddlerDetailsModal() {
   const focus = useStore((s) => s.focus);
   const act = useStore((s) => s.actOnPaddler);
   const dismissInbox = useStore((s) => s.dismissPaddlerInbox);
+  const revokeFileGrant = useStore((s) => s.revokePaddlerFileGrant);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const openOrchestration = useStore((s) => s.openOrchestration);
   const getDetails = useStore((s) => s.getPaddlerDetails);
@@ -29,6 +30,8 @@ export function PaddlerDetailsModal() {
   const [details, setDetails] = useState<PaddlerDetails | null>(null);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Bumped after a change the roster does not reflect (a revoked file grant).
+  const [reloads, setReloads] = useState(0);
   const [error, setError] = useState('');
   const generation = useRef(0);
   const remote = isLocalHost(hostId) ? undefined : hostId;
@@ -41,7 +44,7 @@ export function PaddlerDetailsModal() {
     getDetails(slug, remote)
       .then((next) => { if (gen === generation.current) { setDetails(next); setLoadError(''); } })
       .catch((err: unknown) => { if (gen === generation.current) setLoadError(err instanceof Error ? err.message : String(err)); });
-  }, [slug, remote, rosterKey, getDetails]);
+  }, [slug, remote, rosterKey, reloads, getDetails]);
   useEffect(() => () => { generation.current++; }, []);
   // A script on any host may wake this paddler, so list every reachable host.
   useEffect(() => { void refreshAutomation().catch(() => undefined); }, [refreshAutomation]);
@@ -65,6 +68,17 @@ export function PaddlerDetailsModal() {
     try {
       const result = await dismissInbox(slug, item, remote);
       if (result.error) setError(result.error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const revoke = async (path: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await revokeFileGrant(slug, path, remote);
+      if (result.error) setError(result.error);
+      setReloads((n) => n + 1);
     } finally {
       setBusy(false);
     }
@@ -93,6 +107,7 @@ export function PaddlerDetailsModal() {
   ];
   const inbox = details?.inbox ?? [];
   const threads = details?.threads ?? [];
+  const fileGrants = details?.fileGrants ?? [];
   const paddlerHost = isLocalHost(hostId) ? LOCAL_HOST_ID : hostId;
   const paddlerNode = paddlerRefNode(paddler.ref);
   const scriptGroups = scriptsByHost(automationByHost, (job, jobHost) => jobWakesPaddler(job, jobHost, paddler.slug, paddlerHost, paddlerNode))
@@ -195,6 +210,18 @@ export function PaddlerDetailsModal() {
           }
           return groups;
         }}
+      </DetailSection>
+
+      <DetailSection title="File access" count={fileGrants.length}>
+        {(limit) => fileGrants.length === 0
+          ? <div className="paddlers-empty">No standing access outside its workspaces. Grant it from a file-access approval card.</div>
+          : <ul className="paddler-details-list" aria-label={`File access for ${paddler.name}`}>
+            {firstItems(fileGrants, limit).map((grant) => <li key={grant.path}>
+              <code title="Every session may read and write below this directory">{grant.path}</code>
+              <span className="paddler-faint">{relativeTime(grant.createdAt)}</span>
+              <button type="button" className="orch-link" disabled={busy} onClick={() => void revoke(grant.path)}>Revoke</button>
+            </li>)}
+          </ul>}
       </DetailSection>
 
       <DetailSection title="Links" count={links.length} badges={<span className="count">{paddler.linkCount}</span>}>

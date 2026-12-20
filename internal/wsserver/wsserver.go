@@ -2439,7 +2439,7 @@ func (c *connection) handle(m clientMessage) {
 		c.server.broadcastProfiles("delete_profile")
 	case "list_paddlers", "paddler_files", "paddler_history", "paddler_details":
 		go c.handlePaddlers(m)
-	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve", "paddler_inbox_dismiss":
+	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve", "paddler_inbox_dismiss", "paddler_file_grant_revoke":
 		c.handlePaddlers(m)
 	case "paddler_script_report":
 		go c.handleRemoteScriptReport(m)

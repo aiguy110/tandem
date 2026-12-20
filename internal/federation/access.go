@@ -258,6 +258,8 @@ var commandLevels = map[string]Level{
 	"paddler_script_report": LevelOperate,
 	// Dismissing failed inbox items only changes what the badge counts.
 	"paddler_inbox_dismiss": LevelOperate,
+	// Revoking a file grant only narrows what the paddler may touch.
+	"paddler_file_grant_revoke": LevelOperate,
 
 	// Inference (docs/inference.md) needs no level: each shared model's own
 	// shareWith list decides who may use it, so lending a GPU does not also

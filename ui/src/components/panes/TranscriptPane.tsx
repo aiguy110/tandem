@@ -4,7 +4,7 @@ import { LOCAL_HOST_ID, isLocalHost, subagentActive, subagentPeer, useStore } fr
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, AttentionAnswer, AttentionItem, AttentionQuestion, AuthMethod, ContextMarker, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionAnswer, AttentionItem, AttentionQuestion, AuthMethod, ContextMarker, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressRef, agentHostLabel, sessionRef, sessionRoute, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
@@ -15,7 +15,7 @@ import { CURRENT_SESSION_TOKEN, filterQuickSendTargets, orderQuickSendTargets, q
 import type { QuickSendTarget } from '../../quickSend';
 import type { QuickSendAttachment } from '../../wire';
 import { usesSoftKeyboard } from '../../mobile';
-import { PermissionRequestDetails } from '../PermissionRequest';
+import { PermissionActions, PermissionRequestDetails } from '../PermissionRequest';
 import { usePresence, useUpdateFlash } from '../../transitions';
 import { AttachmentMenu } from '../AttachmentMenu';
 import { getRenderedSeqs, getState, play, prefetchClip, reconcileDaemonPosition, renderClip, restoreLocalPosition, seedDurations, setPlaylist, useEngineState } from '../../audio/engine';
@@ -45,7 +45,7 @@ type Item =
   | { kind: 'compaction'; key: string; status: ToolStatus; summary: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
   | (PlanEvent & { key: string })
   | { kind: 'terminal'; key: string; termId: string; text: string; truncated: boolean }
-  | { kind: 'permission'; key: string; reqId: string; title: string; options: { optionId: string; name: string }[] }
+  | { kind: 'permission'; key: string; reqId: string; title: string; options: ApprovalOption[] }
   | { kind: 'error'; key: string; message: string; authMethods?: AuthMethod[] }
   | { kind: 'mcp-auth'; key: string; server: string; serverKey: string }
   | { kind: 'workspace-rebuilt'; key: string; branch: string; from: 'saved-tip' | 'integration' | 'source'; ref: string; commit: string }
@@ -1775,13 +1775,7 @@ function Row({
         <div className="inline-approval">
           <div className="permission-request-label">Permission request</div>
           <PermissionRequestDetails title={item.title} />
-          <div className="acts permission-request-actions">
-            {item.options.map((o) => (
-              <button key={o.optionId} className={/reject|deny|no/i.test(o.name) ? 'btn-deny' : 'btn-approve'} onClick={() => onRespond(o.optionId)}>
-                {o.name}
-              </button>
-            ))}
-          </div>
+          <PermissionActions options={item.options} onRespond={onRespond} />
         </div>
       );
     case 'error':

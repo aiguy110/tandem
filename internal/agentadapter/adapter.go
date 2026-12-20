@@ -47,6 +47,9 @@ type ApprovalOption struct {
 	OptionID string `json:"optionId"`
 	Name     string `json:"name"`
 	Kind     string `json:"kind,omitempty"`
+	// Group labels alternatives of one choice: consecutive options sharing it
+	// render as a single control (a picker of their names), not as buttons.
+	Group string `json:"group,omitempty"`
 }
 type Approval struct {
 	ReqID      string           `json:"reqId"`

@@ -123,8 +123,10 @@ function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: 
 
   if (kind === 'permission' && details) {
     const approval = details as Approval;
-    const allow = approval.options.find((o) => /allow|yes|approve/i.test(o.name)) ?? approval.options[0];
-    const deny = approval.options.find((o) => /reject|deny|no/i.test(o.name)) ?? approval.options[approval.options.length - 1];
+    // Grouped options (paths, not verbs) need the full card's picker.
+    const plain = approval.options.filter((o) => !o.group);
+    const allow = plain.find((o) => /allow|yes|approve/i.test(o.name)) ?? plain[0];
+    const deny = plain.find((o) => /reject|deny|no/i.test(o.name)) ?? plain[plain.length - 1];
     return (
       <div className={`appr${agent?.status === 'error' ? ' err' : ''}`} onClick={() => openSession(sessionId)}>
         <div className="who"><span className={`dot ${agent?.status ?? 'blocked'}`} /> {agentName}{hostBadge}</div>

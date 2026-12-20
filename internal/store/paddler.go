@@ -476,6 +476,9 @@ func (s *Store) DeletePaddler(slug string) error {
 	if _, err := tx.Exec(`DELETE FROM agent_msg_person_grants WHERE slug = ?`, slug); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM paddler_file_grants WHERE slug = ?`, slug); err != nil {
+		return err
+	}
 	now := s.now().UnixMilli()
 	// A paddler registered later under this slug starts with no failures.
 	if _, err := tx.Exec(`UPDATE orchestration_paddler_inbox SET acknowledgedAt = ? WHERE slug = ? AND state = 'failed' AND acknowledgedAt IS NULL`, now, slug); err != nil {

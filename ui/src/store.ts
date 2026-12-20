@@ -700,6 +700,7 @@ export interface StoreState {
   actOnPaddler: (slug: string, action: PaddlerAction, hostId?: string) => Promise<AckResult>;
   // Dismisses one failed inbox item, or all of them without item.
   dismissPaddlerInbox: (slug: string, item?: { kind: string; id: string }, hostId?: string) => Promise<AckResult>;
+  revokePaddlerFileGrant: (slug: string, path: string, hostId?: string) => Promise<AckResult>;
   renamePaddler: (slug: string, newSlug: string, hostId: string) => Promise<AckResult>;
   getPaddlerFiles: (slug: string, hostId?: string) => Promise<{ paddlerMd: string; memoryMd: string }>;
   updatePaddlerFiles: (slug: string, files: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
@@ -1717,7 +1718,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         const pending = pendingPaddlerDetails.get(msg.corrId);
         if (pending) {
           pendingPaddlerDetails.delete(msg.corrId);
-          pending.resolve({ inbox: msg.inbox ?? [], threads: msg.threads ?? [] });
+          pending.resolve({ inbox: msg.inbox ?? [], threads: msg.threads ?? [], fileGrants: msg.fileGrants ?? [] });
         }
         return;
       }
@@ -3228,6 +3229,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     registerPaddler: (home, hostId) => sendPaddlerCommand({ t: 'paddler_register', home }, hostId),
     actOnPaddler: (slug, action, hostId) => sendPaddlerCommand({ t: 'paddler_action', slug, action }, hostId),
     dismissPaddlerInbox: (slug, item, hostId) => sendPaddlerCommand({ t: 'paddler_inbox_dismiss', slug, ...(item ? { inboxKind: item.kind, id: item.id } : {}) }, hostId),
+    revokePaddlerFileGrant: (slug, path, hostId) => sendPaddlerCommand({ t: 'paddler_file_grant_revoke', slug, path }, hostId),
     renamePaddler: async (slug, newSlug, hostId) => {
       const result = await sendPaddlerCommand({ t: 'paddler_rename', slug, newSlug }, hostId);
       if (!result.error) {

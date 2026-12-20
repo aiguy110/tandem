@@ -3,6 +3,7 @@ package paddler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/aiguy110/tandem/internal/orchestration"
@@ -43,11 +44,20 @@ type Thread struct {
 	LastActiveAt string `json:"lastActiveAt"`
 }
 
-// Details is what the list view leaves out: recent inbox items and threads.
+// FileGrant is a directory every session of the paddler may read and write
+// below, though it lies outside the session's workspace.
+type FileGrant struct {
+	Path      string `json:"path"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// Details is what the list view leaves out: recent inbox items, threads and
+// file grants.
 type Details struct {
-	Slug    string       `json:"slug"`
-	Inbox   []InboxEntry `json:"inbox"`
-	Threads []Thread     `json:"threads"`
+	Slug       string       `json:"slug"`
+	Inbox      []InboxEntry `json:"inbox"`
+	Threads    []Thread     `json:"threads"`
+	FileGrants []FileGrant  `json:"fileGrants"`
 }
 
 func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
@@ -62,7 +72,14 @@ func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
 	if err != nil {
 		return Details{}, err
 	}
-	d := Details{Slug: slug, Inbox: make([]InboxEntry, 0, len(items)), Threads: make([]Thread, 0, len(threads))}
+	grants, err := s.opts.Store.PaddlerFileGrants(slug)
+	if err != nil {
+		return Details{}, err
+	}
+	d := Details{Slug: slug, Inbox: make([]InboxEntry, 0, len(items)), Threads: make([]Thread, 0, len(threads)), FileGrants: make([]FileGrant, 0, len(grants))}
+	for _, g := range grants {
+		d.FileGrants = append(d.FileGrants, FileGrant{Path: g.Path, CreatedAt: formatTime(g.CreatedAt)})
+	}
 	for _, item := range items {
 		e := InboxEntry{
 			ID: item.ID, Kind: item.Kind, State: item.State, Claimed: item.Claimed, Attempts: item.Attempts, Lane: item.Lane,
@@ -85,6 +102,23 @@ func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
 		})
 	}
 	return d, ctx.Err()
+}
+
+// RevokeFileGrant removes the paddler's grant for dir. It takes effect on the
+// next access of every session; session-only grants are not affected.
+func (s *Service) RevokeFileGrant(ctx context.Context, slug, dir string) error {
+	if _, err := s.lookup(slug); err != nil {
+		return err
+	}
+	found, err := s.opts.Store.RevokePaddlerFileGrant(slug, dir, "user")
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("paddler %s has no file grant for %s", slug, dir)
+	}
+	slog.Info("paddler file grant revoked", "paddler", slug, "grant", dir)
+	return ctx.Err()
 }
 
 // DismissInbox acknowledges a paddler's failed inbox items so they stop

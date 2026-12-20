@@ -96,7 +96,10 @@ type AdapterConfig struct {
 	// OutsideGrants holds the session's standing approvals for file access
 	// outside WorkspaceFS. Nil starts the adapter with none.
 	OutsideGrants *OutsideGrants
-	Terminals     *terminalhost.Host
+	// PaddlerFileGrants, when set, lets a paddler's session use and add
+	// grants shared by all of that paddler's sessions.
+	PaddlerFileGrants PaddlerFileGrants
+	Terminals         *terminalhost.Host
 	Logger        *log.Logger
 	// ParentToolCallIDPath is a dotted path into a session/update's `_meta`
 	// whose value is the parent tool call's id (see config.ACPMeta). When set,
@@ -161,6 +164,9 @@ type ApprovalOption struct {
 	OptionID string `json:"optionId"`
 	Name     string `json:"name"`
 	Kind     string `json:"kind,omitempty"`
+	// Group labels alternatives of one choice: consecutive options sharing it
+	// render as a single control (a picker of their names), not as buttons.
+	Group string `json:"group,omitempty"`
 }
 
 type pendingPermission struct {

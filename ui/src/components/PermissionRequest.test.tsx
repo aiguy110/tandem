@@ -1,5 +1,28 @@
-import { describe, expect, it } from 'vitest';
-import { parsePermissionRequest } from './PermissionRequest';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { PermissionActions, parsePermissionRequest } from './PermissionRequest';
+
+describe('PermissionActions', () => {
+  it('renders grouped options as one picker and sends the picked one', () => {
+    const respond = vi.fn();
+    const group = 'Always allow for paddler scribe under';
+    render(<PermissionActions onRespond={respond} options={[
+      { optionId: 'once', name: 'Allow once' },
+      { optionId: 'deny', name: 'Deny' },
+      { optionId: 'p0', name: '/data/notes/sub', group },
+      { optionId: 'p1', name: '/data/notes', group },
+      { optionId: 'p2', name: '/data', group },
+    ]} />);
+    expect(screen.queryByRole('button', { name: '/data/notes' })).toBeNull();
+    const picker = screen.getByRole('combobox', { name: group }) as HTMLSelectElement;
+    expect(picker.value).toBe('p0');
+    fireEvent.change(picker, { target: { value: 'p1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    expect(respond).toHaveBeenCalledWith('p1');
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    expect(respond).toHaveBeenLastCalledWith('deny');
+  });
+});
 
 describe('parsePermissionRequest', () => {
   it('splits an automation grant into tools and notes', () => {
