@@ -697,6 +697,8 @@ export interface StoreState {
   createPaddler: (input: PaddlerCreateInput, hostId?: string) => Promise<AckResult>;
   registerPaddler: (home: string, hostId?: string) => Promise<AckResult>;
   actOnPaddler: (slug: string, action: PaddlerAction, hostId?: string) => Promise<AckResult>;
+  // Dismisses one failed inbox item, or all of them without item.
+  dismissPaddlerInbox: (slug: string, item?: { kind: string; id: string }, hostId?: string) => Promise<AckResult>;
   renamePaddler: (slug: string, newSlug: string, hostId: string) => Promise<AckResult>;
   getPaddlerFiles: (slug: string, hostId?: string) => Promise<{ paddlerMd: string; memoryMd: string }>;
   updatePaddlerFiles: (slug: string, files: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
@@ -3220,6 +3222,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     createPaddler: (input, hostId) => sendPaddlerCommand({ t: 'paddler_create', ...input }, hostId),
     registerPaddler: (home, hostId) => sendPaddlerCommand({ t: 'paddler_register', home }, hostId),
     actOnPaddler: (slug, action, hostId) => sendPaddlerCommand({ t: 'paddler_action', slug, action }, hostId),
+    dismissPaddlerInbox: (slug, item, hostId) => sendPaddlerCommand({ t: 'paddler_inbox_dismiss', slug, ...(item ? { inboxKind: item.kind, id: item.id } : {}) }, hostId),
     renamePaddler: async (slug, newSlug, hostId) => {
       const result = await sendPaddlerCommand({ t: 'paddler_rename', slug, newSlug }, hostId);
       if (!result.error) {

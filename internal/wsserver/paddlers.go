@@ -19,6 +19,7 @@ type Paddlers interface {
 	Update(context.Context, string, *string, *string) error
 	History(context.Context, string) ([]paddler.Commit, error)
 	Details(context.Context, string) (paddler.Details, error)
+	DismissInbox(ctx context.Context, slug, kind, id string) error
 	Revert(context.Context, string, string) error
 	Promote(context.Context, string) error
 	Resolve(context.Context, string, bool, *string, *string) error
@@ -80,6 +81,8 @@ func (c *connection) handlePaddlers(m clientMessage) {
 			c.send(withCorr(map[string]any{"t": "paddler_details", "slug": details.Slug, "inbox": details.Inbox, "threads": details.Threads}, m.CorrID))
 			return
 		}
+	case "paddler_inbox_dismiss":
+		err = svc.DismissInbox(ctx, m.Slug, m.InboxKind, m.ID)
 	case "paddler_revert":
 		err = svc.Revert(ctx, m.Slug, m.SHA)
 	case "paddler_promote":

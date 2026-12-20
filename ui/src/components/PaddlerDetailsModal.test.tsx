@@ -232,3 +232,31 @@ it('does not offer rename for an archived paddler', () => {
   expect(dialog.queryByRole('button', { name: 'Rename…' })).toBeNull();
   expect(screen.queryByRole('button', { name: `Actions for ${paddler.name}` })).toBeNull();
 });
+
+it('dismisses one failed inbox item or clears every failure on the paddler\'s host', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+  useStore.setState({ hosts: [{ id: LOCAL_HOST_ID, local: true }, { id: owner, name: 'Builder', status: 'connected' }] });
+  __testApplyServerMsg({ t: 'paddlers', hostId: owner, paddlers: [{ ...paddler, inboxFailed: 1 }], available: [], proposals: [] });
+  render(<><PaddlersSection hostId={owner} /><PaddlerDetailsModal /></>);
+  fireEvent.click(screen.getByTitle('Ships releases'));
+  const request = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'paddler_details') as Extract<ClientMsg, { t: 'paddler_details' }>;
+  act(() => __testApplyServerMsg({
+    t: 'paddler_details', corrId: request.corrId!, hostId: owner, slug: paddler.slug, threads: [],
+    inbox: [
+      { id: 'sch-1', kind: 'timer_fired', state: 'failed', lane: 'default', summary: 'schedule morning', createdAt: '2026-12-02T00:00:00Z' },
+      { id: 'msg-1', kind: 'message_received', state: 'failed', acknowledged: true, lane: 'default', summary: 'old message', createdAt: '2026-12-01T00:00:00Z' },
+    ],
+  }));
+  const dialog = within(screen.getByRole('dialog'));
+  await dialog.findByText('schedule morning');
+  expect(dialog.getByText('dismissed')).toBeTruthy();
+  expect(dialog.getAllByRole('button', { name: 'Dismiss' })).toHaveLength(1);
+
+  fireEvent.click(dialog.getByRole('button', { name: 'Dismiss' }));
+  expect(sent.mock.lastCall?.[0]).toEqual({ t: 'paddler_inbox_dismiss', slug: paddler.slug, inboxKind: 'timer_fired', id: 'sch-1', hostId: owner, corrId: expect.any(String) });
+  const dismissAck = sent.mock.lastCall?.[0] as { corrId: string };
+  act(() => __testApplyServerMsg({ t: 'ack', ok: true, corrId: dismissAck.corrId }));
+
+  fireEvent.click(await dialog.findByRole('button', { name: 'Clear failures' }));
+  expect(sent.mock.lastCall?.[0]).toEqual({ t: 'paddler_inbox_dismiss', slug: paddler.slug, hostId: owner, corrId: expect.any(String) });
+});

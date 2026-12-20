@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 )
 
@@ -27,17 +29,18 @@ CREATE TABLE IF NOT EXISTS orchestration_paddler_inbox (
         readyAt    INTEGER NOT NULL,
         finishedAt INTEGER,
         lane       TEXT NOT NULL DEFAULT '',
+        acknowledgedAt INTEGER,
         UNIQUE (kind, eventId, slug),
         FOREIGN KEY (kind, eventId) REFERENCES orchestration_events(kind, id)
       );
 CREATE INDEX IF NOT EXISTS orchestration_inbox_pending ON orchestration_paddler_inbox(slug, seq) WHERE state = 'pending';
 CREATE INDEX IF NOT EXISTS orchestration_inbox_finished ON orchestration_paddler_inbox(finishedAt) WHERE claimed = 0 AND finishedAt IS NOT NULL;
 CREATE INDEX IF NOT EXISTS orchestration_pending_ask ON agent_msg_obligations(messageId) WHERE status = 'pending';
-CREATE TABLE IF NOT EXISTS orchestration_inbox_failures (
-        slug   TEXT PRIMARY KEY REFERENCES paddlers(slug) ON DELETE CASCADE,
-        failed INTEGER NOT NULL
-      );
 `
+
+// orchestrationInboxFailuresIndex follows the acknowledgedAt migration: a
+// failed item counts against its paddler until acknowledged or pruned.
+const orchestrationInboxFailuresIndex = `CREATE INDEX IF NOT EXISTS orchestration_inbox_failed ON orchestration_paddler_inbox(slug) WHERE state = 'failed' AND acknowledgedAt IS NULL;`
 
 var ErrPaddlerInboxGone = errors.New("paddler inbox missing or archived")
 
@@ -53,7 +56,8 @@ type PaddlerInboxItem struct {
 }
 
 // PaddlerInboxSummary counts a paddler's inbox. Pending items wait for a
-// turn; Delivering items are claimed and being presented to a session.
+// turn; Delivering items are claimed and being presented to a session;
+// Failed items failed and have been neither acknowledged nor pruned.
 type PaddlerInboxSummary struct {
 	Pending, Delivering, Failed int
 }
@@ -181,7 +185,7 @@ WHERE requestId = ? AND messageId = ? AND status IN ('pending', 'open')`, prompt
 func (s *Store) PaddlerInboxCounts() (map[string]PaddlerInboxSummary, error) {
 	rows, err := s.db.Query(`SELECT slug, SUM(claimed = 0), SUM(claimed = 1), 0 FROM orchestration_paddler_inbox WHERE state = 'pending' GROUP BY slug
 UNION ALL
-SELECT slug, 0, 0, failed FROM orchestration_inbox_failures`)
+SELECT slug, 0, 0, COUNT(*) FROM orchestration_paddler_inbox WHERE state = 'failed' AND acknowledgedAt IS NULL GROUP BY slug`)
 	if err != nil {
 		return nil, err
 	}
@@ -209,8 +213,9 @@ type PaddlerInboxEntry struct {
 	State   string
 	Claimed bool
 	// CreatedAt is when the event was admitted; ReadyAt when the item may
-	// next be tried (later than CreatedAt after a retry).
-	CreatedAt, ReadyAt, FinishedAt int64
+	// next be tried (later than CreatedAt after a retry); AcknowledgedAt
+	// when the user dismissed a failure, or a later run superseded it.
+	CreatedAt, ReadyAt, FinishedAt, AcknowledgedAt int64
 }
 
 // PaddlerInboxEntries lists a paddler's most recent inbox items, newest
@@ -218,7 +223,7 @@ type PaddlerInboxEntry struct {
 func (s *Store) PaddlerInboxEntries(ctx context.Context, slug string, limit int) ([]PaddlerInboxEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT i.eventId, i.slug, i.kind, COALESCE(e.payload, ''), i.attempts,
 	CASE WHEN i.lane = '' THEN 'event:' || i.eventId ELSE i.lane END, i.state, i.claimed,
-	COALESCE(e.createdAt, i.readyAt), i.readyAt, COALESCE(i.finishedAt, 0)
+	COALESCE(e.createdAt, i.readyAt), i.readyAt, COALESCE(i.finishedAt, 0), COALESCE(i.acknowledgedAt, 0)
 FROM orchestration_paddler_inbox AS i
 LEFT JOIN orchestration_events AS e ON e.kind = i.kind AND e.id = i.eventId
 WHERE i.slug = ? ORDER BY i.seq DESC LIMIT ?`, slug, limit)
@@ -229,7 +234,7 @@ WHERE i.slug = ? ORDER BY i.seq DESC LIMIT ?`, slug, limit)
 	var out []PaddlerInboxEntry
 	for rows.Next() {
 		var e PaddlerInboxEntry
-		if err := rows.Scan(&e.ID, &e.Slug, &e.Kind, &e.Payload, &e.Attempts, &e.Lane, &e.State, &e.Claimed, &e.CreatedAt, &e.ReadyAt, &e.FinishedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.Slug, &e.Kind, &e.Payload, &e.Attempts, &e.Lane, &e.State, &e.Claimed, &e.CreatedAt, &e.ReadyAt, &e.FinishedAt, &e.AcknowledgedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -334,6 +339,11 @@ WHERE q.seq = ? AND q.claimed = 1 AND q.attempts = ?`, claim.seq, item.Attempts)
 		case deliveryErr == nil:
 			state, outcome = "done", "done"
 			finishedAt = sql.NullInt64{Int64: now, Valid: true}
+			if item.Kind == "timer_fired" {
+				if err := supersedeTimerFailures(ctx, tx, item, claim.seq, now); err != nil {
+					return "", err
+				}
+			}
 		case retry && status == "paused":
 			outcome = "paused"
 			attempts--
@@ -343,10 +353,6 @@ WHERE q.seq = ? AND q.claimed = 1 AND q.attempts = ?`, claim.seq, item.Attempts)
 		default:
 			state, outcome = "failed", "failed"
 			finishedAt = sql.NullInt64{Int64: now, Valid: true}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO orchestration_inbox_failures (slug, failed) VALUES (?, 1)
-ON CONFLICT(slug) DO UPDATE SET failed = failed + 1`, item.Slug); err != nil {
-				return "", err
-			}
 			if item.Kind == "message_received" {
 				if _, err := tx.ExecContext(ctx, `UPDATE agent_msg_obligations SET status = 'closed', closedAt = ? WHERE status = 'pending' AND messageId = ?`, now, item.ID); err != nil {
 					return "", err
@@ -362,6 +368,46 @@ readyAt = COALESCE(?, readyAt), finishedAt = COALESCE(?, finishedAt) WHERE seq =
 		return "", err
 	}
 	return outcome, nil
+}
+
+// supersedeTimerFailures acknowledges earlier failed fires of the timer a
+// delivered timer_fired item came from: a recurring schedule that ran again
+// no longer needs its missed runs flagged. Messages are never superseded.
+func supersedeTimerFailures(ctx context.Context, tx *sql.Tx, item PaddlerInboxItem, seq, now int64) error {
+	var ev struct {
+		Fields map[string]string `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(item.Payload), &ev); err != nil || ev.Fields["timerId"] == "" {
+		return nil
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE orchestration_paddler_inbox SET acknowledgedAt = ?
+WHERE slug = ? AND kind = 'timer_fired' AND state = 'failed' AND acknowledgedAt IS NULL AND seq < ? AND eventId IN (
+	SELECT id FROM orchestration_events WHERE kind = 'timer_fired' AND json_valid(payload) AND json_extract(payload, '$.fields.timerId') = ?
+)`, now, item.Slug, seq, ev.Fields["timerId"])
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		slog.Info("paddler inbox timer failures superseded by a later run", "paddler", item.Slug, "timer_id", ev.Fields["timerId"], "event_id", item.ID, "acknowledged", n)
+	}
+	return nil
+}
+
+// AcknowledgePaddlerInboxFailures dismisses a paddler's failed inbox items:
+// the one (kind, id) names, or every unacknowledged one when id is empty.
+// The items stay listed until pruned but no longer count as failures.
+func (s *Store) AcknowledgePaddlerInboxFailures(ctx context.Context, slug, kind, id string) (int64, error) {
+	query := `UPDATE orchestration_paddler_inbox SET acknowledgedAt = ? WHERE slug = ? AND state = 'failed' AND acknowledgedAt IS NULL`
+	args := []any{s.now().UnixMilli(), slug}
+	if id != "" {
+		query += ` AND kind = ? AND eventId = ?`
+		args = append(args, kind, id)
+	}
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func discardPaddlerInbox(tx *sql.Tx, slug string, now int64) (int64, error) {

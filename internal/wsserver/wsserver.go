@@ -583,6 +583,8 @@ type clientMessage struct {
 	Name              string                    `json:"name"`
 	ID                string                    `json:"id"`
 	SnapshotID        string                    `json:"snapshotId"`
+	// InboxKind is the kind of the inbox item paddler_inbox_dismiss names by id.
+	InboxKind string `json:"inboxKind,omitempty"`
 	// Always, on resolve_browser_instance approval, records a standing grant.
 	Always bool `json:"always,omitempty"`
 	// Window is a browser window mode: "mirrored" or "native".
@@ -2430,7 +2432,7 @@ func (c *connection) handle(m clientMessage) {
 		c.server.broadcastProfiles("delete_profile")
 	case "list_paddlers", "paddler_files", "paddler_history", "paddler_details":
 		go c.handlePaddlers(m)
-	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve":
+	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve", "paddler_inbox_dismiss":
 		c.handlePaddlers(m)
 	case "paddler_script_report":
 		go c.handleRemoteScriptReport(m)

@@ -998,6 +998,9 @@ export interface PaddlerInboxEntry {
   // A pending item waiting out a retry delay.
   retryAt?: string;
   finishedAt?: string;
+  // A failed item the user dismissed or a later run of its schedule
+  // superseded: no longer counted as a failure.
+  acknowledged?: boolean;
 }
 
 // A conversation thread a paddler session holds (paddler_details).
@@ -1225,6 +1228,8 @@ export type ClientMsg =
   | { t: 'paddler_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
   | { t: 'paddler_promote'; sessionId: string; hostId?: string; corrId?: string }
   | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
+  // Without id, dismisses every failed inbox item of the paddler.
+  | { t: 'paddler_inbox_dismiss'; slug: string; inboxKind?: string; id?: string; hostId?: string; corrId?: string }
   | { t: 'list_orchestration'; corrId?: string }
   | { t: 'quick_send'; id: string; slug: string; text: string; attachments?: QuickSendAttachment[]; hostId?: string; corrId?: string }
   | { t: 'quick_send_states'; ids: string[]; hostId?: string; corrId?: string }

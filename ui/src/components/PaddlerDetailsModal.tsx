@@ -20,6 +20,7 @@ export function PaddlerDetailsModal() {
   const setModal = useStore((s) => s.setModal);
   const focus = useStore((s) => s.focus);
   const act = useStore((s) => s.actOnPaddler);
+  const dismissInbox = useStore((s) => s.dismissPaddlerInbox);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const openOrchestration = useStore((s) => s.openOrchestration);
   const getDetails = useStore((s) => s.getPaddlerDetails);
@@ -53,6 +54,16 @@ export function PaddlerDetailsModal() {
     setError('');
     try {
       const result = await act(slug, action, remote);
+      if (result.error) setError(result.error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const dismiss = async (item?: { kind: string; id: string }) => {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await dismissInbox(slug, item, remote);
       if (result.error) setError(result.error);
     } finally {
       setBusy(false);
@@ -148,6 +159,7 @@ export function PaddlerDetailsModal() {
       <DetailSection title="Inbox" count={inbox.length} badges={<>
         {!!paddler.inboxPending && <span className="count">{paddler.inboxPending} queued</span>}
         {!!paddler.inboxFailed && <span className="count paddler-over">{paddler.inboxFailed} failed</span>}
+        {!!paddler.inboxFailed && <button type="button" className="orch-link" disabled={busy} title="Stop counting these failures; the items stay listed" onClick={() => void dismiss()}>Clear failures</button>}
       </>}>
         {(limit) => <>
           {loadError && <div className="paddlers-error">{loadError}</div>}
@@ -155,13 +167,14 @@ export function PaddlerDetailsModal() {
           {details && inbox.length === 0 && <div className="paddlers-empty">Nothing received recently.</div>}
           {inbox.length > 0 && <ul className="paddler-details-list paddler-inbox">
             {firstItems(inbox, limit).map((item) => <li key={item.id}>
-              <span className={`paddler-inbox-state paddler-inbox-${item.state}`}>{item.claimed ? 'delivering' : item.state}</span>
+              <span className={`paddler-inbox-state paddler-inbox-${item.acknowledged ? 'dismissed' : item.state}`}>{item.claimed ? 'delivering' : item.acknowledged ? 'dismissed' : item.state}</span>
               <span className="paddler-inbox-summary" title={`${item.kind} · ${item.lane}`}>{item.summary}</span>
               <span className="paddler-faint">
                 {relativeTime(item.createdAt)}
                 {(item.attempts ?? 0) > 1 && ` · ${item.attempts} attempts`}
                 {item.retryAt && ` · retry ${relativeTime(item.retryAt)}`}
               </span>
+              {item.state === 'failed' && !item.acknowledged && <button type="button" className="orch-link" disabled={busy} onClick={() => void dismiss({ kind: item.kind, id: item.id })}>Dismiss</button>}
             </li>)}
           </ul>}
         </>}

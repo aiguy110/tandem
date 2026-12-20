@@ -2,6 +2,8 @@ package paddler
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 
 	"github.com/aiguy110/tandem/internal/orchestration"
 )
@@ -22,6 +24,9 @@ type InboxEntry struct {
 	Attempts int    `json:"attempts,omitempty"`
 	Lane     string `json:"lane"`
 	Summary  string `json:"summary"`
+	// Acknowledged marks a failed item the user dismissed or a later run of
+	// its schedule superseded; it no longer counts as a failure.
+	Acknowledged bool `json:"acknowledged,omitempty"`
 	// RFC3339. RetryAt is set for a pending item waiting out a retry delay.
 	CreatedAt  string `json:"createdAt"`
 	RetryAt    string `json:"retryAt,omitempty"`
@@ -61,8 +66,9 @@ func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
 	for _, item := range items {
 		e := InboxEntry{
 			ID: item.ID, Kind: item.Kind, State: item.State, Claimed: item.Claimed, Attempts: item.Attempts, Lane: item.Lane,
-			Summary:   orchestration.InboxItemSummary(slug, item.Kind, item.Payload),
-			CreatedAt: formatTime(item.CreatedAt),
+			Acknowledged: item.AcknowledgedAt > 0,
+			Summary:      orchestration.InboxItemSummary(slug, item.Kind, item.Payload),
+			CreatedAt:    formatTime(item.CreatedAt),
 		}
 		if item.State == "pending" && !item.Claimed && item.ReadyAt > item.CreatedAt {
 			e.RetryAt = formatTime(item.ReadyAt)
@@ -79,4 +85,25 @@ func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
 		})
 	}
 	return d, ctx.Err()
+}
+
+// DismissInbox acknowledges a paddler's failed inbox items so they stop
+// counting as failures: the item (kind, id) names, or all of them when id is
+// empty. Dismissed items stay listed in the details until pruned.
+func (s *Service) DismissInbox(ctx context.Context, slug, kind, id string) error {
+	if _, err := s.lookup(slug); err != nil {
+		return err
+	}
+	if id != "" && kind == "" {
+		return errors.New("dismissing one inbox item needs its kind")
+	}
+	n, err := s.opts.Store.AcknowledgePaddlerInboxFailures(ctx, slug, kind, id)
+	if err != nil {
+		return err
+	}
+	slog.Info("paddler inbox failures dismissed", "paddler", slug, "kind", kind, "event_id", id, "acknowledged", n)
+	if n > 0 {
+		s.changed()
+	}
+	return nil
 }

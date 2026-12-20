@@ -824,6 +824,10 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_inbox(slug, lane) WHERE claimed = 1;`, "orchestration inbox lane claims"},
 		{attentionSchema, "attention cards table"},
 		{attentionItemsSchema, "attention items table"},
+		// Failed counts come from unacknowledged failed items, not a counter.
+		{"ALTER TABLE orchestration_paddler_inbox ADD COLUMN acknowledgedAt INTEGER", "orchestration_paddler_inbox.acknowledgedAt"},
+		{orchestrationInboxFailuresIndex, "orchestration inbox failed index"},
+		{"DROP TABLE IF EXISTS orchestration_inbox_failures", "drop orchestration_inbox_failures"},
 	} {
 		if _, err := db.Exec(migration.sql); err != nil && !isDuplicateColumn(err) {
 			db.Close()

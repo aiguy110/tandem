@@ -476,7 +476,12 @@ func (s *Store) DeletePaddler(slug string) error {
 	if _, err := tx.Exec(`DELETE FROM agent_msg_person_grants WHERE slug = ?`, slug); err != nil {
 		return err
 	}
-	return commitPaddlerInboxDiscard(tx, slug, s.now().UnixMilli())
+	now := s.now().UnixMilli()
+	// A paddler registered later under this slug starts with no failures.
+	if _, err := tx.Exec(`UPDATE orchestration_paddler_inbox SET acknowledgedAt = ? WHERE slug = ? AND state = 'failed' AND acknowledgedAt IS NULL`, now, slug); err != nil {
+		return err
+	}
+	return commitPaddlerInboxDiscard(tx, slug, now)
 }
 
 func commitPaddlerInboxDiscard(tx *sql.Tx, slug string, now int64) error {

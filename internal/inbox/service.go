@@ -12,11 +12,25 @@ import (
 	"github.com/aiguy110/tandem/internal/store"
 )
 
+// A failure known to precede the turn (no session yet, the paddler's harness
+// not starting, a claim superseded) is retried with doubling delays from
+// retryBackoff, capped at maxRetryDelay: 1s, 2s, ... 256s, then 5m steps,
+// about 33 minutes over maxAttempts tries, so a network outage of that length
+// does not fail the item. A retrying head holds back its lane meanwhile.
 const (
-	maxWorkers   = 8
-	maxAttempts  = 4
-	retryBackoff = 250 * time.Millisecond
+	maxWorkers    = 8
+	maxAttempts   = 15
+	retryBackoff  = time.Second
+	maxRetryDelay = 5 * time.Minute
 )
+
+// retryDelay is the wait after a failed attempt (1-based).
+func retryDelay(attempt int) time.Duration {
+	if attempt > 9 {
+		return maxRetryDelay
+	}
+	return min(retryBackoff<<(attempt-1), maxRetryDelay)
+}
 
 type Options struct {
 	Store    *store.Store
@@ -158,7 +172,7 @@ func (s *Service) consume(ctx context.Context, claim *store.PaddlerInboxClaim) {
 	}
 	var retryAt time.Time
 	if retry && item.Attempts < maxAttempts {
-		retryAt = time.Now().Add(retryBackoff << (item.Attempts - 1))
+		retryAt = time.Now().Add(retryDelay(item.Attempts))
 	}
 	outcome, err := s.opts.Store.FinishPaddlerInbox(ctx, claim, deliveryErr, retry, retryAt)
 	if err != nil {

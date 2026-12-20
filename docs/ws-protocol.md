@@ -319,7 +319,8 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 | `paddler_files` | `slug` | `{t:'paddler_files', slug, paddlerMd, memoryMd}` |
 | `paddler_update` | `slug`, `paddlerMd?`, `memoryMd?` | Ack |
 | `paddler_history` | `slug` | `{t:'paddler_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |
-| `paddler_details` | `slug` | `{t:'paddler_details', slug, inbox:[{id, kind, state, claimed?, attempts?, lane, summary, createdAt, retryAt?, finishedAt?}], threads:[{thread, sessionId, live?, createdAt, lastActiveAt}]}`: the 50 newest inbox items (`state` is `pending`, `done`, `failed`, or `discarded`; finished items are pruned after a while) and the 50 most recently active threads. Unknown or archived slug: error ack |
+| `paddler_details` | `slug` | `{t:'paddler_details', slug, inbox:[{id, kind, state, claimed?, attempts?, lane, summary, createdAt, retryAt?, finishedAt?, acknowledged?}], threads:[{thread, sessionId, live?, createdAt, lastActiveAt}]}`: the 50 newest inbox items (`state` is `pending`, `done`, `failed`, or `discarded`; finished items are pruned after 7 days; `acknowledged` marks a dismissed or superseded failure) and the 50 most recently active threads. Unknown or archived slug: error ack |
+| `paddler_inbox_dismiss` | `slug`, optional `inboxKind` + `id` | Ack. Acknowledges that failed inbox item, or every failed item of the paddler without `id`, so it no longer counts in `inboxFailed`; the items stay listed until pruned. Requires operate access on a federated host |
 | `paddler_revert` | `slug`, `sha` | Ack |
 | `paddler_promote` | `sessionId` | Ack after prompting the session to draft a proposal |
 | `paddler_proposal_resolve` | `id`, `approve`, `paddlerMd?`, `memoryMd?` | Ack |
@@ -327,7 +328,9 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 An `paddlers` roster has `paddlers`, `available`, and `proposals` arrays.
 The daemon also broadcasts the roster without `corrId` when it changes.
 `inboxPending` counts accepted messages not yet processed, including in-flight work;
-`inboxFailed` counts messages that could not be processed. An omitted count is zero.
+`inboxFailed` counts failed inbox items that are neither acknowledged (`paddler_inbox_dismiss`,
+or for a `timer_fired` item a later successful fire of the same timer or schedule) nor
+pruned (7 days). An omitted count is zero.
 
 ```ts
 interface PaddlerView {

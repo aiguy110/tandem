@@ -42,11 +42,6 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 	if taken != 0 {
 		return ErrPaddlerSlugTaken
 	}
-	// orchestration_inbox_failures references paddlers(slug); both sides
-	// change in this transaction.
-	if _, err := tx.Exec(`PRAGMA defer_foreign_keys = ON`); err != nil {
-		return err
-	}
 	res, err := tx.Exec(`UPDATE paddlers SET slug = ?, home = ?, updatedAt = ? WHERE slug = ? AND status != 'archived'`, r.To, r.Home, now, r.From)
 	if err != nil {
 		return err
@@ -63,7 +58,6 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		{`UPDATE paddler_proposals SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE paddler_audit SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE orchestration_paddler_inbox SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
-		{`UPDATE orchestration_inbox_failures SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE orchestration_timers SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE orchestration_intents SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE orchestration_intents SET match = json_set(match, '$.scope', ?) WHERE json_valid(match) AND json_extract(match, '$.scope') = ?`, []any{newEP, oldEP}},

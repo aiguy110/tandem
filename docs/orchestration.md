@@ -278,9 +278,14 @@ good first case to convert.
 **Implemented:** authenticated paddler messages are recorded in a local event journal
 and acknowledged as `queued` only after the inbox entry is committed. Each paddler
 processes its own inbox in order. Interrupted work can replay after restart if Tandem
-cannot confirm that the turn completed. The rail shows pending and failed counts;
-archiving discards unfinished inbox work. Direct session messages retain their existing
-delivery modes.
+cannot confirm that the turn completed. A failure known to precede the turn (no session,
+a harness that does not start) is retried with doubling delays from 1 s, capped at 5
+minutes, for about 33 minutes; a turn that started and then failed is not retried, since
+it may have had effects. The rail shows pending and failed counts. A failure counts until
+the user dismisses it (per item, or "Clear failures" in the paddler's details), a later
+successful fire of the same schedule or timer supersedes it, or it is pruned after 7
+days. Archiving discards unfinished inbox work. Direct session messages retain their
+existing delivery modes.
 
 **Quick send.** The user can queue a message for any registered paddler without
 opening a session: `q`, the ConductorBar's "Quick Send" button, or the

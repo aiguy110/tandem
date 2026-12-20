@@ -256,6 +256,8 @@ var commandLevels = map[string]Level{
 	// A scheduled script on another host waking a paddler here: like a quick
 	// send, it drives an existing paddler.
 	"paddler_script_report": LevelOperate,
+	// Dismissing failed inbox items only changes what the badge counts.
+	"paddler_inbox_dismiss": LevelOperate,
 
 	// Inference (docs/inference.md) needs no level: each shared model's own
 	// shareWith list decides who may use it, so lending a GPU does not also
