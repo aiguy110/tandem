@@ -100,7 +100,7 @@ type AdapterConfig struct {
 	// grants shared by all of that paddler's sessions.
 	PaddlerFileGrants PaddlerFileGrants
 	Terminals         *terminalhost.Host
-	Logger        *log.Logger
+	Logger            *log.Logger
 	// ParentToolCallIDPath is a dotted path into a session/update's `_meta`
 	// whose value is the parent tool call's id (see config.ACPMeta). When set,
 	// updates carrying it are annotated with a normalized `parentId`. Empty
