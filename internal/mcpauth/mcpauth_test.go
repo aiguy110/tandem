@@ -330,6 +330,16 @@ func TestOpenAndStaticServersPassThrough(t *testing.T) {
 	if states["open"] != StateOpen || states["static"] != StateStatic {
 		t.Fatalf("states = %v", states)
 	}
+
+	// An open-answering server with an explicit OAuth client still needs
+	// sign-in (Gmail MCP gates only tool calls).
+	gmailCfg := config.MCPServer{Type: "http", URL: open.URL + "/mcp/v1", OAuth: &config.MCPOAuth{ClientID: "c", Scopes: []string{"s"}}}
+	if res := s.Resolve(ctx, "gmail", gmailCfg, "a"); !res.AuthRequired {
+		t.Fatalf("explicit-oauth server resolved to %+v", res)
+	}
+	if len(center.List()) != 1 {
+		t.Fatalf("want one sign-in notification, got %+v", center.List())
+	}
 }
 
 func TestBeginRejectsBadOrigins(t *testing.T) {

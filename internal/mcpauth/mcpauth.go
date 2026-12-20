@@ -391,8 +391,23 @@ func (s *Service) ensureProbed(ctx context.Context, key string) string {
 }
 
 // probe sends an unauthenticated MCP initialize request to learn whether the
-// server demands authorization.
+// server demands authorization. A server whose config pins an OAuth client or
+// scopes needs sign-in even when it answers the probe: some (Google's Gmail
+// MCP) serve initialize and tools/list openly and demand a token only for
+// tool calls.
 func (s *Service) probe(ctx context.Context, cfg config.MCPServer) (string, challenge, error) {
+	state, ch, err := s.probeServer(ctx, cfg)
+	if state == StateOpen && explicitOAuth(cfg) {
+		return StateNeedsAuth, ch, nil
+	}
+	return state, ch, err
+}
+
+func explicitOAuth(cfg config.MCPServer) bool {
+	return cfg.OAuth != nil && (cfg.OAuth.ClientID != "" || len(cfg.OAuth.Scopes) > 0)
+}
+
+func (s *Service) probeServer(ctx context.Context, cfg config.MCPServer) (string, challenge, error) {
 	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + protocolVersion + `","capabilities":{},"clientInfo":{"name":"tandem-auth-probe","version":"1"}}}`
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, strings.NewReader(body))
 	if err != nil {

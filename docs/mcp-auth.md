@@ -12,8 +12,11 @@ Implementation: `internal/mcpauth`.
    15 s, so `tandem mcp add` is picked up without a restart), and for every
    project-local server when an agent starts, the daemon sends one
    unauthenticated MCP `initialize`. A `401` (or a `403` Bearer challenge) marks
-   the server **needs sign-in**. Results are cached for 30 minutes (1 minute for
-   errors).
+   the server **needs sign-in**. So does a server whose config sets
+   `oauth.clientId` or `oauth.scopes`, even if it answers the probe: some
+   servers (Google's Gmail MCP) serve `initialize` and `tools/list` openly and
+   demand a token only for tool calls. Results are cached for 30 minutes
+   (1 minute for errors).
 2. **Notify.** A needs-sign-in server raises a system notification
    (`mcp-auth:<key>`) in the Notifications rail with **Authorize** and
    **Dismiss**. The same states, plus Re-authorize / Sign out / Check again,
