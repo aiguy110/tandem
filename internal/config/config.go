@@ -130,6 +130,10 @@ type MCPOAuth struct {
 	ClientID     string   `yaml:"clientId,omitempty" json:"clientId,omitempty"`
 	ClientSecret string   `yaml:"clientSecret,omitempty" json:"clientSecret,omitempty"`
 	Scopes       []string `yaml:"scopes,omitempty" json:"scopes,omitempty"`
+	// AuthorizationParams are extra query parameters for the authorization
+	// request, e.g. Google's access_type: offline. They cannot replace the
+	// parameters the flow itself sets (client_id, redirect_uri, state, PKCE).
+	AuthorizationParams map[string]string `yaml:"authorizationParams,omitempty" json:"authorizationParams,omitempty"`
 }
 
 type Config struct {

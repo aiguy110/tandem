@@ -404,7 +404,7 @@ func (s *Service) probe(ctx context.Context, cfg config.MCPServer) (string, chal
 }
 
 func explicitOAuth(cfg config.MCPServer) bool {
-	return cfg.OAuth != nil && (cfg.OAuth.ClientID != "" || len(cfg.OAuth.Scopes) > 0)
+	return cfg.OAuth != nil && (cfg.OAuth.ClientID != "" || len(cfg.OAuth.Scopes) > 0 || len(cfg.OAuth.AuthorizationParams) > 0)
 }
 
 func (s *Service) probeServer(ctx context.Context, cfg config.MCPServer) (string, challenge, error) {
@@ -612,6 +612,15 @@ func (s *Service) Begin(ctx context.Context, key, redirectOrigin string) (string
 		return "", fmt.Errorf("invalid authorization endpoint: %w", err)
 	}
 	query := authURL.Query()
+	if cfg.OAuth != nil {
+		for param, value := range cfg.OAuth.AuthorizationParams {
+			if reservedAuthParams[param] {
+				slog.Warn("mcp auth: ignoring reserved authorization parameter from config", "server", name, "param", param)
+				continue
+			}
+			query.Set(param, value)
+		}
+	}
 	query.Set("response_type", "code")
 	query.Set("client_id", client.ClientID)
 	query.Set("redirect_uri", redirectURI)
@@ -634,6 +643,13 @@ func (s *Service) Begin(ctx context.Context, key, redirectOrigin string) (string
 	s.mu.Unlock()
 	slog.Info("mcp auth: authorization started", "server", name, "key", key, "issuer", d.Issuer, "redirect_uri", redirectURI, "scopes", strings.Join(d.Scopes, " "))
 	return authURL.String(), nil
+}
+
+// reservedAuthParams are authorization request parameters the flow owns;
+// config may not override them.
+var reservedAuthParams = map[string]bool{
+	"response_type": true, "client_id": true, "redirect_uri": true,
+	"code_challenge": true, "code_challenge_method": true, "state": true,
 }
 
 func callbackURL(origin string) (string, error) {

@@ -379,6 +379,28 @@ func TestResourceCovers(t *testing.T) {
 	}
 }
 
+func TestAuthorizationParamsFromConfig(t *testing.T) {
+	provider := newFakeProvider(t)
+	cfg := config.MCPServer{Type: "http", URL: provider.server.URL + "/mcp", OAuth: &config.MCPOAuth{
+		AuthorizationParams: map[string]string{"access_type": "offline", "prompt": "consent", "state": "hijack", "client_id": "other"},
+	}}
+	s, _ := newService(t, t.TempDir(), map[string]config.MCPServer{"dh": cfg})
+	ctx := context.Background()
+	s.Sync(ctx)
+	key := Key(cfg.URL)
+	s.ensureProbed(ctx, key)
+	authURL, err := s.Begin(ctx, key, "http://127.0.0.1:7717")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, _ := url.Parse(authURL)
+	q := parsed.Query()
+	if q.Get("access_type") != "offline" || q.Get("prompt") != "consent" || q.Get("state") == "hijack" || q.Get("client_id") != "client-1" {
+		t.Fatalf("authorize query = %v", q)
+	}
+	callback(t, s, provider.authorize(authURL))
+}
+
 func TestExpiringTokenRefreshesBeforeUse(t *testing.T) {
 	provider := newFakeProvider(t)
 	cfg := config.MCPServer{Type: "http", URL: provider.server.URL + "/mcp"}
