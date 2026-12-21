@@ -336,18 +336,21 @@ type Settings struct {
 // host serves, optionally shared with other federated hosts
 // (docs/inference.md).
 type InferenceSettings struct {
-	Embeddings []EmbeddingProvider `yaml:"embeddings,omitempty"`
+	Embeddings []ModelProvider `yaml:"embeddings,omitempty"`
+	// Chat lists OpenAI-compatible Chat Completions endpoints.
+	Chat []ModelProvider `yaml:"chat,omitempty"`
 	// SemanticSearch, when false, turns off the session-search embedding
 	// index and the builtin CPU embedder. TANDEM_SEMANTIC_SEARCH overrides it.
 	SemanticSearch *bool `yaml:"semanticSearch,omitempty"`
 }
 
-// EmbeddingProvider is one OpenAI-compatible embeddings endpoint. Model is the
-// fleet-wide model ID callers ask for; EndpointModel, when set, is the name
-// sent to the endpoint instead. ShareWith lists the hosts (host-ID globs, "*",
-// or "ancestors") that may use it over federation; empty keeps it local.
-// Several providers may declare one model; they are tried in order.
-type EmbeddingProvider struct {
+// ModelProvider is one OpenAI-compatible endpoint (an embeddings or a chat
+// completions route). Model is the fleet-wide model ID callers ask for;
+// EndpointModel, when set, is the name sent to the endpoint instead.
+// ShareWith lists the hosts (host-ID globs, "*", or "ancestors") that may use
+// it over federation; empty keeps it local. Several providers may declare one
+// model; they are tried in order.
+type ModelProvider struct {
 	Model         string   `yaml:"model" json:"model"`
 	Endpoint      string   `yaml:"endpoint" json:"endpoint"`
 	APIKey        string   `yaml:"apiKey,omitempty" json:"apiKey,omitempty"`
@@ -357,8 +360,9 @@ type EmbeddingProvider struct {
 
 // InferenceConfig is the resolved inference block.
 type InferenceConfig struct {
-	Embeddings     []EmbeddingProvider `json:"embeddings,omitempty"`
-	SemanticSearch bool                `json:"semanticSearch"`
+	Embeddings     []ModelProvider `json:"embeddings,omitempty"`
+	Chat           []ModelProvider `json:"chat,omitempty"`
+	SemanticSearch bool            `json:"semanticSearch"`
 }
 
 func resolveInference(env map[string]string, s InferenceSettings) (InferenceConfig, error) {
@@ -372,23 +376,35 @@ func resolveInference(env map[string]string, s InferenceSettings) (InferenceConf
 	default:
 		return InferenceConfig{}, fmt.Errorf("TANDEM_SEMANTIC_SEARCH must be on or off, got %q", raw)
 	}
-	for i, p := range s.Embeddings {
+	var err error
+	if out.Embeddings, err = resolveModelProviders("embeddings", s.Embeddings); err != nil {
+		return InferenceConfig{}, err
+	}
+	if out.Chat, err = resolveModelProviders("chat", s.Chat); err != nil {
+		return InferenceConfig{}, err
+	}
+	return out, nil
+}
+
+func resolveModelProviders(field string, in []ModelProvider) ([]ModelProvider, error) {
+	var out []ModelProvider
+	for i, p := range in {
 		p.Model, p.Endpoint, p.EndpointModel = strings.TrimSpace(p.Model), strings.TrimSpace(p.Endpoint), strings.TrimSpace(p.EndpointModel)
 		if p.Model == "" {
-			return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: model is required", i)
+			return nil, fmt.Errorf("settings.inference.%s[%d]: model is required", field, i)
 		}
 		if u, err := url.Parse(p.Endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: endpoint must be an absolute HTTP(S) URL: %q", i, p.Endpoint)
+			return nil, fmt.Errorf("settings.inference.%s[%d]: endpoint must be an absolute HTTP(S) URL: %q", field, i, p.Endpoint)
 		}
 		for _, pattern := range p.ShareWith {
 			if pattern == "ancestors" || pattern == "*" {
 				continue
 			}
 			if _, err := path.Match(pattern, ""); err != nil || strings.TrimSpace(pattern) == "" {
-				return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: invalid shareWith pattern %q", i, pattern)
+				return nil, fmt.Errorf("settings.inference.%s[%d]: invalid shareWith pattern %q", field, i, pattern)
 			}
 		}
-		out.Embeddings = append(out.Embeddings, p)
+		out = append(out, p)
 	}
 	return out, nil
 }

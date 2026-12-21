@@ -7,8 +7,10 @@ that is allowed to use it can ask for embeddings without holding the endpoint's
 URL or credentials.
 
 The first consumer is semantic session search (embedding history entries).
-Chat completions, and moving the `languageModel`, auto-title and voice clients
-onto the same router, are later phases.
+Chat completion models are routed the same way, and the daemon serves both on
+an OpenAI-compatible `/v1` HTTP surface for agents, scripts and outside tools.
+Later phases: streaming chat replies across hosts, and moving the
+`languageModel`, auto-title and voice clients onto the same router.
 
 ## Configuration
 
@@ -21,12 +23,18 @@ settings:
         apiKey: ""                          # stays on this host; never crosses the tunnel
         endpointModel: embeddinggemma       # optional: the name the endpoint expects
         shareWith: [ancestors, "laptop-*"]  # hosts that may use it; empty = this host only
+    chat:
+      - model: qwen3-30b                    # same fields; endpoint is a /v1/chat/completions URL
+        endpoint: http://gpu-box:8080/v1/chat/completions
+        shareWith: ["*"]
 ```
 
 - `model` is the identity every host uses to ask for the model. Vectors from
   different models (or different builds of one model) are not comparable, so
   the router never substitutes one model for another.
-- `endpoint` is the full URL of an OpenAI-compatible `/v1/embeddings` route.
+- `endpoint` is the full URL of an OpenAI-compatible `/v1/embeddings` route
+  (`embeddings`) or `/v1/chat/completions` route (`chat`). An embedding model
+  and a chat model with the same ID are different models.
 - `shareWith` entries are host-ID globs (`path.Match` syntax), `*`, or
   `ancestors`, matched against the requesting host's stable ID. Sharing is
   opt-in per model.
@@ -46,14 +54,25 @@ Each daemon has one `inference.Router`:
 A provider that fails is skipped for 30 seconds, so a GPU box going offline
 falls through to the next choice instead of stalling every batch.
 
+`Chat(ctx, request)` takes an OpenAI Chat Completions request body and
+forwards it unchanged except for `model` (rewritten to `endpointModel`) and
+the streaming switches, so tools, response formats and sampling options reach
+the endpoint as sent. It tries this host's chat endpoints, then the nearest
+host sharing the model (`inference_chat`); there is no builtin chat model.
+A 4xx answer other than 408/429 is the request's fault: it is returned with
+the endpoint's status and body and never fails over or marks the provider
+down. A local endpoint streams when the request asks to; a reply from another
+host is generated completely, then crosses the tunnel in one piece, within 10
+minutes.
+
 Remote requests travel as ordinary federation commands, so they reuse the
 tunnel's routing through intermediate hosts, origin attribution, and
 per-command timeouts. A host serves `inference_embed` only from its own
 providers; it never relays an inference request onward on its own.
 
-The federation access policy requires no level for the two inference
-commands: whether a host may use a model is the model's `shareWith`, not the
-host-wide policy, so sharing a GPU does not also grant viewing transcripts.
+The federation access policy requires no level for the inference commands:
+whether a host may use a model is the model's `shareWith`, not the host-wide
+policy, so sharing a GPU does not also grant viewing transcripts.
 
 A host can only route to hosts in its fleet view. A parent always sees its
 descendants, but a child sees its parent and the parent's other branches only
@@ -66,7 +85,64 @@ parent's model needs that grant.
 - At most 256 texts and 4 MiB of input text per request.
 - Vectors cross the tunnel as base64 little-endian float32, one string per
   input, in input order.
-- Remote calls time out after 2 minutes.
+- Remote embedding calls time out after 2 minutes; remote chat calls after
+  10 minutes.
+- A chat request body is at most 16 MiB.
+
+## HTTP API
+
+The daemon's own listener (`http://<host>:7717/v1`) serves:
+
+- `GET /v1/models`: every embedding and chat model this host can route to,
+  local or shared by another host. Entries carry two nonstandard fields:
+  `kind` (`embedding` or `chat`) and `hosts` (`local` and/or the sharing
+  hosts' names).
+- `POST /v1/embeddings`: `input` is a string or an array of strings;
+  `encoding_format` is `float` (default) or `base64`.
+- `POST /v1/chat/completions`: the request body is passed to the routed
+  endpoint unchanged apart from `model`. A local endpoint's streamed reply is
+  relayed as it arrives. A remote reply is buffered on the serving host; when
+  the request asked for `stream: true`, the daemon replays it as
+  `chat.completion.chunk` events (content and tool calls in one delta, then
+  the finish reason, then usage when `stream_options.include_usage` is set),
+  each one JSON line, so model text can never end the stream early.
+
+Errors use the OpenAI shape. An endpoint's own error status and body are
+relayed; an unknown model is `404 model_not_found`; a malformed request is
+`400`; a failure to reach any provider is `502`. Each request is logged with
+the caller, model, provider, status and duration, never the prompt.
+
+### Keys
+
+Requests need `Authorization: Bearer <key>`. Accepted keys:
+
+- **The daemon token** (`$TANDEM_HOME/token`).
+- **Session keys.** Every agent session gets `TANDEM_INFERENCE_URL` (this
+  daemon's `/v1`) and `TANDEM_INFERENCE_KEY` in its environment, as do its
+  pty shells, agent terminals and automation script runs. A session key works
+  only while its session is open; a run key only while its run is active.
+  Both are derived from the daemon token, so rotating the token revokes them.
+  Agent env configured in `config.yml` wins over these variables.
+- **Named keys** for outside tools, which only reach `/v1`:
+
+  ```sh
+  tandem inference key create laptop-notebook   # prints the key once
+  tandem inference key list                     # names, created, last used
+  tandem inference key revoke laptop-notebook
+  ```
+
+  Only a hash of each named key is stored.
+
+### omp
+
+The shipped `omp` agent entry loads `runtime/omp/tandem-inference.ts` with
+`-e`. In a session that has `TANDEM_INFERENCE_URL` and `TANDEM_INFERENCE_KEY`,
+it registers a `tandem` provider whose models are the chat models from
+`/v1/models`, so omp's model picker lists the fleet's chat models with no
+`models.yml` changes. omp caches the list for two hours (`omp models refresh
+tandem` refetches it). Context windows default to 128K tokens and output to
+16K, because `/v1/models` does not report limits. A `config.yml` that
+overrides `agents.omp.acp.args` must add the two arguments itself.
 
 ## Builtin CPU embedder
 
@@ -96,6 +172,9 @@ the host's utilization modal, polled with `embedding_status`.
 turns the indexer and the builtin embedder off. It is on by default.
 
 ## Privacy
+
+Chat requests through `/v1` carry whatever the caller sends; like embeddings,
+they leave the host only for a host that shares the routed model.
 
 Embedding input is transcript text. It leaves the host only for a host that
 has explicitly shared the model, over the authenticated federation tunnel; use

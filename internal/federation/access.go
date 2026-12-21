@@ -266,6 +266,7 @@ var commandLevels = map[string]Level{
 	// grant reading transcripts.
 	"list_inference_models": LevelNone,
 	"inference_embed":       LevelNone,
+	"inference_chat":        LevelNone,
 
 	"paddler_create":           LevelAdmin,
 	"paddler_register":         LevelAdmin,
