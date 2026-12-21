@@ -80,22 +80,22 @@ type chatRequest struct {
 
 func parseChatRequest(raw []byte) (chatRequest, error) {
 	if len(raw) > MaxChatRequestBytes {
-		return chatRequest{}, fmt.Errorf("inference: %d-byte chat request exceeds the limit of %d", len(raw), MaxChatRequestBytes)
+		return chatRequest{}, fmt.Errorf("%w: %d-byte chat request exceeds the limit of %d", ErrInvalidRequest, len(raw), MaxChatRequestBytes)
 	}
 	req := chatRequest{}
 	if err := json.Unmarshal(raw, &req.fields); err != nil || req.fields == nil {
-		return chatRequest{}, errors.New("inference: chat request must be a JSON object")
+		return chatRequest{}, fmt.Errorf("%w: chat request must be a JSON object", ErrInvalidRequest)
 	}
 	if err := json.Unmarshal(req.fields["model"], &req.model); err != nil || req.model == "" {
-		return chatRequest{}, errors.New("inference: model is required")
+		return chatRequest{}, fmt.Errorf("%w: model is required", ErrInvalidRequest)
 	}
 	if s, ok := req.fields["stream"]; ok {
 		if err := json.Unmarshal(s, &req.stream); err != nil {
-			return chatRequest{}, errors.New("inference: stream must be a boolean")
+			return chatRequest{}, fmt.Errorf("%w: stream must be a boolean", ErrInvalidRequest)
 		}
 	}
 	if _, ok := req.fields["messages"]; !ok {
-		return chatRequest{}, errors.New("inference: messages is required")
+		return chatRequest{}, fmt.Errorf("%w: messages is required", ErrInvalidRequest)
 	}
 	return req, nil
 }

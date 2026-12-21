@@ -42,6 +42,10 @@ const (
 // shares it with this one serves the model.
 var ErrModelUnavailable = errors.New("inference: model unavailable")
 
+// ErrInvalidRequest wraps errors in a request itself, such as a missing
+// model or an oversized batch. No provider is tried.
+var ErrInvalidRequest = errors.New("inference: invalid request")
+
 // Model is one model a host serves. HostID is the fleet address of the host
 // serving it; empty means this host.
 type Model struct {
@@ -269,20 +273,20 @@ func (r *Router) mayUse(e *upstream, origin string) bool {
 
 func checkBatch(model string, texts []string) error {
 	if model == "" {
-		return errors.New("inference: model is required")
+		return fmt.Errorf("%w: model is required", ErrInvalidRequest)
 	}
 	if len(texts) == 0 {
-		return errors.New("inference: no input texts")
+		return fmt.Errorf("%w: no input texts", ErrInvalidRequest)
 	}
 	if len(texts) > MaxBatchTexts {
-		return fmt.Errorf("inference: %d texts exceeds the batch limit of %d", len(texts), MaxBatchTexts)
+		return fmt.Errorf("%w: %d texts exceeds the batch limit of %d", ErrInvalidRequest, len(texts), MaxBatchTexts)
 	}
 	size := 0
 	for _, t := range texts {
 		size += len(t)
 	}
 	if size > MaxBatchBytes {
-		return fmt.Errorf("inference: %d bytes of input exceeds the batch limit of %d", size, MaxBatchBytes)
+		return fmt.Errorf("%w: %d bytes of input exceeds the batch limit of %d", ErrInvalidRequest, size, MaxBatchBytes)
 	}
 	return nil
 }

@@ -296,8 +296,18 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return fmt.Errorf("configure MCP authorization: %w", err)
 	}
+	// Sessions and script runs reach the fleet's models through this host's
+	// /v1 routes with a key scoped to them (docs/inference.md).
+	inferenceKeys := inference.NewKeys(token, db)
+	inferenceKeys.SessionOpen = func(id string) bool {
+		rec, err := db.Session(id)
+		return err == nil && rec != nil && rec.ClosedAt == nil
+	}
+	inferenceURL := origin + "/v1"
 	factory = registry.DefaultFactory{Assets: assetStore, Config: cfg, OutsideGrants: acpadapter.NewOutsideGrantRegistry(), PaddlerFileGrants: db, MCPServers: func(id, cwd string) ([]browser.MCPServer, error) {
 		return configuredMCPServers(wiring, mcpAuth, cfg.Home, id, cwd)
+	}, SessionEnv: func(id string) map[string]string {
+		return map[string]string{"TANDEM_INFERENCE_URL": inferenceURL, "TANDEM_INFERENCE_KEY": inferenceKeys.SessionKey(id)}
 	}}
 	audioCache := newMessageAudioCache(ctx, db, voiceRenderer)
 	agents, err = registry.New(registry.Options{Store: db, Config: cfg, Assets: assetStore, Factory: factory, Browser: broker,
@@ -361,6 +371,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		Runner: automation.Runner{BunCommand: cfg.Bun.Command, Prepare: func(prepCtx context.Context) error {
 			return runtimeinstall.EnsureRuntime(prepCtx, cfg, stdout)
 		}},
+		RunEnv: func(runID string) []string {
+			return []string{"TANDEM_INFERENCE_URL=" + inferenceURL, "TANDEM_INFERENCE_KEY=" + inferenceKeys.RunKey(runID)}
+		},
+	}
+	inferenceKeys.RunActive = func(runID string) bool {
+		_, active := automationService.ActiveRun(runID)
+		return active
 	}
 	automationService.CaptureBrowser = func(captureCtx context.Context, runID string) (string, string, func(), error) {
 		if !broker.IsProvisioned(runID) {
@@ -528,6 +545,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		builtinEmbedders = append(builtinEmbedders, builtin)
 	}
 	inferenceRouter := inference.New(cfg.Inference, federationService, builtinEmbedders...)
+	inferenceHTTP := &inference.HTTP{Router: inferenceRouter, Keys: inferenceKeys}
 	// semanticIndex stays a nil interface when semantic search is off.
 	var semanticIndex wsserver.SemanticIndex
 	if cfg.Inference.SemanticSearch {
@@ -831,6 +849,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == attention.ListPath {
 			attentionList.ServeHTTP(w, r)
+			return
+		}
+		if inference.Handles(r.URL.Path) {
+			inferenceHTTP.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == inference.KeysAdminPath {
+			inferenceHTTP.ServeKeysAdmin(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/internal/federation/") {

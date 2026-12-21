@@ -829,6 +829,7 @@ CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_i
 		{"ALTER TABLE orchestration_paddler_inbox ADD COLUMN acknowledgedAt INTEGER", "orchestration_paddler_inbox.acknowledgedAt"},
 		{orchestrationInboxFailuresIndex, "orchestration inbox failed index"},
 		{"DROP TABLE IF EXISTS orchestration_inbox_failures", "drop orchestration_inbox_failures"},
+		{inferenceKeySchema, "inference keys table"},
 	} {
 		if _, err := db.Exec(migration.sql); err != nil && !isDuplicateColumn(err) {
 			db.Close()

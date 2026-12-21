@@ -35,6 +35,9 @@ type Options struct {
 	ScrollbackCap   int
 	EventLog        EventAppender
 	ShutdownTimeout time.Duration
+	// Env is added to every terminal's environment, under the agent's own
+	// per-command env.
+	Env map[string]string
 }
 
 type EnvVariable struct {
@@ -154,6 +157,9 @@ func (h *Host) Create(ctx context.Context, opts CreateOptions) (string, error) {
 	// Force non-interactive pagers; an agent's explicit env still wins.
 	for _, name := range nonInteractivePagerVars {
 		env = setEnv(env, name, "cat")
+	}
+	for name, value := range h.opts.Env {
+		env = setEnv(env, name, value)
 	}
 	for _, item := range opts.Env {
 		env = setEnv(env, item.Name, item.Value)

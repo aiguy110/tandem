@@ -36,6 +36,19 @@ type DefaultFactory struct {
 	// PaddlerFileGrants persists outside-workspace grants shared by all
 	// sessions of a paddler. Nil offers no paddler-wide option.
 	PaddlerFileGrants acpadapter.PaddlerFileGrants
+	// SessionEnv adds variables to every agent process a session launches
+	// (its inference credentials). Configured agent env wins on conflict.
+	SessionEnv func(sessionID string) map[string]string
+}
+
+// withSessionEnv overlays configured onto the session's own variables.
+func (f DefaultFactory) withSessionEnv(sessionID string, configured map[string]string) map[string]string {
+	if f.SessionEnv == nil {
+		return maps.Clone(configured)
+	}
+	env := f.SessionEnv(sessionID)
+	maps.Copy(env, configured)
+	return env
 }
 
 func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest) (agentadapter.Adapter, error) {
@@ -49,7 +62,7 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 		}
 		progress.Report(ctx, "Launching terminal process…")
 		a := ptyadapter.New(req.SessionID)
-		if err := a.Spawn(ctx, ptyadapter.SpawnOptions{Command: launch.Terminal.Cmd, Args: launch.Terminal.StartArgs, Dir: req.CWD, Env: launch.Terminal.Env}); err != nil {
+		if err := a.Spawn(ctx, ptyadapter.SpawnOptions{Command: launch.Terminal.Cmd, Args: launch.Terminal.StartArgs, Dir: req.CWD, Env: f.withSessionEnv(req.SessionID, launch.Terminal.Env)}); err != nil {
 			return nil, err
 		}
 		return &ptyAdapter{Adapter: a}, nil
@@ -73,7 +86,7 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 	} else if entry, ok := runtimeinstall.EntryPoint(req.Spec.Agent, launch.Distribution); !ok || launch.ACP == nil || len(launch.ACP.Args) == 0 || launch.ACP.Args[0] != entry {
 		return nil, fmt.Errorf("managed agent %s has an invalid pinned distribution", req.Spec.Agent)
 	}
-	env := maps.Clone(launch.ACP.Env)
+	env := f.withSessionEnv(req.SessionID, launch.ACP.Env)
 	if env == nil {
 		env = map[string]string{}
 	}
@@ -85,7 +98,11 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 		return nil, err
 	}
 	proxy := &eventAppender{fallback: req.Log}
-	host, err := terminalhost.New(terminalhost.Options{DefaultCwd: req.CWD, EventLog: proxy})
+	var terminalEnv map[string]string
+	if f.SessionEnv != nil {
+		terminalEnv = f.SessionEnv(req.SessionID)
+	}
+	host, err := terminalhost.New(terminalhost.Options{DefaultCwd: req.CWD, EventLog: proxy, Env: terminalEnv})
 	if err != nil {
 		fs.Close()
 		return nil, err
