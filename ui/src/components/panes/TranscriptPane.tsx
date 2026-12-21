@@ -3949,7 +3949,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     if (t) blocks.push({ type: 'text', text: t });
     blocks.push(...attachments.flatMap((attachment) => attachment.asset ? [attachment.asset] : []));
     const uploaded = attachments.flatMap((attachment) => attachment.uploadPath ? [attachment.uploadPath] : []);
-    if (uploaded.length > 0) blocks.push({ type: 'text', text: `Tandem uploaded these files into your workspace: ${uploaded.join(', ')}. Read or use them as needed. If you configure a dedicated upload directory, add it to .gitignore unless the user asks to commit uploaded files.` });
+    if (uploaded.length > 0) blocks.push({ type: 'text', text: `Tandem saved these uploaded files: ${uploaded.join(', ')}. Read or use them as needed.` });
     sendingRef.current = true;
     setSending(true);
     let result: AckResult;

@@ -112,6 +112,11 @@ type AdapterConfig struct {
 	// outside-the-workspace approval for that operation.
 	FSReadDisabled  bool
 	FSWriteDisabled bool
+	// UploadDir is the session's scratch directory for user uploads, outside
+	// the workspace. ACP file access below it needs no approval, and agents
+	// advertising `sessionCapabilities.additionalDirectories` get it as an
+	// additional root so their own tools may read it too.
+	UploadDir string
 	// Subagents hosts the agent's subagent sessions (ACP "Subagent Sessions"
 	// RFD). When set, the client advertises `subagents` and routes each child
 	// session's traffic to it; nil leaves subagent support unadvertised.
@@ -240,6 +245,10 @@ type Adapter struct {
 	// subagentSendToParent is set when initialize advertised omp's
 	// `_omp/subagent/send_to_parent` (`_meta.omp.subagentSendToParent`).
 	subagentSendToParent bool
+	// additionalDirs lists the roots, beyond cwd, declared on every session
+	// start: the upload directory when the agent supports
+	// `additionalDirectories`.
+	additionalDirs []string
 	// rootHandoff tracks a send_to_parent request that can open a root turn.
 	rootHandoff *rootHandoff
 	// authMethods are the `terminal` sign-in methods advertised at initialize,
@@ -306,7 +315,8 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 		AgentCapabilities struct {
 			LoadSession         bool `json:"loadSession"`
 			SessionCapabilities struct {
-				Fork *struct{} `json:"fork"`
+				Fork                  *struct{} `json:"fork"`
+				AdditionalDirectories *struct{} `json:"additionalDirectories"`
 			} `json:"sessionCapabilities"`
 			PromptCapabilities struct {
 				Image bool `json:"image"`
@@ -340,6 +350,15 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	a.subagentSendToParent = cfg.Subagents != nil && init.Meta.Omp.SubagentSendToParent
 	a.authMethods = a.terminalAuthMethods(init.AuthMethods)
 	a.mu.Unlock()
+	if cfg.UploadDir != "" && init.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {
+		// The directory must exist for an agent to accept it as a root;
+		// it holds nothing until the first upload.
+		if err := os.MkdirAll(cfg.UploadDir, 0o700); err != nil {
+			slog.Warn("acp upload directory unavailable; not declaring it to the agent", "session", cfg.SessionID, "dir", cfg.UploadDir, "error", err)
+		} else {
+			a.additionalDirs = []string{cfg.UploadDir}
+		}
+	}
 	if a.subagentSendToParent {
 		slog.Info("acp agent can send subagent results to their parent", "session", cfg.SessionID)
 	}
@@ -480,10 +499,14 @@ func (a *Adapter) load(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-// withSystemPrompt adds `_meta.systemPrompt.append` to session-start params
-// when the adapter was configured with a system prompt append, keeping any
-// other `_meta` already present. It returns params.
-func (a *Adapter) withSystemPrompt(params map[string]any) map[string]any {
+// withSessionParams adds the additional directories and, when the adapter was
+// configured with a system prompt append, `_meta.systemPrompt.append` to
+// session-start params, keeping any other `_meta` already present. It returns
+// params.
+func (a *Adapter) withSessionParams(params map[string]any) map[string]any {
+	if len(a.additionalDirs) > 0 {
+		params["additionalDirectories"] = a.additionalDirs
+	}
 	if a.cfg.SystemPromptAppend == "" {
 		return params
 	}

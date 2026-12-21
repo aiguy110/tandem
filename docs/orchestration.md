@@ -325,8 +325,10 @@ federated paddler, which the browsed daemon relays to that host in 8 MiB
 are staged under `$TANDEM_HOME/quick-send/<id>/` until the item settles, since
 the session that receives them is only known at delivery. A session that takes images then gets them as image blocks (kept as
 workspace files as well when its workspace configures an upload directory);
-other files, and images for sessions without image support, are saved into the
-session's workspace and named in a note, as the prompt bar does. Staging no
+other files, and images for sessions without image support, are saved as
+uploads (in the session's scratch directory outside its repository, unless the
+workspace configures an upload directory) and named in a note, as the prompt
+bar does. Staging no
 pending item owns is swept when the daemon starts.
 
 A user message's context menu in a transcript offers "Send to paddler…", which queues

@@ -150,7 +150,10 @@ type Config struct {
 	AgentSkillsDir string `json:"agentSkillsDir,omitempty"`
 	TandemRoot     string `json:"tandemRoot,omitempty"`
 	AssetsDir      string `json:"assetsDir"`
-	Host           string `json:"host"`
+	// UploadsDir holds per-session scratch directories for files the user
+	// uploads to an agent, outside every repository.
+	UploadsDir string `json:"uploadsDir"`
+	Host       string `json:"host"`
 	Port           int    `json:"port"`
 	UIDir          string `json:"uiDir,omitempty"`
 	// ParentURL is the parent this daemon dials, from
@@ -844,7 +847,7 @@ func LoadWithOptions(o Options) (Config, error) {
 	return Config{
 		Home: home, RuntimeRoot: o.RuntimeRoot,
 		DBPath: filepath.Join(home, "tandem.db"), TokenPath: filepath.Join(home, "token"),
-		WorktreesDir: filepath.Join(home, "worktrees"), HomeBaseDir: homeBase, TandemRoot: o.TandemRoot, AssetsDir: filepath.Join(home, "assets"),
+		WorktreesDir: filepath.Join(home, "worktrees"), HomeBaseDir: homeBase, TandemRoot: o.TandemRoot, AssetsDir: filepath.Join(home, "assets"), UploadsDir: filepath.Join(home, "uploads"),
 		Host: bind, Port: port, UIDir: env["TANDEM_UI_DIR"],
 		ParentURL:    strings.TrimSpace(settings.Federation.Parent.URL),
 		ParentProxy:  strings.TrimSpace(value(env, "TANDEM_PARENT_PROXY", value(env, "TANDEM_MASTER_PROXY", settings.Federation.Parent.Proxy))),

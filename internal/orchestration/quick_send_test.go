@@ -161,7 +161,7 @@ func TestQuickSendAttachmentsBecomeImagesAndWorkspaceFiles(t *testing.T) {
 	if string(h.uploads["primary/notes.txt"]) != "notes" || len(h.uploads) != 1 {
 		t.Fatalf("uploads = %v", h.uploads)
 	}
-	if text := adapter.promptTexts()[0]; !strings.Contains(text, "uploaded these files into your workspace: primary/notes.txt") {
+	if text := adapter.promptTexts()[0]; !strings.Contains(text, "saved these uploaded files: primary/notes.txt") {
 		t.Fatalf("prompt = %q", text)
 	}
 	if _, err := os.Stat(filepath.Join(h.stagingDir, "qs-1")); !errors.Is(err, os.ErrNotExist) {

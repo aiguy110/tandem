@@ -65,7 +65,18 @@ func (r *Registry) Save(id, name string, data []byte) (string, error) {
 	if !found || cwd == "" {
 		return "", errors.New("no such live agent")
 	}
-	return uploads.Save(cwd, name, data)
+	return uploads.Save(cwd, uploads.SessionDir(r.config.UploadsDir, id), name, data)
+}
+
+// removeUploads deletes a closed session's upload scratch directory.
+func (r *Registry) removeUploads(id string) {
+	dir := uploads.SessionDir(r.config.UploadsDir, id)
+	if dir == "" {
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		slog.Warn("remove closed session's uploads failed", "session", id, "dir", dir, "error", err)
+	}
 }
 
 // HasConfiguredDirectory reports whether an agent's workspace opted into
@@ -3118,6 +3129,7 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 			return false, err
 		}
 		r.closeSubagents(ctx, id)
+		r.removeUploads(id)
 		if m := r.messagingHooks(); m != nil {
 			m.SessionClosed(id)
 		}
@@ -3152,6 +3164,7 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 	// Removed from sessions before its adapter stopped, so no late
 	// announcement can host a new child; now close the children it had.
 	r.closeSubagents(ctx, id)
+	r.removeUploads(id)
 	if m := r.messagingHooks(); m != nil {
 		m.SessionClosed(id)
 	}

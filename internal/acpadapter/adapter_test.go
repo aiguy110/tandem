@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1295,6 +1296,38 @@ func TestIdenticalToolUpdatesAreDropped(t *testing.T) {
 	case ev := <-a.Events():
 		t.Fatalf("unexpected extra event %s", ev.Payload)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestUploadDirIsDeclaredOnEverySessionStartWhenSupported(t *testing.T) {
+	for _, tc := range []struct {
+		name, resumeID string
+		fork           *ForkPoint
+		supported      bool
+	}{
+		{name: "new", supported: true},
+		{name: "load", resumeID: "sess_external", supported: true},
+		{name: "fork", fork: &ForkPoint{SessionID: "sess_source", MessageID: "msg_42"}, supported: true},
+		{name: "unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "uploads", "s1")
+			want := "[]"
+			if tc.supported {
+				encoded, _ := json.Marshal([]string{dir})
+				want = string(encoded)
+			}
+			a := startMock(t, func(cfg *AdapterConfig) {
+				cfg.ResumeSessionID, cfg.Fork, cfg.UploadDir = tc.resumeID, tc.fork, dir
+				cfg.Transport.Env = append(cfg.Transport.Env, "TANDEM_MOCK_ADDITIONAL_DIRECTORIES="+strconv.FormatBool(tc.supported), "TANDEM_MOCK_EXPECT_ADDITIONAL_DIRECTORIES="+want)
+			})
+			if a.ExternalSessionID() == "" {
+				t.Fatal("session was not initialized")
+			}
+			if _, err := os.Stat(dir); tc.supported != (err == nil) {
+				t.Fatalf("upload dir exists = %v, want %v", err == nil, tc.supported)
+			}
+		})
 	}
 }
 

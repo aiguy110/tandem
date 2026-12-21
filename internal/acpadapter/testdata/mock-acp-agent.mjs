@@ -129,7 +129,7 @@ function handle(msg) {
         },
         agentCapabilities: {
           loadSession: true,
-          sessionCapabilities: { list: true, fork: {} },
+          sessionCapabilities: { list: true, fork: {}, ...(process.env.TANDEM_MOCK_ADDITIONAL_DIRECTORIES === 'true' ? { additionalDirectories: {} } : {}) },
           promptCapabilities: { image: process.env.TANDEM_MOCK_IMAGE_CAPABILITY !== 'false' },
         },
       },
@@ -169,6 +169,11 @@ function handle(msg) {
   const expectedAppend = process.env.TANDEM_MOCK_EXPECT_SYSTEM_PROMPT;
   if (expectedAppend !== undefined && ['session/new', 'session/load', 'session/fork'].includes(msg.method) && msg.params?._meta?.systemPrompt?.append !== expectedAppend) {
     send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `expected _meta.systemPrompt.append on ${msg.method}` } });
+    return;
+  }
+  const expectedDirs = process.env.TANDEM_MOCK_EXPECT_ADDITIONAL_DIRECTORIES;
+  if (expectedDirs !== undefined && ['session/new', 'session/load', 'session/fork'].includes(msg.method) && JSON.stringify(msg.params?.additionalDirectories ?? []) !== expectedDirs) {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `expected additionalDirectories ${expectedDirs} on ${msg.method}` } });
     return;
   }
   if (msg.method === 'session/new') {

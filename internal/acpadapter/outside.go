@@ -145,6 +145,10 @@ func (e *outsideDenied) JSONRPCCode() int { return invalidParams }
 // and returns the absolute path to operate on.
 func (a *Adapter) authorizeOutside(ctx context.Context, acpSessionID, op, requested string) (string, error) {
 	path := a.cfg.WorkspaceFS.Abs(requested)
+	if a.cfg.UploadDir != "" && within(a.cfg.UploadDir, path) {
+		slog.Info("acp outside-workspace file access allowed in the session's upload directory", "session", a.cfg.SessionID, "op", op, "path", path)
+		return path, nil
+	}
 	if a.outside.allows(path) {
 		slog.Info("acp outside-workspace file access allowed by standing grant", "session", a.cfg.SessionID, "op", op, "path", path)
 		return path, nil

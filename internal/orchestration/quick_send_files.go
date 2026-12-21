@@ -178,8 +178,9 @@ func (s *Service) removeStaging(id string) {
 
 // quickSendBlocks turns an item's staged attachments into prompt blocks for
 // sess: images become prompt assets when the session takes images, everything
-// else (and images it cannot take) is saved into its workspace and named in
-// a note, as the prompt bar does.
+// else (and images it cannot take) is saved as an upload (outside its
+// workspace unless it configures an upload directory) and named in a note, as
+// the prompt bar does.
 func (s *Service) quickSendBlocks(id, sessionID string, imageSupport bool, files []quickSendFile) ([]agentadapter.PromptBlock, error) {
 	s.mu.Lock()
 	if cached, ok := s.staged[id]; ok && cached.sessionID == sessionID {
@@ -226,8 +227,7 @@ func (s *Service) quickSendBlocks(id, sessionID string, imageSupport bool, files
 		}
 	}
 	if len(paths) > 0 {
-		blocks = append(blocks, agentadapter.PromptBlock{Type: "text", Text: "\n\nTandem uploaded these files into your workspace: " + strings.Join(paths, ", ") +
-			". Read or use them as needed. If you configure a dedicated upload directory, add it to .gitignore unless the user asks to commit uploaded files."})
+		blocks = append(blocks, agentadapter.PromptBlock{Type: "text", Text: "\n\nTandem saved these uploaded files: " + strings.Join(paths, ", ") + ". Read or use them as needed."})
 	}
 	slog.Info("quick-send attachments materialized", "event_id", id, "session_id", sessionID, "files", len(files), "images", images, "uploads", len(paths))
 	s.mu.Lock()

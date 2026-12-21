@@ -148,6 +148,20 @@ func TestOutsidePaddlerGrant(t *testing.T) {
 	}
 }
 
+func TestOutsideUploadDirNeedsNoApproval(t *testing.T) {
+	a := newOutsideAdapter(t, nil)
+	uploads := filepath.Join(t.TempDir(), "uploads")
+	a.cfg.UploadDir = filepath.Join(uploads, "s1")
+	if err := outsideCall(t, a, filepath.Join(a.cfg.UploadDir, "report.pdf"), nil); err != nil {
+		t.Fatal(err)
+	}
+	// Another session's uploads are still outside this one's reach.
+	err := outsideCall(t, a, filepath.Join(uploads, "s2", "report.pdf"), func([]ApprovalOption) string { return outsideReject })
+	if _, ok := err.(*outsideDenied); !ok {
+		t.Fatalf("sibling upload dir = %v, want denial", err)
+	}
+}
+
 func TestOutsideNoPaddlerOptions(t *testing.T) {
 	for name, grants := range map[string]PaddlerFileGrants{"no store": nil, "not a paddler": &fakePaddlerGrants{}} {
 		a := newOutsideAdapter(t, grants)
