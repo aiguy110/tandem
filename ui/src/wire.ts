@@ -1159,7 +1159,7 @@ export interface WorkspaceEntry {
 
 // A latency observation the browser reports so it appears in the daemon log.
 export interface ClientDiag {
-  kind: 'slow_command' | 'slow_rtt' | 'link_recovered' | 'slow_action' | 'long_task' | 'document_scrolled' | 'viewport';
+  kind: 'slow_command' | 'slow_rtt' | 'link_recovered' | 'link_switched' | 'slow_action' | 'long_task' | 'document_scrolled' | 'viewport';
   command?: string;
   corrId?: string;
   latencyMs?: number;

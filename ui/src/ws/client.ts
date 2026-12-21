@@ -58,6 +58,8 @@ export interface WsClientOpts {
   onHealth?: (health: LinkHealth) => void;
   // A command whose first reply took long enough to be worth explaining.
   onSlowCommand?: (report: SlowCommand) => void;
+  // A stalled socket was replaced by a parallel one that connected first.
+  onLinkSwitched?: (report: LinkSwitch) => void;
 }
 
 // How long wake()'s liveness probe waits for its pong before deciding
@@ -65,19 +67,31 @@ export interface WsClientOpts {
 // re-acquiring its radio on unlock.
 const WAKE_PROBE_TIMEOUT_MS = 3000;
 
-// How often the link is probed, and how long an unanswered probe may sit before
-// the link is called stalled. Probes are skipped while the page is hidden: a
+// How often the link is probed. Probes are skipped while the page is hidden: a
 // throttled background tab would report its own timer slop as network latency.
-const RTT_TICK_MS = 5000;
-const RTT_INTERVAL_MS = 10_000;
-const RTT_STALE_MS = 15_000;
+// A command sent on an idle link also probes at once (at most every
+// PROBE_KICK_GAP_MS), so a stall is noticed when the user acts, not up to an
+// interval later.
+const RTT_TICK_MS = 1000;
+const RTT_INTERVAL_MS = 5000;
+const PROBE_KICK_GAP_MS = 1000;
+// A probe unanswered this long, with nothing else received for as long, marks
+// the link stalled. On a lossy mobile link TCP retransmit backoff can hold a
+// socket silent for minutes, so a stalled link is hedged: a second socket is
+// opened in parallel and whichever answers first wins (the old one by its
+// pong, the new one by opening). Traffic still arriving defers the hedge so a
+// slow but working link (a large replay on cellular) is not replaced.
+const HEDGE_AFTER_MS = 4000;
+// Minimum gap between hedge attempts, and how long one may stay connecting.
+const HEDGE_RETRY_MS = 5000;
+const CANDIDATE_TIMEOUT_MS = 10_000;
 // First-reply latency above which a command is reported through onSlowCommand.
 const SLOW_COMMAND_MS = 3000;
 const MAX_TRACKED_COMMANDS = 200;
 
 export interface LinkHealth {
   rttMs: number | null;
-  // A probe has gone unanswered for RTT_STALE_MS.
+  // A probe has gone unanswered, and nothing arrived, for HEDGE_AFTER_MS.
   stale: boolean;
   // Bytes the browser has accepted for sending but not yet put on the wire.
   bufferedBytes: number;
@@ -91,6 +105,13 @@ export interface SlowCommand {
   // Time spent in the offline outbox before the send.
   queuedMs: number;
   bufferedBytes: number;
+}
+
+export interface LinkSwitch {
+  // From the stall being detected to the replacement socket taking over.
+  staleMs: number;
+  // How long the replacement socket took to open.
+  connectMs: number;
 }
 
 interface TrackedCommand {
@@ -117,6 +138,13 @@ export class WsClient {
   private rttSentAt = 0;
   private rttSequence = 0;
   private lastRttMs: number | null = null;
+  private lastRecvAt = 0;
+  // When the current socket was declared stalled (0 while healthy). Sends are
+  // held in the outbox meanwhile so they go out on whichever socket wins.
+  private stalledSince = 0;
+  private candidate: WebSocket | null = null;
+  private candidateTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastHedgeAt = 0;
 
   constructor(private opts: WsClientOpts) {}
 
@@ -145,32 +173,49 @@ export class WsClient {
       return;
     }
     this.opts.onState(this.attempts === 0 ? 'connecting' : 'reconnecting');
-    const url = `${wsBase()}/?token=${encodeURIComponent(this.token)}`;
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(url);
-    } catch {
+    const ws = this.newSocket();
+    if (!ws) {
       this.scheduleReconnect();
       return;
     }
     this.ws = ws;
     this.snapshots.clear();
-
+    this.wire(ws);
     ws.onopen = () => {
       if (this.ws !== ws) return;
-      this.attempts = 0;
-      this.opts.onState('connected');
-      // Flush anything queued while offline, then let the store subscribe.
-      const pending = this.outbox;
-      this.outbox = [];
-      const now = Date.now();
-      for (const entry of pending) this.rawSend(entry.m, now - entry.queuedAt);
-      this.startRtt();
-      this.opts.onOpen();
+      this.opened();
     };
+  }
 
+  private newSocket(): WebSocket | null {
+    try {
+      return new WebSocket(`${wsBase()}/?token=${encodeURIComponent(this.token ?? '')}`);
+    } catch {
+      return null;
+    }
+  }
+
+  private opened(): void {
+    this.attempts = 0;
+    this.lastRecvAt = Date.now();
+    this.opts.onState('connected');
+    this.startRtt();
+    // Flush anything queued while offline, then let the store subscribe.
+    this.flushOutbox();
+    this.opts.onOpen();
+  }
+
+  private flushOutbox(): void {
+    const pending = this.outbox;
+    this.outbox = [];
+    const now = Date.now();
+    for (const entry of pending) this.rawSend(entry.m, now - entry.queuedAt);
+  }
+
+  private wire(ws: WebSocket): void {
     ws.onmessage = (e) => {
       if (this.ws !== ws) return;
+      this.lastRecvAt = Date.now();
       let msg: ServerMsg;
       try {
         msg = JSON.parse(e.data as string);
@@ -186,7 +231,7 @@ export class WsClient {
         if (msg.corrId === this.rttPingId) {
           this.lastRttMs = Date.now() - this.rttSentAt;
           this.rttPingId = null;
-          this.emitHealth(false);
+          this.linkAnswered();
         }
         return;
       }
@@ -236,6 +281,69 @@ export class WsClient {
     };
   }
 
+  // The current socket answered a probe: it won any hedge in progress.
+  private linkAnswered(): void {
+    if (this.stalledSince) {
+      console.info('Tandem WebSocket stall ended on the existing socket', { staleMs: Date.now() - this.stalledSince, hedging: this.candidate !== null });
+      this.stalledSince = 0;
+      this.dropCandidate();
+      this.flushOutbox();
+    }
+    this.emitHealth();
+  }
+
+  private startHedge(now: number): void {
+    if (this.candidate || now - this.lastHedgeAt < HEDGE_RETRY_MS) return;
+    const ws = this.newSocket();
+    if (!ws) return;
+    this.lastHedgeAt = now;
+    this.candidate = ws;
+    console.info('Tandem WebSocket stalled; opening a parallel socket', { staleMs: now - this.stalledSince, bufferedBytes: this.ws?.bufferedAmount ?? 0 });
+    ws.onclose = () => {
+      if (this.candidate === ws) this.dropCandidate();
+    };
+    ws.onopen = () => {
+      if (this.candidate === ws) this.adoptCandidate(ws, now);
+    };
+    this.candidateTimer = setTimeout(() => {
+      if (this.candidate === ws) this.dropCandidate();
+    }, CANDIDATE_TIMEOUT_MS);
+  }
+
+  private dropCandidate(): void {
+    clearTimeout(this.candidateTimer);
+    this.candidateTimer = undefined;
+    const ws = this.candidate;
+    this.candidate = null;
+    if (!ws) return;
+    ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+    try {
+      ws.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // The parallel socket opened before the stalled one answered. Retire the old
+  // socket and run the ordinary reconnect path on the new one: the store
+  // resubscribes from its last seq, replays prompts by their durable request
+  // IDs, and fails other commands whose replies were in flight, exactly as
+  // after any reconnect. Sends held during the stall go out on the new socket.
+  private adoptCandidate(ws: WebSocket, startedAt: number): void {
+    const now = Date.now();
+    const report = { staleMs: now - this.stalledSince, connectMs: now - startedAt };
+    clearTimeout(this.candidateTimer);
+    this.candidateTimer = undefined;
+    this.candidate = null;
+    console.info('Tandem WebSocket switched to the parallel socket', report);
+    this.opts.onState('reconnecting');
+    this.closeSocket();
+    this.ws = ws;
+    this.wire(ws);
+    this.opened();
+    this.opts.onLinkSwitched?.(report);
+  }
+
   private scheduleReconnect(): void {
     this.opts.onState('reconnecting');
     this.attempts++;
@@ -248,19 +356,26 @@ export class WsClient {
   private rawSend(m: ClientMsg, queuedMs = 0): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const corrId = 'corrId' in m ? m.corrId : undefined;
+    const sentAt = Date.now();
     if (typeof corrId !== 'string') {
       this.ws.send(JSON.stringify(m));
-      return;
+    } else {
+      // Commands carry the browser's send time so the daemon log can say how
+      // long each one spent in transit, and are timed until their first reply.
+      if (m.t !== 'ping') {
+        const oldest = this.inflight.keys().next();
+        if (this.inflight.size >= MAX_TRACKED_COMMANDS && !oldest.done) this.inflight.delete(oldest.value);
+        this.inflight.set(corrId, { command: m.t, sentAt, queuedMs, bufferedBytes: this.ws.bufferedAmount ?? 0 });
+      }
+      this.ws.send(JSON.stringify({ ...m, clientTs: sentAt }));
     }
-    // Commands carry the browser's send time so the daemon log can say how long
-    // each one spent in transit, and are timed until their first reply.
-    const sentAt = Date.now();
-    if (m.t !== 'ping') {
-      const oldest = this.inflight.keys().next();
-      if (this.inflight.size >= MAX_TRACKED_COMMANDS && !oldest.done) this.inflight.delete(oldest.value);
-      this.inflight.set(corrId, { command: m.t, sentAt, queuedMs, bufferedBytes: this.ws.bufferedAmount ?? 0 });
-    }
-    this.ws.send(JSON.stringify({ ...m, clientTs: sentAt }));
+    if (m.t !== 'ping' && m.t !== 'client_diag' && this.rttPingId === null && sentAt - this.rttSentAt >= PROBE_KICK_GAP_MS && this.rttTimer !== undefined && document.visibilityState !== 'hidden') this.sendProbe(sentAt);
+  }
+
+  private sendProbe(now: number): void {
+    this.rttPingId = `rtt-${++this.rttSequence}`;
+    this.rttSentAt = now;
+    this.rawSend({ t: 'ping', corrId: this.rttPingId });
   }
 
   private noteReply(corrId: unknown): void {
@@ -275,6 +390,8 @@ export class WsClient {
 
   private startRtt(): void {
     this.stopRtt();
+    // The socket has just opened, which is as good as an answered probe.
+    this.rttSentAt = Date.now();
     this.rttTimer = setTimeout(() => this.tickRtt(), RTT_TICK_MS);
   }
 
@@ -283,6 +400,7 @@ export class WsClient {
     this.rttTimer = undefined;
     this.rttPingId = null;
     this.lastRttMs = null;
+    this.stalledSince = 0;
   }
 
   private tickRtt(): void {
@@ -296,27 +414,31 @@ export class WsClient {
     }
     const now = Date.now();
     if (this.rttPingId !== null) {
-      // Re-evaluate on every tick so a stalled link is reported without waiting
-      // for a pong that may never come.
-      this.emitHealth(now - this.rttSentAt >= RTT_STALE_MS);
+      // Re-evaluate on every tick so a stalled link is reported and hedged
+      // without waiting for a pong that may never come.
+      if (!this.stalledSince && now - this.rttSentAt >= HEDGE_AFTER_MS && now - this.lastRecvAt >= HEDGE_AFTER_MS) {
+        this.stalledSince = now;
+        console.warn('Tandem WebSocket stalled: probe unanswered', { probeAgeMs: now - this.rttSentAt, silentMs: now - this.lastRecvAt, bufferedBytes: ws.bufferedAmount ?? 0 });
+      }
+      if (this.stalledSince) this.startHedge(now);
+      this.emitHealth();
       return;
     }
     if (now - this.rttSentAt < RTT_INTERVAL_MS) return;
-    this.rttPingId = `rtt-${++this.rttSequence}`;
-    this.rttSentAt = now;
-    this.rawSend({ t: 'ping', corrId: this.rttPingId });
+    this.sendProbe(now);
   }
 
-  private emitHealth(stale: boolean): void {
-    this.opts.onHealth?.({ rttMs: this.lastRttMs, stale, bufferedBytes: this.ws?.bufferedAmount ?? 0 });
+  private emitHealth(): void {
+    this.opts.onHealth?.({ rttMs: this.lastRttMs, stale: this.stalledSince !== 0, bufferedBytes: this.ws?.bufferedAmount ?? 0 });
   }
 
-  // Public send: queues while offline so intent isn't lost across a blip.
-  // Returns true when written to an open socket, false when queued/dropped.
+  // Public send: queues while offline or stalled so intent isn't lost across a
+  // blip. Returns true when written to an open, live socket, false when
+  // queued/dropped.
   // A written message can still be lost if that socket dies before the
   // daemon reads it; it is not replayed on reconnect.
   send(m: ClientMsg): boolean {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.stalledSince) {
       this.rawSend(m);
       return true;
     }
@@ -333,6 +455,7 @@ export class WsClient {
     }
     this.probeId = null;
     this.stopRtt();
+    this.dropCandidate();
     this.inflight.clear();
     this.snapshots.clear();
     if (this.ws) {

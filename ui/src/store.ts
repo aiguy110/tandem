@@ -2309,6 +2309,9 @@ export const useStore = create<StoreState>((set, get, api) => {
       console.warn('Tandem daemon reply was slow', report);
       sendClientDiag({ kind: 'slow_command', ...report, rttMs: get().linkHealth.rttMs ?? undefined });
     },
+    onLinkSwitched: (report) => {
+      sendClientDiag({ kind: 'link_switched', staleMs: report.staleMs, latencyMs: report.connectMs });
+    },
     onOpen: () => {
       // Repeat with the same durable request ID, including commands whose ack
       // was lost. The daemon returns the saved receipt without executing again.

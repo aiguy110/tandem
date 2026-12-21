@@ -1026,6 +1026,15 @@ saw per subscribed agent.
 Either way the UI is made whole again; the agents never noticed the disconnect. This is the
 concrete payoff of the "daemon owns all state" invariant.
 
+A socket that stays open but goes silent is treated the same way. While the page is visible
+the browser sends a `ping` every 5s, and at once when it sends a command on an idle link. If a
+ping goes 4s without its `pong` and nothing else arrives in that time, the link counts as
+stalled. On a lossy mobile link, TCP retransmit backoff can hold such a socket for minutes. So
+the browser opens a second socket in parallel and holds new sends in its outbox. If the old
+socket answers first, the second socket is dropped and the outbox flushes onto the old one. If
+the second socket opens first, it replaces the old one through the ordinary reconnect path
+above, and the browser logs a `link_switched` client diagnostic with `stale_ms`.
+
 ## Channel notes
 
 - **`transcript`** — normalized `AgentEvent`s (message/thought chunks, tool calls, plans,
