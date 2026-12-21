@@ -53,7 +53,7 @@ func TestDefaultsAndEnvironment(t *testing.T) {
 	if c.Agents["claude"].ACP.Cmd != "/fixtures/bin/bun" {
 		t.Fatalf("explicit bun launcher = %q", c.Agents["claude"].ACP.Cmd)
 	}
-	if omp := c.Agents["omp"]; omp.ACP == nil || omp.ACP.Cmd != "/fixtures/bin/bun" || len(omp.ACP.Args) != 2 || omp.ACP.Args[1] != "acp" {
+	if omp := c.Agents["omp"]; omp.ACP == nil || omp.ACP.Cmd != "/fixtures/bin/bun" || len(omp.ACP.Args) != 4 || omp.ACP.Args[1] != "acp" || omp.ACP.Args[3] != "/fixtures/tandem/runtime/omp/tandem-inference.ts" {
 		t.Fatalf("omp launches its built-in ACP server on bun: %+v", omp.ACP)
 	}
 	if omp := c.Agents["omp"].ACP; !omp.FSReadDisabled || omp.FSWriteDisabled {

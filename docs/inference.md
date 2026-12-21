@@ -7,10 +7,10 @@ that is allowed to use it can ask for embeddings without holding the endpoint's
 URL or credentials.
 
 The first consumer is semantic session search (embedding history entries).
-Chat completion models are routed the same way. Later phases: an
-OpenAI-compatible `/v1` HTTP surface on the daemon for agents and scripts,
-streaming chat replies across hosts, and moving the `languageModel`,
-auto-title and voice clients onto the same router.
+Chat completion models are routed the same way, and the daemon serves both on
+an OpenAI-compatible `/v1` HTTP surface for agents, scripts and outside tools.
+Later phases: streaming chat replies across hosts, and moving the
+`languageModel`, auto-title and voice clients onto the same router.
 
 ## Configuration
 
@@ -89,6 +89,61 @@ parent's model needs that grant.
   10 minutes.
 - A chat request body is at most 16 MiB.
 
+## HTTP API
+
+The daemon's own listener (`http://<host>:7717/v1`) serves:
+
+- `GET /v1/models`: every embedding and chat model this host can route to,
+  local or shared by another host. Entries carry two nonstandard fields:
+  `kind` (`embedding` or `chat`) and `hosts` (`local` and/or the sharing
+  hosts' names).
+- `POST /v1/embeddings`: `input` is a string or an array of strings;
+  `encoding_format` is `float` (default) or `base64`.
+- `POST /v1/chat/completions`: the request body is passed to the routed
+  endpoint unchanged apart from `model`. A local endpoint's streamed reply is
+  relayed as it arrives. A remote reply is buffered on the serving host; when
+  the request asked for `stream: true`, the daemon replays it as
+  `chat.completion.chunk` events (content and tool calls in one delta, then
+  the finish reason, then usage when `stream_options.include_usage` is set),
+  each one JSON line, so model text can never end the stream early.
+
+Errors use the OpenAI shape. An endpoint's own error status and body are
+relayed; an unknown model is `404 model_not_found`; a malformed request is
+`400`; a failure to reach any provider is `502`. Each request is logged with
+the caller, model, provider, status and duration, never the prompt.
+
+### Keys
+
+Requests need `Authorization: Bearer <key>`. Accepted keys:
+
+- **The daemon token** (`$TANDEM_HOME/token`).
+- **Session keys.** Every agent session gets `TANDEM_INFERENCE_URL` (this
+  daemon's `/v1`) and `TANDEM_INFERENCE_KEY` in its environment, as do its
+  pty shells, agent terminals and automation script runs. A session key works
+  only while its session is open; a run key only while its run is active.
+  Both are derived from the daemon token, so rotating the token revokes them.
+  Agent env configured in `config.yml` wins over these variables.
+- **Named keys** for outside tools, which only reach `/v1`:
+
+  ```sh
+  tandem inference key create laptop-notebook   # prints the key once
+  tandem inference key list                     # names, created, last used
+  tandem inference key revoke laptop-notebook
+  ```
+
+  Only a hash of each named key is stored.
+
+### omp
+
+The shipped `omp` agent entry loads `runtime/omp/tandem-inference.ts` with
+`-e`. In a session that has `TANDEM_INFERENCE_URL` and `TANDEM_INFERENCE_KEY`,
+it registers a `tandem` provider whose models are the chat models from
+`/v1/models`, so omp's model picker lists the fleet's chat models with no
+`models.yml` changes. omp caches the list for two hours (`omp models refresh
+tandem` refetches it). Context windows default to 128K tokens and output to
+16K, because `/v1/models` does not report limits. A `config.yml` that
+overrides `agents.omp.acp.args` must add the two arguments itself.
+
 ## Builtin CPU embedder
 
 When semantic search is on, each daemon registers a builtin provider for
@@ -117,6 +172,9 @@ the host's utilization modal, polled with `embedding_status`.
 turns the indexer and the builtin embedder off. It is on by default.
 
 ## Privacy
+
+Chat requests through `/v1` carry whatever the caller sends; like embeddings,
+they leave the host only for a host that shares the routed model.
 
 Embedding input is transcript text. It leaves the host only for a host that
 has explicitly shared the model, over the authenticated federation tunnel; use

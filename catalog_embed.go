@@ -60,3 +60,9 @@ var RuntimeSluggerServer []byte
 //
 //go:embed runtime/embedder/server.ts
 var RuntimeEmbedderServer []byte
+
+// RuntimeOMPInferenceExtension registers the fleet's chat models as an omp
+// provider in omp sessions Tandem launches.
+//
+//go:embed runtime/omp/tandem-inference.ts
+var RuntimeOMPInferenceExtension []byte

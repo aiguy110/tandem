@@ -59,6 +59,11 @@ var SluggerScript = filepath.Join("slugger", "server.ts")
 // EmbedderScript is the embeddings sidecar entry point relative to RuntimeRoot.
 var EmbedderScript = filepath.Join("embedder", "server.ts")
 
+// OMPInferenceExtension is the omp extension, relative to RuntimeRoot, that
+// lists the fleet's chat models in omp sessions (config.yml.example passes it
+// to `omp acp` with -e).
+var OMPInferenceExtension = filepath.Join("omp", "tandem-inference.ts")
+
 // installMu serializes all installs into the shared RuntimeRoot node_modules;
 // concurrent installs into the same node_modules can corrupt it.
 var installMu installLock
@@ -786,6 +791,9 @@ func EnsureRuntime(ctx context.Context, cfg config.Config, log io.Writer) error 
 		if err := bunruntime.Ensure(ctx, cfg.Bun.Root, cfg.Bun.Version, log); err != nil {
 			return fmt.Errorf("provision managed bun: %w", err)
 		}
+	}
+	if err := stageFile(filepath.Join(cfg.RuntimeRoot, OMPInferenceExtension), tandem.RuntimeOMPInferenceExtension, 0o644); err != nil {
+		return fmt.Errorf("stage %s: %w", OMPInferenceExtension, err)
 	}
 	if !cfg.Browser.MCPEnabled || distExists(cfg.RuntimeRoot, playwrightPin.dist) {
 		return nil
