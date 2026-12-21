@@ -66,9 +66,10 @@ func (f *fleet) Call(ctx context.Context, hostID string, payload json.RawMessage
 		return nil, errors.New("offline")
 	}
 	var m struct {
-		T     string   `json:"t"`
-		Model string   `json:"model"`
-		Texts []string `json:"texts"`
+		T       string          `json:"t"`
+		Model   string          `json:"model"`
+		Texts   []string        `json:"texts"`
+		Request json.RawMessage `json:"request"`
 	}
 	if err := json.Unmarshal(payload, &m); err != nil {
 		return nil, err
@@ -82,6 +83,17 @@ func (f *fleet) Call(ctx context.Context, hostID string, payload json.RawMessage
 	if m.T == "list_inference_models" {
 		return json.Marshal(map[string]any{"models": r.SharedModels(f.self)})
 	}
+	if m.T == "inference_chat" {
+		response, provider, err := r.ServeChat(ctx, f.self, m.Request)
+		var ee *EndpointError
+		if errors.As(err, &ee) {
+			return json.Marshal(map[string]any{"error": err.Error(), "status": ee.Status, "errorBody": string(ee.Body)})
+		}
+		if err != nil {
+			return json.Marshal(map[string]any{"error": err.Error()})
+		}
+		return json.Marshal(map[string]any{"response": response, "provider": provider})
+	}
 	vectors, provider, err := r.ServeEmbed(ctx, f.self, m.Model, m.Texts)
 	if err != nil {
 		return json.Marshal(map[string]any{"error": err.Error()})
@@ -93,8 +105,8 @@ func (f *fleet) Call(ctx context.Context, hostID string, payload json.RawMessage
 	return json.Marshal(map[string]any{"vectors": encoded, "provider": provider})
 }
 
-func provider(model, endpoint string, share ...string) config.EmbeddingProvider {
-	return config.EmbeddingProvider{Model: model, Endpoint: endpoint, APIKey: "key", ShareWith: share}
+func provider(model, endpoint string, share ...string) config.ModelProvider {
+	return config.ModelProvider{Model: model, Endpoint: endpoint, APIKey: "key", ShareWith: share}
 }
 
 func TestLocalEmbedOrdersVectorsAndUsesEndpointModel(t *testing.T) {
@@ -102,7 +114,7 @@ func TestLocalEmbedOrdersVectorsAndUsesEndpointModel(t *testing.T) {
 	server := fakeEndpoint(t, "gemma-q8", &calls)
 	p := provider("embeddinggemma-300m", server.URL)
 	p.EndpointModel = "gemma-q8"
-	r := New(config.InferenceConfig{Embeddings: []config.EmbeddingProvider{p}}, nil)
+	r := New(config.InferenceConfig{Embeddings: []config.ModelProvider{p}}, nil)
 	vectors, _, err := r.Embed(context.Background(), "embeddinggemma-300m", []string{"a", "bbb"})
 	if err != nil {
 		t.Fatal(err)
@@ -114,10 +126,10 @@ func TestLocalEmbedOrdersVectorsAndUsesEndpointModel(t *testing.T) {
 
 func TestEmbedRoutesToNearestHostSharingTheExactModel(t *testing.T) {
 	nearCalls, farCalls := 0, 0
-	near := New(config.InferenceConfig{Embeddings: []config.EmbeddingProvider{provider("gemma", fakeEndpoint(t, "gemma", &nearCalls).URL, "laptop-*")}}, nil)
-	far := New(config.InferenceConfig{Embeddings: []config.EmbeddingProvider{provider("gemma", fakeEndpoint(t, "gemma", &farCalls).URL, "*")}}, nil)
+	near := New(config.InferenceConfig{Embeddings: []config.ModelProvider{provider("gemma", fakeEndpoint(t, "gemma", &nearCalls).URL, "laptop-*")}}, nil)
+	far := New(config.InferenceConfig{Embeddings: []config.ModelProvider{provider("gemma", fakeEndpoint(t, "gemma", &farCalls).URL, "*")}}, nil)
 	otherCalls := 0
-	other := New(config.InferenceConfig{Embeddings: []config.EmbeddingProvider{provider("other-model", fakeEndpoint(t, "other-model", &otherCalls).URL, "*")}}, nil)
+	other := New(config.InferenceConfig{Embeddings: []config.ModelProvider{provider("other-model", fakeEndpoint(t, "other-model", &otherCalls).URL, "*")}}, nil)
 	f := &fleet{
 		self: "laptop-1",
 		hosts: []federation.Host{
@@ -156,7 +168,7 @@ func TestServeEmbedHonorsShareWith(t *testing.T) {
 	calls := 0
 	url := fakeEndpoint(t, "gemma", &calls).URL
 	f := &fleet{ancestors: map[string]bool{"root-1": true}}
-	r := New(config.InferenceConfig{Embeddings: []config.EmbeddingProvider{
+	r := New(config.InferenceConfig{Embeddings: []config.ModelProvider{
 		provider("gemma", url, federation.AncestorsSubject, "laptop-*"),
 		provider("private", fakeEndpoint(t, "private", &calls).URL),
 	}}, f)
@@ -214,15 +226,15 @@ func TestEmbedFallsBackFromDownEndpointToHostsToBuiltin(t *testing.T) {
 	}))
 	t.Cleanup(dead.Close)
 	remoteCalls, builtinCalls := 0, 0
-	remote := New(config.InferenceConfig{Embeddings: []config.EmbeddingProvider{provider("gemma", fakeEndpoint(t, "gemma", &remoteCalls).URL, "*")}}, nil)
-	builtinEndpoint := newEmbedder(provider("gemma", fakeEndpoint(t, "gemma", &builtinCalls).URL))
+	remote := New(config.InferenceConfig{Embeddings: []config.ModelProvider{provider("gemma", fakeEndpoint(t, "gemma", &remoteCalls).URL, "*")}}, nil)
+	builtinEndpoint := newUpstream(provider("gemma", fakeEndpoint(t, "gemma", &builtinCalls).URL), KindEmbedding)
 	builtinEndpoint.tag = "cpu"
 	f := &fleet{
 		self:    "laptop-1",
 		hosts:   []federation.Host{{ID: "gpu", Name: "gpu", Depth: 1, Status: "connected"}},
 		routers: map[string]*Router{"gpu": remote},
 	}
-	r := New(config.InferenceConfig{Embeddings: []config.EmbeddingProvider{provider("gemma", dead.URL)}}, f,
+	r := New(config.InferenceConfig{Embeddings: []config.ModelProvider{provider("gemma", dead.URL)}}, f,
 		&Builtin{e: builtinEndpoint, close: func() {}})
 
 	_, used, err := r.Embed(context.Background(), "gemma", []string{"a"})

@@ -7,8 +7,10 @@ that is allowed to use it can ask for embeddings without holding the endpoint's
 URL or credentials.
 
 The first consumer is semantic session search (embedding history entries).
-Chat completions, and moving the `languageModel`, auto-title and voice clients
-onto the same router, are later phases.
+Chat completion models are routed the same way. Later phases: an
+OpenAI-compatible `/v1` HTTP surface on the daemon for agents and scripts,
+streaming chat replies across hosts, and moving the `languageModel`,
+auto-title and voice clients onto the same router.
 
 ## Configuration
 
@@ -21,12 +23,18 @@ settings:
         apiKey: ""                          # stays on this host; never crosses the tunnel
         endpointModel: embeddinggemma       # optional: the name the endpoint expects
         shareWith: [ancestors, "laptop-*"]  # hosts that may use it; empty = this host only
+    chat:
+      - model: qwen3-30b                    # same fields; endpoint is a /v1/chat/completions URL
+        endpoint: http://gpu-box:8080/v1/chat/completions
+        shareWith: ["*"]
 ```
 
 - `model` is the identity every host uses to ask for the model. Vectors from
   different models (or different builds of one model) are not comparable, so
   the router never substitutes one model for another.
-- `endpoint` is the full URL of an OpenAI-compatible `/v1/embeddings` route.
+- `endpoint` is the full URL of an OpenAI-compatible `/v1/embeddings` route
+  (`embeddings`) or `/v1/chat/completions` route (`chat`). An embedding model
+  and a chat model with the same ID are different models.
 - `shareWith` entries are host-ID globs (`path.Match` syntax), `*`, or
   `ancestors`, matched against the requesting host's stable ID. Sharing is
   opt-in per model.
@@ -46,14 +54,25 @@ Each daemon has one `inference.Router`:
 A provider that fails is skipped for 30 seconds, so a GPU box going offline
 falls through to the next choice instead of stalling every batch.
 
+`Chat(ctx, request)` takes an OpenAI Chat Completions request body and
+forwards it unchanged except for `model` (rewritten to `endpointModel`) and
+the streaming switches, so tools, response formats and sampling options reach
+the endpoint as sent. It tries this host's chat endpoints, then the nearest
+host sharing the model (`inference_chat`); there is no builtin chat model.
+A 4xx answer other than 408/429 is the request's fault: it is returned with
+the endpoint's status and body and never fails over or marks the provider
+down. A local endpoint streams when the request asks to; a reply from another
+host is generated completely, then crosses the tunnel in one piece, within 10
+minutes.
+
 Remote requests travel as ordinary federation commands, so they reuse the
 tunnel's routing through intermediate hosts, origin attribution, and
 per-command timeouts. A host serves `inference_embed` only from its own
 providers; it never relays an inference request onward on its own.
 
-The federation access policy requires no level for the two inference
-commands: whether a host may use a model is the model's `shareWith`, not the
-host-wide policy, so sharing a GPU does not also grant viewing transcripts.
+The federation access policy requires no level for the inference commands:
+whether a host may use a model is the model's `shareWith`, not the host-wide
+policy, so sharing a GPU does not also grant viewing transcripts.
 
 A host can only route to hosts in its fleet view. A parent always sees its
 descendants, but a child sees its parent and the parent's other branches only
@@ -66,7 +85,9 @@ parent's model needs that grant.
 - At most 256 texts and 4 MiB of input text per request.
 - Vectors cross the tunnel as base64 little-endian float32, one string per
   input, in input order.
-- Remote calls time out after 2 minutes.
+- Remote embedding calls time out after 2 minutes; remote chat calls after
+  10 minutes.
+- A chat request body is at most 16 MiB.
 
 ## Builtin CPU embedder
 

@@ -37,7 +37,7 @@ var builtinModelFiles = []sidecar.ModelFile{
 // Builtin is a provider this host runs itself, tried only after configured
 // endpoints and other hosts. It serves only this host's own user.
 type Builtin struct {
-	e     *embedder
+	e     *upstream
 	close func()
 }
 
@@ -72,7 +72,7 @@ func NewBuiltinCPU(cfg config.Config, log io.Writer) *Builtin {
 		Log:         log,
 	})
 	return &Builtin{
-		e:     &embedder{model: BuiltinModel, tag: "cpu", endpoint: "http://embedder/v1/embeddings", do: proc.Do},
+		e:     &upstream{model: BuiltinModel, tag: "cpu", endpoint: "http://embedder/v1/embeddings", do: proc.Do},
 		close: proc.Close,
 	}
 }
