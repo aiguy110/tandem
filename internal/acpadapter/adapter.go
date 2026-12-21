@@ -422,7 +422,7 @@ func (a *Adapter) newSession(ctx context.Context) error {
 		Modes         json.RawMessage   `json:"modes"`
 		ConfigOptions []json.RawMessage `json:"configOptions"`
 	}
-	if err := a.tr.Call(ctx, "session/new", a.withSystemPrompt(map[string]any{"cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}), &raw); err != nil {
+	if err := a.tr.Call(ctx, "session/new", a.withSessionParams(map[string]any{"cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}), &raw); err != nil {
 		return fmt.Errorf("acp session/new: %w", err)
 	}
 	if raw.SessionID == "" {
@@ -451,7 +451,7 @@ func (a *Adapter) startFork(ctx context.Context, point ForkPoint, loadSession bo
 	if point.MessageID != "" {
 		params["_meta"] = map[string]any{"jetbrains": map[string]any{"air": map[string]any{"fork": map[string]any{"version": 1, "messageId": point.MessageID}}}}
 	}
-	a.withSystemPrompt(params)
+	a.withSessionParams(params)
 	slog.Info("acp session/fork", "session", a.cfg.SessionID, "source_session", point.SessionID, "message_id", point.MessageID)
 	var fork struct {
 		SessionID string `json:"sessionId"`
@@ -486,7 +486,7 @@ func (a *Adapter) load(ctx context.Context, sessionID string) error {
 	a.loading = true
 	a.loadingSessionID = sessionID
 	a.mu.Unlock()
-	err := a.tr.Call(ctx, "session/load", a.withSystemPrompt(map[string]any{"sessionId": sessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}), &raw)
+	err := a.tr.Call(ctx, "session/load", a.withSessionParams(map[string]any{"sessionId": sessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}), &raw)
 	a.mu.Lock()
 	a.loadingSessionID = ""
 	if err == nil {
@@ -604,7 +604,7 @@ func (a *Adapter) Aside(ctx context.Context, asideID string, blocks []PromptBloc
 	var fork struct {
 		SessionID string `json:"sessionId"`
 	}
-	if err := a.tr.Call(ctx, "session/fork", a.withSystemPrompt(map[string]any{
+	if err := a.tr.Call(ctx, "session/fork", a.withSessionParams(map[string]any{
 		"sessionId": a.ExternalSessionID(), "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers,
 	}), &fork); err != nil {
 		return "", fmt.Errorf("acp session/fork: %w", err)
@@ -640,7 +640,7 @@ func (a *Adapter) Aside(ctx context.Context, asideID string, blocks []PromptBloc
 		var loaded struct {
 			SessionID string `json:"sessionId"`
 		}
-		err := a.tr.Call(ctx, "session/load", a.withSystemPrompt(map[string]any{
+		err := a.tr.Call(ctx, "session/load", a.withSessionParams(map[string]any{
 			"sessionId": fork.SessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers,
 		}), &loaded)
 		a.endReplay()

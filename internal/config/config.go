@@ -154,8 +154,8 @@ type Config struct {
 	// uploads to an agent, outside every repository.
 	UploadsDir string `json:"uploadsDir"`
 	Host       string `json:"host"`
-	Port           int    `json:"port"`
-	UIDir          string `json:"uiDir,omitempty"`
+	Port       int    `json:"port"`
+	UIDir      string `json:"uiDir,omitempty"`
 	// ParentURL is the parent this daemon dials, from
 	// settings.federation.parent.url; --parent overrides it.
 	ParentURL string `json:"parentUrl,omitempty"`
