@@ -35,6 +35,12 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		return err
 	}
 	defer tx.Rollback()
+	// Declared trigger IDs are primary keys referenced (without ON UPDATE
+	// CASCADE) by their pending windows and fire log; check those references
+	// at commit, once parent and children carry the new ID.
+	if _, err := tx.Exec(`PRAGMA defer_foreign_keys = ON`); err != nil {
+		return err
+	}
 	var taken int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM paddlers WHERE slug = ?`, r.To).Scan(&taken); err != nil {
 		return err
@@ -65,8 +71,8 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		{`UPDATE orchestration_schedules SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		// Declared trigger IDs embed the slug (decl-<slug>-<hash>); keep their
 		// pending windows and fire history attached.
-		{`UPDATE orchestration_trigger_pending SET triggerId = 'decl-' || ? || substr(triggerId, length(?) + 6) WHERE triggerId IN (SELECT id FROM orchestration_triggers WHERE owner = ? AND id LIKE 'decl-%')`, []any{r.To, r.From, r.From}},
-		{`UPDATE orchestration_trigger_fires SET triggerId = 'decl-' || ? || substr(triggerId, length(?) + 6) WHERE triggerId IN (SELECT id FROM orchestration_triggers WHERE owner = ? AND id LIKE 'decl-%')`, []any{r.To, r.From, r.From}},
+		{`UPDATE orchestration_trigger_pending SET triggerId = 'decl-' || ? || substr(triggerId, length(?) + 6) WHERE triggerId IN (SELECT id FROM orchestration_triggers WHERE owner = ? AND id LIKE 'decl-' || ? || '-%')`, []any{r.To, r.From, r.From, r.From}},
+		{`UPDATE orchestration_trigger_fires SET triggerId = 'decl-' || ? || substr(triggerId, length(?) + 6) WHERE triggerId IN (SELECT id FROM orchestration_triggers WHERE owner = ? AND id LIKE 'decl-' || ? || '-%')`, []any{r.To, r.From, r.From, r.From}},
 		{`UPDATE orchestration_triggers SET id = 'decl-' || ? || substr(id, length(?) + 6) WHERE owner = ? AND id LIKE 'decl-' || ? || '-%'`, []any{r.To, r.From, r.From, r.From}},
 		{`UPDATE orchestration_triggers SET owner = ? WHERE owner = ?`, []any{r.To, r.From}},
 		{`UPDATE orchestration_triggers SET spec = json_set(spec, '$.action.slug', ?) WHERE json_valid(spec) AND json_extract(spec, '$.action.type') = 'wake_paddler' AND json_extract(spec, '$.action.slug') = ?`, []any{r.To, r.From}},

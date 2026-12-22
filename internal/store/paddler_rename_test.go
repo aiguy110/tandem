@@ -31,6 +31,24 @@ func TestRenamePaddlerMovesRowsAndKeepsFormerSlugs(t *testing.T) {
 			t.Fatalf("PaddlerByRef(%q) = %+v, %v", ref, row, err)
 		}
 	}
+	// Declared triggers keep their pending window and fire log (both hold
+	// foreign keys to the renamed trigger ID).
+	if err := s.AddOrchestrationTrigger(OrchTrigger{ID: "decl-gamma-abc", Owner: "gamma", Name: "t", Spec: "{}", DebounceSec: 1, MaxPerHour: 1, Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO orchestration_trigger_fires (triggerId, at, events) VALUES ('decl-gamma-abc', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO orchestration_trigger_pending (triggerId, eventKind, eventId, summary, at) VALUES ('decl-gamma-abc', 'k', 'e', 's', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenamePaddler(PaddlerRename{From: "gamma", To: "delta", Home: "/delta"}); err != nil {
+		t.Fatal(err)
+	}
+	var fires, pending int
+	if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM orchestration_trigger_fires WHERE triggerId = 'decl-delta-abc'), (SELECT COUNT(*) FROM orchestration_trigger_pending WHERE triggerId = 'decl-delta-abc')`).Scan(&fires, &pending); err != nil || fires != 1 || pending != 1 {
+		t.Fatalf("renamed trigger fires=%d pending=%d, %v", fires, pending, err)
+	}
 	// A new registration of a former slug wins over the alias.
 	registerInboxPaddler(t, s, "alpha", "active")
 	if row, err := s.PaddlerByRef("alpha"); err != nil || row == nil || row.Home != "/alpha" {
