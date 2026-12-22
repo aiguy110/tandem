@@ -26,6 +26,9 @@ const (
 	EventTimeout       = "timeout"
 	EventRecipientGone = "recipient_gone"
 	EventUndeliverable = "undeliverable"
+	// EventMentionNotLinked tells an agent that agents its user mentioned
+	// could not be linked to it.
+	EventMentionNotLinked = "mention_not_linked"
 	// EventEndpointRenamed tells a peer host that the sender's endpoint was
 	// renamed from SystemInfo.Former to the envelope's From.Agent.
 	EventEndpointRenamed = "endpoint_renamed"
@@ -212,9 +215,12 @@ type LinkInput struct {
 // LinksView is the reply to list_agent_links.
 type LinksView struct {
 	SessionID string `json:"sessionId"`
-	Links     []Link `json:"links"`
-	Listed    bool   `json:"listed"`
-	Card      string `json:"card"`
+	// Endpoint is the address the agent sends as: its paddler's when it
+	// speaks for one, else its own. Older hosts leave it empty.
+	Endpoint Address `json:"endpoint"`
+	Links    []Link  `json:"links"`
+	Listed   bool    `json:"listed"`
+	Card     string  `json:"card"`
 }
 
 // LinkPeer is one inbound link as agent summaries carry it: the sender that

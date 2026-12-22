@@ -94,7 +94,8 @@ but are not documented to agents or produced in any output.
 }
 ```
 
-`system` events: `link_approved`, `link_denied`, `reply_reminder` (local only),
+`system` events: `link_approved`, `link_denied`, `reply_reminder` and
+`mention_not_linked` (local only),
 `no_reply`, `timeout`, `recipient_gone`, `undeliverable`.
 
 **Link.** A directed grant `from → to`, stored and enforced on the **recipient's**
@@ -123,9 +124,23 @@ approval: the prompted agent's host links the two endpoints in both directions
 is created locally (`source: mention`). For an agent on another host, the link to it is
 set there through federation (`list_agent_links`, then `set_agent_link`, which needs
 `operate` access); without that access the host falls back to an ordinary link request,
-approved by the human on the other host. Relayed agent messages never create links. A
+approved by the human on the other host. When the mentioned agent is a session of a
+standing paddler, the address it sends as (`endpoint` in `list_agent_links`) is linked
+too. An agent whose mention ends up with neither a link nor a pending request gets a
+`mention_not_linked` system message naming the reference and the reason.
+A prompt typed in one host's UI may go to an agent on a host below it that cannot see the
+mentioned agent's host (a parent grants its children no access by default). So before
+relaying a `prompt`, `steer` or `quick_send` from its own browser, a host links mentions
+of its own agents, and of agents on hosts between it and the prompted agent, on both
+sides, and rewrites the reference to the stable node ID. The messages then travel by
+[pull](#outbox). Prompts relayed for another host are left alone: the host where the user
+typed has done this. Relayed agent messages never create links. A
 mention of another session of the prompted agent's own paddler creates no link (see
 below).
+
+**Links to a paddler's session.** A link to a paddler also admits messages addressed to
+any session speaking for it. A link of that session's own takes precedence, so pausing it
+blocks that session alone.
 
 **Sibling sessions.** Sessions speaking for the same local paddler (its primary and its
 thread sessions) are one principal, so they message each other by `@session:` reference
@@ -570,7 +585,7 @@ Commands (client → daemon; all accept `hostId` for routing like other commands
 
 | `t` | Fields | Level | Reply |
 |---|---|---|---|
-| `list_agent_links` | `sessionId` | view | `{t:"agent_links", sessionId, links: Link[], listed, card}` |
+| `list_agent_links` | `sessionId` | view | `{t:"agent_links", sessionId, endpoint: Address, links: Link[], listed, card}` |
 | `set_agent_link` | `sessionId` (recipient), `link: {from, delivery, budgetPerHour, maxHops, paused}` | operate | ack |
 | `delete_agent_link` | `sessionId`, `from` (Address) | operate | ack |
 | `set_agent_listed` | `sessionId`, `listed` | operate | ack |

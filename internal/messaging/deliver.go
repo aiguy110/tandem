@@ -374,7 +374,7 @@ func (s *Service) checkLink(env Envelope, log *slog.Logger) (mode, linkID string
 		log.Info("agent message between sibling sessions of a paddler; no link needed")
 		return DeliverySteer, "", nil
 	}
-	link, err := s.st.AgentMsgLink(env.From.Host, env.From.Agent, env.To.Agent)
+	link, err := s.grant(env.From.Host, env.From.Agent, env.To.Agent)
 	if err != nil {
 		log.Error("agent link lookup failed", "error", err)
 		return fail(ErrHostUnreachable, "link lookup failed")

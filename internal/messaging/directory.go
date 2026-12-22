@@ -81,7 +81,7 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 				return true
 			}
 		}
-		link, err := s.st.AgentMsgLink(requester.Host, requester.Agent, to)
+		link, err := s.grant(requester.Host, requester.Agent, to)
 		return err == nil && link != nil && !link.Paused
 	}
 	formerNames, err := s.st.SessionFormerNames()

@@ -242,7 +242,7 @@ func (f *testFed) Call(ctx context.Context, hostID string, payload json.RawMessa
 		if err != nil {
 			return json.Marshal(map[string]any{"t": "ack", "error": err.Error()})
 		}
-		return json.Marshal(map[string]any{"t": "agent_links", "sessionId": view.SessionID, "links": view.Links})
+		return json.Marshal(map[string]any{"t": "agent_links", "sessionId": view.SessionID, "endpoint": view.Endpoint, "links": view.Links})
 	case "set_agent_link":
 		if err := target.svc.SetLink(cmd.Session, *cmd.Link); err != nil {
 			return json.Marshal(map[string]any{"t": "ack", "error": err.Error()})

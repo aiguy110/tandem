@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aiguy110/tandem/internal/session"
+	"github.com/aiguy110/tandem/internal/store"
 )
 
 // PaddlerEndpoint is a registered paddler as the messaging directory shows
@@ -133,6 +134,32 @@ func (s *Service) endpointOf(sessionID string) string {
 		return PaddlerEndpointID(slug)
 	}
 	return sessionID
+}
+
+// endpointAddress is the address local agent id sends as.
+func (s *Service) endpointAddress(id string) Address {
+	if slug, ok := paddlerSlug(id); ok {
+		return s.paddlerAddress(slug)
+	}
+	if sess := s.opts.Sessions.Get(id); sess != nil {
+		return s.addressOf(sess)
+	}
+	return Address{Host: s.selfID(), Agent: id}
+}
+
+// grant returns the link that lets a sender message local agent to: the
+// agent's own, else for a session speaking for a paddler the paddler's (its
+// sessions are one principal). A session's own link wins, so pausing it
+// blocks that session. Nil when there is none.
+func (s *Service) grant(fromHost, fromAgent, to string) (*store.AgentMsgLink, error) {
+	link, err := s.st.AgentMsgLink(fromHost, fromAgent, to)
+	if link != nil || err != nil {
+		return link, err
+	}
+	if ep := s.endpointOf(to); ep != to {
+		return s.st.AgentMsgLink(fromHost, fromAgent, ep)
+	}
+	return nil, nil
 }
 
 // endpointIDs lists the endpoint IDs whose rows belong to a local session:

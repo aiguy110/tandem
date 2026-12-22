@@ -2915,6 +2915,9 @@ func (c *connection) forwardFederation(m clientMessage) {
 	// executes it applies its access policy to that host, not to this relay.
 	origin := m.FederationOrigin
 	m.FederationOrigin = ""
+	if origin == "" {
+		c.server.linkRelayedMentions(hostID, &m)
+	}
 	payload, err := json.Marshal(m)
 	if err != nil {
 		c.commandError(m, err)

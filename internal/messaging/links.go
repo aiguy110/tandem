@@ -58,7 +58,7 @@ func (s *Service) Links(sessionID string) (LinksView, error) {
 	if err != nil {
 		return LinksView{}, err
 	}
-	view := LinksView{SessionID: sessionID, Links: make([]Link, 0, len(links)), Listed: cfg.Listed, Card: cfg.Card}
+	view := LinksView{SessionID: sessionID, Endpoint: s.endpointAddress(sessionID), Links: make([]Link, 0, len(links)), Listed: cfg.Listed, Card: cfg.Card}
 	for _, l := range links {
 		view.Links = append(view.Links, s.linkView(l))
 	}
@@ -440,7 +440,7 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 		to.Name = sess.DisplayName()
 	}
 	reason = truncate(strings.TrimSpace(reason), maxReasonLen)
-	if link, err := s.st.AgentMsgLink(from.Host, from.Agent, to.Agent); err == nil && link != nil && !link.Paused {
+	if link, err := s.grant(from.Host, from.Agent, to.Agent); err == nil && link != nil && !link.Paused {
 		// Already linked: just confirm.
 		log.Info("agent link request for an existing link; confirming")
 		s.dispatchAsync(s.linkOutcomeEnvelope(to, from, true, ""), "")

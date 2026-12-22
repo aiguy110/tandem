@@ -73,7 +73,7 @@ func (h *Handler) BroadcastMessagingState() {
 }
 
 func agentLinksEnvelope(view messaging.LinksView) map[string]any {
-	return map[string]any{"t": "agent_links", "sessionId": view.SessionID, "links": view.Links, "listed": view.Listed, "card": view.Card}
+	return map[string]any{"t": "agent_links", "sessionId": view.SessionID, "endpoint": view.Endpoint, "links": view.Links, "listed": view.Listed, "card": view.Card}
 }
 
 // handleMessaging serves the agent-messaging commands. Browser-originated
