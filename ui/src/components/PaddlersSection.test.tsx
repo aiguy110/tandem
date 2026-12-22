@@ -161,3 +161,41 @@ it('lists paddlers and available homes, routes actions to their owner, and shows
     }
   });
 });
+
+it('drags a paddler row to reorder the roster', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+  __testApplyServerMsg({
+    t: 'paddlers',
+    paddlers: ['alpha', 'bravo', 'charlie'].map((slug) => ({ ...paddler, slug, name: slug.toUpperCase() })),
+    available: [], proposals: [],
+  });
+  render(<PaddlersSection hostId={LOCAL_HOST_ID} />);
+  const row = (name: string) => screen.getByText(name).closest('.paddler-row') as HTMLElement;
+  const types: string[] = [];
+  const dataTransfer = { types, effectAllowed: '', dropEffect: '', setData: (type: string) => { types.push(type); } };
+  const drag = (kind: string, target: HTMLElement, clientY = 0) => {
+    const event = new MouseEvent(kind, { bubbles: true, cancelable: true, clientY });
+    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+    fireEvent(target, event);
+  };
+  const names = () => [...document.querySelectorAll('.paddler-name')].map((node) => node.textContent);
+
+  // Dropping just above the next row leaves the order alone.
+  drag('dragstart', row('ALPHA'));
+  drag('dragover', row('BRAVO'), -1);
+  expect(row('BRAVO').className).not.toContain('drop-');
+  drag('drop', row('BRAVO'), -1);
+  expect(sent.mock.calls.some(([message]) => message.t === 'paddler_reorder')).toBe(false);
+
+  drag('dragstart', row('ALPHA'));
+  drag('dragover', row('CHARLIE'), 1);
+  expect(row('CHARLIE').className).toContain('drop-after');
+  drag('drop', row('CHARLIE'), 1);
+  const move = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'paddler_reorder' }>;
+  expect(move).toEqual({ t: 'paddler_reorder', slug: 'alpha', targetSlug: 'charlie', after: true, corrId: expect.any(String) });
+  expect(names()).toEqual(['BRAVO', 'CHARLIE', 'ALPHA']);
+
+  // A refused move re-lists from the daemon.
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: move.corrId, ok: false, error: 'nope' }));
+  expect(sent.mock.lastCall?.[0]).toMatchObject({ t: 'list_paddlers' });
+});

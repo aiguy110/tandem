@@ -702,6 +702,8 @@ export interface StoreState {
   dismissPaddlerInbox: (slug: string, item?: { kind: string; id: string }, hostId?: string) => Promise<AckResult>;
   revokePaddlerFileGrant: (slug: string, path: string, hostId?: string) => Promise<AckResult>;
   renamePaddler: (slug: string, newSlug: string, hostId: string) => Promise<AckResult>;
+  // Moves slug next to targetSlug (after it when after) in hostId's roster.
+  reorderPaddler: (slug: string, targetSlug: string, after: boolean, hostId: string) => Promise<AckResult>;
   getPaddlerFiles: (slug: string, hostId?: string) => Promise<{ paddlerMd: string; memoryMd: string }>;
   updatePaddlerFiles: (slug: string, files: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
   getPaddlerHistory: (slug: string, hostId?: string) => Promise<PaddlerCommit[]>;
@@ -3240,6 +3242,22 @@ export const useStore = create<StoreState>((set, get, api) => {
         if ((modal === 'paddler-rename' || modal === 'paddler-details')
           && paddlerTarget?.hostId === hostId && paddlerTarget.slug === slug) setModal('none');
       }
+      return result;
+    },
+    reorderPaddler: async (slug, targetSlug, after, hostId) => {
+      // Show the move at once; the daemon's roster replaces it either way.
+      set((st) => {
+        const list = st.paddlersByHost[hostId];
+        if (!list) return {};
+        const moved = list.paddlers.find((paddler) => paddler.slug === slug);
+        const rest = list.paddlers.filter((paddler) => paddler.slug !== slug);
+        const at = rest.findIndex((paddler) => paddler.slug === targetSlug);
+        if (!moved || at < 0) return {};
+        rest.splice(after ? at + 1 : at, 0, moved);
+        return { paddlersByHost: { ...st.paddlersByHost, [hostId]: { ...list, paddlers: rest } } };
+      });
+      const result = await sendPaddlerCommand({ t: 'paddler_reorder', slug, targetSlug, after }, hostId);
+      if (result.error) get().refreshPaddlers(hostId);
       return result;
     },
     getPaddlerFiles: (slug, hostId) => new Promise((resolve, reject) => {

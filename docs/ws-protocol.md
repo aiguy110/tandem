@@ -322,6 +322,7 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 | `paddler_register` | `home` (absolute directory from `available`) | Ack |
 | `paddler_action` | `slug`, `action`: `pause`, `resume`, `new_session`, `reset_memory`, `archive`, or `delete` | Ack |
 | `paddler_rename` | `slug`, `newSlug` | Ack; requires admin access on a federated host |
+| `paddler_reorder` | `slug`, `targetSlug`, `after` | Ack, then a `paddlers` broadcast in the new order. Moves `slug` before `targetSlug` (after it when `after`); the roster lists paddlers in this order. Requires operate access on a federated host |
 | `paddler_files` | `slug` | `{t:'paddler_files', slug, paddlerMd, memoryMd}` |
 | `paddler_update` | `slug`, `paddlerMd?`, `memoryMd?` | Ack |
 | `paddler_history` | `slug` | `{t:'paddler_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |

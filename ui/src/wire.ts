@@ -1247,6 +1247,7 @@ export type ClientMsg =
   | { t: 'paddler_register'; home: string; hostId?: string; corrId?: string }
   | { t: 'paddler_action'; slug: string; action: PaddlerAction; hostId?: string; corrId?: string }
   | { t: 'paddler_rename'; slug: string; newSlug: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_reorder'; slug: string; targetSlug: string; after: boolean; hostId?: string; corrId?: string }
   | { t: 'paddler_files'; slug: string; hostId?: string; corrId?: string }
   | { t: 'paddler_update'; slug: string; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   | { t: 'paddler_history'; slug: string; hostId?: string; corrId?: string }

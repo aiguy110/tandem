@@ -1500,6 +1500,9 @@ body.dock-resizing .app { transition: none; }
 }
 .paddler-row { position: relative; display: grid; gap: 3px; padding: 3px 6px 3px 4px; border-bottom: 1px solid var(--border); }
 .paddler-row:last-child { border-bottom: 0; }
+.paddler-row.dragging { opacity: .45; }
+.paddler-row.drop-before { box-shadow: inset 0 3px 0 var(--agent); }
+.paddler-row.drop-after { box-shadow: inset 0 -3px 0 var(--agent); }
 .paddler-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .paddler-available .paddler-line { padding-left: 6px; }
 .paddler-open {

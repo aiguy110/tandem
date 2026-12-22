@@ -645,11 +645,14 @@ type clientMessage struct {
 
 	// Paddler lifecycle and home files.
 	paddler.CreateRequest
-	NewSlug   string  `json:"newSlug,omitempty"`
-	PaddlerMd *string `json:"paddlerMd,omitempty"`
-	MemoryMd  *string `json:"memoryMd,omitempty"`
-	SHA       string  `json:"sha,omitempty"`
-	Approve   *bool   `json:"approve,omitempty"`
+	NewSlug string `json:"newSlug,omitempty"`
+	// paddler_reorder: the paddler the moved one lands next to (After says
+	// which side).
+	TargetSlug string  `json:"targetSlug,omitempty"`
+	PaddlerMd  *string `json:"paddlerMd,omitempty"`
+	MemoryMd   *string `json:"memoryMd,omitempty"`
+	SHA        string  `json:"sha,omitempty"`
+	Approve    *bool   `json:"approve,omitempty"`
 	// list_collections: a paddler's collection and page cursor.
 	Collection string `json:"collection,omitempty"`
 	Cursor     string `json:"cursor,omitempty"`
@@ -2460,7 +2463,7 @@ func (c *connection) handle(m clientMessage) {
 		c.server.broadcastProfiles("delete_profile")
 	case "list_paddlers", "paddler_files", "paddler_history", "paddler_details":
 		go c.handlePaddlers(m)
-	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve", "paddler_inbox_dismiss", "paddler_file_grant_revoke":
+	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_reorder", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve", "paddler_inbox_dismiss", "paddler_file_grant_revoke":
 		c.handlePaddlers(m)
 	case "paddler_script_report":
 		go c.handleRemoteScriptReport(m)

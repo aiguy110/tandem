@@ -820,6 +820,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{"ALTER TABLE orchestration_intents ADD COLUMN thread TEXT NOT NULL DEFAULT ''", "orchestration_intents.thread"},
 		{"ALTER TABLE paddlers ADD COLUMN lanes INTEGER NOT NULL DEFAULT 1", "paddlers.lanes"},
 		{"ALTER TABLE paddlers ADD COLUMN dashboard_artifact_id TEXT NOT NULL DEFAULT ''", "paddlers.dashboard_artifact_id"},
+		{"ALTER TABLE paddlers ADD COLUMN position INTEGER NOT NULL DEFAULT 0", "paddlers.position"},
 		// One claim per paddler became one per lane (per-thread paddlers).
 		{`DROP INDEX IF EXISTS orchestration_inbox_claimed;
 CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_inbox(slug, lane) WHERE claimed = 1;`, "orchestration inbox lane claims"},

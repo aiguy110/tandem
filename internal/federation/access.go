@@ -268,10 +268,12 @@ var commandLevels = map[string]Level{
 	"inference_embed":       LevelNone,
 	"inference_chat":        LevelNone,
 
-	"paddler_create":           LevelAdmin,
-	"paddler_register":         LevelAdmin,
-	"paddler_action":           LevelAdmin,
-	"paddler_rename":           LevelAdmin,
+	"paddler_create":   LevelAdmin,
+	"paddler_register": LevelAdmin,
+	"paddler_action":   LevelAdmin,
+	"paddler_rename":   LevelAdmin,
+	// Like reorder_session: only the order the rail lists paddlers in.
+	"paddler_reorder":          LevelOperate,
 	"paddler_update":           LevelAdmin,
 	"paddler_revert":           LevelAdmin,
 	"paddler_promote":          LevelAdmin,

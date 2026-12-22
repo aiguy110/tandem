@@ -15,6 +15,7 @@ type Paddlers interface {
 	Register(context.Context, string) error
 	Action(context.Context, string, string) error
 	Rename(context.Context, string, string) error
+	Reorder(ctx context.Context, slug, target string, after bool) error
 	Files(context.Context, string) (paddler.Files, error)
 	Update(context.Context, string, *string, *string) error
 	History(context.Context, string) ([]paddler.Commit, error)
@@ -59,6 +60,8 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		err = svc.Action(ctx, m.Slug, m.Action)
 	case "paddler_rename":
 		err = svc.Rename(ctx, m.Slug, m.NewSlug)
+	case "paddler_reorder":
+		err = svc.Reorder(ctx, m.Slug, m.TargetSlug, m.After)
 	case "paddler_files":
 		var files paddler.Files
 		files, err = svc.Files(ctx, m.Slug)
