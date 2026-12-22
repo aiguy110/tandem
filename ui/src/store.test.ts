@@ -124,9 +124,9 @@ function summary(overrides: Partial<SessionSummary> = {}): SessionSummary {
 
 it('deduplicates session summaries before storing rail order', () => {
   const agent = summary();
-  __testApplyServerMsg({ t: 'agents', sessions: [agent, agent] });
+  __testApplyServerMsg({ t: 'agents', agents: [agent, agent] });
   expect(useStore.getState().order).toEqual([agent.id]);
-  __testApplyServerMsg({ t: 'agents', sessions: [agent] });
+  __testApplyServerMsg({ t: 'agents', agents: [agent] });
   expect(useStore.getState().order).toEqual([agent.id]);
 });
 
@@ -145,7 +145,7 @@ describe('federation projections', () => {
   });
 
   it('retains remote host labels on normal agent summaries', () => {
-    __testApplyServerMsg({ t: 'agents', sessions: [summary({ hostId: 'worker-1', hostName: 'Build host' })] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ hostId: 'worker-1', hostName: 'Build host' })] });
     expect(useStore.getState().sessions['session-1']).toMatchObject({ hostId: 'worker-1', hostName: 'Build host' });
   });
 
@@ -214,23 +214,23 @@ describe('agent ordering', () => {
     useStore.getState().reorderAgent('c', 'a', false);
     expect(useStore.getState().order).toEqual(['c', 'a', 'b']);
 
-    __testApplyServerMsg({ t: 'agents', sessions: [summary({ id: 'a' }), summary({ id: 'b' }), summary({ id: 'c' })] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ id: 'a' }), summary({ id: 'b' }), summary({ id: 'c' })] });
     expect(useStore.getState().order).toEqual(['c', 'a', 'b']);
 
-    __testApplyServerMsg({ t: 'agents', sessions: [summary({ id: 'c' }), summary({ id: 'a' }), summary({ id: 'b' })] });
-    __testApplyServerMsg({ t: 'agents', sessions: [summary({ id: 'a' }), summary({ id: 'c' }), summary({ id: 'b' })] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ id: 'c' }), summary({ id: 'a' }), summary({ id: 'b' })] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ id: 'a' }), summary({ id: 'c' }), summary({ id: 'b' })] });
     expect(useStore.getState().order).toEqual(['a', 'c', 'b']);
   });
 
   it('adopts the daemon-reported order', () => {
     useStore.setState({ order: ['a', 'b'] });
-    __testApplyServerMsg({ t: 'agents', sessions: [summary({ id: 'b' }), summary({ id: 'c' }), summary({ id: 'a' })] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ id: 'b' }), summary({ id: 'c' }), summary({ id: 'a' })] });
     expect(useStore.getState().order).toEqual(['b', 'c', 'a']);
   });
 
   it('projects subagent fields and navigates the nested rail, skipping folded children', () => {
     const running = { externalId: 'root/1', title: 'Explore', state: 'running' as const, canPrompt: false };
-    __testApplyServerMsg({ t: 'agents', sessions: [
+    __testApplyServerMsg({ t: 'agents', agents: [
       summary({ id: 'kid', parentId: 'root', subagent: running }),
       summary({ id: 'other' }),
       summary({ id: 'root' }),
@@ -393,7 +393,7 @@ describe('thread audio preference', () => {
     const send = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
     try {
       const id = 'fed~host~session-1';
-      __testApplyServerMsg({ t: 'agents', sessions: [
+      __testApplyServerMsg({ t: 'agents', agents: [
         summary({ id: 'local' }),
         summary({ id, hostId: 'host', status: 'working' }),
       ] });
@@ -417,7 +417,7 @@ describe('thread audio preference', () => {
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     try {
       const id = 'fed~host~session-1';
-      __testApplyServerMsg({ t: 'agents', sessions: [summary({ id, hostId: 'host', status: 'idle' })] });
+      __testApplyServerMsg({ t: 'agents', agents: [summary({ id, hostId: 'host', status: 'idle' })] });
       __testApplyServerMsg({ t: 'event', sessionId: id, seq: 4, event: { kind: 'status', status: 'idle' } });
       await Promise.resolve();
       expect(send).toHaveBeenCalledWith({ t: 'mark_session_read', sessionId: id, seq: 4 });
@@ -432,7 +432,7 @@ describe('thread audio preference', () => {
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     try {
       const id = 'fed~host~session-1';
-      __testApplyServerMsg({ t: 'agents', sessions: [summary({ id, hostId: 'host' })] });
+      __testApplyServerMsg({ t: 'agents', agents: [summary({ id, hostId: 'host' })] });
       __testApplyServerMsg({
         t: 'snapshot', sessionId: id, seq: 4, transcript: [], status: 'idle', controlMode: 'transcript', pendingApprovals: [], queuedPrompts: [],
       });
@@ -444,7 +444,7 @@ describe('thread audio preference', () => {
   });
 
   it('suppresses sub-agent completions and failures without hiding permissions', () => {
-    __testApplyServerMsg({ t: 'agents', sessions: [
+    __testApplyServerMsg({ t: 'agents', agents: [
       summary({ id: 'parent' }),
       summary({ id: 'child', parentId: 'parent', status: 'working' }),
     ] });
@@ -491,7 +491,7 @@ describe('thread audio preference', () => {
     __testApplyServerMsg({ t: 'event', sessionId: 'session-1', seq: 2, event: { kind: 'status', status: 'idle' } });
     expect(useStore.getState().sessions['session-1'].turnNotifications).toHaveLength(1);
 
-    __testApplyServerMsg({ t: 'agents', sessions: [summary({ id: 'session-2' }), summary({ id: 'session-1', readSeq: 2 })] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ id: 'session-2' }), summary({ id: 'session-1', readSeq: 2 })] });
     expect(useStore.getState().sessions['session-1'].turnNotifications).toHaveLength(0);
 
     // A completion relayed after the acknowledgement does not resurface it.
@@ -508,7 +508,7 @@ describe('thread audio preference', () => {
     });
     useStore.setState({ focusedId: 'session-2' });
     __testApplyServerMsg({ t: 'event', sessionId: 'session-1', seq: 5, event: { kind: 'status', status: 'idle' } });
-    __testApplyServerMsg({ t: 'agents', sessions: [summary({ id: 'session-2' }), summary({ id: 'session-1', readSeq: 3 })] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ id: 'session-2' }), summary({ id: 'session-1', readSeq: 3 })] });
     expect(useStore.getState().sessions['session-1'].turnNotifications).toHaveLength(1);
   });
 
@@ -779,7 +779,7 @@ describe('pending spawns', () => {
     __testApplyServerMsg({ t: 'spawn_progress', corrId, phase: 'Launching ACP adapter process…' });
     expect(useStore.getState().pendingSpawns[0].phase).toBe('Launching ACP adapter process…');
     // A summary refresh mid-spawn must not steal focus from the progress view.
-    __testApplyServerMsg({ t: 'agents', sessions: [summary()] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary()] });
     expect(useStore.getState().focusedId).toBeNull();
 
     __testApplyServerMsg({ t: 'ack', corrId, sessionId: 'new-1' });
@@ -813,7 +813,7 @@ describe('pending spawns', () => {
 
   it('keeps a failed spawn in the rail after the user moved elsewhere', async () => {
     const sendSpy = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
-    __testApplyServerMsg({ t: 'agents', sessions: [summary()] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary()] });
     const done = useStore.getState().spawn(spec);
     const corrId = sentSpawnCorr(sendSpy);
     useStore.getState().focus('session-1');
@@ -913,9 +913,9 @@ describe('agent messaging projections', () => {
 
   it('carries waitingOn and openAsks from the agent summary', () => {
     const waitingOn = [{ requestId: 'req_1', to: { host: 'n', agent: 'a', name: 'peer' }, since: '2026-01-01T00:00:00Z', deadline: '2026-01-01T00:30:00Z' }];
-    __testApplyServerMsg({ t: 'agents', sessions: [summary({ waitingOn, openAsks: 2 })] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ waitingOn, openAsks: 2 })] });
     expect(useStore.getState().sessions['session-1']).toMatchObject({ waitingOn, openAsks: 2 });
-    __testApplyServerMsg({ t: 'agents', sessions: [summary()] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary()] });
     expect(useStore.getState().sessions['session-1']).toMatchObject({ waitingOn: [], openAsks: 0 });
   });
 
@@ -973,7 +973,7 @@ describe('light background subscriptions', () => {
   it('subscribes background sessions light and loads full history on focus', () => {
     const sendSpy = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
     useStore.setState({ focusedId: 'a' });
-    __testApplyServerMsg({ t: 'agents', sessions: [summary({ id: 'a' }), summary({ id: 'b' })] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ id: 'a' }), summary({ id: 'b' })] });
     const subscribes = () => sendSpy.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === 'subscribe');
     expect(subscribes()).toEqual([
       expect.not.objectContaining({ sessionId: 'a', transcriptTail: expect.anything() }),
@@ -1034,7 +1034,7 @@ describe('manual unread reminders', () => {
 
 describe('sessionPaddlers', () => {
   it('maps local and federated sessions to their host paddler, keeping hosts apart', () => {
-    __testApplyServerMsg({ t: 'agents', sessions: [
+    __testApplyServerMsg({ t: 'agents', agents: [
       summary({ id: 's1' }),
       summary({ id: 's2' }),
       summary({ id: 'fed~host~s1', hostId: 'host' }),

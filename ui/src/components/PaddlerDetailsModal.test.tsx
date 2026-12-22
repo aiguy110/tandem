@@ -31,7 +31,7 @@ it('opens a remote paddler\'s details from its rail row and focuses its sessions
   const focus = vi.fn();
   const primaryId = 'fed~builder~primary';
   useStore.setState({ hosts: [{ id: LOCAL_HOST_ID, local: true }, { id: owner, name: 'Builder', status: 'connected' }], focus });
-  __testApplyServerMsg({ t: 'agents', sessions: [{
+  __testApplyServerMsg({ t: 'agents', agents: [{
     id: primaryId, name: 'Release work', hostId: owner, status: 'idle',
     pendingApprovals: 0, controlMode: 'transcript', adapter: 'acp', canHandoff: false,
     workspace: { kind: 'worktree', repo: '', repoPath: '', cwd: '', branch: '' },

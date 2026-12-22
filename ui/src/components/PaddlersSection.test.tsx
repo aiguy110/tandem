@@ -96,7 +96,7 @@ it('lists paddlers and available homes, routes actions to their owner, and shows
     hosts: [{ id: LOCAL_HOST_ID, local: true }, { id: owner, name: 'Builder', status: 'connected' }],
     focus,
   });
-  __testApplyServerMsg({ t: 'agents', sessions: [{
+  __testApplyServerMsg({ t: 'agents', agents: [{
     id: primaryId, name: 'Release work', hostId: owner, status: 'idle',
     pendingApprovals: 0, controlMode: 'transcript', adapter: 'acp', canHandoff: false,
     workspace: { kind: 'worktree', repo: '', repoPath: '', cwd: '', branch: '' },

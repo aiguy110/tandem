@@ -92,7 +92,7 @@ describe('WsClient.wake', () => {
     second.open();
     oldClose?.({ code: 1006 });
     oldOpen?.();
-    oldMessage?.({ data: JSON.stringify({ t: 'agents', sessions: [] }) });
+    oldMessage?.({ data: JSON.stringify({ t: 'agents', agents: [] }) });
     expect(handlers.onState).toHaveBeenLastCalledWith('connected');
     expect(handlers.onOpen).toHaveBeenCalledTimes(2);
     expect(handlers.onMessage).not.toHaveBeenCalled();
@@ -332,7 +332,7 @@ describe('WsClient stall hedging', () => {
     first.open();
     for (let i = 0; i < 12; i++) {
       vi.advanceTimersByTime(1000);
-      first.onmessage?.({ data: JSON.stringify({ t: 'agents', sessions: [] }) });
+      first.onmessage?.({ data: JSON.stringify({ t: 'agents', agents: [] }) });
     }
     expect(FakeWebSocket.instances).toHaveLength(1);
     expect(client.send({ t: 'list_agents' })).toBe(true);

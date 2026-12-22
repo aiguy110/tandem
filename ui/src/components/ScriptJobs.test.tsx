@@ -34,7 +34,7 @@ function setup() {
   const closeAgent = vi.fn(async () => ({}));
   const focus = vi.fn();
   useStore.setState({ hosts: [{ id: LOCAL_HOST_ID, local: true }, { id: owner, name: 'Builder', status: 'connected' }], closeAgent, focus });
-  __testApplyServerMsg({ t: 'agents', sessions: [{
+  __testApplyServerMsg({ t: 'agents', agents: [{
     id: wakeSessionId, name: 'Ad triage', hostId: owner, status: 'idle',
     pendingApprovals: 0, controlMode: 'transcript', adapter: 'acp', canHandoff: false,
     workspace: { kind: 'worktree', repo: '', repoPath: '', cwd: '', branch: '' },
