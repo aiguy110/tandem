@@ -4,6 +4,7 @@ import type { ArtifactRevisionInfo } from '../wire';
 import {
   ARTIFACT_PREVIEW_SANDBOX,
   ARTIFACT_SANDBOX,
+  artifactDocument,
   closeArtifact,
   downloadArtifact,
   formatBytes,
@@ -276,7 +277,7 @@ export function ArtifactPageSurface({ title, filename, content, meta, header, fr
         )}
       </header>
       <div className="artifact-page-body">
-        {content.state === 'ready' && (frame ?? <iframe title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={content.html} />)}
+        {content.state === 'ready' && (frame ?? <iframe title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={artifactDocument(content.html)} />)}
         {content.state === 'loading' && <div className="artifact-page-status">Loading…</div>}
         {content.state === 'error' && <div className="artifact-page-status error">{content.message}</div>}
       </div>

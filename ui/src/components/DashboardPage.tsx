@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ARTIFACT_SANDBOX, openDashboardSessionRoute, parseDashboardRoute, useArtifactContent } from '../artifacts';
+import { ARTIFACT_SANDBOX, artifactDocument, openDashboardSessionRoute, parseDashboardRoute, useArtifactContent } from '../artifacts';
 import { LOCAL_HOST_ID, useStore } from '../store';
 import type { ArtifactRevisionInfo, DashboardCollectionRead, DashboardCollectionWrite, DashboardSpawnPhase } from '../wire';
 import { ArtifactPageSurface } from './ArtifactView';
@@ -94,11 +94,8 @@ function DashboardRevision({ slug, revision, version, offer, active }: {
 }
 
 function dashboardDocument(html: string, token: string): string {
-  // Keep an initial doctype first, including any leading whitespace/comments,
-  // so injecting the bootstrap doesn't switch a standards-mode page to quirks.
-  const offset = /^(?:[\t\n\f\r \uFEFF]|<!--[\s\S]*?-->)*<!doctype\b[^>]*>/i.exec(html)?.[0].length ?? 0;
   const bootstrap = `<script>{const token=${JSON.stringify(token)};Object.defineProperty(window,'tandemDashboardToken',{value:token});addEventListener('pagehide',()=>parent.postMessage({tandem:'${PROTOCOL}',token,type:'unloaded'},'*'),{once:true});}</script>`;
-  return html.slice(0, offset) + bootstrap + html.slice(offset);
+  return artifactDocument(html, bootstrap);
 }
 
 function validString(value: unknown): value is string {

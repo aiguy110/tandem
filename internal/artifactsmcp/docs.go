@@ -56,7 +56,9 @@ across sessions. Only its owning paddler can revise a paddler-owned artifact.
   the page cannot read Tandem's cookies, storage, or DOM, and same-origin
   APIs (localStorage, sessionStorage, IndexedDB, cookies) fail or are
   unavailable. Keep state in memory.
-- Forms, modals (alert/confirm), and links that open new tabs work. Links
+- Forms, modals (alert/confirm), and links that open new tabs work. In-page
+  #anchor links scroll, unless the document has its own <base href> or uses
+  protocol-relative (//host/...) URLs; write https:// instead. Other links
   without target="_blank" navigate the iframe itself; prefer target="_blank"
   for external links.
 - There is no access to the agent's filesystem: relative URLs (./style.css,

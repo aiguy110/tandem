@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../store';
 import type { SessionView } from '../store';
-import { artifactHash, parseArtifactRoute, type ArtifactEvent } from '../artifacts';
+import { artifactDocument, artifactHash, parseArtifactRoute, type ArtifactEvent } from '../artifacts';
 import { ArtifactCard, ArtifactPage } from './ArtifactView';
 
 const initialState = useStore.getState();
@@ -29,6 +29,21 @@ describe('artifact routes', () => {
     expect(parseArtifactRoute('#/artifact/only')).toBeNull();
     expect(parseArtifactRoute(artifactHash('s', 'art-1', 'f00d'))).toEqual({ sessionId: 's', artifactId: 'art-1', revision: 'f00d' });
     expect(parseArtifactRoute('#/artifact/s/a/')).toBeNull();
+  });
+});
+
+describe('artifactDocument', () => {
+  const base = '<base href="about:srcdoc">';
+  it('keeps #anchor links in the document without disturbing the doctype', () => {
+    expect(artifactDocument('<a href="#x">go</a>')).toBe(`${base}<a href="#x">go</a>`);
+    expect(artifactDocument('<!-- c -->\n<!DOCTYPE html><html>')).toBe(`<!-- c -->\n<!DOCTYPE html>${base}<html>`);
+    expect(artifactDocument('<base target="_blank"><p>', '<i>')).toBe(`<i>${base}<base target="_blank"><p>`);
+  });
+
+  it('leaves documents that need another base alone', () => {
+    for (const html of ['<base target="_top" href="https://example.com/">', '<script src="//cdn.example.com/x.js"></script>', '<style>a{background:url(//cdn.example.com/x.png)}</style>']) {
+      expect(artifactDocument(html)).toBe(html);
+    }
   });
 });
 
@@ -62,7 +77,7 @@ describe('ArtifactPage', () => {
     expect(screen.getByText('Latency report')).toBeTruthy();
     const frame = await screen.findByTitle('Latency report');
     expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
-    expect(frame.getAttribute('srcdoc')).toBe('<h1>Report</h1>');
+    expect(frame.getAttribute('srcdoc')).toBe(artifactDocument('<h1>Report</h1>'));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Download' }) as HTMLButtonElement).disabled).toBe(false));
   });
 

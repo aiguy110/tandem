@@ -75,6 +75,10 @@ Agents only see artifacts on their own host.
   `allow-same-origin`: scripts run with an opaque origin and cannot reach the
   bearer token in localStorage, cookies, or the app DOM. The preview allows
   only scripts; the full page also allows forms, modals, popups and downloads.
+- The full page and dashboards add `<base href="about:srcdoc">` when rendering
+  (never to the stored or downloaded file), so `#anchor` links scroll instead of
+  navigating the frame to Tandem. Documents with their own `<base href>` or
+  protocol-relative (`//host/…`) URLs are left as authored.
 
 ## Gallery
 
