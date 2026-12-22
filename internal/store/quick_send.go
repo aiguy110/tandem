@@ -85,11 +85,13 @@ ON CONFLICT(target) DO UPDATE SET lastUsedAt = excluded.lastUsedAt`, target, s.n
 	return err
 }
 
-// QuickSendState reports a quick-send item's inbox state ("pending", "done",
-// "failed", "discarded"), or "" when it is unknown here.
+// QuickSendState reports a quick-send item's inbox state ("pending",
+// "claimed" while an attempt presents it to a session, "done", "failed",
+// "discarded"), or "" when it is unknown here.
 func (s *Store) QuickSendState(id string) (string, error) {
 	var state string
-	err := s.db.QueryRow(`SELECT state FROM orchestration_paddler_inbox WHERE kind = ? AND eventId = ?`, QuickSendKind, id).Scan(&state)
+	err := s.db.QueryRow(`SELECT CASE WHEN state = 'pending' AND claimed = 1 THEN 'claimed' ELSE state END
+FROM orchestration_paddler_inbox WHERE kind = ? AND eventId = ?`, QuickSendKind, id).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

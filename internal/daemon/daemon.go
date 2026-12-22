@@ -612,6 +612,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			return false, fmt.Errorf("unknown paddler inbox item kind %q", item.Kind)
 		},
 		OnChange: schedulePaddlerBroadcast,
+		OnClaimed: func(item store.PaddlerInboxItem) {
+			if item.Kind != store.QuickSendKind {
+				return
+			}
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastQuickSendStatus(item.ID, item.Slug, "claimed")
+			}
+		},
 		OnSettled: func(item store.PaddlerInboxItem, outcome string) {
 			if item.Kind != store.QuickSendKind {
 				return

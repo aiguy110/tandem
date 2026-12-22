@@ -41,5 +41,5 @@ it('expands @current-session to the session focused at send time', () => {
 });
 
 it('maps inbox states to send status', () => {
-  expect(['pending', 'done', 'failed', 'discarded', 'retry', 'paused'].map(quickSendStatus)).toEqual(['queued', 'delivered', 'failed', 'failed', 'queued', 'queued']);
+  expect(['pending', 'claimed', 'done', 'failed', 'discarded', 'retry', 'paused'].map(quickSendStatus)).toEqual(['queued', 'pending', 'delivered', 'failed', 'failed', 'queued', 'queued']);
 });

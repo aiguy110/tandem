@@ -26,7 +26,8 @@ export interface QuickSendPrefs {
   recent: Record<string, number>;
 }
 
-export type QuickSendStatus = 'sending' | 'queued' | 'delivered' | 'failed';
+// queued: waiting in the inbox; pending: a session is handling it.
+export type QuickSendStatus = 'sending' | 'queued' | 'pending' | 'delivered' | 'failed';
 
 export interface QuickSendRecord {
   id: string;
@@ -90,6 +91,8 @@ export function expandCurrentSession(text: string, ref: string | null): string {
 // What a daemon inbox state or settle outcome means for a sent message.
 export function quickSendStatus(state: string | undefined): QuickSendStatus {
   switch (state) {
+    case 'claimed':
+      return 'pending';
     case 'done':
       return 'delivered';
     case 'failed':

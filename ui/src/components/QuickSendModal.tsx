@@ -49,7 +49,7 @@ function usePreviews(files: File[]): Map<File, string> {
   return previews;
 }
 
-const STATUS_CHIP: Record<QuickSendStatus, string> = { sending: 'pending', queued: 'running', delivered: 'done', failed: 'error' };
+const STATUS_CHIP: Record<QuickSendStatus, string> = { sending: 'pending', queued: 'pending', pending: 'running', delivered: 'done', failed: 'error' };
 // Recent sends listed before “Show more”.
 const RECENT_SENDS_SHOWN = 3;
 

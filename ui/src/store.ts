@@ -1687,7 +1687,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         return;
       }
       case 'quick_send_status': {
-        // retry and paused leave the message queued.
+        // claimed means a session is handling it; retry and paused leave it queued.
         const status = quickSendStatus(msg.outcome);
         set((st) => {
           if (!st.quickSends.some((record) => record.id === msg.id)) return st;

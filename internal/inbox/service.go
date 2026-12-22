@@ -36,6 +36,9 @@ type Options struct {
 	Store    *store.Store
 	Consume  func(context.Context, store.PaddlerInboxItem) (retry bool, err error)
 	OnChange func()
+	// OnClaimed, when set, receives each item as an attempt claims it, before
+	// it is presented to a session.
+	OnClaimed func(item store.PaddlerInboxItem)
 	// OnSettled, when set, receives each attempt's recorded outcome: done,
 	// failed, retry, paused or discarded.
 	OnSettled func(item store.PaddlerInboxItem, outcome string)
@@ -157,6 +160,9 @@ func (s *Service) consume(ctx context.Context, claim *store.PaddlerInboxClaim) {
 	item := claim.Item
 	log := slog.With("event_id", item.ID, "kind", item.Kind, "paddler", item.Slug, "attempt", item.Attempts)
 	log.Info("paddler inbox item claimed", "outcome", "claimed")
+	if s.opts.OnClaimed != nil {
+		s.opts.OnClaimed(item)
+	}
 	s.changed()
 	retry, deliveryErr := s.opts.Consume(ctx, item)
 	if ctx.Err() != nil {
