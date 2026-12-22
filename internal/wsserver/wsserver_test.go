@@ -384,6 +384,43 @@ func TestLightSnapshotKeepsRequestsLatestStateAndTail(t *testing.T) {
 	}
 }
 
+func TestStateSnapshotKeepsOnlyRequestsAndLatestState(t *testing.T) {
+	_, backend, _, _, url := setupWS(t, 64)
+	log := backend.Get("a").Log
+	appendEvent := func(kind string, fields map[string]any) {
+		fields["kind"] = kind
+		payload, _ := json.Marshal(fields)
+		if _, err := log.Append(eventlog.Event{Kind: kind, Payload: payload}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendEvent("secret_request", map[string]any{"requestId": "s1", "service": "x"})
+	appendEvent("session_config", map[string]any{"configOptions": []any{}})
+	appendEvent("available_commands", map[string]any{"commands": []any{}})
+	appendEvent("usage", map[string]any{"used": 1, "size": 10})
+	for i := range 5 {
+		appendEvent("tool_call", map[string]any{"toolCallId": fmt.Sprint(i), "title": "t"})
+	}
+	appendEvent("usage", map[string]any{"used": 2, "size": 10})
+	appendEvent("message_chunk", map[string]any{"text": "latest"})
+	c := dial(t, url)
+	// transcriptTail is the fallback for older hosts; stateSnapshot overrides it.
+	send(t, c, map[string]any{"t": "subscribe", "sessionId": "a", "transcriptTail": 30, "stateSnapshot": true})
+	msg := recv(t, c)
+	if msg["t"] != "snapshot" || msg["partial"] != true {
+		t.Fatalf("state snapshot=%v partial=%v", msg["t"], msg["partial"])
+	}
+	var kept []string
+	for _, entry := range msg["transcript"].([]any) {
+		event := entry.(map[string]any)["event"].(map[string]any)
+		kept = append(kept, fmt.Sprint(event["kind"], event["used"]))
+	}
+	want := []string{"secret_request<nil>", "usage2"}
+	if strings.Join(kept, ",") != strings.Join(want, ",") {
+		t.Fatalf("kept %v want %v", kept, want)
+	}
+}
+
 type inertBrowserDriver struct{}
 
 func (inertBrowserDriver) Kind() string { return "test" }

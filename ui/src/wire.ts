@@ -1181,7 +1181,7 @@ export interface QuickSendAttachment {
 export type ClientMsg =
   | { t: 'ping'; corrId: string }
   | { t: 'client_diag'; diag: ClientDiag }
-  | { t: 'subscribe'; sessionId: string; channels?: Channel[]; sinceSeq?: number; corrId?: string; pagedReplay?: boolean; browserId?: string; surface?: BrowserSurface; transcriptTail?: number }
+  | { t: 'subscribe'; sessionId: string; channels?: Channel[]; sinceSeq?: number; corrId?: string; pagedReplay?: boolean; browserId?: string; surface?: BrowserSurface; transcriptTail?: number; stateSnapshot?: boolean }
   | { t: 'unsubscribe'; sessionId: string; channels?: Channel[]; corrId?: string }
   | { t: 'prompt'; requestId?: string; sessionId: string; text?: string; blocks?: PromptBlock[]; corrId?: string }
   | { t: 'steer'; requestId?: string; sessionId: string; text?: string; blocks?: PromptBlock[]; includeQueue?: boolean; corrId?: string }
@@ -1381,7 +1381,7 @@ export type ServerMsg =
   | { t: 'agent_closed'; sessionId: string }
   // A remote host reconnected and dropped these subscriptions; subscribe again.
   | { t: 'resubscribe'; hostId: string; sessionIds: string[] }
-  | { t: 'agents'; corrId?: string; sessions: SessionSummary[]; agentId?: string }
+  | { t: 'agents'; corrId?: string; agents: SessionSummary[]; agentId?: string }
   | { t: 'agent_catalog'; corrId?: string; catalog: AgentCatalog; hostId?: string }
   | { t: 'hosts'; corrId?: string; hosts: FederationHost[] }
   | { t: 'host_metrics'; corrId?: string; hostId?: string; metrics: HostMetric[]; error?: string }

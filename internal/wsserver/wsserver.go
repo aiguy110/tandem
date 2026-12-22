@@ -264,8 +264,11 @@ type Handler struct {
 	// agentsMu orders session-list snapshots: each is computed and queued
 	// under it, so a list computed earlier can never reach a browser after a
 	// newer one (which briefly dropped just-created sessions from the rail).
-	agentsMu        sync.Mutex
-	dashboardSpawns sync.Map // paddler slug → first successful dashboard creation observed
+	agentsMu sync.Mutex
+	// agentsRefreshPending coalesces the session-list refreshes that live
+	// status events request (scheduleAgentsBroadcast).
+	agentsRefreshPending atomic.Bool
+	dashboardSpawns      sync.Map // paddler slug → first successful dashboard creation observed
 }
 
 func (h *Handler) federationHosts() []federation.Host {
@@ -320,7 +323,9 @@ func New(opts Options) *Handler {
 	if opts.WriteQueue <= 0 {
 		opts.WriteQueue = 8192
 	}
-	h := &Handler{opts: opts, upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }, EnableCompression: false}, connections: map[*connection]struct{}{}, remoteNotifications: map[string][]notifications.Notification{}}
+	// permessage-deflate: transcripts and session lists are JSON that
+	// compresses several-fold, which matters on slow links (a tailnet relay).
+	h := &Handler{opts: opts, upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }, EnableCompression: true}, connections: map[*connection]struct{}{}, remoteNotifications: map[string][]notifications.Notification{}}
 	if opts.Notifications != nil {
 		h.unsubscribe = opts.Notifications.Subscribe(h.broadcastSystemNotifications)
 	}
@@ -541,6 +546,7 @@ type clientMessage struct {
 	SinceSeq        int64                      `json:"sinceSeq"`
 	PagedReplay     bool                       `json:"pagedReplay,omitempty"`
 	TranscriptTail  int                        `json:"transcriptTail,omitempty"` // > 0: light snapshot (lightTranscript)
+	StateSnapshot   bool                       `json:"stateSnapshot,omitempty"`  // state-only snapshot (stateTranscript); overrides transcriptTail
 	CorrID          json.RawMessage            `json:"corrId"`
 	Text            string                     `json:"text"`
 	Blocks          []agentadapter.PromptBlock `json:"blocks"`
@@ -1785,7 +1791,7 @@ func (c *connection) handle(m clientMessage) {
 			started := time.Now()
 			c.server.agentsMu.Lock()
 			sessions := c.server.sessionSummaries()
-			c.send(withCorr(map[string]any{"t": "agents", "sessions": sessions, "agents": sessions}, m.CorrID))
+			c.send(withCorr(map[string]any{"t": "agents", "agents": sessions}, m.CorrID))
 			c.server.agentsMu.Unlock()
 			slog.Info("websocket session listing completed", "connection_id", c.id, "sessions", len(sessions), "elapsed_ms", time.Since(started).Milliseconds())
 		}()
@@ -3528,8 +3534,26 @@ func (h *Handler) broadcastAgents() {
 	}
 	h.mu.Unlock()
 	for _, c := range connections {
-		c.send(map[string]any{"t": "agents", "sessions": sessions, "agents": sessions})
+		c.send(map[string]any{"t": "agents", "agents": sessions})
 	}
+}
+
+// agentsRefreshDelay batches status-driven session-list refreshes. Every
+// connection subscribed to a session sees each status event, and a turn
+// emits several in quick succession; each refresh sends the whole list to
+// every browser.
+const agentsRefreshDelay = 250 * time.Millisecond
+
+// scheduleAgentsBroadcast sends one session-list refresh after
+// agentsRefreshDelay, however many requests arrive meanwhile.
+func (h *Handler) scheduleAgentsBroadcast() {
+	if !h.agentsRefreshPending.CompareAndSwap(false, true) {
+		return
+	}
+	time.AfterFunc(agentsRefreshDelay, func() {
+		h.agentsRefreshPending.Store(false)
+		h.broadcastAgents()
+	})
 }
 
 var allChannels = []string{"transcript", "pty", "terminals", "browser", "status"}
@@ -3677,7 +3701,7 @@ func (c *connection) subscribe(m clientMessage) {
 		// refresh every client's agent list rather than waiting for the next
 		// spawn/resume/terminal action to happen to recompute it.
 		if le.Event.Kind == "status" {
-			go c.server.broadcastAgents()
+			c.server.scheduleAgentsBroadcast()
 		}
 	})
 	c.mu.Lock()
@@ -3713,7 +3737,11 @@ func (c *connection) subscribe(m clientMessage) {
 			}
 		}
 		partial := false
-		if m.TranscriptTail > 0 {
+		if m.StateSnapshot {
+			before := len(wanted)
+			wanted, partial = stateTranscript(wanted)
+			slog.Debug("websocket state snapshot", "connection_id", c.id, "session_id", sess.ID, "events", before, "kept", len(wanted), "partial", partial)
+		} else if m.TranscriptTail > 0 {
 			before := len(wanted)
 			wanted, partial = lightTranscript(wanted, m.TranscriptTail)
 			slog.Debug("websocket light snapshot", "connection_id", c.id, "session_id", sess.ID, "tail", m.TranscriptTail, "events", before, "kept", len(wanted), "partial", partial)
@@ -3862,6 +3890,42 @@ func lightTranscript(events []eventlog.LoggedEvent, tail int) ([]eventlog.Logged
 		seen[kind] = true
 	}
 	out := make([]eventlog.LoggedEvent, 0, tail+len(seen))
+	for i, le := range events {
+		if keep[i] {
+			out = append(out, le)
+		}
+	}
+	return out, len(out) < len(events)
+}
+
+// stateKinds are the events a client folds into a session's rail and
+// notification state (as opposed to transcript content).
+// session_config and available_commands are deliberately absent: they run to
+// tens of KB per session and only the open session's composer uses them.
+var stateKinds = map[string]bool{
+	"status": true, "usage": true, "control_state": true,
+	"prompt_capabilities": true, "aside_capabilities": true, "steering_capabilities": true,
+	"audio_preference": true, "audio_state": true,
+	"browser_instances": true, "browser_instance_grants": true,
+}
+
+// stateTranscript trims a snapshot for a session the client is not viewing to
+// what its rail and notifications need: every request event and the latest
+// event of each state kind. A client loads the full transcript when the
+// session is opened. partial reports whether anything was dropped.
+func stateTranscript(events []eventlog.LoggedEvent) ([]eventlog.LoggedEvent, bool) {
+	keep := make([]bool, len(events))
+	seen := make(map[string]bool)
+	kept := 0
+	for i := len(events) - 1; i >= 0; i-- {
+		kind := events[i].Event.Kind
+		if lightRequestKinds[kind] || (stateKinds[kind] && !seen[kind]) {
+			keep[i] = true
+			kept++
+		}
+		seen[kind] = true
+	}
+	out := make([]eventlog.LoggedEvent, 0, kept)
 	for i, le := range events {
 		if keep[i] {
 			out = append(out, le)

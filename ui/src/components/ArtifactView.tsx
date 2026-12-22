@@ -162,6 +162,12 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
     return known?.artifact;
   }, [events, route.artifactId, route.revision, known]);
   const [revisions, setRevisions] = useState<ArtifactRevisionInfo[] | null>(null);
+  // A session not being viewed holds only state events, not its artifacts.
+  const loadHistory = useStore((s) => s.loadHistory);
+  const partial = useStore((s) => !!s.sessions[route.sessionId]?.historyPartial);
+  useEffect(() => {
+    if (partial) loadHistory(route.sessionId);
+  }, [loadHistory, partial, route.sessionId]);
 
   useEffect(() => {
     let live = true;

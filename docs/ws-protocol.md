@@ -67,9 +67,21 @@ A subscribe carrying `transcriptTail: N` (N > 0) asks for a light snapshot when
 the reply is a snapshot: every request event (permission, takeover, secret,
 browser-instance request/resolution), the latest event of each other kind, and
 the newest N events. If anything was dropped the snapshot carries
-`partial: true`. The UI subscribes background sessions this way and replaces a
-partial transcript with a full `sinceSeq: 0` subscribe when the session is
-focused. Incremental (`sinceSeq` delta) replay is unaffected.
+`partial: true`.
+
+A subscribe carrying `stateSnapshot: true` asks for a state-only snapshot
+instead: every request event and the latest event of each state kind (status,
+usage, control mode, prompt/aside/steering capabilities, audio, browser
+instances and grants), with no transcript content and no `session_config` or
+`available_commands`. It overrides `transcriptTail`, which a client sends
+alongside as the fallback for hosts that predate `stateSnapshot`. The UI
+subscribes background sessions this way and replaces a partial transcript
+with a full `sinceSeq: 0` subscribe when the session is focused (or a view
+such as the hand-off preview needs it). Incremental (`sinceSeq` delta) replay
+is unaffected, and live events flow on every subscription.
+
+The daemon negotiates permessage-deflate (`EnableCompression`); browsers
+offer it by default.
 
 Subscription recovery and ordered browser input/control run separately from
 the connection reader. Adjacent uncorrelated mouse movements may coalesce;
@@ -621,7 +633,7 @@ remain accepted.
 
 ```ts
 { t: 'list_agents'; corrId?: string }                   // → Browser
-{ t: 'agents'; corrId?: string; sessions: SessionSummary[] } // → Daemon
+{ t: 'agents'; corrId?: string; agents: SessionSummary[] } // → Daemon
 
 interface SessionSummary {
   id: string; name: string;
@@ -815,7 +827,7 @@ type ServerMsg =
   // A remote host's tunnel reconnected and its subscriptions were dropped;
   // the client re-sends `subscribe` (from its lastSeq) for each listed session.
   | { t: 'resubscribe'; hostId: string; sessionIds: string[] }
-  | { t: 'agents';   sessions: SessionSummary[] }                         // Phase 4: reply to list_agents
+  | { t: 'agents';   agents: SessionSummary[] }                           // Phase 4: reply to list_agents
   | { t: 'agent_catalog'; catalog: AgentCatalog }                       // reply to list_agent_catalog
   | { t: 'attention_feed'; items: AttentionItem[] }  // complete open snapshot, also pushed on change
   | { t: 'system_notifications'; notifications: SystemNotification[] }  // legacy operational notifications

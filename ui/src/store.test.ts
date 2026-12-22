@@ -977,7 +977,7 @@ describe('light background subscriptions', () => {
     const subscribes = () => sendSpy.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === 'subscribe');
     expect(subscribes()).toEqual([
       expect.not.objectContaining({ sessionId: 'a', transcriptTail: expect.anything() }),
-      expect.objectContaining({ sessionId: 'b', transcriptTail: 30 }),
+      expect.objectContaining({ sessionId: 'b', transcriptTail: 30, stateSnapshot: true }),
     ]);
 
     __testApplyServerMsg(snapshot('b', true));
@@ -988,6 +988,7 @@ describe('light background subscriptions', () => {
     useStore.getState().focus('b');
     expect(subscribes()).toEqual([expect.objectContaining({ sessionId: 'b', sinceSeq: 0 })]);
     expect(subscribes()[0]).not.toHaveProperty('transcriptTail');
+    expect(subscribes()[0]).not.toHaveProperty('stateSnapshot');
     // A second focus while the full snapshot is in flight does not re-request it.
     useStore.getState().focus('a');
     useStore.getState().focus('b');
@@ -996,6 +997,21 @@ describe('light background subscriptions', () => {
     __testApplyServerMsg(snapshot('b', false));
     expect(useStore.getState().sessions.b.historyPartial).toBe(false);
     expect(useStore.getState().sessions.b.historyLoaded).toBe(true);
+    sendSpy.mockRestore();
+  });
+
+  it('loads a background session in full on request without focusing it', () => {
+    const sendSpy = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+    useStore.setState({ focusedId: 'a' });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ id: 'a' }), summary({ id: 'b' })] });
+    __testApplyServerMsg(snapshot('b', true));
+    sendSpy.mockClear();
+
+    useStore.getState().loadHistory('b');
+    const subscribes = sendSpy.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === 'subscribe');
+    expect(subscribes).toEqual([expect.objectContaining({ sessionId: 'b', sinceSeq: 0 })]);
+    expect(subscribes[0]).not.toHaveProperty('stateSnapshot');
+    expect(useStore.getState().focusedId).toBe('a');
     sendSpy.mockRestore();
   });
 });

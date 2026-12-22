@@ -280,8 +280,8 @@ export interface SessionView {
   // False until the first transcript snapshot for this session arrives, so the
   // transcript can show a loading state instead of claiming it is empty.
   historyLoaded: boolean;
-  // The last snapshot was light (request/state events plus a recent tail, sent
-  // for sessions not being viewed); opening the session loads the full one.
+  // The last snapshot was light (request and state events only, sent for
+  // sessions not being viewed); opening the session loads the full one.
   historyPartial: boolean;
   // Browser subsystem (Phase 5): whether a browser exists for this agent and who
   // holds the wheel, plus any pending session-initiated takeover requests.
@@ -561,6 +561,8 @@ export interface StoreState {
   boot: () => void;
   submitToken: (t: string) => void;
   focus: (id: string, completedTurnSeq?: number) => void;
+  // Loads the full transcript of a session that is not focused (focusing loads it already).
+  loadHistory: (id: string) => void;
   reorderAgent: (id: string, targetId: string, after: boolean) => void;
   markAgentUnread: (id: string) => void;
   setPane: (p: PaneId) => void;
@@ -1289,9 +1291,10 @@ const MOBILE_BREAKPOINT = '(max-width: 860px)';
 const isNarrowViewport = (): boolean =>
   typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(MOBILE_BREAKPOINT).matches;
 
-// Background sessions subscribe with a light snapshot of this many recent
-// transcript events, so a page load on a slow link (e.g. a phone on a
-// tailnet) does not download every session's full history.
+// Background sessions subscribe with a state-only snapshot (stateSnapshot), so
+// a page load on a slow link (e.g. a phone on a tailnet) downloads only the
+// viewed session's transcript. Hosts predating stateSnapshot fall back to a
+// light snapshot of this many recent transcript events.
 const LIGHT_TRANSCRIPT_TAIL = 30;
 
 export const useStore = create<StoreState>((set, get, api) => {
@@ -1334,7 +1337,7 @@ export const useStore = create<StoreState>((set, get, api) => {
   const fullHistoryRequested = new Set<string>();
   function subscribeAgent(id: string, replayPty = false): void {
     const view = get().sessions[id];
-    const full = id === get().focusedId;
+    const full = id === get().focusedId || fullHistoryRequested.has(id);
     // Terminal output was deliberately skipped while this agent was in the
     // background. Request its full channel history only on the first visit to
     // a terminal surface; normal re-subscriptions continue incrementally. A
@@ -1345,7 +1348,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       t: 'subscribe', sessionId: id, channels: channelsFor(id), sinceSeq, pagedReplay: true,
       ...(browserId && browserId !== DEFAULT_BROWSER_ID ? { browserId } : {}),
       ...(view?.browserSurface ? { surface: view.browserSurface } : {}),
-      ...(full ? {} : { transcriptTail: LIGHT_TRANSCRIPT_TAIL }),
+      ...(full ? {} : { transcriptTail: LIGHT_TRANSCRIPT_TAIL, stateSnapshot: true }),
     });
   }
   function ensureFullHistory(id: string): void {
@@ -1372,17 +1375,17 @@ export const useStore = create<StoreState>((set, get, api) => {
   const apply = (msg: ServerMsg): void => {
     switch (msg.t) {
 		case 'agents': {
-        const newlyDiscovered = msg.sessions.filter((s) => !get().sessions[s.id]).map((s) => s.id);
+        const newlyDiscovered = msg.agents.filter((s) => !get().sessions[s.id]).map((s) => s.id);
         set((st) => {
           const sessions = { ...st.sessions };
           // The daemon owns rail order: adopt the reported order, then append
           // any retained local session it did not report (the cleanup below
           // drops the ones with no history).
-          const live = new Set(msg.sessions.map((a) => a.id));
-          const order = [...new Set(msg.sessions.map((a) => a.id))];
+          const live = new Set(msg.agents.map((a) => a.id));
+          const order = [...new Set(msg.agents.map((a) => a.id))];
           for (const id of st.order) if (!live.has(id) && sessions[id]) order.push(id);
           applyPendingReorders(order);
-          for (const s of msg.sessions) {
+          for (const s of msg.agents) {
             const prev = sessions[s.id];
             sessions[s.id] = mergeSummary(prev, s);
           }
@@ -2476,6 +2479,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       }
     },
     submitToken: (t) => client.setToken(t.trim()),
+    loadHistory: (id) => ensureFullHistory(id),
     // Focusing an agent acknowledges its completed-turn notifications, whether
     // the user came from the left rail or the notifications rail.
     focus: (id, completedTurnSeq) => {
