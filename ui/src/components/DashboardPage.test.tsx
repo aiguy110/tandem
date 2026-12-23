@@ -64,9 +64,11 @@ async function frameFor(number: number) {
 
 it('opens a direct link and authenticates the exact opaque dashboard frame and token', async () => {
   const route = parseDashboardRoute(location.hash)!;
+  expect(route).toEqual({ slug });
   expect(parseDashboardRoute('#/artifact/session/id')).toBeNull();
-  expect(parseDashboardRoute('#/dashboard/releases/old')).toBeNull();
-  render(<><DashboardPage slug={route} /><iframe title="Other artifact" /></>);
+  expect(parseDashboardRoute('#/dashboard/host/releases/old')).toBeNull();
+  expect(parseDashboardRoute('#/dashboard/local/releases')).toBeNull();
+  render(<><DashboardPage slug={route.slug} /><iframe title="Other artifact" /></>);
   expect(requests[0]).toEqual({ t: 'dashboard_read', op: 'view', slug, corrId: expect.any(String) });
   await reply(requests[0], revision(1));
   const { frame, source, doc, token } = await frameFor(1);
@@ -92,6 +94,35 @@ it('opens a direct link and authenticates the exact opaque dashboard frame and t
 
   fireEvent.click(screen.getByRole('button', { name: /Back/ }));
   expect(location.hash).toBe('');
+});
+
+it('routes a remote paddler dashboard to its host and refreshes only on that host\'s changes', async () => {
+  history.replaceState(null, '', '#/dashboard/build%20box/releases');
+  const route = parseDashboardRoute(location.hash)!;
+  expect(route).toEqual({ hostId: 'build box', slug });
+  render(<DashboardPage hostId={route.hostId} slug={route.slug} />);
+  expect(requests[0]).toEqual({ t: 'dashboard_read', op: 'view', slug, hostId: 'build box', corrId: expect.any(String) });
+  await reply(requests[0], revision(1));
+  const { source, token } = await frameFor(1);
+  expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/agents/fed~build%20box~publisher-1/artifacts/pinned/r1', expect.anything());
+  const watch = mockPort();
+  send(source, { tandem: protocol, token, op: 'watch' }, watch.port);
+
+  const read = mockPort();
+  send(source, { tandem: protocol, token, op: 'list' }, read.port);
+  expect(requests[1]).toEqual({ t: 'dashboard_read', corrId: expect.any(String), op: 'list', slug, hostId: 'build box', artifactId: 'pinned', revision: 'r1' });
+  const tick = mockPort();
+  send(source, { tandem: protocol, token, op: 'delete', collection: 'shopping', id: 'milk' }, tick.port);
+  expect(writes).toEqual([{ t: 'dashboard_write', corrId: expect.any(String), op: 'delete', slug, hostId: 'build box', artifactId: 'pinned', revision: 'r1', collection: 'shopping', id: 'milk' }]);
+
+  act(() => __testApplyServerMsg({ t: 'dashboard_changed' }));
+  act(() => __testApplyServerMsg({ t: 'dashboard_changed', hostId: 'other' }));
+  expect(requests).toHaveLength(2);
+  expect(watch.postMessage).not.toHaveBeenCalled();
+  act(() => __testApplyServerMsg({ t: 'dashboard_changed', hostId: 'build box' }));
+  expect(requests[2]).toMatchObject({ op: 'view', hostId: 'build box' });
+  await reply(requests[2], revision(1));
+  expect(watch.postMessage).toHaveBeenCalledWith({ tandem: protocol, type: 'changed' });
 });
 
 it('forwards only allowlisted read arguments under the pinned reader, not a frame-supplied identity', async () => {

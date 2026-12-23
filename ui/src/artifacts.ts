@@ -7,6 +7,7 @@
 // Back returns to the chat.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { LOCAL_HOST_ID } from './store';
 import { storedToken } from './ws/client';
 import type { WireEvent } from './wire';
 
@@ -24,27 +25,41 @@ const ROUTE_PREFIX = '#/artifact/';
 const DASHBOARD_PREFIX = '#/dashboard/';
 const ROUTE_EVENT = 'tandem:artifact-route';
 
-export function parseDashboardRoute(hash: string): string | null {
-  const slug = hash.slice(DASHBOARD_PREFIX.length);
-  if (!hash.startsWith(DASHBOARD_PREFIX) || !slug || slug.includes('/')) return null;
+// A paddler's dashboard: `#/dashboard/<slug>` on this host,
+// `#/dashboard/<hostId>/<slug>` on another one. hostId is undefined locally.
+export interface DashboardRoute {
+  hostId?: string;
+  slug: string;
+}
+
+export function parseDashboardRoute(hash: string): DashboardRoute | null {
+  if (!hash.startsWith(DASHBOARD_PREFIX)) return null;
+  const parts = hash.slice(DASHBOARD_PREFIX.length).split('/');
+  if (parts.length > 2 || parts.some((part) => !part)) return null;
   try {
-    const decoded = decodeURIComponent(slug);
-    return decoded.includes('/') ? null : decoded;
+    const [hostId, slug] = parts.length === 2 ? parts.map(decodeURIComponent) : [undefined, decodeURIComponent(parts[0])];
+    if (slug.includes('/') || hostId?.includes('/') || hostId === LOCAL_HOST_ID) return null;
+    return hostId ? { hostId, slug } : { slug };
   } catch {
     return null;
   }
 }
 
-export function openDashboard(slug: string): void {
-  openArtifactSurface(`${DASHBOARD_PREFIX}${encodeURIComponent(slug)}`);
+export function sameDashboard(route: DashboardRoute | null | undefined, hostId: string | undefined, slug: string): boolean {
+  return !!route && route.slug === slug && (route.hostId ?? LOCAL_HOST_ID) === (hostId ?? LOCAL_HOST_ID);
 }
 
-export function dashboardSessionOrigin(hash: string): { slug: string; sessionId: string } | undefined {
+export function openDashboard(slug: string, hostId?: string): void {
+  const host = hostId && hostId !== LOCAL_HOST_ID ? `${encodeURIComponent(hostId)}/` : '';
+  openArtifactSurface(`${DASHBOARD_PREFIX}${host}${encodeURIComponent(slug)}`);
+}
+
+export function dashboardSessionOrigin(hash: string): (DashboardRoute & { sessionId: string }) | undefined {
   return hash === '' ? history.state?.tandemDashboardSession : undefined;
 }
 
-export function openDashboardSessionRoute(slug: string, sessionId: string): void {
-  history.pushState({ tandemDashboardSession: { slug, sessionId } }, '', location.pathname + location.search);
+export function openDashboardSessionRoute(route: DashboardRoute, sessionId: string): void {
+  history.pushState({ tandemDashboardSession: { ...route, sessionId } }, '', location.pathname + location.search);
   window.dispatchEvent(new Event(ROUTE_EVENT));
 }
 

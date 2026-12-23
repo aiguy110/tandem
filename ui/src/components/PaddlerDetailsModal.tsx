@@ -133,7 +133,7 @@ export function PaddlerDetailsModal() {
         <button type="button" className="btn" onClick={() => open('paddler-files', 'memory')}>Edit memory</button>
         <button type="button" className="btn" onClick={() => open('paddler-history')}>Memory history</button>
         {!remote && <button type="button" className="btn" onClick={() => open('paddler-collections')}>Collections</button>}
-        {!remote && paddler.dashboardArtifactId && <button type="button" className="btn" onClick={() => { close(); openDashboard(paddler.slug); }}>Dashboard</button>}
+        {paddler.dashboardArtifactId && <button type="button" className="btn" onClick={() => { close(); openDashboard(paddler.slug, remote); }}>Dashboard</button>}
         {!remote && <button type="button" className="btn" onClick={() => openOrchestration({ tab: 'schedules', paddler: paddler.slug })}>Schedules, timers & intents</button>}
       </div>
       {error && <div className="paddlers-error">{error}</div>}

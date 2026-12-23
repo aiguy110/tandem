@@ -427,7 +427,7 @@ host relays them. Mutations acknowledge with `{t:'ack', corrId}`. Errors return
 | `intent_cancel` | `id` | Ack |
 | `list_collections` | `slug`, optional `collection`, optional `cursor` | `{t:'collections', corrId, slug, collections: [{name, count, updatedAt}]}`; with `collection`, also `collection`, `docs` (most recently updated first, 50 per page) and `nextCursor` when more follow |
 
-Local dashboards use `dashboard_read {corrId, slug, op}` and receive
+Dashboards use `dashboard_read {corrId, slug, op}` and receive
 `{t:'dashboard_read_result', corrId, result}` or the same envelope with
 `error`. `op:'view'` returns the current pinned artifact's revision metadata.
 `op:'list' | 'get' | 'query'` requires that `artifactId` and `revision`, and
@@ -440,10 +440,15 @@ paddler, distinct from the unrestricted human `list_collections` viewer.
 `op:'delete'` (`id`), each with optional `ifRevision`, changes the pinned
 paddler's own collections and receives `{t:'dashboard_write_result', corrId,
 result}` or `error`. It has the same pin and revision checks as reads, takes
-no `paddler`, and is never queued for replay.
+no `paddler`, and is never queued for replay. `dashboard_read`,
+`dashboard_write` and `dashboard_spawn` with `hostId` are routed to the
+paddler's host, which checks its own pin and requires federation access
+`view`, `operate` and `admin` respectively. A remote `dashboard_spawn` sends no
+`dashboard_spawn_progress`; only its final ack crosses back.
 The paddlers roster includes optional `dashboardArtifactId`. Unsolicited
 `{t:'dashboard_changed'}` invalidates open views after artifact, pin or
-collection changes; it contains no collection identifiers or data.
+collection changes; it contains no collection identifiers or data. Relayed
+from another host it carries that `hostId` and invalidates only its views.
 
 After every change the daemon broadcasts `{t:'orchestration', triggers, timers, intents, schedules}`
 without a `corrId`. The broadcast is coalesced like the paddlers roster. A client
@@ -730,7 +735,7 @@ type ClientMsg =
   | { t: 'spawn_agent'; spec: SpawnSpec }                               // see spawn-and-workspaces.md
   | { t: 'new_repo_session_targets'; hostId?: string }                         // → { t:'new_repo_session_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@new-repo-session:` reference may name (agent-messaging.md)
   | { t: 'spawn_new_repo_session'; repo: string; profile?: string; name?: string } // spawn for an `@new-repo-session:` reference by slug → { t:'new_repo_session_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
-  | { t: 'dashboard_spawn'; slug: string; artifactId: string; revision: string; text: string; name?: string } // local only, after native confirmation, current pin/revision only; never replay
+  | { t: 'dashboard_spawn'; slug: string; artifactId: string; revision: string; text: string; name?: string; hostId?: string } // after native confirmation, current pin/revision only; never replay
   // Same corrId for dashboard_spawn_progress phases creating_session, submitting_prompt, prompt_queued (elapsedMs of the preceding phase; zero for creating_session).
   // launch: cold until the first successful dashboard session creation for this paddler in this daemon, warm thereafter (not a harness cache probe).
   // Final ack supplies sessionId and ref, or error. state: 'dashboard_spawn_uncertain' means rollback was not confirmed.

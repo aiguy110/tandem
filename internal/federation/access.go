@@ -178,6 +178,9 @@ var commandLevels = map[string]Level{
 	"paddler_history":           LevelView,
 	"paddler_details":           LevelView,
 	"quick_send_states":         LevelView,
+	// A pinned dashboard reads as its paddler, own private collections
+	// included: no more than its transcripts and memory already show.
+	"dashboard_read": LevelView,
 
 	"agent_directory":       LevelMessage,
 	"agent_message_deliver": LevelMessage,
@@ -260,6 +263,10 @@ var commandLevels = map[string]Level{
 	"paddler_inbox_dismiss": LevelOperate,
 	// Revoking a file grant only narrows what the paddler may touch.
 	"paddler_file_grant_revoke": LevelOperate,
+	// A pinned dashboard changing its own paddler's collection documents.
+	"dashboard_write": LevelOperate,
+	// Starting a new session, like spawn_new_paddler_session.
+	"dashboard_spawn": LevelAdmin,
 
 	// Inference (docs/inference.md) needs no level: each shared model's own
 	// shareWith list decides who may use it, so lending a GPU does not also

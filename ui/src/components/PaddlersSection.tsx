@@ -266,12 +266,12 @@ function PaddlerRow({ hostId, paddler, color, dragging, dropSide: side, onDragSt
         {!!paddler.inboxPending && <span className="paddler-badge" title="Inbox messages not yet processed">{paddler.inboxPending} queued</span>}
         {!!paddler.inboxFailed && <span className="paddler-badge paddler-over" title="Inbox messages that could not be processed">{paddler.inboxFailed} failed</span>}
       </button>
-      {!remote && paddler.dashboardArtifactId && <button
+      {paddler.dashboardArtifactId && <button
         type="button"
         className="paddlers-icon paddler-dashboard-btn"
         title={`Open ${paddler.name}'s dashboard`}
         aria-label={`Open ${paddler.name}'s dashboard`}
-        onClick={() => openDashboard(paddler.slug)}
+        onClick={() => openDashboard(paddler.slug, remote)}
       >
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <path d="M2 2h5v7H2zM9 2h5v4H9zM9 8h5v6H9zM2 11h5v3H2z" />
@@ -338,15 +338,15 @@ function PaddlerRow({ hostId, paddler, color, dragging, dropSide: side, onDragSt
       <button type="button" role="menuitem" onClick={() => openModal('paddler-files', 'memory')}>Edit memory</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-history')}>Memory history</button>
       {!remote && <button type="button" role="menuitem" onClick={() => openModal('paddler-collections')}>Collections…</button>}
-      {!remote && (paddler.dashboardArtifactId
-        ? <button type="button" role="menuitem" onClick={() => { setMenu(null); openDashboard(paddler.slug); }}>Dashboard</button>
+      {paddler.dashboardArtifactId
+        ? <button type="button" role="menuitem" onClick={() => { setMenu(null); openDashboard(paddler.slug, remote); }}>Dashboard</button>
         : <button
           type="button"
           role="menuitem"
           className="paddler-menu-muted"
           title={`${paddler.name} has not pinned a dashboard. Ask it to propose one.`}
           onClick={() => { setMenu(null); setError(''); setDashboardRequest(DASHBOARD_REQUEST); }}
-        >Dashboard (none pinned)…</button>)}
+        >Dashboard (none pinned)…</button>}
       {!remote && <button type="button" role="menuitem" onClick={() => { setMenu(null); openOrchestration({ tab: 'schedules', paddler: paddler.slug }); }}>Schedules, timers & intents…</button>}
       <button type="button" role="menuitem" className="danger" onClick={() => choose('reset_memory')}>Reset memory…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('archive')}>Archive…</button>

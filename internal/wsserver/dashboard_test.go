@@ -19,8 +19,27 @@ import (
 // pinnedDashboards accepts only artifact "pinned" at revision "r1" of paddler "board".
 type pinnedDashboards struct{}
 
-func (pinnedDashboards) ReadDashboard(context.Context, orchestration.DashboardRead) (any, error) {
-	return nil, errors.New("unused")
+func (pinnedDashboards) ReadDashboard(_ context.Context, req orchestration.DashboardRead) (any, error) {
+	return map[string]any{"slug": req.Slug, "op": req.Op}, nil
+}
+
+// A read another host relays (its federation bridge sets federationOrigin
+// after this host's access policy admitted it) is served like a local one.
+func TestDashboardReadServesRelayedRequest(t *testing.T) {
+	_, _, _, _, url := setupWSOptions(t, 0, nil, func(o *Options) { o.Dashboards = pinnedDashboards{} })
+	c := dial(t, url)
+	send(t, c, map[string]any{"t": "dashboard_read", "slug": "board", "op": "view", "federationOrigin": "hostB", "corrId": "relayed"})
+	for {
+		got := recv(t, c)
+		if got["corrId"] != "relayed" {
+			continue
+		}
+		result, _ := got["result"].(map[string]any)
+		if got["t"] != "dashboard_read_result" || got["error"] != nil || result["slug"] != "board" {
+			t.Fatalf("relayed read reply = %#v", got)
+		}
+		return
+	}
 }
 
 func (pinnedDashboards) WriteDashboard(context.Context, orchestration.DashboardWrite) (any, error) {
@@ -96,7 +115,7 @@ func TestDashboardSpawnStartsPromptedSessionOnlyForCurrentPin(t *testing.T) {
 		t.Fatalf("stale pin reply = %#v", got)
 	}
 	send(t, c, map[string]any{"t": "dashboard_spawn", "slug": "board", "artifactId": "pinned", "revision": "r1", "text": "Work TND-1", "hostId": "remote", "corrId": "remote"})
-	if got := reply("remote"); got["error"] != "dashboards are only available on their own host" {
+	if got := reply("remote"); got["error"] != "remote hosts are unavailable" {
 		t.Fatalf("remote reply = %#v", got)
 	}
 	if count := paddlers.spawned.Load(); count != 0 {

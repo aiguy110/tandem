@@ -20,7 +20,7 @@ afterEach(() => {
   useStore.setState(initialState, true);
 });
 
-it('opens a dashboard only for a local paddler with a pin', () => {
+it('opens a dashboard for a paddler with a pin on its own host', () => {
   const pinned = { ...paddler, dashboardArtifactId: 'artifact-1' };
   __testApplyServerMsg({
     t: 'paddlers',
@@ -35,8 +35,9 @@ it('opens a dashboard only for a local paddler with a pin', () => {
   render(<><PaddlersSection hostId={LOCAL_HOST_ID} /><PaddlersSection hostId={owner} /></>);
 
   fireEvent.click(screen.getByRole('button', { name: 'Actions for Remote Release' }));
-  expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
-  fireEvent.keyDown(window, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Dashboard' }));
+  expect(window.location.hash).toBe(`#/dashboard/${owner}/release-captain`);
+  history.replaceState(null, '', '/');
   fireEvent.click(screen.getByRole('button', { name: 'Actions for No Pin' }));
   expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
   fireEvent.keyDown(window, { key: 'Escape' });
@@ -46,7 +47,8 @@ it('opens a dashboard only for a local paddler with a pin', () => {
   expect(window.location.hash).toBe('#/dashboard/release-captain');
   expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
 
-  expect(screen.queryByRole('button', { name: "Open Remote Release's dashboard" })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: "Open Remote Release's dashboard" }));
+  expect(window.location.hash).toBe(`#/dashboard/${owner}/release-captain`);
   expect(screen.queryByRole('button', { name: "Open No Pin's dashboard" })).toBeNull();
   history.replaceState(null, '', '/');
   fireEvent.click(screen.getByRole('button', { name: "Open Release Captain's dashboard" }));

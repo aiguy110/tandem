@@ -970,7 +970,9 @@ export type DashboardCollectionRead = { paddler?: string } & (
   | { op: 'query'; collection: string; where?: Record<string, unknown>; orderBy?: string; limit?: number; cursor?: string }
 );
 
-export type DashboardRead = { slug: string } & (
+// hostId routes a dashboard request to the paddler's host (omitted locally);
+// that host checks the pin and applies its federation access policy.
+export type DashboardRead = { slug: string; hostId?: string } & (
   | { op: 'view' }
   | ({ artifactId: string; revision: string } & DashboardCollectionRead)
 );
@@ -983,12 +985,13 @@ export type DashboardCollectionWrite = { collection: string; ifRevision?: number
   | { op: 'delete'; id: string }
 );
 
-export type DashboardWrite = { slug: string; artifactId: string; revision: string } & DashboardCollectionWrite;
+export type DashboardWrite = { slug: string; hostId?: string; artifactId: string; revision: string } & DashboardCollectionWrite;
 
 // A user-confirmed request from a pinned dashboard to start a session of its
 // paddler. text is the prompt; name optionally names the session.
 export interface DashboardSpawn {
   slug: string;
+  hostId?: string;
   artifactId: string;
   revision: string;
   text: string;

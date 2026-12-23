@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ARTIFACT_SANDBOX, artifactDocument, openDashboardSessionRoute, parseDashboardRoute, useArtifactContent } from '../artifacts';
-import { LOCAL_HOST_ID, useStore } from '../store';
+import { ARTIFACT_SANDBOX, artifactDocument, openDashboardSessionRoute, parseDashboardRoute, sameDashboard, useArtifactContent } from '../artifacts';
+import { hostLabel } from '../paddlers';
+import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
 import type { ArtifactRevisionInfo, DashboardCollectionRead, DashboardCollectionWrite, DashboardSpawnPhase } from '../wire';
 import { ArtifactPageSurface } from './ArtifactView';
 
@@ -24,9 +25,11 @@ interface SpawnRequest {
   revision: ArtifactRevisionInfo;
 }
 
-export function DashboardPage({ slug, active = true }: { slug: string; active?: boolean }) {
+export function DashboardPage({ hostId: requestedHost, slug, active = true }: { hostId?: string; slug: string; active?: boolean }) {
+  // Undefined for this host, so local requests carry no routing field.
+  const hostId = isLocalHost(requestedHost) ? undefined : requestedHost;
   const conn = useStore((s) => s.conn);
-  const version = useStore((s) => s.dashboardVersion);
+  const version = useStore((s) => s.dashboardVersions[hostId ?? LOCAL_HOST_ID] ?? 0);
   const getDashboard = useStore((s) => s.getPaddlerDashboard);
   const [view, setView] = useState<{ revision: ArtifactRevisionInfo; version: number } | { error: string } | null>(null);
   const [confirm, setConfirm] = useState<SpawnRequest | null>(null);
@@ -47,7 +50,7 @@ export function DashboardPage({ slug, active = true }: { slug: string; active?: 
     store.focus(sessionId);
     store.setPane('chat');
     store.revealInRail(sessionId);
-    openDashboardSessionRoute(slug, sessionId);
+    openDashboardSessionRoute(hostId ? { hostId, slug } : { slug }, sessionId);
   };
 
   useEffect(() => {
@@ -59,37 +62,40 @@ export function DashboardPage({ slug, active = true }: { slug: string; active?: 
     const controller = new AbortController();
     // Keep the current document mounted through a collection invalidation.
     // Only a new pin/revision (or a failed authorization) replaces it.
-    const isCurrent = () => !controller.signal.aborted && useStore.getState().dashboardVersion === version;
-    void getDashboard(slug, controller.signal).then(
+    const isCurrent = () => !controller.signal.aborted && (useStore.getState().dashboardVersions[hostId ?? LOCAL_HOST_ID] ?? 0) === version;
+    void getDashboard(slug, hostId, controller.signal).then(
       (revision) => { if (isCurrent()) setView({ revision, version }); },
       (error: Error) => { if (isCurrent()) setView({ error: error.message }); },
     );
     return () => controller.abort();
-  }, [slug, active, conn, version, getDashboard]);
+  }, [hostId, slug, active, conn, version, getDashboard]);
 
   // Keep the iframe alive while opening chat so the transferred port can
   // deliver its terminal reply. A hidden dashboard cannot issue bridge calls.
   return <div hidden={!active}>
     {conn === 'connected' && view && 'revision' in view
       ? <DashboardRevision key={view.revision.artifactId + '/' + view.revision.revision}
-          slug={slug} revision={view.revision} version={view.version} offer={offer} active={active} />
+          hostId={hostId} slug={slug} revision={view.revision} version={view.version} offer={offer} active={active} />
       : <ArtifactPageSurface active={active} title="Dashboard" meta={slug}
           content={conn === 'connected' && view && 'error' in view ? { state: 'error', message: view.error } : { state: 'loading' }} />}
-    {active && confirm && <DashboardSpawnDialog slug={slug} request={confirm} onDismiss={dismiss} onOpen={openSession} />}
+    {active && confirm && <DashboardSpawnDialog hostId={hostId} slug={slug} request={confirm} onDismiss={dismiss} onOpen={openSession} />}
   </div>;
 }
 
-function DashboardRevision({ slug, revision, version, offer, active }: {
-  slug: string; revision: ArtifactRevisionInfo; version: number; offer: (request: SpawnRequest) => boolean; active: boolean;
+function DashboardRevision({ hostId, slug, revision, version, offer, active }: {
+  hostId: string | undefined; slug: string; revision: ArtifactRevisionInfo; version: number; offer: (request: SpawnRequest) => boolean; active: boolean;
 }) {
-  const content = useArtifactContent(revision.sessionId, revision.artifactId, revision.revision);
+  // The publishing session is named by its own host; fetch through the
+  // namespaced ID so the daemon routes the document there.
+  const content = useArtifactContent(hostId ? `fed~${hostId}~${revision.sessionId}` : revision.sessionId, revision.artifactId, revision.revision);
+  const host = useStore((s) => (hostId ? hostLabel(s.hosts, hostId) : undefined));
   return <ArtifactPageSurface
     active={active}
     title={revision.title}
     filename={revision.filename}
-    meta={`Dashboard · ${slug}`}
+    meta={host ? `Dashboard · ${slug} · ${host}` : `Dashboard · ${slug}`}
     content={content}
-    frame={content.state === 'ready' && <DashboardFrame slug={slug} revision={revision} version={version} html={content.html} offer={offer} />}
+    frame={content.state === 'ready' && <DashboardFrame hostId={hostId} slug={slug} revision={revision} version={version} html={content.html} offer={offer} />}
   />;
 }
 
@@ -162,8 +168,8 @@ function spawnRequest(message: Record<string, unknown>): Pick<SpawnRequest, 'pro
   return { prompt, name, autoOpen: autoOpen === true };
 }
 
-function DashboardFrame({ slug, revision, version, html, offer }: {
-  slug: string; revision: ArtifactRevisionInfo; version: number; html: string; offer: (request: SpawnRequest) => boolean;
+function DashboardFrame({ hostId, slug, revision, version, html, offer }: {
+  hostId: string | undefined; slug: string; revision: ArtifactRevisionInfo; version: number; html: string; offer: (request: SpawnRequest) => boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const notify = useRef<(() => void) | null>(null);
@@ -176,6 +182,9 @@ function DashboardFrame({ slug, revision, version, html, offer }: {
 
   useLayoutEffect(() => {
     const iframe = frame.current!;
+    const route = hostId ? { hostId } : {};
+    const current = () => sameDashboard(parseDashboardRoute(location.hash), hostId, slug);
+    const hostVersion = () => useStore.getState().dashboardVersions[hostId ?? LOCAL_HOST_ID] ?? 0;
     const controller = new AbortController();
     const { signal } = controller;
     const ports = new Set<MessagePort>();
@@ -199,7 +208,7 @@ function DashboardFrame({ slug, revision, version, html, offer }: {
         dispose();
         return;
       }
-      if (event.ports.length !== 1 || parseDashboardRoute(location.hash) !== slug) return;
+      if (event.ports.length !== 1 || !current()) return;
       const [port] = event.ports;
       if (message.op === 'watch') {
         watch?.close();
@@ -232,12 +241,13 @@ function DashboardFrame({ slug, revision, version, html, offer }: {
         port.close();
         return;
       }
-      const { dashboardVersion, readDashboardCollections, writeDashboardCollection } = useStore.getState();
+      const { readDashboardCollections, writeDashboardCollection } = useStore.getState();
+      const dashboardVersion = hostVersion();
       ports.add(port);
       if (write) {
         // The write's own change notification bumps dashboardVersion, so its
         // result is final rather than subject to the stale-read check.
-        void writeDashboardCollection({ ...(request as DashboardCollectionWrite), slug, artifactId, revision: revisionId }, signal).then(
+        void writeDashboardCollection({ ...(request as DashboardCollectionWrite), slug, ...route, artifactId, revision: revisionId }, signal).then(
           (result) => { if (!signal.aborted) port.postMessage({ tandem: PROTOCOL, result }); },
           (error: Error) => { if (!signal.aborted) port.postMessage({ tandem: PROTOCOL, error: error.message }); },
         ).finally(() => { if (ports.delete(port)) port.close(); });
@@ -246,22 +256,22 @@ function DashboardFrame({ slug, revision, version, html, offer }: {
       const read = request as DashboardCollectionRead;
       // Reply on the transferred channel, never to the WindowProxy: a new
       // opaque document may occupy the same iframe by the time this resolves.
-      void readDashboardCollections({ ...read, slug, artifactId, revision: revisionId }, signal).then(
+      void readDashboardCollections({ ...read, slug, ...route, artifactId, revision: revisionId }, signal).then(
         (result) => {
-          if (signal.aborted || parseDashboardRoute(location.hash) !== slug) return;
-          if (dashboardVersion !== useStore.getState().dashboardVersion) {
+          if (signal.aborted || !current()) return;
+          if (dashboardVersion !== hostVersion()) {
             port.postMessage({ tandem: PROTOCOL, error: 'Dashboard data changed; retry the read' });
           } else {
             port.postMessage({ tandem: PROTOCOL, result });
           }
         },
         (error: Error) => {
-          if (!signal.aborted && parseDashboardRoute(location.hash) === slug) port.postMessage({ tandem: PROTOCOL, error: error.message });
+          if (!signal.aborted && current()) port.postMessage({ tandem: PROTOCOL, error: error.message });
         },
       ).finally(() => { if (ports.delete(port)) port.close(); });
     };
     notify.current = () => {
-      if (parseDashboardRoute(location.hash) === slug) watch?.postMessage({ tandem: PROTOCOL, type: 'changed' });
+      if (current()) watch?.postMessage({ tandem: PROTOCOL, type: 'changed' });
     };
     window.addEventListener('message', onMessage);
     return () => {
@@ -269,7 +279,7 @@ function DashboardFrame({ slug, revision, version, html, offer }: {
       notify.current = null;
       dispose();
     };
-  }, [slug, pinned, artifactId, revisionId, token, offer]);
+  }, [hostId, slug, pinned, artifactId, revisionId, token, offer]);
 
   useLayoutEffect(() => { notify.current?.(); }, [version]);
 
@@ -282,14 +292,15 @@ const phaseLabel: Record<DashboardSpawnPhase, string> = {
   prompt_queued: 'Prompt queued',
 };
 
-function DashboardSpawnDialog({ slug, request, onDismiss, onOpen }: {
+function DashboardSpawnDialog({ hostId, slug, request, onDismiss, onOpen }: {
+  hostId: string | undefined;
   slug: string;
   request: SpawnRequest;
   onDismiss: () => void;
   onOpen: (sessionId: string) => void;
 }) {
   const { revision, signal, reply } = request;
-  const paddlerName = useStore((s) => s.paddlersByHost[LOCAL_HOST_ID]?.paddlers.find((p) => p.slug === slug)?.name);
+  const paddlerName = useStore((s) => s.paddlersByHost[hostId ?? LOCAL_HOST_ID]?.paddlers.find((p) => p.slug === slug)?.name);
   const start = useStore((s) => s.startDashboardSession);
   const dialog = useRef<HTMLDialogElement>(null);
   const [revoked, setRevoked] = useState(signal.aborted);
@@ -320,7 +331,7 @@ function DashboardSpawnDialog({ slug, request, onDismiss, onOpen }: {
     if (!canStart || signal.aborted) return;
     setFailure(null);
     setPhase('sending');
-    const result = await start({ slug, artifactId: revision.artifactId, revision: revision.revision, text: prompt, ...(name.trim() ? { name: name.trim() } : {}) }, setPhase);
+    const result = await start({ slug, ...(hostId ? { hostId } : {}), artifactId: revision.artifactId, revision: revision.revision, text: prompt, ...(name.trim() ? { name: name.trim() } : {}) }, setPhase);
     setPhase(null);
     if (result.error || !result.sessionId || !result.ref) {
       const message = result.error || 'Tandem did not confirm the session start. Check the session list before starting another.';
@@ -331,7 +342,7 @@ function DashboardSpawnDialog({ slug, request, onDismiss, onOpen }: {
     }
     reply({ result: { sessionId: result.sessionId, ref: result.ref } });
     setSessionId(result.sessionId);
-    if (request.autoOpen && !signal.aborted && parseDashboardRoute(location.hash) === slug) onOpen(result.sessionId);
+    if (request.autoOpen && !signal.aborted && sameDashboard(parseDashboardRoute(location.hash), hostId, slug)) onOpen(result.sessionId);
   };
 
   return <dialog ref={dialog} className="modal adapter-modal paddler-modal dashboard-spawn-dialog" aria-labelledby="dashboard-spawn-title"

@@ -27,8 +27,6 @@ func (c *connection) handleDashboardRead(m clientMessage) {
 	var err error
 	svc := c.server.opts.Dashboards
 	switch {
-	case m.FederationOrigin != "" || m.HostID != "":
-		err = errors.New("dashboards are only available on their own host")
 	case svc == nil:
 		err = errors.New("dashboards are unavailable")
 	default:
@@ -41,7 +39,7 @@ func (c *connection) handleDashboardRead(m clientMessage) {
 		})
 	}
 	if err != nil {
-		slog.Debug("dashboard read refused", "connection_id", c.id, "paddler", m.Slug, "op", m.Op, "error", err)
+		slog.Debug("dashboard read refused", "connection_id", c.id, "paddler", m.Slug, "op", m.Op, "origin", m.FederationOrigin, "error", err)
 		out["error"] = err.Error()
 	}
 	c.send(withCorr(out, m.CorrID))
@@ -55,8 +53,6 @@ func (c *connection) handleDashboardWrite(m clientMessage) {
 	var err error
 	svc := c.server.opts.Dashboards
 	switch {
-	case m.FederationOrigin != "" || m.HostID != "":
-		err = errors.New("dashboards are only available on their own host")
 	case svc == nil:
 		err = errors.New("dashboards are unavailable")
 	default:
@@ -68,7 +64,7 @@ func (c *connection) handleDashboardWrite(m clientMessage) {
 		})
 	}
 	if err != nil {
-		slog.Debug("dashboard write refused", "connection_id", c.id, "paddler", m.Slug, "op", m.Op, "error", err)
+		slog.Debug("dashboard write refused", "connection_id", c.id, "paddler", m.Slug, "op", m.Op, "origin", m.FederationOrigin, "error", err)
 		out["error"] = err.Error()
 	}
 	c.send(withCorr(out, m.CorrID))
@@ -96,7 +92,7 @@ type localSessionRefs interface {
 // request still comes from the current pin. A failed prompt closes the session.
 func (c *connection) handleDashboardSpawn(m clientMessage) {
 	fmtErrorType := func(err error) string { return fmt.Sprintf("%T", err) }
-	log := slog.With("connection_id", c.id, "corr_id", rawCorr(m.CorrID), "paddler", m.Slug, "artifact_id", m.ArtifactID, "revision", m.Revision)
+	log := slog.With("connection_id", c.id, "corr_id", rawCorr(m.CorrID), "paddler", m.Slug, "artifact_id", m.ArtifactID, "revision", m.Revision, "origin", m.FederationOrigin)
 	fail := func(err error) {
 		log.Warn("dashboard session launch refused", "error_type", fmtErrorType(err))
 		c.commandError(m, err)
@@ -110,9 +106,6 @@ func (c *connection) handleDashboardSpawn(m clientMessage) {
 	refs, canRef := c.server.opts.Messaging.(localSessionRefs)
 	name := strings.TrimSpace(m.Name)
 	switch {
-	case m.FederationOrigin != "" || m.HostID != "":
-		fail(errors.New("dashboards are only available on their own host"))
-		return
 	case svc == nil || !canSpawn || !canRef:
 		fail(errors.New("dashboard session starts are unavailable"))
 		return

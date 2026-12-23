@@ -107,9 +107,8 @@ export function App() {
   useGlobalKeys();
   const hash = useLocationHash();
   const artifactRoute = parseArtifactRoute(hash);
-  const dashboardSlug = parseDashboardRoute(hash);
-  const dashboardSession = dashboardSessionOrigin(hash);
-  const dashboardPage = dashboardSlug ?? dashboardSession?.slug;
+  const dashboardRoute = parseDashboardRoute(hash);
+  const dashboardPage = dashboardRoute ?? dashboardSessionOrigin(hash);
 
   if (conn === 'need-token' || conn === 'rejected') {
     return <TokenScreen rejected={conn === 'rejected'} />;
@@ -138,7 +137,7 @@ export function App() {
       <ModalHost modal={modal} />
       <Toast />
       {artifactRoute && <ArtifactPage key={`${artifactRoute.sessionId}/${artifactRoute.artifactId}`} route={artifactRoute} />}
-      {dashboardPage && <DashboardPage key={dashboardPage} slug={dashboardPage} active={!!dashboardSlug} />}
+      {dashboardPage && <DashboardPage key={`${dashboardPage.hostId ?? ''}/${dashboardPage.slug}`} hostId={dashboardPage.hostId} slug={dashboardPage.slug} active={!!dashboardRoute} />}
     </>
   );
 }

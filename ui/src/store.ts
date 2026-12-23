@@ -542,7 +542,8 @@ export interface StoreState {
   // list_paddlers and replaced wholesale by each host's broadcasts.
   paddlersByHost: Record<string, HostPaddlers>;
   paddlerTarget: PaddlerTarget | null;
-  dashboardVersion: number;
+  // Per host (LOCAL_HOST_ID for this one): bumped by its dashboard_changed.
+  dashboardVersions: Record<string, number>;
   // null until the first list_orchestration reply or broadcast.
   orchestration: OrchestrationState | null;
   // Why the last list_orchestration failed (e.g. an older daemon).
@@ -712,7 +713,7 @@ export interface StoreState {
   getPaddlerDetails: (slug: string, hostId?: string) => Promise<PaddlerDetails>;
   // Local host only: a paddler's collections, plus one page of collection's documents.
   getPaddlerCollections: (slug: string, collection?: string, cursor?: string) => Promise<CollectionsPage>;
-  getPaddlerDashboard: (slug: string, signal: AbortSignal) => Promise<ArtifactRevisionInfo>;
+  getPaddlerDashboard: (slug: string, hostId: string | undefined, signal: AbortSignal) => Promise<ArtifactRevisionInfo>;
   readDashboardCollections: (read: Exclude<DashboardRead, { op: 'view' }>, signal: AbortSignal) => Promise<unknown>;
   // Changes a document in the pinned dashboard paddler's own collections.
   // Never queued for replay: a lost connection fails the write instead.
@@ -1743,7 +1744,10 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingDashboardReads.get(msg.corrId)?.(msg.result, msg.error);
         return;
       case 'dashboard_changed':
-        if (!msg.hostId) set((st) => ({ dashboardVersion: st.dashboardVersion + 1 }));
+        set((st) => {
+          const hostId = msg.hostId ?? LOCAL_HOST_ID;
+          return { dashboardVersions: { ...st.dashboardVersions, [hostId]: (st.dashboardVersions[hostId] ?? 0) + 1 } };
+        });
         return;
       case 'diff': {
         const pending = msg.corrId ? pendingDiffs.get(msg.corrId) : undefined;
@@ -2413,7 +2417,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     messagingPausedByHost: {},
     paddlersByHost: {},
     paddlerTarget: null,
-    dashboardVersion: 0,
+    dashboardVersions: {},
     orchestration: null,
     orchestrationError: null,
     quickSendPrefs: null,
@@ -3285,7 +3289,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       pendingCollections.set(corrId, { resolve, reject });
       client.send({ t: 'list_collections', slug, ...(collection ? { collection } : {}), ...(cursor ? { cursor } : {}), corrId });
     }),
-    getPaddlerDashboard: (slug, signal) => requestDashboard({ t: 'dashboard_read', slug, op: 'view' }, signal) as Promise<ArtifactRevisionInfo>,
+    getPaddlerDashboard: (slug, hostId, signal) => requestDashboard({ t: 'dashboard_read', slug, ...(isLocalHost(hostId) ? {} : { hostId }), op: 'view' }, signal) as Promise<ArtifactRevisionInfo>,
     readDashboardCollections: (read, signal) => requestDashboard({ t: 'dashboard_read', ...read }, signal),
     writeDashboardCollection: (write, signal) => requestDashboard({ t: 'dashboard_write', ...write }, signal),
     startDashboardSession: (request, onProgress) => new Promise<AckResult>((resolve) => {

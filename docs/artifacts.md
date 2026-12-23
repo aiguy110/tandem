@@ -95,9 +95,11 @@ New artifacts published from a paddler session or a script acting for a
 paddler (`wake.agentProfile: paddler:<slug>`) belong to that paddler. Only
 the owner can update or pin them. A paddler can pin one with
 `tandem-paddlers.dashboard_set {artifactId}`, or unpin with an empty ID.
-Open **Dashboard** from the local paddler's menu. It shows the current
-revision and can read collections without a session. Other hosts' dashboards
-must be opened on their own Tandem host. A local paddler with nothing pinned
+Open **Dashboard** from the paddler's menu. It shows the current revision and
+can read collections without a session. A paddler on another host opens the
+same way: its host checks the pin and serves the reads, writes and session
+starts, subject to that host's federation access policy (reads need `view`,
+writes `operate`, session starts `admin`). A paddler with nothing pinned
 shows **Dashboard (none pinned)…** instead, which offers to send the paddler
 an editable quick-send message asking it to build, publish, and pin one.
 

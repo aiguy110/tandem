@@ -1701,8 +1701,13 @@ func (c *connection) handle(m clientMessage) {
 		}
 	}
 	if m.T == "dashboard_spawn" {
-		// Local only; never forward the dashboard prompt to another host.
-		go c.handleDashboardSpawn(m)
+		// A launch takes a while; keep it off the read loop. The owning host
+		// checks its own pin, so a remote dashboard's prompt goes to its host.
+		if m.HostID != "" {
+			go c.forwardFederation(m)
+		} else {
+			go c.handleDashboardSpawn(m)
+		}
 		return
 	}
 	if m.TargetSessionID != "" {
@@ -2841,6 +2846,7 @@ var asyncForwards = map[string]bool{
 	"quick_send_states":         true,
 	"list_artifact_revisions":   true,
 	"get_artifact_revision":     true,
+	"dashboard_read":            true,
 }
 
 func (c *connection) forwardFederation(m clientMessage) {
@@ -2925,7 +2931,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 	}
 	callTimeout := 30 * time.Second
 	switch m.T {
-	case "spawn_agent", "spawn_new_repo_session", "spawn_new_paddler_session", "fork_session", "system_notification_action":
+	case "spawn_agent", "spawn_new_repo_session", "spawn_new_paddler_session", "dashboard_spawn", "fork_session", "system_notification_action":
 		// A remote spawn may install the agent runtime before acknowledging.
 		// Notification actions can spawn too (the updater's setup agent) or
 		// download and verify a release, so they get the same budget rather
