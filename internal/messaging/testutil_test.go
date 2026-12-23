@@ -122,11 +122,14 @@ type testNet struct {
 	// hidden lists hosts left out of another host's federation view, keyed
 	// "viewer>host" (one-way federation).
 	hidden map[string]bool
+	// parent places hosts in a federation tree, child to parent. Hosts not
+	// in it are unrelated.
+	parent map[string]string
 	calls  []string
 }
 
 func newNet() *testNet {
-	return &testNet{hosts: map[string]*testHost{}, offline: map[string]bool{}, level: map[string]federation.Level{}, noPull: map[string]bool{}, hidden: map[string]bool{}}
+	return &testNet{hosts: map[string]*testHost{}, offline: map[string]bool{}, level: map[string]federation.Level{}, noPull: map[string]bool{}, hidden: map[string]bool{}, parent: map[string]string{}}
 }
 
 func (n *testNet) setHidden(viewer, host string) {
@@ -155,6 +158,9 @@ type testFed struct {
 }
 
 func (f *testFed) SelfID() string { return f.self }
+
+func (f *testFed) IsAncestor(id string) bool   { return id != "" && f.net.parent[f.self] == id }
+func (f *testFed) IsDescendant(id string) bool { return id != "" && f.net.parent[id] == f.self }
 
 // AccessLevelFor is what this host's policy grants hostID: the level the test
 // set for hostID acting on this host.
@@ -219,7 +225,7 @@ func (f *testFed) Call(ctx context.Context, hostID string, payload json.RawMessa
 	if target == nil || off {
 		return nil, fmt.Errorf("federation: route to %q is offline", hostID)
 	}
-	if need := federation.CommandLevel(cmd.T); level < need {
+	if need := federation.CommandLevel(cmd.T); !level.Allows(cmd.T) {
 		return nil, fmt.Errorf("federation: %s may not %s on this host (needs %s access, has %s)", f.self, cmd.T, need, level)
 	}
 	switch cmd.T {
@@ -244,6 +250,7 @@ func (f *testFed) Call(ctx context.Context, hostID string, payload json.RawMessa
 		}
 		return json.Marshal(map[string]any{"t": "agent_links", "sessionId": view.SessionID, "endpoint": view.Endpoint, "links": view.Links})
 	case "set_agent_link":
+		cmd.Link.Origin = f.self
 		if err := target.svc.SetLink(cmd.Session, *cmd.Link); err != nil {
 			return json.Marshal(map[string]any{"t": "ack", "error": err.Error()})
 		}

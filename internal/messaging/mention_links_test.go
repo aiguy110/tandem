@@ -111,10 +111,10 @@ func TestMentionFallsBackToLinkRequestWithoutOperateAccess(t *testing.T) {
 }
 
 // The user of a parent mentions one of its agents in a prompt to an agent on a
-// child that cannot see the parent. The parent links the two before relaying
+// child denied any view of the parent. The parent links the two before relaying
 // the prompt, so the child's agent can write to it and nothing is reported.
 func TestRelayedMentionLinksAgentOnHostHiddenFromChild(t *testing.T) {
-	parent, child := startParentChild(t, nil)
+	parent, child := startParentChild(t, hiddenParent)
 	aliceAd := parent.addSession("alice", "alice")
 	bobAd := child.addSession("bob", "bob")
 	bobAd.autoEnd = true

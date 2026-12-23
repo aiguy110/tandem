@@ -356,7 +356,8 @@ export interface FederationHost {
   nodeId?: string;
   // What this Tandem may do on the host under that host's access policy.
   // Absent from daemons predating federation access control (full access).
-  access?: 'none' | 'view' | 'message' | 'operate' | 'admin';
+  // 'directory' shows a parent's agents to this host's agents, not to its UI.
+  access?: 'none' | 'directory' | 'view' | 'message' | 'operate' | 'admin';
   // Which end of the link to parentId opened the TCP connection: the child
   // (the usual --parent dial) or the parent (adoption). Absent when unknown.
   dialer?: 'child' | 'parent';

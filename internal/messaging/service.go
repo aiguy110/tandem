@@ -41,6 +41,23 @@ type federationEvents interface {
 
 type federationHostNames interface{ HostNames() map[string]string }
 
+// federationTree places other hosts relative to this one. A link between a
+// host and one below it is approved only on the upper host.
+type federationTree interface {
+	IsAncestor(hostID string) bool
+	IsDescendant(hostID string) bool
+}
+
+func (s *Service) isAncestor(hostID string) bool {
+	t, ok := s.opts.Federation.(federationTree)
+	return ok && t.IsAncestor(hostID)
+}
+
+func (s *Service) isDescendant(hostID string) bool {
+	t, ok := s.opts.Federation.(federationTree)
+	return ok && t.IsDescendant(hostID)
+}
+
 // Options configures a Service.
 type Options struct {
 	Store    *store.Store

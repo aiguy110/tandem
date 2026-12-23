@@ -15,6 +15,7 @@ import (
 	"github.com/aiguy110/tandem/internal/progress"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -286,6 +287,30 @@ func (h *Handler) federationHosts() []federation.Host {
 			if name := names[hosts[i].ID]; name != "" {
 				hosts[i].Name = name
 			}
+		}
+	}
+	return withoutDirectoryOnlyHosts(hosts)
+}
+
+// withoutDirectoryOnlyHosts drops hosts that only share their agent directory
+// with this one: agents here can message agents there, but a browser can show
+// nothing of them. One that other listed hosts hang below is kept.
+func withoutDirectoryOnlyHosts(hosts []federation.Host) []federation.Host {
+	parents := map[string]bool{}
+	for _, host := range hosts {
+		if !host.Local {
+			parents[host.ParentID] = true
+		}
+	}
+	dropped := map[string]bool{}
+	hosts = slices.DeleteFunc(hosts, func(host federation.Host) bool {
+		drop := host.Access == federation.LevelDirectory.String() && !parents[host.ID]
+		dropped[host.ID] = drop
+		return drop
+	})
+	for i := range hosts {
+		if dropped[hosts[i].ParentID] {
+			hosts[i].ParentID = ""
 		}
 	}
 	return hosts

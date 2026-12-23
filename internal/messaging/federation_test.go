@@ -101,6 +101,7 @@ func (n *fedNode) Execute(ctx context.Context, payload json.RawMessage) (json.Ra
 		var link LinkInput
 		_ = json.Unmarshal(cmd["sessionId"], &id)
 		_ = json.Unmarshal(cmd["link"], &link)
+		link.Origin = origin
 		if err := n.svc.SetLink(id, link); err != nil {
 			return json.Marshal(map[string]any{"t": "ack", "error": err.Error()})
 		}

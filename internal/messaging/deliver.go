@@ -292,6 +292,9 @@ func (s *Service) planDelivery(env Envelope, log *slog.Logger) (deliveryPlan, *R
 		}
 		switch ev {
 		case EventLinkApproved, EventLinkDenied:
+			if s.isDescendant(env.From.Host) {
+				return deny(ErrAccessDenied, "links with agents on a host below this one are decided here, not there")
+			}
 			pending, err := s.st.AgentMsgLinkRequestFor("out", to, env.From.Host, env.From.Agent)
 			if err != nil {
 				return deny(ErrHostUnreachable, "link request lookup failed")

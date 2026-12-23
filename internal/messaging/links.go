@@ -110,6 +110,17 @@ func (s *Service) SetLink(sessionID string, in LinkInput) error {
 			}
 		}
 	}
+	if s.isAncestor(in.From.Host) && !s.isAncestor(in.Origin) {
+		// Existing links may still be edited or paused here.
+		existing, err := s.st.AgentMsgLink(in.From.Host, in.From.Agent, endpoint)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			slog.Warn("agent link refused: only the upper host may approve it", "from", in.From.String(), "to_session", endpoint, "origin", in.Origin)
+			return fmt.Errorf("links with agents on %s can only be approved there, because it is above this host", in.From.Host)
+		}
+	}
 	stored, err := s.st.UpsertAgentMsgLink(store.AgentMsgLink{
 		ID: newID("lnk_"), FromHost: in.From.Host, FromAgent: in.From.Agent, FromName: in.From.Name, ToSession: endpoint,
 		Delivery: in.Delivery, BudgetPerHour: in.BudgetPerHour, MaxHops: in.MaxHops, Paused: in.Paused, Source: SourceUser,
@@ -323,6 +334,16 @@ func (s *Service) requestLink(ctx context.Context, sessionID, to, reason string,
 		return LinkRequestResult{}, &Rejection{Code: ErrMessagingPaused, Message: "agent messaging is paused on this host"}
 	}
 	log := slog.With("session_id", sess.ID, "to", dest.String())
+	below := s.isDescendant(dest.Host)
+	if below {
+		if h, _ := s.remoteHost(dest.Host); h.Status != "connected" {
+			return LinkRequestResult{}, &Rejection{Code: ErrHostUnreachable, Message: "host " + dest.Host + " is not connected"}
+		}
+		if s.mayMessage(ctx, from, dest) {
+			log.Info("agent link request for an existing link; confirming")
+			return LinkRequestResult{Status: "approved", Ref: s.Ref(dest)}, nil
+		}
+	}
 	req := store.AgentMsgLinkRequest{ID: newID("lrq_"), Role: "out", Session: from.Agent, PeerHost: dest.Host, PeerAgent: dest.Agent, PeerName: dest.Name, Reason: reason, CreatedAt: ms(s.now())}
 	added, err := s.st.AddAgentMsgLinkRequest(req)
 	if err != nil {
@@ -345,6 +366,15 @@ func (s *Service) requestLink(ctx context.Context, sessionID, to, reason string,
 		// (an existing link is simply confirmed) cannot be missed.
 		w.id = req.ID
 		s.addLinkWaiter(w)
+	}
+	if below {
+		log.Info("agent link request to a host below this one awaiting approval here", "link_request_id", req.ID)
+		s.bg.Add(1)
+		go func() {
+			defer s.bg.Done()
+			s.awaitDescendantLinkApproval(sess, req)
+		}()
+		return LinkRequestResult{Status: StatusPending, Ref: s.Ref(dest)}, nil
 	}
 	res := s.sendLinkRequest(ctx, from, dest, reason)
 	if res.Error != "" {
@@ -445,6 +475,10 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 		s.dispatchAsync(s.linkOutcomeEnvelope(to, from, true, ""), "")
 		return LinkRequestResult{Status: StatusPending}
 	}
+	if s.isAncestor(from.Host) {
+		// An older Tandem above this host still asks here.
+		return fail(ErrAccessDenied, "this link can only be approved on "+from.Host+", which is above this host; update Tandem there")
+	}
 	pending, err := s.st.AgentMsgLinkRequestsForSession("in", to.Agent)
 	if err != nil {
 		return fail(ErrHostUnreachable, "could not read pending link requests")
@@ -480,6 +514,7 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 // resumeLinkApprovals re-raises approvals that were pending when the daemon
 // stopped; an approval cannot outlive its process.
 func (s *Service) resumeLinkApprovals() {
+	s.resumeDescendantLinkApprovals()
 	rows, err := s.st.AgentMsgLinkRequests("in")
 	if err != nil {
 		slog.Error("agent link request resume failed", "error", err)
@@ -507,6 +542,77 @@ func (s *Service) resumeLinkApprovals() {
 			slog.Info("agent link approval re-raised after restart", "link_request_id", row.ID, "session_id", row.Session)
 			s.awaitLinkApproval(sess, row)
 		}()
+	}
+}
+
+// resumeDescendantLinkApprovals re-raises the approvals this host decides for
+// its own agents' requests to agents below it.
+func (s *Service) resumeDescendantLinkApprovals() {
+	rows, err := s.st.AgentMsgLinkRequests("out")
+	if err != nil {
+		slog.Error("agent link request resume failed", "error", err)
+		return
+	}
+	for _, row := range rows {
+		if !s.isDescendant(row.PeerHost) {
+			continue
+		}
+		s.bg.Add(1)
+		go func() {
+			defer s.bg.Done()
+			sess := s.liveSessionFor(row.Session, "")
+			if sess == nil {
+				_, err := s.st.DeleteAgentMsgLinkRequest(row.ID)
+				slog.Info("agent link request dropped: its agent is no longer open", "link_request_id", row.ID, "session_id", row.Session, "error", err)
+				return
+			}
+			slog.Info("agent link approval re-raised after restart", "link_request_id", row.ID, "session_id", row.Session)
+			s.awaitDescendantLinkApproval(sess, row)
+		}()
+	}
+}
+
+// awaitDescendantLinkApproval asks this host's user, on the requesting
+// session, about a link to an agent on a host below, and on approval sets both
+// directions. The other host is never asked: its users may not grant access to
+// agents up here.
+func (s *Service) awaitDescendantLinkApproval(sess *session.Session, row store.AgentMsgLinkRequest) {
+	peer := Address{Host: row.PeerHost, Agent: row.PeerAgent, Name: row.PeerName}
+	log := slog.With("link_request_id", row.ID, "session_id", sess.ID, "to", peer.String())
+	ctx, cancel := context.WithTimeout(s.ctx, linkRequestMaxAge)
+	defer cancel()
+	title := fmt.Sprintf("This agent wants to exchange messages with %s: %s", s.Ref(peer), row.Reason)
+	choice, err := sess.RequestPermission(ctx, "msglink-"+row.ID, title, []agentadapter.ApprovalOption{
+		{OptionID: "allow", Name: "Allow"}, {OptionID: "deny", Name: "Deny"},
+	})
+	if err != nil && s.ctx.Err() != nil {
+		log.Info("agent link approval interrupted by shutdown")
+		return
+	}
+	claimed, derr := s.st.DeleteAgentMsgLinkRequest(row.ID)
+	if derr != nil || !claimed {
+		log.Info("agent link decision ignored: the request is no longer pending", "error", derr)
+		return
+	}
+	approved, note := false, "The link request was denied."
+	switch {
+	case err != nil:
+		note = "No decision was made on the link request."
+		log.Warn("agent link approval ended without a decision", "error", err)
+	case choice == "allow":
+		linkCtx, cancelLink := context.WithTimeout(s.ctx, mentionLinkTimeout)
+		lerr := s.linkRelayed(linkCtx, peer, s.addressFor(sess, row.Session), SourceApproval, log)
+		cancelLink()
+		if approved = lerr == nil; !approved {
+			note = "It was approved, but the link could not be set on the other host: " + lerr.Error()
+			log.Error("approved agent link could not be set on the host below", "error", lerr)
+		}
+	}
+	log.Info("agent link request decided on this host", "approved", approved)
+	s.invalidateDirectory()
+	env := s.linkOutcomeEnvelope(peer, s.addressFor(sess, row.Session), approved, note)
+	if !s.claimLinkWaiters(row.ID, linkOutcome{approved: approved, env: env}) {
+		s.deliverSystem(row.Session, env.System.Event, env.Body, "", "", peer)
 	}
 }
 
@@ -556,6 +662,11 @@ func (s *Service) resolveLinkRequest(from Address, row store.AgentMsgLinkRequest
 		return
 	}
 	peer := Address{Host: row.PeerHost, Agent: row.PeerAgent, Name: row.PeerName}
+	if approved && s.isAncestor(peer.Host) {
+		// Raised by a version that still asked here.
+		slog.Warn("agent link approval ignored: only the upper host may approve it", "link_request_id", row.ID, "from", peer.String())
+		approved, note = false, "This link can only be approved on "+peer.Host+"."
+	}
 	if approved {
 		stored, err := s.st.UpsertAgentMsgLink(store.AgentMsgLink{
 			ID: newID("lnk_"), FromHost: peer.Host, FromAgent: peer.Agent, FromName: peer.Name, ToSession: row.Session,

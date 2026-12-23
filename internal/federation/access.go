@@ -14,6 +14,11 @@ type Level int
 
 const (
 	LevelNone Level = iota
+	// LevelDirectory lets agents on the other host discover listed agents
+	// here, request links and use the links a human here granted. It shows no
+	// sessions or transcripts. It is the default for direct children and
+	// cannot be named in a policy: older peers cannot decode a rule with it.
+	LevelDirectory
 	// LevelView reads state: agent lists, transcripts and screencasts
 	// (subscriptions), history search, diffs and listings.
 	LevelView
@@ -33,6 +38,8 @@ const (
 
 func (l Level) String() string {
 	switch l {
+	case LevelDirectory:
+		return "directory"
 	case LevelView:
 		return "view"
 	case LevelMessage:
@@ -50,6 +57,8 @@ func ParseLevel(raw string) (Level, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "none":
 		return LevelNone, nil
+	case "directory":
+		return LevelDirectory, nil
 	case "view":
 		return LevelView, nil
 	case "message":
@@ -89,9 +98,9 @@ type AccessRule struct {
 
 // Policy is the host-to-host access policy a daemon applies to commands it
 // executes for remote hosts. The first matching rule wins; after the
-// configured rules come the implicit defaults, ancestors: admin and *: none.
-// The defaults preserve the original federation contract -- an accepted
-// parent controls its subtree -- while control from anywhere else is opt-in.
+// configured rules come the implicit defaults: ancestors: admin, direct
+// children: directory, and *: none. An accepted parent controls its subtree,
+// while control from anywhere else is opt-in.
 type Policy []AccessRule
 
 // Validate rejects rules that could never match or would be misread.
@@ -99,6 +108,9 @@ func (p Policy) Validate() error {
 	for i, rule := range p {
 		if strings.TrimSpace(rule.From) == "" {
 			return fmt.Errorf("federation access rule %d: from is required", i+1)
+		}
+		if rule.Level == LevelDirectory {
+			return fmt.Errorf("federation access rule %d: directory is the built-in default for this host's children and cannot be set; remove the rule, or use none to turn it off", i+1)
 		}
 		if rule.From == AncestorsSubject || rule.From == "*" {
 			continue
@@ -114,15 +126,24 @@ func (p Policy) Validate() error {
 // ancestor reports whether origin is above this host in the tree; an
 // unattributed request from the upstream link (an older parent) counts as one.
 func (p Policy) LevelFor(origin string, ancestor bool) Level {
+	if ancestor {
+		return p.levelOr(origin, true, LevelAdmin)
+	}
+	return p.levelOr(origin, false, LevelNone)
+}
+
+// LevelForChild evaluates the policy for one of this host's direct children.
+func (p Policy) LevelForChild(childID string) Level {
+	return p.levelOr(childID, false, LevelDirectory)
+}
+
+func (p Policy) levelOr(origin string, ancestor bool, fallback Level) Level {
 	for _, rule := range p {
 		if rule.matches(origin, ancestor) {
 			return rule.Level
 		}
 	}
-	if ancestor {
-		return LevelAdmin
-	}
-	return LevelNone
+	return fallback
 }
 
 func (r AccessRule) matches(origin string, ancestor bool) bool {
@@ -301,6 +322,19 @@ func IsAccessDenied(err error) bool {
 	}
 	msg := err.Error()
 	return strings.HasPrefix(msg, "federation: ") && strings.Contains(msg, accessDeniedMarker) && strings.Contains(msg, "(needs ")
+}
+
+// CanMessage reports whether a host holding l may use the agent-messaging
+// commands. View does not include them; directory grants only them.
+func (l Level) CanMessage() bool { return l == LevelDirectory || l >= LevelMessage }
+
+// Allows reports whether a host holding l may run a command type.
+func (l Level) Allows(commandType string) bool {
+	need := CommandLevel(commandType)
+	if need == LevelMessage {
+		return l.CanMessage()
+	}
+	return l >= need
 }
 
 // CommandLevel is the level a browser-protocol command type requires.

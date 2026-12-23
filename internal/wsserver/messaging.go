@@ -99,7 +99,9 @@ func (c *connection) handleMessaging(m clientMessage) {
 			c.commandError(m, errors.New("link is required"))
 			return
 		}
-		if err := svc.SetLink(m.SessionID, *m.Link); err != nil {
+		link := *m.Link
+		link.Origin = m.FederationOrigin
+		if err := svc.SetLink(m.SessionID, link); err != nil {
 			c.commandError(m, err)
 			return
 		}

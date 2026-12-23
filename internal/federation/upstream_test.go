@@ -189,18 +189,49 @@ func callAck(t *testing.T, s *Service, hostID, command string) (map[string]strin
 	return ack, nil
 }
 
-func TestChildSeesNothingUpstreamByDefault(t *testing.T) {
+func TestChildSeesOnlyParentDirectoryByDefault(t *testing.T) {
 	f := startUpstreamFleet(t, nil, nil, nil)
+	for _, s := range []*Service{f.alpha, f.beta} {
+		var root Host
+		eventuallyTest(t, "the view of root", func() bool {
+			var ok bool
+			root, ok = upstreamHost(s, "root")
+			return ok
+		})
+		if root.Access != "directory" || len(root.Snapshot) != 0 {
+			t.Fatalf("root as its child sees it = %#v", root)
+		}
+		for _, h := range s.Hosts() {
+			if h.Upstream && h.NodeID != root.NodeID {
+				t.Fatalf("default policy exposed another child %#v", h)
+			}
+		}
+		if _, err := callAck(t, s, root.ID, "agent_directory"); err != nil {
+			t.Fatalf("agent_directory on root: %v", err)
+		}
+		for _, typ := range []string{"list_agents", "subscribe", "set_agent_link", "prompt"} {
+			if _, err := callAck(t, s, root.ID, typ); !IsAccessDenied(err) {
+				t.Fatalf("%s on root: %v", typ, err)
+			}
+		}
+	}
+	if err := (Policy{{From: "alpha-*", Level: LevelDirectory}}).Validate(); err == nil {
+		t.Fatal("directory accepted in a policy; older peers cannot decode it")
+	}
+}
+
+func TestChildSeesNothingUpstreamWhenDenied(t *testing.T) {
+	f := startUpstreamFleet(t, Policy{{From: "*", Level: LevelNone}}, nil, nil)
 	// Give root time to send its (empty) view.
 	time.Sleep(200 * time.Millisecond)
 	for _, s := range []*Service{f.alpha, f.beta} {
 		for _, h := range s.Hosts() {
 			if h.Upstream {
-				t.Fatalf("default policy exposed upstream host %#v", h)
+				t.Fatalf("upstream host exposed %#v", h)
 			}
 		}
 		if s.LocalHost().ParentID != "" {
-			t.Fatal("local host has a visible parent under the default policy")
+			t.Fatal("local host has a visible parent")
 		}
 	}
 	// Downward control is unchanged.
@@ -261,10 +292,10 @@ func TestChildControlsParentAndSiblingWithinPolicy(t *testing.T) {
 		t.Fatalf("beta executed %q", received)
 	}
 
-	// Beta's policy grants alpha nothing and root grants beta nothing, so
-	// beta's own view stays empty.
+	// Alpha's policy grants beta nothing and root's says nothing of beta, so
+	// beta sees only that it may use root's agent directory.
 	for _, h := range f.beta.Hosts() {
-		if h.Upstream {
+		if h.Upstream && (h.NodeID != f.rootID || h.Access != "directory" || len(h.Snapshot) != 0) {
 			t.Fatalf("beta sees %#v", h)
 		}
 	}
@@ -423,28 +454,28 @@ func TestAuthorizeEnforcesMessageLevel(t *testing.T) {
 	}
 	command := func(typ string) json.RawMessage { return json.RawMessage(`{"t":"` + typ + `"}`) }
 	for _, typ := range []string{"agent_directory", "agent_message_deliver", "agent_link_request", "list_agents", "list_agent_links"} {
-		if err := svc.authorize("sibling-1", false, command(typ)); err != nil {
+		if err := svc.authorize("sibling-1", svc.policy.LevelFor("sibling-1", false), command(typ)); err != nil {
 			t.Errorf("message level must allow %s: %v", typ, err)
 		}
 	}
 	for _, typ := range []string{"set_agent_link", "delete_agent_link", "delete_session_link", "set_agent_listed", "set_messaging_paused", "prompt", "spawn_agent", "subagent_send_to_parent"} {
-		err := svc.authorize("sibling-1", false, command(typ))
+		err := svc.authorize("sibling-1", svc.policy.LevelFor("sibling-1", false), command(typ))
 		if err == nil || !IsAccessDenied(err) {
 			t.Errorf("message level must deny %s as an access denial, got %v", typ, err)
 		}
 	}
-	if err := svc.authorize("operator-1", false, command("subagent_send_to_parent")); err != nil {
+	if err := svc.authorize("operator-1", svc.policy.LevelFor("operator-1", false), command("subagent_send_to_parent")); err != nil {
 		t.Errorf("operate level must allow sending a subagent result to its parent: %v", err)
 	}
 	for _, typ := range []string{"agent_directory", "agent_message_deliver", "agent_link_request"} {
-		if err := svc.authorize("viewer-1", false, command(typ)); !IsAccessDenied(err) {
+		if err := svc.authorize("viewer-1", svc.policy.LevelFor("viewer-1", false), command(typ)); !IsAccessDenied(err) {
 			t.Errorf("view level must deny %s, got %v", typ, err)
 		}
-		if err := svc.authorize("stranger", false, command(typ)); !IsAccessDenied(err) {
+		if err := svc.authorize("stranger", svc.policy.LevelFor("stranger", false), command(typ)); !IsAccessDenied(err) {
 			t.Errorf("no access must deny %s, got %v", typ, err)
 		}
 		// Ancestors keep their default admin access, which includes message.
-		if err := svc.authorize("root", true, command(typ)); err != nil {
+		if err := svc.authorize("root", svc.policy.LevelFor("root", true), command(typ)); err != nil {
 			t.Errorf("ancestors must keep access to %s: %v", typ, err)
 		}
 	}

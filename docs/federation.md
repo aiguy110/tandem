@@ -231,18 +231,24 @@ settings:
         level: view
 ```
 
-The first rule that matches wins. After the configured rules come two defaults:
-`ancestors: admin` and `*: none`. So by default nothing changes: parents control their
-subtrees as before, and a host is invisible to everything else. Levels include everything
+The first rule that matches wins. After the configured rules come the defaults:
+`ancestors: admin`, `directory` for this host's direct children, and `*: none`. So parents
+control their subtrees, a parent's children can find and ask to message its agents, and a
+host is invisible to everything else. Except for `directory`, levels include everything
 below them:
 
 | Level | Allows |
 |---|---|
 | `none` | nothing; the host is left out of the requester's host list |
+| `directory` | the agent-messaging commands only: agents on the child can list this host's agents (name, card, repository, working directory, status), request links, and message over links granted here. No sessions, transcripts or history, and the host does not appear in the child's UI |
 | `view` | agent lists, transcript/terminal/screencast subscriptions, history search, diffs, listings |
 | `message` | everything in `view`, plus agent messaging: `agent_directory`, `agent_message_deliver`, `agent_link_request` (see [agent-messaging.md](agent-messaging.md)) |
 | `operate` | everything in `message`, plus prompts, interrupts, approvals, terminal, workspace-shell and browser input, renames, annotations |
 | `admin` | spawn, resume, close, settings, installs, notification actions, and any command not classified above |
+
+`directory` is built in and cannot be written in a rule. To turn it off for one child, add
+a rule for its host ID with `level: none`; `from: "*"` with `level: none` turns it off for
+all of them.
 
 `message` lets agents on the requesting host discover this host's listed agents and send
 them messages, but only over a link a human granted on this host; it grants no control
@@ -262,8 +268,8 @@ The host that executes a command enforces its own policy. Each relay stamps who 
 command came from, and a parent accepts a child's claim only for that child or a host in
 the subtree the child advertises. A relay can still impersonate hosts it relays for, so a
 rule can't safely give a host routed through some relay more than that relay itself would
-get. When a parent sends a child its view of the fleet, it leaves out every host whose
-policy does not give that child at least `view`. Hosts reached through a parent are never
+get. When a parent sends a child its view of the fleet, it leaves out every other host
+whose policy does not give that child at least `view`. Hosts reached through a parent are never
 advertised further up, and they never forward their system notifications. Their
 notifications, and the actions on them, stay with that host's own operators.
 

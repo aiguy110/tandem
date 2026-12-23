@@ -210,6 +210,9 @@ type LinkInput struct {
 	BudgetPerHour int     `json:"budgetPerHour"`
 	MaxHops       int     `json:"maxHops"`
 	Paused        bool    `json:"paused"`
+	// Origin is the federation origin of the command setting the link, empty
+	// for this host's own user. It is never read from the link itself.
+	Origin string `json:"-"`
 }
 
 // LinksView is the reply to list_agent_links.

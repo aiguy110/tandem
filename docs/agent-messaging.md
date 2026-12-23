@@ -69,9 +69,9 @@ across federated hosts; a reference that misses a cached remote directory refetc
 once.
 A reference the directory does not resolve still resolves to an agent holding a link to
 the caller (or to the paddler it speaks for), matched against that link's sender. This
-covers a host absent from this host's federation view: a parent grants its children no
-access by default, so it is hidden from them, yet its agents linked to theirs must be
-answerable. The message then waits in the outbox for that host's pull (see
+covers a host absent from this host's federation view: a parent may deny its children all
+access, so it is hidden from them, yet its agents linked to theirs must be answerable.
+The message then waits in the outbox for that host's pull (see
 [Outbox](#outbox)). When nothing matches, the error lists the agents on the named host
 that hold such a link.
 The older `@name`, `name`, `name@<host>` and `<host>~<agent>` forms are still accepted
@@ -124,12 +124,13 @@ approval: the prompted agent's host links the two endpoints in both directions
 is created locally (`source: mention`). For an agent on another host, the link to it is
 set there through federation (`list_agent_links`, then `set_agent_link`, which needs
 `operate` access); without that access the host falls back to an ordinary link request,
-approved by the human on the other host. When the mentioned agent is a session of a
+approved by the human on the other host. If that host is above this one, nothing is linked
+until the request is approved there. When the mentioned agent is a session of a
 standing paddler, the address it sends as (`endpoint` in `list_agent_links`) is linked
 too. An agent whose mention ends up with neither a link nor a pending request gets a
 `mention_not_linked` system message naming the reference and the reason.
 A prompt typed in one host's UI may go to an agent on a host below it that cannot see the
-mentioned agent's host (a parent grants its children no access by default). So before
+mentioned agent's host, or may not link to it by itself. So before
 relaying a `prompt`, `steer` or `quick_send` from its own browser, a host links mentions
 of its own agents, and of agents on hosts between it and the prompted agent, on both
 sides, and rewrites the reference to the stable node ID. The messages then travel by
@@ -137,6 +138,21 @@ sides, and rewrites the reference to the stable node ID. The messages then trave
 typed has done this. Relayed agent messages never create links. A
 mention of another session of the prompted agent's own paddler creates no link (see
 below).
+
+**Links between a host and one below it.** Only the upper host approves these, whichever
+side asks, so someone with access to just the lower host cannot open a link:
+
+- A request from below raises its approval on the upper host, as the recipient's host.
+- A request from above raises its approval on the requesting session, on the upper host,
+  which then sets both directions itself (`set_agent_link`, so it needs `operate` on the
+  lower host). The lower host is not asked, and a `link_approved` or `link_denied` from it
+  is rejected with `access_denied`.
+- The lower host's own user cannot add a link from an agent above, but can edit, pause or
+  remove an existing one.
+
+An explicit access rule on the upper host that gives the lower one `operate` or more also
+lets it set links and answer approvals there. Links between hosts that are not above or
+below each other are approved on the recipient's host.
 
 **Links to a paddler's session.** A link to a paddler also admits messages addressed to
 any session speaking for it. A link of that session's own takes precedence, so pausing it
@@ -292,9 +308,9 @@ federation reports a host reconnect, until 24 h, after which the sender gets a
 calling tool immediately, with one exception below. Recipients deduplicate on envelope `id`.
 
 **Pull fallback.** The host that answers a request may hold no federation rights on the
-host that made it: a parent's children have no access on it by default, and a parent
-omits from a child's fleet view every host that does not grant the child `view`, so the
-child cannot even address it. The requester always has rights on the responder (it sent
+host that made it: a parent may deny its children all access, and it omits from a child's
+fleet view every other host that does not grant the child `view`, so the child cannot even
+address it. The requester always has rights on the responder (it sent
 the request), so it fetches the responses itself:
 
 - A **reply, decline or system envelope** whose push fails because the host is unknown,
@@ -365,7 +381,8 @@ A new access level **`message`** sits between `view` and `operate`:
 |---|---|
 | `message` | `agent_directory`, `agent_message_deliver`, `agent_link_request`, `agent_message_pull`, `agent_message_pull_ack` |
 
-Defaults are unchanged (`ancestors: admin`, `*: none`), so siblings must opt in, e.g.
+A host's direct children get these commands, and nothing else, by default (the built-in
+`directory` level; see [federation.md](federation.md)). Siblings must opt in, e.g.
 
 ```yaml
 settings:
@@ -406,7 +423,9 @@ can read the directory but not send.
 Pass the `ref` from `messages_directory` as `to`, e.g. `@session:bifrost/api-worker` or
 `@paddler:bifrost/release-manager`. See [Address and agent reference](#address-and-agent-reference).
 
-`messages_request_link` sends `agent_link_request` to the recipient's host, which raises
+`messages_request_link` for an agent on a host below this one raises its approval here, on
+the calling session (see [Links between a host and one below it](#concepts)). Otherwise it
+sends `agent_link_request` to the recipient's host, which raises
 a daemon-owned approval on the recipient's session (for a paddler, its live primary, else
 its most recently active thread session), in the Approvals rail, with options *Allow* /
 *Deny*. The request does not start a session: for a paddler with none open, the approval is

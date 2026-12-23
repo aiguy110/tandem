@@ -288,7 +288,7 @@ func (s *Service) mayReceiveFrom(hostID string) bool {
 	if !ok || hostID == "" {
 		return false
 	}
-	return access.AccessLevelFor(hostID) >= federation.LevelMessage
+	return access.AccessLevelFor(hostID).CanMessage()
 }
 
 // HandlePull serves agent_message_pull: the undelivered envelopes in this

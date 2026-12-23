@@ -876,6 +876,20 @@ func (s *Service) IsAncestor(hostID string) bool {
 	return hostID != "" && s.isAncestor(hostID)
 }
 
+// IsDescendant reports whether hostID (a stable node ID) is below this daemon
+// in the federation tree.
+func (s *Service) IsDescendant(hostID string) bool {
+	if hostID == "" {
+		return false
+	}
+	for _, h := range s.descendantHosts() {
+		if h.NodeID == hostID {
+			return true
+		}
+	}
+	return false
+}
+
 // AccessLevelFor is the level this daemon's own policy grants the host with
 // stable node ID hostID, as authorize would apply it to a command that host
 // sends here. Agent messaging uses it to re-apply the policy where a host's
@@ -884,22 +898,25 @@ func (s *Service) AccessLevelFor(hostID string) Level {
 	if hostID == "" {
 		return LevelNone
 	}
+	if peer, err := s.store.FederationChild(hostID); err == nil && trusted(peer) {
+		return s.policy.LevelForChild(hostID)
+	}
 	return s.policy.LevelFor(hostID, s.isAncestor(hostID))
 }
 
-// authorize applies this daemon's policy to a command it is about to execute
-// locally. Commands that name a further hostId are relays: the host that
-// finally executes them decides.
-func (s *Service) authorize(origin string, ancestor bool, payload json.RawMessage) error {
+// authorize decides whether origin, holding level have here, may run a command
+// this daemon is about to execute locally. Commands that name a further hostId
+// are relays: the host that finally executes them decides.
+func (s *Service) authorize(origin string, have Level, payload json.RawMessage) error {
 	commandType, hostID := envelopeRoute(payload)
 	if hostID != "" {
 		return nil
 	}
-	have, need := s.policy.LevelFor(origin, ancestor), CommandLevel(commandType)
-	if have >= need {
+	if have.Allows(commandType) {
 		return nil
 	}
-	slog.Warn("federation command denied by access policy", "origin", origin, "ancestor", ancestor, "type", commandType, "have", have.String(), "need", need.String())
+	need := CommandLevel(commandType)
+	slog.Warn("federation command denied by access policy", "origin", origin, "type", commandType, "have", have.String(), "need", need.String())
 	who := origin
 	if who == "" {
 		who = "the requesting host"
@@ -1404,7 +1421,7 @@ func (s *Service) startChildLink(childID string, t *tunnel) {
 	if old != nil {
 		old.close()
 	}
-	slog.Info("federation child link opened", "host_id", childID, "access", s.policy.LevelFor(childID, false).String())
+	slog.Info("federation child link opened", "host_id", childID, "access", s.policy.LevelForChild(childID).String())
 	if source, ok := local.(EventSource); ok {
 		go s.pumpChildEvents(ctx, childID, link, source.Events())
 	}
@@ -1504,7 +1521,7 @@ func (s *Service) pumpChildEvents(ctx context.Context, childID string, link *chi
 // own subtree's state echoed back.
 func (s *Service) childMayView(childID, hostID string) bool {
 	if hostID == "" {
-		return s.policy.LevelFor(childID, false) >= LevelView
+		return s.policy.LevelForChild(childID) >= LevelView
 	}
 	for _, h := range s.Hosts() {
 		if h.ID != hostID {
@@ -1550,8 +1567,9 @@ func (s *Service) sendView(childID string) {
 // viewFor is the part of the fleet a direct child may see through this
 // daemon, in this daemon's addressing: this daemon (as the Local entry),
 // its other branches, and whatever it sees above itself -- each included only
-// when that host's own policy grants the child view. The child's own subtree
-// is omitted; the child already reaches it directly.
+// when that host's own policy grants the child view, except that directory
+// access is enough for this daemon itself (sent without its sessions). The
+// child's own subtree is omitted; the child already reaches it directly.
 func (s *Service) viewFor(childID string) []Host {
 	out := []Host{}
 	for _, h := range s.Hosts() {
@@ -1565,8 +1583,8 @@ func (s *Service) viewFor(childID string) []Host {
 		h.Access = level.String()
 		out = append(out, h)
 	}
-	level := s.policy.LevelFor(childID, false)
-	if level < LevelView && len(out) == 0 {
+	level := s.policy.LevelForChild(childID)
+	if level < LevelDirectory && len(out) == 0 {
 		return out
 	}
 	self := Host{ID: "local", Local: true, NodeID: s.selfID(), Name: s.name, Endpoint: s.endpoint, Status: "connected", ProtocolVersion: ProtocolVersion, BuildVersion: s.buildVersion, Access: level.String(), Rules: s.policy}
@@ -1615,7 +1633,11 @@ func (s *Service) executeFromChild(childID string, t *tunnel, msg tunnelMessage)
 	case commandType == "list_attention":
 		reply.Error = "federation: attention is available only from descendant hosts"
 	default:
-		if err := s.authorize(origin, false, msg.Payload); err != nil {
+		have := s.policy.LevelFor(origin, false)
+		if origin == childID {
+			have = s.policy.LevelForChild(childID)
+		}
+		if err := s.authorize(origin, have, msg.Payload); err != nil {
 			reply.Error = err.Error()
 			break
 		}
@@ -2279,7 +2301,7 @@ func (s *Service) serveParent(ctx context.Context, conn *websocket.Conn, hostID 
 			payload := msg.Payload
 			if s.local == nil {
 				execErr = errors.New("federation child has no command handler")
-			} else if execErr = s.authorize(msg.Origin, s.isAncestor(msg.Origin), payload); execErr == nil {
+			} else if execErr = s.authorize(msg.Origin, s.policy.LevelFor(msg.Origin, s.isAncestor(msg.Origin)), payload); execErr == nil {
 				if _, next := envelopeRoute(payload); next != "" && msg.Origin != "" {
 					payload, execErr = withEnvelopeField(payload, OriginField, msg.Origin)
 				}

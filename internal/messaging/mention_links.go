@@ -22,8 +22,9 @@ const mentionLinkTimeout = 30 * time.Second
 // asking for a link: the user's mention is the approval. Existing links are
 // left as they are (a human may have paused or tuned them). When this host
 // may not set links on a remote agent's host, it falls back to an ordinary
-// link request, which the human approves there. The agent is told about
-// mentions that end up without a link.
+// link request, which the human approves there; nothing is linked here
+// meanwhile if that host is above this one. The agent is told about mentions
+// that end up without a link.
 func (s *Service) linkMentioned(sess *session.Session, refs []string) {
 	if s.Paused() {
 		slog.Info("agent mention links skipped: messaging paused", "session_id", sess.ID, "refs", len(refs))
@@ -76,17 +77,30 @@ func (s *Service) linkMention(ctx context.Context, sess *session.Session, from, 
 			log.Info("agent mention target is not open here")
 			return errors.New("the agent is not open")
 		}
-		s.ensureLocalLink(back, from.Agent, log)
-		s.ensureLocalLink(from, dest.Agent, log)
+		s.ensureLocalLink(back, from.Agent, SourceMention, log)
+		s.ensureLocalLink(from, dest.Agent, SourceMention, log)
 		return nil
 	}
-	linked := s.ensureLocalLink(dest, from.Agent, log)
+	above := s.isAncestor(dest.Host)
+	var linked bool
+	if above {
+		// Only the upper host may approve this link, so grant nothing here
+		// until it has.
+		existing, err := s.st.AgentMsgLink(dest.Host, dest.Agent, from.Agent)
+		linked = err == nil && existing != nil
+	} else {
+		linked = s.ensureLocalLink(dest, from.Agent, SourceMention, log)
+	}
 	endpoint, err := s.ensureRemoteLink(ctx, from, dest, log)
 	if err != nil {
 		if _, visible := s.remoteHost(dest.Host); !visible && linked {
 			// Links are granted in both directions; the host that relayed
 			// the prompt or an earlier mention set the other one.
 			log.Info("agent mention already linked with an agent on a host this one cannot see")
+			return nil
+		}
+		if s.mayMessage(ctx, from, dest) {
+			log.Info("agent mention already linked on the remote host")
 			return nil
 		}
 		log.Info("agent mention could not set the remote link directly; requesting it", "error", err)
@@ -101,9 +115,12 @@ func (s *Service) linkMention(ctx context.Context, sess *session.Session, from, 
 		}
 		return nil
 	}
+	if above {
+		s.ensureLocalLink(dest, from.Agent, SourceMention, log)
+	}
 	if endpoint.Agent != "" && !endpoint.Same(dest) {
 		// dest speaks for a paddler: what it sends comes from there.
-		s.ensureLocalLink(endpoint, from.Agent, log)
+		s.ensureLocalLink(endpoint, from.Agent, SourceMention, log)
 	}
 	return nil
 }
@@ -156,7 +173,7 @@ func (s *Service) LinkRelayedMentions(ctx context.Context, hostID, agentID strin
 		if !above[dest.Host] {
 			continue
 		}
-		if err := s.linkRelayed(ctx, prompted, dest, log); err != nil {
+		if err := s.linkRelayed(ctx, prompted, dest, SourceMention, log); err != nil {
 			log.Warn("relayed mention could not be linked", "agent", dest.String(), "error", err)
 			continue
 		}
@@ -203,7 +220,8 @@ func (s *Service) resolveMentioned(ctx context.Context, prompted Address, ref st
 // linkRelayed links prompted, on another host, and dest in both directions,
 // between the addresses each sends as. prompted also gets a link from dest
 // itself when that differs, so its host can resolve a reference to dest.
-func (s *Service) linkRelayed(ctx context.Context, prompted, dest Address, log *slog.Logger) error {
+// source is recorded on a link stored here.
+func (s *Service) linkRelayed(ctx context.Context, prompted, dest Address, source string, log *slog.Logger) error {
 	sender, err := s.ensureRemoteLink(ctx, dest, prompted, log)
 	if err != nil {
 		return err
@@ -214,7 +232,7 @@ func (s *Service) linkRelayed(ctx context.Context, prompted, dest Address, log *
 	var endpoint Address
 	if dest.Host == s.selfID() {
 		endpoint = s.endpointAddress(dest.Agent)
-		s.ensureLocalLink(sender, dest.Agent, log)
+		s.ensureLocalLink(sender, dest.Agent, source, log)
 	} else if endpoint, err = s.ensureRemoteLink(ctx, sender, dest, log); err != nil {
 		return err
 	}
@@ -226,25 +244,25 @@ func (s *Service) linkRelayed(ctx context.Context, prompted, dest Address, log *
 
 // ensureLocalLink grants peer access to a local session unless a link exists,
 // and reports whether one already did.
-func (s *Service) ensureLocalLink(peer Address, sessionID string, log *slog.Logger) (existed bool) {
+func (s *Service) ensureLocalLink(peer Address, sessionID, source string, log *slog.Logger) (existed bool) {
 	existing, err := s.st.AgentMsgLink(peer.Host, peer.Agent, sessionID)
 	if err != nil {
-		log.Error("agent mention link lookup failed", "to_session", sessionID, "error", err)
+		log.Error("agent link lookup failed", "to_session", sessionID, "error", err)
 		return false
 	}
 	if existing != nil {
-		log.Debug("agent mention link already exists", "link_id", existing.ID, "to_session", sessionID, "paused", existing.Paused)
+		log.Debug("agent link already exists", "link_id", existing.ID, "to_session", sessionID, "paused", existing.Paused)
 		return true
 	}
 	stored, err := s.st.UpsertAgentMsgLink(store.AgentMsgLink{
 		ID: newID("lnk_"), FromHost: peer.Host, FromAgent: peer.Agent, FromName: peer.Name, ToSession: sessionID,
-		Delivery: DeliverySteer, BudgetPerHour: DefaultBudgetPerHour, MaxHops: DefaultMaxHops, Source: SourceMention,
+		Delivery: DeliverySteer, BudgetPerHour: DefaultBudgetPerHour, MaxHops: DefaultMaxHops, Source: source,
 	})
 	if err != nil {
-		log.Error("agent mention link creation failed", "to_session", sessionID, "error", err)
+		log.Error("agent link creation failed", "to_session", sessionID, "error", err)
 		return false
 	}
-	log.Info("agent link granted by mention", "link_id", stored.ID, "from", peer.String(), "to_session", sessionID)
+	log.Info("agent link granted by this host's user", "source", source, "link_id", stored.ID, "from", peer.String(), "to_session", sessionID)
 	s.invalidateDirectory()
 	s.linksChanged(sessionID, peer)
 	if peer.Host != s.selfID() {
@@ -280,7 +298,7 @@ func (s *Service) ensureRemoteLink(ctx context.Context, from, dest Address, log 
 	}
 	for _, l := range view.Links {
 		if l.From.Same(from) {
-			log.Debug("agent mention remote link already exists", "link_id", l.ID, "paused", l.Paused)
+			log.Debug("agent remote link already exists", "link_id", l.ID, "paused", l.Paused)
 			return view.Endpoint, nil
 		}
 	}
@@ -301,7 +319,7 @@ func (s *Service) ensureRemoteLink(ctx context.Context, from, dest Address, log 
 	if ack.Error != "" {
 		return Address{}, fmt.Errorf("set_agent_link: %s", ack.Error)
 	}
-	log.Info("agent link granted by mention on remote host")
+	log.Info("agent link set on remote host", "from", from.String(), "to", dest.String())
 	s.invalidateDirectory()
 	return view.Endpoint, nil
 }
