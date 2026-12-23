@@ -273,7 +273,7 @@ export function ResumePalette() {
             <div className="resume-searching">Still searching {search.pendingHosts.join(', ')}…</div>
           )}
           {groups.map((group) => (
-            <div className="resume-group" key={group.repoKey}>
+            <div className="resume-group" key={`${group.loose}\0${group.repoKey}`}>
               <div className="resume-group-head" title={group.repoKey}>
                 <span className="resume-repo">{group.repo}</span>
                 <span className="resume-count">{group.entries.length}</span>

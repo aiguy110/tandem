@@ -54,6 +54,10 @@ export interface ResumeGroup {
   // repo is the label shown on the group header.
   repoKey: string;
   repo: string;
+  // Holds only loose matches (a similar meaning, scattered letters). They are
+  // grouped apart from the repo's real matches so that one good match does not
+  // pull them above another repo's.
+  loose: boolean;
   entries: ResumeEntry[];
 }
 
@@ -240,10 +244,12 @@ export function buildResumeGroups(
 
   const groups = new Map<string, ResumeGroup>();
   for (const entry of entries) {
-    const key = repoKeyOf(entry.session);
+    const repoKey = repoKeyOf(entry.session);
+    const loose = entry.quality <= QUALITY.SEMANTIC;
+    const key = `${loose}\0${repoKey}`;
     let group = groups.get(key);
     if (!group) {
-      group = { repoKey: key, repo: repoLabelOf(entry.session), entries: [] };
+      group = { repoKey, repo: repoLabelOf(entry.session), loose, entries: [] };
       groups.set(key, group);
     }
     group.entries.push(entry);

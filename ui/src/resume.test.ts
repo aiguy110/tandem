@@ -202,6 +202,22 @@ describe('buildResumeGroups ranking', () => {
     expect(groups[1].entries).toHaveLength(2);
   });
 
+  it('lists a repo\'s loose matches below another repo\'s real ones', () => {
+    const inRepo = (id: string, repo: string, extra: Partial<SessionSearchResult['hits'][number]>): SessionSearchResult => {
+      const value = result(session({ externalSessionId: id, title: 'zzz', repo, repoPath: `/${repo}` }), 'text');
+      Object.assign(value.hits[0], extra);
+      return value;
+    };
+    const groups = buildResumeGroups('some pasted words', [], [], [
+      inRepo('alpha-exact', 'alpha', { phrase: 'exact' }),
+      inRepo('alpha-meaning', 'alpha', { semantic: true }),
+      inRepo('beta-exact', 'beta', { phrase: 'exact' }),
+    ]);
+    expect(groups.map((group) => [group.repo, ...group.entries.map((entry) => entry.session.externalSessionId)])).toEqual([
+      ['alpha', 'alpha-exact'], ['beta', 'beta-exact'], ['alpha', 'alpha-meaning'],
+    ]);
+  });
+
   it('prefers a prefix match over a mid-word one', () => {
     const prefix = session({ externalSessionId: 'prefix', title: 'deploy the daemon', repo: 'alpha', repoPath: '/alpha' });
     const midWord = session({ externalSessionId: 'mid', title: 'redeploy the daemon', repo: 'beta', repoPath: '/beta' });
