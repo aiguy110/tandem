@@ -72,8 +72,8 @@ type Options struct {
 	OnStateChanged func()
 	// Token authenticates the agent-facing HTTP bridge (ServeHTTP).
 	Token string
-	// Notifications, when set, shows messages to the owner as cards (see
-	// user_cards.go).
+	// Notifications shows messages to the owner (user_cards.go) and link
+	// requests to paddlers with no open session (link_cards.go) as cards.
 	Notifications *notifications.Center
 	// ScriptRun reports whether id is a running automation script and the
 	// local paddler it acts for ("" for none); see script.go.
@@ -127,6 +127,8 @@ type Service struct {
 	users userWaiters
 	// cards are the owner's unread-message cards.
 	cards userCards
+	// linkCards are the link requests shown as cards (see link_cards.go).
+	linkCards linkCards
 	// accepted observes every ordinary message this host accepted (see
 	// SetMessageObserver).
 	accepted func(env Envelope, fromLocal bool)
@@ -266,6 +268,7 @@ func (s *Service) RunDue(ctx context.Context, forceOutbox bool) {
 	s.expireRequests(ctx, now)
 	s.expireObligations(now)
 	s.expireLinkRequests(now)
+	s.expireLinkCards(now)
 	last := time.UnixMilli(s.lastOutbox.Load())
 	if forceOutbox || now.Sub(last) >= outboxRetryInterval {
 		s.lastOutbox.Store(ms(now))

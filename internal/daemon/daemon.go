@@ -1003,6 +1003,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		if attention.IsNotification(id) {
 			return attentionService.HandleAction(actionCtx, id, action)
 		}
+		if messaging.IsLinkRequestNotification(id) {
+			return messagingService.HandleLinkCardAction(actionCtx, id, action)
+		}
 		if messaging.IsUserMessageNotification(id) {
 			return messagingService.HandleUserCardAction(actionCtx, id, action)
 		}

@@ -30,6 +30,8 @@ func FromNotification(n notifications.Notification) Item {
 		item.Kind, item.Transient = "orchestration", false
 	case strings.HasPrefix(n.ID, "orch-escalated:"):
 		item.Kind, item.Blocking, item.Transient = "orchestration", true, false
+	case strings.HasPrefix(n.ID, "linkreq:"):
+		item.Kind, item.Blocking = "link_request", true
 	case strings.HasPrefix(n.ID, "usermsg:"):
 		item.Kind, item.Subject = "message_to_owner", "agent:"+strings.TrimPrefix(n.ID, "usermsg:")
 		item.Blocking = n.Severity == "attention"

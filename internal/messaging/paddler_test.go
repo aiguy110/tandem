@@ -478,13 +478,6 @@ func TestPaddlerLinkRequestWithoutPrimary(t *testing.T) {
 	worker, _ := h.addSession("worker", "Worker")
 	ids := setupPaddler(h)
 
-	// No session open: refused without starting one, and the refusal says
-	// how to get linked anyway.
-	_, err := h.svc.RequestLink(ctx, sender.ID, paddlerTestRef, "coordinate")
-	if rejectionCode(err) != ErrRecipientUnavailable || !strings.Contains(err.Error(), "mention @paddler:") {
-		t.Fatalf("request with no open session: %v", err)
-	}
-
 	// A per-thread paddler has thread sessions but no primary.
 	ids.thread(worker)
 	if req, err := h.svc.RequestLink(ctx, sender.ID, paddlerTestRef, "coordinate"); err != nil || req.Status != StatusPending {
@@ -498,6 +491,123 @@ func TestPaddlerLinkRequestWithoutPrimary(t *testing.T) {
 	if link, err := h.db.AgentMsgLink(h.id, sender.ID, paddlerTestID); err != nil || link == nil {
 		t.Fatalf("link to the paddler endpoint = %+v, err = %v", link, err)
 	}
+}
+
+func TestPaddlerLinkRequestWithNoOpenSession(t *testing.T) {
+	ctx := context.Background()
+	type hosts struct {
+		from, to *testHost
+		sender   string
+	}
+	setup := func(t *testing.T) hosts {
+		net := newNet()
+		from := newTestHost(t, "requester", hostOpts{net: net})
+		to := newTestHost(t, "local", hostOpts{net: net, clock: from.clock})
+		t.Cleanup(func() { to.svc.Close(); from.svc.Close() })
+		sender, _ := from.addSession("sender", "Sender")
+		setupPaddler(to)
+		return hosts{from, to, sender.ID}
+	}
+	request := func(t *testing.T, h hosts) string {
+		t.Helper()
+		if req, err := h.from.svc.RequestLink(ctx, h.sender, paddlerTestRef, "coordinate"); err != nil || req.Status != StatusPending {
+			t.Fatalf("request = %+v, err = %v", req, err)
+		}
+		if n := h.from.center.List(); len(n) != 0 {
+			t.Fatalf("the requesting host shows the approval: %+v", n)
+		}
+		cards := h.to.center.List()
+		if len(cards) != 1 || !IsLinkRequestNotification(cards[0].ID) || !strings.Contains(cards[0].Message, "coordinate") {
+			t.Fatalf("cards on the paddler's host = %+v", cards)
+		}
+		return cards[0].ID
+	}
+	linked := func(t *testing.T, h hosts) bool {
+		t.Helper()
+		link, err := h.to.db.AgentMsgLink(h.from.id, h.sender, paddlerTestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return link != nil
+	}
+	settled := func(t *testing.T, h hosts, wantLink bool) {
+		t.Helper()
+		h.to.svc.Wait()
+		if got := linked(t, h); got != wantLink {
+			t.Fatalf("linked = %v, want %v", got, wantLink)
+		}
+		if cards := h.to.center.List(); len(cards) != 0 {
+			t.Fatalf("card left up: %+v", cards)
+		}
+		if out, err := h.from.db.AgentMsgLinkRequests("out"); err != nil || len(out) != 0 {
+			t.Fatalf("requester still waiting: %+v, err = %v", out, err)
+		}
+	}
+
+	t.Run("allow", func(t *testing.T) {
+		h := setup(t)
+		id := request(t, h)
+		if _, err := h.to.svc.HandleLinkCardAction(ctx, id, "allow"); err != nil {
+			t.Fatal(err)
+		}
+		settled(t, h, true)
+		if _, err := h.to.svc.HandleLinkCardAction(ctx, id, "deny"); err == nil {
+			t.Fatal("a decided request accepted a second decision")
+		}
+	})
+	t.Run("deny", func(t *testing.T) {
+		h := setup(t)
+		if _, err := h.to.svc.HandleLinkCardAction(ctx, request(t, h), "deny"); err != nil {
+			t.Fatal(err)
+		}
+		settled(t, h, false)
+	})
+	t.Run("expires", func(t *testing.T) {
+		h := setup(t)
+		request(t, h)
+		h.to.clock.Advance(linkRequestMaxAge + time.Minute)
+		h.to.svc.RunDue(ctx, false)
+		settled(t, h, false)
+	})
+	t.Run("archived", func(t *testing.T) {
+		h := setup(t)
+		request(t, h)
+		if err := h.to.svc.RevokePaddlerLinks(paddlerTestSlug); err != nil {
+			t.Fatal(err)
+		}
+		h.to.svc.RunDue(ctx, false)
+		if cards := h.to.center.List(); len(cards) != 0 {
+			t.Fatalf("card outlived the paddler: %+v", cards)
+		}
+	})
+	t.Run("restart", func(t *testing.T) {
+		h := setup(t)
+		id := request(t, h)
+		h.to.restart(nil)
+		setupPaddler(h.to)
+		h.to.svc.resumeLinkApprovals()
+		h.to.svc.Wait()
+		if cards := h.to.center.List(); len(cards) != 1 || cards[0].ID != id {
+			t.Fatalf("cards after restart = %+v, want %s", cards, id)
+		}
+	})
+	t.Run("session closes while asking", func(t *testing.T) {
+		h := setup(t)
+		worker, _ := h.to.addSession("worker", "Worker")
+		h.to.svc.paddlers().(*fakePaddlers).thread(worker)
+		if _, err := h.from.svc.RequestLink(ctx, h.sender, paddlerTestRef, "coordinate"); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "approval on the session", func() bool { return len(worker.PendingApprovals()) == 1 })
+		if err := worker.Dispose(ctx); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "approval to move to a card", func() bool { return len(h.to.center.List()) == 1 })
+		if _, err := h.to.svc.HandleLinkCardAction(ctx, h.to.center.List()[0].ID, "allow"); err != nil {
+			t.Fatal(err)
+		}
+		settled(t, h, true)
+	})
 }
 
 func TestPausedPaddlerAcceptsUntilResumedAndArchivedRejects(t *testing.T) {

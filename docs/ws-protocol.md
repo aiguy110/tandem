@@ -567,6 +567,9 @@ with `{t:'attention_answer', notificationId, answers: [{id, choices?, text?}]}` 
 level, acked; a host-namespaced id is routed to its host); see
 [questions](agent-messaging.md#questions).
 
+A link request to a paddler with no open session posts `linkreq:<requestId>`, with buttons
+`allow` and `deny`. It clears when decided, after 24 hours, or when the paddler is archived.
+
 A message an agent sends to the owner's user endpoint posts `usermsg:<host>/<agent>`, one
 card per sending agent, with `ui:focus-session:<sessionId>` (or
 `ui:open-paddler:<slug>`) for an agent on this host and `dismiss` ("Mark read"). See

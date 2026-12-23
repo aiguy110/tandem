@@ -407,10 +407,12 @@ Pass the `ref` from `messages_directory` as `to`, e.g. `@session:bifrost/api-wor
 `@paddler:bifrost/release-manager`. See [Address and agent reference](#address-and-agent-reference).
 
 `messages_request_link` sends `agent_link_request` to the recipient's host, which raises
-a daemon-owned approval on the recipient's session (the live primary for a paddler),
-in the Approvals rail, with options *Allow* / *Deny*. The request does not start a
-primary; for a paddler without one, a human can grant the link directly or mention
-the paddler in a prompt. The outcome comes
+a daemon-owned approval on the recipient's session (for a paddler, its live primary, else
+its most recently active thread session), in the Approvals rail, with options *Allow* /
+*Deny*. The request does not start a session: for a paddler with none open, the approval is
+a `linkreq:<id>` card in the notifications rail of the paddler's host instead. Either way it
+shows on the recipient's host and its parents only, never on the requester's side of
+another host. The outcome comes
 back to the requester as `system` `link_approved`/`link_denied`, delivered by push or, when
 the deciding host cannot reach the requester, by pull. Approval grants both directions
 (see [Reciprocal links](#concepts)).
@@ -638,6 +640,7 @@ browsers learn `unlisted` immediately; UIs offer only directory-listed agents as
 - **Inspector → Links**: inbound links (edit delivery/budget/hops, pause, remove), "Add
   link…" (pick any agent on any host; optional "both ways", which also sets the reverse
   link on the other agent's host), the listed toggle, and the card.
-- **Approvals rail**: link requests arrive as ordinary permission requests.
+- **Approvals rail**: link requests arrive as ordinary permission requests, or as a card
+  with *Allow* / *Deny* when they ask a paddler with no open session.
 - **Command palette**: "Pause agent messaging" / "Resume agent messaging"; while any host
   is paused the ConductorBar shows an indicator.

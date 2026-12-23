@@ -397,7 +397,8 @@ func parseLinkRequestResult(raw []byte) LinkRequestResult {
 }
 
 // HandleLinkRequest is the recipient host's side of a link request: it raises
-// a daemon-owned approval on the asked agent's session and returns at once.
+// a daemon-owned approval on the asked agent's session, or as a card on this
+// host for a paddler with none open, and returns at once.
 func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to Address, reason string) LinkRequestResult {
 	self := s.selfID()
 	log := slog.With("from", from.String(), "to", to.String(), "origin", origin)
@@ -444,12 +445,6 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 		s.dispatchAsync(s.linkOutcomeEnvelope(to, from, true, ""), "")
 		return LinkRequestResult{Status: StatusPending}
 	}
-	// A request for permission is not a delivery and must not let an
-	// unlinked caller start a paddler session.
-	if sess == nil {
-		return fail(ErrRecipientUnavailable, "paddler "+slug+" is active but none of its sessions is open, so there is nowhere to show the approval, and a link request does not start one. "+
-			"Ask the user to mention "+s.Ref(to)+" in a message to you: that links you without an approval, and messages you then send start the paddler if needed")
-	}
 	pending, err := s.st.AgentMsgLinkRequestsForSession("in", to.Agent)
 	if err != nil {
 		return fail(ErrHostUnreachable, "could not read pending link requests")
@@ -466,6 +461,12 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 	row := store.AgentMsgLinkRequest{ID: newID("lrq_"), Role: "in", Session: to.Agent, PeerHost: from.Host, PeerAgent: from.Agent, PeerName: from.Name, Reason: reason, CreatedAt: ms(s.now())}
 	if _, err := s.st.AddAgentMsgLinkRequest(row); err != nil {
 		return fail(ErrHostUnreachable, "could not record the link request")
+	}
+	if sess == nil {
+		// A request for permission is not a delivery and must not let an
+		// unlinked caller start a paddler session.
+		s.raiseLinkCard(row)
+		return LinkRequestResult{Status: StatusPending}
 	}
 	log.Info("agent link request awaiting approval", "link_request_id", row.ID, "session_id", sess.ID)
 	s.bg.Add(1)
@@ -492,6 +493,12 @@ func (s *Service) resumeLinkApprovals() {
 			// Get waits for a session that is still restoring.
 			sess := s.liveSessionFor(row.Session, "")
 			if sess == nil {
+				if slug, ok := paddlerSlug(row.Session); ok {
+					if _, registered := s.paddlerEndpoint(slug); registered {
+						s.raiseLinkCard(row)
+						return
+					}
+				}
 				if claimed, _ := s.st.DeleteAgentMsgLinkRequest(row.ID); claimed {
 					s.dispatchAsync(s.linkOutcomeEnvelope(Address{Host: s.selfID(), Agent: row.Session}, Address{Host: row.PeerHost, Agent: row.PeerAgent, Name: row.PeerName}, false, "The agent you asked is no longer open."), "")
 				}
@@ -506,6 +513,7 @@ func (s *Service) resumeLinkApprovals() {
 // awaitLinkApproval raises the approval and applies the human's decision.
 func (s *Service) awaitLinkApproval(sess *session.Session, row store.AgentMsgLinkRequest) {
 	log := slog.With("link_request_id", row.ID, "session_id", sess.ID, "from", row.PeerHost+"~"+row.PeerAgent)
+	from := s.addressFor(sess, row.Session)
 	peer := Address{Host: row.PeerHost, Agent: row.PeerAgent, Name: row.PeerName}
 	title := fmt.Sprintf("%s wants to message this agent: %s", s.Ref(peer), row.Reason)
 	ctx, cancel := context.WithTimeout(s.ctx, linkRequestMaxAge)
@@ -520,27 +528,34 @@ func (s *Service) awaitLinkApproval(sess *session.Session, row store.AgentMsgLin
 			log.Info("agent link approval interrupted by shutdown")
 			return
 		}
+		if _, ok := paddlerSlug(row.Session); ok && ctx.Err() == nil {
+			// The session showing the approval closed; the paddler it was
+			// asked of is still there.
+			log.Info("agent link approval outlived its session", "error", err)
+			s.raiseLinkCard(row)
+			return
+		}
 		log.Warn("agent link approval ended without a decision", "error", err)
-		s.resolveLinkRequest(sess, row, false, "No decision was made on the link request.")
+		s.resolveLinkRequest(from, row, false, "No decision was made on the link request.")
 		return
 	}
 	if choice != "allow" {
 		log.Info("agent link request denied")
-		s.resolveLinkRequest(sess, row, false, "The link request was denied.")
+		s.resolveLinkRequest(from, row, false, "The link request was denied.")
 		return
 	}
-	s.resolveLinkRequest(sess, row, true, "")
+	s.resolveLinkRequest(from, row, true, "")
 }
 
 // resolveLinkRequest claims the pending row (so only one resolution wins),
-// creates the link when approved, and tells the requester.
-func (s *Service) resolveLinkRequest(sess *session.Session, row store.AgentMsgLinkRequest, approved bool, note string) {
+// creates the link when approved, and tells the requester. from is the address
+// of the agent that was asked.
+func (s *Service) resolveLinkRequest(from Address, row store.AgentMsgLinkRequest, approved bool, note string) {
 	claimed, err := s.st.DeleteAgentMsgLinkRequest(row.ID)
 	if err != nil || !claimed {
 		return
 	}
 	peer := Address{Host: row.PeerHost, Agent: row.PeerAgent, Name: row.PeerName}
-	from := s.addressFor(sess, row.Session)
 	if approved {
 		stored, err := s.st.UpsertAgentMsgLink(store.AgentMsgLink{
 			ID: newID("lnk_"), FromHost: peer.Host, FromAgent: peer.Agent, FromName: peer.Name, ToSession: row.Session,
