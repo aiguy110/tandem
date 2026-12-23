@@ -150,7 +150,9 @@ func (s *Service) PaddlerOfSession(id string) (string, bool) {
 }
 
 // LiveSession returns the live session a notice on thread should reach
-// without starting one: the session holding thread, else the primary.
+// without starting one: the session holding thread, else the primary, else
+// the most recently active thread session (a per-thread paddler usually has
+// no primary).
 func (s *Service) LiveSession(slug, thread string) *session.Session {
 	if thread != "" {
 		t, err := s.opts.Store.PaddlerThread(slug, thread)
@@ -166,7 +168,20 @@ func (s *Service) LiveSession(slug, thread string) *session.Session {
 	if err != nil || row == nil {
 		return nil
 	}
-	return s.livePrimary(row)
+	if primary := s.livePrimary(row); primary != nil {
+		return primary
+	}
+	held, err := s.opts.Store.PaddlerThreadSessions(slug)
+	if err != nil {
+		slog.Error("look up paddler thread sessions failed", "paddler", slug, "error", err)
+		return nil
+	}
+	for _, t := range held {
+		if live := s.opts.Sessions.Get(t.Session); live != nil {
+			return live
+		}
+	}
+	return nil
 }
 
 // NoteThread records that sessionID, a session of a per-thread paddler,

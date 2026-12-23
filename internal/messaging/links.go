@@ -429,9 +429,7 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 			return fail(code, msg)
 		}
 		to.Name = firstNonEmpty(e.Name, slug)
-		if e.PrimarySession != "" {
-			sess = s.opts.Sessions.Get(e.PrimarySession)
-		}
+		sess = s.liveSessionFor(to.Agent, "")
 	} else {
 		sess = s.opts.Sessions.Get(to.Agent)
 		if sess == nil {
@@ -447,9 +445,10 @@ func (s *Service) HandleLinkRequest(ctx context.Context, origin string, from, to
 		return LinkRequestResult{Status: StatusPending}
 	}
 	// A request for permission is not a delivery and must not let an
-	// unlinked caller start a paddler's primary.
+	// unlinked caller start a paddler session.
 	if sess == nil {
-		return fail(ErrRecipientUnavailable, "the paddler has no open primary session to approve a link request")
+		return fail(ErrRecipientUnavailable, "paddler "+slug+" is active but none of its sessions is open, so there is nowhere to show the approval, and a link request does not start one. "+
+			"Ask the user to mention "+s.Ref(to)+" in a message to you: that links you without an approval, and messages you then send start the paddler if needed")
 	}
 	pending, err := s.st.AgentMsgLinkRequestsForSession("in", to.Agent)
 	if err != nil {

@@ -33,7 +33,8 @@ type Paddlers interface {
 	// primary), applying its session policy and starting or reloading one if none is live.
 	// Errors: ErrPaddlerPaused, ErrPaddlerUnknown.
 	SessionFor(ctx context.Context, slug, lane string) (*session.Session, error)
-	// LiveSession returns the live session holding thread, else the live primary, else nil.
+	// LiveSession returns the live session holding thread, else the live primary, else the most
+	// recently active live thread session, else nil.
 	LiveSession(slug, thread string) *session.Session
 	// NoteThread records that a paddler session sent on thread, so replies return to it.
 	NoteThread(sessionID, thread string)
@@ -190,8 +191,8 @@ func (s *Service) addressFor(sess *session.Session, id string) Address {
 }
 
 // liveSessionFor resolves a local endpoint ID to the live session behind it
-// without spawning one: the session itself, or for a paddler the live
-// session holding thread, else its live primary. Nil when none is open.
+// without spawning one: the session itself, or for a paddler the one
+// Paddlers.LiveSession picks. Nil when none is open.
 func (s *Service) liveSessionFor(id, thread string) *session.Session {
 	slug, ok := paddlerSlug(id)
 	if !ok {

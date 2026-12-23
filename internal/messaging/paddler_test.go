@@ -67,7 +67,15 @@ func (f *fakePaddlers) LiveSession(slug, thread string) *session.Session {
 	if live := f.sessions.Get(f.held[thread]); thread != "" && live != nil {
 		return live
 	}
-	return f.sessions.Get(f.endpoint.PrimarySession)
+	if live := f.sessions.Get(f.endpoint.PrimarySession); live != nil {
+		return live
+	}
+	for id := range f.threads {
+		if live := f.sessions.Get(id); live != nil {
+			return live
+		}
+	}
+	return nil
 }
 
 func (f *fakePaddlers) NoteThread(sessionID, thread string) {
@@ -459,6 +467,36 @@ func TestFederatedPaddlerLinkApprovalUsesStableEndpoint(t *testing.T) {
 	}
 	if _, err := from.svc.Send(ctx, sender.ID, paddlerTestRef, "revoked link", ""); rejectionCode(err) != ErrNoLink {
 		t.Fatalf("send after deleting the link through the primary: %v", err)
+	}
+}
+
+func TestPaddlerLinkRequestWithoutPrimary(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHost(t, "local", hostOpts{})
+	t.Cleanup(h.svc.Close)
+	sender, _ := h.addSession("sender", "Sender")
+	worker, _ := h.addSession("worker", "Worker")
+	ids := setupPaddler(h)
+
+	// No session open: refused without starting one, and the refusal says
+	// how to get linked anyway.
+	_, err := h.svc.RequestLink(ctx, sender.ID, paddlerTestRef, "coordinate")
+	if rejectionCode(err) != ErrRecipientUnavailable || !strings.Contains(err.Error(), "mention @paddler:") {
+		t.Fatalf("request with no open session: %v", err)
+	}
+
+	// A per-thread paddler has thread sessions but no primary.
+	ids.thread(worker)
+	if req, err := h.svc.RequestLink(ctx, sender.ID, paddlerTestRef, "coordinate"); err != nil || req.Status != StatusPending {
+		t.Fatalf("request to a per-thread paddler = %+v, err = %v", req, err)
+	}
+	eventually(t, "link approval to appear on the thread session", func() bool { return len(worker.PendingApprovals()) == 1 })
+	if err := worker.RespondPermission(worker.PendingApprovals()[0].ReqID, "allow"); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.Wait()
+	if link, err := h.db.AgentMsgLink(h.id, sender.ID, paddlerTestID); err != nil || link == nil {
+		t.Fatalf("link to the paddler endpoint = %+v, err = %v", link, err)
 	}
 }
 
