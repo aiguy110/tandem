@@ -581,8 +581,13 @@ func (*testBackend) ResumeCatalog(context.Context) (registry.ResumeCatalog, erro
 		Adapter: "pty", CWD: "/repo", Resumable: true,
 	}}}, nil
 }
-func (*testBackend) SearchSessions(_ context.Context, query string, _, _ int) ([]registry.SessionSearchResult, error) {
-	return []registry.SessionSearchResult{{
+func (b *testBackend) SearchSessions(ctx context.Context, q registry.SessionSearchQuery) (registry.SessionSearchResponse, error) {
+	if q.Query == "blocks until canceled" {
+		<-ctx.Done()
+		return registry.SessionSearchResponse{}, ctx.Err()
+	}
+	query := q.Query
+	return registry.SessionSearchResponse{SemanticPending: q.TextOnly, Results: []registry.SessionSearchResult{{
 		Session: registry.ResumableSession{
 			SessionID: "vendor-session", Source: "history", Agent: "codex",
 			Adapter: "pty", CWD: "/repo", Resumable: true,
@@ -592,7 +597,7 @@ func (*testBackend) SearchSessions(_ context.Context, query string, _, _ int) ([
 			EntryID: "entry-1", Role: "assistant",
 			Match: store.HistoryExcerpt{Text: "matched " + query, Highlights: []store.Highlight{{Start: 8, End: 8 + len([]rune(query))}}},
 		}},
-	}}, nil
+	}}}, nil
 }
 func (b *testBackend) Resume(_ context.Context, sessionID, agent, cwd, source string) (*session.Session, error) {
 	b.mu.Lock()
@@ -1308,6 +1313,24 @@ func TestSessionSearchProtocolPreservesCorrelationAndStructuredHighlights(t *tes
 	highlight := match["highlights"].([]any)[0].(map[string]any)
 	if highlight["start"] != float64(8) || highlight["end"] != float64(10) {
 		t.Fatalf("highlight %#v", highlight)
+	}
+}
+
+func TestSearchDoesNotHoldUpLaterCommandsAndCanBeCanceled(t *testing.T) {
+	_, _, _, _, url := setupWS(t, 0)
+	c, other := dial(t, url), dial(t, url)
+	send(t, c, map[string]any{"t": "search_sessions", "query": "blocks until canceled", "searchId": "s1", "corrId": "slow"})
+	send(t, c, map[string]any{"t": "search_sessions", "query": "quick", "textOnly": true, "corrId": "quick"})
+	if got := recv(t, c); got["corrId"] != "quick" || got["semanticPending"] != true {
+		t.Fatalf("second search = %#v", got)
+	}
+	// A federated cancellation may arrive on another connection.
+	send(t, other, map[string]any{"t": "cancel_search", "searchId": "s1", "corrId": "cancel"})
+	if got := recv(t, other); got["t"] != "ack" || got["error"] != nil {
+		t.Fatalf("cancel = %#v", got)
+	}
+	if got := recv(t, c); got["corrId"] != "slow" || got["error"] == nil {
+		t.Fatalf("canceled search = %#v", got)
 	}
 }
 

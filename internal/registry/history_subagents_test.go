@@ -51,10 +51,11 @@ func TestSearchMapsSubagentTranscriptHitsToTheirRootSession(t *testing.T) {
 			t.Fatalf("catalog lists a subagent transcript: %#v", s)
 		}
 	}
-	results, err := r.SearchSessions(context.Background(), "zirconium", 10, 5)
+	found, err := r.SearchSessions(context.Background(), SessionSearchQuery{Query: "zirconium", Limit: 10, MaxHitsPerSession: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
+	results := found.Results
 	if len(results) != 1 || results[0].Session.ExternalSessionID != "root-sess" || len(results[0].Hits) != 2 {
 		t.Fatalf("results=%#v", results)
 	}

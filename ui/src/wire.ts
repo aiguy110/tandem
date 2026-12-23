@@ -571,6 +571,9 @@ export interface SessionSearchHit {
   subagent?: string;
   // Found by meaning (semantic search) rather than by its words.
   semantic?: boolean;
+  // The entry contains the query verbatim, or a passage of it. Hosts older
+  // than the field never set it.
+  phrase?: 'exact' | 'passage';
 }
 // Progress of a host's semantic-search embedding backfill.
 export interface EmbeddingStatus {
@@ -1313,7 +1316,9 @@ export type ClientMsg =
   | { t: 'list_automation'; repositoryId?: string; hostId?: string; corrId?: string }
   | { t: 'set_automation_enabled'; id: string; enabled: boolean; hostId?: string; corrId?: string }
   | { t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job'; id: string; hostId?: string; corrId?: string }
-  | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number; hostId?: string; corrId?: string }
+  // textOnly skips the slower semantic search; searchId names the search for cancel_search.
+  | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number; textOnly?: boolean; searchId?: string; hostId?: string; corrId?: string }
+  | { t: 'cancel_search'; searchId: string; hostId?: string; corrId?: string }
   | { t: 'refresh_history'; agent: string; reindex?: boolean; corrId?: string }
   | { t: 'history_status'; agent?: string; corrId?: string }
   | { t: 'embedding_status'; hostId?: string; corrId?: string }
@@ -1430,7 +1435,8 @@ export type ServerMsg =
   // Resume palette re-lists. A parent relays a child host's with its hostId.
   | { t: 'history_updated'; agent: string; hostId?: string }
   | { t: 'automation'; corrId?: string; jobs?: AutomationJob[]; runs?: AutomationRun[]; error?: string }
-  | { t: 'session_search'; corrId?: string; query?: string; results?: SessionSearchResult[]; error?: string }
+  // semanticPending: a textOnly search left out a semantic one.
+  | { t: 'session_search'; corrId?: string; query?: string; results?: SessionSearchResult[]; semanticPending?: boolean; error?: string }
   | { t: 'browser_frame'; sessionId: string; browserId?: string; surface?: BrowserSurface; dataB64: string; meta: { deviceWidth: number; deviceHeight: number; offsetTop: number; timestamp?: number } }
   | { t: 'browser_state'; sessionId: string; browserId?: string; active: boolean; controlOwner: 'agent' | 'user'; dialogs?: BrowserDialog[]; agentWaiting?: boolean; window?: BrowserWindowMode | ''; nativeAvailable?: boolean; displayAvailable?: boolean }
   // A relayed reply carries the parent-namespaced sessionId and the leaf hostId.

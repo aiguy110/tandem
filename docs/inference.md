@@ -159,10 +159,14 @@ Each host embeds its own history index; vectors never move between hosts.
 A background indexer splits each history entry's prose into chunks (at most
 8 per entry), embeds them in batches through the router, and stores the
 vectors content-addressed by model and chunk text, so re-importing a
-transcript reuses existing vectors. `search_sessions` then fuses full-text and
-semantic hits with reciprocal-rank fusion; the Resume palette marks hits found
-only by meaning with "similar meaning". If the query cannot be embedded within
-3 seconds, search returns full-text results alone.
+transcript reuses existing vectors. `search_sessions` lists semantic hits after
+full-text ones, using reciprocal-rank fusion to favor entries found both ways;
+the Resume palette marks hits found only by meaning with "similar meaning". If
+the query cannot be embedded within 3 seconds, search returns full-text results
+alone. Opening the palette readies the embedder ahead of the first search.
+
+The query is compared with every vector in memory, which takes about 20 ms for
+30,000 chunks. That is why there is no vector database.
 
 The first backfill on a CPU-only host can take a while. Its progress (entries
 embedded out of total, rate, ETA, provider, and the last error) is shown in

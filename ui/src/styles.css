@@ -1398,6 +1398,8 @@ body.dock-resizing .app { transition: none; }
 .history-match { color: var(--text); }
 .history-match mark { border-radius: 2px; background: var(--warn-soft); color: inherit; padding: 0 1px; }
 .history-kind { margin-right: 7px; color: var(--agent); font-family: var(--font-mono); }
+.history-kind.history-exact { color: var(--ok); }
+.resume-searching { padding: 5px 16px; color: var(--text-faint); font-size: var(--fs-xs); }
 .resume-disabled-reason { margin-top: 6px; color: var(--err); font-size: var(--fs-xs); }
 .modal .row .repo-details { min-width: 0; flex: 1; }
 .modal .row .repo-details .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

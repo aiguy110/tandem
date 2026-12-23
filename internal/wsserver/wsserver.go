@@ -269,6 +269,7 @@ type Handler struct {
 	// status events request (scheduleAgentsBroadcast).
 	agentsRefreshPending atomic.Bool
 	dashboardSpawns      sync.Map // paddler slug → first successful dashboard creation observed
+	searches             sync.Map // client-chosen search ID → *context.CancelFunc of the running search
 }
 
 func (h *Handler) federationHosts() []federation.Host {
@@ -583,6 +584,8 @@ type clientMessage struct {
 	Limit             int                       `json:"limit"`
 	MaxPoints         int                       `json:"maxPoints,omitempty"`
 	MaxHits           int                       `json:"maxHitsPerSession"`
+	TextOnly          bool                      `json:"textOnly"`
+	SearchID          string                    `json:"searchId"`
 	Reindex           bool                      `json:"reindex"`
 	InterruptFirst    bool                      `json:"interrupt"`
 	Edit              bool                      `json:"edit"`
@@ -1870,12 +1873,20 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, errors.New("session resume is unsupported"))
 			return
 		}
-		catalog, err := backend.ResumeCatalog(context.Background())
-		if err != nil {
-			c.commandError(m, err)
-			return
+		if c.server.opts.Semantic != nil {
+			// The Resume palette lists sessions as it opens; a search follows.
+			c.server.opts.Semantic.Warm()
 		}
-		c.send(withCorr(map[string]any{"t": "sessions", "catalog": catalog}, m.CorrID))
+		// Listing launches every agent to ask for its sessions, which must not
+		// hold up the searches typed meanwhile.
+		go func() {
+			catalog, err := backend.ResumeCatalog(context.Background())
+			if err != nil {
+				c.commandError(m, err)
+				return
+			}
+			c.send(withCorr(map[string]any{"t": "sessions", "catalog": catalog}, m.CorrID))
+		}()
 	case "list_artifacts", "list_artifact_revisions", "get_artifact_revision":
 		c.handleArtifacts(m)
 	case "dashboard_read":
@@ -1886,19 +1897,12 @@ func (c *connection) handle(m clientMessage) {
 		if c.server.opts.History != nil {
 			c.server.opts.History.TriggerStale("")
 		}
-		backend, ok := c.server.opts.Registry.(interface {
-			SearchSessions(context.Context, string, int, int) ([]registry.SessionSearchResult, error)
-		})
-		if !ok {
-			c.send(withCorr(map[string]any{"t": "session_search", "error": "session history search is unsupported"}, m.CorrID))
-			return
+		c.startSearch(m)
+	case "cancel_search":
+		if cancel, ok := c.server.searches.Load(m.SearchID); ok {
+			(*cancel.(*context.CancelFunc))()
 		}
-		results, err := backend.SearchSessions(context.Background(), m.Query, m.Limit, m.MaxHits)
-		if err != nil {
-			c.send(withCorr(map[string]any{"t": "session_search", "error": err.Error()}, m.CorrID))
-			return
-		}
-		c.send(withCorr(map[string]any{"t": "session_search", "query": m.Query, "results": results}, m.CorrID))
+		c.send(withCorr(map[string]any{"t": "ack"}, m.CorrID))
 	case "refresh_history":
 		if c.server.opts.History == nil {
 			c.commandError(m, errors.New("session history import is unsupported"))
@@ -2822,6 +2826,42 @@ func (c *connection) handle(m clientMessage) {
 	}
 }
 
+// startSearch answers search_sessions off the command queue, so neither other
+// commands nor the next keystroke's search wait for it. cancel_search with the
+// same searchId stops it; the ID is looked up daemon-wide because a federated
+// search and its cancellation may arrive on different connections.
+func (c *connection) startSearch(m clientMessage) {
+	backend, ok := c.server.opts.Registry.(interface {
+		SearchSessions(context.Context, registry.SessionSearchQuery) (registry.SessionSearchResponse, error)
+	})
+	if !ok {
+		c.send(withCorr(map[string]any{"t": "session_search", "error": "session history search is unsupported"}, m.CorrID))
+		return
+	}
+	ctx, cancel := context.WithCancel(c.ctx)
+	if m.SearchID != "" {
+		c.server.searches.Store(m.SearchID, &cancel)
+	}
+	go func() {
+		defer cancel()
+		if m.SearchID != "" {
+			defer c.server.searches.CompareAndDelete(m.SearchID, &cancel)
+		}
+		found, err := backend.SearchSessions(ctx, registry.SessionSearchQuery{
+			Query: m.Query, Limit: m.Limit, MaxHitsPerSession: m.MaxHits, TextOnly: m.TextOnly,
+		})
+		if err != nil {
+			c.send(withCorr(map[string]any{"t": "session_search", "error": err.Error()}, m.CorrID))
+			return
+		}
+		reply := map[string]any{"t": "session_search", "query": m.Query, "results": found.Results}
+		if found.SemanticPending {
+			reply["semanticPending"] = true
+		}
+		c.send(withCorr(reply, m.CorrID))
+	}()
+}
+
 // forwardFederation carries a host-qualified browser request over the
 // persistent child tunnel. The child's loopback bridge returns the ordinary
 // browser response unchanged, which preserves commands added after this code.
@@ -2830,7 +2870,7 @@ func (c *connection) handle(m clientMessage) {
 // idempotent snapshots, so reordering them is harmless.
 var asyncForwards = map[string]bool{
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
-	"list_sessions": true, "search_sessions": true, "history_status": true, "embedding_status": true,
+	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
 	"get_messaging_state": true, "list_agent_links": true, "new_repo_session_targets": true,
 	"list_system_notifications": true,
 	"list_attention":            true,

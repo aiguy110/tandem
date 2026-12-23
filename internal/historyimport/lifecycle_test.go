@@ -148,7 +148,7 @@ func TestLifecycleFailureIsPerAgentAndRetainsIndex(t *testing.T) {
 		status, _ := lifecycle.Status("test")
 		return len(status) == 1 && !status[0].Running
 	})
-	hits, err := db.SearchHistory("sentinel", 10)
+	hits, err := db.SearchHistory(context.Background(), "sentinel", 10)
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("failed scan removed last-good index: hits=%#v err=%v", hits, err)
 	}

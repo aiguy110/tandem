@@ -403,6 +403,14 @@ export interface OrchestrationView {
   paddler?: string;
 }
 
+// A session search's results so far, across hosts.
+export interface SessionSearchProgress {
+  results: SessionSearchResult[];
+  // Names of hosts yet to answer in full.
+  pendingHosts: string[];
+  failures: { host: string; error: string }[];
+}
+
 // One host's standing paddlers as last listed or broadcast by it.
 export interface HostPaddlers {
   paddlers: PaddlerView[];
@@ -609,7 +617,10 @@ export interface StoreState {
   setAutomationEnabled: (hostId: string, id: string, enabled: boolean) => Promise<void>;
   /** Unregister a scheduled script, or re-register it from its current frontmatter. */
   automationJobCommand: (hostId: string, t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job', id: string) => Promise<void>;
-  searchSessions: (query: string, hostId?: string) => Promise<SessionSearchResult[]>;
+  // Searches one host or all connected ones. onUpdate receives the growing
+  // results as hosts answer; the promise resolves with the final ones, or
+  // never once signal aborts the search.
+  searchSessions: (query: string, hostId?: string, options?: { signal?: AbortSignal; onUpdate?: (progress: SessionSearchProgress) => void }) => Promise<SessionSearchProgress>;
   resumeSession: (s: ResumableSession) => Promise<AckResult>;
   enterTerminal: (sessionId: string, interrupt?: boolean) => Promise<AckResult>;
   leaveTerminal: (sessionId: string) => Promise<AckResult>;
@@ -967,7 +978,7 @@ const DIRS_REFRESH_GIVE_UP_MS = 60_000;
 const dirsRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProfiles = new Map<string, { resolve: (r: { profiles: Profile[]; recent: string[] }) => void; reject: (error: Error) => void }>();
 const pendingNewRepoSessionTargets = new Map<string, { resolve: (targets: NewRepoSessionTargets) => void; reject: (error: Error) => void }>();
-const pendingSessionSearches = new Map<string, { resolve: (results: SessionSearchResult[]) => void; reject: (error: Error) => void }>();
+const pendingSessionSearches = new Map<string, { resolve: (reply: { results: SessionSearchResult[]; semanticPending: boolean }) => void; reject: (error: Error) => void }>();
 const pendingAutomation = new Map<string, { hostId: string; listing: boolean; resolve: () => void; reject: (error: Error) => void }>();
 const pendingAgentDistributions = new Map<string, { resolve: (result: AgentDistributions) => void; reject: (error: Error) => void }>();
 const pendingMcpServers = new Map<string, { resolve: (servers: McpServerStatus[]) => void; reject: (error: Error) => void }>();
@@ -1630,7 +1641,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (pending && msg.corrId) {
           pendingSessionSearches.delete(msg.corrId);
           if (msg.error) pending.reject(new Error(msg.error));
-          else pending.resolve(msg.results ?? []);
+          else pending.resolve({ results: msg.results ?? [], semanticPending: !!msg.semanticPending });
         }
         return;
       }
@@ -2708,21 +2719,69 @@ export const useStore = create<StoreState>((set, get, api) => {
     },
     setAutomationEnabled: (hostId, id, enabled) => sendAutomation(hostId, { t: 'set_automation_enabled', id, enabled }),
     automationJobCommand: (hostId, t, id) => sendAutomation(hostId, { t, id }),
-    searchSessions: (query, hostId) => {
+    searchSessions: (query, hostId, { signal, onUpdate } = {}) => {
       const targets = get().hosts.filter((host) => (hostId ? host.id === hostId : host.local || host.status === 'connected' || host.status === 'accepted'));
-      return Promise.all(targets.map((host) => new Promise<SessionSearchResult[]>((resolve, reject) => {
+      const results = new Map<string, SessionSearchResult[]>();
+      const pending = new Map(targets.map((host) => [host.id, host.name ?? host.id]));
+      const failures: SessionSearchProgress['failures'] = [];
+      const progress = (): SessionSearchProgress => ({
+        results: targets.flatMap((host) => results.get(host.id) ?? []),
+        pendingHosts: [...pending.values()],
+        failures: [...failures],
+      });
+      // Not crypto.randomUUID: it is missing on plain-HTTP origins.
+      const searchId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      const inFlight = new Map<string, string>(); // host ID → corrId
+      const request = (host: FederationHost, textOnly: boolean) => new Promise<boolean>((resolve, reject) => {
         const corrId = nextCorr();
+        const remote = isLocalHost(host.id) ? {} : { hostId: host.id };
+        inFlight.set(host.id, corrId);
         pendingSessionSearches.set(corrId, {
-          resolve: (results) => resolve(isLocalHost(host.id) ? results : results.map((result) => ({
-            ...result,
-            session: { ...result.session, hostId: host.id, hostName: host.name ?? host.id },
-          }))),
-          reject,
+          resolve: (reply) => {
+            inFlight.delete(host.id);
+            results.set(host.id, isLocalHost(host.id) ? reply.results : reply.results.map((result) => ({
+              ...result,
+              session: { ...result.session, hostId: host.id, hostName: host.name ?? host.id },
+            })));
+            resolve(reply.semanticPending);
+          },
+          reject: (error) => {
+            inFlight.delete(host.id);
+            reject(error);
+          },
         });
-        client.send(isLocalHost(host.id)
-          ? { t: 'search_sessions', query, limit: 30, maxHitsPerSession: 3, corrId }
-          : { t: 'search_sessions', query, limit: 30, maxHitsPerSession: 3, hostId: host.id, corrId });
-      }))).then((groups) => groups.flat());
+        client.send({ t: 'search_sessions', query, limit: 30, maxHitsPerSession: 3, ...(textOnly ? { textOnly } : {}), searchId, ...remote, corrId });
+      });
+      const searchHost = async (host: FederationHost) => {
+        try {
+          // Text matches come first, since matching by meaning can wait on a
+          // model. An older host ignores textOnly and answers in full at once.
+          if (await request(host, true)) {
+            onUpdate?.(progress());
+            if (signal?.aborted) return;
+            await request(host, false);
+          }
+        } catch (cause) {
+          const error = cause instanceof Error ? cause.message : String(cause);
+          console.warn('session search failed', { hostId: host.id, error });
+          // A failed second pass still leaves the text matches.
+          if (!results.has(host.id)) failures.push({ host: host.name ?? host.id, error });
+        }
+        pending.delete(host.id);
+        onUpdate?.(progress());
+      };
+      return new Promise((resolve) => {
+        signal?.addEventListener('abort', () => {
+          for (const [host, corrId] of inFlight) {
+            pendingSessionSearches.delete(corrId);
+            client.send({ t: 'cancel_search', searchId, ...(isLocalHost(host) ? {} : { hostId: host }), corrId: nextCorr() });
+          }
+          inFlight.clear();
+        }, { once: true });
+        void Promise.all(targets.map(searchHost)).then(() => {
+          if (!signal?.aborted) resolve(progress());
+        });
+      });
     },
     resumeSession: (session) =>
       new Promise<AckResult>((resolve) => {

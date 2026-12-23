@@ -43,6 +43,51 @@ afterEach(() => {
   localStorage.removeItem('tandem.sessionsRail.subagentFolds');
 });
 
+describe('session search', () => {
+  const summary = (id: string) => ({ session: { externalSessionId: id, source: 'history' as const, agent: 'pi', cwd: '/r', resumable: true }, score: -1, hits: [] });
+  const searches = (send: { mock: { calls: unknown[][] } }) => send.mock.calls.map((call) => call[0] as { t: string; hostId?: string; textOnly?: boolean; searchId?: string; corrId: string });
+  const twoHosts = () => useStore.setState({ hosts: [
+    { id: LOCAL_HOST_ID, name: 'This host', status: 'connected', local: true },
+    { id: 'laptop', name: 'laptop', status: 'connected' },
+  ] });
+
+  it('reports each host as it answers, adds matches by meaning, and survives a failed host', async () => {
+    const send = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+    send.mockClear();
+    twoHosts();
+    const updates: { ids: string[]; pending: string[] }[] = [];
+    const done = useStore.getState().searchSessions('needle', undefined, {
+      onUpdate: (next) => updates.push({ ids: next.results.map((r) => r.session.externalSessionId), pending: next.pendingHosts }),
+    });
+    const [local, remote] = searches(send);
+    expect([local.textOnly, remote.textOnly, remote.hostId]).toEqual([true, true, 'laptop']);
+    __testApplyServerMsg({ t: 'session_search', corrId: local.corrId, results: [summary('text')], semanticPending: true });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    const full = searches(send)[2];
+    expect(full.textOnly).toBeUndefined();
+    __testApplyServerMsg({ t: 'session_search', corrId: full.corrId, results: [summary('text'), summary('meaning')] });
+    __testApplyServerMsg({ t: 'ack', corrId: remote.corrId, error: 'offline' } as Parameters<typeof __testApplyServerMsg>[0]);
+    await expect(done).resolves.toMatchObject({ failures: [{ host: 'laptop', error: 'offline' }], pendingHosts: [] });
+    expect(updates.slice(0, 2)).toEqual([
+      { ids: ['text'], pending: ['This host', 'laptop'] },
+      { ids: ['text', 'meaning'], pending: ['laptop'] },
+    ]);
+  });
+
+  it('cancels only the hosts still searching', async () => {
+    const send = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+    send.mockClear();
+    twoHosts();
+    const controller = new AbortController();
+    void useStore.getState().searchSessions('needle', undefined, { signal: controller.signal });
+    const [local, remote] = searches(send);
+    __testApplyServerMsg({ t: 'session_search', corrId: local.corrId, results: [] });
+    controller.abort();
+    const cancels = searches(send).filter((m) => m.t === 'cancel_search');
+    expect(cancels).toEqual([expect.objectContaining({ hostId: 'laptop', searchId: remote.searchId })]);
+  });
+});
+
 describe('prompt acknowledgements', () => {
   it('times out without leaving the composer waiting forever', async () => {
     vi.useFakeTimers();

@@ -5,6 +5,8 @@ import "github.com/aiguy110/tandem/internal/semantic"
 // SemanticIndex reports the semantic history indexer's progress.
 type SemanticIndex interface {
 	Status() semantic.Status
+	// Warm readies the embedder for a search about to come.
+	Warm()
 }
 
 func embeddingStatusEnvelope(status *semantic.Status) map[string]any {

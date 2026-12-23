@@ -206,12 +206,29 @@ Each entry carries `repo` / `repoPath` — the source repository the Resume pale
 by, taken from a Tandem session's workspace or resolved from the working directory
 otherwise. The response also reports each adapter's enumeration support.
 
-`search_sessions` performs literal token-prefix FTS over the normalized local transcript
-index. Its correlated `session_search` response groups up to `maxHitsPerSession` excerpts
-under each resumable session, including structured highlight ranges and adjacent-entry
-context. User input is tokenized server-side and is never passed through as raw FTS
-`MATCH` syntax. When semantic search is on (see [`inference.md`](inference.md)), entries
-matched by meaning are fused in with `semantic: true` on the hit.
+`search_sessions` performs literal FTS over the normalized local transcript index. Its
+correlated `session_search` response groups up to `maxHitsPerSession` excerpts under each
+resumable session, including structured highlight ranges. User input is tokenized
+server-side and is never passed through as raw FTS `MATCH` syntax. Results are ordered by
+kind of match, then relevance:
+
+1. `phrase: "exact"` on the hit: the entry contains the whole query verbatim, ignoring
+   case, accents, and punctuation. A query that is one quoted string returns only these.
+2. `phrase: "passage"`: no entry contains all of a query longer than 8 words (pasted text
+   spanning several messages, say), but this one contains an 8-word piece of it.
+3. Neither: the entry contains all the query's words. In a query of up to 12 words, words
+   of 3 or more letters also match as prefixes, and the last word always does.
+4. `semantic: true`: the entry was matched by meaning, when semantic search is on (see
+   [`inference.md`](inference.md)).
+
+`textOnly: true` skips the semantic search, which may wait on a model; the reply then
+carries `semanticPending: true` when repeating the search without it could add matches.
+The Resume palette sends both in turn, to every host at once, and shows each reply as it
+arrives. Searches run concurrently with a connection's other commands.
+`cancel_search {searchId}` stops the search that was sent with the same client-chosen
+`searchId`; the search replies with an error, and the cancellation is acked either way.
+Searches use the last built session catalog and refresh it in the background, so they
+never wait for agents to be launched and asked for their sessions.
 
 `embedding_status {hostId?}` returns `{t:"embedding_status", status}` with the semantic
 indexer's progress: `state` (`idle`, `indexing`, `waiting`, or `disabled`), `model`,
@@ -773,7 +790,8 @@ type ClientMsg =
   | { t: 'list_agents' }                                                // Phase 4: rail discovery, see below
   | { t: 'list_agent_catalog' }                                         // configured definitions + profiles
   | { t: 'list_sessions' }                                              // resumable-session catalog
-  | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number }
+  | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number; textOnly?: boolean; searchId?: string }
+  | { t: 'cancel_search'; searchId: string }
   | { t: 'resume_session'; externalSessionId: string; source: 'tandem'|'acp'|'history'; agent: string; cwd?: string }
   | { t: 'fork_session'; sessionId: string; seq?: number; edit?: boolean; blocks?: PromptBlock[] }
   | { t: 'enter_terminal'; sessionId: string; interrupt?: boolean }
@@ -842,7 +860,7 @@ type ServerMsg =
   | { t: 'dirs';     dirs: RepoInfo[] }                                 // reply to list_dirs
   | { t: 'spawn_options'; options?: SpawnOptions; error?: string }      // reply to get_spawn_options; served from the daemon's last successful probe of that launch + cwd when it has one (re-probed in the background once a minute old, so changes appear on the next request)
   | { t: 'sessions'; catalog: ResumeCatalog }                           // reply to list_sessions
-  | { t: 'session_search'; query?: string; results?: SessionSearchResult[]; error?: string }
+  | { t: 'session_search'; query?: string; results?: SessionSearchResult[]; semanticPending?: boolean; error?: string }
   // Phase 5 browser channel (only sent to subscribers of that agent's 'browser' channel):
   | { t: 'browser_frame'; sessionId: string; browserId?: string; dataB64: string; // CDP screencast JPEG of the viewed instance
       surface?: 'display';                                            // set on whole-display frames (meta = display size)

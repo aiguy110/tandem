@@ -1,12 +1,14 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,7 +31,7 @@ func TestReplaceAndSearchHistoryWithMatchExcerpt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hits, err := s.SearchHistory(`frobn"`, 10)
+	hits, err := s.SearchHistory(context.Background(), `frobn"`, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +51,7 @@ func TestReplaceAndSearchHistoryWithMatchExcerpt(t *testing.T) {
 	if hit.Before != nil || hit.After != nil {
 		t.Fatalf("search leaked adjacent transcript entries: before=%#v after=%#v", hit.Before, hit.After)
 	}
-	if hits, err := s.SearchHistory(`" OR * : NEAR(`, 10); err != nil || len(hits) != 0 {
+	if hits, err := s.SearchHistory(context.Background(), `" OR * : NEAR(`, 10); err != nil || len(hits) != 0 {
 		t.Fatalf("syntax-like input hits=%#v err=%v", hits, err)
 	}
 
@@ -57,14 +59,14 @@ func TestReplaceAndSearchHistoryWithMatchExcerpt(t *testing.T) {
 	if err := s.ReplaceHistorySession(session, entries); err != nil {
 		t.Fatal(err)
 	}
-	if hits, err := s.SearchHistory("frobnicator", 10); err != nil || len(hits) != 0 {
+	if hits, err := s.SearchHistory(context.Background(), "frobnicator", 10); err != nil || len(hits) != 0 {
 		t.Fatalf("stale FTS hit=%#v err=%v", hits, err)
 	}
 }
 
 func historySearchIDs(t *testing.T, s *Store, query string) []string {
 	t.Helper()
-	hits, err := s.SearchHistory(query, 50)
+	hits, err := s.SearchHistory(context.Background(), query, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +200,7 @@ func TestReplaceHistorySessionRollsBackOnDuplicateEntry(t *testing.T) {
 	if err == nil {
 		t.Fatal("duplicate entry replacement unexpectedly succeeded")
 	}
-	hits, err := s.SearchHistory("sentinel", 10)
+	hits, err := s.SearchHistory(context.Background(), "sentinel", 10)
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("previous transcript was not preserved: hits=%#v err=%v", hits, err)
 	}
@@ -228,11 +230,11 @@ func TestTandemEventsAreIndexedLiveAndOnMigration(t *testing.T) {
 	if _, err := s.AppendEvent(agent.ID, "message_chunk", `{"kind":"message_chunk","text":"nicator search works."}`, 150); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := s.SearchHistory("ultraviolet", 10)
+	hits, err := s.SearchHistory(context.Background(), "ultraviolet", 10)
 	if err != nil || len(hits) != 1 || hits[0].Session.Source != tandemHistorySource || hits[0].Session.Agent != "codex" {
 		t.Fatalf("live indexed hits=%#v err=%v", hits, err)
 	}
-	if hits, err := s.SearchHistory("frobnicator", 10); err != nil || len(hits) != 1 {
+	if hits, err := s.SearchHistory(context.Background(), "frobnicator", 10); err != nil || len(hits) != 1 {
 		t.Fatalf("cross-chunk hits=%#v err=%v", hits, err)
 	}
 
@@ -244,7 +246,7 @@ func TestTandemEventsAreIndexedLiveAndOnMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = reopened
-	hits, err = s.SearchHistory("semaphore", 10)
+	hits, err = s.SearchHistory(context.Background(), "semaphore", 10)
 	if err != nil || len(hits) != 2 {
 		t.Fatalf("backfilled/reopened hits=%#v err=%v", hits, err)
 	}
@@ -257,10 +259,71 @@ func TestSearchHistoryUnicodeAndLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, query := range []string{"résu", "東京"} {
-		hits, err := s.SearchHistory(query, 1)
+		hits, err := s.SearchHistory(context.Background(), query, 1)
 		if err != nil || len(hits) != 1 {
 			t.Fatalf("query %q hits=%#v err=%v", query, hits, err)
 		}
+	}
+}
+
+func TestSearchHistoryRanksVerbatimTextFirst(t *testing.T) {
+	s, _ := openTestStore(t)
+	const sentence = "This is the same problem as the first PC, reached a different way."
+	texts := map[string]string{
+		"verbatim": "Findings. **" + sentence + "** The rest follows.",
+		"words":    "A different PC reached the first problem this way; as is the same.",
+		"half":     "Unrelated opening. The same problem as the first PC, reached a different street.",
+		"session":  "session about tandem",
+	}
+	var entries []HistoryEntry
+	for id, text := range texts {
+		entries = append(entries, HistoryEntry{ExternalID: id, Ordinal: int64(len(entries)), Class: "assistant", Text: text})
+	}
+	if err := s.ReplaceHistorySession(HistorySession{Source: "fixture", Agent: "a", ExternalID: "s", SourceKey: "s", Resumable: true}, entries); err != nil {
+		t.Fatal(err)
+	}
+	search := func(query string) string {
+		t.Helper()
+		hits, err := s.SearchHistory(context.Background(), query, 10)
+		if err != nil {
+			t.Fatalf("%q: %v", query, err)
+		}
+		var got []string
+		for _, hit := range hits {
+			label := hit.ExternalID
+			if hit.Phrase != "" {
+				label += ":" + string(hit.Phrase)
+			}
+			got = append(got, label)
+		}
+		return strings.Join(got, " ")
+	}
+	long := strings.Repeat("filler ", 1200)
+	for _, tc := range []struct{ name, query, want string }{
+		{"whole sentence", sentence, "verbatim:exact words"},
+		{"case, punctuation, and line breaks ignored", "this is the same PROBLEM\nas the first PC reached a different way", "verbatim:exact words"},
+		{"last word still being typed", "reached a diffe", "half:exact verbatim:exact words"},
+		{"quoted", `"first PC, reached a different way"`, "verbatim:exact"},
+		{"smart quotes", "“reached a different street”", "half:exact"},
+		{"quoted words out of order", `"different PC way"`, ""},
+		{"quoted last word is complete", `"reached a diffe"`, ""},
+		{"paste reaching past the entry", sentence + " Then text from another message entirely", "verbatim:passage half:passage"},
+		{"huge paste", long + sentence, ""}, // beyond the words considered
+		{"huge paste, passage within reach", sentence + " " + long, "verbatim:passage"},
+		{"prefix of an earlier word", "sess tand", "session"},
+		{"short earlier word is not a prefix", "se tandem", ""},
+		{"short last word is a prefix", "tandem se", "session"},
+		{"only underscores", "___", ""},
+		{"underscores among words", "session ___ about", "session:exact"},
+	} {
+		if got := search(tc.query); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.SearchHistory(ctx, sentence, 10); err == nil {
+		t.Error("canceled search succeeded")
 	}
 }
 
@@ -339,7 +402,7 @@ func BenchmarkSearchHistoryGenerated(b *testing.B) {
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := s.SearchHistory("ordinary searchable needle", 30); err != nil {
+		if _, err := s.SearchHistory(context.Background(), "ordinary searchable needle", 30); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -361,7 +424,7 @@ func TestHistorySubagentLinkAndOrderedEntries(t *testing.T) {
 	if err != nil || len(sessions) != 1 || sessions[0].ParentExternalID != "root" {
 		t.Fatalf("sessions=%#v err=%v", sessions, err)
 	}
-	hits, err := s.SearchHistory("cobalt", 10)
+	hits, err := s.SearchHistory(context.Background(), "cobalt", 10)
 	if err != nil || len(hits) != 1 || hits[0].Session.ParentExternalID != "root" {
 		t.Fatalf("hits=%#v err=%v", hits, err)
 	}

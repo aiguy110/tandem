@@ -2,11 +2,14 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { buildResumeGroups, flattenGroups, sessionKey, sessionName } from '../resume';
 import type { ResumeEntry } from '../resume';
 import { useStore } from '../store';
-import type { HistoryExcerpt, SessionSearchHit, SessionSearchResult } from '../wire';
+import type { SessionSearchProgress } from '../store';
+import type { HistoryExcerpt, SessionSearchHit } from '../wire';
 
 // Coalesces history_updated bursts (several agents finishing scans together)
 // into one re-list while the palette is open.
 const HISTORY_REFRESH_DEBOUNCE_MS = 400;
+
+const NO_SEARCH: SessionSearchProgress = { results: [], pendingHosts: [], failures: [] };
 
 function displayDate(value?: string): string {
   if (!value) return '';
@@ -38,6 +41,8 @@ function Hit({ hit }: { hit: SessionSearchHit }) {
     <div className="history-hit">
       <div className="history-match">
         {hit.subagent && <span className="history-kind">in subagent {hit.subagent}</span>}
+        {hit.phrase === 'exact' && <span className="history-kind history-exact" title="Contains your text word for word">exact match</span>}
+        {hit.phrase === 'passage' && <span className="history-kind history-exact" title="Contains part of your text word for word">partial exact match</span>}
         {hit.semantic && <span className="history-kind" title="Matched by meaning, not by the words you typed">similar meaning</span>}
         {(hit.role || hit.kind) && <span className="history-kind">{hit.role || hit.kind}</span>}
         <Highlighted excerpt={hit.match} />
@@ -69,12 +74,12 @@ export function ResumePalette() {
   const setPane = useStore((s) => s.setPane);
   const [query, setQuery] = useState('');
   const [hostScope, setHostScope] = useState('');
-  const [historyResults, setHistoryResults] = useState<SessionSearchResult[]>([]);
+  const [search, setSearch] = useState<SessionSearchProgress>(NO_SEARCH);
   const [searching, setSearching] = useState(false);
   const [sel, setSel] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const searchGeneration = useRef(0);
+  const activeSearch = useRef<AbortController | null>(null);
   const initialHostScope = useRef(true);
   const rowsRef = useRef<HTMLDivElement | null>(null);
   // history_updated handling: hosts awaiting a debounced re-list, the last
@@ -92,8 +97,8 @@ export function ResumePalette() {
     [order, agents, hostScope],
   );
   const groups = useMemo(
-    () => buildResumeGroups(query, sessions, liveAgents, historyResults),
-    [query, sessions, liveAgents, historyResults],
+    () => buildResumeGroups(query, sessions, liveAgents, search.results),
+    [query, sessions, liveAgents, search.results],
   );
   const flat = useMemo(() => flattenGroups(groups), [groups]);
 
@@ -107,35 +112,40 @@ export function ResumePalette() {
     setSel(update);
   };
 
+  // Keeps a row the user moved to selected while arriving results reorder the
+  // list. An untouched selection stays on the best match instead.
+  const preserveSelection = () => {
+    const { flat: rows, sel: index } = latest.current;
+    const selected = rows[index];
+    if (index > 0 && selected && preservedKey.current === null) preservedKey.current = sessionKey(selected.session);
+  };
+
   useEffect(() => {
     const trimmed = query.trim();
-    const generation = ++searchGeneration.current;
     preservedKey.current = null;
     setSel(0);
     setError(null);
-    if (!trimmed) {
-      setHistoryResults([]);
-      setSearching(false);
-      return;
-    }
-    setHistoryResults([]);
-    setSearching(true);
+    setSearch(NO_SEARCH);
+    setSearching(!!trimmed);
+    if (!trimmed) return;
     const timer = window.setTimeout(() => {
-      void searchSessions(trimmed, hostScope || undefined).then(
-        (next) => {
-          if (searchGeneration.current !== generation) return;
-          setHistoryResults(next);
-          setSearching(false);
-        },
-        (cause: unknown) => {
-          if (searchGeneration.current !== generation) return;
-          setHistoryResults([]);
-          setSearching(false);
-          setError(cause instanceof Error ? cause.message : 'Session history search failed.');
-        },
-      );
+      const controller = new AbortController();
+      activeSearch.current = controller;
+      const show = (next: SessionSearchProgress) => {
+        if (controller.signal.aborted) return;
+        preserveSelection();
+        setSearch(next);
+      };
+      void searchSessions(trimmed, hostScope || undefined, { signal: controller.signal, onUpdate: show }).then((next) => {
+        if (controller.signal.aborted) return;
+        show(next);
+        setSearching(false);
+      });
     }, 125);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      activeSearch.current?.abort();
+    };
   }, [query, searchSessions, hostScope]);
 
   useEffect(() => {
@@ -163,18 +173,15 @@ export function ResumePalette() {
       staleHosts.current.clear();
       const trimmed = current.trim();
       if (!trimmed) return;
-      const generation = ++searchGeneration.current;
-      void searchSessions(trimmed, hostScope || undefined).then(
-        (next) => {
-          if (searchGeneration.current !== generation) return;
-          setHistoryResults(next);
-          setSearching(false);
-        },
-        () => {
-          // Keep the results already shown; the next update retries.
-          if (searchGeneration.current === generation) setSearching(false);
-        },
-      );
+      activeSearch.current?.abort();
+      const controller = new AbortController();
+      activeSearch.current = controller;
+      // Swapped in only once complete, so results already shown do not vanish.
+      void searchSessions(trimmed, hostScope || undefined, { signal: controller.signal }).then((next) => {
+        if (controller.signal.aborted) return;
+        setSearch(next);
+        setSearching(false);
+      });
     }, HISTORY_REFRESH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [historyUpdate, hostScope, reloadSessions, searchSessions]);
@@ -262,6 +269,9 @@ export function ResumePalette() {
           {loading && sessions.length === 0 && <div className="empty">Discovering sessions…</div>}
           {!loading && !searching && flat.length === 0 && <div className="empty">No matching sessions found.</div>}
           {searching && flat.length === 0 && <div className="empty">Searching conversation history…</div>}
+          {searching && flat.length > 0 && search.pendingHosts.length > 0 && (
+            <div className="resume-searching">Still searching {search.pendingHosts.join(', ')}…</div>
+          )}
           {groups.map((group) => (
             <div className="resume-group" key={group.repoKey}>
               <div className="resume-group-head" title={group.repoKey}>
@@ -309,6 +319,9 @@ export function ResumePalette() {
           ))}
         </div>
         {error && <div className="modal-err">{error}</div>}
+        {search.failures.length > 0 && (
+          <div className="modal-warn">Conversations not searched on {search.failures.map(({ host, error: reason }) => `${host} (${reason})`).join(', ')}.</div>
+        )}
         {unsupported.length > 0 && (
           <div className="modal-warn">Configured agents without ACP session listing: {unsupported.join(', ')}. Imported and Tandem-owned sessions still appear.</div>
         )}

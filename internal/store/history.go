@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -96,6 +98,18 @@ type HistoryExcerpt struct {
 	Highlights []Highlight `json:"highlights"`
 }
 
+// PhraseMatch says how much of a query a history entry contains verbatim
+// (ignoring case, accents, and punctuation).
+type PhraseMatch string
+
+const (
+	// PhraseExact entries contain the whole query.
+	PhraseExact PhraseMatch = "exact"
+	// PhrasePassage entries contain a run of passageTerms of its words, as
+	// when pasted text spans several entries.
+	PhrasePassage PhraseMatch = "passage"
+)
+
 type HistorySearchHit struct {
 	Session    HistorySession
 	EntryID    int64
@@ -107,9 +121,12 @@ type HistorySearchHit struct {
 	Score      float64
 	// Semantic marks a hit found by meaning rather than by its words.
 	Semantic bool
-	Match    HistoryExcerpt
-	Before   *HistoryExcerpt
-	After    *HistoryExcerpt
+	// Phrase says how much of the query the entry contains word for word;
+	// empty for a hit that only has the same words, or a similar meaning.
+	Phrase PhraseMatch
+	Match  HistoryExcerpt
+	Before *HistoryExcerpt
+	After  *HistoryExcerpt
 }
 
 // HistorySessions returns normalized sessions for catalog integration without
@@ -410,11 +427,48 @@ importerVersion=excluded.importerVersion, missingSince=NULL`,
 	return id, err
 }
 
-// SearchHistory performs a literal token-prefix FTS search. User input is
-// tokenized and rebuilt rather than passed to SQLite as FTS syntax.
-func (s *Store) SearchHistory(query string, limit int) ([]HistorySearchHit, error) {
-	match := safeHistoryMatch(query)
-	if match == "" {
+const (
+	// maxPhraseTerms bounds the query words considered at all.
+	maxPhraseTerms = 1000
+	// passageTerms is the length of the overlapping pieces a long query is
+	// split into when no entry contains all of it.
+	passageTerms = 8
+	maxPassages  = 64
+	// maxTypedTerms is the longest query treated as typed, with every word a
+	// possible prefix; anything longer was pasted, so its words are complete.
+	maxTypedTerms = 12
+	maxWordTerms  = 64
+	// minPrefixRunes keeps short words from matching as prefixes: "a"* has to
+	// merge the posting lists of every word that starts with a.
+	minPrefixRunes = 3
+)
+
+// QuotedQuery returns the text inside a query that is one quoted string,
+// which asks for verbatim matches only.
+func QuotedQuery(query string) (string, bool) {
+	runes := []rune(strings.TrimSpace(query))
+	if len(runes) < 3 {
+		return "", false
+	}
+	isQuote := func(r rune) bool { return strings.ContainsRune(`"“”`, r) }
+	inner := string(runes[1 : len(runes)-1])
+	if !isQuote(runes[0]) || !isQuote(runes[len(runes)-1]) || strings.ContainsFunc(inner, isQuote) {
+		return "", false
+	}
+	return inner, true
+}
+
+// SearchHistory performs a literal FTS search. Entries containing the query
+// verbatim come first, then (for a long query none contains whole) entries
+// containing passages of it, then entries containing all of its words. User
+// input is tokenized and rebuilt rather than passed to SQLite as FTS syntax.
+func (s *Store) SearchHistory(ctx context.Context, query string, limit int) ([]HistorySearchHit, error) {
+	inner, quoted := QuotedQuery(query)
+	if quoted {
+		query = inner
+	}
+	terms := queryTerms(query)
+	if len(terms) == 0 {
 		return []HistorySearchHit{}, nil
 	}
 	if limit <= 0 {
@@ -422,7 +476,45 @@ func (s *Store) SearchHistory(query string, limit int) ([]HistorySearchHit, erro
 	} else if limit > 100 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`SELECT
+	var hits []HistorySearchHit
+	if (len(terms) > 1 || quoted) && len(terms) <= maxPhraseTerms {
+		match := phraseMatch(terms)
+		if !quoted && prefixable(terms[len(terms)-1]) {
+			match += "*" // the last word may still be being typed
+		}
+		var err error
+		if hits, err = s.searchHistoryMatch(ctx, match, PhraseExact, limit); err != nil || quoted {
+			return hits, err
+		}
+	}
+	if len(hits) == 0 && len(terms) > passageTerms {
+		var err error
+		if hits, err = s.searchHistoryMatch(ctx, passagesMatch(terms), PhrasePassage, limit); err != nil {
+			return nil, err
+		}
+	}
+	if len(hits) >= limit {
+		return hits, nil
+	}
+	words, err := s.searchHistoryMatch(ctx, wordsMatch(terms), "", limit)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[int64]bool, len(hits))
+	for _, hit := range hits {
+		seen[hit.EntryID] = true
+	}
+	for _, hit := range words {
+		if len(hits) < limit && !seen[hit.EntryID] {
+			hits = append(hits, hit)
+		}
+	}
+	return hits, nil
+}
+
+// searchHistoryMatch runs one FTS MATCH expression, best match first.
+func (s *Store) searchHistoryMatch(ctx context.Context, match string, phrase PhraseMatch, limit int) ([]HistorySearchHit, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT
 hs.source, hs.agent, hs.externalId, hs.parentExternalId, hs.sessionId, hs.cwd, hs.title, hs.createdAt, hs.updatedAt,
 hs.indexedAt, hs.resumable, hs.sourceKey, hs.sourceMeta,
 he.id, he.externalId, he.ordinal, he.role, he.kind, he.ts,
@@ -436,9 +528,10 @@ LIMIT ?`, match, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search history: %w", err)
 	}
+	defer rows.Close()
 	hits := make([]HistorySearchHit, 0, limit)
 	for rows.Next() {
-		var hit HistorySearchHit
+		hit := HistorySearchHit{Phrase: phrase}
 		var created, updated, timestamp sql.NullInt64
 		var resumable bool
 		var sourceMeta string
@@ -450,7 +543,6 @@ LIMIT ?`, match, limit)
 			&hit.EntryID, &hit.ExternalID, &hit.Ordinal, &hit.Role, &hit.Kind, &timestamp,
 			&hit.Score, &marked,
 		); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		hit.Session.CreatedAt = nullableInt64(created)
@@ -461,24 +553,83 @@ LIMIT ?`, match, limit)
 		hit.Match = parseMarkedExcerpt(marked)
 		hits = append(hits, hit)
 	}
-	if err := rows.Close(); err != nil {
-		return nil, err
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("search history: %w", err)
 	}
 	return hits, nil
 }
 
-func safeHistoryMatch(query string) string {
-	terms := historyTerms.FindAllString(query, 12)
-	for i := range terms {
-		if len(terms[i]) > 128 {
-			terms[i] = terms[i][:128]
-			for !utf8.ValidString(terms[i]) {
-				terms[i] = terms[i][:len(terms[i])-1]
+// queryTerms splits a query into words, one more than maxPhraseTerms at most
+// so a caller can tell it was cut. The words hold only letters, digits, and
+// underscores, so they need no escaping inside an FTS string.
+func queryTerms(query string) []string {
+	terms := historyTerms.FindAllString(query, maxPhraseTerms+1)
+	kept := terms[:0]
+	for _, term := range terms {
+		// The FTS tokenizer drops underscores, and an empty string matches nothing.
+		if strings.Trim(term, "_") != "" {
+			kept = append(kept, term)
+		}
+	}
+	return kept
+}
+
+func phraseMatch(terms []string) string { return `"` + strings.Join(terms, " ") + `"` }
+
+// passagesMatch matches any of the overlapping passageTerms-long pieces of
+// terms, spread evenly over a query too long for all of them.
+func passagesMatch(terms []string) string {
+	last := len(terms) - passageTerms
+	stride := max(passageTerms/2, (last+maxPassages-2)/(maxPassages-1))
+	var passages []string
+	for start := 0; start < last; start += stride {
+		passages = append(passages, phraseMatch(terms[start:start+passageTerms]))
+	}
+	return strings.Join(append(passages, phraseMatch(terms[last:])), " OR ")
+}
+
+// wordsMatch matches entries containing every word. A typed word may be the
+// start of a longer one, unless it is too short; the last always may.
+func wordsMatch(terms []string) string {
+	last := terms[len(terms)-1]
+	typed := len(terms) <= maxTypedTerms
+	seen := make(map[string]bool, len(terms))
+	var parts []string
+	add := func(term string, prefix bool) {
+		if len(term) > 128 {
+			term, prefix = term[:128], true
+			for !utf8.ValidString(term) {
+				term = term[:len(term)-1]
 			}
 		}
-		terms[i] = `"` + strings.ReplaceAll(terms[i], `"`, `""`) + `"*`
+		folded := strings.ToLower(term)
+		if seen[folded] {
+			return
+		}
+		seen[folded] = true
+		part := `"` + term + `"`
+		if prefix {
+			part += "*"
+		}
+		parts = append(parts, part)
 	}
-	return strings.Join(terms, " AND ")
+	for _, term := range terms[:len(terms)-1] {
+		if len(parts) == maxWordTerms {
+			break
+		}
+		add(term, typed && prefixable(term))
+	}
+	add(last, true)
+	return strings.Join(parts, " AND ")
+}
+
+// prefixable reports whether a word is long enough to match as a prefix.
+// Scripts written without spaces tokenize as whole runs, so there even one
+// character is worth extending.
+func prefixable(term string) bool {
+	first, _ := utf8.DecodeRuneInString(term)
+	return utf8.RuneCountInString(term) >= minPrefixRunes ||
+		unicode.In(first, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Thai)
 }
 
 func parseMarkedExcerpt(marked string) HistoryExcerpt {

@@ -112,6 +112,37 @@ describe('buildResumeGroups ranking', () => {
     expect(entries.map((entry) => entry.session.externalSessionId)).toEqual(['first', 'second']);
   });
 
+  it('ranks by kind of match across hosts before any host order', () => {
+    const hit = (id: string, hostId: string | undefined, extra: Partial<SessionSearchResult['hits'][number]>): SessionSearchResult => {
+      const value = result(session({ externalSessionId: id, title: 'zzz', hostId }), 'text');
+      value.hits[0] = { ...value.hits[0], ...extra };
+      return value;
+    };
+    // This host's whole list precedes the remote host's, as in the store.
+    const results = [
+      hit('local-words', undefined, {}),
+      hit('local-meaning-1', undefined, { semantic: true }),
+      hit('local-meaning-2', undefined, { semantic: true }),
+      hit('remote-exact', 'laptop', { phrase: 'exact' }),
+      hit('remote-meaning', 'laptop', { semantic: true }),
+      hit('remote-passage', 'laptop', { phrase: 'passage' }),
+    ];
+    const partialTitle = session({ externalSessionId: 'partial-title', title: 'unneedled' });
+    const wordTitle = session({ externalSessionId: 'word-title', title: 'a needle' });
+    const entries = flattenGroups(buildResumeGroups('needle', [partialTitle, wordTitle], [], results));
+    expect(entries.map((entry) => entry.session.externalSessionId)).toEqual([
+      'word-title', 'remote-exact', 'remote-passage', 'partial-title', 'local-words', 'remote-meaning', 'local-meaning-1', 'local-meaning-2',
+    ]);
+  });
+
+  it('matches a quoted query against titles without its quotes, and never loosely', () => {
+    const titled = session({ externalSessionId: 'titled', title: 'the deploy script' });
+    const loose = session({ externalSessionId: 'loose', title: 'd e p l o y s c r i p t', repo: 'x', repoPath: '/x', cwd: '/x' });
+    const ids = (query: string) => flattenGroups(buildResumeGroups(query, [titled, loose], [], [])).map((entry) => entry.session.externalSessionId);
+    expect(ids('"deploy script"')).toEqual(['titled']);
+    expect(ids('“deploy script”')).toEqual(['titled']);
+  });
+
   it('drops sessions that match nothing', () => {
     const entries = flattenGroups(buildResumeGroups('zzzz', [session()], [], []));
     expect(entries).toHaveLength(0);

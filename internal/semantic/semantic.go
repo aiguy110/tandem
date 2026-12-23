@@ -40,6 +40,12 @@ const (
 	// QueryTimeout bounds embedding a search query; on timeout search
 	// falls back to full-text results only.
 	QueryTimeout = 3 * time.Second
+	// queryEmbedTimeout bounds the embedding itself, which outlives a query
+	// that gave up on it so an embedder being started still finishes.
+	queryEmbedTimeout = time.Minute
+	// warmEvery is how recently the embedder must have been used for Warm to
+	// leave it alone; well under the builtin embedder's idle timeout.
+	warmEvery = time.Minute
 	// minSimilarity drops semantic matches too weak to be worth showing.
 	minSimilarity = 0.35
 	excerptRunes  = 280
@@ -80,6 +86,8 @@ type Indexer struct {
 
 	mu     sync.Mutex
 	status Status
+	// queriedAt is when a query embedding (or Warm) last began.
+	queriedAt time.Time
 
 	indexMu sync.RWMutex
 	dim     int
@@ -346,14 +354,11 @@ func (x *Indexer) Search(ctx context.Context, query string, limit int) ([]store.
 	}
 	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
 	defer cancel()
-	vecs, _, err := x.opts.Embedder.Embed(ctx, x.opts.Model, []string{queryPrefix + query})
+	vec, err := x.embedQuery(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	if len(vecs) != 1 {
-		return nil, errors.New("semantic: embedder returned no query vector")
-	}
-	matches := x.nearest(normalize(vecs[0]), limit)
+	matches := x.nearest(normalize(vec), limit)
 	ids := make([]int64, len(matches))
 	for i, m := range matches {
 		ids[i] = m.entryID
@@ -374,6 +379,58 @@ func (x *Indexer) Search(ctx context.Context, query string, limit int) ([]store.
 		hits = append(hits, hit)
 	}
 	return hits, nil
+}
+
+// embedQuery embeds query, giving up when ctx ends. The embedding continues
+// regardless: ending it with the query would stop a starting embedder, and a
+// burst of superseded searches would then never let it come up.
+func (x *Indexer) embedQuery(ctx context.Context, query string) ([]float32, error) {
+	x.mu.Lock()
+	x.queriedAt = time.Now()
+	x.mu.Unlock()
+	type result struct {
+		vec []float32
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		embedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), queryEmbedTimeout)
+		defer cancel()
+		vecs, _, err := x.opts.Embedder.Embed(embedCtx, x.opts.Model, []string{queryPrefix + query})
+		if err == nil && len(vecs) != 1 {
+			err = errors.New("semantic: embedder returned no query vector")
+		}
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		done <- result{vec: vecs[0]}
+	}()
+	select {
+	case r := <-done:
+		return r.vec, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Warm readies the embedder in the background for a search that is likely to
+// follow, unless it was used moments ago.
+func (x *Indexer) Warm() {
+	x.mu.Lock()
+	recent := time.Since(x.queriedAt) < warmEvery
+	x.mu.Unlock()
+	if recent || x.size() == 0 {
+		return
+	}
+	go func() {
+		start := time.Now()
+		if _, err := x.embedQuery(context.Background(), "warm up"); err != nil {
+			slog.Warn("warm up semantic embedder failed", "model", x.opts.Model, "error", err)
+			return
+		}
+		slog.Info("semantic embedder warm", "model", x.opts.Model, "elapsed_ms", time.Since(start).Milliseconds())
+	}()
 }
 
 // nearest scans the index for the entries whose best chunk is most similar

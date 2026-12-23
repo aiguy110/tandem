@@ -155,6 +155,7 @@ var commandLevels = map[string]Level{
 	"list_agent_catalog":        LevelView,
 	"list_sessions":             LevelView,
 	"search_sessions":           LevelView,
+	"cancel_search":             LevelView,
 	"history_status":            LevelView,
 	"list_system_notifications": LevelView,
 	"list_attention":            LevelView,
