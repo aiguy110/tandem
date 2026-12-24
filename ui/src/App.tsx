@@ -34,7 +34,7 @@ import { useValuePresence } from './transitions';
 import { ArtifactPage } from './components/ArtifactView';
 import { ArtifactsGallery } from './components/ArtifactsGallery';
 import { DashboardPage } from './components/DashboardPage';
-import { parseArtifactRoute, parseDashboardRoute, useLocationHash } from './artifacts';
+import { dashboardSessionOrigin, parseArtifactRoute, parseDashboardRoute, useLocationHash } from './artifacts';
 import { frontendVersion, loadDaemonVersion, reloadForDaemonVersion } from './version';
 
 export function App() {
@@ -107,7 +107,8 @@ export function App() {
   useGlobalKeys();
   const hash = useLocationHash();
   const artifactRoute = parseArtifactRoute(hash);
-  const dashboardSlug = parseDashboardRoute(hash);
+  const dashboardRoute = parseDashboardRoute(hash);
+  const dashboardPage = dashboardRoute ?? dashboardSessionOrigin(hash);
 
   if (conn === 'need-token' || conn === 'rejected') {
     return <TokenScreen rejected={conn === 'rejected'} />;
@@ -136,7 +137,7 @@ export function App() {
       <ModalHost modal={modal} />
       <Toast />
       {artifactRoute && <ArtifactPage key={`${artifactRoute.sessionId}/${artifactRoute.artifactId}`} route={artifactRoute} />}
-      {dashboardSlug && <DashboardPage key={dashboardSlug} slug={dashboardSlug} />}
+      {dashboardPage && <DashboardPage key={`${dashboardPage.hostId ?? ''}/${dashboardPage.slug}`} hostId={dashboardPage.hostId} slug={dashboardPage.slug} active={!!dashboardRoute} />}
     </>
   );
 }

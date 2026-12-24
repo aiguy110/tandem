@@ -96,8 +96,11 @@ type AdapterConfig struct {
 	// OutsideGrants holds the session's standing approvals for file access
 	// outside WorkspaceFS. Nil starts the adapter with none.
 	OutsideGrants *OutsideGrants
-	Terminals     *terminalhost.Host
-	Logger        *log.Logger
+	// PaddlerFileGrants, when set, lets a paddler's session use and add
+	// grants shared by all of that paddler's sessions.
+	PaddlerFileGrants PaddlerFileGrants
+	Terminals         *terminalhost.Host
+	Logger            *log.Logger
 	// ParentToolCallIDPath is a dotted path into a session/update's `_meta`
 	// whose value is the parent tool call's id (see config.ACPMeta). When set,
 	// updates carrying it are annotated with a normalized `parentId`. Empty
@@ -109,6 +112,11 @@ type AdapterConfig struct {
 	// outside-the-workspace approval for that operation.
 	FSReadDisabled  bool
 	FSWriteDisabled bool
+	// UploadDir is the session's scratch directory for user uploads, outside
+	// the workspace. ACP file access below it needs no approval, and agents
+	// advertising `sessionCapabilities.additionalDirectories` get it as an
+	// additional root so their own tools may read it too.
+	UploadDir string
 	// Subagents hosts the agent's subagent sessions (ACP "Subagent Sessions"
 	// RFD). When set, the client advertises `subagents` and routes each child
 	// session's traffic to it; nil leaves subagent support unadvertised.
@@ -161,6 +169,9 @@ type ApprovalOption struct {
 	OptionID string `json:"optionId"`
 	Name     string `json:"name"`
 	Kind     string `json:"kind,omitempty"`
+	// Group labels alternatives of one choice: consecutive options sharing it
+	// render as a single control (a picker of their names), not as buttons.
+	Group string `json:"group,omitempty"`
 }
 
 type pendingPermission struct {
@@ -234,6 +245,10 @@ type Adapter struct {
 	// subagentSendToParent is set when initialize advertised omp's
 	// `_omp/subagent/send_to_parent` (`_meta.omp.subagentSendToParent`).
 	subagentSendToParent bool
+	// additionalDirs lists the roots, beyond cwd, declared on every session
+	// start: the upload directory when the agent supports
+	// `additionalDirectories`.
+	additionalDirs []string
 	// rootHandoff tracks a send_to_parent request that can open a root turn.
 	rootHandoff *rootHandoff
 	// authMethods are the `terminal` sign-in methods advertised at initialize,
@@ -300,7 +315,8 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 		AgentCapabilities struct {
 			LoadSession         bool `json:"loadSession"`
 			SessionCapabilities struct {
-				Fork *struct{} `json:"fork"`
+				Fork                  *struct{} `json:"fork"`
+				AdditionalDirectories *struct{} `json:"additionalDirectories"`
 			} `json:"sessionCapabilities"`
 			PromptCapabilities struct {
 				Image bool `json:"image"`
@@ -334,6 +350,15 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	a.subagentSendToParent = cfg.Subagents != nil && init.Meta.Omp.SubagentSendToParent
 	a.authMethods = a.terminalAuthMethods(init.AuthMethods)
 	a.mu.Unlock()
+	if cfg.UploadDir != "" && init.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {
+		// The directory must exist for an agent to accept it as a root;
+		// it holds nothing until the first upload.
+		if err := os.MkdirAll(cfg.UploadDir, 0o700); err != nil {
+			slog.Warn("acp upload directory unavailable; not declaring it to the agent", "session", cfg.SessionID, "dir", cfg.UploadDir, "error", err)
+		} else {
+			a.additionalDirs = []string{cfg.UploadDir}
+		}
+	}
 	if a.subagentSendToParent {
 		slog.Info("acp agent can send subagent results to their parent", "session", cfg.SessionID)
 	}
@@ -397,7 +422,7 @@ func (a *Adapter) newSession(ctx context.Context) error {
 		Modes         json.RawMessage   `json:"modes"`
 		ConfigOptions []json.RawMessage `json:"configOptions"`
 	}
-	if err := a.tr.Call(ctx, "session/new", a.withSystemPrompt(map[string]any{"cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}), &raw); err != nil {
+	if err := a.tr.Call(ctx, "session/new", a.withSessionParams(map[string]any{"cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}), &raw); err != nil {
 		return fmt.Errorf("acp session/new: %w", err)
 	}
 	if raw.SessionID == "" {
@@ -426,7 +451,7 @@ func (a *Adapter) startFork(ctx context.Context, point ForkPoint, loadSession bo
 	if point.MessageID != "" {
 		params["_meta"] = map[string]any{"jetbrains": map[string]any{"air": map[string]any{"fork": map[string]any{"version": 1, "messageId": point.MessageID}}}}
 	}
-	a.withSystemPrompt(params)
+	a.withSessionParams(params)
 	slog.Info("acp session/fork", "session", a.cfg.SessionID, "source_session", point.SessionID, "message_id", point.MessageID)
 	var fork struct {
 		SessionID string `json:"sessionId"`
@@ -461,7 +486,7 @@ func (a *Adapter) load(ctx context.Context, sessionID string) error {
 	a.loading = true
 	a.loadingSessionID = sessionID
 	a.mu.Unlock()
-	err := a.tr.Call(ctx, "session/load", a.withSystemPrompt(map[string]any{"sessionId": sessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}), &raw)
+	err := a.tr.Call(ctx, "session/load", a.withSessionParams(map[string]any{"sessionId": sessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers}), &raw)
 	a.mu.Lock()
 	a.loadingSessionID = ""
 	if err == nil {
@@ -474,10 +499,14 @@ func (a *Adapter) load(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-// withSystemPrompt adds `_meta.systemPrompt.append` to session-start params
-// when the adapter was configured with a system prompt append, keeping any
-// other `_meta` already present. It returns params.
-func (a *Adapter) withSystemPrompt(params map[string]any) map[string]any {
+// withSessionParams adds the additional directories and, when the adapter was
+// configured with a system prompt append, `_meta.systemPrompt.append` to
+// session-start params, keeping any other `_meta` already present. It returns
+// params.
+func (a *Adapter) withSessionParams(params map[string]any) map[string]any {
+	if len(a.additionalDirs) > 0 {
+		params["additionalDirectories"] = a.additionalDirs
+	}
 	if a.cfg.SystemPromptAppend == "" {
 		return params
 	}
@@ -575,7 +604,7 @@ func (a *Adapter) Aside(ctx context.Context, asideID string, blocks []PromptBloc
 	var fork struct {
 		SessionID string `json:"sessionId"`
 	}
-	if err := a.tr.Call(ctx, "session/fork", a.withSystemPrompt(map[string]any{
+	if err := a.tr.Call(ctx, "session/fork", a.withSessionParams(map[string]any{
 		"sessionId": a.ExternalSessionID(), "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers,
 	}), &fork); err != nil {
 		return "", fmt.Errorf("acp session/fork: %w", err)
@@ -611,7 +640,7 @@ func (a *Adapter) Aside(ctx context.Context, asideID string, blocks []PromptBloc
 		var loaded struct {
 			SessionID string `json:"sessionId"`
 		}
-		err := a.tr.Call(ctx, "session/load", a.withSystemPrompt(map[string]any{
+		err := a.tr.Call(ctx, "session/load", a.withSessionParams(map[string]any{
 			"sessionId": fork.SessionID, "cwd": a.cwd(), "mcpServers": a.cfg.MCPServers,
 		}), &loaded)
 		a.endReplay()

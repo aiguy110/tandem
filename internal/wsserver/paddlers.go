@@ -15,10 +15,13 @@ type Paddlers interface {
 	Register(context.Context, string) error
 	Action(context.Context, string, string) error
 	Rename(context.Context, string, string) error
+	Reorder(ctx context.Context, slug, target string, after bool) error
 	Files(context.Context, string) (paddler.Files, error)
 	Update(context.Context, string, *string, *string) error
 	History(context.Context, string) ([]paddler.Commit, error)
 	Details(context.Context, string) (paddler.Details, error)
+	DismissInbox(ctx context.Context, slug, kind, id string) error
+	RevokeFileGrant(ctx context.Context, slug, dir string) error
 	Revert(context.Context, string, string) error
 	Promote(context.Context, string) error
 	Resolve(context.Context, string, bool, *string, *string) error
@@ -57,6 +60,8 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		err = svc.Action(ctx, m.Slug, m.Action)
 	case "paddler_rename":
 		err = svc.Rename(ctx, m.Slug, m.NewSlug)
+	case "paddler_reorder":
+		err = svc.Reorder(ctx, m.Slug, m.TargetSlug, m.After)
 	case "paddler_files":
 		var files paddler.Files
 		files, err = svc.Files(ctx, m.Slug)
@@ -77,9 +82,13 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		var details paddler.Details
 		details, err = svc.Details(ctx, m.Slug)
 		if err == nil {
-			c.send(withCorr(map[string]any{"t": "paddler_details", "slug": details.Slug, "inbox": details.Inbox, "threads": details.Threads}, m.CorrID))
+			c.send(withCorr(map[string]any{"t": "paddler_details", "slug": details.Slug, "inbox": details.Inbox, "threads": details.Threads, "fileGrants": details.FileGrants}, m.CorrID))
 			return
 		}
+	case "paddler_inbox_dismiss":
+		err = svc.DismissInbox(ctx, m.Slug, m.InboxKind, m.ID)
+	case "paddler_file_grant_revoke":
+		err = svc.RevokeFileGrant(ctx, m.Slug, m.Path)
 	case "paddler_revert":
 		err = svc.Revert(ctx, m.Slug, m.SHA)
 	case "paddler_promote":

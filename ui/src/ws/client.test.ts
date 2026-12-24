@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WsClient } from './client';
+import { clearToken, resolveToken, storeToken, WsClient } from './client';
 
 // A frozen (screen-off) mobile page can come back with a WebSocket the OS
 // silently killed while the client itself never saw a close event — see
@@ -58,6 +58,22 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('adopts only a new bootstrap token on hash changes, not the saved token on dashboard Back', () => {
+  storeToken('old-token');
+  try {
+    history.replaceState(null, '', '#/dashboard/board');
+    expect(resolveToken()).toBe('old-token');
+    expect(resolveToken({ fragmentOnly: true })).toBeNull();
+    history.replaceState(null, '', '#t=new-token');
+    expect(resolveToken({ fragmentOnly: true })).toBe('new-token');
+    expect(location.hash).toBe('');
+    expect(resolveToken()).toBe('new-token');
+  } finally {
+    history.replaceState(null, '', '/');
+    clearToken();
+  }
+});
+
 describe('WsClient.wake', () => {
   it('ignores delayed callbacks from a retired socket', () => {
     vi.useFakeTimers();
@@ -76,7 +92,7 @@ describe('WsClient.wake', () => {
     second.open();
     oldClose?.({ code: 1006 });
     oldOpen?.();
-    oldMessage?.({ data: JSON.stringify({ t: 'agents', sessions: [] }) });
+    oldMessage?.({ data: JSON.stringify({ t: 'agents', agents: [] }) });
     expect(handlers.onState).toHaveBeenLastCalledWith('connected');
     expect(handlers.onOpen).toHaveBeenCalledTimes(2);
     expect(handlers.onMessage).not.toHaveBeenCalled();
@@ -110,7 +126,7 @@ describe('WsClient.wake', () => {
     first.onclose?.({ code: 1006 });
     client.wake();
     FakeWebSocket.instances[1].open();
-    vi.advanceTimersByTime(5000);
+    vi.advanceTimersByTime(3500);
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
 
@@ -131,6 +147,23 @@ describe('WsClient.wake', () => {
     receive({ t: 'snapshot_end', sessionId: 'host-a/child-local', replayId: 'same' });
     receive({ t: 'snapshot_end', sessionId: 'host-b/child-local', replayId: 'same' });
     expect(handlers.onMessage.mock.calls.map(([msg]) => msg.sessionId)).toEqual(['host-a/child-local', 'host-b/child-local']);
+  });
+
+  it('never replays dashboard launch requests across reconnect', () => {
+    vi.useFakeTimers();
+    const client = new WsClient(opts());
+    client.start('tok');
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    const launch = { t: 'dashboard_spawn' as const, corrId: 'launch', slug: 'board', artifactId: 'pin', revision: 'rev', text: 'work' };
+    expect(client.send(launch)).toBe(true);
+    first.close();
+    expect(client.send({ ...launch, corrId: 'offline-launch' })).toBe(false);
+    vi.runOnlyPendingTimers();
+    const second = FakeWebSocket.instances[1];
+    second.open();
+    expect(first.sent.filter((msg) => JSON.parse(msg).t === 'dashboard_spawn')).toHaveLength(1);
+    expect(second.sent.filter((msg) => JSON.parse(msg).t === 'dashboard_spawn')).toEqual([]);
   });
 
   it('does not replay offline mouse input into a replacement browser', () => {
@@ -158,7 +191,7 @@ describe('WsClient.wake', () => {
     expect(probe.t).toBe('ping');
 
     first.onmessage?.({ data: JSON.stringify({ t: 'pong', corrId: probe.corrId }) });
-    vi.advanceTimersByTime(5000);
+    vi.advanceTimersByTime(3500);
 
     expect(FakeWebSocket.instances).toHaveLength(1);
     expect(first.readyState).toBe(FakeWebSocket.OPEN);
@@ -239,5 +272,93 @@ describe('WsClient.wake', () => {
     client.wake();
 
     expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+});
+
+describe('WsClient stall hedging', () => {
+  const lastPing = (socket: FakeWebSocket) => [...socket.sent].map((s) => JSON.parse(s)).reverse().find((m) => m.t === 'ping');
+
+  it('replaces a silent socket with a parallel one that opens first, sending held commands on it', () => {
+    vi.useFakeTimers();
+    const handlers = { ...opts(), onLinkSwitched: vi.fn() };
+    const client = new WsClient(handlers);
+    client.start('tok');
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    vi.advanceTimersByTime(5000);
+    expect(lastPing(first)).toBeDefined();
+    vi.advanceTimersByTime(4000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(first.readyState).toBe(FakeWebSocket.OPEN);
+    // Sent during the stall: held rather than written into the dead socket.
+    expect(client.send({ t: 'list_agents' })).toBe(false);
+    expect(first.sent).not.toContain(JSON.stringify({ t: 'list_agents' }));
+    const second = FakeWebSocket.instances[1];
+    second.open();
+    expect(first.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(second.sent).toContain(JSON.stringify({ t: 'list_agents' }));
+    expect(handlers.onState.mock.calls.slice(-2)).toEqual([['reconnecting'], ['connected']]);
+    expect(handlers.onOpen).toHaveBeenCalledTimes(2);
+    expect(handlers.onLinkSwitched).toHaveBeenCalledTimes(1);
+    // A late pong from the retired socket changes nothing.
+    first.onmessage?.({ data: JSON.stringify({ t: 'pong', corrId: lastPing(first).corrId }) });
+    expect(client.send({ t: 'list_hosts' })).toBe(true);
+  });
+
+  it('keeps the old socket and drops the parallel one when the old one answers first', () => {
+    vi.useFakeTimers();
+    const handlers = opts();
+    const client = new WsClient(handlers);
+    client.start('tok');
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    vi.advanceTimersByTime(9000);
+    const second = FakeWebSocket.instances[1];
+    expect(second).toBeDefined();
+    client.send({ t: 'list_agents' });
+    first.onmessage?.({ data: JSON.stringify({ t: 'pong', corrId: lastPing(first).corrId }) });
+    expect(second.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(first.sent).toContain(JSON.stringify({ t: 'list_agents' }));
+    second.onopen?.();
+    expect(handlers.onOpen).toHaveBeenCalledTimes(1);
+    expect(client.send({ t: 'list_hosts' })).toBe(true);
+  });
+
+  it('does not hedge a slow link that is still delivering traffic', () => {
+    vi.useFakeTimers();
+    const client = new WsClient(opts());
+    client.start('tok');
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    for (let i = 0; i < 12; i++) {
+      vi.advanceTimersByTime(1000);
+      first.onmessage?.({ data: JSON.stringify({ t: 'agents', agents: [] }) });
+    }
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(client.send({ t: 'list_agents' })).toBe(true);
+  });
+
+  it('retries the hedge after a parallel socket fails to connect', () => {
+    vi.useFakeTimers();
+    const client = new WsClient(opts());
+    client.start('tok');
+    FakeWebSocket.instances[0].open();
+    vi.advanceTimersByTime(9000);
+    FakeWebSocket.instances[1].close();
+    vi.advanceTimersByTime(5000);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+  });
+
+  it('probes at once when a command goes out on an idle link', () => {
+    vi.useFakeTimers();
+    const client = new WsClient(opts());
+    client.start('tok');
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    vi.advanceTimersByTime(5000);
+    first.onmessage?.({ data: JSON.stringify({ t: 'pong', corrId: lastPing(first).corrId }) });
+    vi.advanceTimersByTime(2000);
+    client.send({ t: 'list_agents' });
+    expect(first.sent.map((s) => JSON.parse(s).t).slice(-2)).toEqual(['list_agents', 'ping']);
   });
 });

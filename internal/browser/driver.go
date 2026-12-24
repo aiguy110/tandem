@@ -209,10 +209,12 @@ func xvfbEnv(environ []string, display, authFile string) []string {
 }
 
 // desktopOzone reports how a native browser window can reach the user's
-// desktop session from environ: "wayland", "x11", or "" when the daemon has
-// no desktop (a server, a container, an SSH-only host).
-func desktopOzone(environ []string) string {
-	var wayland, display, runtimeDir string
+// desktop session from environ: "wayland", "x11", or "" with the reason when
+// the daemon has no desktop (a server, a container, an SSH-only host, or a
+// desktop session that has ended while DISPLAY stayed in the environment).
+// probeX connects to an X display to confirm it accepts this daemon.
+func desktopOzone(environ []string, probeX func(display, xauthority string) error) (string, error) {
+	var wayland, display, runtimeDir, xauthority string
 	for _, kv := range environ {
 		key, value, _ := strings.Cut(kv, "=")
 		switch key {
@@ -222,6 +224,8 @@ func desktopOzone(environ []string) string {
 			display = value
 		case "XDG_RUNTIME_DIR":
 			runtimeDir = value
+		case "XAUTHORITY":
+			xauthority = value
 		}
 	}
 	if wayland != "" {
@@ -230,13 +234,16 @@ func desktopOzone(environ []string) string {
 			socket = filepath.Join(runtimeDir, socket)
 		}
 		if info, err := os.Stat(socket); err == nil && info.Mode()&os.ModeSocket != 0 {
-			return "wayland"
+			return "wayland", nil
 		}
 	}
-	if display != "" {
-		return "x11"
+	if display == "" {
+		return "", errors.New("no DISPLAY or WAYLAND_DISPLAY in the daemon environment")
 	}
-	return ""
+	if err := probeX(display, xauthority); err != nil {
+		return "", fmt.Errorf("X display %s is not reachable: %w", display, err)
+	}
+	return "x11", nil
 }
 
 // xserver is a private Xvfb display serving one browser. It only accepts
@@ -348,6 +355,15 @@ func startXvfb(ctx context.Context) (*xserver, error) {
 	}
 }
 
+// lastLine returns the last non-empty line of s.
+func lastLine(s string) string {
+	s = strings.TrimRight(s, "\n")
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+
 // tailBuffer keeps the last bytes written to it; safe for concurrent use.
 type tailBuffer struct {
 	mu  sync.Mutex
@@ -455,13 +471,20 @@ type LocalDriver struct {
 	native map[string]bool
 	// environ is the process environment; tests replace it.
 	environ func() []string
+	// probeX checks that an X display accepts connections; tests replace it.
+	probeX func(display, xauthority string) error
+
+	desktopMu      sync.Mutex
+	desktopOzone   string
+	desktopErr     error
+	desktopChecked time.Time
 }
 
 func NewLocalDriver(cfg LocalConfig) *LocalDriver {
 	if cfg.LaunchTimeout == 0 {
 		cfg.LaunchTimeout = 20 * time.Second
 	}
-	return &LocalDriver{cfg: cfg, handles: make(map[string]*localHandle), seeds: make(map[string]string), native: make(map[string]bool), environ: os.Environ}
+	return &LocalDriver{cfg: cfg, handles: make(map[string]*localHandle), seeds: make(map[string]string), native: make(map[string]bool), environ: os.Environ, probeX: probeX11}
 }
 
 // ProfileDir is the on-disk user-data-dir Chromium uses for an agent, whether or
@@ -534,8 +557,9 @@ func (d *LocalDriver) Provision(ctx context.Context, id string) (ProvisionResult
 	)
 	ozone := ""
 	if d.native[id] {
-		if ozone = desktopOzone(d.environ()); ozone == "" {
-			slog.Warn("browser: native window requested but this host has no desktop session; using the mirrored browser", "session_id", id)
+		var derr error
+		if ozone, derr = d.desktop(true); ozone == "" {
+			slog.Warn("browser: native window requested but this host has no desktop session; using the mirrored browser", "session_id", id, "reason", derr)
 		}
 	}
 	if ozone != "" {
@@ -557,6 +581,11 @@ func (d *LocalDriver) Provision(ctx context.Context, id string) (ProvisionResult
 	killXvfb := x.stop
 	cmd := exec.Command(exe, args...)
 	cmd.Env = env
+	stderr := &tailBuffer{}
+	cmd.Stderr = stderr
+	// Chrome's helpers (crashpad) inherit the stderr pipe and may outlive it;
+	// do not let them hold up Wait.
+	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
 		killXvfb()
 		return ProvisionResult{}, fmt.Errorf("launch chromium: %w", err)
@@ -580,6 +609,11 @@ func (d *LocalDriver) Provision(ctx context.Context, id string) (ProvisionResult
 		select {
 		case err := <-done:
 			_ = os.RemoveAll(profile)
+			tail := stderr.String()
+			slog.Warn("browser: chromium exited during launch", "session_id", id, "pid", cmd.Process.Pid, "native_window", ozone, "error", err, "stderr", tail)
+			if tail != "" {
+				return ProvisionResult{}, fmt.Errorf("chromium exited during launch: %w: %s", err, lastLine(tail))
+			}
 			return ProvisionResult{}, fmt.Errorf("chromium exited during launch: %w", err)
 		case <-ctx.Done():
 			_ = cmd.Process.Kill()

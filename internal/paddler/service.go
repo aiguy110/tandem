@@ -354,6 +354,18 @@ func (s *Service) Action(ctx context.Context, slug, action string) error {
 	}
 }
 
+// Reorder moves a paddler next to target in the roster order the rail
+// shows: after it when after is set, else before it.
+func (s *Service) Reorder(ctx context.Context, slug, target string, after bool) error {
+	if err := s.opts.Store.ReorderPaddler(slug, target, after); err != nil {
+		slog.Warn("paddler reorder failed", "paddler", slug, "target", target, "after", after, "error", err)
+		return err
+	}
+	slog.Info("paddler reordered", "paddler", slug, "target", target, "after", after)
+	s.changed()
+	return nil
+}
+
 // ErrRenameBusy refuses a rename while one of the paddler's sessions is
 // working.
 var ErrRenameBusy = errors.New("a session of this paddler is working; rename it when its sessions are idle")

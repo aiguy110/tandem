@@ -145,6 +145,6 @@ export function controllableHosts(hosts: FederationHost[]): FederationHost[] {
 export function readableHosts(hosts: FederationHost[]): FederationHost[] {
   return hosts.filter((host) => {
     const reachable = host.local || host.id === LOCAL_HOST || host.status === 'connected' || host.status === 'accepted';
-    return reachable && host.access !== 'none';
+    return reachable && host.access !== 'none' && host.access !== 'directory';
   });
 }

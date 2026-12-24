@@ -73,7 +73,7 @@ func (h *Handler) BroadcastMessagingState() {
 }
 
 func agentLinksEnvelope(view messaging.LinksView) map[string]any {
-	return map[string]any{"t": "agent_links", "sessionId": view.SessionID, "links": view.Links, "listed": view.Listed, "card": view.Card}
+	return map[string]any{"t": "agent_links", "sessionId": view.SessionID, "endpoint": view.Endpoint, "links": view.Links, "listed": view.Listed, "card": view.Card}
 }
 
 // handleMessaging serves the agent-messaging commands. Browser-originated
@@ -99,7 +99,9 @@ func (c *connection) handleMessaging(m clientMessage) {
 			c.commandError(m, errors.New("link is required"))
 			return
 		}
-		if err := svc.SetLink(m.SessionID, *m.Link); err != nil {
+		link := *m.Link
+		link.Origin = m.FederationOrigin
+		if err := svc.SetLink(m.SessionID, link); err != nil {
 			c.commandError(m, err)
 			return
 		}

@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestQuickSendPrefs(t *testing.T) {
 	s, _ := openTestStore(t)
@@ -54,5 +57,11 @@ func TestQuickSendState(t *testing.T) {
 	}
 	if state, err := s.QuickSendState("qs-1"); err != nil || state != "pending" {
 		t.Fatalf("state = %q, %v", state, err)
+	}
+	if claim, err := s.ClaimPaddlerInbox(context.Background()); err != nil || claim == nil || claim.Item.ID != "qs-1" {
+		t.Fatalf("claim = %+v, %v", claim, err)
+	}
+	if state, err := s.QuickSendState("qs-1"); err != nil || state != "claimed" {
+		t.Fatalf("claimed state = %q, %v", state, err)
 	}
 }

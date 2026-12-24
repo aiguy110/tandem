@@ -15,6 +15,7 @@ import (
 	"github.com/aiguy110/tandem/internal/progress"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -159,7 +160,8 @@ type Options struct {
 	// browsers fetch local clips from the authenticated HTTP audio route.
 	RenderMessageAudio func(context.Context, string, int64) (voice.Audio, error)
 	// Inference serves this host's own model endpoints to other federated
-	// hosts (list_inference_models, inference_embed; docs/inference.md).
+	// hosts (list_inference_models, inference_embed, inference_chat;
+	// docs/inference.md).
 	Inference Inference
 	// Asset returns one stored prompt/tool image. It backs the get_asset
 	// command, which exists so a parent can fetch a federated agent's image
@@ -202,6 +204,7 @@ type Federation interface {
 type Inference interface {
 	SharedModels(origin string) []inference.Model
 	ServeEmbed(ctx context.Context, origin, model string, texts []string) ([][]float32, string, error)
+	ServeChat(ctx context.Context, origin string, request []byte) (json.RawMessage, string, error)
 }
 
 type FederationEvents interface {
@@ -267,6 +270,11 @@ type Handler struct {
 	// under it, so a list computed earlier can never reach a browser after a
 	// newer one (which briefly dropped just-created sessions from the rail).
 	agentsMu sync.Mutex
+	// agentsRefreshPending coalesces the session-list refreshes that live
+	// status events request (scheduleAgentsBroadcast).
+	agentsRefreshPending atomic.Bool
+	dashboardSpawns      sync.Map // paddler slug → first successful dashboard creation observed
+	searches             sync.Map // client-chosen search ID → *context.CancelFunc of the running search
 }
 
 func (h *Handler) federationHosts() []federation.Host {
@@ -283,6 +291,30 @@ func (h *Handler) federationHosts() []federation.Host {
 			if name := names[hosts[i].ID]; name != "" {
 				hosts[i].Name = name
 			}
+		}
+	}
+	return withoutDirectoryOnlyHosts(hosts)
+}
+
+// withoutDirectoryOnlyHosts drops hosts that only share their agent directory
+// with this one: agents here can message agents there, but a browser can show
+// nothing of them. One that other listed hosts hang below is kept.
+func withoutDirectoryOnlyHosts(hosts []federation.Host) []federation.Host {
+	parents := map[string]bool{}
+	for _, host := range hosts {
+		if !host.Local {
+			parents[host.ParentID] = true
+		}
+	}
+	dropped := map[string]bool{}
+	hosts = slices.DeleteFunc(hosts, func(host federation.Host) bool {
+		drop := host.Access == federation.LevelDirectory.String() && !parents[host.ID]
+		dropped[host.ID] = drop
+		return drop
+	})
+	for i := range hosts {
+		if dropped[hosts[i].ParentID] {
+			hosts[i].ParentID = ""
 		}
 	}
 	return hosts
@@ -321,7 +353,9 @@ func New(opts Options) *Handler {
 	if opts.WriteQueue <= 0 {
 		opts.WriteQueue = 8192
 	}
-	h := &Handler{opts: opts, upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }, EnableCompression: false}, connections: map[*connection]struct{}{}, remoteNotifications: map[string][]notifications.Notification{}}
+	// permessage-deflate: transcripts and session lists are JSON that
+	// compresses several-fold, which matters on slow links (a tailnet relay).
+	h := &Handler{opts: opts, upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }, EnableCompression: true}, connections: map[*connection]struct{}{}, remoteNotifications: map[string][]notifications.Notification{}}
 	if opts.Notifications != nil {
 		h.unsubscribe = opts.Notifications.Subscribe(h.broadcastSystemNotifications)
 	}
@@ -542,6 +576,7 @@ type clientMessage struct {
 	SinceSeq        int64                      `json:"sinceSeq"`
 	PagedReplay     bool                       `json:"pagedReplay,omitempty"`
 	TranscriptTail  int                        `json:"transcriptTail,omitempty"` // > 0: light snapshot (lightTranscript)
+	StateSnapshot   bool                       `json:"stateSnapshot,omitempty"`  // state-only snapshot (stateTranscript); overrides transcriptTail
 	CorrID          json.RawMessage            `json:"corrId"`
 	Text            string                     `json:"text"`
 	Blocks          []agentadapter.PromptBlock `json:"blocks"`
@@ -578,6 +613,8 @@ type clientMessage struct {
 	Limit             int                       `json:"limit"`
 	MaxPoints         int                       `json:"maxPoints,omitempty"`
 	MaxHits           int                       `json:"maxHitsPerSession"`
+	TextOnly          bool                      `json:"textOnly"`
+	SearchID          string                    `json:"searchId"`
 	Reindex           bool                      `json:"reindex"`
 	InterruptFirst    bool                      `json:"interrupt"`
 	Edit              bool                      `json:"edit"`
@@ -586,6 +623,8 @@ type clientMessage struct {
 	Name              string                    `json:"name"`
 	ID                string                    `json:"id"`
 	SnapshotID        string                    `json:"snapshotId"`
+	// InboxKind is the kind of the inbox item paddler_inbox_dismiss names by id.
+	InboxKind string `json:"inboxKind,omitempty"`
 	// Always, on resolve_browser_instance approval, records a standing grant.
 	Always bool `json:"always,omitempty"`
 	// Window is a browser window mode: "mirrored" or "native".
@@ -616,15 +655,17 @@ type clientMessage struct {
 	// this host's paddlers.
 	ScriptReport *orchestration.ScriptReport `json:"scriptReport,omitempty"`
 	All          bool                        `json:"all"`
-	// inference_embed: the model and the texts to embed.
-	Model      string   `json:"model,omitempty"`
-	Texts      []string `json:"texts,omitempty"`
-	AssetID    string   `json:"assetId"`
-	ArtifactID string   `json:"artifactId"`
-	Revision   string   `json:"revision"`
-	MIMEType   string   `json:"mimeType"`
-	Version    string   `json:"version"`
-	Profile    string   `json:"profile,omitempty"`
+	// inference_embed: the model and the texts to embed. inference_chat:
+	// the model and the Chat Completions request body.
+	Model            string          `json:"model,omitempty"`
+	Texts            []string        `json:"texts,omitempty"`
+	InferenceRequest json.RawMessage `json:"request,omitempty"`
+	AssetID          string          `json:"assetId"`
+	ArtifactID       string          `json:"artifactId"`
+	Revision         string          `json:"revision"`
+	MIMEType         string          `json:"mimeType"`
+	Version          string          `json:"version"`
+	Profile          string          `json:"profile,omitempty"`
 	// Origin is the UI origin an MCP OAuth callback should return to.
 	Origin string `json:"origin"`
 
@@ -642,13 +683,16 @@ type clientMessage struct {
 
 	// Paddler lifecycle and home files.
 	paddler.CreateRequest
-	NewSlug   string  `json:"newSlug,omitempty"`
-	BotToken  string  `json:"botToken,omitempty"`
-	Person    string  `json:"person,omitempty"`
-	PaddlerMd *string `json:"paddlerMd,omitempty"`
-	MemoryMd  *string `json:"memoryMd,omitempty"`
-	SHA       string  `json:"sha,omitempty"`
-	Approve   *bool   `json:"approve,omitempty"`
+	NewSlug  string `json:"newSlug,omitempty"`
+	BotToken string `json:"botToken,omitempty"`
+	Person   string `json:"person,omitempty"`
+	// paddler_reorder: the paddler the moved one lands next to (After says
+	// which side).
+	TargetSlug string  `json:"targetSlug,omitempty"`
+	PaddlerMd  *string `json:"paddlerMd,omitempty"`
+	MemoryMd   *string `json:"memoryMd,omitempty"`
+	SHA        string  `json:"sha,omitempty"`
+	Approve    *bool   `json:"approve,omitempty"`
 	// list_collections: a paddler's collection and page cursor.
 	Collection string `json:"collection,omitempty"`
 	Cursor     string `json:"cursor,omitempty"`
@@ -657,10 +701,18 @@ type clientMessage struct {
 	Paddler string          `json:"paddler,omitempty"`
 	Where   json.RawMessage `json:"where,omitempty"`
 	OrderBy string          `json:"orderBy,omitempty"`
+	// dashboard_write: the document (put) or fields to set (patch), and the
+	// optional optimistic-concurrency revision.
+	Data       json.RawMessage `json:"data,omitempty"`
+	Merge      json.RawMessage `json:"merge,omitempty"`
+	IfRevision *int64          `json:"ifRevision,omitempty"`
 	// Target is a quick-send target key, "<hostId>/<slug>".
 	Target string `json:"target,omitempty"`
-	// Attachments are quick_send's attached files, inline.
+	// Attachments are quick_send's attached files, uploaded beforehand.
 	Attachments []quickSendAttachment `json:"attachments,omitempty"`
+	// quick_send_upload: a chunk (BytesB64) of upload UploadID at Offset.
+	UploadID string `json:"uploadId,omitempty"`
+	Offset   int64  `json:"offset,omitempty"`
 	// TriggerSpec is trigger_resolve's "spec" (the user's edit), which
 	// shares its key with spawn_agent's Spec; see UnmarshalJSON.
 	TriggerSpec json.RawMessage `json:"-"`
@@ -788,7 +840,7 @@ func (c *connection) run() {
 			default:
 				c.commandError(m, errors.New("subscription queue full"))
 			}
-		case "browser_input", "browser_control", "restart_browser", "browser_pages", "browser_select_page", "browser_new_page":
+		case "browser_input", "browser_control", "restart_browser", "browser_pages", "browser_select_page", "browser_new_page", "browser_close_page":
 			c.enqueueBrowser(m)
 		case "browser_dialog":
 			// Not queued behind input: while a dialog is open, every queued
@@ -1240,7 +1292,7 @@ func (c *connection) renderMessageAudio(m clientMessage) {
 // handleInference answers another host's (or the local user's) inference
 // request from this host's own model endpoints.
 func (c *connection) handleInference(m clientMessage) {
-	replyType := map[string]string{"list_inference_models": "inference_models", "inference_embed": "inference_embeddings"}[m.T]
+	replyType := map[string]string{"list_inference_models": "inference_models", "inference_embed": "inference_embeddings", "inference_chat": "inference_chat_completion"}[m.T]
 	reply := func(extra map[string]any) {
 		envelope := map[string]any{"t": replyType}
 		for k, v := range extra {
@@ -1255,6 +1307,23 @@ func (c *connection) handleInference(m clientMessage) {
 	}
 	if m.T == "list_inference_models" {
 		reply(map[string]any{"models": svc.SharedModels(m.FederationOrigin)})
+		return
+	}
+	if m.T == "inference_chat" {
+		ctx, cancel := context.WithTimeout(context.Background(), inference.ChatRemoteTimeout)
+		defer cancel()
+		response, provider, err := svc.ServeChat(ctx, m.FederationOrigin, m.InferenceRequest)
+		var endpointErr *inference.EndpointError
+		switch {
+		case errors.As(err, &endpointErr):
+			// The endpoint's own answer is relayed so the caller sees the
+			// status and message it would have seen calling it directly.
+			reply(map[string]any{"model": m.Model, "error": err.Error(), "status": endpointErr.Status, "errorBody": string(endpointErr.Body)})
+		case err != nil:
+			reply(map[string]any{"model": m.Model, "error": err.Error()})
+		default:
+			reply(map[string]any{"model": m.Model, "response": response, "provider": provider})
+		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -1666,8 +1735,13 @@ func (c *connection) handle(m clientMessage) {
 		}
 	}
 	if m.T == "dashboard_spawn" {
-		// Local only; never forward the dashboard prompt to another host.
-		go c.handleDashboardSpawn(m)
+		// A launch takes a while; keep it off the read loop. The owning host
+		// checks its own pin, so a remote dashboard's prompt goes to its host.
+		if m.HostID != "" {
+			go c.forwardFederation(m)
+		} else {
+			go c.handleDashboardSpawn(m)
+		}
 		return
 	}
 	if m.TargetSessionID != "" {
@@ -1756,7 +1830,7 @@ func (c *connection) handle(m clientMessage) {
 			started := time.Now()
 			c.server.agentsMu.Lock()
 			sessions := c.server.sessionSummaries()
-			c.send(withCorr(map[string]any{"t": "agents", "sessions": sessions, "agents": sessions}, m.CorrID))
+			c.send(withCorr(map[string]any{"t": "agents", "agents": sessions}, m.CorrID))
 			c.server.agentsMu.Unlock()
 			slog.Info("websocket session listing completed", "connection_id", c.id, "sessions", len(sessions), "elapsed_ms", time.Since(started).Milliseconds())
 		}()
@@ -1830,33 +1904,36 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, errors.New("session resume is unsupported"))
 			return
 		}
-		catalog, err := backend.ResumeCatalog(context.Background())
-		if err != nil {
-			c.commandError(m, err)
-			return
+		if c.server.opts.Semantic != nil {
+			// The Resume palette lists sessions as it opens; a search follows.
+			c.server.opts.Semantic.Warm()
 		}
-		c.send(withCorr(map[string]any{"t": "sessions", "catalog": catalog}, m.CorrID))
+		// Listing launches every agent to ask for its sessions, which must not
+		// hold up the searches typed meanwhile.
+		go func() {
+			catalog, err := backend.ResumeCatalog(context.Background())
+			if err != nil {
+				c.commandError(m, err)
+				return
+			}
+			c.send(withCorr(map[string]any{"t": "sessions", "catalog": catalog}, m.CorrID))
+		}()
 	case "list_artifacts", "list_artifact_revisions", "get_artifact_revision":
 		c.handleArtifacts(m)
 	case "dashboard_read":
 		c.handleDashboardRead(m)
+	case "dashboard_write":
+		c.handleDashboardWrite(m)
 	case "search_sessions":
 		if c.server.opts.History != nil {
 			c.server.opts.History.TriggerStale("")
 		}
-		backend, ok := c.server.opts.Registry.(interface {
-			SearchSessions(context.Context, string, int, int) ([]registry.SessionSearchResult, error)
-		})
-		if !ok {
-			c.send(withCorr(map[string]any{"t": "session_search", "error": "session history search is unsupported"}, m.CorrID))
-			return
+		c.startSearch(m)
+	case "cancel_search":
+		if cancel, ok := c.server.searches.Load(m.SearchID); ok {
+			(*cancel.(*context.CancelFunc))()
 		}
-		results, err := backend.SearchSessions(context.Background(), m.Query, m.Limit, m.MaxHits)
-		if err != nil {
-			c.send(withCorr(map[string]any{"t": "session_search", "error": err.Error()}, m.CorrID))
-			return
-		}
-		c.send(withCorr(map[string]any{"t": "session_search", "query": m.Query, "results": results}, m.CorrID))
+		c.send(withCorr(map[string]any{"t": "ack"}, m.CorrID))
 	case "refresh_history":
 		if c.server.opts.History == nil {
 			c.commandError(m, errors.New("session history import is unsupported"))
@@ -2393,8 +2470,8 @@ func (c *connection) handle(m clientMessage) {
 		// connection, so rendering inline stalls its snapshots and playback
 		// commands until they time out.
 		go c.renderMessageAudio(m)
-	case "list_inference_models", "inference_embed":
-		// Embedding waits on a model endpoint; keep it off the read loop for
+	case "list_inference_models", "inference_embed", "inference_chat":
+		// Inference waits on a model endpoint; keep it off the read loop for
 		// the same reason as audio rendering.
 		go c.handleInference(m)
 	case "get_asset":
@@ -2432,7 +2509,7 @@ func (c *connection) handle(m clientMessage) {
 		c.server.broadcastProfiles("delete_profile")
 	case "list_paddlers", "paddler_files", "paddler_history", "paddler_details":
 		go c.handlePaddlers(m)
-	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve":
+	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_reorder", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve", "paddler_inbox_dismiss", "paddler_file_grant_revoke":
 		c.handlePaddlers(m)
 	case "telegram_admin":
 		go c.handleTelegramAdmin(m)
@@ -2440,7 +2517,7 @@ func (c *connection) handle(m clientMessage) {
 		go c.handleRemoteScriptReport(m)
 	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel", "list_collections":
 		c.handleOrchestration(m)
-	case "quick_send", "quick_send_states", "get_quick_send", "set_quick_send_default", "quick_send_used":
+	case "quick_send", "quick_send_states", "quick_send_upload", "get_quick_send", "set_quick_send_default", "quick_send_used":
 		c.handleQuickSend(m)
 	case "list_cleanup":
 		// Inspecting every worktree runs git many times; keep it off the read loop.
@@ -2640,7 +2717,7 @@ func (c *connection) handle(m clientMessage) {
 		}
 		c.server.broadcastAgents()
 		c.commandAck(m, m.SessionID)
-	case "browser_pages", "browser_select_page", "browser_new_page":
+	case "browser_pages", "browser_select_page", "browser_new_page", "browser_close_page":
 		if c.server.opts.Browser == nil {
 			c.send(withCorr(map[string]any{"t": "browser_pages", "sessionId": m.SessionID, "error": "browser subsystem disabled"}, m.CorrID))
 			return
@@ -2657,8 +2734,11 @@ func (c *connection) handle(m clientMessage) {
 		var pages browser.BrowserPages
 		var shared *browser.SharedBrowser
 		var err error
-		if m.T == "browser_new_page" {
+		switch m.T {
+		case "browser_new_page":
 			err = c.server.opts.Browser.OpenUserPage(ctx, key)
+		case "browser_close_page":
+			err = c.server.opts.Browser.CloseUserPage(ctx, key, m.Event.TargetID)
 		}
 		if err == nil {
 			shared, err = c.server.opts.Browser.SharedBrowser(ctx, key)
@@ -2779,6 +2859,42 @@ func (c *connection) handle(m clientMessage) {
 	}
 }
 
+// startSearch answers search_sessions off the command queue, so neither other
+// commands nor the next keystroke's search wait for it. cancel_search with the
+// same searchId stops it; the ID is looked up daemon-wide because a federated
+// search and its cancellation may arrive on different connections.
+func (c *connection) startSearch(m clientMessage) {
+	backend, ok := c.server.opts.Registry.(interface {
+		SearchSessions(context.Context, registry.SessionSearchQuery) (registry.SessionSearchResponse, error)
+	})
+	if !ok {
+		c.send(withCorr(map[string]any{"t": "session_search", "error": "session history search is unsupported"}, m.CorrID))
+		return
+	}
+	ctx, cancel := context.WithCancel(c.ctx)
+	if m.SearchID != "" {
+		c.server.searches.Store(m.SearchID, &cancel)
+	}
+	go func() {
+		defer cancel()
+		if m.SearchID != "" {
+			defer c.server.searches.CompareAndDelete(m.SearchID, &cancel)
+		}
+		found, err := backend.SearchSessions(ctx, registry.SessionSearchQuery{
+			Query: m.Query, Limit: m.Limit, MaxHitsPerSession: m.MaxHits, TextOnly: m.TextOnly,
+		})
+		if err != nil {
+			c.send(withCorr(map[string]any{"t": "session_search", "error": err.Error()}, m.CorrID))
+			return
+		}
+		reply := map[string]any{"t": "session_search", "query": m.Query, "results": found.Results}
+		if found.SemanticPending {
+			reply["semanticPending"] = true
+		}
+		c.send(withCorr(reply, m.CorrID))
+	}()
+}
+
 // forwardFederation carries a host-qualified browser request over the
 // persistent child tunnel. The child's loopback bridge returns the ordinary
 // browser response unchanged, which preserves commands added after this code.
@@ -2787,7 +2903,7 @@ func (c *connection) handle(m clientMessage) {
 // idempotent snapshots, so reordering them is harmless.
 var asyncForwards = map[string]bool{
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
-	"list_sessions": true, "search_sessions": true, "history_status": true, "embedding_status": true,
+	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
 	"get_messaging_state": true, "list_agent_links": true, "new_repo_session_targets": true,
 	"list_system_notifications": true,
 	"list_attention":            true,
@@ -2803,6 +2919,7 @@ var asyncForwards = map[string]bool{
 	"quick_send_states":         true,
 	"list_artifact_revisions":   true,
 	"get_artifact_revision":     true,
+	"dashboard_read":            true,
 }
 
 func (c *connection) forwardFederation(m clientMessage) {
@@ -2877,6 +2994,9 @@ func (c *connection) forwardFederation(m clientMessage) {
 	// executes it applies its access policy to that host, not to this relay.
 	origin := m.FederationOrigin
 	m.FederationOrigin = ""
+	if origin == "" {
+		c.server.linkRelayedMentions(hostID, &m)
+	}
 	payload, err := json.Marshal(m)
 	if err != nil {
 		c.commandError(m, err)
@@ -2884,7 +3004,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 	}
 	callTimeout := 30 * time.Second
 	switch m.T {
-	case "spawn_agent", "spawn_new_repo_session", "spawn_new_paddler_session", "fork_session", "system_notification_action":
+	case "spawn_agent", "spawn_new_repo_session", "spawn_new_paddler_session", "dashboard_spawn", "fork_session", "system_notification_action":
 		// A remote spawn may install the agent runtime before acknowledging.
 		// Notification actions can spawn too (the updater's setup agent) or
 		// download and verify a release, so they get the same budget rather
@@ -2916,6 +3036,11 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// Inspecting every worktree, walking a large one for its size, or
 		// removing it can each outlast the default; the child bounds them itself.
 		callTimeout = 3 * time.Minute
+	case "inference_embed":
+		callTimeout = 2 * time.Minute
+	case "inference_chat":
+		// The whole completion is generated before the reply crosses back.
+		callTimeout = inference.ChatRemoteTimeout
 	}
 	callCtx, cancel := context.WithTimeout(federation.WithOrigin(context.Background(), origin), callTimeout)
 	defer cancel()
@@ -3491,8 +3616,26 @@ func (h *Handler) broadcastAgents() {
 	}
 	h.mu.Unlock()
 	for _, c := range connections {
-		c.send(map[string]any{"t": "agents", "sessions": sessions, "agents": sessions})
+		c.send(map[string]any{"t": "agents", "agents": sessions})
 	}
+}
+
+// agentsRefreshDelay batches status-driven session-list refreshes. Every
+// connection subscribed to a session sees each status event, and a turn
+// emits several in quick succession; each refresh sends the whole list to
+// every browser.
+const agentsRefreshDelay = 250 * time.Millisecond
+
+// scheduleAgentsBroadcast sends one session-list refresh after
+// agentsRefreshDelay, however many requests arrive meanwhile.
+func (h *Handler) scheduleAgentsBroadcast() {
+	if !h.agentsRefreshPending.CompareAndSwap(false, true) {
+		return
+	}
+	time.AfterFunc(agentsRefreshDelay, func() {
+		h.agentsRefreshPending.Store(false)
+		h.broadcastAgents()
+	})
 }
 
 var allChannels = []string{"transcript", "pty", "terminals", "browser", "status"}
@@ -3640,7 +3783,7 @@ func (c *connection) subscribe(m clientMessage) {
 		// refresh every client's agent list rather than waiting for the next
 		// spawn/resume/terminal action to happen to recompute it.
 		if le.Event.Kind == "status" {
-			go c.server.broadcastAgents()
+			c.server.scheduleAgentsBroadcast()
 		}
 	})
 	c.mu.Lock()
@@ -3676,7 +3819,11 @@ func (c *connection) subscribe(m clientMessage) {
 			}
 		}
 		partial := false
-		if m.TranscriptTail > 0 {
+		if m.StateSnapshot {
+			before := len(wanted)
+			wanted, partial = stateTranscript(wanted)
+			slog.Debug("websocket state snapshot", "connection_id", c.id, "session_id", sess.ID, "events", before, "kept", len(wanted), "partial", partial)
+		} else if m.TranscriptTail > 0 {
 			before := len(wanted)
 			wanted, partial = lightTranscript(wanted, m.TranscriptTail)
 			slog.Debug("websocket light snapshot", "connection_id", c.id, "session_id", sess.ID, "tail", m.TranscriptTail, "events", before, "kept", len(wanted), "partial", partial)
@@ -3825,6 +3972,42 @@ func lightTranscript(events []eventlog.LoggedEvent, tail int) ([]eventlog.Logged
 		seen[kind] = true
 	}
 	out := make([]eventlog.LoggedEvent, 0, tail+len(seen))
+	for i, le := range events {
+		if keep[i] {
+			out = append(out, le)
+		}
+	}
+	return out, len(out) < len(events)
+}
+
+// stateKinds are the events a client folds into a session's rail and
+// notification state (as opposed to transcript content).
+// session_config and available_commands are deliberately absent: they run to
+// tens of KB per session and only the open session's composer uses them.
+var stateKinds = map[string]bool{
+	"status": true, "usage": true, "control_state": true,
+	"prompt_capabilities": true, "aside_capabilities": true, "steering_capabilities": true,
+	"audio_preference": true, "audio_state": true,
+	"browser_instances": true, "browser_instance_grants": true,
+}
+
+// stateTranscript trims a snapshot for a session the client is not viewing to
+// what its rail and notifications need: every request event and the latest
+// event of each state kind. A client loads the full transcript when the
+// session is opened. partial reports whether anything was dropped.
+func stateTranscript(events []eventlog.LoggedEvent) ([]eventlog.LoggedEvent, bool) {
+	keep := make([]bool, len(events))
+	seen := make(map[string]bool)
+	kept := 0
+	for i := len(events) - 1; i >= 0; i-- {
+		kind := events[i].Event.Kind
+		if lightRequestKinds[kind] || (stateKinds[kind] && !seen[kind]) {
+			keep[i] = true
+			kept++
+		}
+		seen[kind] = true
+	}
+	out := make([]eventlog.LoggedEvent, 0, kept)
 	for i, le := range events {
 		if keep[i] {
 			out = append(out, le)

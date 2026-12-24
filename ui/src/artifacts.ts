@@ -7,6 +7,7 @@
 // Back returns to the chat.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { LOCAL_HOST_ID } from './store';
 import { storedToken } from './ws/client';
 import type { WireEvent } from './wire';
 
@@ -24,19 +25,42 @@ const ROUTE_PREFIX = '#/artifact/';
 const DASHBOARD_PREFIX = '#/dashboard/';
 const ROUTE_EVENT = 'tandem:artifact-route';
 
-export function parseDashboardRoute(hash: string): string | null {
-  const slug = hash.slice(DASHBOARD_PREFIX.length);
-  if (!hash.startsWith(DASHBOARD_PREFIX) || !slug || slug.includes('/')) return null;
+// A paddler's dashboard: `#/dashboard/<slug>` on this host,
+// `#/dashboard/<hostId>/<slug>` on another one. hostId is undefined locally.
+export interface DashboardRoute {
+  hostId?: string;
+  slug: string;
+}
+
+export function parseDashboardRoute(hash: string): DashboardRoute | null {
+  if (!hash.startsWith(DASHBOARD_PREFIX)) return null;
+  const parts = hash.slice(DASHBOARD_PREFIX.length).split('/');
+  if (parts.length > 2 || parts.some((part) => !part)) return null;
   try {
-    const decoded = decodeURIComponent(slug);
-    return decoded.includes('/') ? null : decoded;
+    const [hostId, slug] = parts.length === 2 ? parts.map(decodeURIComponent) : [undefined, decodeURIComponent(parts[0])];
+    if (slug.includes('/') || hostId?.includes('/') || hostId === LOCAL_HOST_ID) return null;
+    return hostId ? { hostId, slug } : { slug };
   } catch {
     return null;
   }
 }
 
-export function openDashboard(slug: string): void {
-  openArtifactSurface(`${DASHBOARD_PREFIX}${encodeURIComponent(slug)}`);
+export function sameDashboard(route: DashboardRoute | null | undefined, hostId: string | undefined, slug: string): boolean {
+  return !!route && route.slug === slug && (route.hostId ?? LOCAL_HOST_ID) === (hostId ?? LOCAL_HOST_ID);
+}
+
+export function openDashboard(slug: string, hostId?: string): void {
+  const host = hostId && hostId !== LOCAL_HOST_ID ? `${encodeURIComponent(hostId)}/` : '';
+  openArtifactSurface(`${DASHBOARD_PREFIX}${host}${encodeURIComponent(slug)}`);
+}
+
+export function dashboardSessionOrigin(hash: string): (DashboardRoute & { sessionId: string }) | undefined {
+  return hash === '' ? history.state?.tandemDashboardSession : undefined;
+}
+
+export function openDashboardSessionRoute(route: DashboardRoute, sessionId: string): void {
+  history.pushState({ tandemDashboardSession: { ...route, sessionId } }, '', location.pathname + location.search);
+  window.dispatchEvent(new Event(ROUTE_EVENT));
 }
 
 export function artifactHash(sessionId: string, artifactId: string, revision?: string): string {
@@ -183,6 +207,20 @@ export function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// The document an interactive artifact frame renders, with injected (markup for
+// the frame's own use) ahead of the authored content. A srcdoc document inherits
+// Tandem's base URL, so a plain `#section` link would navigate the frame to
+// Tandem itself; an about:srcdoc base keeps it in the document. That base cannot
+// resolve protocol-relative (`//cdn…`) URLs, so a document using them keeps the
+// inherited one, as does a document that sets its own.
+export function artifactDocument(html: string, injected = ''): string {
+  // Keep an initial doctype first, including any leading whitespace/comments,
+  // so injecting markup doesn't switch a standards-mode page to quirks.
+  const offset = /^(?:[\t\n\f\r \uFEFF]|<!--[\s\S]*?-->)*<!doctype\b[^>]*>/i.exec(html)?.[0].length ?? 0;
+  const keepsBase = /<base\s[^>]*\bhref\b/i.test(html) || /["'(=]\s*\/\/[a-z0-9]/i.test(html);
+  return html.slice(0, offset) + injected + (keepsBase ? '' : '<base href="about:srcdoc">') + html.slice(offset);
 }
 
 // The sandbox for agent-authored HTML: scripts run, but without

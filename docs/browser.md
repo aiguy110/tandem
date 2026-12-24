@@ -273,10 +273,12 @@ The URL bar and Back, Forward, and Reload controls operate on the viewed page.
 Navigation requires human control, enforced by the broker as well as the UI;
 viewing other tabs does not require taking control. The `+` after the tabs opens a
 blank tab (`browser_new_page`, also requiring control) and shows it in the viewer
-without changing Playwright's selected page. Navigation history comes from
-CDP, so the buttons reflect the page's real history. While the pane is open, the
-client requests `browser_pages` every 1.5 seconds (with no overlapping polls).
-`browser_select_page` accepts `event.targetId`; all three replies contain `data` with
+without changing Playwright's selected page. With control, use `×` on any tab
+to close it. Closing the last tab leaves a fresh blank tab so the browser stays
+open. Navigation history comes from CDP, so the buttons reflect the page's real
+history. While the pane is open, the client requests `browser_pages` every 1.5
+seconds (with no overlapping polls). `browser_select_page` and `browser_close_page`
+accept `event.targetId`; all four tab commands return `data` with
 `pages`, `selectedTargetId`, `canGoBack`, and `canGoForward`. Navigation uses the
 ordered `browser_input` queue with kinds `navigate` (and `url`), `back`, `forward`,
 and `reload`.
@@ -385,7 +387,8 @@ In the UI, a selector above the Browser pane appears once a session has more tha
 instance. Choosing one only changes which screencast this client watches (`browser_view`);
 it never redirects the agent. Grab/Release, tabs, navigation, restart and "Save profile"
 act on the viewed instance. Browser commands (`browser_control`, `browser_input`,
-`browser_pages`, `browser_select_page`, `restart_browser`, `capture_snapshot`) accept an
+`browser_pages`, `browser_select_page`, `browser_new_page`, `browser_close_page`,
+`restart_browser`, `capture_snapshot`) accept an
 optional `browserId`; `browser_state` and `browser_frame` carry one.
 
 ### Native desktop windows
@@ -404,7 +407,10 @@ such as animations, transitions and video at full frame rate. Native browsers ke
 - The mode is stored on the instance (`Instance.window` in the `browser_instances` event).
   The broker's `WindowMode` hook applies it at every launch, so it survives restarts.
 - `browser_state` reports `window` and `nativeAvailable`. A host without a desktop never
-  offers the toggle, and a stored native mode falls back to mirrored there.
+  offers the toggle, and a stored native mode falls back to mirrored there. An X11 desktop
+  counts only while its server accepts the daemon's `XAUTHORITY` cookie, so a `DISPLAY`
+  left in the service environment after the user logs out (only the login screen is
+  running) is treated as no desktop rather than launching a Chrome that exits at once.
 - The screencast keeps running as a mirror. Input typed directly into the native window
   bypasses the control token, because the broker can only gate input that arrives over CDP.
 

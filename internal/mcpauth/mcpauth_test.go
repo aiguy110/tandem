@@ -330,6 +330,16 @@ func TestOpenAndStaticServersPassThrough(t *testing.T) {
 	if states["open"] != StateOpen || states["static"] != StateStatic {
 		t.Fatalf("states = %v", states)
 	}
+
+	// An open-answering server with an explicit OAuth client still needs
+	// sign-in (Gmail MCP gates only tool calls).
+	gmailCfg := config.MCPServer{Type: "http", URL: open.URL + "/mcp/v1", OAuth: &config.MCPOAuth{ClientID: "c", Scopes: []string{"s"}}}
+	if res := s.Resolve(ctx, "gmail", gmailCfg, "a"); !res.AuthRequired {
+		t.Fatalf("explicit-oauth server resolved to %+v", res)
+	}
+	if len(center.List()) != 1 {
+		t.Fatalf("want one sign-in notification, got %+v", center.List())
+	}
 }
 
 func TestBeginRejectsBadOrigins(t *testing.T) {
@@ -367,6 +377,28 @@ func TestResourceCovers(t *testing.T) {
 			t.Errorf("resourceCovers(%q, %q) = %v", input[0], input[1], got)
 		}
 	}
+}
+
+func TestAuthorizationParamsFromConfig(t *testing.T) {
+	provider := newFakeProvider(t)
+	cfg := config.MCPServer{Type: "http", URL: provider.server.URL + "/mcp", OAuth: &config.MCPOAuth{
+		AuthorizationParams: map[string]string{"access_type": "offline", "prompt": "consent", "state": "hijack", "client_id": "other"},
+	}}
+	s, _ := newService(t, t.TempDir(), map[string]config.MCPServer{"dh": cfg})
+	ctx := context.Background()
+	s.Sync(ctx)
+	key := Key(cfg.URL)
+	s.ensureProbed(ctx, key)
+	authURL, err := s.Begin(ctx, key, "http://127.0.0.1:7717")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, _ := url.Parse(authURL)
+	q := parsed.Query()
+	if q.Get("access_type") != "offline" || q.Get("prompt") != "consent" || q.Get("state") == "hijack" || q.Get("client_id") != "client-1" {
+		t.Fatalf("authorize query = %v", q)
+	}
+	callback(t, s, provider.authorize(authURL))
 }
 
 func TestExpiringTokenRefreshesBeforeUse(t *testing.T) {

@@ -1,8 +1,10 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -250,18 +253,56 @@ func TestDesktopOzone(t *testing.T) {
 		t.Skipf("unix sockets unavailable: %v", err)
 	}
 	defer ln.Close()
+	// The X server on :0 accepts the daemon; :1 is a login screen that
+	// rejects the cookie of a desktop session that has logged out.
+	probe := func(display, xauthority string) error {
+		if display == ":0" && xauthority == "/run/auth" {
+			return nil
+		}
+		return errors.New("Invalid MIT-MAGIC-COOKIE-1 key")
+	}
 	cases := []struct {
 		env  []string
 		want string
 	}{
 		{nil, ""},
 		{[]string{"XDG_RUNTIME_DIR=" + dir, "WAYLAND_DISPLAY=wayland-9"}, "wayland"},
-		{[]string{"XDG_RUNTIME_DIR=" + dir, "WAYLAND_DISPLAY=wayland-missing", "DISPLAY=:0"}, "x11"},
+		{[]string{"XDG_RUNTIME_DIR=" + dir, "WAYLAND_DISPLAY=wayland-missing", "DISPLAY=:0", "XAUTHORITY=/run/auth"}, "x11"},
 		{[]string{"XDG_RUNTIME_DIR=" + dir, "WAYLAND_DISPLAY=wayland-missing"}, ""},
+		{[]string{"DISPLAY=:1", "XAUTHORITY=/run/auth"}, ""},
 	}
 	for _, c := range cases {
-		if got := desktopOzone(c.env); got != c.want {
-			t.Errorf("desktopOzone(%v) = %q, want %q", c.env, got, c.want)
+		got, err := desktopOzone(c.env, probe)
+		if got != c.want || (got == "") != (err != nil) {
+			t.Errorf("desktopOzone(%v) = %q, %v; want %q", c.env, got, err, c.want)
 		}
+	}
+}
+
+// TestProbeX11RejectsStaleDesktop connects to a real X server: with its own
+// cookie it is a usable desktop, with another session's cookie (a DISPLAY
+// left over after logout) it is not.
+func TestProbeX11RejectsStaleDesktop(t *testing.T) {
+	x, err := startXvfb(context.Background())
+	if err != nil {
+		t.Skipf("Xvfb unavailable: %v", err)
+	}
+	defer x.stop()
+	if err := probeX11(x.display, x.authFile); err != nil {
+		t.Fatalf("probe with the server's cookie: %v", err)
+	}
+	stale := filepath.Join(t.TempDir(), "Xauthority")
+	entry := []byte{0xff, 0xff, 0, 0, 0, 0, 0, 18}
+	entry = append(entry, "MIT-MAGIC-COOKIE-1"...)
+	entry = append(entry, 0, 16)
+	entry = append(entry, bytes.Repeat([]byte{7}, 16)...)
+	if err := os.WriteFile(stale, entry, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := probeX11(x.display, stale); err == nil {
+		t.Fatal("probe with a foreign cookie succeeded")
+	}
+	if err := probeX11(":"+strconv.Itoa(60000+os.Getpid()%5000), stale); err == nil {
+		t.Fatal("probe of a display with no server succeeded")
 	}
 }

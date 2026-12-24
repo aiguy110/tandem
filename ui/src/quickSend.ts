@@ -5,6 +5,7 @@ import { LOCAL_HOST_ID, isLocalHost } from './store';
 import type { HostPaddlers } from './store';
 import { hostRefLabel, readableHosts } from './messaging';
 import { fuzzyFilterFields } from './fuzzy';
+import { storedToken } from './ws/client';
 
 // Typed by hand, it names whichever session is focused when the message is sent.
 export const CURRENT_SESSION_TOKEN = '@current-session';
@@ -25,7 +26,8 @@ export interface QuickSendPrefs {
   recent: Record<string, number>;
 }
 
-export type QuickSendStatus = 'sending' | 'queued' | 'delivered' | 'failed';
+// queued: waiting in the inbox; pending: a session is handling it.
+export type QuickSendStatus = 'sending' | 'queued' | 'pending' | 'delivered' | 'failed';
 
 export interface QuickSendRecord {
   id: string;
@@ -89,6 +91,8 @@ export function expandCurrentSession(text: string, ref: string | null): string {
 // What a daemon inbox state or settle outcome means for a sent message.
 export function quickSendStatus(state: string | undefined): QuickSendStatus {
   switch (state) {
+    case 'claimed':
+      return 'pending';
     case 'done':
       return 'delivered';
     case 'failed':
@@ -99,10 +103,11 @@ export function quickSendStatus(state: string | undefined): QuickSendStatus {
   }
 }
 
-// Attached files travel inline in quick_send; the daemon enforces the same
-// limits (internal/wsserver/quick_send.go).
+// Attached files are uploaded before the quick_send that names them; the
+// daemon enforces the same limits (internal/wsserver/quick_send.go,
+// internal/orchestration/quick_send_files.go).
 export const QUICK_SEND_MAX_FILES = 10;
-export const QUICK_SEND_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+export const QUICK_SEND_MAX_FILE_BYTES = 1000 * 1024 * 1024;
 export const QUICK_SEND_MAX_IMAGES = 4;
 export const QUICK_SEND_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const PROMPT_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -112,19 +117,45 @@ export const isPromptImage = (file: File) => PROMPT_IMAGE_TYPES.has(file.type);
 // Why files cannot be attached, or null when they all fit.
 export function quickSendFilesError(files: File[]): string | null {
   if (files.length > QUICK_SEND_MAX_FILES) return `Quick send takes at most ${QUICK_SEND_MAX_FILES} attachments.`;
-  if (files.reduce((sum, file) => sum + file.size, 0) > QUICK_SEND_MAX_TOTAL_BYTES) return 'Attachments are limited to 20 MB in total.';
+  const huge = files.find((file) => file.size > QUICK_SEND_MAX_FILE_BYTES);
+  if (huge) return `${huge.name} is larger than 1000 MB.`;
   const images = files.filter(isPromptImage);
   if (images.length > QUICK_SEND_MAX_IMAGES) return `Quick send takes at most ${QUICK_SEND_MAX_IMAGES} images.`;
   const large = images.find((file) => file.size > QUICK_SEND_MAX_IMAGE_BYTES);
   return large ? `${large.name} is larger than 10 MB.` : null;
 }
 
+// Uploads one attachment for a quick send to a paddler on hostId (undefined:
+// the browsed daemon), which relays it there, and resolves its upload id.
+export function uploadQuickSendFile(file: File, hostId: string | undefined, onProgress: (loaded: number) => void): Promise<QuickSendAttachment> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', `/api/quick-send/uploads${hostId ? `?hostId=${encodeURIComponent(hostId)}` : ''}`);
+    const token = storedToken();
+    if (token) request.setRequestHeader('Authorization', `Bearer ${token}`);
+    request.upload.onprogress = (event) => onProgress(event.loaded);
+    request.onload = () => {
+      let body: { uploadId?: string; error?: string } | null = null;
+      try { body = JSON.parse(request.responseText); } catch { /* reported below */ }
+      if (request.status >= 200 && request.status < 300 && body?.uploadId) {
+        resolve({ name: file.name, mimeType: file.type, uploadId: body.uploadId });
+      } else {
+        reject(new Error(`${file.name}: ${body?.error ?? `upload failed (${request.status})`}`));
+      }
+    };
+    request.onerror = () => reject(new Error(`${file.name}: upload failed (network error)`));
+    request.send(file);
+  });
+}
+
 // The unsent draft survives a reload: the text and chosen paddler under one
 // key, rewritten as the user types, and the attachments under another,
 // rewritten only when they change. Attachments are base64 and can outgrow the
-// storage quota; then only the text and paddler are kept.
+// storage quota; then only the text and paddler are kept. Files past
+// DRAFT_FILES_MAX_BYTES are not even read, since they cannot fit.
 const DRAFT_KEY = 'tandem.quickSendDraft';
 const DRAFT_FILES_KEY = 'tandem.quickSendDraftFiles';
+const DRAFT_FILES_MAX_BYTES = 4 * 1024 * 1024;
 
 export interface QuickSendDraft {
   text: string;
@@ -133,7 +164,13 @@ export interface QuickSendDraft {
   files: File[];
 }
 
-interface StoredFile extends QuickSendAttachment {
+interface EncodedFile {
+  name: string;
+  mimeType: string;
+  dataB64: string;
+}
+
+interface StoredFile extends EncodedFile {
   lastModified: number;
 }
 
@@ -175,7 +212,7 @@ export function writeQuickSendDraftText(text: string, target: string | null) {
 }
 
 // Encodings per File, so re-saving after a removal does not re-read the rest.
-const encoded = new WeakMap<File, Promise<QuickSendAttachment>>();
+const encoded = new WeakMap<File, Promise<EncodedFile>>();
 let filesWrite = 0;
 
 // Saves the attachments; resolves false when they do not fit in storage (the
@@ -186,12 +223,16 @@ export async function writeQuickSendDraftFiles(files: File[]): Promise<boolean> 
     try { localStorage.removeItem(DRAFT_FILES_KEY); } catch { /* storage unavailable */ }
     return true;
   }
+  if (files.reduce((sum, file) => sum + file.size, 0) > DRAFT_FILES_MAX_BYTES) {
+    try { localStorage.removeItem(DRAFT_FILES_KEY); } catch { /* storage unavailable */ }
+    return false;
+  }
   let stored: StoredFile[];
   try {
     stored = await Promise.all(files.map(async (file) => {
       let pending = encoded.get(file);
       if (!pending) {
-        pending = encodeQuickSendFile(file);
+        pending = encodeFile(file);
         encoded.set(file, pending);
       }
       return { ...(await pending), lastModified: file.lastModified };
@@ -211,7 +252,7 @@ export async function writeQuickSendDraftFiles(files: File[]): Promise<boolean> 
   }
 }
 
-export function encodeQuickSendFile(file: File): Promise<QuickSendAttachment> {
+function encodeFile(file: File): Promise<EncodedFile> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error ?? new Error(`Could not read ${file.name}`));

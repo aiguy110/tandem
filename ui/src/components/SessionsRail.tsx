@@ -1150,6 +1150,11 @@ function SessionRow({
   // or native drag handling). Recognize that gesture ourselves instead.
   const longPress = useRef<{ pointerId: number; x: number; y: number; timer: number } | null>(null);
   const longPressOpened = useRef(false);
+  // A tap on an unselected row lights up its actions through :hover before the
+  // click lands, so the click would hit a rename/delete button the user could
+  // not see. Only a touch that began on an already selected row may use them;
+  // otherwise the tap falls through to selecting the row.
+  const touchActionsArmed = useRef(true);
   // Mobile browsers may emit a contextmenu after completing their native drag
   // sequence. Ignore that trailing event so a successful reorder cannot leave
   // an actions menu behind.
@@ -1270,6 +1275,7 @@ function SessionRow({
       draggable={!child && !editing && !deleting}
       title={editing || child ? undefined : 'Drag to reorder session'}
       onClick={() => {
+        touchActionsArmed.current = true;
         if (longPressOpened.current) {
           longPressOpened.current = false;
           return;
@@ -1277,6 +1283,7 @@ function SessionRow({
         onClick();
       }}
       onPointerDown={(event) => {
+        touchActionsArmed.current = event.pointerType !== 'touch' || active;
         if (event.pointerType !== 'touch' || editing) return;
         cancelLongPress();
         longPressOpened.current = false;
@@ -1413,6 +1420,7 @@ function SessionRow({
                     title="Rename session"
                     aria-label={`Rename ${agent.name}`}
                     onClick={(e) => {
+                      if (!touchActionsArmed.current) return;
                       e.stopPropagation();
                       beginRename();
                     }}
@@ -1423,6 +1431,7 @@ function SessionRow({
                     className="delete-btn"
                     title="Delete session"
                     onClick={(e) => {
+                      if (!touchActionsArmed.current) return;
                       e.stopPropagation();
                       onDelete();
                     }}

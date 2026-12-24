@@ -20,7 +20,7 @@ afterEach(() => {
   useStore.setState(initialState, true);
 });
 
-it('opens a dashboard only for a local paddler with a pin', () => {
+it('opens a dashboard for a paddler with a pin on its own host', () => {
   const pinned = { ...paddler, dashboardArtifactId: 'artifact-1' };
   __testApplyServerMsg({
     t: 'paddlers',
@@ -35,8 +35,9 @@ it('opens a dashboard only for a local paddler with a pin', () => {
   render(<><PaddlersSection hostId={LOCAL_HOST_ID} /><PaddlersSection hostId={owner} /></>);
 
   fireEvent.click(screen.getByRole('button', { name: 'Actions for Remote Release' }));
-  expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
-  fireEvent.keyDown(window, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Dashboard' }));
+  expect(window.location.hash).toBe(`#/dashboard/${owner}/release-captain`);
+  history.replaceState(null, '', '/');
   fireEvent.click(screen.getByRole('button', { name: 'Actions for No Pin' }));
   expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
   fireEvent.keyDown(window, { key: 'Escape' });
@@ -46,7 +47,8 @@ it('opens a dashboard only for a local paddler with a pin', () => {
   expect(window.location.hash).toBe('#/dashboard/release-captain');
   expect(screen.queryByRole('menuitem', { name: 'Dashboard' })).toBeNull();
 
-  expect(screen.queryByRole('button', { name: "Open Remote Release's dashboard" })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: "Open Remote Release's dashboard" }));
+  expect(window.location.hash).toBe(`#/dashboard/${owner}/release-captain`);
   expect(screen.queryByRole('button', { name: "Open No Pin's dashboard" })).toBeNull();
   history.replaceState(null, '', '/');
   fireEvent.click(screen.getByRole('button', { name: "Open Release Captain's dashboard" }));
@@ -96,7 +98,7 @@ it('lists paddlers and available homes, routes actions to their owner, and shows
     hosts: [{ id: LOCAL_HOST_ID, local: true }, { id: owner, name: 'Builder', status: 'connected' }],
     focus,
   });
-  __testApplyServerMsg({ t: 'agents', sessions: [{
+  __testApplyServerMsg({ t: 'agents', agents: [{
     id: primaryId, name: 'Release work', hostId: owner, status: 'idle',
     pendingApprovals: 0, controlMode: 'transcript', adapter: 'acp', canHandoff: false,
     workspace: { kind: 'worktree', repo: '', repoPath: '', cwd: '', branch: '' },
@@ -160,4 +162,42 @@ it('lists paddlers and available homes, routes actions to their owner, and shows
       if (request.t === 'list_paddlers') __testApplyServerMsg({ t: 'paddlers', corrId: request.corrId, paddlers: [], available: [], proposals: [] });
     }
   });
+});
+
+it('drags a paddler row to reorder the roster', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+  __testApplyServerMsg({
+    t: 'paddlers',
+    paddlers: ['alpha', 'bravo', 'charlie'].map((slug) => ({ ...paddler, slug, name: slug.toUpperCase() })),
+    available: [], proposals: [],
+  });
+  render(<PaddlersSection hostId={LOCAL_HOST_ID} />);
+  const row = (name: string) => screen.getByText(name).closest('.paddler-row') as HTMLElement;
+  const types: string[] = [];
+  const dataTransfer = { types, effectAllowed: '', dropEffect: '', setData: (type: string) => { types.push(type); } };
+  const drag = (kind: string, target: HTMLElement, clientY = 0) => {
+    const event = new MouseEvent(kind, { bubbles: true, cancelable: true, clientY });
+    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+    fireEvent(target, event);
+  };
+  const names = () => [...document.querySelectorAll('.paddler-name')].map((node) => node.textContent);
+
+  // Dropping just above the next row leaves the order alone.
+  drag('dragstart', row('ALPHA'));
+  drag('dragover', row('BRAVO'), -1);
+  expect(row('BRAVO').className).not.toContain('drop-');
+  drag('drop', row('BRAVO'), -1);
+  expect(sent.mock.calls.some(([message]) => message.t === 'paddler_reorder')).toBe(false);
+
+  drag('dragstart', row('ALPHA'));
+  drag('dragover', row('CHARLIE'), 1);
+  expect(row('CHARLIE').className).toContain('drop-after');
+  drag('drop', row('CHARLIE'), 1);
+  const move = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'paddler_reorder' }>;
+  expect(move).toEqual({ t: 'paddler_reorder', slug: 'alpha', targetSlug: 'charlie', after: true, corrId: expect.any(String) });
+  expect(names()).toEqual(['BRAVO', 'CHARLIE', 'ALPHA']);
+
+  // A refused move re-lists from the daemon.
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: move.corrId, ok: false, error: 'nope' }));
+  expect(sent.mock.lastCall?.[0]).toMatchObject({ t: 'list_paddlers' });
 });

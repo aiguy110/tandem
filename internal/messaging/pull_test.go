@@ -22,9 +22,12 @@ func sawText(a *fakeAdapter, want string) bool {
 	return false
 }
 
+// hiddenParent turns off the directory access children have by default.
+var hiddenParent = federation.Policy{{From: "*", Level: federation.LevelNone}}
+
 // startParentChild builds a root daemon with one accepted child, both running
 // agent messaging over real federation tunnels. The root's policy is the given
-// one (default: children have no access on it).
+// one (default: a child sees the root's agent directory only).
 func startParentChild(t *testing.T, parentPolicy federation.Policy) (parent, child *fedNode) {
 	t.Helper()
 	center := notifications.New()
@@ -83,7 +86,7 @@ func startParentChild(t *testing.T, parentPolicy federation.Policy) (parent, chi
 // A parent that grants its child nothing is invisible to it: the child cannot
 // push to the parent, so its answers must reach the parent by pull.
 func TestChildResponsesReachParentByPull(t *testing.T) {
-	parent, child := startParentChild(t, nil)
+	parent, child := startParentChild(t, hiddenParent)
 	aliceAd := parent.addSession("alice", "alice")
 	bobAd := child.addSession("bob", "bob")
 	_ = bobAd
@@ -93,16 +96,16 @@ func TestChildResponsesReachParentByPull(t *testing.T) {
 		t.Fatal("precondition: the child should not be able to see the parent")
 	}
 
-	// 1. Link request, approved on the child.
+	// 1. Link request, approved on the parent.
 	if _, err := parent.svc.RequestLink(ctx, "alice", child.addr("bob").String(), "need to coordinate"); err != nil {
 		t.Fatal(err)
 	}
-	bob := child.sessions.Get("bob")
-	eventually(t, "approval on bob", func() bool { return len(bob.PendingApprovals()) == 1 })
-	if err := bob.RespondPermission(bob.PendingApprovals()[0].ReqID, "allow"); err != nil {
+	alice := parent.sessions.Get("alice")
+	eventually(t, "approval on alice", func() bool { return len(alice.PendingApprovals()) == 1 })
+	if err := alice.RespondPermission(alice.PendingApprovals()[0].ReqID, "allow"); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "link_approved pulled to alice", func() bool { return sawText(aliceAd, `event="link_approved"`) })
+	eventually(t, "link_approved told to alice", func() bool { return sawText(aliceAd, `event="link_approved"`) })
 	if rows, _ := parent.db.AgentMsgLinkRequests("out"); len(rows) != 0 {
 		t.Fatalf("link request still pending on the requester: %+v", rows)
 	}
@@ -136,13 +139,13 @@ func TestChildResponsesReachParentByPull(t *testing.T) {
 	_ = ask
 }
 
-// A parent grants its children no access by default, so it is absent from a
+// A parent may grant a child no access at all, so it is absent from the
 // child's federation view and directory. An agent on the parent that is linked
 // both ways with one on the child (as a mention or spawn links them) must
 // still be answerable by the reference the child renders for it in the
 // delivered prompt: the child resolves it from its link and the parent pulls.
 func TestChildMessagesHiddenParentByReferenceOverLink(t *testing.T) {
-	parent, child := startParentChild(t, nil)
+	parent, child := startParentChild(t, hiddenParent)
 	aliceAd := parent.addSession("alice", "alice")
 	bobAd := child.addSession("bob", "bob")
 	ctx := context.Background()
@@ -152,7 +155,7 @@ func TestChildMessagesHiddenParentByReferenceOverLink(t *testing.T) {
 	if err := parent.svc.SetLink("alice", LinkInput{From: child.addr("bob")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := child.svc.SetLink("bob", LinkInput{From: parent.addr("alice")}); err != nil {
+	if err := child.svc.SetLink("bob", LinkInput{From: parent.addr("alice"), Origin: parent.fed.SelfID()}); err != nil {
 		t.Fatal(err)
 	}
 

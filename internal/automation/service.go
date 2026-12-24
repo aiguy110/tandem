@@ -42,6 +42,8 @@ type Service struct {
 	CaptureBrowser func(context.Context, string) (kind, ref string, cleanup func(), err error)
 	Now            func() time.Time
 	Token          string
+	// RunEnv returns variables added to one run's script process.
+	RunEnv func(runID string) []string
 	// Reported receives every finished run (orchestration's
 	// script_reported). A wake profile written as paddler:<slug> is
 	// delivered through it to that paddler's inbox instead of spawning a
@@ -427,6 +429,9 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	}
 	runner := s.Runner
 	runner.ToolHandler = s.auditToolHandler(runID, names, tools)
+	if s.RunEnv != nil {
+		runner.RunEnv = s.RunEnv(runID)
+	}
 	var process Result
 	if scriptPath == "<evaluate>" {
 		process, err = runner.Evaluate(ctx, repo.Root, source, args)

@@ -67,9 +67,21 @@ A subscribe carrying `transcriptTail: N` (N > 0) asks for a light snapshot when
 the reply is a snapshot: every request event (permission, takeover, secret,
 browser-instance request/resolution), the latest event of each other kind, and
 the newest N events. If anything was dropped the snapshot carries
-`partial: true`. The UI subscribes background sessions this way and replaces a
-partial transcript with a full `sinceSeq: 0` subscribe when the session is
-focused. Incremental (`sinceSeq` delta) replay is unaffected.
+`partial: true`.
+
+A subscribe carrying `stateSnapshot: true` asks for a state-only snapshot
+instead: every request event and the latest event of each state kind (status,
+usage, control mode, prompt/aside/steering capabilities, audio, browser
+instances and grants), with no transcript content and no `session_config` or
+`available_commands`. It overrides `transcriptTail`, which a client sends
+alongside as the fallback for hosts that predate `stateSnapshot`. The UI
+subscribes background sessions this way and replaces a partial transcript
+with a full `sinceSeq: 0` subscribe when the session is focused (or a view
+such as the hand-off preview needs it). Incremental (`sinceSeq` delta) replay
+is unaffected, and live events flow on every subscription.
+
+The daemon negotiates permessage-deflate (`EnableCompression`); browsers
+offer it by default.
 
 Subscription recovery and ordered browser input/control run separately from
 the connection reader. Adjacent uncorrelated mouse movements may coalesce;
@@ -119,18 +131,24 @@ Content-Type: <file MIME type>
 X-File-Name: <percent-encoded original name>
 X-Store-Image-Asset: true (when the client needs an image prompt asset)
 
-201 { "upload": { "path": "report.pdf", "name": "report.pdf", "size": 1234 }, "asset": { "assetId": "<sha256>", "mimeType": "image/png", "name": "shot.png", "size": 1234 } }
+201 { "upload": { "path": "/home/me/.tandem/uploads/faraday-3/report.pdf", "name": "report.pdf", "size": 1234 }, "asset": { "assetId": "<sha256>", "mimeType": "image/png", "name": "shot.png", "size": 1234 } }
 
 GET /api/agents/:sessionId/assets/:assetId
 ```
 
 Images are stored outside the repository as content-addressed assets under
-`$TANDEM_HOME/assets` by default. Set `{"uploads":{"directory":".tandem/uploads"}}`
-in `.tandem/settings.json` to also retain uploaded images in a repository-relative
-directory. Other file uploads are saved to the repository root by default. Tandem
-avoids overwriting an existing filename by adding ` (1)`, ` (2)`, and so on. Agents
-are told the resulting paths with the prompt and are asked to gitignore a dedicated
-upload directory unless the user wants uploaded files committed. SQLite records their
+`$TANDEM_HOME/assets` by default. Other file uploads are saved outside the
+repository, in the session's scratch directory `$TANDEM_HOME/uploads/<sessionId>/`,
+so they never dirty the worktree; the directory is deleted when the session
+closes. The agent may read and write files there through ACP without an
+outside-workspace approval, and agents advertising
+`sessionCapabilities.additionalDirectories` receive it as an additional root on
+every session start. Set `{"uploads":{"directory":".tandem/uploads"}}` in
+`.tandem/settings.json` to keep uploads (images included) in a
+repository-relative directory instead. Tandem avoids overwriting an existing
+filename by adding ` (1)`, ` (2)`, and so on. Agents are told the resulting
+paths (absolute for the scratch directory, workspace-relative otherwise) with
+the prompt. SQLite records image assets'
 per-agent ownership. Physical deduplication never grants cross-agent access.
 Bytes are signature-sniffed, declared MIME must agree, malformed or excessive
 decoded dimensions are rejected, and SVG is not accepted. Limits are 10 MiB per
@@ -188,12 +206,29 @@ Each entry carries `repo` / `repoPath` — the source repository the Resume pale
 by, taken from a Tandem session's workspace or resolved from the working directory
 otherwise. The response also reports each adapter's enumeration support.
 
-`search_sessions` performs literal token-prefix FTS over the normalized local transcript
-index. Its correlated `session_search` response groups up to `maxHitsPerSession` excerpts
-under each resumable session, including structured highlight ranges and adjacent-entry
-context. User input is tokenized server-side and is never passed through as raw FTS
-`MATCH` syntax. When semantic search is on (see [`inference.md`](inference.md)), entries
-matched by meaning are fused in with `semantic: true` on the hit.
+`search_sessions` performs literal FTS over the normalized local transcript index. Its
+correlated `session_search` response groups up to `maxHitsPerSession` excerpts under each
+resumable session, including structured highlight ranges. User input is tokenized
+server-side and is never passed through as raw FTS `MATCH` syntax. Results are ordered by
+kind of match, then relevance:
+
+1. `phrase: "exact"` on the hit: the entry contains the whole query verbatim, ignoring
+   case, accents, and punctuation. A query that is one quoted string returns only these.
+2. `phrase: "passage"`: no entry contains all of a query longer than 8 words (pasted text
+   spanning several messages, say), but this one contains an 8-word piece of it.
+3. Neither: the entry contains all the query's words. In a query of up to 12 words, words
+   of 3 or more letters also match as prefixes, and the last word always does.
+4. `semantic: true`: the entry was matched by meaning, when semantic search is on (see
+   [`inference.md`](inference.md)).
+
+`textOnly: true` skips the semantic search, which may wait on a model; the reply then
+carries `semanticPending: true` when repeating the search without it could add matches.
+The Resume palette sends both in turn, to every host at once, and shows each reply as it
+arrives. Searches run concurrently with a connection's other commands.
+`cancel_search {searchId}` stops the search that was sent with the same client-chosen
+`searchId`; the search replies with an error, and the cancellation is acked either way.
+Searches use the last built session catalog and refresh it in the background, so they
+never wait for agents to be launched and asked for their sessions.
 
 `embedding_status {hostId?}` returns `{t:"embedding_status", status}` with the semantic
 indexer's progress: `state` (`idle`, `indexing`, `waiting`, or `disabled`), `model`,
@@ -316,10 +351,13 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 | `paddler_register` | `home` (absolute directory from `available`) | Ack |
 | `paddler_action` | `slug`, `action`: `pause`, `resume`, `new_session`, `reset_memory`, `archive`, or `delete` | Ack |
 | `paddler_rename` | `slug`, `newSlug` | Ack; requires admin access on a federated host |
+| `paddler_reorder` | `slug`, `targetSlug`, `after` | Ack, then a `paddlers` broadcast in the new order. Moves `slug` before `targetSlug` (after it when `after`); the roster lists paddlers in this order. Requires operate access on a federated host |
 | `paddler_files` | `slug` | `{t:'paddler_files', slug, paddlerMd, memoryMd}` |
 | `paddler_update` | `slug`, `paddlerMd?`, `memoryMd?` | Ack |
 | `paddler_history` | `slug` | `{t:'paddler_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |
-| `paddler_details` | `slug` | `{t:'paddler_details', slug, inbox:[{id, kind, state, claimed?, attempts?, lane, summary, createdAt, retryAt?, finishedAt?}], threads:[{thread, sessionId, live?, createdAt, lastActiveAt}]}`: the 50 newest inbox items (`state` is `pending`, `done`, `failed`, or `discarded`; finished items are pruned after a while) and the 50 most recently active threads. Unknown or archived slug: error ack |
+| `paddler_details` | `slug` | `{t:'paddler_details', slug, inbox:[{id, kind, state, claimed?, attempts?, lane, summary, createdAt, retryAt?, finishedAt?, acknowledged?}], threads:[{thread, sessionId, live?, createdAt, lastActiveAt}], fileGrants:[{path, createdAt}]}`: the 50 newest inbox items (`state` is `pending`, `done`, `failed`, or `discarded`; finished items are pruned after 7 days; `acknowledged` marks a dismissed or superseded failure) and the 50 most recently active threads. Unknown or archived slug: error ack |
+| `paddler_file_grant_revoke` | `slug`, `path` | Ack. Removes the paddler's standing grant for files below `path` outside its sessions' workspaces; the next access asks again. Unknown grant: error ack. Requires operate access on a federated host |
+| `paddler_inbox_dismiss` | `slug`, optional `inboxKind` + `id` | Ack. Acknowledges that failed inbox item, or every failed item of the paddler without `id`, so it no longer counts in `inboxFailed`; the items stay listed until pruned. Requires operate access on a federated host |
 | `paddler_revert` | `slug`, `sha` | Ack |
 | `paddler_promote` | `sessionId` | Ack after prompting the session to draft a proposal |
 | `paddler_proposal_resolve` | `id`, `approve`, `paddlerMd?`, `memoryMd?` | Ack |
@@ -327,7 +365,9 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 An `paddlers` roster has `paddlers`, `available`, and `proposals` arrays.
 The daemon also broadcasts the roster without `corrId` when it changes.
 `inboxPending` counts accepted messages not yet processed, including in-flight work;
-`inboxFailed` counts messages that could not be processed. An omitted count is zero.
+`inboxFailed` counts failed inbox items that are neither acknowledged (`paddler_inbox_dismiss`,
+or for a `timer_fired` item a later successful fire of the same timer or schedule) nor
+pruned (7 days). An omitted count is zero.
 
 ```ts
 interface PaddlerView {
@@ -370,8 +410,9 @@ Queues user text in a paddler's inbox ([`orchestration.md`](orchestration.md),
 
 | Request `t` | Fields | Result |
 |---|---|---|
-| `quick_send` | `id` (client-generated, idempotency key), `slug`, `text`, optional `attachments` (`[{name, mimeType, dataB64}]`; text or an attachment is required; limits in `docs/orchestration.md`), optional `hostId` | `{t:'ack', corrId, ok:true, id, slug, state}` once committed; `state` is the item's inbox state (`pending`, `done`, `failed`, `discarded`) so a resend learns the outcome |
+| `quick_send` | `id` (client-generated, idempotency key), `slug`, `text`, optional `attachments` (`[{name, mimeType, uploadId}]`, each uploaded first with `POST /api/quick-send/uploads`; text or an attachment is required; limits in `docs/orchestration.md`), optional `hostId` | `{t:'ack', corrId, ok:true, id, slug, state}` once committed; `state` is the item's inbox state (`pending`, `done`, `failed`, `discarded`) so a resend learns the outcome |
 | `paddler_script_report` | `slug`, `scriptReport` (`{runId, repo, script, outcome, context?, handoff?}`); sent host-to-host when a scheduled script's wake target is `paddler:<host>/<slug>` | Ack once queued in the paddler's inbox (`repo` is prefixed with the origin host); `ok:false` error when the paddler is missing or archived |
+| `quick_send_upload` | `uploadId`, `offset`, `bytesB64`: one chunk of an attachment a federated parent relays; offset 0 creates the upload | `{t:'quick_send_upload', corrId, uploadId, size}` or `{error}` |
 | `quick_send_states` | `ids` (at most 100), optional `hostId` | `{t:'quick_send_states', corrId, states}`: inbox state per id the host knows; a browser sends it on connect and when the quick-send modal opens, for sends whose `quick_send_status` it may have missed |
 | `get_quick_send` | — | `{t:'quick_send_prefs', default?, recent?}` |
 | `set_quick_send_default` | `target` (`"<hostId>/<slug>"`, empty clears) | Ack; broadcasts `quick_send_prefs` |
@@ -403,7 +444,7 @@ host relays them. Mutations acknowledge with `{t:'ack', corrId}`. Errors return
 | `intent_cancel` | `id` | Ack |
 | `list_collections` | `slug`, optional `collection`, optional `cursor` | `{t:'collections', corrId, slug, collections: [{name, count, updatedAt}]}`; with `collection`, also `collection`, `docs` (most recently updated first, 50 per page) and `nextCursor` when more follow |
 
-Local dashboards use `dashboard_read {corrId, slug, op}` and receive
+Dashboards use `dashboard_read {corrId, slug, op}` and receive
 `{t:'dashboard_read_result', corrId, result}` or the same envelope with
 `error`. `op:'view'` returns the current pinned artifact's revision metadata.
 `op:'list' | 'get' | 'query'` requires that `artifactId` and `revision`, and
@@ -411,9 +452,20 @@ accepts the corresponding collection tool's read arguments (`paddler`,
 `collection`, `id`, `where`, `orderBy`, `limit`, `cursor`). The daemon rejects
 old or unpinned revisions and applies collection privacy as the owning
 paddler, distinct from the unrestricted human `list_collections` viewer.
+`dashboard_write {corrId, slug, artifactId, revision, op, collection}` with
+`op:'put'` (`data`, optional `id`), `op:'patch'` (`id`, `merge`) or
+`op:'delete'` (`id`), each with optional `ifRevision`, changes the pinned
+paddler's own collections and receives `{t:'dashboard_write_result', corrId,
+result}` or `error`. It has the same pin and revision checks as reads, takes
+no `paddler`, and is never queued for replay. `dashboard_read`,
+`dashboard_write` and `dashboard_spawn` with `hostId` are routed to the
+paddler's host, which checks its own pin and requires federation access
+`view`, `operate` and `admin` respectively. A remote `dashboard_spawn` sends no
+`dashboard_spawn_progress`; only its final ack crosses back.
 The paddlers roster includes optional `dashboardArtifactId`. Unsolicited
 `{t:'dashboard_changed'}` invalidates open views after artifact, pin or
-collection changes; it contains no collection identifiers or data.
+collection changes; it contains no collection identifiers or data. Relayed
+from another host it carries that `hostId` and invalidates only its views.
 
 After every change the daemon broadcasts `{t:'orchestration', triggers, timers, intents, schedules}`
 without a `corrId`. The broadcast is coalesced like the paddlers roster. A client
@@ -515,6 +567,9 @@ with `{t:'attention_answer', notificationId, answers: [{id, choices?, text?}]}` 
 level, acked; a host-namespaced id is routed to its host); see
 [questions](agent-messaging.md#questions).
 
+A link request to a paddler with no open session posts `linkreq:<requestId>`, with buttons
+`allow` and `deny`. It clears when decided, after 24 hours, or when the paddler is archived.
+
 A message an agent sends to the owner's user endpoint posts `usermsg:<host>/<agent>`, one
 card per sending agent, with `ui:focus-session:<sessionId>` (or
 `ui:open-paddler:<slug>`) for an agent on this host and `dismiss` ("Mark read"). See
@@ -603,7 +658,7 @@ remain accepted.
 
 ```ts
 { t: 'list_agents'; corrId?: string }                   // → Browser
-{ t: 'agents'; corrId?: string; sessions: SessionSummary[] } // → Daemon
+{ t: 'agents'; corrId?: string; agents: SessionSummary[] } // → Daemon
 
 interface SessionSummary {
   id: string; name: string;
@@ -700,7 +755,10 @@ type ClientMsg =
   | { t: 'spawn_agent'; spec: SpawnSpec }                               // see spawn-and-workspaces.md
   | { t: 'new_repo_session_targets'; hostId?: string }                         // → { t:'new_repo_session_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@new-repo-session:` reference may name (agent-messaging.md)
   | { t: 'spawn_new_repo_session'; repo: string; profile?: string; name?: string } // spawn for an `@new-repo-session:` reference by slug → { t:'new_repo_session_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
-  | { t: 'dashboard_spawn'; slug: string; artifactId: string; revision: string; text: string; name?: string } // local only, after the user confirms a pinned dashboard's `spawn` request: a new session of paddler `slug`, prompted with `text`, if artifactId/revision is still its pin → `{ t:'ack', sessionId, ref }`
+  | { t: 'dashboard_spawn'; slug: string; artifactId: string; revision: string; text: string; name?: string; hostId?: string } // after native confirmation, current pin/revision only; never replay
+  // Same corrId for dashboard_spawn_progress phases creating_session, submitting_prompt, prompt_queued (elapsedMs of the preceding phase; zero for creating_session).
+  // launch: cold until the first successful dashboard session creation for this paddler in this daemon, warm thereafter (not a harness cache probe).
+  // Final ack supplies sessionId and ref, or error. state: 'dashboard_spawn_uncertain' means rollback was not confirmed.
   | { t: 'spawn_new_paddler_session'; slug: string; name?: string }             // fresh session of a paddler for an `@new-paddler-session:` reference → { t:'new_paddler_session_spawned', sessionId, name, repo, paddler }; admin by default
   // A `prompt`/`steer` with `@new-repo-session:` or `@new-paddler-session:` references gets { t:'prompt_progress', corrId, sessionId, phase } before its ack while the agents spawn (latest phase resent every 5 s)
   | { t: 'rename_agent'; sessionId: string; name: string }                // display name only; stable id/worktree unchanged
@@ -735,7 +793,8 @@ type ClientMsg =
   | { t: 'list_agents' }                                                // Phase 4: rail discovery, see below
   | { t: 'list_agent_catalog' }                                         // configured definitions + profiles
   | { t: 'list_sessions' }                                              // resumable-session catalog
-  | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number }
+  | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number; textOnly?: boolean; searchId?: string }
+  | { t: 'cancel_search'; searchId: string }
   | { t: 'resume_session'; externalSessionId: string; source: 'tandem'|'acp'|'history'; agent: string; cwd?: string }
   | { t: 'fork_session'; sessionId: string; seq?: number; edit?: boolean; blocks?: PromptBlock[] }
   | { t: 'enter_terminal'; sessionId: string; interrupt?: boolean }
@@ -794,7 +853,7 @@ type ServerMsg =
   // A remote host's tunnel reconnected and its subscriptions were dropped;
   // the client re-sends `subscribe` (from its lastSeq) for each listed session.
   | { t: 'resubscribe'; hostId: string; sessionIds: string[] }
-  | { t: 'agents';   sessions: SessionSummary[] }                         // Phase 4: reply to list_agents
+  | { t: 'agents';   agents: SessionSummary[] }                           // Phase 4: reply to list_agents
   | { t: 'agent_catalog'; catalog: AgentCatalog }                       // reply to list_agent_catalog
   | { t: 'attention_feed'; items: AttentionItem[] }  // complete open snapshot, also pushed on change
   | { t: 'system_notifications'; notifications: SystemNotification[] }  // legacy operational notifications
@@ -804,7 +863,7 @@ type ServerMsg =
   | { t: 'dirs';     dirs: RepoInfo[] }                                 // reply to list_dirs
   | { t: 'spawn_options'; options?: SpawnOptions; error?: string }      // reply to get_spawn_options; served from the daemon's last successful probe of that launch + cwd when it has one (re-probed in the background once a minute old, so changes appear on the next request)
   | { t: 'sessions'; catalog: ResumeCatalog }                           // reply to list_sessions
-  | { t: 'session_search'; query?: string; results?: SessionSearchResult[]; error?: string }
+  | { t: 'session_search'; query?: string; results?: SessionSearchResult[]; semanticPending?: boolean; error?: string }
   // Phase 5 browser channel (only sent to subscribers of that agent's 'browser' channel):
   | { t: 'browser_frame'; sessionId: string; browserId?: string; dataB64: string; // CDP screencast JPEG of the viewed instance
       surface?: 'display';                                            // set on whole-display frames (meta = display size)
@@ -984,7 +1043,9 @@ it against the sending host's own names.
 - **`session/request_permission`** → daemon emits a `permission_request` **event** *and*
   records it in that agent's `pendingApprovals`, so it appears in the always-on global
   approvals rail even for unfocused agents. The browser answers with `permission_response`;
-  the daemon calls `adapter.respondPermission`.
+  the daemon calls `adapter.respondPermission`. Options may carry `group`: consecutive
+  options with the same `group` are alternatives of one choice (the UI shows a picker of
+  their `name`s and one button) and are never one-click allow/deny shortcuts.
 - **`terminal/*`** output → `terminal_output` events on the `terminals` channel, buffered by
   the daemon's `TerminalHost`.
 
@@ -1003,6 +1064,15 @@ saw per subscribed agent.
 
 Either way the UI is made whole again; the agents never noticed the disconnect. This is the
 concrete payoff of the "daemon owns all state" invariant.
+
+A socket that stays open but goes silent is treated the same way. While the page is visible
+the browser sends a `ping` every 5s, and at once when it sends a command on an idle link. If a
+ping goes 4s without its `pong` and nothing else arrives in that time, the link counts as
+stalled. On a lossy mobile link, TCP retransmit backoff can hold such a socket for minutes. So
+the browser opens a second socket in parallel and holds new sends in its outbox. If the old
+socket answers first, the second socket is dropped and the outbox flushes onto the old one. If
+the second socket opens first, it replaces the old one through the ordinary reconnect path
+above, and the browser logs a `link_switched` client diagnostic with `stale_ms`.
 
 ## Channel notes
 

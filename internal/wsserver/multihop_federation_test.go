@@ -148,6 +148,20 @@ func TestFederationRoutesDescendantHostCommandsAndEvents(t *testing.T) {
 	}
 }
 
+// A parent that shares only its agent directory has nothing a browser can
+// show, so it is listed only when another listed host hangs below it.
+func TestDirectoryOnlyHostsAreNotListedInTheBrowser(t *testing.T) {
+	parent := federation.Host{ID: "parent", Access: "directory", Upstream: true}
+	sibling := federation.Host{ID: "sibling", ParentID: "parent", Access: "view", Upstream: true}
+	local := federation.Host{ID: "local", Local: true, ParentID: "parent"}
+	if got := withoutDirectoryOnlyHosts([]federation.Host{local, parent}); len(got) != 1 || !got[0].Local || got[0].ParentID != "" {
+		t.Fatalf("hosts = %+v", got)
+	}
+	if got := withoutDirectoryOnlyHosts([]federation.Host{local, parent, sibling}); len(got) != 3 || got[0].ParentID != "parent" {
+		t.Fatalf("a host others hang below was dropped: %+v", got)
+	}
+}
+
 // A child's repository scan can be slow; routing list_dirs must not stall the
 // browser's other commands, and the child's later broadcast of the refreshed
 // scan must reach the browser attributed to that host.

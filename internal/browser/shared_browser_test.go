@@ -88,6 +88,13 @@ func TestSharedBrowserRealChromiumTabs(t *testing.T) {
 	if err := broker.OpenUserPage(ctx, "test"); err == nil {
 		t.Fatal("new tab allowed without human control")
 	}
+	pages, err := shared.Pages(ctx)
+	if err != nil || len(pages.Pages) != 1 {
+		t.Fatalf("initial tabs=%+v, %v", pages, err)
+	}
+	if err := broker.CloseUserPage(ctx, "test", pages.SelectedTargetID); err == nil {
+		t.Fatal("tab close allowed without human control")
+	}
 	broker.Grab("test")
 	for _, targetURL := range []string{"data:text/html,first", "data:text/html,second"} {
 		if err := broker.DispatchUserInput(ctx, "test", BrowserInputEvent{Kind: "navigate", URL: targetURL}); err != nil {
@@ -106,7 +113,7 @@ func TestSharedBrowserRealChromiumTabs(t *testing.T) {
 		return err == nil && len(pages.Pages) == 1 && pages.Pages[0].URL == "data:text/html,first" && pages.CanGoForward
 	})
 	shared.mu.Lock()
-	conn, firstTarget := shared.conn, shared.targetID
+	firstTarget := shared.targetID
 	shared.mu.Unlock()
 	if err := broker.OpenUserPage(ctx, "test"); err != nil {
 		t.Fatal(err)
@@ -131,11 +138,47 @@ func TestSharedBrowserRealChromiumTabs(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("selected page did not produce a screencast frame")
 	}
-	pages, err := shared.Pages(ctx)
+	pages, err = shared.Pages(ctx)
 	if err != nil || len(pages.Pages) != 2 || pages.SelectedTargetID != newTarget {
 		t.Fatalf("tabs=%+v, %v", pages, err)
 	}
+	if err := broker.CloseUserPage(ctx, "test", newTarget); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "selected tab closed and viewer moved to remaining page", func() bool {
+		pages, err := shared.Pages(ctx)
+		return err == nil && len(pages.Pages) == 1 && pages.SelectedTargetID == firstTarget
+	})
+	if err := broker.CloseUserPage(ctx, "test", newTarget); err == nil {
+		t.Fatal("closing stale tab succeeded")
+	}
+	if err := broker.CloseUserPage(ctx, "test", firstTarget); err != nil {
+		t.Fatal(err)
+	}
+	var blankTarget string
+	waitFor(t, "last tab replaced with a blank tab", func() bool {
+		pages, err := shared.Pages(ctx)
+		blankTarget = pages.SelectedTargetID
+		return err == nil && len(pages.Pages) == 1 && blankTarget != firstTarget &&
+			blankTarget == pages.Pages[0].TargetID && pages.Pages[0].URL == "about:blank"
+	})
+	if err := broker.OpenUserPage(ctx, "test"); err != nil {
+		t.Fatal(err)
+	}
+	shared.mu.Lock()
+	selected := shared.targetID
+	shared.mu.Unlock()
+	if err := broker.CloseUserPage(ctx, "test", blankTarget); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "closing background tab preserves selection", func() bool {
+		pages, err := shared.Pages(ctx)
+		return err == nil && len(pages.Pages) == 1 && pages.SelectedTargetID == selected
+	})
 	// Let Chromium flush and reap its children before TempDir cleanup.
+	shared.mu.Lock()
+	conn := shared.conn
+	shared.mu.Unlock()
 	_ = shared.callOn(ctx, conn, "", "Browser.close", map[string]any{}, nil)
 	_ = command.Wait()
 }

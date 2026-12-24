@@ -130,6 +130,10 @@ type MCPOAuth struct {
 	ClientID     string   `yaml:"clientId,omitempty" json:"clientId,omitempty"`
 	ClientSecret string   `yaml:"clientSecret,omitempty" json:"clientSecret,omitempty"`
 	Scopes       []string `yaml:"scopes,omitempty" json:"scopes,omitempty"`
+	// AuthorizationParams are extra query parameters for the authorization
+	// request, e.g. Google's access_type: offline. They cannot replace the
+	// parameters the flow itself sets (client_id, redirect_uri, state, PKCE).
+	AuthorizationParams map[string]string `yaml:"authorizationParams,omitempty" json:"authorizationParams,omitempty"`
 }
 
 type Config struct {
@@ -146,9 +150,12 @@ type Config struct {
 	AgentSkillsDir string `json:"agentSkillsDir,omitempty"`
 	TandemRoot     string `json:"tandemRoot,omitempty"`
 	AssetsDir      string `json:"assetsDir"`
-	Host           string `json:"host"`
-	Port           int    `json:"port"`
-	UIDir          string `json:"uiDir,omitempty"`
+	// UploadsDir holds per-session scratch directories for files the user
+	// uploads to an agent, outside every repository.
+	UploadsDir string `json:"uploadsDir"`
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	UIDir      string `json:"uiDir,omitempty"`
 	// ParentURL is the parent this daemon dials, from
 	// settings.federation.parent.url; --parent overrides it.
 	ParentURL string `json:"parentUrl,omitempty"`
@@ -329,18 +336,21 @@ type Settings struct {
 // host serves, optionally shared with other federated hosts
 // (docs/inference.md).
 type InferenceSettings struct {
-	Embeddings []EmbeddingProvider `yaml:"embeddings,omitempty"`
+	Embeddings []ModelProvider `yaml:"embeddings,omitempty"`
+	// Chat lists OpenAI-compatible Chat Completions endpoints.
+	Chat []ModelProvider `yaml:"chat,omitempty"`
 	// SemanticSearch, when false, turns off the session-search embedding
 	// index and the builtin CPU embedder. TANDEM_SEMANTIC_SEARCH overrides it.
 	SemanticSearch *bool `yaml:"semanticSearch,omitempty"`
 }
 
-// EmbeddingProvider is one OpenAI-compatible embeddings endpoint. Model is the
-// fleet-wide model ID callers ask for; EndpointModel, when set, is the name
-// sent to the endpoint instead. ShareWith lists the hosts (host-ID globs, "*",
-// or "ancestors") that may use it over federation; empty keeps it local.
-// Several providers may declare one model; they are tried in order.
-type EmbeddingProvider struct {
+// ModelProvider is one OpenAI-compatible endpoint (an embeddings or a chat
+// completions route). Model is the fleet-wide model ID callers ask for;
+// EndpointModel, when set, is the name sent to the endpoint instead.
+// ShareWith lists the hosts (host-ID globs, "*", or "ancestors") that may use
+// it over federation; empty keeps it local. Several providers may declare one
+// model; they are tried in order.
+type ModelProvider struct {
 	Model         string   `yaml:"model" json:"model"`
 	Endpoint      string   `yaml:"endpoint" json:"endpoint"`
 	APIKey        string   `yaml:"apiKey,omitempty" json:"apiKey,omitempty"`
@@ -350,8 +360,9 @@ type EmbeddingProvider struct {
 
 // InferenceConfig is the resolved inference block.
 type InferenceConfig struct {
-	Embeddings     []EmbeddingProvider `json:"embeddings,omitempty"`
-	SemanticSearch bool                `json:"semanticSearch"`
+	Embeddings     []ModelProvider `json:"embeddings,omitempty"`
+	Chat           []ModelProvider `json:"chat,omitempty"`
+	SemanticSearch bool            `json:"semanticSearch"`
 }
 
 func resolveInference(env map[string]string, s InferenceSettings) (InferenceConfig, error) {
@@ -365,23 +376,35 @@ func resolveInference(env map[string]string, s InferenceSettings) (InferenceConf
 	default:
 		return InferenceConfig{}, fmt.Errorf("TANDEM_SEMANTIC_SEARCH must be on or off, got %q", raw)
 	}
-	for i, p := range s.Embeddings {
+	var err error
+	if out.Embeddings, err = resolveModelProviders("embeddings", s.Embeddings); err != nil {
+		return InferenceConfig{}, err
+	}
+	if out.Chat, err = resolveModelProviders("chat", s.Chat); err != nil {
+		return InferenceConfig{}, err
+	}
+	return out, nil
+}
+
+func resolveModelProviders(field string, in []ModelProvider) ([]ModelProvider, error) {
+	var out []ModelProvider
+	for i, p := range in {
 		p.Model, p.Endpoint, p.EndpointModel = strings.TrimSpace(p.Model), strings.TrimSpace(p.Endpoint), strings.TrimSpace(p.EndpointModel)
 		if p.Model == "" {
-			return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: model is required", i)
+			return nil, fmt.Errorf("settings.inference.%s[%d]: model is required", field, i)
 		}
 		if u, err := url.Parse(p.Endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: endpoint must be an absolute HTTP(S) URL: %q", i, p.Endpoint)
+			return nil, fmt.Errorf("settings.inference.%s[%d]: endpoint must be an absolute HTTP(S) URL: %q", field, i, p.Endpoint)
 		}
 		for _, pattern := range p.ShareWith {
 			if pattern == "ancestors" || pattern == "*" {
 				continue
 			}
 			if _, err := path.Match(pattern, ""); err != nil || strings.TrimSpace(pattern) == "" {
-				return InferenceConfig{}, fmt.Errorf("settings.inference.embeddings[%d]: invalid shareWith pattern %q", i, pattern)
+				return nil, fmt.Errorf("settings.inference.%s[%d]: invalid shareWith pattern %q", field, i, pattern)
 			}
 		}
-		out.Embeddings = append(out.Embeddings, p)
+		out = append(out, p)
 	}
 	return out, nil
 }
@@ -840,7 +863,7 @@ func LoadWithOptions(o Options) (Config, error) {
 	return Config{
 		Home: home, RuntimeRoot: o.RuntimeRoot,
 		DBPath: filepath.Join(home, "tandem.db"), TokenPath: filepath.Join(home, "token"),
-		WorktreesDir: filepath.Join(home, "worktrees"), HomeBaseDir: homeBase, TandemRoot: o.TandemRoot, AssetsDir: filepath.Join(home, "assets"),
+		WorktreesDir: filepath.Join(home, "worktrees"), HomeBaseDir: homeBase, TandemRoot: o.TandemRoot, AssetsDir: filepath.Join(home, "assets"), UploadsDir: filepath.Join(home, "uploads"),
 		Host: bind, Port: port, UIDir: env["TANDEM_UI_DIR"],
 		ParentURL:    strings.TrimSpace(settings.Federation.Parent.URL),
 		ParentProxy:  strings.TrimSpace(value(env, "TANDEM_PARENT_PROXY", value(env, "TANDEM_MASTER_PROXY", settings.Federation.Parent.Proxy))),

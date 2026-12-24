@@ -1,11 +1,15 @@
 package orchestration
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,11 +18,82 @@ import (
 	"github.com/aiguy110/tandem/internal/assets"
 )
 
-// QuickSendAttachment is a file the user attached to a quick send.
+// QuickSendAttachment is a file the user attached to a quick send. Its bytes
+// arrived beforehand with WriteQuickSendUpload under UploadID.
 type QuickSendAttachment struct {
 	Name     string
 	MIMEType string
-	Data     []byte
+	UploadID string
+}
+
+// MaxQuickSendFileBytes caps one attached file, as the prompt bar caps an
+// upload; video is the expected large case.
+const MaxQuickSendFileBytes = 1000 << 20
+
+var quickSendUploadIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+
+// NewQuickSendUploadID returns an unguessable id for WriteQuickSendUpload.
+func NewQuickSendUploadID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// uploadPath is where an upload waits for its quick send. The ".tmp-" prefix
+// lets the startup sweep drop uploads no send claimed.
+func (s *Service) uploadPath(uploadID string) string {
+	return filepath.Join(s.opts.QuickSendDir, ".tmp-upload-"+uploadID)
+}
+
+// WriteQuickSendUpload appends r to upload uploadID at offset and returns its
+// size. Offset 0 creates the upload; a later offset must equal the size so
+// far, so a host relaying a file in chunks cannot leave a gap.
+func (s *Service) WriteQuickSendUpload(uploadID string, offset int64, r io.Reader) (size int64, err error) {
+	if !quickSendUploadIDPattern.MatchString(uploadID) {
+		return 0, errors.New("upload id must be 16-128 letters, digits, - or _")
+	}
+	if s.opts.QuickSendDir == "" {
+		return 0, errors.New("quick-send attachments are not supported on this host")
+	}
+	if offset < 0 || offset > MaxQuickSendFileBytes {
+		return 0, fmt.Errorf("invalid upload offset %d", offset)
+	}
+	if err := os.MkdirAll(s.opts.QuickSendDir, 0o700); err != nil {
+		return 0, fmt.Errorf("create quick-send staging: %w", err)
+	}
+	path := s.uploadPath(uploadID)
+	flags := os.O_WRONLY | os.O_APPEND
+	if offset == 0 {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	f, err := os.OpenFile(path, flags, 0o600)
+	if err != nil {
+		return 0, fmt.Errorf("open quick-send upload: %w", err)
+	}
+	defer func() {
+		if closeErr := f.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("write quick-send upload: %w", closeErr)
+		}
+		if err != nil {
+			_ = os.Remove(path)
+			slog.Warn("quick-send upload dropped", "upload_id", uploadID, "offset", offset, "error", err)
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("stat quick-send upload: %w", err)
+	}
+	if info.Size() != offset {
+		return 0, fmt.Errorf("upload %s has %d bytes, not %d", uploadID, info.Size(), offset)
+	}
+	n, err := io.Copy(f, io.LimitReader(r, MaxQuickSendFileBytes-offset+1))
+	if err != nil {
+		return 0, fmt.Errorf("write quick-send upload: %w", err)
+	}
+	if size = offset + n; size > MaxQuickSendFileBytes {
+		return 0, fmt.Errorf("attachments are limited to %d MiB each", MaxQuickSendFileBytes>>20)
+	}
+	return size, nil
 }
 
 // quickSendFile describes one staged attachment in a quick-send payload; its
@@ -44,34 +119,48 @@ func (s *Service) stagingDir(id string) string {
 	return filepath.Join(s.opts.QuickSendDir, id)
 }
 
-// stageQuickSend writes files into the item's staging directory. created is
-// false when the directory already existed: a resend of an item whose files
-// are already staged.
-func (s *Service) stageQuickSend(id string, files []QuickSendAttachment) (created bool, err error) {
+// stageQuickSend moves the item's uploads into its staging directory and
+// describes them. created is false when the directory already existed: a
+// resend of an item whose files are already staged.
+func (s *Service) stageQuickSend(id string, files []QuickSendAttachment) (staged []quickSendFile, created bool, err error) {
 	if s.opts.QuickSendDir == "" {
-		return false, errors.New("quick-send attachments are not supported on this host")
+		return nil, false, errors.New("quick-send attachments are not supported on this host")
 	}
 	if err := os.MkdirAll(s.opts.QuickSendDir, 0o700); err != nil {
-		return false, fmt.Errorf("create quick-send staging: %w", err)
+		return nil, false, fmt.Errorf("create quick-send staging: %w", err)
 	}
 	tmp, err := os.MkdirTemp(s.opts.QuickSendDir, ".tmp-"+id+"-")
 	if err != nil {
-		return false, fmt.Errorf("create quick-send staging: %w", err)
+		return nil, false, fmt.Errorf("create quick-send staging: %w", err)
 	}
 	for i, f := range files {
-		if err := os.WriteFile(filepath.Join(tmp, strconv.Itoa(i)), f.Data, 0o600); err != nil {
+		if !quickSendUploadIDPattern.MatchString(f.UploadID) {
 			_ = os.RemoveAll(tmp)
-			return false, fmt.Errorf("stage quick-send attachment: %w", err)
+			return nil, false, fmt.Errorf("attachment %q has no upload", f.Name)
 		}
+		dst := filepath.Join(tmp, strconv.Itoa(i))
+		if err := os.Rename(s.uploadPath(f.UploadID), dst); err != nil {
+			_ = os.RemoveAll(tmp)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, false, fmt.Errorf("attachment %q was not uploaded", f.Name)
+			}
+			return nil, false, fmt.Errorf("stage quick-send attachment: %w", err)
+		}
+		info, err := os.Stat(dst)
+		if err != nil {
+			_ = os.RemoveAll(tmp)
+			return nil, false, fmt.Errorf("stage quick-send attachment: %w", err)
+		}
+		staged = append(staged, quickSendFile{Name: f.Name, MIMEType: f.MIMEType, Size: int(info.Size())})
 	}
 	if err := os.Rename(tmp, s.stagingDir(id)); err != nil {
 		_ = os.RemoveAll(tmp)
 		if _, statErr := os.Stat(s.stagingDir(id)); statErr == nil {
-			return false, nil
+			return nil, false, nil
 		}
-		return false, fmt.Errorf("stage quick-send attachments: %w", err)
+		return nil, false, fmt.Errorf("stage quick-send attachments: %w", err)
 	}
-	return true, nil
+	return staged, true, nil
 }
 
 // removeStaging drops an item's staged files and any cached materialization.
@@ -89,8 +178,9 @@ func (s *Service) removeStaging(id string) {
 
 // quickSendBlocks turns an item's staged attachments into prompt blocks for
 // sess: images become prompt assets when the session takes images, everything
-// else (and images it cannot take) is saved into its workspace and named in
-// a note, as the prompt bar does.
+// else (and images it cannot take) is saved as an upload (outside its
+// workspace unless it configures an upload directory) and named in a note, as
+// the prompt bar does.
 func (s *Service) quickSendBlocks(id, sessionID string, imageSupport bool, files []quickSendFile) ([]agentadapter.PromptBlock, error) {
 	s.mu.Lock()
 	if cached, ok := s.staged[id]; ok && cached.sessionID == sessionID {
@@ -137,8 +227,7 @@ func (s *Service) quickSendBlocks(id, sessionID string, imageSupport bool, files
 		}
 	}
 	if len(paths) > 0 {
-		blocks = append(blocks, agentadapter.PromptBlock{Type: "text", Text: "\n\nTandem uploaded these files into your workspace: " + strings.Join(paths, ", ") +
-			". Read or use them as needed. If you configure a dedicated upload directory, add it to .gitignore unless the user asks to commit uploaded files."})
+		blocks = append(blocks, agentadapter.PromptBlock{Type: "text", Text: "\n\nTandem saved these uploaded files: " + strings.Join(paths, ", ") + ". Read or use them as needed."})
 	}
 	slog.Info("quick-send attachments materialized", "event_id", id, "session_id", sessionID, "files", len(files), "images", images, "uploads", len(paths))
 	s.mu.Lock()

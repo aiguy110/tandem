@@ -978,6 +978,8 @@ body.dock-resizing .app { transition: none; }
 .permission-request-note span { color: var(--agent); }
 .permission-request-fallback { color: var(--text-dim); font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
 .permission-request-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.permission-request-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: var(--fs-sm); color: var(--text-dim); }
+.permission-request-group select { min-width: 0; max-width: 100%; font-family: var(--font-mono); }
 .err-banner { border: 1px solid var(--err); background: var(--err-soft); color: var(--err); border-radius: var(--r-sm); padding: 8px 12px; font-size: var(--fs-sm); }
 .warn-banner { border: 1px solid var(--warn); background: var(--warn-soft); color: var(--warn); border-radius: var(--r-sm); padding: 8px 12px; font-size: var(--fs-sm); }
 
@@ -1396,6 +1398,8 @@ body.dock-resizing .app { transition: none; }
 .history-match { color: var(--text); }
 .history-match mark { border-radius: 2px; background: var(--warn-soft); color: inherit; padding: 0 1px; }
 .history-kind { margin-right: 7px; color: var(--agent); font-family: var(--font-mono); }
+.history-kind.history-exact { color: var(--ok); }
+.resume-searching { padding: 5px 16px; color: var(--text-faint); font-size: var(--fs-xs); }
 .resume-disabled-reason { margin-top: 6px; color: var(--err); font-size: var(--fs-xs); }
 .modal .row .repo-details { min-width: 0; flex: 1; }
 .modal .row .repo-details .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1498,6 +1502,9 @@ body.dock-resizing .app { transition: none; }
 }
 .paddler-row { position: relative; display: grid; gap: 3px; padding: 3px 6px 3px 4px; border-bottom: 1px solid var(--border); }
 .paddler-row:last-child { border-bottom: 0; }
+.paddler-row.dragging { opacity: .45; }
+.paddler-row.drop-before { box-shadow: inset 0 3px 0 var(--agent); }
+.paddler-row.drop-after { box-shadow: inset 0 -3px 0 var(--agent); }
 .paddler-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .paddler-available .paddler-line { padding-left: 6px; }
 .paddler-open {
@@ -1568,6 +1575,7 @@ body.dock-resizing .app { transition: none; }
 .paddler-details-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); }
 .paddler-details-list li { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .paddler-details-list code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.paddler-details-heading { display: flex; align-items: baseline; gap: 10px; font-size: var(--fs-sm); }
 .paddler-tag { padding: 0 5px; border-radius: 999px; background: var(--surface-3); color: var(--text-dim); font-size: var(--fs-xs); }
 .paddler-inbox-summary { flex: 1 1 auto; min-width: 0; }
 .paddler-inbox li > .paddler-faint { flex: none; white-space: nowrap; }
@@ -1822,7 +1830,13 @@ body.dock-resizing .app { transition: none; }
 .browser-request-profile { width: 100%; margin-top: 6px; height: 28px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font: inherit; font-size: var(--fs-sm); }
 .browser-page-tabs { display: flex; gap: 4px; overflow-x: auto; padding: 6px 10px 0; }
 .browser-page-tabs button { flex: 0 0 auto; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text-dim); font: inherit; font-size: var(--fs-sm); }
-.browser-page-tabs button[aria-selected="true"] { color: var(--text); border-color: var(--agent); }
+.browser-page-tab { display: flex; flex: 0 0 auto; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); }
+.browser-page-tab.selected { border-color: var(--agent); }
+.browser-page-tab button { border: 0; background: transparent; }
+.browser-page-tab button[aria-selected="true"] { color: var(--text); }
+.browser-page-tab .browser-close-tab { padding: 0 7px; }
+.browser-page-tab .browser-close-tab:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
+.browser-page-tab .browser-close-tab:disabled { opacity: 0.5; cursor: not-allowed; }
 .browser-page-tabs .browser-new-tab { padding: 5px 9px; line-height: 1; }
 .browser-page-tabs .browser-new-tab:disabled { opacity: 0.5; cursor: not-allowed; }
 .browser-address-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; }

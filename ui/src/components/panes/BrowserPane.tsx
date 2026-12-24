@@ -183,6 +183,19 @@ export function BrowserPane() {
       setNavMsg((error as Error).message);
     } finally { setNavBusy(false); }
   };
+  const closePage = async (targetId: string) => {
+    if (navBusy || owner !== 'user') return;
+    setNavBusy(true);
+    setNavMsg('');
+    try {
+      const result = await browserPages(sessionId, { closePage: targetId });
+      if ((useStore.getState().sessions[sessionId]?.browserViewId ?? DEFAULT_BROWSER_ID) === viewId) {
+        setPages(result);
+      }
+    } catch (error) {
+      setNavMsg((error as Error).message);
+    } finally { setNavBusy(false); }
+  };
   const captureSnapshot = useStore((s) => s.captureSnapshot);
   const localSnapshots = useStore((s) => s.snapshots);
   const listSnapshots = useStore((s) => s.listSnapshots);
@@ -778,12 +791,21 @@ export function BrowserPane() {
       {active && (
         <div className="browser-navigation" onKeyDown={(event) => event.stopPropagation()}>
           <div className="browser-page-tabs" role="tablist" aria-label="Browser pages">
-            {pages?.pages.map((page) => (
-              <button key={page.targetId} role="tab" aria-selected={page.targetId === pages.selectedTargetId} title={page.url}
-                onClick={() => { void browserPages(sessionId, page.targetId).then(setPages).catch((error: Error) => setNavMsg(error.message)); }}>
-                {page.title || page.url || 'New tab'}
-              </button>
-            ))}
+            {pages?.pages.map((page) => {
+              const name = page.title || page.url || 'New tab';
+              const selected = page.targetId === pages.selectedTargetId;
+              return (
+                <span key={page.targetId} className={`browser-page-tab${selected ? ' selected' : ''}`}>
+                  <button type="button" role="tab" aria-selected={selected} title={page.url}
+                    onClick={() => { void browserPages(sessionId, page.targetId).then(setPages).catch((error: Error) => setNavMsg(error.message)); }}>
+                    {name}
+                  </button>
+                  <button type="button" className="browser-close-tab" aria-label={`Close tab: ${name}`}
+                    title={userOwns ? 'Close tab' : 'Take control to close a tab'} disabled={!userOwns || navBusy}
+                    onClick={() => void closePage(page.targetId)}>×</button>
+                </span>
+              );
+            })}
             <button type="button" className="browser-new-tab" aria-label="New tab" title={userOwns ? 'New tab' : 'Take control to open a tab'} disabled={!userOwns || navBusy}
               onClick={() => {
                 setNavMsg('');

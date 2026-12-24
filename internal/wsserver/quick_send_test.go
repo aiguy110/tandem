@@ -2,6 +2,7 @@ package wsserver
 
 import (
 	"encoding/base64"
+	"io"
 	"strings"
 	"testing"
 
@@ -11,9 +12,19 @@ import (
 )
 
 type fakeQuickSend struct {
-	queued map[string]string
-	files  map[string][]orchestration.QuickSendAttachment
-	prefs  store.QuickSendPrefs
+	queued  map[string]string
+	files   map[string][]orchestration.QuickSendAttachment
+	uploads map[string]string
+	prefs   store.QuickSendPrefs
+}
+
+func (f *fakeQuickSend) WriteQuickSendUpload(id string, offset int64, r io.Reader) (int64, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return 0, err
+	}
+	f.uploads[id] = f.uploads[id][:offset] + string(data)
+	return int64(len(f.uploads[id])), nil
 }
 
 func (f *fakeQuickSend) QuickSend(slug, id, text string, files []orchestration.QuickSendAttachment) (bool, error) {
@@ -36,12 +47,12 @@ func (f *fakeQuickSend) NoteQuickSendUsed(target string) error {
 }
 
 func TestQuickSendCommands(t *testing.T) {
-	qs := &fakeQuickSend{queued: map[string]string{}, files: map[string][]orchestration.QuickSendAttachment{}, prefs: store.QuickSendPrefs{Recent: map[string]int64{}}}
+	qs := &fakeQuickSend{queued: map[string]string{}, files: map[string][]orchestration.QuickSendAttachment{}, uploads: map[string]string{}, prefs: store.QuickSendPrefs{Recent: map[string]int64{}}}
 	_, _, _, _, url := setupWSOptions(t, 0, nil, func(o *Options) { o.QuickSend = qs })
 	c := dial(t, url)
 
-	file := func(name, mime, data string) map[string]any {
-		return map[string]any{"name": name, "mimeType": mime, "dataB64": base64.StdEncoding.EncodeToString([]byte(data))}
+	file := func(name, mime, uploadID string) map[string]any {
+		return map[string]any{"name": name, "mimeType": mime, "uploadId": uploadID}
 	}
 	images := []any{}
 	for i := 0; i <= assets.MaxPromptImages; i++ {
@@ -52,7 +63,7 @@ func TestQuickSendCommands(t *testing.T) {
 		{"id": "qs-1", "slug": "", "text": "hi"},
 		{"id": "qs-1", "slug": "visa", "text": "  \n"},
 		{"id": "qs-1", "slug": "visa", "text": strings.Repeat("x", maxQuickSendText+1)},
-		{"id": "qs-1", "slug": "visa", "text": "hi", "attachments": []any{map[string]any{"name": "a.txt", "dataB64": "not base64!"}}},
+		{"id": "qs-1", "slug": "visa", "text": "hi", "attachments": []any{map[string]any{"name": "a.txt"}}},
 		{"id": "qs-1", "slug": "visa", "text": "hi", "attachments": []any{file("", "text/plain", "x")}},
 		{"id": "qs-1", "slug": "visa", "text": "hi", "attachments": images},
 	} {
@@ -66,12 +77,23 @@ func TestQuickSendCommands(t *testing.T) {
 		t.Fatalf("invalid sends queued: %v", qs.queued)
 	}
 
+	// A federated parent relays a file in chunks.
+	for i, chunk := range []string{"bo", "om"} {
+		send(t, c, map[string]any{"t": "quick_send_upload", "corrId": "c", "uploadId": "upload-0123456789", "offset": i * 2, "bytesB64": base64.StdEncoding.EncodeToString([]byte(chunk))})
+		if got := recv(t, c); got["size"] != float64(i*2+2) {
+			t.Fatalf("chunk %d reply = %#v", i, got)
+		}
+	}
+	if qs.uploads["upload-0123456789"] != "boom" {
+		t.Fatalf("uploads = %v", qs.uploads)
+	}
+
 	// Attachments alone are a message.
-	send(t, c, map[string]any{"t": "quick_send", "corrId": "f1", "id": "qs-files", "slug": "visa", "text": "", "attachments": []any{file("log.txt", "text/plain", "boom")}})
+	send(t, c, map[string]any{"t": "quick_send", "corrId": "f1", "id": "qs-files", "slug": "visa", "text": "", "attachments": []any{file("log.txt", "text/plain", "upload-0123456789")}})
 	if got := recv(t, c); got["ok"] != true {
 		t.Fatalf("attachment-only ack = %#v", got)
 	}
-	if got := qs.files["qs-files"]; len(got) != 1 || got[0].Name != "log.txt" || string(got[0].Data) != "boom" || got[0].MIMEType != "text/plain" {
+	if got := qs.files["qs-files"]; len(got) != 1 || got[0].Name != "log.txt" || got[0].UploadID != "upload-0123456789" || got[0].MIMEType != "text/plain" {
 		t.Fatalf("files = %+v", got)
 	}
 

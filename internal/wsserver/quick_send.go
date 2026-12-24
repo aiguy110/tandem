@@ -1,9 +1,11 @@
 package wsserver
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -19,6 +21,7 @@ import (
 // daemon's record of the user's targets.
 type QuickSend interface {
 	QuickSend(slug, id, text string, files []orchestration.QuickSendAttachment) (inserted bool, err error)
+	WriteQuickSendUpload(uploadID string, offset int64, r io.Reader) (size int64, err error)
 	QuickSendState(id string) (string, error)
 	QuickSendPrefs() (store.QuickSendPrefs, error)
 	SetQuickSendDefault(target string) error
@@ -28,47 +31,41 @@ type QuickSend interface {
 const (
 	maxQuickSendText   = 64 << 10
 	maxQuickSendTarget = 256
-	// Attached files travel inline in the message, under the WS read limit.
-	maxQuickSendFiles     = 10
-	maxQuickSendFileBytes = 20 << 20
-	maxQuickSendFileName  = 255
-	maxQuickSendStateIDs  = 100
+	// Attached files are uploaded first (POST /api/quick-send/uploads, or
+	// quick_send_upload chunks from a federated parent) and named by id.
+	maxQuickSendFiles    = 10
+	maxQuickSendFileName = 255
+	maxQuickSendStateIDs = 100
 )
 
 // quickSendAttachment is one file attached to a quick_send.
 type quickSendAttachment struct {
 	Name     string `json:"name"`
 	MIMEType string `json:"mimeType,omitempty"`
-	DataB64  string `json:"dataB64"`
+	UploadID string `json:"uploadId"`
 }
 
-// decodeQuickSendFiles validates and decodes a quick_send's attachments.
-func decodeQuickSendFiles(in []quickSendAttachment) ([]orchestration.QuickSendAttachment, error) {
+// quickSendFiles validates a quick_send's attachments. An image too large to
+// be a prompt image is delivered as a workspace file instead.
+func quickSendFiles(in []quickSendAttachment) ([]orchestration.QuickSendAttachment, error) {
 	if len(in) > maxQuickSendFiles {
 		return nil, fmt.Errorf("quick send takes at most %d attachments", maxQuickSendFiles)
 	}
 	files := make([]orchestration.QuickSendAttachment, 0, len(in))
-	total, images := 0, 0
+	images := 0
 	for _, a := range in {
 		if strings.TrimSpace(a.Name) == "" || len(a.Name) > maxQuickSendFileName {
 			return nil, errors.New("attachment name must be 1-255 bytes")
 		}
-		data, err := base64.StdEncoding.DecodeString(a.DataB64)
-		if err != nil {
-			return nil, fmt.Errorf("attachment %q is not valid base64", a.Name)
-		}
-		if total += len(data); total > maxQuickSendFileBytes {
-			return nil, errors.New("quick-send attachments are limited to 20 MiB in total")
+		if a.UploadID == "" {
+			return nil, fmt.Errorf("attachment %q has no uploadId", a.Name)
 		}
 		if assets.IsPromptImageMIME(a.MIMEType) {
 			if images++; images > assets.MaxPromptImages {
 				return nil, fmt.Errorf("quick send takes at most %d images", assets.MaxPromptImages)
 			}
-			if len(data) > assets.MaxAssetBytes {
-				return nil, fmt.Errorf("image %q exceeds the 10 MiB limit", a.Name)
-			}
 		}
-		files = append(files, orchestration.QuickSendAttachment{Name: a.Name, MIMEType: a.MIMEType, Data: data})
+		files = append(files, orchestration.QuickSendAttachment{Name: a.Name, MIMEType: a.MIMEType, UploadID: a.UploadID})
 	}
 	return files, nil
 }
@@ -81,7 +78,7 @@ func (c *connection) handleQuickSend(m clientMessage) {
 		c.commandError(m, errors.New("quick send is unavailable"))
 		return
 	}
-	if m.T != "quick_send" && m.T != "quick_send_states" && m.FederationOrigin != "" {
+	if m.T != "quick_send" && m.T != "quick_send_states" && m.T != "quick_send_upload" && m.FederationOrigin != "" {
 		// Target preferences belong to the user of the daemon they browse.
 		c.commandError(m, errors.New("quick-send preferences are only available on their own host"))
 		return
@@ -110,7 +107,7 @@ func (c *connection) handleQuickSend(m clientMessage) {
 			return
 		}
 		log = log.With("event_id", m.ID, "paddler", m.Slug)
-		files, err := decodeQuickSendFiles(m.Attachments)
+		files, err := quickSendFiles(m.Attachments)
 		if err != nil {
 			log.Warn("quick send attachments rejected", "attachments", len(m.Attachments), "error", err)
 			c.commandError(m, err)
@@ -133,6 +130,21 @@ func (c *connection) handleQuickSend(m clientMessage) {
 			log.Info("quick send duplicate reconciled", "state", state)
 		}
 		c.send(withCorr(map[string]any{"t": "ack", "ok": true, "id": m.ID, "slug": m.Slug, "state": state}, m.CorrID))
+		return
+	case "quick_send_upload":
+		// One chunk of a file a federated parent relays for a quick send.
+		data, err := base64.StdEncoding.DecodeString(m.BytesB64)
+		if err != nil {
+			c.send(withCorr(map[string]any{"t": m.T, "error": "invalid upload data"}, m.CorrID))
+			return
+		}
+		size, err := svc.WriteQuickSendUpload(m.UploadID, m.Offset, bytes.NewReader(data))
+		if err != nil {
+			log.Warn("quick-send upload chunk rejected", "upload_id", m.UploadID, "offset", m.Offset, "bytes", len(data), "error", err)
+			c.send(withCorr(map[string]any{"t": m.T, "error": err.Error()}, m.CorrID))
+			return
+		}
+		c.send(withCorr(map[string]any{"t": m.T, "uploadId": m.UploadID, "size": size}, m.CorrID))
 		return
 	case "quick_send_states":
 		// A browser that missed quick_send_status broadcasts (asleep, offline)

@@ -160,7 +160,7 @@ func TestPaddlerInboxRecoveryAndRetention(t *testing.T) {
 	if prior, err := s.AgentMsgInbound(item.ID); err != nil || prior != nil {
 		t.Fatalf("expired receipt kept: %+v, err=%v", prior, err)
 	}
-	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{Failed: 1})
+	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{}) // a failure expires with its item
 	admitInboxMessage(t, s, item.ID, item.Slug)
 	claimInboxMessage(t, s, item.ID)
 }
@@ -232,6 +232,49 @@ func TestPaddlerInboxRetryPauseAndArchive(t *testing.T) {
 	finishInboxMessage(t, s, claimInboxMessage(t, s, "replacement"), nil, false, time.Time{}, "done")
 	claimInboxMessage(t, s, "")
 	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{Failed: 1})
+}
+
+func TestPaddlerInboxFailureAcknowledgement(t *testing.T) {
+	s, _ := openTestStore(t)
+	registerInboxPaddler(t, s, "alpha", "active")
+	denied := errors.New("denied")
+	fire := func(id, timerID string) {
+		t.Helper()
+		item := PaddlerInboxItem{ID: id, Slug: "alpha", Kind: "timer_fired", Payload: `{"kind":"timer_fired","fields":{"paddler":"alpha","timerId":"` + timerID + `"}}`}
+		if inserted, err := s.AdmitPaddlerEvent(item); err != nil || !inserted {
+			t.Fatalf("admit %s: inserted=%v err=%v", id, inserted, err)
+		}
+	}
+	fire("morning-1", "schedule:morning")
+	finishInboxMessage(t, s, claimInboxMessage(t, s, "morning-1"), denied, false, time.Time{}, "failed")
+	fire("evening-1", "schedule:evening")
+	finishInboxMessage(t, s, claimInboxMessage(t, s, "evening-1"), denied, false, time.Time{}, "failed")
+	admitInboxMessage(t, s, "msg-1", "alpha")
+	finishInboxMessage(t, s, claimInboxMessage(t, s, "msg-1"), denied, false, time.Time{}, "failed")
+	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{Failed: 3})
+
+	// A later run of the same schedule supersedes only that schedule's failures.
+	fire("morning-2", "schedule:morning")
+	finishInboxMessage(t, s, claimInboxMessage(t, s, "morning-2"), nil, false, time.Time{}, "done")
+	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{Failed: 2})
+
+	if n, err := s.AcknowledgePaddlerInboxFailures(t.Context(), "alpha", "message_received", "msg-1"); err != nil || n != 1 {
+		t.Fatalf("dismiss one: n=%d err=%v", n, err)
+	}
+	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{Failed: 1})
+	if n, err := s.AcknowledgePaddlerInboxFailures(t.Context(), "alpha", "", ""); err != nil || n != 1 {
+		t.Fatalf("dismiss all: n=%d err=%v", n, err)
+	}
+	checkInboxSummary(t, s, "alpha", PaddlerInboxSummary{})
+	entries, err := s.PaddlerInboxEntries(t.Context(), "alpha", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if (e.State == "failed") != (e.AcknowledgedAt != 0) {
+			t.Fatalf("entry %s state=%s acknowledgedAt=%d", e.ID, e.State, e.AcknowledgedAt)
+		}
+	}
 }
 
 func TestPaddlerInboxLanes(t *testing.T) {

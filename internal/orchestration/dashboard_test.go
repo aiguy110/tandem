@@ -116,9 +116,46 @@ func TestDashboardPinAndReadPermissions(t *testing.T) {
 	}
 	read.Op = "put"
 	if _, err := h.svc.ReadDashboard(ctx, read); err == nil {
-		t.Fatal("dashboard accepted a write")
+		t.Fatal("dashboard read accepted a write")
 	}
 	read.Op = "query"
+
+	// Writes go to the dashboard paddler's own collections only, publish a
+	// change, and honor ifRevision.
+	write := DashboardWrite{Slug: "briefing", ArtifactID: rev.ArtifactID, Revision: rev.Revision, Op: "put", Collection: "shopping", ID: "milk", Data: json.RawMessage(`{"name":"milk","status":"need"}`)}
+	if got, err := h.svc.WriteDashboard(ctx, write); err != nil || got.(map[string]any)["created"] != true {
+		t.Fatalf("dashboard put: %v %v", got, err)
+	}
+	stale := int64(5)
+	write.Op, write.Data, write.Merge, write.IfRevision = "patch", nil, json.RawMessage(`{"status":"got"}`), &stale
+	if _, err := h.svc.WriteDashboard(ctx, write); err == nil {
+		t.Fatal("dashboard patch ignored a stale ifRevision")
+	}
+	current := int64(1)
+	write.IfRevision = &current
+	if got, err := h.svc.WriteDashboard(ctx, write); err != nil || got.(map[string]any)["doc"].(store.CollectionDoc).Revision != 2 {
+		t.Fatalf("dashboard patch: %v %v", got, err)
+	}
+	if doc, err := h.db.CollectionDocument("briefing", "shopping", "milk"); err != nil || string(doc.Data) != `{"name":"milk","status":"got"}` {
+		t.Fatalf("patched doc = %s, %v", doc.Data, err)
+	}
+	if changes != 9 {
+		t.Fatalf("got %d dashboard invalidations, want two more for the writes", changes)
+	}
+	write.Op, write.Merge, write.IfRevision = "delete", nil, nil
+	if got, err := h.svc.WriteDashboard(ctx, write); err != nil || got.(map[string]any)["deleted"] != true {
+		t.Fatalf("dashboard delete: %v %v", got, err)
+	}
+	write.Op = "configure"
+	if _, err := h.svc.WriteDashboard(ctx, write); err == nil {
+		t.Fatal("dashboard write accepted configure")
+	}
+	write.Op = "put"
+	write.Data = json.RawMessage(`{}`)
+	write.Revision = "stale"
+	if _, err := h.svc.WriteDashboard(ctx, write); err == nil || !strings.Contains(err.Error(), "revision changed") {
+		t.Fatalf("stale revision write: %v", err)
+	}
 	if err := h.svc.CheckDashboardPin(ctx, "briefing", rev.ArtifactID, rev.Revision); err != nil {
 		t.Fatalf("current pin check: %v", err)
 	}

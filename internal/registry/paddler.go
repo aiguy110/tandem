@@ -69,6 +69,9 @@ type PaddlerSpawn struct {
 	Browser string
 }
 
+// ErrSpawnRollback means a failed launch may have left a session behind.
+var ErrSpawnRollback = errors.New("could not roll back the session launch")
+
 // SpawnPaddler starts a session of a paddler in a fresh worktree of
 // req.Repo, named req.Name or else after the paddler's slug.
 func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session.Session, error) {

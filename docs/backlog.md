@@ -238,3 +238,19 @@ the remainder of Phase 4 in [`scripting-framework.md`](scripting-framework.md).
 **Cost.** Render a *Review grant* action on `awaiting_approval` runs. Optionally
 broadcast automation changes the way the
 orchestration snapshot is broadcast, so the tab updates live.
+
+## Streaming chat completions across federated hosts
+
+**What.** When a chat model runs on another host, stream its tokens back to the caller as
+they are generated, the way a model on the caller's own host already streams.
+
+**Status: deferred.** Federation commands (`federation.Service.Call`) are request/reply
+only, so `inference_chat` generates the whole completion on the serving host and sends it
+back in one reply (`docs/inference.md`). A caller that asked to stream receives that
+reply as a single chunk followed by `[DONE]`.
+
+**What it would cost.** The tunnel needs stream frames: a reply that arrives in several
+correlated parts, with a final frame, and cancellation that reaches the serving host when
+the caller disconnects. Hosts in between have to forward each part without buffering it.
+Agent sessions would benefit first, since a long completion currently shows nothing until
+it is done.

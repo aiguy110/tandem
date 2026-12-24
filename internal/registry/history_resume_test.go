@@ -183,10 +183,11 @@ func TestSearchSessionsGroupsHitsAndUsesCatalogResumeState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results, err := r.SearchSessions(context.Background(), `needle:`, 10, 2)
+	found, err := r.SearchSessions(context.Background(), SessionSearchQuery{Query: `needle:`, Limit: 10, MaxHitsPerSession: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
+	results := found.Results
 	if len(results) != 1 || len(results[0].Hits) != 2 {
 		t.Fatalf("grouped results = %#v", results)
 	}
@@ -202,6 +203,37 @@ func TestSearchSessionsGroupsHitsAndUsesCatalogResumeState(t *testing.T) {
 	}
 }
 
+func TestSearchSessionsFindsSessionsIndexedAfterTheCatalogWithoutProbing(t *testing.T) {
+	r, db := historyRegistry(t, &phaseFactory{}, map[string]config.Agent{"fake": historyAgent("auto")})
+	add := func(id string) {
+		t.Helper()
+		if err := db.ReplaceHistorySession(store.HistorySession{
+			Source: "history", Agent: "fake", ExternalID: id, CWD: "/src/" + id, Title: id, Resumable: true, SourceKey: id,
+		}, []store.HistoryEntry{{ExternalID: "e", Role: "user", Text: "needle in " + id}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("first")
+	for want, id := range []string{"", "second"} {
+		if id != "" {
+			add(id)
+		}
+		found, err := r.SearchSessions(context.Background(), SessionSearchQuery{Query: "needle"})
+		if err != nil || len(found.Results) != want+1 {
+			t.Fatalf("results = %#v, err %v", found.Results, err)
+		}
+		for _, result := range found.Results {
+			// Repo attribution comes from the catalog, not the search hit.
+			if result.Session.Repo == "" {
+				t.Fatalf("result bypassed the catalog: %#v", result.Session)
+			}
+		}
+	}
+	if r.external != nil {
+		t.Fatal("search launched agents to list their sessions")
+	}
+}
+
 func TestSearchSessionsMapsTandemIndexIdentityToResumeSession(t *testing.T) {
 	r, db := historyRegistry(t, &phaseFactory{}, map[string]config.Agent{"fake": historyAgent("auto")})
 	live, err := r.Spawn(context.Background(), agentadapter.Spec{
@@ -214,10 +246,11 @@ func TestSearchSessionsMapsTandemIndexIdentityToResumeSession(t *testing.T) {
 	if _, err := db.AppendEvent(live.ID, "user_message", `{"kind":"user_message","text":"identity mapping sentinel"}`, time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	results, err := r.SearchSessions(context.Background(), "sentinel", 10, 3)
+	found, err := r.SearchSessions(context.Background(), SessionSearchQuery{Query: "sentinel", Limit: 10, MaxHitsPerSession: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
+	results := found.Results
 	if len(results) != 1 || results[0].Session.ExternalSessionID != "sess_mock" ||
 		results[0].Session.SessionID != live.ID || results[0].Session.Source != "tandem" {
 		t.Fatalf("search did not preserve resumable identity: %#v", results)

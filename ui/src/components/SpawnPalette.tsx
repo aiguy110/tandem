@@ -343,6 +343,12 @@ export function SpawnPalette() {
   const selectedAttachRef = gitRefs.find((ref) => ref.ref === attachBranchRef);
   const agentSlug = selectedHarness?.agent ?? agent.replace(/^agent:/, '');
   const parentAgent = parentSession ? agents[parentSession] : undefined;
+  // Background sessions hold only state events; the preview needs their tool calls.
+  const loadHistory = useStore((s) => s.loadHistory);
+  const parentPartial = !!parentAgent?.historyPartial;
+  useEffect(() => {
+    if (parentSession && parentPartial) loadHistory(parentSession);
+  }, [loadHistory, parentSession, parentPartial]);
   const delegationPreview = useMemo(
     () => parentAgent ? delegatedWorkPreview(parentAgent.events) : null,
     [parentAgent],

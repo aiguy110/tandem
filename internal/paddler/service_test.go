@@ -855,6 +855,9 @@ func TestPerThreadSessionsAndSeededReplacement(t *testing.T) {
 	if got := svc.LiveSession("release", "thread-b"); got != b {
 		t.Fatalf("LiveSession(thread-b) = %v", got)
 	}
+	if got := svc.LiveSession("release", ""); got != a && got != b {
+		t.Fatalf("LiveSession without a primary = %v, want a thread session", got)
+	}
 	appendEvent := func(kind string, payload map[string]string) {
 		t.Helper()
 		payload["kind"] = kind
@@ -870,6 +873,9 @@ func TestPerThreadSessionsAndSeededReplacement(t *testing.T) {
 	appendEvent("message_chunk", map[string]string{"text": "answer"})
 	if _, err := fs.Close(t.Context(), a.ID, false, false, false); err != nil {
 		t.Fatal(err)
+	}
+	if got := svc.LiveSession("release", ""); got != b {
+		t.Fatalf("LiveSession after closing a = %v, want b", got)
 	}
 	// The fake harness records no conversation to reload, so the thread
 	// continues in a replacement seeded from what the old session knew.

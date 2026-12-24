@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { isLocalHost, LOCAL_HOST_ID, paddlerKey, useStore } from '../store';
 import type { PaddlerAction, PaddlerDetails, TelegramAdminAction, TelegramBotStatus, TelegramInvite } from '../wire';
@@ -20,6 +20,8 @@ export function PaddlerDetailsModal() {
   const setModal = useStore((s) => s.setModal);
   const focus = useStore((s) => s.focus);
   const act = useStore((s) => s.actOnPaddler);
+  const dismissInbox = useStore((s) => s.dismissPaddlerInbox);
+  const revokeFileGrant = useStore((s) => s.revokePaddlerFileGrant);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const openOrchestration = useStore((s) => s.openOrchestration);
   const getDetails = useStore((s) => s.getPaddlerDetails);
@@ -28,6 +30,8 @@ export function PaddlerDetailsModal() {
   const [details, setDetails] = useState<PaddlerDetails | null>(null);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Bumped after a change the roster does not reflect (a revoked file grant).
+  const [reloads, setReloads] = useState(0);
   const [error, setError] = useState('');
   const generation = useRef(0);
   const remote = isLocalHost(hostId) ? undefined : hostId;
@@ -40,7 +44,7 @@ export function PaddlerDetailsModal() {
     getDetails(slug, remote)
       .then((next) => { if (gen === generation.current) { setDetails(next); setLoadError(''); } })
       .catch((err: unknown) => { if (gen === generation.current) setLoadError(err instanceof Error ? err.message : String(err)); });
-  }, [slug, remote, rosterKey, getDetails]);
+  }, [slug, remote, rosterKey, reloads, getDetails]);
   useEffect(() => () => { generation.current++; }, []);
   // A script on any host may wake this paddler, so list every reachable host.
   useEffect(() => { void refreshAutomation().catch(() => undefined); }, [refreshAutomation]);
@@ -54,6 +58,27 @@ export function PaddlerDetailsModal() {
     try {
       const result = await act(slug, action, remote);
       if (result.error) setError(result.error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const dismiss = async (item?: { kind: string; id: string }) => {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await dismissInbox(slug, item, remote);
+      if (result.error) setError(result.error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const revoke = async (path: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await revokeFileGrant(slug, path, remote);
+      if (result.error) setError(result.error);
+      setReloads((n) => n + 1);
     } finally {
       setBusy(false);
     }
@@ -82,11 +107,13 @@ export function PaddlerDetailsModal() {
   ];
   const inbox = details?.inbox ?? [];
   const threads = details?.threads ?? [];
+  const fileGrants = details?.fileGrants ?? [];
   const paddlerHost = isLocalHost(hostId) ? LOCAL_HOST_ID : hostId;
   const paddlerNode = paddlerRefNode(paddler.ref);
   const scriptGroups = scriptsByHost(automationByHost, (job, jobHost) => jobWakesPaddler(job, jobHost, paddler.slug, paddlerHost, paddlerNode))
     .filter((group) => group.jobs.length > 0);
   const scriptCount = scriptGroups.reduce((sum, group) => sum + group.jobs.length, 0);
+  const links = paddler.links ?? [];
   const hostAccess = remote ? hosts.find((host) => host.id === remote)?.access : undefined;
 
   return <Shell
@@ -94,7 +121,7 @@ export function PaddlerDetailsModal() {
     sub={<><code>{paddler.ref}</code> · {hostLabel(hosts, hostId)}</>}
     onClose={close}
   >
-    <div className="paddler-details">
+    <div key={`${hostId}/${slug}`} className="paddler-details">
       {paddler.card && <p className="paddler-details-card">{paddler.card}</p>}
       {paddler.error && <div className="paddlers-error">{paddler.error}</div>}
       <div className="paddler-details-acts">
@@ -107,7 +134,7 @@ export function PaddlerDetailsModal() {
         <button type="button" className="btn" onClick={() => open('paddler-files', 'memory')}>Edit memory</button>
         <button type="button" className="btn" onClick={() => open('paddler-history')}>Memory history</button>
         {!remote && <button type="button" className="btn" onClick={() => open('paddler-collections')}>Collections</button>}
-        {!remote && paddler.dashboardArtifactId && <button type="button" className="btn" onClick={() => { close(); openDashboard(paddler.slug); }}>Dashboard</button>}
+        {paddler.dashboardArtifactId && <button type="button" className="btn" onClick={() => { close(); openDashboard(paddler.slug, remote); }}>Dashboard</button>}
         {!remote && <button type="button" className="btn" onClick={() => openOrchestration({ tab: 'schedules', paddler: paddler.slug })}>Schedules, timers & intents</button>}
       </div>
       {error && <div className="paddlers-error">{error}</div>}
@@ -116,11 +143,9 @@ export function PaddlerDetailsModal() {
         {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
 
-      <section aria-label="Sessions">
-        <h3>Sessions <span className="count">{paddler.sessionIds.length}</span></h3>
-        {paddler.sessionIds.length === 0 && <div className="paddlers-empty">No live session.</div>}
-        <ul className="paddler-details-list">
-          {paddler.sessionIds.map((id) => {
+      <DetailSection title="Sessions" count={paddler.sessionIds.length}>
+        {(limit) => paddler.sessionIds.length === 0 ? <div className="paddlers-empty">No live session.</div> : <ul className="paddler-details-list">
+          {firstItems(paddler.sessionIds, limit).map((id) => {
             const session = railSession(sessions, hostId, id);
             return <li key={id}>
               {session
@@ -129,13 +154,12 @@ export function PaddlerDetailsModal() {
               {id === paddler.primarySessionId && <span className="paddler-tag">primary</span>}
             </li>;
           })}
-        </ul>
-      </section>
+        </ul>}
+      </DetailSection>
 
-      {threads.length > 0 && <section aria-label="Threads">
-        <h3>Threads <span className="count">{threads.length}</span></h3>
-        <ul className="paddler-details-list">
-          {threads.map((thread) => {
+      {threads.length > 0 && <DetailSection title="Threads" count={threads.length}>
+        {(limit) => <ul className="paddler-details-list">
+          {firstItems(threads, limit).map((thread) => {
             const session = thread.live ? railSession(sessions, hostId, thread.sessionId) : undefined;
             return <li key={thread.thread}>
               <code title={thread.thread}>{thread.thread}</code>
@@ -145,50 +169,72 @@ export function PaddlerDetailsModal() {
               <span className="paddler-faint">{relativeTime(thread.lastActiveAt)}</span>
             </li>;
           })}
-        </ul>
-      </section>}
+        </ul>}
+      </DetailSection>}
 
-      <section aria-label="Inbox">
-        <h3>Inbox
-          {!!paddler.inboxPending && <span className="count">{paddler.inboxPending} queued</span>}
-          {!!paddler.inboxFailed && <span className="count paddler-over">{paddler.inboxFailed} failed</span>}
-        </h3>
-        {loadError && <div className="paddlers-error">{loadError}</div>}
-        {!details && !loadError && <div className="paddlers-empty">Loading…</div>}
-        {details && inbox.length === 0 && <div className="paddlers-empty">Nothing received recently.</div>}
-        <ul className="paddler-details-list paddler-inbox">
-          {inbox.map((item) => <li key={item.id}>
-            <span className={`paddler-inbox-state paddler-inbox-${item.state}`}>{item.claimed ? 'delivering' : item.state}</span>
-            <span className="paddler-inbox-summary" title={`${item.kind} · ${item.lane}`}>{item.summary}</span>
-            <span className="paddler-faint">
-              {relativeTime(item.createdAt)}
-              {(item.attempts ?? 0) > 1 && ` · ${item.attempts} attempts`}
-              {item.retryAt && ` · retry ${relativeTime(item.retryAt)}`}
-            </span>
-          </li>)}
-        </ul>
-      </section>
+      <DetailSection title="Inbox" count={inbox.length} badges={<>
+        {!!paddler.inboxPending && <span className="count">{paddler.inboxPending} queued</span>}
+        {!!paddler.inboxFailed && <span className="count paddler-over">{paddler.inboxFailed} failed</span>}
+        {!!paddler.inboxFailed && <button type="button" className="orch-link" disabled={busy} title="Stop counting these failures; the items stay listed" onClick={() => void dismiss()}>Clear failures</button>}
+      </>}>
+        {(limit) => <>
+          {loadError && <div className="paddlers-error">{loadError}</div>}
+          {!details && !loadError && <div className="paddlers-empty">Loading…</div>}
+          {details && inbox.length === 0 && <div className="paddlers-empty">Nothing received recently.</div>}
+          {inbox.length > 0 && <ul className="paddler-details-list paddler-inbox">
+            {firstItems(inbox, limit).map((item) => <li key={item.id}>
+              <span className={`paddler-inbox-state paddler-inbox-${item.acknowledged ? 'dismissed' : item.state}`}>{item.claimed ? 'delivering' : item.acknowledged ? 'dismissed' : item.state}</span>
+              <span className="paddler-inbox-summary" title={`${item.kind} · ${item.lane}`}>{item.summary}</span>
+              <span className="paddler-faint">
+                {relativeTime(item.createdAt)}
+                {(item.attempts ?? 0) > 1 && ` · ${item.attempts} attempts`}
+                {item.retryAt && ` · retry ${relativeTime(item.retryAt)}`}
+              </span>
+              {item.state === 'failed' && !item.acknowledged && <button type="button" className="orch-link" disabled={busy} onClick={() => void dismiss({ kind: item.kind, id: item.id })}>Dismiss</button>}
+            </li>)}
+          </ul>}
+        </>}
+      </DetailSection>
 
-      <section aria-label="Scheduled scripts">
-        <h3>Scheduled scripts <span className="count">{scriptCount}</span></h3>
-        {scriptCount === 0 && <div className="paddlers-empty">No registered script wakes this paddler.</div>}
-        {scriptGroups.map((group) => <div key={group.hostId} className="rows automation-rows">
-          {group.hostId !== paddlerHost && <div className="orch-group">On {hostLabel(hosts, group.hostId)}</div>}
-          <ScriptJobRows hostId={group.hostId} jobs={group.jobs} />
-        </div>)}
-      </section>
+      <DetailSection title="Scheduled scripts" count={scriptCount}>
+        {(limit) => {
+          if (scriptCount === 0) return <div className="paddlers-empty">No registered script wakes this paddler.</div>;
+          const groups = [];
+          let remaining = limit;
+          for (const { hostId: jobHost, jobs } of scriptGroups) {
+            if (remaining <= 0) break;
+            groups.push(<div key={jobHost} className="rows automation-rows">
+              {jobHost !== paddlerHost && <div className="orch-group">On {hostLabel(hosts, jobHost)}</div>}
+              <ScriptJobRows hostId={jobHost} jobs={firstItems(jobs, remaining)} />
+            </div>);
+            remaining -= jobs.length;
+          }
+          return groups;
+        }}
+      </DetailSection>
+
+      <DetailSection title="File access" count={fileGrants.length}>
+        {(limit) => fileGrants.length === 0
+          ? <div className="paddlers-empty">No standing access outside its workspaces. Grant it from a file-access approval card.</div>
+          : <ul className="paddler-details-list" aria-label={`File access for ${paddler.name}`}>
+            {firstItems(fileGrants, limit).map((grant) => <li key={grant.path}>
+              <code title="Every session may read and write below this directory">{grant.path}</code>
+              <span className="paddler-faint">{relativeTime(grant.createdAt)}</span>
+              <button type="button" className="orch-link" disabled={busy} onClick={() => void revoke(grant.path)}>Revoke</button>
+            </li>)}
+          </ul>}
+      </DetailSection>
 
       {(!hostAccess || hostAccess === 'admin') && <TelegramSection key={paddlerKey(hostId, slug)} slug={slug} hostId={remote} />}
 
-      <section aria-label="Links">
-        <h3>Links <span className="count">{paddler.linkCount}</span></h3>
-        {!paddler.links?.length && <div className="paddlers-empty">{paddler.linkCount ? 'Link peers are not listed by this host.' : 'No messaging links.'}</div>}
-        {!!paddler.links?.length && <ul className="paddler-details-list" aria-label={`Messaging links for ${paddler.name}`}>
-          {paddler.links.map(({ peer, outgoing, paused }) => <li key={`${peer.host}/${peer.agent}/${!!outgoing}`}>
-            {outgoing ? 'Can message' : 'Can receive from'} {addressLabel(peer)} ({addressHostLabel(hosts, peer)}){paused && ' · paused'}
-          </li>)}
-        </ul>}
-      </section>
+      <DetailSection title="Links" count={links.length} badges={<span className="count">{paddler.linkCount}</span>}>
+        {(limit) => links.length === 0 ? <div className="paddlers-empty">{paddler.linkCount ? 'Link peers are not listed by this host.' : 'No messaging links.'}</div>
+          : <ul className="paddler-details-list" aria-label={`Messaging links for ${paddler.name}`}>
+            {firstItems(links, limit).map(({ peer, outgoing, paused }) => <li key={`${peer.host}/${peer.agent}/${!!outgoing}`}>
+              {outgoing ? 'Can message' : 'Can receive from'} {addressLabel(peer)} ({addressHostLabel(hosts, peer)}){paused && ' · paused'}
+            </li>)}
+          </ul>}
+      </DetailSection>
     </div>
   </Shell>;
 }
@@ -293,6 +339,32 @@ function TelegramSection({ slug, hostId }: { slug: string; hostId?: string }) {
       <button type="button" className="btn" disabled={busy} onClick={() => void run({ action: 'status' })}>Refresh status</button>
       {bot && <button type="button" className="btn" disabled={busy} onClick={() => void run({ action: 'disconnect' })}>Disconnect bot</button>}
     </div>
+  </section>;
+}
+
+const PREVIEW_SIZE = 5;
+
+function firstItems<T>(items: T[], limit: number): T[] {
+  return items.length > limit ? items.slice(0, limit) : items;
+}
+
+function DetailSection({ title, count, badges = <span className="count">{count}</span>, children }: {
+  title: string;
+  count: number;
+  badges?: ReactNode;
+  children: (limit: number) => ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  return <section aria-label={title}>
+    <div className="paddler-details-heading">
+      <h3>{title} {badges}</h3>
+      {count > PREVIEW_SIZE && <button type="button" className="orch-link"
+        aria-controls={id} aria-expanded={expanded} onClick={() => setExpanded((all) => !all)}>
+        {expanded ? 'Show less' : `Show ${count - PREVIEW_SIZE} more`}
+      </button>}
+    </div>
+    <div id={id}>{children(expanded ? count : PREVIEW_SIZE)}</div>
   </section>;
 }
 

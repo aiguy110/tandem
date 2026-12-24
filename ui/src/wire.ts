@@ -194,7 +194,7 @@ export type SessionEvent =
   | { kind: 'compaction_summary_chunk'; id: string; text: string }
   | { kind: 'plan'; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[]; phases?: { name: string; tasks: { content: string; status: 'pending' | 'in_progress' | 'completed' | 'abandoned' }[] }[] }
   | { kind: 'terminal_output'; termId: string; chunk: string; truncated: boolean }
-  | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: { optionId: string; name: string }[] }
+  | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: ApprovalOption[] }
   | { kind: 'permission_resolved'; reqId: string; resolution: string }
   // quiet: an inbox-driven turn that replied exactly NO_REPLY; it raises no
   // completed-turn notification or unread marker (docs/orchestration.md).
@@ -255,11 +255,19 @@ export type WireEvent =
   | { kind: 'shell_pty'; dataB64: string }
   | { kind: 'shell_exit'; message: string };
 
+export interface ApprovalOption {
+  optionId: string;
+  name: string;
+  kind?: string;
+  // Consecutive options sharing a group are alternatives of one choice.
+  group?: string;
+}
+
 export interface Approval {
   reqId: string;
   toolCallId: string;
   title: string;
-  options: { optionId: string; name: string }[];
+  options: ApprovalOption[];
 }
 
 export interface SystemNotificationAction {
@@ -348,7 +356,8 @@ export interface FederationHost {
   nodeId?: string;
   // What this Tandem may do on the host under that host's access policy.
   // Absent from daemons predating federation access control (full access).
-  access?: 'none' | 'view' | 'message' | 'operate' | 'admin';
+  // 'directory' shows a parent's agents to this host's agents, not to its UI.
+  access?: 'none' | 'directory' | 'view' | 'message' | 'operate' | 'admin';
   // Which end of the link to parentId opened the TCP connection: the child
   // (the usual --parent dial) or the parent (adoption). Absent when unknown.
   dialer?: 'child' | 'parent';
@@ -563,6 +572,9 @@ export interface SessionSearchHit {
   subagent?: string;
   // Found by meaning (semantic search) rather than by its words.
   semantic?: boolean;
+  // The entry contains the query verbatim, or a passage of it. Hosts older
+  // than the field never set it.
+  phrase?: 'exact' | 'passage';
 }
 // Progress of a host's semantic-search embedding backfill.
 export interface EmbeddingStatus {
@@ -962,20 +974,35 @@ export type DashboardCollectionRead = { paddler?: string } & (
   | { op: 'query'; collection: string; where?: Record<string, unknown>; orderBy?: string; limit?: number; cursor?: string }
 );
 
-export type DashboardRead = { slug: string } & (
+// hostId routes a dashboard request to the paddler's host (omitted locally);
+// that host checks the pin and applies its federation access policy.
+export type DashboardRead = { slug: string; hostId?: string } & (
   | { op: 'view' }
   | ({ artifactId: string; revision: string } & DashboardCollectionRead)
 );
+
+// A pinned dashboard's change to one of its own paddler's collection
+// documents, mirroring collection_put / collection_patch / collection_delete.
+export type DashboardCollectionWrite = { collection: string; ifRevision?: number } & (
+  | { op: 'put'; id?: string; data: Record<string, unknown> }
+  | { op: 'patch'; id: string; merge: Record<string, unknown> }
+  | { op: 'delete'; id: string }
+);
+
+export type DashboardWrite = { slug: string; hostId?: string; artifactId: string; revision: string } & DashboardCollectionWrite;
 
 // A user-confirmed request from a pinned dashboard to start a session of its
 // paddler. text is the prompt; name optionally names the session.
 export interface DashboardSpawn {
   slug: string;
+  hostId?: string;
   artifactId: string;
   revision: string;
   text: string;
   name?: string;
 }
+
+export type DashboardSpawnPhase = 'creating_session' | 'submitting_prompt' | 'prompt_queued';
 
 export interface PaddlerCommit {
   sha: string;
@@ -996,6 +1023,9 @@ export interface PaddlerInboxEntry {
   // A pending item waiting out a retry delay.
   retryAt?: string;
   finishedAt?: string;
+  // A failed item the user dismissed or a later run of its schedule
+  // superseded: no longer counted as a failure.
+  acknowledged?: boolean;
 }
 
 // A conversation thread a paddler session holds (paddler_details).
@@ -1007,9 +1037,17 @@ export interface PaddlerThread {
   lastActiveAt: string;
 }
 
+// A directory every session of the paddler may access outside its workspace.
+export interface PaddlerFileGrant {
+  path: string;
+  createdAt: string;
+}
+
 export interface PaddlerDetails {
   inbox: PaddlerInboxEntry[];
   threads: PaddlerThread[];
+  // Absent from hosts older than file grants.
+  fileGrants?: PaddlerFileGrant[];
 }
 
 export type TelegramAdminAction =
@@ -1151,7 +1189,7 @@ export interface WorkspaceEntry {
 
 // A latency observation the browser reports so it appears in the daemon log.
 export interface ClientDiag {
-  kind: 'slow_command' | 'slow_rtt' | 'link_recovered' | 'slow_action' | 'long_task' | 'document_scrolled' | 'viewport';
+  kind: 'slow_command' | 'slow_rtt' | 'link_recovered' | 'link_switched' | 'slow_action' | 'long_task' | 'document_scrolled' | 'viewport';
   command?: string;
   corrId?: string;
   latencyMs?: number;
@@ -1163,17 +1201,17 @@ export interface ClientDiag {
   detail?: string;
 }
 
-// A file attached to a quick_send, inline.
+// A file attached to a quick_send, uploaded first to POST /api/quick-send/uploads.
 export interface QuickSendAttachment {
   name: string;
   mimeType: string;
-  dataB64: string;
+  uploadId: string;
 }
 
 export type ClientMsg =
   | { t: 'ping'; corrId: string }
   | { t: 'client_diag'; diag: ClientDiag }
-  | { t: 'subscribe'; sessionId: string; channels?: Channel[]; sinceSeq?: number; corrId?: string; pagedReplay?: boolean; browserId?: string; surface?: BrowserSurface; transcriptTail?: number }
+  | { t: 'subscribe'; sessionId: string; channels?: Channel[]; sinceSeq?: number; corrId?: string; pagedReplay?: boolean; browserId?: string; surface?: BrowserSurface; transcriptTail?: number; stateSnapshot?: boolean }
   | { t: 'unsubscribe'; sessionId: string; channels?: Channel[]; corrId?: string }
   | { t: 'prompt'; requestId?: string; sessionId: string; text?: string; blocks?: PromptBlock[]; corrId?: string }
   | { t: 'steer'; requestId?: string; sessionId: string; text?: string; blocks?: PromptBlock[]; includeQueue?: boolean; corrId?: string }
@@ -1239,6 +1277,7 @@ export type ClientMsg =
   | { t: 'paddler_register'; home: string; hostId?: string; corrId?: string }
   | { t: 'paddler_action'; slug: string; action: PaddlerAction; hostId?: string; corrId?: string }
   | { t: 'paddler_rename'; slug: string; newSlug: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_reorder'; slug: string; targetSlug: string; after: boolean; hostId?: string; corrId?: string }
   | { t: 'paddler_files'; slug: string; hostId?: string; corrId?: string }
   | { t: 'paddler_update'; slug: string; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
   | { t: 'paddler_history'; slug: string; hostId?: string; corrId?: string }
@@ -1247,6 +1286,9 @@ export type ClientMsg =
   | { t: 'paddler_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
   | { t: 'paddler_promote'; sessionId: string; hostId?: string; corrId?: string }
   | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
+  // Without id, dismisses every failed inbox item of the paddler.
+  | { t: 'paddler_inbox_dismiss'; slug: string; inboxKind?: string; id?: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_file_grant_revoke'; slug: string; path: string; hostId?: string; corrId?: string }
   | { t: 'list_orchestration'; corrId?: string }
   | { t: 'quick_send'; id: string; slug: string; text: string; attachments?: QuickSendAttachment[]; hostId?: string; corrId?: string }
   | { t: 'quick_send_states'; ids: string[]; hostId?: string; corrId?: string }
@@ -1260,6 +1302,7 @@ export type ClientMsg =
   | { t: 'intent_cancel'; id: string; corrId?: string }
   | { t: 'list_collections'; slug: string; collection?: string; cursor?: string; corrId?: string }
   | ({ t: 'dashboard_read'; corrId: string } & DashboardRead)
+  | ({ t: 'dashboard_write'; corrId: string } & DashboardWrite)
   | ({ t: 'dashboard_spawn'; corrId: string } & DashboardSpawn)
   | { t: 'merge_back'; sessionId: string; mode: 'merge' | 'pr'; corrId?: string }
   | { t: 'browser_control'; sessionId: string; browserId?: string; action: 'grab' | 'release'; corrId?: string }
@@ -1282,7 +1325,7 @@ export type ClientMsg =
   // that message with blocks instead of keeping its turn.
   | { t: 'fork_session'; sessionId: string; seq?: number; edit?: boolean; blocks?: PromptBlock[]; corrId?: string }
   | { t: 'browser_input'; sessionId: string; browserId?: string; event: BrowserInputWire; corrId?: string }
-  | { t: 'browser_pages' | 'browser_select_page' | 'browser_new_page'; sessionId: string; browserId?: string; event?: { targetId: string }; corrId?: string }
+  | { t: 'browser_pages' | 'browser_select_page' | 'browser_new_page' | 'browser_close_page'; sessionId: string; browserId?: string; event?: { targetId: string }; corrId?: string }
   | { t: 'list_dirs'; hostId?: string; corrId?: string }
   | { t: 'list_workspace_entries'; sessionId: string; path: string; corrId?: string }
   // Quick send: entries under the repository a paddler's sessions start in.
@@ -1298,7 +1341,9 @@ export type ClientMsg =
   | { t: 'list_automation'; repositoryId?: string; hostId?: string; corrId?: string }
   | { t: 'set_automation_enabled'; id: string; enabled: boolean; hostId?: string; corrId?: string }
   | { t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job'; id: string; hostId?: string; corrId?: string }
-  | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number; hostId?: string; corrId?: string }
+  // textOnly skips the slower semantic search; searchId names the search for cancel_search.
+  | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number; textOnly?: boolean; searchId?: string; hostId?: string; corrId?: string }
+  | { t: 'cancel_search'; searchId: string; hostId?: string; corrId?: string }
   | { t: 'refresh_history'; agent: string; reindex?: boolean; corrId?: string }
   | { t: 'history_status'; agent?: string; corrId?: string }
   | { t: 'embedding_status'; hostId?: string; corrId?: string }
@@ -1369,7 +1414,7 @@ export type ServerMsg =
   | { t: 'agent_closed'; sessionId: string }
   // A remote host reconnected and dropped these subscriptions; subscribe again.
   | { t: 'resubscribe'; hostId: string; sessionIds: string[] }
-  | { t: 'agents'; corrId?: string; sessions: SessionSummary[]; agentId?: string }
+  | { t: 'agents'; corrId?: string; agents: SessionSummary[]; agentId?: string }
   | { t: 'agent_catalog'; corrId?: string; catalog: AgentCatalog; hostId?: string }
   | { t: 'hosts'; corrId?: string; hosts: FederationHost[] }
   | { t: 'host_metrics'; corrId?: string; hostId?: string; metrics: HostMetric[]; error?: string }
@@ -1404,17 +1449,20 @@ export type ServerMsg =
   | { t: 'quick_send_states'; corrId?: string; hostId?: string; states?: Record<string, string> }
   | { t: 'paddler_files'; corrId: string; hostId?: string; slug: string; paddlerMd: string; memoryMd: string }
   | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
-  | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[] }
+  | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[]; fileGrants?: PaddlerFileGrant[] }
   | ({ t: 'telegram_admin'; corrId: string; error?: string } & Partial<TelegramAdminResult>)
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
   | { t: 'dashboard_read_result'; corrId: string; result?: unknown; error?: string }
+  | { t: 'dashboard_write_result'; corrId: string; result?: unknown; error?: string }
+  | { t: 'dashboard_spawn_progress'; corrId: string; phase: DashboardSpawnPhase; elapsedMs: number; launch: 'cold' | 'warm' }
   | { t: 'dashboard_changed'; hostId?: string }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
   // A host's history index changed (sessions imported or purged); an open
   // Resume palette re-lists. A parent relays a child host's with its hostId.
   | { t: 'history_updated'; agent: string; hostId?: string }
   | { t: 'automation'; corrId?: string; jobs?: AutomationJob[]; runs?: AutomationRun[]; error?: string }
-  | { t: 'session_search'; corrId?: string; query?: string; results?: SessionSearchResult[]; error?: string }
+  // semanticPending: a textOnly search left out a semantic one.
+  | { t: 'session_search'; corrId?: string; query?: string; results?: SessionSearchResult[]; semanticPending?: boolean; error?: string }
   | { t: 'browser_frame'; sessionId: string; browserId?: string; surface?: BrowserSurface; dataB64: string; meta: { deviceWidth: number; deviceHeight: number; offsetTop: number; timestamp?: number } }
   | { t: 'browser_state'; sessionId: string; browserId?: string; active: boolean; controlOwner: 'agent' | 'user'; dialogs?: BrowserDialog[]; agentWaiting?: boolean; window?: BrowserWindowMode | ''; nativeAvailable?: boolean; displayAvailable?: boolean }
   // A relayed reply carries the parent-namespaced sessionId and the leaf hostId.

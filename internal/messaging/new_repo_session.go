@@ -68,11 +68,13 @@ func (s *Service) LinkSpawned(ctx context.Context, sess *session.Session, host, 
 		log.Info("new-repo-session link skipped: messaging paused")
 		return
 	}
-	s.linkMention(ctx, sess, s.addressOf(sess), dest, log)
+	if err := s.linkMention(ctx, sess, s.addressOf(sess), dest, log); err != nil {
+		log.Warn("new-repo-session could not be linked to the prompted agent", "error", err)
+	}
 	if paddler != "" && host != s.selfID() {
 		// A paddler's session speaks as its paddler: its replies come from
 		// the paddler's endpoint on that host, not from the session.
-		s.ensureLocalLink(Address{Host: host, Agent: PaddlerEndpointID(paddler), Name: paddler}, sess.ID, log)
+		s.ensureLocalLink(Address{Host: host, Agent: PaddlerEndpointID(paddler), Name: paddler}, sess.ID, SourceMention, log)
 	}
 	log.Info("new-repo-session linked to the prompted agent")
 }

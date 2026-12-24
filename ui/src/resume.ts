@@ -11,18 +11,30 @@ import { fuzzyScore } from './fuzzy';
 import type { SessionView } from './store';
 import type { ResumableSession, SessionSearchHit, SessionSearchResult } from './wire';
 
-// How well the query matched, best first. Compared before FIELD.
-export const QUALITY = { EXACT: 4, PREFIX: 3, WORD: 2, SUBSTRING: 1, FUZZY: 0, NONE: -1 } as const;
+// How well the query matched, best first. Compared before FIELD. PHRASE and
+// PASSAGE are transcripts containing the query, or a run of its words,
+// verbatim; SEMANTIC ones only have a similar meaning.
+export const QUALITY = { EXACT: 7, PREFIX: 6, WORD: 5, PHRASE: 4, PASSAGE: 3, SUBSTRING: 2, SEMANTIC: 1, FUZZY: 0, NONE: -1 } as const;
 
 // Which field matched, best first. Breaks ties between equal-quality matches,
 // so an exactly-named session still beats an exactly-named repo.
 export const FIELD = { NAME: 0, REPO: 1, TRANSCRIPT: 2, CONTEXT: 3 } as const;
 
-// A transcript hit is a token-prefix FTS match, so it is a real word match on
-// content rather than metadata. Ranking it as SUBSTRING puts it below a
-// deliberate name/repo match (exact, prefix, or word) and above an incidental
+// A transcript containing all the query's words is a real match on content
+// rather than metadata. Ranking it as SUBSTRING puts it below a deliberate
+// name/repo match (exact, prefix, or word) and above an incidental
 // subsequence — which is what "transcript hits last" means in practice.
-const TRANSCRIPT_QUALITY = QUALITY.SUBSTRING;
+function hitQuality(hit: SessionSearchHit): number {
+  if (hit.phrase === 'exact') return QUALITY.PHRASE;
+  if (hit.phrase === 'passage') return QUALITY.PASSAGE;
+  return hit.semantic ? QUALITY.SEMANTIC : QUALITY.SUBSTRING;
+}
+
+// The text inside a query that is one quoted string, which asks for verbatim
+// matches only. Mirrors QuotedQuery in internal/store/history.go.
+function quotedText(query: string): string | undefined {
+  return /^["“”]([^"“”]+)["“”]$/.exec(query)?.[1];
+}
 
 const WORD_BOUNDARY = /[\s/_\-.]/;
 
@@ -42,6 +54,10 @@ export interface ResumeGroup {
   // repo is the label shown on the group header.
   repoKey: string;
   repo: string;
+  // Holds only loose matches (a similar meaning, scattered letters). They are
+  // grouped apart from the repo's real matches so that one good match does not
+  // pull them above another repo's.
+  loose: boolean;
   entries: ResumeEntry[];
 }
 
@@ -134,11 +150,12 @@ function compareEntries(a: ResumeEntry, b: ResumeEntry): number {
 }
 
 // Picks the best-ranked candidate for one session across its searchable fields.
-function rankEntry(entry: ResumeEntry, query: string): boolean {
+function rankEntry(entry: ResumeEntry, query: string, verbatim: boolean): boolean {
   const candidates: { quality: number; field: number; score: number }[] = [];
   const consider = (field: number, target: string) => {
     const quality = matchQuality(query, target);
-    if (quality !== QUALITY.NONE) candidates.push({ quality, field, score: fuzzyScore(query, target) });
+    if (quality === QUALITY.NONE || (verbatim && quality === QUALITY.FUZZY)) return;
+    candidates.push({ quality, field, score: fuzzyScore(query, target) });
   };
   consider(FIELD.NAME, sessionName(entry.session));
   consider(FIELD.REPO, repoLabelOf(entry.session));
@@ -146,7 +163,7 @@ function rankEntry(entry: ResumeEntry, query: string): boolean {
   if (entry.hits.length > 0) {
     // The daemon already ranked the transcript results; entry.score holds that
     // ordering, so it is preserved as the within-tier tiebreak.
-    candidates.push({ quality: TRANSCRIPT_QUALITY, field: FIELD.TRANSCRIPT, score: entry.score });
+    candidates.push({ quality: Math.max(...entry.hits.map(hitQuality)), field: FIELD.TRANSCRIPT, score: entry.score });
   }
   if (candidates.length === 0) return false;
   candidates.sort((a, b) => (b.quality - a.quality) || (a.field - b.field) || (b.score - a.score));
@@ -163,7 +180,8 @@ export function buildResumeGroups(
   liveAgents: SessionView[],
   historyResults: SessionSearchResult[],
 ): ResumeGroup[] {
-  const trimmed = query.trim();
+  const quoted = quotedText(query.trim());
+  const trimmed = (quoted ?? query).trim();
   const byKey = new Map<string, ResumeEntry>();
   const add = (session: ResumableSession) => {
     const key = sessionKey(session);
@@ -199,10 +217,16 @@ export function buildResumeGroups(
     };
   }
 
-  for (const [index, result] of historyResults.entries()) {
+  // Each daemon's relevance order. Ranks are counted per host, so equally good
+  // matches interleave rather than all of one host's preceding the next's.
+  const rankByHost = new Map<string, number>();
+  for (const result of historyResults) {
+    const host = result.session.hostId ?? 'local';
+    const rank = rankByHost.get(host) ?? 0;
+    rankByHost.set(host, rank + 1);
     const entry = add(result.session);
     entry.hits = result.hits;
-    entry.score = -index; // the daemon's relevance order
+    entry.score = -rank;
   }
 
   const entries: ResumeEntry[] = [];
@@ -212,7 +236,7 @@ export function buildResumeGroups(
       entry.field = FIELD.NAME;
       entry.score = 0;
       entries.push(entry);
-    } else if (rankEntry(entry, trimmed)) {
+    } else if (rankEntry(entry, trimmed, quoted !== undefined)) {
       entries.push(entry);
     }
   }
@@ -220,10 +244,12 @@ export function buildResumeGroups(
 
   const groups = new Map<string, ResumeGroup>();
   for (const entry of entries) {
-    const key = repoKeyOf(entry.session);
+    const repoKey = repoKeyOf(entry.session);
+    const loose = entry.quality <= QUALITY.SEMANTIC;
+    const key = `${loose}\0${repoKey}`;
     let group = groups.get(key);
     if (!group) {
-      group = { repoKey: key, repo: repoLabelOf(entry.session), entries: [] };
+      group = { repoKey, repo: repoLabelOf(entry.session), loose, entries: [] };
       groups.set(key, group);
     }
     group.entries.push(entry);

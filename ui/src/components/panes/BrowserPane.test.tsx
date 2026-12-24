@@ -16,9 +16,9 @@ it('allows viewing tabs while the agent drives, but requires control to navigate
     pages: [{ targetId: 'first', title: 'First', url: 'https://example.test' }, { targetId: 'second', title: 'Second', url: 'about:blank' }],
     selectedTargetId: 'first', canGoBack: true, canGoForward: true,
   };
-  const browserPages = vi.fn(async (_sessionId: string, targetId?: string | { newPage: true }) => typeof targetId === 'object'
+  const browserPages = vi.fn(async (_sessionId: string, action?: Parameters<typeof initial.browserPages>[1]) => typeof action === 'object' && 'newPage' in action
     ? { ...pages, pages: [...pages.pages, { targetId: 'new', title: '', url: 'about:blank' }], selectedTargetId: 'new' }
-    : { ...pages, selectedTargetId: targetId ?? 'first' });
+    : { ...pages, selectedTargetId: typeof action === 'string' ? action : 'first' });
   const browserNavigate = vi.fn(async () => ({}));
   const session = { id: 'test', browserActive: true, browserOwner: 'agent', takeovers: [] } as unknown as SessionView;
   useStore.setState({ focusedId: 'test', sessions: { test: session }, browserPages, browserNavigate, setBrowserSub: vi.fn(), listSnapshots: vi.fn(async () => []) });
@@ -47,6 +47,29 @@ it('allows viewing tabs while the agent drives, but requires control to navigate
   expect(browserPages).toHaveBeenCalledWith('test', { newPage: true });
   expect(address.value).toBe('');
   expect(document.activeElement).toBe(address);
+});
+
+it('closes the requested tab without selecting it, only when the user has control', async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const first = { targetId: 'first', title: 'First', url: 'about:blank' };
+  const second = { targetId: 'second', title: 'Second', url: 'https://example.test' };
+  const pages = { pages: [first, second], selectedTargetId: first.targetId, canGoBack: false, canGoForward: false };
+  const browserPages = vi.fn(async (_sessionId: string, action?: Parameters<typeof initial.browserPages>[1]) =>
+    typeof action === 'object' && 'closePage' in action && action.closePage === second.targetId
+    ? { ...pages, pages: [first] } : pages);
+  const session = { id: 'test', browserActive: true, browserOwner: 'agent' } as unknown as SessionView;
+  useStore.setState({ focusedId: 'test', sessions: { test: session }, browserPages, setBrowserSub: vi.fn(), listSnapshots: vi.fn(async () => []) });
+  const view = render(<BrowserPane />);
+  const close = await view.findByRole('button', { name: 'Close tab: Second' }) as HTMLButtonElement;
+  expect(close.disabled).toBe(true);
+  fireEvent.click(close);
+  expect(view.getByRole('tab', { name: 'Second' })).toBeTruthy();
+
+  useStore.setState({ sessions: { test: { ...session, browserOwner: 'user' } } });
+  await waitFor(() => expect(close.disabled).toBe(false));
+  fireEvent.click(close);
+  await waitFor(() => expect(view.queryByRole('tab', { name: 'Second' })).toBeNull());
+  expect(view.getByRole('tab', { name: 'First', selected: true })).toBeTruthy();
 });
 
 it('shows a pending page dialog and answers it without taking control', async () => {

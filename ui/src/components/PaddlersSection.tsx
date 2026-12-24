@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type DragEvent } from 'react';
 import { hostSession, isLocalHost, paddlerColors, paddlerKey, useStore } from '../store';
 import type { AvailablePaddler, PaddlerAction, PaddlerView } from '../wire';
 import { readableHosts } from '../messaging';
@@ -6,6 +6,15 @@ import { openDashboard } from '../artifacts';
 import { quickSendKey, quickSendTargets } from '../quickSend';
 
 const COLLAPSED_KEY = 'tandem.paddlersCollapsed';
+// Drag data type for reordering paddler rows; other drop targets ignore it.
+const DRAG_TYPE = 'application/x-tandem-paddler';
+
+type PaddlerDrop = { slug: string; after: boolean };
+
+function dropSide(event: DragEvent<HTMLElement>): boolean {
+  const bounds = event.currentTarget.getBoundingClientRect();
+  return event.clientY > bounds.top + bounds.height / 2;
+}
 
 // Actions that change or discard state ask first.
 const CONFIRM: Partial<Record<PaddlerAction, { label: string; text: (paddler: PaddlerView) => string }>> = {
@@ -47,9 +56,13 @@ export function PaddlersSection({ hostId }: { hostId: string }) {
   const conn = useStore((s) => s.conn);
   const refresh = useStore((s) => s.refreshPaddlers);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
+  const reorderPaddler = useStore((s) => s.reorderPaddler);
+  const showToast = useStore((s) => s.showToast);
   const paddlersByHost = useStore((s) => s.paddlersByHost);
   const colors = useMemo(() => paddlerColors(paddlersByHost), [paddlersByHost]);
   const [collapsed, setCollapsed] = useState(() => readCollapsed(hostId));
+  const [dragged, setDragged] = useState<string | null>(null);
+  const [drop, setDrop] = useState<PaddlerDrop | null>(null);
   const remote = isLocalHost(hostId) ? undefined : hostId;
 
   // The local list arrives on connect and with each local broadcast; remote
@@ -62,6 +75,26 @@ export function PaddlersSection({ hostId }: { hostId: string }) {
   const available = list?.available ?? [];
   const proposals = list?.proposals ?? [];
   if (remote && !paddlers.length && !available.length && !proposals.length && !list?.error) return null;
+
+  // A drop beside the dragged row, or onto the side of a neighbor that
+  // already touches it, leaves the order as it is.
+  const effectiveDrop = (target: PaddlerDrop): PaddlerDrop | null => {
+    if (!dragged || target.slug === dragged) return null;
+    const from = paddlers.findIndex((paddler) => paddler.slug === dragged);
+    const to = paddlers.findIndex((paddler) => paddler.slug === target.slug);
+    if (from < 0 || to < 0 || (target.after ? to + 1 : to - 1) === from) return null;
+    return target;
+  };
+  const endDrag = () => { setDragged(null); setDrop(null); };
+  const dropOn = (target: PaddlerDrop) => {
+    const move = effectiveDrop(target);
+    const slug = dragged;
+    endDrag();
+    if (!move || !slug) return;
+    void reorderPaddler(slug, move.slug, move.after, hostId).then((result) => {
+      if (result.error) showToast(`Couldn't move paddler: ${result.error}`);
+    });
+  };
 
   const toggle = () => setCollapsed((prev) => {
     const next = !prev;
@@ -88,7 +121,21 @@ export function PaddlersSection({ hostId }: { hostId: string }) {
     </div>
     {!collapsed && <div className="paddlers-body">
       {paddlers.length === 0 && available.length === 0 && <div className="paddlers-empty">No standing paddlers.</div>}
-      {paddlers.map((paddler) => <PaddlerRow key={paddler.slug} hostId={hostId} paddler={paddler} color={colors.get(paddlerKey(hostId, paddler.slug))} />)}
+      {paddlers.map((paddler) => <PaddlerRow
+        key={paddler.slug}
+        hostId={hostId}
+        paddler={paddler}
+        color={colors.get(paddlerKey(hostId, paddler.slug))}
+        dragging={dragged === paddler.slug}
+        dropSide={drop?.slug === paddler.slug ? (drop.after ? 'after' : 'before') : undefined}
+        onDragStart={() => setDragged(paddler.slug)}
+        onDragOver={(after) => {
+          const next = effectiveDrop({ slug: paddler.slug, after });
+          if (next?.slug !== drop?.slug || next?.after !== drop?.after) setDrop(next);
+        }}
+        onDrop={(after) => dropOn({ slug: paddler.slug, after })}
+        onDragEnd={endDrag}
+      />)}
       {available.length > 0 && <div className="paddlers-available">
         <div className="paddlers-subhead">Available</div>
         {available.map((entry) => <AvailableRow key={entry.home} hostId={hostId} entry={entry} />)}
@@ -98,7 +145,19 @@ export function PaddlersSection({ hostId }: { hostId: string }) {
   </section>;
 }
 
-function PaddlerRow({ hostId, paddler, color }: { hostId: string; paddler: PaddlerView; color?: string }) {
+interface PaddlerRowProps {
+  hostId: string;
+  paddler: PaddlerView;
+  color?: string;
+  dragging: boolean;
+  dropSide?: 'before' | 'after';
+  onDragStart: () => void;
+  onDragOver: (after: boolean) => void;
+  onDrop: (after: boolean) => void;
+  onDragEnd: () => void;
+}
+
+function PaddlerRow({ hostId, paddler, color, dragging, dropSide: side, onDragStart, onDragOver, onDrop, onDragEnd }: PaddlerRowProps) {
   const act = useStore((s) => s.actOnPaddler);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const openOrchestration = useStore((s) => s.openOrchestration);
@@ -169,7 +228,27 @@ function PaddlerRow({ hostId, paddler, color }: { hostId: string; paddler: Paddl
     openPaddlerModal(modal, { hostId, slug: paddler.slug, ...(file ? { file } : {}) });
   };
 
-  return <div className={`paddler-row status-${paddler.status}`}>
+  return <div
+    className={`paddler-row status-${paddler.status}${dragging ? ' dragging' : ''}${side ? ` drop-${side}` : ''}`}
+    draggable={!menu && !confirm && dashboardRequest === null}
+    onDragStart={(event) => {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData(DRAG_TYPE, paddler.slug);
+      onDragStart();
+    }}
+    onDragOver={(event) => {
+      if (!event.dataTransfer.types.includes(DRAG_TYPE)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      onDragOver(dropSide(event));
+    }}
+    onDrop={(event) => {
+      if (!event.dataTransfer.types.includes(DRAG_TYPE)) return;
+      event.preventDefault();
+      onDrop(dropSide(event));
+    }}
+    onDragEnd={onDragEnd}
+  >
     <div className="paddler-line">
       <button
         type="button"
@@ -187,12 +266,12 @@ function PaddlerRow({ hostId, paddler, color }: { hostId: string; paddler: Paddl
         {!!paddler.inboxPending && <span className="paddler-badge" title="Inbox messages not yet processed">{paddler.inboxPending} queued</span>}
         {!!paddler.inboxFailed && <span className="paddler-badge paddler-over" title="Inbox messages that could not be processed">{paddler.inboxFailed} failed</span>}
       </button>
-      {!remote && paddler.dashboardArtifactId && <button
+      {paddler.dashboardArtifactId && <button
         type="button"
         className="paddlers-icon paddler-dashboard-btn"
         title={`Open ${paddler.name}'s dashboard`}
         aria-label={`Open ${paddler.name}'s dashboard`}
-        onClick={() => openDashboard(paddler.slug)}
+        onClick={() => openDashboard(paddler.slug, remote)}
       >
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <path d="M2 2h5v7H2zM9 2h5v4H9zM9 8h5v6H9zM2 11h5v3H2z" />
@@ -259,15 +338,15 @@ function PaddlerRow({ hostId, paddler, color }: { hostId: string; paddler: Paddl
       <button type="button" role="menuitem" onClick={() => openModal('paddler-files', 'memory')}>Edit memory</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-history')}>Memory history</button>
       {!remote && <button type="button" role="menuitem" onClick={() => openModal('paddler-collections')}>Collections…</button>}
-      {!remote && (paddler.dashboardArtifactId
-        ? <button type="button" role="menuitem" onClick={() => { setMenu(null); openDashboard(paddler.slug); }}>Dashboard</button>
+      {paddler.dashboardArtifactId
+        ? <button type="button" role="menuitem" onClick={() => { setMenu(null); openDashboard(paddler.slug, remote); }}>Dashboard</button>
         : <button
           type="button"
           role="menuitem"
           className="paddler-menu-muted"
           title={`${paddler.name} has not pinned a dashboard. Ask it to propose one.`}
           onClick={() => { setMenu(null); setError(''); setDashboardRequest(DASHBOARD_REQUEST); }}
-        >Dashboard (none pinned)…</button>)}
+        >Dashboard (none pinned)…</button>}
       {!remote && <button type="button" role="menuitem" onClick={() => { setMenu(null); openOrchestration({ tab: 'schedules', paddler: paddler.slug }); }}>Schedules, timers & intents…</button>}
       <button type="button" role="menuitem" className="danger" onClick={() => choose('reset_memory')}>Reset memory…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('archive')}>Archive…</button>

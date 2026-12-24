@@ -56,12 +56,17 @@ func (s *Service) QuickSend(slug, id, text string, files []QuickSendAttachment) 
 	p := quickSendPayload{Text: text}
 	staged := false
 	if len(files) > 0 {
-		if staged, err = s.stageQuickSend(id, files); err != nil {
+		// A resend after a lost ack finds its uploads already moved into the
+		// admitted item's staging, or removed once it settled.
+		if state, err := s.opts.Store.QuickSendState(id); err != nil {
+			return false, err
+		} else if state != "" {
+			slog.Info("quick send duplicate with attachments ignored", "event_id", id, "paddler", slug, "state", state)
+			return false, nil
+		}
+		if p.Attachments, staged, err = s.stageQuickSend(id, files); err != nil {
 			slog.Warn("quick-send attachments not staged", "event_id", id, "paddler", slug, "files", len(files), "error", err)
 			return false, err
-		}
-		for _, f := range files {
-			p.Attachments = append(p.Attachments, quickSendFile{Name: f.Name, MIMEType: f.MIMEType, Size: len(f.Data)})
 		}
 	}
 	payload, _ := json.Marshal(p)

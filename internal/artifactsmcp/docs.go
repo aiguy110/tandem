@@ -56,7 +56,9 @@ across sessions. Only its owning paddler can revise a paddler-owned artifact.
   the page cannot read Tandem's cookies, storage, or DOM, and same-origin
   APIs (localStorage, sessionStorage, IndexedDB, cookies) fail or are
   unavailable. Keep state in memory.
-- Forms, modals (alert/confirm), and links that open new tabs work. Links
+- Forms, modals (alert/confirm), and links that open new tabs work. In-page
+  #anchor links scroll, unless the document has its own <base href> or uses
+  protocol-relative (//host/...) URLs; write https:// instead. Other links
   without target="_blank" navigate the iframe itself; prefer target="_blank"
   for external links.
 - There is no access to the agent's filesystem: relative URLs (./style.css,
@@ -77,8 +79,9 @@ The view follows the newest revision; changing collection data does not
 require a new revision. Pass an empty artifactId to unpin.
 
 Dashboard code can read its owner's collections, including private ones, or
-another paddler's shared collections. Pin only trusted HTML and scripts; an
-external script loaded by the page can read and transmit that data. Do not put
+another paddler's shared collections, and can change its owner's own
+collections. Pin only trusted HTML and scripts; an external script loaded by
+the page can read, change and transmit that data. Do not put
 private records in the artifact itself. Only the pinned view has a bridge;
 the same HTML opened as a normal artifact or download must handle its absence.
 
@@ -94,7 +97,7 @@ The first port receives {tandem: "dashboard/v1", result} or
       try {
         return await new Promise((resolve, reject) => {
           const timer = op === "spawn" ? undefined :
-            setTimeout(() => reject(new Error("Dashboard read timed out")), 15000);
+            setTimeout(() => reject(new Error("Dashboard request timed out")), 15000);
           port1.onmessage = ({ data }) => {
             clearTimeout(timer);
             if (data.error) reject(new Error(data.error));
@@ -118,19 +121,54 @@ open. It receives {tandem: "dashboard/v1", type: "changed"}; fetch again using
 the reads above. Notifications carry no data and may combine several changes.
 Use textContent for untrusted collection values rather than innerHTML.
 
+To change the owning paddler's own collections (never another paddler's), use
+put (collection, data, optional id), patch (collection, id, merge) or delete
+(collection, id). Each takes an optional ifRevision and returns the same result
+as collection_put, collection_patch or collection_delete. data is the whole
+document, a JSON object of at most 64 KB; merge sets top-level fields and
+null removes one; ifRevision applies the write only if the document is at that
+revision (0: only if it does not exist yet). Writes need no confirmation, so
+they suit checkboxes and inline edits. Each write publishes collection_changed
+(triggers and standing intents can match it) and notifies watch, including the
+page that wrote. A write error means the change was not confirmed: show it and
+refetch rather than assume either outcome. Disable a control while its write
+is in flight; at most 8 reads and writes can be outstanding. For example:
+
+    checkbox.onchange = async () => {
+      checkbox.disabled = true;
+      try {
+        await dashboardRequest("patch", {
+          collection: "shopping", id: item.id,
+          merge: { status: checkbox.checked ? "got" : "need" },
+          ifRevision: item.revision,
+        });
+      } catch (e) {
+        showError(e.message);
+      } finally {
+        checkbox.disabled = false;
+        refresh();
+      }
+    };
+
+Older Tandem versions reply "Invalid dashboard read" to put, patch and delete.
+
 To start a new session of the owning paddler (with its charter, memory and
 collections), send op: "spawn" with prompt (a non-empty string, at most
-32 KiB of UTF-8) and optionally title (at most 200 characters; the first 80
-become the session name). Tandem shows the user a confirmation dialog where
-they can edit both, and replies only once they decide: result
-{sessionId, ref} (ref is the session's @session: reference) after Start, or
-error "cancelled". The user may take a while, so don't set a timer like you
-would for reads. Only one spawn may await
-confirmation at a time. Older Tandem versions reply with an error ("Invalid
-dashboard read"), so handle errors. Send it from a user action such as a
-"Start session" button:
+32 KiB of UTF-8) and optionally title (at most 200 characters; converted to
+a lowercase kebab-case name suggestion). Tandem owns the confirmation and
+progress; do not add another confirmation in the page. The user can edit the
+prompt and name. After the prompt is queued, the iframe gets the same
+{sessionId, ref} result (ref is the @session: reference). By default Tandem
+stays on the dashboard with a native Open session button. Set autoOpen: true
+to open chat immediately on success, with Back to dashboard.
 
-    const { sessionId, ref } = await dashboardRequest("spawn", { prompt, title });
+Don't time out or automatically resend a spawn, even on error or disconnect:
+Tandem may have created the session, and the user may still be editing or
+correcting a failed attempt. Cancel returns an error (usually "cancelled").
+Only one spawn can be outstanding at a time. Older Tandem versions can ignore
+autoOpen or reply "Invalid dashboard read". Send the request from a button:
+
+    const { sessionId, ref } = await dashboardRequest("spawn", { prompt, title, autoOpen: true });
 
 ## Making it look good
 

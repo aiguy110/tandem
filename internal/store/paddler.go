@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 )
 
 // Paddler persistence (docs/orchestration.md, "Sessions and paddlers").
@@ -21,7 +22,8 @@ CREATE TABLE IF NOT EXISTS paddlers (
         createdAt      INTEGER NOT NULL,
         updatedAt      INTEGER NOT NULL,
         lanes          INTEGER NOT NULL DEFAULT 1,
-        dashboard_artifact_id TEXT NOT NULL DEFAULT ''
+        dashboard_artifact_id TEXT NOT NULL DEFAULT '',
+        position       INTEGER NOT NULL DEFAULT 0
       );
 CREATE UNIQUE INDEX IF NOT EXISTS paddlers_primary ON paddlers(primarySession) WHERE primarySession != '';
 CREATE TABLE IF NOT EXISTS paddler_threads (
@@ -247,7 +249,9 @@ func upsertPaddler(tx *sql.Tx, i Paddler, now int64) error {
 	if i.Slug == "" || i.Home == "" || i.Status == "" {
 		return errors.New("invalid paddler")
 	}
-	_, err := tx.Exec(`INSERT INTO paddlers (`+paddlerColumns+`) VALUES (?, ?, ?, ?, ?, ?)
+	// A new registration goes to the end of the user's order; a returning one
+	// keeps its place.
+	_, err := tx.Exec(`INSERT INTO paddlers (`+paddlerColumns+`, position) VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM paddlers))
 ON CONFLICT(slug) DO UPDATE SET home=excluded.home, status=excluded.status, primarySession=excluded.primarySession, updatedAt=excluded.updatedAt`,
 		i.Slug, i.Home, i.Status, i.PrimarySession, now, now)
 	if err == nil && i.Status == "archived" {
@@ -281,9 +285,10 @@ func (s *Store) SetPaddlerDashboard(slug string, createdAt int64, artifactID str
 	return err
 }
 
-// Paddlers lists every stored paddler, archived ones included, by slug.
+// Paddlers lists every stored paddler, archived ones included, in the
+// user's order (ReorderPaddler); paddlers never reordered sort by slug.
 func (s *Store) Paddlers() ([]Paddler, error) {
-	rows, err := s.db.Query(`SELECT ` + paddlerSelectColumns + ` FROM paddlers ORDER BY slug`)
+	rows, err := s.db.Query(`SELECT ` + paddlerSelectColumns + ` FROM paddlers ORDER BY position, slug`)
 	if err != nil {
 		return nil, err
 	}
@@ -297,6 +302,60 @@ func (s *Store) Paddlers() ([]Paddler, error) {
 		out = append(out, i)
 	}
 	return out, rows.Err()
+}
+
+// ReorderPaddler moves the non-archived paddler slug next to target: after it
+// when after is set, else before it. Every non-archived paddler is renumbered
+// so the stored order is exactly the one shown.
+func (s *Store) ReorderPaddler(slug, target string, after bool) error {
+	if slug == target {
+		return errors.New("cannot move a paddler next to itself")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT slug FROM paddlers WHERE status != 'archived' ORDER BY position, slug`)
+	if err != nil {
+		return err
+	}
+	order := []string{}
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			rows.Close()
+			return err
+		}
+		if row != slug {
+			order = append(order, row)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	at := slices.Index(order, target)
+	if at < 0 {
+		return fmt.Errorf("paddler %q is not registered", target)
+	}
+	var moved int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM paddlers WHERE slug = ? AND status != 'archived'`, slug).Scan(&moved); err != nil {
+		return err
+	}
+	if moved == 0 {
+		return fmt.Errorf("paddler %q is not registered", slug)
+	}
+	if after {
+		at++
+	}
+	order = slices.Insert(order, at, slug)
+	for i, row := range order {
+		if _, err := tx.Exec(`UPDATE paddlers SET position = ? WHERE slug = ?`, i+1, row); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // PaddlerSlugForSession finds the registered non-archived paddler that
@@ -482,7 +541,15 @@ func (s *Store) DeletePaddler(slug string) error {
 	if err := deleteTelegramChats(tx, slug); err != nil {
 		return err
 	}
-	return commitPaddlerInboxDiscard(tx, slug, s.now().UnixMilli())
+	if _, err := tx.Exec(`DELETE FROM paddler_file_grants WHERE slug = ?`, slug); err != nil {
+		return err
+	}
+	now := s.now().UnixMilli()
+	// A paddler registered later under this slug starts with no failures.
+	if _, err := tx.Exec(`UPDATE orchestration_paddler_inbox SET acknowledgedAt = ? WHERE slug = ? AND state = 'failed' AND acknowledgedAt IS NULL`, now, slug); err != nil {
+		return err
+	}
+	return commitPaddlerInboxDiscard(tx, slug, now)
 }
 
 func commitPaddlerInboxDiscard(tx *sql.Tx, slug string, now int64) error {

@@ -2,6 +2,9 @@ package paddler
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 
 	"github.com/aiguy110/tandem/internal/orchestration"
 )
@@ -22,6 +25,9 @@ type InboxEntry struct {
 	Attempts int    `json:"attempts,omitempty"`
 	Lane     string `json:"lane"`
 	Summary  string `json:"summary"`
+	// Acknowledged marks a failed item the user dismissed or a later run of
+	// its schedule superseded; it no longer counts as a failure.
+	Acknowledged bool `json:"acknowledged,omitempty"`
 	// RFC3339. RetryAt is set for a pending item waiting out a retry delay.
 	CreatedAt  string `json:"createdAt"`
 	RetryAt    string `json:"retryAt,omitempty"`
@@ -38,11 +44,20 @@ type Thread struct {
 	LastActiveAt string `json:"lastActiveAt"`
 }
 
-// Details is what the list view leaves out: recent inbox items and threads.
+// FileGrant is a directory every session of the paddler may read and write
+// below, though it lies outside the session's workspace.
+type FileGrant struct {
+	Path      string `json:"path"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// Details is what the list view leaves out: recent inbox items, threads and
+// file grants.
 type Details struct {
-	Slug    string       `json:"slug"`
-	Inbox   []InboxEntry `json:"inbox"`
-	Threads []Thread     `json:"threads"`
+	Slug       string       `json:"slug"`
+	Inbox      []InboxEntry `json:"inbox"`
+	Threads    []Thread     `json:"threads"`
+	FileGrants []FileGrant  `json:"fileGrants"`
 }
 
 func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
@@ -57,12 +72,20 @@ func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
 	if err != nil {
 		return Details{}, err
 	}
-	d := Details{Slug: slug, Inbox: make([]InboxEntry, 0, len(items)), Threads: make([]Thread, 0, len(threads))}
+	grants, err := s.opts.Store.PaddlerFileGrants(slug)
+	if err != nil {
+		return Details{}, err
+	}
+	d := Details{Slug: slug, Inbox: make([]InboxEntry, 0, len(items)), Threads: make([]Thread, 0, len(threads)), FileGrants: make([]FileGrant, 0, len(grants))}
+	for _, g := range grants {
+		d.FileGrants = append(d.FileGrants, FileGrant{Path: g.Path, CreatedAt: formatTime(g.CreatedAt)})
+	}
 	for _, item := range items {
 		e := InboxEntry{
 			ID: item.ID, Kind: item.Kind, State: item.State, Claimed: item.Claimed, Attempts: item.Attempts, Lane: item.Lane,
-			Summary:   orchestration.InboxItemSummary(slug, item.Kind, item.Payload),
-			CreatedAt: formatTime(item.CreatedAt),
+			Acknowledged: item.AcknowledgedAt > 0,
+			Summary:      orchestration.InboxItemSummary(slug, item.Kind, item.Payload),
+			CreatedAt:    formatTime(item.CreatedAt),
 		}
 		if item.State == "pending" && !item.Claimed && item.ReadyAt > item.CreatedAt {
 			e.RetryAt = formatTime(item.ReadyAt)
@@ -79,4 +102,42 @@ func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
 		})
 	}
 	return d, ctx.Err()
+}
+
+// RevokeFileGrant removes the paddler's grant for dir. It takes effect on the
+// next access of every session; session-only grants are not affected.
+func (s *Service) RevokeFileGrant(ctx context.Context, slug, dir string) error {
+	if _, err := s.lookup(slug); err != nil {
+		return err
+	}
+	found, err := s.opts.Store.RevokePaddlerFileGrant(slug, dir, "user")
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("paddler %s has no file grant for %s", slug, dir)
+	}
+	slog.Info("paddler file grant revoked", "paddler", slug, "grant", dir)
+	return ctx.Err()
+}
+
+// DismissInbox acknowledges a paddler's failed inbox items so they stop
+// counting as failures: the item (kind, id) names, or all of them when id is
+// empty. Dismissed items stay listed in the details until pruned.
+func (s *Service) DismissInbox(ctx context.Context, slug, kind, id string) error {
+	if _, err := s.lookup(slug); err != nil {
+		return err
+	}
+	if id != "" && kind == "" {
+		return errors.New("dismissing one inbox item needs its kind")
+	}
+	n, err := s.opts.Store.AcknowledgePaddlerInboxFailures(ctx, slug, kind, id)
+	if err != nil {
+		return err
+	}
+	slog.Info("paddler inbox failures dismissed", "paddler", slug, "kind", kind, "event_id", id, "acknowledged", n)
+	if n > 0 {
+		s.changed()
+	}
+	return nil
 }

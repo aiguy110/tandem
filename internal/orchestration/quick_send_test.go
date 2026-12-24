@@ -137,8 +137,8 @@ func TestQuickSendAttachmentsBecomeImagesAndWorkspaceFiles(t *testing.T) {
 	h.svc.Watch(sess)
 	adapter.setReply("ok")
 	files := []QuickSendAttachment{
-		{Name: "scan.png", MIMEType: "image/png", Data: []byte("png-bytes")},
-		{Name: "notes.txt", MIMEType: "text/plain", Data: []byte("notes")},
+		{Name: "scan.png", MIMEType: "image/png", UploadID: h.upload(t, "png-bytes")},
+		{Name: "notes.txt", MIMEType: "text/plain", UploadID: h.upload(t, "notes")},
 	}
 	if _, err := h.svc.QuickSend("visa", "qs-1", "", files); err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestQuickSendAttachmentsBecomeImagesAndWorkspaceFiles(t *testing.T) {
 	if string(h.uploads["primary/notes.txt"]) != "notes" || len(h.uploads) != 1 {
 		t.Fatalf("uploads = %v", h.uploads)
 	}
-	if text := adapter.promptTexts()[0]; !strings.Contains(text, "uploaded these files into your workspace: primary/notes.txt") {
+	if text := adapter.promptTexts()[0]; !strings.Contains(text, "saved these uploaded files: primary/notes.txt") {
 		t.Fatalf("prompt = %q", text)
 	}
 	if _, err := os.Stat(filepath.Join(h.stagingDir, "qs-1")); !errors.Is(err, os.ErrNotExist) {
@@ -175,7 +175,7 @@ func TestQuickSendImagesAreFilesForSessionsWithoutImageSupport(t *testing.T) {
 	sess, adapter := h.session("primary", "visa")
 	h.svc.Watch(sess)
 	adapter.setReply("ok")
-	if _, err := h.svc.QuickSend("visa", "qs-1", "look", []QuickSendAttachment{{Name: "scan.png", MIMEType: "image/png", Data: []byte("png")}}); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-1", "look", []QuickSendAttachment{{Name: "scan.png", MIMEType: "image/png", UploadID: h.upload(t, "png")}}); err != nil {
 		t.Fatal(err)
 	}
 	claim := h.claim(store.QuickSendKind)
@@ -191,10 +191,55 @@ func TestQuickSendImagesAreFilesForSessionsWithoutImageSupport(t *testing.T) {
 	}
 }
 
+// upload stores data as a quick-send upload and returns its id.
+func (h *harness) upload(t *testing.T, data string) string {
+	t.Helper()
+	id := NewQuickSendUploadID()
+	if _, err := h.svc.WriteQuickSendUpload(id, 0, strings.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestQuickSendUploadsAppendInOrder(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	id := NewQuickSendUploadID()
+	if size, err := h.svc.WriteQuickSendUpload(id, 0, strings.NewReader("abc")); err != nil || size != 3 {
+		t.Fatalf("first chunk: %d %v", size, err)
+	}
+	// A chunk that would leave a gap or overlap drops the upload.
+	if _, err := h.svc.WriteQuickSendUpload(id, 5, strings.NewReader("x")); err == nil {
+		t.Fatal("gap accepted")
+	}
+	if _, err := h.svc.WriteQuickSendUpload(id, 3, strings.NewReader("def")); err == nil {
+		t.Fatal("chunk after a dropped upload accepted")
+	}
+	id = NewQuickSendUploadID()
+	for offset, chunk := range []string{"abc", "def"} {
+		if size, err := h.svc.WriteQuickSendUpload(id, int64(offset*3), strings.NewReader(chunk)); err != nil || size != int64(offset*3+3) {
+			t.Fatalf("chunk %d: %d %v", offset, size, err)
+		}
+	}
+	if _, err := h.svc.WriteQuickSendUpload(id, 0, strings.NewReader("again")); err == nil {
+		t.Fatal("upload id reused")
+	}
+	if _, err := h.svc.QuickSend("visa", "qs-1", "", []QuickSendAttachment{{Name: "a.txt", UploadID: id}}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(h.stagingDir, "qs-1", "0")); err != nil || string(data) != "abcdef" {
+		t.Fatalf("staged = %q %v", data, err)
+	}
+	// The upload was consumed; a different send cannot claim it again.
+	if _, err := h.svc.QuickSend("visa", "qs-2", "", []QuickSendAttachment{{Name: "a.txt", UploadID: id}}); err == nil || !strings.Contains(err.Error(), "not uploaded") {
+		t.Fatalf("reused upload: %v", err)
+	}
+}
+
 func TestQuickSendStagingSweptOnStart(t *testing.T) {
 	h := newHarness(t)
 	h.paddler("visa", "active")
-	if _, err := h.svc.QuickSend("visa", "qs-live", "", []QuickSendAttachment{{Name: "a.txt", Data: []byte("a")}}); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-live", "", []QuickSendAttachment{{Name: "a.txt", UploadID: h.upload(t, "a")}}); err != nil {
 		t.Fatal(err)
 	}
 	// Staging whose item is unknown and old, as after a crash before admission.

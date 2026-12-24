@@ -2277,4 +2277,60 @@ describe('TranscriptPane message forking', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/agents/session-2/assets', expect.objectContaining({ method: 'POST' }));
     await waitFor(() => expect(view.queryByRole('menu')).toBeNull());
   });
+
+  it('queues the message for a federated paddler, uploading its images to that host', async () => {
+    const source = forkable(true);
+    source.events = [
+      { seq: 1, event: { kind: 'user_message', blocks: [
+        { type: 'text', text: '## Tandem session\n\nguidance\n\n## User task\n\nlook at this' },
+        { type: 'image', assetId: 'a1', mimeType: 'image/png', name: 'shot.png' },
+        { type: 'quote', refSeq: 0, role: 'assistant', quote: 'old', comment: 'why?' },
+      ] } },
+    ];
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(new Blob(['png'], { type: 'image/png' })))));
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:shot', revokeObjectURL: () => {} }));
+    const uploads: string[] = [];
+    vi.stubGlobal('XMLHttpRequest', class {
+      status = 0;
+      responseText = '';
+      upload = {};
+      onload?: () => void;
+      url = '';
+      open(_method: string, url: string) { this.url = url; }
+      setRequestHeader() {}
+      send() {
+        uploads.push(this.url);
+        this.status = 201;
+        this.responseText = JSON.stringify({ uploadId: 'up-1' });
+        this.onload?.();
+      }
+    });
+    const quickSend = vi.fn().mockResolvedValue({ state: 'pending' });
+    const paddler = (slug: string, name: string, status: PaddlerView['status'] = 'active') => ({ slug, name, status }) as PaddlerView;
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': source }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
+      hosts: [{ id: 'local', local: true }, { id: 'builder', name: 'Builder', status: 'connected' }] as StoreState['hosts'],
+      paddlersByHost: {
+        local: { paddlers: [paddler('visa', 'Visa', 'paused')], available: [], proposals: [] },
+        builder: { paddlers: [paddler('deploy', 'Deploy')], available: [], proposals: [] },
+      } as unknown as StoreState['paddlersByHost'],
+      refreshPaddlers: vi.fn(),
+      quickSend,
+    }, true);
+    const view = render(<TranscriptPane />);
+
+    fireEvent.contextMenu(view.container.querySelector('.ev.user')!);
+    fireEvent.click(view.getByRole('menuitem', { name: 'Send to paddler…' }));
+    expect(view.getByRole('menuitem', { name: /Visa \(paused\)/ })).toBeTruthy();
+    fireEvent.click(view.getByRole('menuitem', { name: /Deploy/ }));
+
+    await waitFor(() => expect(quickSend).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: 'builder', slug: 'deploy' }),
+      'look at this\n\n> [assistant] "old"\n  why?',
+      [{ name: 'shot.png', mimeType: 'image/png', uploadId: 'up-1' }],
+    ));
+    expect(uploads).toEqual(['/api/quick-send/uploads?hostId=builder']);
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull());
+  });
 });

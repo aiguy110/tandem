@@ -1,4 +1,6 @@
-// Package uploads writes browser-selected files into an agent's workspace.
+// Package uploads stores browser-selected files for an agent: in a per-session
+// scratch directory outside its repository by default, or in a
+// repository-relative directory the workspace opts into.
 package uploads
 
 import (
@@ -6,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -20,15 +23,31 @@ type settings struct {
 	} `json:"uploads"`
 }
 
-// Save writes data beneath the agent workspace. The upload directory defaults
-// to the repository root and can be changed with
-// {"uploads":{"directory":"relative/path"}} in .tandem/settings.json.
-func Save(workspace, name string, data []byte) (string, error) {
-	dir, _, err := directory(workspace)
+// SessionDir is the scratch directory under root holding one session's
+// uploads. It lives outside the session's repository so uploads never make
+// the worktree dirty, and is removed when the session closes.
+func SessionDir(root, sessionID string) string {
+	if root == "" || sessionID == "" {
+		return ""
+	}
+	return filepath.Join(root, safeName(sessionID))
+}
+
+// Save stores data for the agent working in workspace and returns the path to
+// tell it. By default the file goes to scratch (see SessionDir) and the path
+// is absolute. A workspace that sets
+// {"uploads":{"directory":"relative/path"}} in .tandem/settings.json keeps
+// uploads in that repository-relative directory instead, and the path is
+// workspace-relative.
+func Save(workspace, scratch, name string, data []byte) (string, error) {
+	dir, configured, err := directory(workspace)
 	if err != nil {
 		return "", err
 	}
 	name = safeName(name)
+	if !configured {
+		return saveScratch(scratch, name, data)
+	}
 	fsys, err := workspacefs.Open(workspace)
 	if err != nil {
 		return "", err
@@ -44,6 +63,42 @@ func Save(workspace, name string, data []byte) (string, error) {
 			return "", fmt.Errorf("write uploaded file: %w", err)
 		}
 		return filepath.ToSlash(rel), nil
+	}
+	return "", errors.New("could not find an unused upload filename")
+}
+
+// saveScratch writes data below scratch without replacing an existing file,
+// contained by an os.Root so a planted symlink cannot redirect the write.
+func saveScratch(scratch, name string, data []byte) (string, error) {
+	if scratch == "" {
+		return "", errors.New("upload scratch directory is not configured")
+	}
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		return "", fmt.Errorf("create upload directory: %w", err)
+	}
+	root, err := os.OpenRoot(scratch)
+	if err != nil {
+		return "", fmt.Errorf("open upload directory: %w", err)
+	}
+	defer root.Close()
+	for n := range 10_000 {
+		candidate := uniqueName(name, n)
+		f, err := root.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("write uploaded file: %w", err)
+		}
+		_, err = f.Write(data)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			_ = root.Remove(candidate)
+			return "", fmt.Errorf("write uploaded file: %w", err)
+		}
+		return filepath.Join(scratch, candidate), nil
 	}
 	return "", errors.New("could not find an unused upload filename")
 }

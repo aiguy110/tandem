@@ -88,6 +88,24 @@ func (n *fedNode) Execute(ctx context.Context, payload json.RawMessage) (json.Ra
 			return nil, err
 		}
 		return json.Marshal(map[string]any{"t": "agent_message_pull_ack_result", "applied": applied})
+	case "list_agent_links":
+		var id string
+		_ = json.Unmarshal(cmd["sessionId"], &id)
+		view, err := n.svc.Links(id)
+		if err != nil {
+			return json.Marshal(map[string]any{"t": "ack", "error": err.Error()})
+		}
+		return json.Marshal(map[string]any{"t": "agent_links", "endpoint": view.Endpoint, "links": view.Links})
+	case "set_agent_link":
+		var id string
+		var link LinkInput
+		_ = json.Unmarshal(cmd["sessionId"], &id)
+		_ = json.Unmarshal(cmd["link"], &link)
+		link.Origin = origin
+		if err := n.svc.SetLink(id, link); err != nil {
+			return json.Marshal(map[string]any{"t": "ack", "error": err.Error()})
+		}
+		return json.RawMessage(`{"t":"ack"}`), nil
 	case "agent_directory":
 		var requester *Address
 		_ = json.Unmarshal(cmd["requester"], &requester)

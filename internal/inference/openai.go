@@ -25,8 +25,9 @@ const maxEmbeddingResponseBytes = 64 << 20
 // tried again.
 const downBackoff = 30 * time.Second
 
-// embedder calls one OpenAI-compatible /v1/embeddings endpoint.
-type embedder struct {
+// upstream calls one OpenAI-compatible endpoint: a /v1/embeddings route for an
+// embedding model, a /v1/chat/completions route for a chat model.
+type upstream struct {
 	model         string // fleet-wide model ID
 	tag           string // names the provider in vectors' provenance
 	endpoint      string
@@ -39,32 +40,37 @@ type embedder struct {
 	downUntil time.Time
 }
 
-func newEmbedder(p config.EmbeddingProvider) *embedder {
+func newUpstream(p config.ModelProvider, kind string) *upstream {
 	tag := p.Endpoint
 	if u, err := url.Parse(p.Endpoint); err == nil {
 		tag = u.Host
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
-	return &embedder{
+	// A chat completion may stream for many minutes; the caller's context
+	// bounds it instead.
+	client := &http.Client{}
+	if kind == KindEmbedding {
+		client.Timeout = 2 * time.Minute
+	}
+	return &upstream{
 		model: p.Model, tag: "endpoint:" + tag, endpoint: p.Endpoint, endpointModel: p.EndpointModel,
 		apiKey: p.APIKey, shareWith: p.ShareWith, do: client.Do,
 	}
 }
 
-func (e *embedder) up() bool {
+func (e *upstream) up() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return time.Now().After(e.downUntil)
 }
 
-func (e *embedder) markDown() {
+func (e *upstream) markDown() {
 	e.mu.Lock()
 	e.downUntil = time.Now().Add(downBackoff)
 	e.mu.Unlock()
-	slog.Warn("embedding provider skipped after failure", "model", e.model, "provider", e.tag, "for", downBackoff)
+	slog.Warn("inference provider skipped after failure", "model", e.model, "provider", e.tag, "for", downBackoff)
 }
 
-func (e *embedder) embed(ctx context.Context, texts []string) ([][]float32, error) {
+func (e *upstream) embed(ctx context.Context, texts []string) ([][]float32, error) {
 	model := e.endpointModel
 	if model == "" {
 		model = e.model

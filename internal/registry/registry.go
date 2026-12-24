@@ -65,7 +65,18 @@ func (r *Registry) Save(id, name string, data []byte) (string, error) {
 	if !found || cwd == "" {
 		return "", errors.New("no such live agent")
 	}
-	return uploads.Save(cwd, name, data)
+	return uploads.Save(cwd, uploads.SessionDir(r.config.UploadsDir, id), name, data)
+}
+
+// removeUploads deletes a closed session's upload scratch directory.
+func (r *Registry) removeUploads(id string) {
+	dir := uploads.SessionDir(r.config.UploadsDir, id)
+	if dir == "" {
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		slog.Warn("remove closed session's uploads failed", "session", id, "dir", dir, "error", err)
+	}
 }
 
 // HasConfiguredDirectory reports whether an agent's workspace opted into
@@ -101,8 +112,14 @@ type Registry struct {
 	// ranks is the daemon-owned sessions-rail order of live sessions (lower
 	// first). Every browser, and every federation parent viewing this host,
 	// renders Summaries in this order.
-	ranks             map[string]int64
-	external          *externalCache
+	ranks    map[string]int64
+	external *externalCache
+	// externalProbe serializes agent probing, so concurrent catalog requests
+	// share one probe's result instead of each launching every agent.
+	externalProbe sync.Mutex
+	// catalog is the last built resume catalog, indexed for SearchSessions.
+	catalog           *catalogIndex
+	catalogRefreshing atomic.Bool
 	onSession         func(*session.Session)
 	onAudioPreference func(*session.Session, bool)
 	onAudioFocus      func(*session.Session, string, bool)
@@ -157,6 +174,19 @@ type restoringAgent struct {
 	spec agentadapter.Spec
 	done chan struct{}
 }
+
+// catalogIndex is a resume catalog keyed for looking up search hits.
+type catalogIndex struct {
+	at        time.Time
+	byKey     map[string]ResumableSession // catalogKey(agent, external ID)
+	byAgentID map[string]ResumableSession // Tandem session ID
+}
+
+// catalogRefreshAge is how old the catalog may get before a search has it
+// rebuilt in the background.
+const catalogRefreshAge = time.Minute
+
+func catalogKey(agent, id string) string { return agent + "\x00" + id }
 
 type externalCache struct {
 	at       time.Time
@@ -391,6 +421,25 @@ type SessionSearchHit struct {
 	Subagent string `json:"subagent,omitempty"`
 	// Semantic marks a hit found by meaning; its excerpt has no highlights.
 	Semantic bool `json:"semantic,omitempty"`
+	// Phrase is "exact" when the entry contains the whole query verbatim and
+	// "passage" when it contains a run of its words.
+	Phrase store.PhraseMatch `json:"phrase,omitempty"`
+}
+
+// SessionSearchQuery is one search_sessions request.
+type SessionSearchQuery struct {
+	Query             string
+	Limit             int
+	MaxHitsPerSession int
+	// TextOnly skips the semantic search, which waits on an embedder.
+	TextOnly bool
+}
+
+type SessionSearchResponse struct {
+	Results []SessionSearchResult
+	// SemanticPending reports that a TextOnly search left out a semantic one;
+	// repeating it without TextOnly may find more.
+	SemanticPending bool
 }
 
 type SessionSearchResult struct {
@@ -1102,7 +1151,7 @@ func (r *Registry) Rename(sessionID, name string) error {
 	if st := r.titles.sessions[sessionID]; st != nil {
 		st.source, st.suggestion = store.NameUser, ""
 	}
-	slog.Info("agent renamed", "session_id", sessionID, "name", name)
+	slog.Info("agent renamed", "session_id", sessionID)
 	return nil
 }
 
@@ -1267,7 +1316,9 @@ func (r *Registry) spawn(ctx context.Context, spec agentadapter.Spec, nameSource
 	}
 	s, err := r.start(ctx, rec, spec, "")
 	if err != nil {
-		_ = r.store.DeleteSession(id)
+		if deleteErr := r.store.DeleteSession(id); deleteErr != nil {
+			err = errors.Join(err, ErrSpawnRollback, deleteErr)
+		}
 		r.rollback(ctx, spec.Workspace, provisioned)
 		r.releaseKnown(id)
 		return nil, err
@@ -2006,6 +2057,13 @@ func hasUserMessage(db *store.Store, sessionID string) (bool, error) {
 // importer-owned history. Paddler is (agent definition, opaque session ID).
 // Live Tandem > closed Tandem > ACP > history.
 func (r *Registry) ResumeCatalog(ctx context.Context) (ResumeCatalog, error) {
+	return r.buildCatalog(ctx, true)
+}
+
+// buildCatalog assembles the resume catalog and keeps it for later searches.
+// Without probe, sessions only an ACP agent can list come from its last probe.
+func (r *Registry) buildCatalog(ctx context.Context, probe bool) (ResumeCatalog, error) {
+	builtAt := time.Now()
 	rows, err := r.store.AllSessions()
 	if err != nil {
 		return ResumeCatalog{}, err
@@ -2019,7 +2077,6 @@ func (r *Registry) ResumeCatalog(ctx context.Context) (ResumeCatalog, error) {
 		rank    int
 	}
 	byKey := map[string]ranked{}
-	key := func(agent, id string) string { return agent + "\x00" + id }
 	// Repo attribution stats the filesystem, and a catalog routinely holds many
 	// sessions per repository, so resolve each directory at most once.
 	resolved := map[string]workspace.RepoOrigin{}
@@ -2032,7 +2089,7 @@ func (r *Registry) ResumeCatalog(ctx context.Context) (ResumeCatalog, error) {
 		return origin
 	}
 	merge := func(entry ResumableSession, rank int) {
-		k := key(entry.Agent, entry.ExternalSessionID)
+		k := catalogKey(entry.Agent, entry.ExternalSessionID)
 		if prior, ok := byKey[k]; ok {
 			if rank <= prior.rank {
 				enrichResumable(&prior.session, entry)
@@ -2093,7 +2150,7 @@ func (r *Registry) ResumeCatalog(ctx context.Context) (ResumeCatalog, error) {
 		}
 		merge(entry, rank)
 	}
-	external, adapters := r.externalSessions(ctx)
+	external, adapters := r.externalSessions(ctx, probe)
 	for _, entry := range external {
 		attributeRepo(&entry, repoOf)
 		merge(entry, 3)
@@ -2114,7 +2171,61 @@ func (r *Registry) ResumeCatalog(ctx context.Context) (ResumeCatalog, error) {
 		sessions = append(sessions, item.session)
 	}
 	sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].UpdatedAt > sessions[j].UpdatedAt })
+	index := &catalogIndex{at: builtAt, byKey: make(map[string]ResumableSession, len(sessions)), byAgentID: make(map[string]ResumableSession, len(sessions))}
+	for _, item := range sessions {
+		index.byKey[catalogKey(item.Agent, item.ExternalSessionID)] = item
+		if item.SessionID != "" {
+			index.byAgentID[item.SessionID] = item
+		}
+	}
+	r.mu.Lock()
+	if r.catalog == nil || r.catalog.at.Before(builtAt) {
+		r.catalog = index
+	}
+	r.mu.Unlock()
 	return ResumeCatalog{Sessions: sessions, Adapters: adapters}, nil
+}
+
+// catalogForHits returns the last built catalog, refreshing an old one in the
+// background: a search must not wait for agents to be launched and probed. It
+// is rebuilt first, without probing, only when a hit's session is missing
+// from it and was indexed since.
+func (r *Registry) catalogForHits(ctx context.Context, hits []store.HistorySearchHit) (*catalogIndex, error) {
+	current := func() *catalogIndex {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		return r.catalog
+	}
+	index := current()
+	stale := index == nil
+	for i := 0; !stale && i < len(hits); i++ {
+		session := hits[i].Session
+		if session.IndexedAt < index.at.UnixMilli() {
+			continue
+		}
+		found := true
+		if session.SessionID != "" {
+			_, found = index.byAgentID[r.subagentRoot(session.SessionID)]
+		} else if session.ParentExternalID == "" {
+			_, found = index.byKey[catalogKey(session.Agent, session.ExternalID)]
+		}
+		stale = !found
+	}
+	if stale {
+		if _, err := r.buildCatalog(ctx, false); err != nil {
+			return nil, err
+		}
+		return current(), nil
+	}
+	if time.Since(index.at) > catalogRefreshAge && r.catalogRefreshing.CompareAndSwap(false, true) {
+		go func() {
+			defer r.catalogRefreshing.Store(false)
+			if _, err := r.ResumeCatalog(context.Background()); err != nil {
+				slog.Warn("refresh resume catalog failed", "error", err)
+			}
+		}()
+	}
+	return index, nil
 }
 
 // tandemRepoPath is the repository a Tandem session row worked in, as
@@ -2167,8 +2278,23 @@ func isTrackedPath(session ResumableSession, roots []string, tandemRepos map[str
 
 // SearchSessions groups normalized FTS entry hits by their preferred resumable
 // catalog session. SearchHistory sanitizes ordinary user input into literal
-// token-prefix MATCH terms; callers never supply SQLite FTS syntax.
-func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxHitsPerSession int) ([]SessionSearchResult, error) {
+// MATCH terms; callers never supply SQLite FTS syntax. Canceling ctx abandons
+// the search.
+func (r *Registry) SearchSessions(ctx context.Context, q SessionSearchQuery) (response SessionSearchResponse, err error) {
+	start := time.Now()
+	var textDone, semanticDone time.Time
+	defer func() {
+		// Stage timings only: the query itself is user content.
+		args := []any{"query_bytes", len(q.Query), "text_only", q.TextOnly, "results", len(response.Results), "elapsed_ms", time.Since(start).Milliseconds()}
+		if !semanticDone.IsZero() {
+			args = append(args, "text_ms", textDone.Sub(start).Milliseconds(), "semantic_ms", semanticDone.Sub(textDone).Milliseconds(), "catalog_ms", time.Since(semanticDone).Milliseconds())
+		}
+		if err != nil {
+			args = append(args, "error", err)
+		}
+		slog.Info("session search finished", args...)
+	}()
+	limit, maxHitsPerSession := q.Limit, q.MaxHitsPerSession
 	if limit <= 0 {
 		limit = 30
 	} else if limit > 50 {
@@ -2180,45 +2306,43 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 		maxHitsPerSession = 5
 	}
 	rawLimit := min(limit*maxHitsPerSession*2, 100)
-	raw, err := r.store.SearchHistory(query, rawLimit)
+	raw, err := r.store.SearchHistory(ctx, q.Query, rawLimit)
 	if err != nil {
-		return nil, err
+		return response, err
 	}
+	textDone = time.Now()
 	r.messagingMu.RLock()
 	semantic := r.semantic
 	r.messagingMu.RUnlock()
-	if semantic != nil {
-		similar, err := semantic.Search(ctx, query, rawLimit)
-		if err != nil {
+	if _, quoted := store.QuotedQuery(q.Query); semantic != nil && !quoted {
+		if q.TextOnly {
+			response.SemanticPending = true
+		} else if similar, err := semantic.Search(ctx, q.Query, rawLimit); ctx.Err() != nil {
+			return response, ctx.Err()
+		} else if err != nil {
 			// Full-text results stand alone when the embedder is slow or down.
 			slog.Warn("semantic history search failed", "error", err)
 		} else {
-			raw = fuseHits(raw, similar, rawLimit)
+			raw = fuseHits(raw, similar)
 		}
 	}
+	semanticDone = time.Now()
+	response.Results = []SessionSearchResult{}
 	if len(raw) == 0 {
-		return []SessionSearchResult{}, nil
+		return response, nil
 	}
-	catalog, err := r.ResumeCatalog(ctx)
+	catalog, err := r.catalogForHits(ctx, raw)
 	if err != nil {
-		return nil, err
+		return response, err
 	}
-	key := func(agent, id string) string { return agent + "\x00" + id }
-	byKey := make(map[string]ResumableSession, len(catalog.Sessions))
-	byAgentID := make(map[string]ResumableSession, len(catalog.Sessions))
-	for _, item := range catalog.Sessions {
-		byKey[key(item.Agent, item.ExternalSessionID)] = item
-		if item.SessionID != "" {
-			byAgentID[item.SessionID] = item
-		}
-	}
+	byKey, byAgentID := catalog.byKey, catalog.byAgentID
 
 	grouped := make(map[string]*SessionSearchResult)
 	seenHits := make(map[string]map[string]struct{})
 	order := make([]string, 0, min(limit, len(raw)))
 	var indexed []store.HistorySession // loaded on the first hit in a subagent transcript
 	for _, hit := range raw {
-		item, ok := byKey[key(hit.Session.Agent, hit.Session.ExternalID)]
+		item, ok := byKey[catalogKey(hit.Session.Agent, hit.Session.ExternalID)]
 		subagent := ""
 		if sessionID := hit.Session.SessionID; sessionID != "" {
 			// A subagent's transcript is found through its root session,
@@ -2236,14 +2360,14 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 			// Likewise for an imported subagent transcript.
 			if indexed == nil {
 				if indexed, err = r.store.HistorySessions(hit.Session.Source); err != nil {
-					return nil, err
+					return response, err
 				}
 			}
 			root, found := historyRoot(hit.Session, indexed)
 			if !found {
 				continue
 			}
-			if item, ok = byKey[key(root.Agent, root.ExternalID)]; !ok {
+			if item, ok = byKey[catalogKey(root.Agent, root.ExternalID)]; !ok {
 				continue
 			}
 			subagent = hit.Session.Title
@@ -2251,7 +2375,7 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 		if !ok {
 			item = r.historyCatalogSession(hit.Session)
 		}
-		groupKey := key(item.Agent, item.ExternalSessionID)
+		groupKey := catalogKey(item.Agent, item.ExternalSessionID)
 		group := grouped[groupKey]
 		if group == nil {
 			if len(order) >= limit {
@@ -2280,26 +2404,40 @@ func (r *Registry) SearchSessions(ctx context.Context, query string, limit, maxH
 		group.Hits = append(group.Hits, SessionSearchHit{
 			EntryID: hit.ExternalID, Role: hit.Role, Kind: hit.Kind, Timestamp: timestamp,
 			Match: hit.Match, Before: hit.Before, After: hit.After, Subagent: subagent,
-			Semantic: hit.Semantic,
+			Semantic: hit.Semantic, Phrase: hit.Phrase,
 		})
 		if hit.Score < group.Score {
 			group.Score = hit.Score
 		}
 	}
-	results := make([]SessionSearchResult, 0, len(order))
 	for _, groupKey := range order {
-		results = append(results, *grouped[groupKey])
+		response.Results = append(response.Results, *grouped[groupKey])
 	}
-	return results, nil
+	return response, nil
+}
+
+// hitTier orders kinds of match: the query verbatim, a passage of it, all of
+// its words, then a similar meaning.
+func hitTier(hit store.HistorySearchHit) int {
+	switch {
+	case hit.Phrase == store.PhraseExact:
+		return 3
+	case hit.Phrase == store.PhrasePassage:
+		return 2
+	case !hit.Semantic:
+		return 1
+	}
+	return 0
 }
 
 // rrfK is the reciprocal-rank-fusion constant; 60 is the customary value.
 const rrfK = 60
 
-// fuseHits merges full-text and semantic hit lists by reciprocal rank
-// fusion. An entry found by both keeps its highlighted full-text hit. Score
-// becomes the negated fused score so lower stays better.
-func fuseHits(text, similar []store.HistorySearchHit, limit int) []store.HistorySearchHit {
+// fuseHits merges full-text and semantic hit lists, ordered by hitTier and
+// within a tier by reciprocal rank fusion. An entry found by both keeps its
+// highlighted full-text hit. Score becomes the negated fused score so lower
+// stays better.
+func fuseHits(text, similar []store.HistorySearchHit) []store.HistorySearchHit {
 	if len(similar) == 0 {
 		return text
 	}
@@ -2321,14 +2459,14 @@ func fuseHits(text, similar []store.HistorySearchHit, limit int) []store.History
 		fused = append(fused, hit)
 	}
 	sort.SliceStable(fused, func(i, j int) bool {
+		if a, b := hitTier(fused[i]), hitTier(fused[j]); a != b {
+			return a > b
+		}
 		if fused[i].Score != fused[j].Score {
 			return fused[i].Score < fused[j].Score
 		}
 		return fused[i].EntryID > fused[j].EntryID
 	})
-	if len(fused) > limit {
-		fused = fused[:limit]
-	}
 	return fused
 }
 
@@ -2425,12 +2563,19 @@ func (r *Registry) historyCatalogSession(item store.HistorySession) ResumableSes
 	return entry
 }
 
-func (r *Registry) externalSessions(ctx context.Context) ([]ResumableSession, []ResumeAdapterInfo) {
+func (r *Registry) externalSessions(ctx context.Context, probeAgents bool) ([]ResumableSession, []ResumeAdapterInfo) {
+	if probeAgents {
+		r.externalProbe.Lock()
+		defer r.externalProbe.Unlock()
+	}
 	r.mu.RLock()
 	cache := r.external
 	r.mu.RUnlock()
-	if cache != nil && time.Since(cache.at) < 15*time.Second {
+	if cache != nil && (!probeAgents || time.Since(cache.at) < 15*time.Second) {
 		return append([]ResumableSession{}, cache.sessions...), append([]ResumeAdapterInfo{}, cache.adapters...)
+	}
+	if !probeAgents {
+		return nil, nil
 	}
 	type probe struct {
 		agent  string
@@ -3116,6 +3261,7 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 			return false, err
 		}
 		r.closeSubagents(ctx, id)
+		r.removeUploads(id)
 		if m := r.messagingHooks(); m != nil {
 			m.SessionClosed(id)
 		}
@@ -3150,6 +3296,7 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 	// Removed from sessions before its adapter stopped, so no late
 	// announcement can host a new child; now close the children it had.
 	r.closeSubagents(ctx, id)
+	r.removeUploads(id)
 	if m := r.messagingHooks(); m != nil {
 		m.SessionClosed(id)
 	}

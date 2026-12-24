@@ -26,6 +26,10 @@ const PeopleAdminPath = "/internal/people"
 // maxChannelWait bounds a long-polling read.
 const maxChannelWait = 60 * time.Second
 
+// slowChannelRequest is how far past its requested wait a channel request
+// may run before it is logged as slow.
+const slowChannelRequest = 2 * time.Second
+
 // ServeChannel serves the channel API:
 //
 //	GET  /channel/v1/me        the channel, its user and the agents it may message
@@ -35,6 +39,7 @@ const maxChannelWait = 60 * time.Second
 //
 // Without after, messages starts at the channel's read position.
 func (s *Service) ServeChannel(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -53,6 +58,15 @@ func (s *Service) ServeChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	op := strings.TrimPrefix(r.URL.Path, ChannelPath)
 	log := slog.With("channel", ch.Name, "user", ch.Handle, "op", op)
+	defer func() {
+		// External channels (Gemini) give up on slow calls; record how long
+		// the daemon took beyond any long-poll wait the caller asked for.
+		waitSec, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+		requested := min(time.Duration(max(waitSec, 0))*time.Second, maxChannelWait)
+		if over := time.Since(start) - requested; over > slowChannelRequest {
+			log.Warn("channel request slow", "elapsed_ms", time.Since(start).Milliseconds(), "wait_ms", requested.Milliseconds(), "client_gone", r.Context().Err() != nil)
+		}
+	}()
 	method := map[string]string{"me": http.MethodGet, "send": http.MethodPost, "messages": http.MethodGet, "ack": http.MethodPost}[op]
 	if method == "" {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown channel operation"})

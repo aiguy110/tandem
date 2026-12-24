@@ -81,7 +81,7 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 				return true
 			}
 		}
-		link, err := s.st.AgentMsgLink(requester.Host, requester.Agent, to)
+		link, err := s.grant(requester.Host, requester.Agent, to)
 		return err == nil && link != nil && !link.Paused
 	}
 	formerNames, err := s.st.SessionFormerNames()
@@ -232,7 +232,7 @@ func (s *Service) remoteDirectories(ctx context.Context, requester Address) []Di
 			continue
 		}
 		level, err := federation.ParseLevel(h.Access)
-		if err != nil || level < federation.LevelMessage || h.Status != "connected" {
+		if err != nil || !level.CanMessage() || h.Status != "connected" {
 			continue
 		}
 		seen[h.NodeID] = true
@@ -251,6 +251,17 @@ func (s *Service) remoteDirectories(ctx context.Context, requester Address) []Di
 	}
 	wg.Wait()
 	return all
+}
+
+// mayMessage reports whether to's host says from holds a usable link to it.
+func (s *Service) mayMessage(ctx context.Context, from, to Address) bool {
+	s.dropDirectory(to.Host)
+	for _, e := range s.fetchDirectory(ctx, to.Host, s.hostNames()[to.Host], from) {
+		if e.Address.Same(to) {
+			return e.CanMessage
+		}
+	}
+	return false
 }
 
 func (s *Service) fetchDirectory(ctx context.Context, hostID, hostName string, requester Address) []DirectoryEntry {

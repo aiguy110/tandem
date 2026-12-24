@@ -292,6 +292,9 @@ func (s *Service) planDelivery(env Envelope, log *slog.Logger) (deliveryPlan, *R
 		}
 		switch ev {
 		case EventLinkApproved, EventLinkDenied:
+			if s.isDescendant(env.From.Host) {
+				return deny(ErrAccessDenied, "links with agents on a host below this one are decided here, not there")
+			}
 			pending, err := s.st.AgentMsgLinkRequestFor("out", to, env.From.Host, env.From.Agent)
 			if err != nil {
 				return deny(ErrHostUnreachable, "link request lookup failed")
@@ -374,7 +377,7 @@ func (s *Service) checkLink(env Envelope, log *slog.Logger) (mode, linkID string
 		log.Info("agent message between sibling sessions of a paddler; no link needed")
 		return DeliverySteer, "", nil
 	}
-	link, err := s.st.AgentMsgLink(env.From.Host, env.From.Agent, env.To.Agent)
+	link, err := s.grant(env.From.Host, env.From.Agent, env.To.Agent)
 	if err != nil {
 		log.Error("agent link lookup failed", "error", err)
 		return fail(ErrHostUnreachable, "link lookup failed")

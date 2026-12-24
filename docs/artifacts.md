@@ -75,6 +75,10 @@ Agents only see artifacts on their own host.
   `allow-same-origin`: scripts run with an opaque origin and cannot reach the
   bearer token in localStorage, cookies, or the app DOM. The preview allows
   only scripts; the full page also allows forms, modals, popups and downloads.
+- The full page and dashboards add `<base href="about:srcdoc">` when rendering
+  (never to the stored or downloaded file), so `#anchor` links scroll instead of
+  navigating the frame to Tandem. Documents with their own `<base href>` or
+  protocol-relative (`//host/…`) URLs are left as authored.
 
 ## Gallery
 
@@ -91,21 +95,30 @@ New artifacts published from a paddler session or a script acting for a
 paddler (`wake.agentProfile: paddler:<slug>`) belong to that paddler. Only
 the owner can update or pin them. A paddler can pin one with
 `tandem-paddlers.dashboard_set {artifactId}`, or unpin with an empty ID.
-Open **Dashboard** from the local paddler's menu. It shows the current
-revision and can read collections without a session. Other hosts' dashboards
-must be opened on their own Tandem host. A local paddler with nothing pinned
+Open **Dashboard** from the paddler's menu. It shows the current revision and
+can read collections without a session. A paddler on another host opens the
+same way: its host checks the pin and serves the reads, writes and session
+starts, subject to that host's federation access policy (reads need `view`,
+writes `operate`, session starts `admin`). A paddler with nothing pinned
 shows **Dashboard (none pinned)…** instead, which offers to send the paddler
 an editable quick-send message asking it to build, publish, and pin one.
 
 The `dashboard/v1` bridge is available only in the pinned view. See
 `artifact_docs` for the `postMessage` API. It can read the owner's private
-collections and other paddlers' shared ones; it cannot change documents.
-Its one action, `spawn`, asks to start a new session of the owning paddler
+collections and other paddlers' shared ones. It can also `put`, `patch` and
+`delete` documents in the owner's own collections (never another paddler's),
+with the same arguments, `ifRevision` guard, results and `collection_changed`
+events as the collection tools, and without a confirmation dialog so it works
+for checkboxes. Its `spawn` action asks to start a new session of the owning paddler
 with a prompt the dashboard composes. Tandem never starts it silently: a
-dialog shows the paddler and the prompt and session name, both editable,
-with **Cancel** and **Start**. The daemon
-(`dashboard_spawn`, `docs/ws-protocol.md`) starts it only for the current pin
-and revision, and closes the session again if the prompt cannot be queued.
+dialog shows the paddler, the editable prompt, and an editable lowercase
+kebab-case name suggestion if the dashboard supplied a title. Once confirmed,
+Tandem shows **Creating session**, **Submitting prompt**, and **Prompt queued**
+as they happen. A definite failure preserves the edits; if Tandem can't
+confirm the outcome, check the session list before starting another.
+The daemon starts sessions only for the current pin and revision. After success,
+the dashboard stays open with **Open session**, unless its `spawn` request sets
+`autoOpen: true`. Both paths open normal chat with **Back to dashboard**.
 Pin trusted, preferably self-contained HTML: scripts run in
 the dashboard can read and transmit any collection data made available to it.
 Artifacts, including the HTML of pinned dashboards, are readable independently

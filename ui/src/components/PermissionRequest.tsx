@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import type { ApprovalOption } from '../wire';
+
 interface PermissionTool {
   name: string;
   reason?: string;
@@ -40,6 +43,44 @@ export function parsePermissionRequest(title: string): PermissionRequest {
     }
   }
   return parsed;
+}
+
+// Buttons for an approval's options. Consecutive options sharing a `group`
+// are alternatives of one choice (e.g. which directory a paddler-wide grant
+// covers): they render as a picker plus one button, below the plain buttons.
+export function PermissionActions({ options, onRespond }: { options: ApprovalOption[]; onRespond: (optionId: string) => void }) {
+  const runs: ApprovalOption[][] = [];
+  for (const option of options) {
+    const last = runs[runs.length - 1];
+    if (option.group && last?.[0].group === option.group) last.push(option);
+    else runs.push([option]);
+  }
+  return (
+    <>
+      <div className="acts permission-request-actions">
+        {runs.filter((run) => !run[0].group).map(([o]) => (
+          <button key={o.optionId} className={/reject|deny|no/i.test(o.name) ? 'btn-deny' : 'btn-approve'} onClick={() => onRespond(o.optionId)}>
+            {o.name}
+          </button>
+        ))}
+      </div>
+      {runs.filter((run) => run[0].group).map((run) => <GroupedPermissionOption key={run[0].optionId} options={run} onRespond={onRespond} />)}
+    </>
+  );
+}
+
+function GroupedPermissionOption({ options, onRespond }: { options: ApprovalOption[]; onRespond: (optionId: string) => void }) {
+  const [choice, setChoice] = useState(options[0].optionId);
+  const label = options[0].group;
+  return (
+    <div className="acts permission-request-group">
+      <span>{label}</span>
+      <select aria-label={label} value={choice} onChange={(e) => setChoice(e.target.value)}>
+        {options.map((o) => <option key={o.optionId} value={o.optionId}>{o.name}</option>)}
+      </select>
+      <button className="btn-approve" onClick={() => onRespond(choice)}>Allow</button>
+    </div>
+  );
 }
 
 export function PermissionRequestDetails({ title }: { title: string }) {

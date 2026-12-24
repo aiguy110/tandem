@@ -35,17 +35,18 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		return err
 	}
 	defer tx.Rollback()
+	// Declared trigger IDs are primary keys referenced (without ON UPDATE
+	// CASCADE) by their pending windows and fire log; check those references
+	// at commit, once parent and children carry the new ID.
+	if _, err := tx.Exec(`PRAGMA defer_foreign_keys = ON`); err != nil {
+		return err
+	}
 	var taken int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM paddlers WHERE slug = ?`, r.To).Scan(&taken); err != nil {
 		return err
 	}
 	if taken != 0 {
 		return ErrPaddlerSlugTaken
-	}
-	// orchestration_inbox_failures references paddlers(slug); both sides
-	// change in this transaction.
-	if _, err := tx.Exec(`PRAGMA defer_foreign_keys = ON`); err != nil {
-		return err
 	}
 	res, err := tx.Exec(`UPDATE paddlers SET slug = ?, home = ?, updatedAt = ? WHERE slug = ? AND status != 'archived'`, r.To, r.Home, now, r.From)
 	if err != nil {
@@ -63,7 +64,6 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		{`UPDATE paddler_proposals SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE paddler_audit SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE orchestration_paddler_inbox SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
-		{`UPDATE orchestration_inbox_failures SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE orchestration_timers SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE orchestration_intents SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE orchestration_intents SET match = json_set(match, '$.scope', ?) WHERE json_valid(match) AND json_extract(match, '$.scope') = ?`, []any{newEP, oldEP}},
@@ -71,8 +71,8 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		{`UPDATE orchestration_schedules SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		// Declared trigger IDs embed the slug (decl-<slug>-<hash>); keep their
 		// pending windows and fire history attached.
-		{`UPDATE orchestration_trigger_pending SET triggerId = 'decl-' || ? || substr(triggerId, length(?) + 6) WHERE triggerId IN (SELECT id FROM orchestration_triggers WHERE owner = ? AND id LIKE 'decl-%')`, []any{r.To, r.From, r.From}},
-		{`UPDATE orchestration_trigger_fires SET triggerId = 'decl-' || ? || substr(triggerId, length(?) + 6) WHERE triggerId IN (SELECT id FROM orchestration_triggers WHERE owner = ? AND id LIKE 'decl-%')`, []any{r.To, r.From, r.From}},
+		{`UPDATE orchestration_trigger_pending SET triggerId = 'decl-' || ? || substr(triggerId, length(?) + 6) WHERE triggerId IN (SELECT id FROM orchestration_triggers WHERE owner = ? AND id LIKE 'decl-' || ? || '-%')`, []any{r.To, r.From, r.From, r.From}},
+		{`UPDATE orchestration_trigger_fires SET triggerId = 'decl-' || ? || substr(triggerId, length(?) + 6) WHERE triggerId IN (SELECT id FROM orchestration_triggers WHERE owner = ? AND id LIKE 'decl-' || ? || '-%')`, []any{r.To, r.From, r.From, r.From}},
 		{`UPDATE orchestration_triggers SET id = 'decl-' || ? || substr(id, length(?) + 6) WHERE owner = ? AND id LIKE 'decl-' || ? || '-%'`, []any{r.To, r.From, r.From, r.From}},
 		{`UPDATE orchestration_triggers SET owner = ? WHERE owner = ?`, []any{r.To, r.From}},
 		{`UPDATE orchestration_triggers SET spec = json_set(spec, '$.action.slug', ?) WHERE json_valid(spec) AND json_extract(spec, '$.action.type') = 'wake_paddler' AND json_extract(spec, '$.action.slug') = ?`, []any{r.To, r.From}},
@@ -98,6 +98,7 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		{`UPDATE telegram_topics SET paddler = ? WHERE paddler = ?`, []any{r.To, r.From}},
 		{`UPDATE telegram_cards SET paddler = ? WHERE paddler = ?`, []any{r.To, r.From}},
 		{`UPDATE agent_msg_user_cursors SET channel = ? WHERE channel = ?`, []any{"telegram:" + r.To, "telegram:" + r.From}},
+		{`UPDATE paddler_file_grants SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE agent_msg_outbox SET envelope = json_set(envelope, '$.from.agent', ?) WHERE status = 'pending' AND json_valid(envelope) AND json_extract(envelope, '$.from.host') = ? AND json_extract(envelope, '$.from.agent') = ? AND json_extract(envelope, '$.system.event') IS NOT 'endpoint_renamed'`, []any{newEP, r.SelfHost, oldEP}},
 		{`UPDATE paddler_former_slugs SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`INSERT INTO paddler_former_slugs (formerSlug, slug, createdAt, renamedAt) SELECT ?, slug, createdAt, ? FROM paddlers WHERE slug = ?

@@ -72,7 +72,9 @@
         "cmd": "/fixtures/bin/bun",
         "args": [
           "/fixtures/tandem/runtime/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js",
-          "acp"
+          "acp",
+          "-e",
+          "/fixtures/tandem/runtime/omp/tandem-inference.ts"
         ],
         "env": {
           "PI_INTENT_TRACING": "1"

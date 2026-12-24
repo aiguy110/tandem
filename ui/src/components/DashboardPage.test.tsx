@@ -1,9 +1,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import { parseDashboardRoute } from '../artifacts';
+import { dashboardSessionOrigin, parseDashboardRoute } from '../artifacts';
 import { __testApplyServerMsg, useStore } from '../store';
 import type { ArtifactRevisionInfo, ClientMsg } from '../wire';
-import { WsClient } from '../ws/client';
+import { clearToken, WsClient } from '../ws/client';
 import { DashboardPage } from './DashboardPage';
 
 const initialState = useStore.getState();
@@ -11,13 +11,16 @@ const protocol = 'dashboard/v1';
 const html = '<!-- authored --><!doctype html><script>/* authored script */</script>';
 const slug = 'releases';
 let requests: Extract<ClientMsg, { t: 'dashboard_read' }>[];
+let writes: Extract<ClientMsg, { t: 'dashboard_write' }>[];
 
 beforeEach(() => {
   history.replaceState(null, '', '#/dashboard/releases');
   useStore.setState({ conn: 'connected' });
   requests = [];
+  writes = [];
   vi.spyOn(WsClient.prototype, 'send').mockImplementation((message) => {
     if (message.t === 'dashboard_read') requests.push(message);
+    if (message.t === 'dashboard_write') writes.push(message);
     return true;
   });
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(html));
@@ -61,9 +64,11 @@ async function frameFor(number: number) {
 
 it('opens a direct link and authenticates the exact opaque dashboard frame and token', async () => {
   const route = parseDashboardRoute(location.hash)!;
+  expect(route).toEqual({ slug });
   expect(parseDashboardRoute('#/artifact/session/id')).toBeNull();
-  expect(parseDashboardRoute('#/dashboard/releases/old')).toBeNull();
-  render(<><DashboardPage slug={route} /><iframe title="Other artifact" /></>);
+  expect(parseDashboardRoute('#/dashboard/host/releases/old')).toBeNull();
+  expect(parseDashboardRoute('#/dashboard/local/releases')).toBeNull();
+  render(<><DashboardPage slug={route.slug} /><iframe title="Other artifact" /></>);
   expect(requests[0]).toEqual({ t: 'dashboard_read', op: 'view', slug, corrId: expect.any(String) });
   await reply(requests[0], revision(1));
   const { frame, source, doc, token } = await frameFor(1);
@@ -91,12 +96,41 @@ it('opens a direct link and authenticates the exact opaque dashboard frame and t
   expect(location.hash).toBe('');
 });
 
+it('routes a remote paddler dashboard to its host and refreshes only on that host\'s changes', async () => {
+  history.replaceState(null, '', '#/dashboard/build%20box/releases');
+  const route = parseDashboardRoute(location.hash)!;
+  expect(route).toEqual({ hostId: 'build box', slug });
+  render(<DashboardPage hostId={route.hostId} slug={route.slug} />);
+  expect(requests[0]).toEqual({ t: 'dashboard_read', op: 'view', slug, hostId: 'build box', corrId: expect.any(String) });
+  await reply(requests[0], revision(1));
+  const { source, token } = await frameFor(1);
+  expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/agents/fed~build%20box~publisher-1/artifacts/pinned/r1', expect.anything());
+  const watch = mockPort();
+  send(source, { tandem: protocol, token, op: 'watch' }, watch.port);
+
+  const read = mockPort();
+  send(source, { tandem: protocol, token, op: 'list' }, read.port);
+  expect(requests[1]).toEqual({ t: 'dashboard_read', corrId: expect.any(String), op: 'list', slug, hostId: 'build box', artifactId: 'pinned', revision: 'r1' });
+  const tick = mockPort();
+  send(source, { tandem: protocol, token, op: 'delete', collection: 'shopping', id: 'milk' }, tick.port);
+  expect(writes).toEqual([{ t: 'dashboard_write', corrId: expect.any(String), op: 'delete', slug, hostId: 'build box', artifactId: 'pinned', revision: 'r1', collection: 'shopping', id: 'milk' }]);
+
+  act(() => __testApplyServerMsg({ t: 'dashboard_changed' }));
+  act(() => __testApplyServerMsg({ t: 'dashboard_changed', hostId: 'other' }));
+  expect(requests).toHaveLength(2);
+  expect(watch.postMessage).not.toHaveBeenCalled();
+  act(() => __testApplyServerMsg({ t: 'dashboard_changed', hostId: 'build box' }));
+  expect(requests[2]).toMatchObject({ op: 'view', hostId: 'build box' });
+  await reply(requests[2], revision(1));
+  expect(watch.postMessage).toHaveBeenCalledWith({ tandem: protocol, type: 'changed' });
+});
+
 it('forwards only allowlisted read arguments under the pinned reader, not a frame-supplied identity', async () => {
   render(<DashboardPage slug={slug} />);
   await reply(requests[0], revision(2));
   const { source, token } = await frameFor(2);
   const blocked = mockPort();
-  send(source, { tandem: protocol, token, op: 'put', collection: 'checks', data: {} }, blocked.port);
+  send(source, { tandem: protocol, token, op: 'configure', collection: 'checks', private: false }, blocked.port);
   expect(requests).toHaveLength(1);
   expect(blocked.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Invalid dashboard read' });
 
@@ -114,6 +148,38 @@ it('forwards only allowlisted read arguments under the pinned reader, not a fram
   });
   await act(async () => { __testApplyServerMsg({ t: 'dashboard_read_result', corrId: requests[1].corrId, error: 'collection not found' }); });
   expect(query.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'collection not found' });
+});
+
+it('forwards own-collection writes under the pinned dashboard and answers despite their change notification', async () => {
+  render(<DashboardPage slug={slug} />);
+  await reply(requests[0], revision(5));
+  const { source, token } = await frameFor(5);
+  for (const invalid of [
+    { op: 'patch', paddler: 'other', collection: 'shopping', id: 'milk', merge: { status: 'got' } },
+    { op: 'patch', collection: 'shopping', id: 'milk', merge: ['got'] },
+    { op: 'put', collection: 'shopping', data: { note: 'x'.repeat(70_000) } },
+    { op: 'delete', collection: 'shopping', id: 'milk', ifRevision: -1 },
+  ]) {
+    const refused = mockPort();
+    send(source, { tandem: protocol, token, ...invalid }, refused.port);
+    expect(refused.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Invalid dashboard write' });
+  }
+  expect(writes).toEqual([]);
+
+  const tick = mockPort();
+  send(source, {
+    tandem: protocol, token, op: 'patch', collection: 'shopping', id: 'milk', merge: { status: 'got' }, ifRevision: 3,
+    slug: 'other', artifactId: 'other', revision: 'other', hostId: 'remote', corrId: 'spoofed', data: { ignored: true },
+  }, tick.port);
+  expect(writes).toEqual([{
+    t: 'dashboard_write', corrId: expect.not.stringMatching(/^spoofed$/), op: 'patch', slug, artifactId: 'pinned', revision: 'r5',
+    collection: 'shopping', id: 'milk', merge: { status: 'got' }, ifRevision: 3,
+  }]);
+  act(() => __testApplyServerMsg({ t: 'dashboard_changed' }));
+  const result = { doc: { id: 'milk', revision: 4 } };
+  await act(async () => { __testApplyServerMsg({ t: 'dashboard_write_result', corrId: writes[0].corrId, result }); });
+  expect(tick.postMessage).toHaveBeenCalledWith({ tandem: protocol, result });
+  expect(tick.close).toHaveBeenCalledOnce();
 });
 
 it('notifies the existing watch on collection changes and revokes the old frame on a new revision', async () => {
@@ -155,7 +221,7 @@ it('bounds pending reads and closes the watch and outstanding ports when the doc
   const extra = mockPort();
   send(source, { tandem: protocol, token, op: 'list' }, extra.port);
   expect(requests).toHaveLength(9);
-  expect(extra.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Too many dashboard reads in progress' });
+  expect(extra.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Too many dashboard requests in progress' });
 
   send(source, { tandem: protocol, token, type: 'unloaded' });
   send(source, { tandem: protocol, token, op: 'list' }, extra.port);
@@ -168,7 +234,7 @@ it('bounds pending reads and closes the watch and outstanding ports when the doc
   }
 });
 
-it('starts a paddler session only after the user confirms the edited prompt, and reports a cancel', async () => {
+function mockModal() {
   // JSDOM lacks the native dialog top layer; Chrome smoke covers it.
   const previous = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
@@ -178,17 +244,26 @@ it('starts a paddler session only after the user confirms the edited prompt, and
     if (previous) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', previous);
     else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
   });
+}
+
+function captureSpawns() {
   const spawns: Extract<ClientMsg, { t: 'dashboard_spawn' }>[] = [];
   vi.mocked(WsClient.prototype.send).mockImplementation((message) => {
     if (message.t === 'dashboard_read') requests.push(message);
     if (message.t === 'dashboard_spawn') spawns.push(message);
     return true;
   });
+  return spawns;
+}
+
+it('starts only after confirmation, reports real milestones, and stays on the dashboard by default', async () => {
+  mockModal();
+  const spawns = captureSpawns();
   render(<DashboardPage slug={slug} />);
   await reply(requests[0], revision(6));
   const { source, token } = await frameFor(6);
 
-  for (const args of [{ prompt: '   ' }, { prompt: 'é'.repeat(16_385) }, { prompt: 'Fix', title: 'x'.repeat(201) }]) {
+  for (const args of [{ prompt: '   ' }, { prompt: 'é'.repeat(16_385) }, { prompt: 'Fix', title: 'x'.repeat(201) }, { prompt: 'Fix', autoOpen: 'yes' }]) {
     const invalid = mockPort();
     send(source, { tandem: protocol, token, op: 'spawn', ...args }, invalid.port);
     expect(invalid.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Invalid dashboard session request' });
@@ -200,6 +275,7 @@ it('starts a paddler session only after the user confirms the edited prompt, and
   send(source, { tandem: protocol, token, op: 'spawn', prompt: 'Another' }, second.port);
   expect(second.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Another session request is awaiting confirmation' });
   await screen.findByRole('dialog', { name: /Start a session/ });
+  expect(screen.getByRole('textbox', { name: /Session name/ })).toHaveProperty('value', 'tnd-1');
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(cancelled.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'cancelled' });
   expect(spawns).toHaveLength(0);
@@ -213,8 +289,112 @@ it('starts a paddler session only after the user confirms the edited prompt, and
   fireEvent.click(screen.getByRole('button', { name: 'Start' }));
   expect(spawns).toEqual([{ t: 'dashboard_spawn', corrId: expect.any(String), slug, artifactId: 'pinned', revision: 'r6', text: 'Fix TND-2 carefully', name: 'x'.repeat(80) }]);
   expect(started.postMessage).not.toHaveBeenCalled();
+  for (const [phase, label] of [
+    ['creating_session', 'Creating session'], ['submitting_prompt', 'Submitting prompt'], ['prompt_queued', 'Prompt queued'],
+  ] as const) {
+    act(() => __testApplyServerMsg({ t: 'dashboard_spawn_progress', corrId: 'other', phase, elapsedMs: 0, launch: 'cold' }));
+    expect(screen.getByRole('status').textContent).not.toBe(label);
+    act(() => __testApplyServerMsg({ t: 'dashboard_spawn_progress', corrId: spawns[0].corrId, phase, elapsedMs: 0, launch: 'cold' }));
+    expect(screen.getByRole('status').textContent).toBe(label);
+  }
   await act(async () => { __testApplyServerMsg({ t: 'ack', corrId: spawns[0].corrId, sessionId: 's-new', ref: '@session:host/s-new' }); });
   expect(started.postMessage).toHaveBeenCalledWith({ tandem: protocol, result: { sessionId: 's-new', ref: '@session:host/s-new' } });
   expect(started.close).toHaveBeenCalledOnce();
-  expect(screen.queryByRole('dialog', { name: /Start a session/ })).toBeNull();
+  expect(screen.getByRole('status').textContent).toBe('Prompt queued');
+  expect(location.hash).toBe('#/dashboard/releases');
+  fireEvent.click(screen.getByRole('button', { name: 'Open session' }));
+  expect(useStore.getState().focusedId).toBe('s-new');
+  expect(dashboardSessionOrigin(location.hash)).toEqual({ slug, sessionId: 's-new' });
+});
+
+it('retains both edits on definite failure, requires another Start, and auto-opens only on success', async () => {
+  mockModal();
+  const spawns = captureSpawns();
+  render(<DashboardPage slug={slug} />);
+  await reply(requests[0], revision(7));
+  const { source, token } = await frameFor(7);
+  const port = mockPort();
+  send(source, { tandem: protocol, token, op: 'spawn', prompt: 'Review X', title: 'Réview: X / Today!', autoOpen: true }, port.port);
+  const prompt = await screen.findByRole('textbox', { name: 'Prompt' });
+  const name = screen.getByRole('textbox', { name: /Session name/ });
+  expect(name).toHaveProperty('value', 'review-x-today');
+  fireEvent.change(prompt, { target: { value: 'Review X with evidence' } });
+  fireEvent.change(name, { target: { value: 'review-x' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await act(async () => { __testApplyServerMsg({ t: 'ack', corrId: spawns[0].corrId, error: 'Spawn unavailable' }); });
+
+  expect(screen.getByRole('alert').textContent).toBe('Spawn unavailable');
+  expect(prompt).toHaveProperty('value', 'Review X with evidence');
+  expect(name).toHaveProperty('value', 'review-x');
+  expect(location.hash).toBe('#/dashboard/releases');
+  expect(port.postMessage).not.toHaveBeenCalled();
+  expect(spawns).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  expect(spawns[1]).toEqual({ ...spawns[0], corrId: expect.not.stringMatching(`^${spawns[0].corrId}$`) });
+  await act(async () => { __testApplyServerMsg({ t: 'ack', corrId: spawns[1].corrId, sessionId: 'review', ref: '@session:host/review' }); });
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ tandem: protocol, result: { sessionId: 'review', ref: '@session:host/review' } });
+  expect(history.state.tandemDashboardSession).toEqual({ slug, sessionId: 'review' });
+  expect(useStore.getState().focusedId).toBe('review');
+});
+
+it('does not offer retry when rollback was unconfirmed', async () => {
+  mockModal();
+  const spawns = captureSpawns();
+  render(<DashboardPage slug={slug} />);
+  await reply(requests[0], revision(8));
+  const { source, token } = await frameFor(8);
+  const port = mockPort();
+  send(source, { tandem: protocol, token, op: 'spawn', prompt: 'Review X', autoOpen: true }, port.port);
+  await screen.findByRole('textbox', { name: 'Prompt' });
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  const error = 'Check the session list before starting another.';
+  await act(async () => {
+    __testApplyServerMsg({ t: 'ack', corrId: spawns[0].corrId, error, state: 'dashboard_spawn_uncertain' });
+  });
+  expect(screen.getByRole('alert').textContent).toBe(error);
+  expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ tandem: protocol, error });
+  expect(location.hash).toBe('#/dashboard/releases');
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  expect(spawns).toHaveLength(1);
+});
+
+it('keeps the edited prompt visible but cannot retry after the connection drops in flight', async () => {
+  mockModal();
+  const sockets: TestSocket[] = [];
+  class TestSocket {
+    static OPEN = 1;
+    readyState = TestSocket.OPEN;
+    onclose?: (event: { code: number }) => void;
+    constructor() { sockets.push(this); }
+  }
+  vi.stubGlobal('WebSocket', TestSocket);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+    clearToken();
+  });
+  useStore.getState().submitToken('dashboard-test');
+  useStore.setState({ conn: 'connected' });
+  const spawns = captureSpawns();
+  render(<DashboardPage slug={slug} />);
+  await reply(requests[0], revision(9));
+  const { source, token } = await frameFor(9);
+  const port = mockPort();
+  send(source, { tandem: protocol, token, op: 'spawn', prompt: 'Review X', autoOpen: true }, port.port);
+  const prompt = await screen.findByRole('textbox', { name: 'Prompt' });
+  fireEvent.change(prompt, { target: { value: 'My edited prompt' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  vi.useFakeTimers();
+  try {
+    await act(async () => { sockets[0].onclose?.({ code: 1006 }); });
+    expect(screen.getByRole('alert').textContent).toMatch(/Connection lost.*Check the session list/);
+    expect(prompt).toHaveProperty('value', 'My edited prompt');
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
+    expect(location.hash).toBe('#/dashboard/releases');
+    expect(spawns).toHaveLength(1);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
 });

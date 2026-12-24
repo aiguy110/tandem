@@ -60,6 +60,8 @@ type Runner struct {
 	BunArgs     []string
 	Env         []string
 	ToolHandler ToolHandler
+	// RunEnv holds variables added for one run (its inference credentials).
+	RunEnv []string
 	// Prepare, when set, runs before each script so a managed runtime can be
 	// provisioned on first use.
 	Prepare func(context.Context) error
@@ -136,6 +138,12 @@ func (r Runner) runFile(ctx context.Context, repoRoot, script string, scriptArgs
 	cmd.Dir = repoRoot
 	if r.Env != nil {
 		cmd.Env = r.Env
+	}
+	if len(r.RunEnv) > 0 {
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = append(cmd.Env[:len(cmd.Env):len(cmd.Env)], r.RunEnv...)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

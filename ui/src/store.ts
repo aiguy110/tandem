@@ -54,7 +54,9 @@ import type {
   TelegramAdminResult,
   CollectionsPage,
   DashboardRead,
+  DashboardWrite,
   DashboardSpawn,
+  DashboardSpawnPhase,
   PaddlerCreateInput,
   PaddlerProposal,
   PaddlerView,
@@ -280,8 +282,8 @@ export interface SessionView {
   // False until the first transcript snapshot for this session arrives, so the
   // transcript can show a loading state instead of claiming it is empty.
   historyLoaded: boolean;
-  // The last snapshot was light (request/state events plus a recent tail, sent
-  // for sessions not being viewed); opening the session loads the full one.
+  // The last snapshot was light (request and state events only, sent for
+  // sessions not being viewed); opening the session loads the full one.
   historyPartial: boolean;
   // Browser subsystem (Phase 5): whether a browser exists for this agent and who
   // holds the wheel, plus any pending session-initiated takeover requests.
@@ -401,6 +403,14 @@ export type OrchestrationTab = 'triggers' | 'schedules' | 'timers' | 'intents';
 export interface OrchestrationView {
   tab: OrchestrationTab;
   paddler?: string;
+}
+
+// A session search's results so far, across hosts.
+export interface SessionSearchProgress {
+  results: SessionSearchResult[];
+  // Names of hosts yet to answer in full.
+  pendingHosts: string[];
+  failures: { host: string; error: string }[];
 }
 
 // One host's standing paddlers as last listed or broadcast by it.
@@ -542,7 +552,8 @@ export interface StoreState {
   // list_paddlers and replaced wholesale by each host's broadcasts.
   paddlersByHost: Record<string, HostPaddlers>;
   paddlerTarget: PaddlerTarget | null;
-  dashboardVersion: number;
+  // Per host (LOCAL_HOST_ID for this one): bumped by its dashboard_changed.
+  dashboardVersions: Record<string, number>;
   // null until the first list_orchestration reply or broadcast.
   orchestration: OrchestrationState | null;
   // Why the last list_orchestration failed (e.g. an older daemon).
@@ -561,6 +572,8 @@ export interface StoreState {
   boot: () => void;
   submitToken: (t: string) => void;
   focus: (id: string, completedTurnSeq?: number) => void;
+  // Loads the full transcript of a session that is not focused (focusing loads it already).
+  loadHistory: (id: string) => void;
   reorderAgent: (id: string, targetId: string, after: boolean) => void;
   markAgentUnread: (id: string) => void;
   setPane: (p: PaneId) => void;
@@ -606,7 +619,10 @@ export interface StoreState {
   setAutomationEnabled: (hostId: string, id: string, enabled: boolean) => Promise<void>;
   /** Unregister a scheduled script, or re-register it from its current frontmatter. */
   automationJobCommand: (hostId: string, t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job', id: string) => Promise<void>;
-  searchSessions: (query: string, hostId?: string) => Promise<SessionSearchResult[]>;
+  // Searches one host or all connected ones. onUpdate receives the growing
+  // results as hosts answer; the promise resolves with the final ones, or
+  // never once signal aborts the search.
+  searchSessions: (query: string, hostId?: string, options?: { signal?: AbortSignal; onUpdate?: (progress: SessionSearchProgress) => void }) => Promise<SessionSearchProgress>;
   resumeSession: (s: ResumableSession) => Promise<AckResult>;
   enterTerminal: (sessionId: string, interrupt?: boolean) => Promise<AckResult>;
   leaveTerminal: (sessionId: string) => Promise<AckResult>;
@@ -698,7 +714,12 @@ export interface StoreState {
   createPaddler: (input: PaddlerCreateInput, hostId?: string) => Promise<AckResult>;
   registerPaddler: (home: string, hostId?: string) => Promise<AckResult>;
   actOnPaddler: (slug: string, action: PaddlerAction, hostId?: string) => Promise<AckResult>;
+  // Dismisses one failed inbox item, or all of them without item.
+  dismissPaddlerInbox: (slug: string, item?: { kind: string; id: string }, hostId?: string) => Promise<AckResult>;
+  revokePaddlerFileGrant: (slug: string, path: string, hostId?: string) => Promise<AckResult>;
   renamePaddler: (slug: string, newSlug: string, hostId: string) => Promise<AckResult>;
+  // Moves slug next to targetSlug (after it when after) in hostId's roster.
+  reorderPaddler: (slug: string, targetSlug: string, after: boolean, hostId: string) => Promise<AckResult>;
   getPaddlerFiles: (slug: string, hostId?: string) => Promise<{ paddlerMd: string; memoryMd: string }>;
   updatePaddlerFiles: (slug: string, files: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
   getPaddlerHistory: (slug: string, hostId?: string) => Promise<PaddlerCommit[]>;
@@ -706,10 +727,13 @@ export interface StoreState {
   requestTelegramAdmin: (slug: string, action: TelegramAdminAction, hostId?: string, signal?: AbortSignal) => Promise<TelegramAdminResult>;
   // Local host only: a paddler's collections, plus one page of collection's documents.
   getPaddlerCollections: (slug: string, collection?: string, cursor?: string) => Promise<CollectionsPage>;
-  getPaddlerDashboard: (slug: string, signal: AbortSignal) => Promise<ArtifactRevisionInfo>;
+  getPaddlerDashboard: (slug: string, hostId: string | undefined, signal: AbortSignal) => Promise<ArtifactRevisionInfo>;
   readDashboardCollections: (read: Exclude<DashboardRead, { op: 'view' }>, signal: AbortSignal) => Promise<unknown>;
+  // Changes a document in the pinned dashboard paddler's own collections.
+  // Never queued for replay: a lost connection fails the write instead.
+  writeDashboardCollection: (write: DashboardWrite, signal: AbortSignal) => Promise<unknown>;
   // Starts a session of the dashboard's paddler with a user-confirmed prompt.
-  startDashboardSession: (request: DashboardSpawn) => Promise<AckResult>;
+  startDashboardSession: (request: DashboardSpawn, onProgress: (phase: DashboardSpawnPhase) => void) => Promise<AckResult>;
   revertPaddler: (slug: string, sha: string, hostId?: string) => Promise<AckResult>;
   // Asks a rail session to draft a paddler from what it has learned.
   promoteToPaddler: (sessionId: string) => Promise<AckResult>;
@@ -743,8 +767,8 @@ export interface StoreState {
   restartHarness: (sessionId: string) => Promise<AckResult>;
   forkSession: (sessionId: string, at?: { seq: number; edit?: PromptBlock[] }) => Promise<AckResult>;
   browserInput: (sessionId: string, event: BrowserInputWire) => void;
-  /** Lists the viewed browser's tabs; a `targetId` selects one, `{ newPage: true }` opens a blank one. */
-  browserPages: (sessionId: string, targetId?: string | { newPage: true }) => Promise<BrowserPages>;
+  /** Lists tabs in the viewed browser, optionally after selecting, opening, or closing one. */
+  browserPages: (sessionId: string, action?: string | { newPage: true } | { closePage: string }) => Promise<BrowserPages>;
   browserNavigate: (sessionId: string, event: BrowserInputWire) => Promise<AckResult>;
   toggleWheel: (sessionId: string) => void;
   setBrowserControl: (sessionId: string, browserId: string, action: 'grab' | 'release') => void;
@@ -819,7 +843,7 @@ function failInFlightSpawns(): void {
     inFlightSpawns.delete(corrId);
     const ack = pendingAcks.get(corrId);
     pendingAcks.delete(corrId);
-    ack?.({ error: SPAWN_CONNECTION_LOST });
+    ack?.({ error: SPAWN_CONNECTION_LOST, state: 'connection_lost' });
   }
 }
 const PROMPT_ACK_TIMEOUT_MS = 15_000;
@@ -944,6 +968,7 @@ const pendingPaddlerDetails = new Map<string, { resolve: (details: PaddlerDetail
 const pendingTelegramAdmin = new Map<string, (result?: TelegramAdminResult, error?: string) => void>();
 const pendingCollections = new Map<string, { resolve: (page: CollectionsPage) => void; reject: (error: Error) => void }>();
 const pendingDashboardReads = new Map<string, (result?: unknown, error?: string) => void>();
+const dashboardSpawnProgress = new Map<string, (phase: DashboardSpawnPhase) => void>();
 // list_orchestration requests in flight.
 const pendingOrchestrationLists = new Set<string>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
@@ -957,7 +982,7 @@ const DIRS_REFRESH_GIVE_UP_MS = 60_000;
 const dirsRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProfiles = new Map<string, { resolve: (r: { profiles: Profile[]; recent: string[] }) => void; reject: (error: Error) => void }>();
 const pendingNewRepoSessionTargets = new Map<string, { resolve: (targets: NewRepoSessionTargets) => void; reject: (error: Error) => void }>();
-const pendingSessionSearches = new Map<string, { resolve: (results: SessionSearchResult[]) => void; reject: (error: Error) => void }>();
+const pendingSessionSearches = new Map<string, { resolve: (reply: { results: SessionSearchResult[]; semanticPending: boolean }) => void; reject: (error: Error) => void }>();
 const pendingAutomation = new Map<string, { hostId: string; listing: boolean; resolve: () => void; reject: (error: Error) => void }>();
 const pendingAgentDistributions = new Map<string, { resolve: (result: AgentDistributions) => void; reject: (error: Error) => void }>();
 const pendingMcpServers = new Map<string, { resolve: (servers: McpServerStatus[]) => void; reject: (error: Error) => void }>();
@@ -1282,9 +1307,10 @@ const MOBILE_BREAKPOINT = '(max-width: 860px)';
 const isNarrowViewport = (): boolean =>
   typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(MOBILE_BREAKPOINT).matches;
 
-// Background sessions subscribe with a light snapshot of this many recent
-// transcript events, so a page load on a slow link (e.g. a phone on a
-// tailnet) does not download every session's full history.
+// Background sessions subscribe with a state-only snapshot (stateSnapshot), so
+// a page load on a slow link (e.g. a phone on a tailnet) downloads only the
+// viewed session's transcript. Hosts predating stateSnapshot fall back to a
+// light snapshot of this many recent transcript events.
 const LIGHT_TRANSCRIPT_TAIL = 30;
 
 export const useStore = create<StoreState>((set, get, api) => {
@@ -1327,7 +1353,7 @@ export const useStore = create<StoreState>((set, get, api) => {
   const fullHistoryRequested = new Set<string>();
   function subscribeAgent(id: string, replayPty = false): void {
     const view = get().sessions[id];
-    const full = id === get().focusedId;
+    const full = id === get().focusedId || fullHistoryRequested.has(id);
     // Terminal output was deliberately skipped while this agent was in the
     // background. Request its full channel history only on the first visit to
     // a terminal surface; normal re-subscriptions continue incrementally. A
@@ -1338,7 +1364,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       t: 'subscribe', sessionId: id, channels: channelsFor(id), sinceSeq, pagedReplay: true,
       ...(browserId && browserId !== DEFAULT_BROWSER_ID ? { browserId } : {}),
       ...(view?.browserSurface ? { surface: view.browserSurface } : {}),
-      ...(full ? {} : { transcriptTail: LIGHT_TRANSCRIPT_TAIL }),
+      ...(full ? {} : { transcriptTail: LIGHT_TRANSCRIPT_TAIL, stateSnapshot: true }),
     });
   }
   function ensureFullHistory(id: string): void {
@@ -1365,17 +1391,17 @@ export const useStore = create<StoreState>((set, get, api) => {
   const apply = (msg: ServerMsg): void => {
     switch (msg.t) {
 		case 'agents': {
-        const newlyDiscovered = msg.sessions.filter((s) => !get().sessions[s.id]).map((s) => s.id);
+        const newlyDiscovered = msg.agents.filter((s) => !get().sessions[s.id]).map((s) => s.id);
         set((st) => {
           const sessions = { ...st.sessions };
           // The daemon owns rail order: adopt the reported order, then append
           // any retained local session it did not report (the cleanup below
           // drops the ones with no history).
-          const live = new Set(msg.sessions.map((a) => a.id));
-          const order = [...new Set(msg.sessions.map((a) => a.id))];
+          const live = new Set(msg.agents.map((a) => a.id));
+          const order = [...new Set(msg.agents.map((a) => a.id))];
           for (const id of st.order) if (!live.has(id) && sessions[id]) order.push(id);
           applyPendingReorders(order);
-          for (const s of msg.sessions) {
+          for (const s of msg.agents) {
             const prev = sessions[s.id];
             sessions[s.id] = mergeSummary(prev, s);
           }
@@ -1619,7 +1645,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (pending && msg.corrId) {
           pendingSessionSearches.delete(msg.corrId);
           if (msg.error) pending.reject(new Error(msg.error));
-          else pending.resolve(msg.results ?? []);
+          else pending.resolve({ results: msg.results ?? [], semanticPending: !!msg.semanticPending });
         }
         return;
       }
@@ -1680,7 +1706,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         return;
       }
       case 'quick_send_status': {
-        // retry and paused leave the message queued.
+        // claimed means a session is handling it; retry and paused leave it queued.
         const status = quickSendStatus(msg.outcome);
         set((st) => {
           if (!st.quickSends.some((record) => record.id === msg.id)) return st;
@@ -1713,7 +1739,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         const pending = pendingPaddlerDetails.get(msg.corrId);
         if (pending) {
           pendingPaddlerDetails.delete(msg.corrId);
-          pending.resolve({ inbox: msg.inbox ?? [], threads: msg.threads ?? [] });
+          pending.resolve({ inbox: msg.inbox ?? [], threads: msg.threads ?? [], fileGrants: msg.fileGrants ?? [] });
         }
         return;
       }
@@ -1736,11 +1762,18 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'dashboard_spawn_progress':
+        dashboardSpawnProgress.get(msg.corrId)?.(msg.phase);
+        return;
       case 'dashboard_read_result':
+      case 'dashboard_write_result':
         pendingDashboardReads.get(msg.corrId)?.(msg.result, msg.error);
         return;
       case 'dashboard_changed':
-        if (!msg.hostId) set((st) => ({ dashboardVersion: st.dashboardVersion + 1 }));
+        set((st) => {
+          const hostId = msg.hostId ?? LOCAL_HOST_ID;
+          return { dashboardVersions: { ...st.dashboardVersions, [hostId]: (st.dashboardVersions[hostId] ?? 0) + 1 } };
+        });
         return;
       case 'diff': {
         const pending = msg.corrId ? pendingDiffs.get(msg.corrId) : undefined;
@@ -2266,7 +2299,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       resolve({ error: 'Not connected to Tandem' });
     }
   });
-  const requestDashboard = (request: DashboardRead, signal: AbortSignal) => new Promise<unknown>((resolve, reject) => {
+  const requestDashboard = (request: ({ t: 'dashboard_read' } & DashboardRead) | ({ t: 'dashboard_write' } & DashboardWrite), signal: AbortSignal) => new Promise<unknown>((resolve, reject) => {
     signal.throwIfAborted();
     const corrId = nextCorr();
     const finish = (result?: unknown, error?: string) => {
@@ -2280,7 +2313,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     const timeout = setTimeout(() => finish(undefined, 'Dashboard request timed out'), 15_000);
     signal.addEventListener('abort', abort, { once: true });
     pendingDashboardReads.set(corrId, finish);
-    if (!client.send({ t: 'dashboard_read', ...request, corrId })) finish(undefined, 'Not connected to Tandem');
+    if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
   client = new WsClient({
     onMessage: apply,
@@ -2316,6 +2349,9 @@ export const useStore = create<StoreState>((set, get, api) => {
     onSlowCommand: (report) => {
       console.warn('Tandem daemon reply was slow', report);
       sendClientDiag({ kind: 'slow_command', ...report, rttMs: get().linkHealth.rttMs ?? undefined });
+    },
+    onLinkSwitched: (report) => {
+      sendClientDiag({ kind: 'link_switched', staleMs: report.staleMs, latencyMs: report.connectMs });
     },
     onOpen: () => {
       // Repeat with the same durable request ID, including commands whose ack
@@ -2413,7 +2449,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     messagingPausedByHost: {},
     paddlersByHost: {},
     paddlerTarget: null,
-    dashboardVersion: 0,
+    dashboardVersions: {},
     orchestration: null,
     orchestrationError: null,
     quickSendPrefs: null,
@@ -2433,7 +2469,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (!hashListenerAttached) {
         hashListenerAttached = true;
         window.addEventListener('hashchange', () => {
-          const next = resolveToken();
+          const next = resolveToken({ fragmentOnly: true });
           if (next) client.setToken(next);
         });
       }
@@ -2479,6 +2515,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       }
     },
     submitToken: (t) => client.setToken(t.trim()),
+    loadHistory: (id) => ensureFullHistory(id),
     // Focusing an agent acknowledges its completed-turn notifications, whether
     // the user came from the left rail or the notifications rail.
     focus: (id, completedTurnSeq) => {
@@ -2703,21 +2740,69 @@ export const useStore = create<StoreState>((set, get, api) => {
     },
     setAutomationEnabled: (hostId, id, enabled) => sendAutomation(hostId, { t: 'set_automation_enabled', id, enabled }),
     automationJobCommand: (hostId, t, id) => sendAutomation(hostId, { t, id }),
-    searchSessions: (query, hostId) => {
+    searchSessions: (query, hostId, { signal, onUpdate } = {}) => {
       const targets = get().hosts.filter((host) => (hostId ? host.id === hostId : host.local || host.status === 'connected' || host.status === 'accepted'));
-      return Promise.all(targets.map((host) => new Promise<SessionSearchResult[]>((resolve, reject) => {
+      const results = new Map<string, SessionSearchResult[]>();
+      const pending = new Map(targets.map((host) => [host.id, host.name ?? host.id]));
+      const failures: SessionSearchProgress['failures'] = [];
+      const progress = (): SessionSearchProgress => ({
+        results: targets.flatMap((host) => results.get(host.id) ?? []),
+        pendingHosts: [...pending.values()],
+        failures: [...failures],
+      });
+      // Not crypto.randomUUID: it is missing on plain-HTTP origins.
+      const searchId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      const inFlight = new Map<string, string>(); // host ID → corrId
+      const request = (host: FederationHost, textOnly: boolean) => new Promise<boolean>((resolve, reject) => {
         const corrId = nextCorr();
+        const remote = isLocalHost(host.id) ? {} : { hostId: host.id };
+        inFlight.set(host.id, corrId);
         pendingSessionSearches.set(corrId, {
-          resolve: (results) => resolve(isLocalHost(host.id) ? results : results.map((result) => ({
-            ...result,
-            session: { ...result.session, hostId: host.id, hostName: host.name ?? host.id },
-          }))),
-          reject,
+          resolve: (reply) => {
+            inFlight.delete(host.id);
+            results.set(host.id, isLocalHost(host.id) ? reply.results : reply.results.map((result) => ({
+              ...result,
+              session: { ...result.session, hostId: host.id, hostName: host.name ?? host.id },
+            })));
+            resolve(reply.semanticPending);
+          },
+          reject: (error) => {
+            inFlight.delete(host.id);
+            reject(error);
+          },
         });
-        client.send(isLocalHost(host.id)
-          ? { t: 'search_sessions', query, limit: 30, maxHitsPerSession: 3, corrId }
-          : { t: 'search_sessions', query, limit: 30, maxHitsPerSession: 3, hostId: host.id, corrId });
-      }))).then((groups) => groups.flat());
+        client.send({ t: 'search_sessions', query, limit: 30, maxHitsPerSession: 3, ...(textOnly ? { textOnly } : {}), searchId, ...remote, corrId });
+      });
+      const searchHost = async (host: FederationHost) => {
+        try {
+          // Text matches come first, since matching by meaning can wait on a
+          // model. An older host ignores textOnly and answers in full at once.
+          if (await request(host, true)) {
+            onUpdate?.(progress());
+            if (signal?.aborted) return;
+            await request(host, false);
+          }
+        } catch (cause) {
+          const error = cause instanceof Error ? cause.message : String(cause);
+          console.warn('session search failed', { hostId: host.id, error });
+          // A failed second pass still leaves the text matches.
+          if (!results.has(host.id)) failures.push({ host: host.name ?? host.id, error });
+        }
+        pending.delete(host.id);
+        onUpdate?.(progress());
+      };
+      return new Promise((resolve) => {
+        signal?.addEventListener('abort', () => {
+          for (const [host, corrId] of inFlight) {
+            pendingSessionSearches.delete(corrId);
+            client.send({ t: 'cancel_search', searchId, ...(isLocalHost(host) ? {} : { hostId: host }), corrId: nextCorr() });
+          }
+          inFlight.clear();
+        }, { once: true });
+        void Promise.all(targets.map(searchHost)).then(() => {
+          if (!signal?.aborted) resolve(progress());
+        });
+      });
     },
     resumeSession: (session) =>
       new Promise<AckResult>((resolve) => {
@@ -3236,6 +3321,8 @@ export const useStore = create<StoreState>((set, get, api) => {
     createPaddler: (input, hostId) => sendPaddlerCommand({ t: 'paddler_create', ...input }, hostId),
     registerPaddler: (home, hostId) => sendPaddlerCommand({ t: 'paddler_register', home }, hostId),
     actOnPaddler: (slug, action, hostId) => sendPaddlerCommand({ t: 'paddler_action', slug, action }, hostId),
+    dismissPaddlerInbox: (slug, item, hostId) => sendPaddlerCommand({ t: 'paddler_inbox_dismiss', slug, ...(item ? { inboxKind: item.kind, id: item.id } : {}) }, hostId),
+    revokePaddlerFileGrant: (slug, path, hostId) => sendPaddlerCommand({ t: 'paddler_file_grant_revoke', slug, path }, hostId),
     renamePaddler: async (slug, newSlug, hostId) => {
       const result = await sendPaddlerCommand({ t: 'paddler_rename', slug, newSlug }, hostId);
       if (!result.error) {
@@ -3243,6 +3330,22 @@ export const useStore = create<StoreState>((set, get, api) => {
         if ((modal === 'paddler-rename' || modal === 'paddler-details')
           && paddlerTarget?.hostId === hostId && paddlerTarget.slug === slug) setModal('none');
       }
+      return result;
+    },
+    reorderPaddler: async (slug, targetSlug, after, hostId) => {
+      // Show the move at once; the daemon's roster replaces it either way.
+      set((st) => {
+        const list = st.paddlersByHost[hostId];
+        if (!list) return {};
+        const moved = list.paddlers.find((paddler) => paddler.slug === slug);
+        const rest = list.paddlers.filter((paddler) => paddler.slug !== slug);
+        const at = rest.findIndex((paddler) => paddler.slug === targetSlug);
+        if (!moved || at < 0) return {};
+        rest.splice(after ? at + 1 : at, 0, moved);
+        return { paddlersByHost: { ...st.paddlersByHost, [hostId]: { ...list, paddlers: rest } } };
+      });
+      const result = await sendPaddlerCommand({ t: 'paddler_reorder', slug, targetSlug, after }, hostId);
+      if (result.error) get().refreshPaddlers(hostId);
       return result;
     },
     getPaddlerFiles: (slug, hostId) => new Promise((resolve, reject) => {
@@ -3284,19 +3387,22 @@ export const useStore = create<StoreState>((set, get, api) => {
       pendingCollections.set(corrId, { resolve, reject });
       client.send({ t: 'list_collections', slug, ...(collection ? { collection } : {}), ...(cursor ? { cursor } : {}), corrId });
     }),
-    getPaddlerDashboard: (slug, signal) => requestDashboard({ slug, op: 'view' }, signal) as Promise<ArtifactRevisionInfo>,
-    readDashboardCollections: requestDashboard,
-    startDashboardSession: (request) => new Promise<AckResult>((resolve) => {
+    getPaddlerDashboard: (slug, hostId, signal) => requestDashboard({ t: 'dashboard_read', slug, ...(isLocalHost(hostId) ? {} : { hostId }), op: 'view' }, signal) as Promise<ArtifactRevisionInfo>,
+    readDashboardCollections: (read, signal) => requestDashboard({ t: 'dashboard_read', ...read }, signal),
+    writeDashboardCollection: (write, signal) => requestDashboard({ t: 'dashboard_write', ...write }, signal),
+    startDashboardSession: (request, onProgress) => new Promise<AckResult>((resolve) => {
       const corrId = nextCorr();
+      dashboardSpawnProgress.set(corrId, onProgress);
       pendingAcks.set(corrId, (result) => {
         inFlightSpawns.delete(corrId);
-        if (!result.error) get().refreshAgents();
+        dashboardSpawnProgress.delete(corrId);
         resolve(result);
       });
       // Never queued for replay: a reconnect must not start a second session.
       if (!client.send({ t: 'dashboard_spawn', ...request, corrId })) {
+        const finish = pendingAcks.get(corrId);
         pendingAcks.delete(corrId);
-        resolve({ error: 'Not connected to Tandem' });
+        finish?.({ error: 'Not connected to Tandem' });
         return;
       }
       inFlightSpawns.add(corrId);
@@ -3454,7 +3560,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       const surface = get().sessions[sessionId]?.browserSurface;
       client.send({ t: 'browser_input', sessionId, browserId: viewedBrowser(sessionId), event: surface ? { ...event, surface } : event });
     },
-    browserPages: (sessionId, targetId) => new Promise<BrowserPages>((resolve, reject) => {
+    browserPages: (sessionId, action) => new Promise<BrowserPages>((resolve, reject) => {
       const corrId = nextCorr();
       const timer = setTimeout(() => { pendingBrowserPages.delete(corrId); reject(new Error('Browser tabs request timed out')); }, 7000);
       pendingBrowserPages.set(corrId, {
@@ -3462,8 +3568,12 @@ export const useStore = create<StoreState>((set, get, api) => {
         reject: (error) => { clearTimeout(timer); reject(error); },
       });
       const browserId = viewedBrowser(sessionId);
-      if (typeof targetId === 'object') client.send({ t: 'browser_new_page', sessionId, browserId, corrId });
-      else client.send({ t: targetId ? 'browser_select_page' : 'browser_pages', sessionId, browserId, ...(targetId ? { event: { targetId } } : {}), corrId });
+      if (typeof action === 'object') {
+        if ('closePage' in action) client.send({ t: 'browser_close_page', sessionId, browserId, event: { targetId: action.closePage }, corrId });
+        else client.send({ t: 'browser_new_page', sessionId, browserId, corrId });
+      } else {
+        client.send({ t: action ? 'browser_select_page' : 'browser_pages', sessionId, browserId, ...(action ? { event: { targetId: action } } : {}), corrId });
+      }
     }),
     browserNavigate: (sessionId, event) => new Promise<AckResult>((resolve) => {
       const corrId = nextCorr();

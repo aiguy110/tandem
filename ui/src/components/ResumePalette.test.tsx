@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../store';
-import type { SessionView } from '../store';
+import type { SessionSearchProgress, SessionView } from '../store';
 import type { ResumableSession, SessionSearchResult } from '../wire';
 import { ResumePalette } from './ResumePalette';
 
@@ -45,13 +45,17 @@ function result(value: ResumableSession, text: string, hitCount = 1): SessionSea
   };
 }
 
+function found(results: SessionSearchResult[]): SessionSearchProgress {
+  return { results, pendingHosts: [], failures: [] };
+}
+
 function setup(state: Partial<ReturnType<typeof useStore.getState>>) {
   useStore.setState({
     resumeCatalog: { sessions: [], adapters: [] },
     resumeLoading: false,
     sessions: {},
     order: [],
-    searchSessions: vi.fn().mockResolvedValue([]),
+    searchSessions: vi.fn().mockResolvedValue(found([])),
     reloadSessions: vi.fn(),
     historyUpdate: { revision: 0, hostId: 'local' },
     resumeSession: vi.fn().mockResolvedValue({}),
@@ -126,9 +130,9 @@ describe('ResumePalette', () => {
 
   it('rejects stale out-of-order search responses', async () => {
     vi.useFakeTimers();
-    const resolvers = new Map<string, (value: SessionSearchResult[]) => void>();
+    const resolvers = new Map<string, (value: SessionSearchProgress) => void>();
     setup({
-      searchSessions: vi.fn((query: string) => new Promise<SessionSearchResult[]>((resolve) => resolvers.set(query, resolve))),
+      searchSessions: vi.fn((query: string) => new Promise<SessionSearchProgress>((resolve) => resolvers.set(query, resolve))),
     });
     const view = render(<ResumePalette />);
     const input = screen.getByPlaceholderText(PLACEHOLDER);
@@ -138,11 +142,38 @@ describe('ResumePalette', () => {
     fireEvent.change(input, { target: { value: 'new' } });
     await act(async () => vi.advanceTimersByTime(125));
 
-    await act(async () => resolvers.get('new')!([result(session({ externalSessionId: 'new', title: 'zzz' }), 'new context')]));
+    await act(async () => resolvers.get('new')!(found([result(session({ externalSessionId: 'new', title: 'zzz' }), 'new context')])));
     expect(view.container.textContent).toContain('new context');
-    await act(async () => resolvers.get('old')!([result(session({ externalSessionId: 'old', title: 'zzz' }), 'old context')]));
+    await act(async () => resolvers.get('old')!(found([result(session({ externalSessionId: 'old', title: 'zzz' }), 'old context')])));
     expect(view.container.textContent).toContain('new context');
     expect(view.container.textContent).not.toContain('old context');
+  });
+
+  it('shows results as hosts answer, keeps the chosen row, and cancels on a new query', async () => {
+    vi.useFakeTimers();
+    let options: Parameters<ReturnType<typeof useStore.getState>['searchSessions']>[2];
+    setup({ searchSessions: vi.fn((_query, _host, given) => { options = given; return new Promise<SessionSearchProgress>(() => {}); }) });
+    const view = render(<ResumePalette />);
+    const input = screen.getByPlaceholderText(PLACEHOLDER);
+    fireEvent.change(input, { target: { value: 'needle' } });
+    await act(async () => vi.advanceTimersByTime(125));
+
+    const local = [result(session({ externalSessionId: 'a', title: 'aaa' }), 'needle'), result(session({ externalSessionId: 'b', title: 'bbb' }), 'needle')];
+    act(() => options!.onUpdate!({ results: local, pendingHosts: ['laptop'], failures: [] }));
+    expect(view.container.textContent).toContain('Still searching laptop');
+    fireEvent.keyDown(view.container.querySelector('.modal')!, { key: 'ArrowDown' });
+    expect(view.container.querySelector('.resume-row.sel')?.textContent).toContain('bbb');
+
+    const exact = result(session({ externalSessionId: 'c', title: 'ccc', hostId: 'laptop' }), 'needle');
+    exact.hits[0].phrase = 'exact';
+    act(() => options!.onUpdate!({ results: [...local, exact], pendingHosts: [], failures: [{ host: 'desktop', error: 'offline' }] }));
+    expect(view.container.querySelector('.resume-row')?.textContent).toContain('exact match');
+    expect(view.container.querySelector('.resume-row.sel')?.textContent).toContain('bbb');
+    expect(view.container.textContent).toContain('desktop (offline)');
+
+    const { signal } = options!;
+    fireEvent.change(input, { target: { value: 'needle two' } });
+    expect(signal!.aborted).toBe(true);
   });
 
   it('does not resume a history-only row', () => {
@@ -164,7 +195,7 @@ describe('ResumePalette', () => {
     vi.useFakeTimers();
     const target = session({ title: 'zzz' });
     const resumeSession = vi.fn().mockResolvedValue({});
-    setup({ searchSessions: vi.fn().mockResolvedValue([result(target, 'needle', 2)]), resumeSession });
+    setup({ searchSessions: vi.fn().mockResolvedValue(found([result(target, 'needle', 2)])), resumeSession });
     const view = render(<ResumePalette />);
     fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER), { target: { value: 'needle' } });
     await act(async () => {
@@ -182,7 +213,7 @@ describe('ResumePalette', () => {
     const searchResult = result(target, 'needle');
     searchResult.hits[0].before = { text: '<recommended_plugins>unrelated transcript beginning', highlights: [] };
     searchResult.hits[0].after = { text: 'unrelated following message', highlights: [] };
-    setup({ searchSessions: vi.fn().mockResolvedValue([searchResult]) });
+    setup({ searchSessions: vi.fn().mockResolvedValue(found([searchResult])) });
     const view = render(<ResumePalette />);
     fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER), { target: { value: 'needle' } });
     await act(async () => {
@@ -199,7 +230,7 @@ describe('ResumePalette', () => {
     vi.useFakeTimers();
     const searchResult = result(session(), 'needle', 2);
     searchResult.hits[1].subagent = 'Explore';
-    setup({ searchSessions: vi.fn().mockResolvedValue([searchResult]) });
+    setup({ searchSessions: vi.fn().mockResolvedValue(found([searchResult])) });
     const view = render(<ResumePalette />);
     fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER), { target: { value: 'needle' } });
     await act(async () => {
@@ -252,7 +283,7 @@ describe('ResumePalette', () => {
 
   it('re-runs the active search on a history update', async () => {
     vi.useFakeTimers();
-    const searchSessions = vi.fn().mockResolvedValue([]);
+    const searchSessions = vi.fn().mockResolvedValue(found([]));
     setup({ searchSessions, historyUpdate: { revision: 7, hostId: 'local' } });
     const view = render(<ResumePalette />);
     fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER), { target: { value: 'needle' } });
@@ -263,11 +294,11 @@ describe('ResumePalette', () => {
     expect(searchSessions).toHaveBeenCalledTimes(1);
 
     const updated = session({ externalSessionId: 'new', title: 'zzz' });
-    searchSessions.mockResolvedValue([result(updated, 'needle fresh')]);
+    searchSessions.mockResolvedValue(found([result(updated, 'needle fresh')]));
     act(() => useStore.setState({ historyUpdate: { revision: 8, hostId: 'local' } }));
     await act(async () => vi.advanceTimersByTime(400));
     expect(searchSessions).toHaveBeenCalledTimes(2);
-    expect(searchSessions).toHaveBeenLastCalledWith('needle', undefined);
+    expect(searchSessions).toHaveBeenLastCalledWith('needle', undefined, expect.anything());
     expect(view.container.textContent).toContain('needle fresh');
   });
 });

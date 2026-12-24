@@ -68,7 +68,7 @@ printf '%s\n' \
 		len(result.SourceKeys) != 1 || result.SourceKeys[0] != "/vendor/s1.jsonl" {
 		t.Fatalf("scan inventory=%+v", result)
 	}
-	hits, err := db.SearchHistory("cobalt", 10)
+	hits, err := db.SearchHistory(context.Background(), "cobalt", 10)
 	if err != nil || len(hits) != 1 || hits[0].Session.Agent != "custom" || hits[0].Session.Source != "history" {
 		t.Fatalf("hits=%#v err=%v", hits, err)
 	}
@@ -106,7 +106,7 @@ printf '%s\n' \
 	if result.Sessions != 1 || result.Entries != 2 {
 		t.Fatalf("result=%+v", result)
 	}
-	if hits, err := db.SearchHistory("amber", 10); err != nil || len(hits) != 1 {
+	if hits, err := db.SearchHistory(context.Background(), "amber", 10); err != nil || len(hits) != 1 {
 		t.Fatalf("first copy not kept: hits=%#v err=%v", hits, err)
 	}
 }
@@ -131,11 +131,11 @@ printf 'vendor detail' >&2
 	if err == nil || !strings.Contains(err.Error(), "ended during a session") || !strings.Contains(err.Error(), "vendor detail") {
 		t.Fatalf("error=%v", err)
 	}
-	hits, searchErr := db.SearchHistory("sentinel", 10)
+	hits, searchErr := db.SearchHistory(context.Background(), "sentinel", 10)
 	if searchErr != nil || len(hits) != 1 {
 		t.Fatalf("previous transcript lost: hits=%#v err=%v", hits, searchErr)
 	}
-	if hits, searchErr := db.SearchHistory("incomplete", 10); searchErr != nil || len(hits) != 0 {
+	if hits, searchErr := db.SearchHistory(context.Background(), "incomplete", 10); searchErr != nil || len(hits) != 0 {
 		t.Fatalf("partial transcript committed: hits=%#v err=%v", hits, searchErr)
 	}
 	run, _ := db.LatestHistoryImportRun("custom")
@@ -166,7 +166,7 @@ esac
 	if len(failures) != 1 || failures["bad"] == nil || !strings.Contains(failures["bad"].Error(), "unknown field") {
 		t.Fatalf("failures=%v", failures)
 	}
-	hits, err := db.SearchHistory("isolated", 10)
+	hits, err := db.SearchHistory(context.Background(), "isolated", 10)
 	if err != nil || len(hits) != 1 || hits[0].Session.Agent != "good" {
 		t.Fatalf("good importer did not run: hits=%#v err=%v", hits, err)
 	}
@@ -238,7 +238,7 @@ printf '%s\n' \
 	}); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := db.SearchHistory("quartz", 10)
+	hits, err := db.SearchHistory(context.Background(), "quartz", 10)
 	if err != nil || len(hits) != 1 || hits[0].Session.ParentExternalID != "root" || hits[0].Session.Resumable {
 		t.Fatalf("hits=%#v err=%v", hits, err)
 	}

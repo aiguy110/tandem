@@ -41,6 +41,14 @@ workspace still ask for approval, except writes below `/tmp`, which never ask. T
 through an `os.Root` on `/tmp`, so a symlink under `/tmp` that points elsewhere falls
 back to the approval.
 
+The outside-workspace approval offers Allow once, Allow for this directory and Allow all
+(both kept for the session while the daemon runs), and Deny. A paddler's session also gets
+"Always allow for paddler <slug> under" with a picker of the file's directory and its
+ancestors, excluding `/`. That grant is stored per paddler (`paddler_file_grants`), covers
+reads and writes below the directory in every current and future session of the paddler,
+follows renames, is removed when the paddler is deleted, and is listed and revoked under
+File access in the paddler's details. These options carry `group` and come after Deny.
+
 > **Historical real-agent note:** `@agentclientprotocol/claude-agent-acp` 0.59.0 issued **no**
 > `fs/*` or `terminal/*` client requests at all — its dist contains no `terminal/create` or
 > `fs/read_text_file` call sites; it does its own file I/O and runs shell commands with an

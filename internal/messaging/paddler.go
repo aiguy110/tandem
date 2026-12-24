@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aiguy110/tandem/internal/session"
+	"github.com/aiguy110/tandem/internal/store"
 )
 
 // PaddlerEndpoint is a registered paddler as the messaging directory shows
@@ -32,7 +33,8 @@ type Paddlers interface {
 	// primary), applying its session policy and starting or reloading one if none is live.
 	// Errors: ErrPaddlerPaused, ErrPaddlerUnknown.
 	SessionFor(ctx context.Context, slug, lane string) (*session.Session, error)
-	// LiveSession returns the live session holding thread, else the live primary, else nil.
+	// LiveSession returns the live session holding thread, else the live primary, else the most
+	// recently active live thread session, else nil.
 	LiveSession(slug, thread string) *session.Session
 	// NoteThread records that a paddler session sent on thread, so replies return to it.
 	NoteThread(sessionID, thread string)
@@ -135,6 +137,32 @@ func (s *Service) endpointOf(sessionID string) string {
 	return sessionID
 }
 
+// endpointAddress is the address local agent id sends as.
+func (s *Service) endpointAddress(id string) Address {
+	if slug, ok := paddlerSlug(id); ok {
+		return s.paddlerAddress(slug)
+	}
+	if sess := s.opts.Sessions.Get(id); sess != nil {
+		return s.addressOf(sess)
+	}
+	return Address{Host: s.selfID(), Agent: id}
+}
+
+// grant returns the link that lets a sender message local agent to: the
+// agent's own, else for a session speaking for a paddler the paddler's (its
+// sessions are one principal). A session's own link wins, so pausing it
+// blocks that session. Nil when there is none.
+func (s *Service) grant(fromHost, fromAgent, to string) (*store.AgentMsgLink, error) {
+	link, err := s.st.AgentMsgLink(fromHost, fromAgent, to)
+	if link != nil || err != nil {
+		return link, err
+	}
+	if ep := s.endpointOf(to); ep != to {
+		return s.st.AgentMsgLink(fromHost, fromAgent, ep)
+	}
+	return nil, nil
+}
+
 // endpointIDs lists the endpoint IDs whose rows belong to a local session:
 // its own ID and, for a paddler session, its paddler endpoint.
 func (s *Service) endpointIDs(sessionID string) []string {
@@ -163,8 +191,8 @@ func (s *Service) addressFor(sess *session.Session, id string) Address {
 }
 
 // liveSessionFor resolves a local endpoint ID to the live session behind it
-// without spawning one: the session itself, or for a paddler the live
-// session holding thread, else its live primary. Nil when none is open.
+// without spawning one: the session itself, or for a paddler the one
+// Paddlers.LiveSession picks. Nil when none is open.
 func (s *Service) liveSessionFor(id, thread string) *session.Session {
 	slug, ok := paddlerSlug(id)
 	if !ok {

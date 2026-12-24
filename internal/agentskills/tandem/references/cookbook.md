@@ -402,7 +402,9 @@ second schema just for the page.
 1. In a session of the paddler, read `artifact_docs` and implement a
    self-contained HTML page. Query collections using its `dashboard/v1`
    example, refetch on a change, and show loading, empty, and error states.
-   Render collection values as text, not HTML.
+   Render collection values as text, not HTML. Small edits such as ticking a
+   checkbox can write the paddler's own collections directly with the
+   bridge's `patch`, `put` and `delete`; no session is needed.
 2. Publish a **new** artifact with `artifact_publish`, then pass its returned
    `artifactId` to `tandem-paddlers.dashboard_set`. The user opens **Dashboard**
    in the local paddler's menu. Artifacts made before ownership existed must be
@@ -418,6 +420,6 @@ second schema just for the page.
    `structuredContent.artifactId`, not a top-level property.
 
 A pinned dashboard and every script it loads can read its paddler's private
-collections. Pin only trusted code, preferably self-contained, and don't
+collections and change its own collections. Pin only trusted code, preferably self-contained, and don't
 embed private collection data in the published HTML: other host-local agents
 can read artifacts. To unpin, call `dashboard_set {artifactId: ""}`.

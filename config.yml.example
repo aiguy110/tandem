@@ -61,6 +61,10 @@ agents:
       args:
         - "{runtimeRoot}/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"
         - acp
+        # Lists the Tandem fleet's chat models as the "tandem" provider, using
+        # the session's TANDEM_INFERENCE_URL and TANDEM_INFERENCE_KEY.
+        - -e
+        - "{runtimeRoot}/omp/tandem-inference.ts"
       env:
         # omp disables intent tracing for ACP hosts by default; turn it on so
         # each tool_call carries the model's short intent as `_meta.intent`,
@@ -253,4 +257,6 @@ harnesses: {}
 #     access:                # who may control THIS host; first match wins
 #       - from: laptop-*       # host-ID glob, "*", or "ancestors"
 #         level: operate       # none | view | operate | admin
-#     # implicit tail: {from: ancestors, level: admin}, {from: "*", level: none}
+#     # implicit tail: {from: ancestors, level: admin}, {from: "*", level: none},
+#     # except that this host's children may list its agents and ask to message
+#     # them; {from: <child id>, level: none} turns that off

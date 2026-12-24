@@ -808,6 +808,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{peopleSchema, "people, grant and acting-for tables"},
 		{telegramSchema, "telegram bot, link, invite, topic and card tables"},
 		{paddlerSchema, "paddler tables"},
+		{paddlerFileGrantSchema, "paddler file grants table"},
 		{"ALTER TABLE paddler_proposals ADD COLUMN basePaddlerMd TEXT", "paddler_proposals.basePaddlerMd"},
 		{orchestrationInboxSchema, "orchestration inbox tables"},
 		{orchestrationSchema, "orchestration trigger, timer and intent tables"},
@@ -820,11 +821,17 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{"ALTER TABLE orchestration_intents ADD COLUMN thread TEXT NOT NULL DEFAULT ''", "orchestration_intents.thread"},
 		{"ALTER TABLE paddlers ADD COLUMN lanes INTEGER NOT NULL DEFAULT 1", "paddlers.lanes"},
 		{"ALTER TABLE paddlers ADD COLUMN dashboard_artifact_id TEXT NOT NULL DEFAULT ''", "paddlers.dashboard_artifact_id"},
+		{"ALTER TABLE paddlers ADD COLUMN position INTEGER NOT NULL DEFAULT 0", "paddlers.position"},
 		// One claim per paddler became one per lane (per-thread paddlers).
 		{`DROP INDEX IF EXISTS orchestration_inbox_claimed;
 CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_inbox(slug, lane) WHERE claimed = 1;`, "orchestration inbox lane claims"},
 		{attentionSchema, "attention cards table"},
 		{attentionItemsSchema, "attention items table"},
+		// Failed counts come from unacknowledged failed items, not a counter.
+		{"ALTER TABLE orchestration_paddler_inbox ADD COLUMN acknowledgedAt INTEGER", "orchestration_paddler_inbox.acknowledgedAt"},
+		{orchestrationInboxFailuresIndex, "orchestration inbox failed index"},
+		{"DROP TABLE IF EXISTS orchestration_inbox_failures", "drop orchestration_inbox_failures"},
+		{inferenceKeySchema, "inference keys table"},
 	} {
 		if _, err := db.Exec(migration.sql); err != nil && !isDuplicateColumn(err) {
 			db.Close()

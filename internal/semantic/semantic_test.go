@@ -22,9 +22,18 @@ var topics = [][]string{
 type fakeEmbedder struct {
 	mu    sync.Mutex
 	texts int
+	// starting, when set, holds Embed until closed, or fails it if ctx ends.
+	starting chan struct{}
 }
 
-func (f *fakeEmbedder) Embed(_ context.Context, _ string, texts []string) ([][]float32, string, error) {
+func (f *fakeEmbedder) Embed(ctx context.Context, _ string, texts []string) ([][]float32, string, error) {
+	if f.starting != nil {
+		select {
+		case <-f.starting:
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	f.texts += len(texts)
 	f.mu.Unlock()
@@ -146,6 +155,30 @@ func TestIndexerEmbedsProseSearchesByMeaningAndReusesVectors(t *testing.T) {
 	hits, err = x.Search(context.Background(), "weather", 10)
 	if err != nil || len(hits) != 1 || hits[0].ExternalID != "e2" {
 		t.Fatalf("hits after edit = %+v, err %v", hits, err)
+	}
+}
+
+func TestCanceledSearchLeavesAStartingEmbedderRunning(t *testing.T) {
+	embedder := &fakeEmbedder{starting: make(chan struct{})}
+	x := New(Options{Embedder: embedder, Model: "m"})
+	x.dim, x.ids, x.chunks, x.vecs = 4, []int64{1}, []int32{0}, []float32{1, 0, 0, 0}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := x.Search(ctx, "cat", 10); err == nil {
+		t.Fatal("canceled search succeeded")
+	}
+	x.Warm() // used moments ago, so this adds no request
+	close(embedder.starting)
+	deadline := time.Now().Add(5 * time.Second)
+	for embedder.count() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("canceling the search canceled the embedding")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := embedder.count(); got != 1 {
+		t.Fatalf("embedded %d texts, want 1", got)
 	}
 }
 

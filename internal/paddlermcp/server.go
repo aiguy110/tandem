@@ -293,7 +293,7 @@ func toolDeclarations() []any {
 			}, "description", "match"),
 		tool(ToolIntentList, "List your paddler's live standing intents and those that finished in the last 7 days. Only available to sessions of a paddler.", map[string]any{}),
 		tool(ToolIntentCancel, "Cancel one of your paddler's standing intents. Only available to sessions of a paddler.", map[string]any{"id": str("Intent id from intent_create or intent_list.")}, "id"),
-		tool(ToolDashboardSet, "Pin an artifact owned by your paddler as its dashboard, or pass an empty artifactId to unpin. Available to paddler sessions and scripts acting for the paddler. Dashboard HTML and any scripts it loads can read the paddler's private collections: pin only trusted code.",
+		tool(ToolDashboardSet, "Pin an artifact owned by your paddler as its dashboard, or pass an empty artifactId to unpin. Available to paddler sessions and scripts acting for the paddler. Dashboard HTML and any scripts it loads can read the paddler's private collections and change its own collections: pin only trusted code.",
 			map[string]any{"artifactId": str("ID returned when your paddler published the artifact, or an empty string to unpin.")}, "artifactId"),
 		tool(ToolCollectionPut, collectionIntro+"Create or replace a document. Returns {doc, created}; doc.revision starts at 1 and grows with each write. "+collectionWriteNote,
 			map[string]any{"collection": str(collectionArg), "id": str("Document id, up to 200 characters, e.g. an issue key. Omit to generate one."),

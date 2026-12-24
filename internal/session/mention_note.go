@@ -25,7 +25,7 @@ const sessionMentionNote = "[Tandem note — not shown to the user: `@session:<h
 	"`@paddler:<host>/<slug>` names a Tandem paddler, reached through its current primary session. " +
 	"To contact either, use the `tandem-messages` MCP tools (`messages_directory`, `messages_send`), not any messaging, team, or subagent " +
 	"tools built into your harness — those cannot reach Tandem agents. Mentioning an agent links it to you " +
-	"automatically, so message it directly with `messages_send`; use `messages_request_link` only if a send " +
+	"automatically (Tandem tells you if that fails), so message it directly with `messages_send`; use `messages_request_link` only if a send " +
 	"reports that no link exists.]"
 
 // SessionMentionRefs returns distinct @session: and @paddler: references in
@@ -46,6 +46,20 @@ func SessionMentionRefs(text string) []string {
 		refs = append(refs, m)
 	}
 	return refs
+}
+
+// RewriteMentionRefs replaces whole agent references in text by renamed, keyed
+// as SessionMentionRefs returned them (matched case-insensitively).
+func RewriteMentionRefs(text string, renamed map[string]string) string {
+	return sessionMentionRefPattern.ReplaceAllStringFunc(text, func(m string) string {
+		ref := strings.TrimRight(m, ".")
+		for from, to := range renamed {
+			if strings.EqualFold(from, ref) {
+				return to + m[len(ref):]
+			}
+		}
+		return m
+	})
 }
 
 // WithSessionMentionNote returns blocks with sessionMentionNote appended when any

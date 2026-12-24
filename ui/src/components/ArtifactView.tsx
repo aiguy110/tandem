@@ -4,6 +4,7 @@ import type { ArtifactRevisionInfo } from '../wire';
 import {
   ARTIFACT_PREVIEW_SANDBOX,
   ARTIFACT_SANDBOX,
+  artifactDocument,
   closeArtifact,
   downloadArtifact,
   formatBytes,
@@ -162,6 +163,12 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
     return known?.artifact;
   }, [events, route.artifactId, route.revision, known]);
   const [revisions, setRevisions] = useState<ArtifactRevisionInfo[] | null>(null);
+  // A session not being viewed holds only state events, not its artifacts.
+  const loadHistory = useStore((s) => s.loadHistory);
+  const partial = useStore((s) => !!s.sessions[route.sessionId]?.historyPartial);
+  useEffect(() => {
+    if (partial) loadHistory(route.sessionId);
+  }, [loadHistory, partial, route.sessionId]);
 
   useEffect(() => {
     let live = true;
@@ -212,7 +219,8 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
 
 // Shared chrome for full-page HTML. Only the dashboard supplies a custom frame;
 // previews and revision history never receive a dashboard capability.
-export function ArtifactPageSurface({ title, filename, content, meta, header, frame }: {
+export function ArtifactPageSurface({ title, filename, content, meta, header, frame, active = true }: {
+  active?: boolean;
   title: string;
   filename?: string;
   content: ArtifactContent;
@@ -223,16 +231,18 @@ export function ArtifactPageSurface({ title, filename, content, meta, header, fr
   const backRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    backRef.current?.focus();
-  }, []);
+    if (active) backRef.current?.focus();
+  }, [active]);
 
   useEffect(() => {
+    if (!active) return;
     const previous = document.title;
     document.title = `${title} · Tandem`;
     return () => { document.title = previous; };
-  }, [title]);
+  }, [active, title]);
 
   useEffect(() => {
+    if (!active) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -241,7 +251,7 @@ export function ArtifactPageSurface({ title, filename, content, meta, header, fr
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [active]);
 
   return (
     <div className="artifact-page" role="dialog" aria-modal="true" aria-label={title}>
@@ -267,7 +277,7 @@ export function ArtifactPageSurface({ title, filename, content, meta, header, fr
         )}
       </header>
       <div className="artifact-page-body">
-        {content.state === 'ready' && (frame ?? <iframe title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={content.html} />)}
+        {content.state === 'ready' && (frame ?? <iframe title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={artifactDocument(content.html)} />)}
         {content.state === 'loading' && <div className="artifact-page-status">Loading…</div>}
         {content.state === 'error' && <div className="artifact-page-status error">{content.message}</div>}
       </div>

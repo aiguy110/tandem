@@ -378,21 +378,16 @@ func (s *SharedBrowser) Pages(ctx context.Context) (BrowserPages, error) {
 	s.mu.Lock()
 	conn, targetID := s.conn, s.targetID
 	s.mu.Unlock()
-	var targets struct {
-		TargetInfos []BrowserPage `json:"targetInfos"`
-	}
-	if err := s.callOn(ctx, conn, "", "Target.getTargets", map[string]any{}, &targets); err != nil {
+	pages, err := s.pageTargets(ctx, conn)
+	if err != nil {
 		return BrowserPages{}, err
 	}
-	result := BrowserPages{Pages: []BrowserPage{}, SelectedTargetID: targetID}
+	result := BrowserPages{Pages: pages, SelectedTargetID: targetID}
 	found := false
-	for _, target := range targets.TargetInfos {
-		if target.Type == "page" {
-			result.Pages = append(result.Pages, target)
-			found = found || target.TargetID == targetID
-		}
+	for _, page := range pages {
+		found = found || page.TargetID == targetID
 	}
-	// Recover when the agent closes the page the human was viewing.
+	// Recover when the page the human was viewing closes.
 	if !found && len(result.Pages) > 0 {
 		if err := s.SelectPage(ctx, result.Pages[0].TargetID); err != nil {
 			return BrowserPages{}, err
@@ -408,6 +403,69 @@ func (s *SharedBrowser) Pages(ctx context.Context) (BrowserPages, error) {
 		result.CanGoForward = history.CurrentIndex+1 < len(history.Entries)
 	}
 	return result, nil
+}
+
+func (s *SharedBrowser) pageTargets(ctx context.Context, conn *websocket.Conn) ([]BrowserPage, error) {
+	var targets struct {
+		TargetInfos []BrowserPage `json:"targetInfos"`
+	}
+	if err := s.callOn(ctx, conn, "", "Target.getTargets", map[string]any{}, &targets); err != nil {
+		return nil, err
+	}
+	pages := targets.TargetInfos[:0]
+	for _, target := range targets.TargetInfos {
+		if target.Type == "page" {
+			pages = append(pages, target)
+		}
+	}
+	if pages == nil {
+		pages = []BrowserPage{}
+	}
+	return pages, nil
+}
+
+// closePage closes only a live page target. Replace the last page first so
+// closing it cannot shut down the Chrome window hosting the shared browser.
+func (s *SharedBrowser) closePage(ctx context.Context, targetID string) error {
+	if err := s.Connect(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	conn, selected := s.conn, s.targetID
+	s.mu.Unlock()
+	pages, err := s.pageTargets(ctx, conn)
+	if err != nil {
+		return err
+	}
+	found := false
+	var remaining string
+	for _, page := range pages {
+		if page.TargetID == targetID {
+			found = true
+		} else if remaining == "" {
+			remaining = page.TargetID
+		}
+	}
+	if !found {
+		return errors.New("browser page no longer exists")
+	}
+	if remaining == "" {
+		if err := s.NewPage(ctx); err != nil {
+			return err
+		}
+	} else if selected == targetID {
+		if err := s.SelectPage(ctx, remaining); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	conn = s.conn
+	s.mu.Unlock()
+	if err := s.callOn(ctx, conn, "", "Target.closeTarget", map[string]any{"targetId": targetID}, nil); err != nil {
+		return err
+	}
+	slog.Info("browser viewer requested page close", "session_id", s.ownerID, "target_id", targetID)
+	return nil
 }
 
 // NewPage opens a blank page in the browser's default context and attaches the
@@ -448,17 +506,13 @@ func (s *SharedBrowser) SelectPage(ctx context.Context, targetID string) error {
 	if current == targetID {
 		return nil
 	}
-	var targets struct {
-		TargetInfos []BrowserPage `json:"targetInfos"`
-	}
-	if err := s.callOn(ctx, conn, "", "Target.getTargets", map[string]any{}, &targets); err != nil {
+	pages, err := s.pageTargets(ctx, conn)
+	if err != nil {
 		return err
 	}
 	valid := false
-	for _, target := range targets.TargetInfos {
-		if target.TargetID == targetID && target.Type == "page" {
-			valid = true
-		}
+	for _, page := range pages {
+		valid = valid || page.TargetID == targetID
 	}
 	if !valid {
 		return errors.New("browser page no longer exists")
@@ -625,7 +679,13 @@ func (s *SharedBrowser) readLoop(conn *websocket.Conn) {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
 				if err := s.callOn(ctx, conn, session, "Page.screencastFrameAck", map[string]any{"sessionId": frameID}, nil); err != nil {
-					s.disconnect(conn, err)
+					// Switching tabs can detach the old target before its last frame is acknowledged.
+					s.mu.Lock()
+					current := session == s.sessionID
+					s.mu.Unlock()
+					if current {
+						s.disconnect(conn, err)
+					}
 				}
 			}(frame.SessionID, session)
 		}

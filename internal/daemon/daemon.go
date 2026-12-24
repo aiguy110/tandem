@@ -320,8 +320,18 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return fmt.Errorf("configure MCP authorization: %w", err)
 	}
-	factory = registry.DefaultFactory{Assets: assetStore, Config: cfg, OutsideGrants: acpadapter.NewOutsideGrantRegistry(), MCPServers: func(id, cwd string) ([]browser.MCPServer, error) {
+	// Sessions and script runs reach the fleet's models through this host's
+	// /v1 routes with a key scoped to them (docs/inference.md).
+	inferenceKeys := inference.NewKeys(token, db)
+	inferenceKeys.SessionOpen = func(id string) bool {
+		rec, err := db.Session(id)
+		return err == nil && rec != nil && rec.ClosedAt == nil
+	}
+	inferenceURL := origin + "/v1"
+	factory = registry.DefaultFactory{Assets: assetStore, Config: cfg, OutsideGrants: acpadapter.NewOutsideGrantRegistry(), PaddlerFileGrants: db, MCPServers: func(id, cwd string) ([]browser.MCPServer, error) {
 		return configuredMCPServers(wiring, mcpAuth, cfg.Home, id, cwd)
+	}, SessionEnv: func(id string) map[string]string {
+		return map[string]string{"TANDEM_INFERENCE_URL": inferenceURL, "TANDEM_INFERENCE_KEY": inferenceKeys.SessionKey(id)}
 	}}
 	audioCache := newMessageAudioCache(ctx, db, voiceRenderer)
 	agents, err = registry.New(registry.Options{Store: db, Config: cfg, Assets: assetStore, Factory: factory, Browser: broker,
@@ -385,6 +395,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		Runner: automation.Runner{BunCommand: cfg.Bun.Command, Prepare: func(prepCtx context.Context) error {
 			return runtimeinstall.EnsureRuntime(prepCtx, cfg, stdout)
 		}},
+		RunEnv: func(runID string) []string {
+			return []string{"TANDEM_INFERENCE_URL=" + inferenceURL, "TANDEM_INFERENCE_KEY=" + inferenceKeys.RunKey(runID)}
+		},
+	}
+	inferenceKeys.RunActive = func(runID string) bool {
+		_, active := automationService.ActiveRun(runID)
+		return active
 	}
 	automationService.CaptureBrowser = func(captureCtx context.Context, runID string) (string, string, func(), error) {
 		if !broker.IsProvisioned(runID) {
@@ -552,6 +569,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		builtinEmbedders = append(builtinEmbedders, builtin)
 	}
 	inferenceRouter := inference.New(cfg.Inference, federationService, builtinEmbedders...)
+	inferenceHTTP := &inference.HTTP{Router: inferenceRouter, Keys: inferenceKeys}
 	// semanticIndex stays a nil interface when semantic search is off.
 	var semanticIndex wsserver.SemanticIndex
 	if cfg.Inference.SemanticSearch {
@@ -618,6 +636,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			return false, fmt.Errorf("unknown paddler inbox item kind %q", item.Kind)
 		},
 		OnChange: schedulePaddlerBroadcast,
+		OnClaimed: func(item store.PaddlerInboxItem) {
+			if item.Kind != store.QuickSendKind {
+				return
+			}
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastQuickSendStatus(item.ID, item.Slug, "claimed")
+			}
+		},
 		OnSettled: func(item store.PaddlerInboxItem, outcome string) {
 			if item.Kind != store.QuickSendKind {
 				return
@@ -780,7 +806,15 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		// federated store fetches them over the tunnel on a local miss.
 		Token: token, Version: buildinfo.Version, BootstrapURL: bootstrapURL, UIDir: cfg.UIDir, Assets: federatedAssetStore{local: assetStore, federation: federationService},
 		Uploads: federatedUploadStore{local: agents, federation: federationService},
-		Voice:   voiceRenderer,
+		QuickSendUpload: func(reqCtx context.Context, hostID string, body io.Reader) (string, int64, error) {
+			if hostID == "" {
+				id := orchestration.NewQuickSendUploadID()
+				size, err := orchService.WriteQuickSendUpload(id, 0, body)
+				return id, size, err
+			}
+			return remoteQuickSendUpload(reqCtx, federationService, hostID, body)
+		},
+		Voice: voiceRenderer,
 		MessageText: func(sessionID string, seq int64) (string, error) {
 			return transcriptMessageText(db, sessionID, seq)
 		},
@@ -863,6 +897,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == attention.ListPath {
 			attentionList.ServeHTTP(w, r)
+			return
+		}
+		if inference.Handles(r.URL.Path) {
+			inferenceHTTP.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == inference.KeysAdminPath {
+			inferenceHTTP.ServeKeysAdmin(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/internal/federation/") {
@@ -1004,6 +1046,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		if attention.IsNotification(id) {
 			return attentionService.HandleAction(actionCtx, id, action)
+		}
+		if messaging.IsLinkRequestNotification(id) {
+			return messagingService.HandleLinkCardAction(actionCtx, id, action)
 		}
 		if messaging.IsUserMessageNotification(id) {
 			return messagingService.HandleUserCardAction(actionCtx, id, action)
@@ -1461,6 +1506,44 @@ func (s federatedUploadStore) HasConfiguredDirectory(sessionID string) (bool, er
 		return false, err
 	}
 	return envelope.Configured, nil
+}
+
+// quickSendUploadChunk keeps each relayed quick_send_upload, base64 in JSON,
+// well under a host's WebSocket read limit.
+const quickSendUploadChunk = 8 << 20
+
+// remoteQuickSendUpload relays a quick-send attachment to the paddler's host
+// in chunks, so its size is not bounded by one federation message.
+func remoteQuickSendUpload(ctx context.Context, svc *federation.Service, hostID string, body io.Reader) (string, int64, error) {
+	id := orchestration.NewQuickSendUploadID()
+	buf := make([]byte, quickSendUploadChunk)
+	var offset int64
+	for {
+		n, readErr := io.ReadFull(body, buf)
+		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+			return "", 0, fmt.Errorf("read quick-send upload: %w", readErr)
+		}
+		if n > 0 || offset == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", 0, err
+			}
+			var envelope struct {
+				Size int64 `json:"size"`
+			}
+			err := remoteUploadCall(svc, hostID, map[string]any{
+				"t": "quick_send_upload", "uploadId": id, "offset": offset,
+				"bytesB64": base64.StdEncoding.EncodeToString(buf[:n]),
+			}, &envelope)
+			if err != nil {
+				slog.Warn("remote quick-send upload failed", "host_id", hostID, "upload_id", id, "offset", offset, "error", err)
+				return "", 0, err
+			}
+			offset = envelope.Size
+		}
+		if readErr != nil {
+			return id, offset, nil
+		}
+	}
 }
 
 func remoteUploadCall(svc *federation.Service, hostID string, payload any, envelope any) error {

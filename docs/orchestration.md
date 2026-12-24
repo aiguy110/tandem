@@ -278,9 +278,14 @@ good first case to convert.
 **Implemented:** authenticated paddler messages are recorded in a local event journal
 and acknowledged as `queued` only after the inbox entry is committed. Each paddler
 processes its own inbox in order. Interrupted work can replay after restart if Tandem
-cannot confirm that the turn completed. The rail shows pending and failed counts;
-archiving discards unfinished inbox work. Direct session messages retain their existing
-delivery modes.
+cannot confirm that the turn completed. A failure known to precede the turn (no session,
+a harness that does not start) is retried with doubling delays from 1 s, capped at 5
+minutes, for about 33 minutes; a turn that started and then failed is not retried, since
+it may have had effects. The rail shows pending and failed counts. A failure counts until
+the user dismisses it (per item, or "Clear failures" in the paddler's details), a later
+successful fire of the same schedule or timer supersedes it, or it is pruned after 7
+days. Archiving discards unfinished inbox work. Direct session messages retain their
+existing delivery modes.
 
 **Quick send.** The user can queue a message for any registered paddler without
 opening a session: `q`, the ConductorBar's "Quick Send" button, or the
@@ -312,15 +317,23 @@ without changing the list order. The default and recent-use order are stored on
 the daemon the browser is connected to. Quick sends to another
 host require `operate` access.
 
-Files can be attached (picker, paste, or drop; at most 10 files and 20 MiB in
-total, of which at most 4 PNG/JPEG/GIF/WebP images of 10 MiB each). They
-travel inline in `quick_send` and are staged under `$TANDEM_HOME/quick-send/<id>/`
-until the item settles, since the session that receives them is only known at
-delivery. A session that takes images then gets them as image blocks (kept as
+Files can be attached (picker, paste, or drop; at most 10 files of up to 1000 MiB
+each, of which at most 4 PNG/JPEG/GIF/WebP images of 10 MiB each). The browser
+uploads each one to `POST /api/quick-send/uploads` (with `?hostId=` for a
+federated paddler, which the browsed daemon relays to that host in 8 MiB
+`quick_send_upload` chunks), then names them by `uploadId` in `quick_send`. They
+are staged under `$TANDEM_HOME/quick-send/<id>/` until the item settles, since
+the session that receives them is only known at delivery. A session that takes images then gets them as image blocks (kept as
 workspace files as well when its workspace configures an upload directory);
-other files, and images for sessions without image support, are saved into the
-session's workspace and named in a note, as the prompt bar does. Staging no
+other files, and images for sessions without image support, are saved as
+uploads (in the session's scratch directory outside its repository, unless the
+workspace configures an upload directory) and named in a note, as the prompt
+bar does. Staging no
 pending item owns is swept when the daemon starts.
+
+A user message's context menu in a transcript offers "Send to paddler…", which queues
+a copy of that message the same way: its text (quotes spelled out) as the quick send's
+text and its images as attachments, to a paddler picked from the same list.
 
 The full bus design includes these producers:
 - a session goes idle or reaches `requires_action`

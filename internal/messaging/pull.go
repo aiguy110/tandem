@@ -279,7 +279,7 @@ func (s *Service) hasLink(hostID string, env Envelope) bool {
 	if env.From.Host != hostID {
 		return false
 	}
-	link, err := s.st.AgentMsgLink(env.From.Host, env.From.Agent, env.To.Agent)
+	link, err := s.grant(env.From.Host, env.From.Agent, env.To.Agent)
 	return err == nil && link != nil
 }
 
@@ -288,7 +288,7 @@ func (s *Service) mayReceiveFrom(hostID string) bool {
 	if !ok || hostID == "" {
 		return false
 	}
-	return access.AccessLevelFor(hostID) >= federation.LevelMessage
+	return access.AccessLevelFor(hostID).CanMessage()
 }
 
 // HandlePull serves agent_message_pull: the undelivered envelopes in this

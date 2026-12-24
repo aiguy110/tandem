@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/aiguy110/tandem/internal/store"
@@ -16,7 +17,7 @@ func TestFuseHitsRanksAgreementFirstAndKeepsHighlights(t *testing.T) {
 		{EntryID: 2, Semantic: true, Match: store.HistoryExcerpt{Text: "deploy"}},
 		{EntryID: 3, Semantic: true, Match: store.HistoryExcerpt{Text: "meaning only"}},
 	}
-	fused := fuseHits(text, similar, 10)
+	fused := fuseHits(text, similar)
 	if len(fused) != 3 || fused[0].EntryID != 2 {
 		t.Fatalf("fused order = %+v", fused)
 	}
@@ -27,7 +28,22 @@ func TestFuseHitsRanksAgreementFirstAndKeepsHighlights(t *testing.T) {
 	if last.EntryID != 3 || !last.Semantic || !(fused[1].Score < last.Score) {
 		t.Fatalf("semantic-only hit = %+v after %+v", last, fused[1])
 	}
-	if got := fuseHits(text, similar, 2); len(got) != 2 {
-		t.Fatalf("limit ignored: %d hits", len(got))
+}
+
+func TestFuseHitsOrdersByKindOfMatchBeforeScore(t *testing.T) {
+	text := []store.HistorySearchHit{
+		{EntryID: 1, Phrase: store.PhraseExact},
+		{EntryID: 2, Phrase: store.PhrasePassage},
+		{EntryID: 3},
+		{EntryID: 4},
+	}
+	// Agreement lifts entry 4 within its tier only; 5 leads the semantic list.
+	similar := []store.HistorySearchHit{{EntryID: 5, Semantic: true}, {EntryID: 4, Semantic: true}}
+	var order []int64
+	for _, hit := range fuseHits(text, similar) {
+		order = append(order, hit.EntryID)
+	}
+	if want := []int64{1, 2, 4, 3, 5}; !slices.Equal(order, want) {
+		t.Fatalf("order = %v, want %v", order, want)
 	}
 }
