@@ -710,7 +710,7 @@ in the paddler's menu.
    The broker paddler is the first user of these recipes.
 5. Dashboards over paddler collections — shipped.
 6. Channels ([`channels.md`](channels.md)): the user as a message endpoint, then a Gemini spike,
-   then Telegram.
+   then Telegram. Current work is in [`roadmap.md`](roadmap.md).
 7. Voice. Semantic intent matching follows when there is data.
 
 ## Settled

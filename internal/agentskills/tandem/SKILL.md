@@ -47,4 +47,4 @@ at them.
 | "If X happens, remind me" | `intent_create` |
 | The user must come and do something now | `request_attention` |
 | See what needs the user, or review recent resolutions on this host | `attention_list` |
-| Work tracking, a delegation ledger, broker routing, briefings | A recipe from the [cookbook](references/cookbook.md) |
+| Work tracking, a delegation ledger, broker routing, briefings, working through a roadmap daily | A recipe from the [cookbook](references/cookbook.md) |

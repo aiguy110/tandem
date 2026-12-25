@@ -1,7 +1,8 @@
 # Channels: reaching Tandem from outside
 
-**Status: planning (2026-12-13; Telegram design settled 2026-12-18).** Apart from the
-user endpoint, nothing here is built. This collects what is known about letting the user
+**Status (2026-12-25):** the user endpoint and Telegram private chat are built. Telegram
+groups and dashboards are next, in the order given in [`roadmap.md`](roadmap.md). This
+collects what is known about letting the user
 talk to Tandem (in practice, to the broker paddler) from a phone, by voice or chat, and
 what Tandem needs to support it. The design principles are in
 [`orchestration.md`](orchestration.md#channels-and-voice-later).
@@ -13,7 +14,8 @@ what Tandem needs to support it. The design principles are in
    agents' messages to the user as notification cards; it has no conversation view yet.
 2. A Gemini spike: a small server on outpost with single-user OAuth, a `send` tool, and a
    read-only `check_replies` tool, used to answer the open questions below.
-3. Telegram: design settled below; not built.
+3. Telegram: private chat is built. Group chat, then dashboards, are on the
+   [roadmap](roadmap.md). Approval buttons are designed below but not scheduled.
 
 The Tandem web UI already works on the user's phone, so a channel is not needed just to
 reach Tandem from a phone. Channels add what the UI cannot: hands-free voice (Gemini),
@@ -257,6 +259,32 @@ carries its sender's Telegram user ID, so Tandem knows who said what.
 - A thread's replies go to the chat and topic it started in. Messages for the owner alone
   (an attention card from a session outside any group) go to the owner's private chat with
   that paddler's bot.
+
+### Dashboards
+
+Not built. Decided 2026-12-25: a paddler's pinned [dashboard](artifacts.md#dashboards) opens
+from its Telegram bot as a [Mini App](https://core.telegram.org/bots/webapps), so people who
+don't use the Tandem UI can use it. The dashboard's HTML and the `dashboard/v1` bridge stay
+the same; a small host page replaces Tandem's UI around them.
+
+- **Launch.** A **Dashboard** button in the private chat. Telegram allows Mini App buttons
+  only in private chats, so a group gets a `t.me/<bot>/<app>` link, which needs a one-time
+  app setup in BotFather for each bot.
+- **Login.** Telegram signs the user's identity (`initData`). The daemon verifies it with the
+  bot's token, finds the linked person, checks their access, and issues a short session.
+  The Tandem token never reaches the page. In a group each person is identified
+  individually; being in the group grants nothing.
+- **Access.** Each person has a dashboard level per paddler: none (the default), view, or
+  edit. It is separate from permission to message the paddler. Each dashboard also has a
+  list of collections it may use for people other than the owner, empty by default,
+  because the bridge can otherwise read every private collection of the paddler and the
+  shared ones of others. Both are set in Paddler Details, and the daemon enforces them.
+- **No session starts** from a dashboard opened in Telegram.
+- **Network.** A separate listener on its own port serves only dashboards and their reads
+  and writes, never the Tandem UI or API. It is published on the tailnet, not the
+  internet. Someone else's phone joins the tailnet, with a policy that limits it to that
+  port, and must have Tailscale connected to open a dashboard. Chat doesn't need it. If
+  that proves annoying, outpost can proxy the same listener publicly.
 
 ### Hosts and people
 

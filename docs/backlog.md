@@ -6,7 +6,8 @@ reader can re-decide rather than re-derive.
 
 Subsystem-local deferrals stay with their subsystem (`## Deferred` in
 [`browser.md`](browser.md), [`spawn-and-workspaces.md`](spawn-and-workspaces.md)); this file
-is for work that spans subsystems or was cut from a shipped feature.
+is for work that spans subsystems or was cut from a shipped feature. Work that has been
+agreed and scheduled is in [`roadmap.md`](roadmap.md).
 
 ## Native (OS-level) notifications while the page is suspended
 
@@ -210,7 +211,7 @@ a stale one unless the user chose to keep their own edits.
 ### Attention queue and briefings need a design pass
 
 **What.** `docs/orchestration.md`, "Attention queue and briefings", describes one ranked
-"needs you" list plus morning and end-of-day digests. It is step 4 of the roadmap. The
+"needs you" list plus morning and end-of-day digests. It is step 4 of that document's order. The
 user wants to brainstorm its shape (what is ranked, how items expire, which channel each
 kind of item uses, whether `request_attention` becomes one item type in it) before any
 of it is built.

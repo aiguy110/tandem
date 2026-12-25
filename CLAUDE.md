@@ -133,6 +133,7 @@ The daemon serves the built UI (`ui/dist`) via `TANDEM_UI_DIR`; there is no sepa
 - `docs/artifacts.md` — agent-published rendered artifacts (HTML): `tandem-artifacts` MCP, storage, preview + full-page UI
 - `docs/mcp-auth.md` — daemon-held OAuth sign-in + authenticating proxy for remote (HTTP) MCP servers
 - `docs/acp-notes.md` — pinned ACP protocol facts
+- `docs/roadmap.md` — agreed work in order, with status; worked through by the Tandem Dev paddler
 - `docs/backlog.md` — deliberately-deferred cross-cutting work and why
 
 ## Known stubs

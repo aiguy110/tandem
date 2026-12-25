@@ -23,7 +23,7 @@ cannot be built, or cannot be made safe, from the substrates:
 | Triggers, timers, standing intents | Waking on events, deadlines, follow-ups. |
 | Attention feed | Asking the user for a decision and reading what's open or recently resolved. |
 | Automation scripts | Polling Jira, CI, mail; waking a paddler on change. |
-| Dashboards | Pinned artifact pages over live collections; see the last section. |
+| Dashboards | Pinned artifact pages over live collections; see recipe 6. |
 
 ### Adding a recipe
 
@@ -423,3 +423,61 @@ A pinned dashboard and every script it loads can read its paddler's private
 collections and change its own collections. Pin only trusted code, preferably self-contained, and don't
 embed private collection data in the published HTML: other host-local agents
 can read artifacts. To unpin, call `dashboard_set {artifactId: ""}`.
+
+---
+
+## 7. Working through a roadmap
+
+**When.** The user has agreed a finite list of work and wants the paddler to
+keep at it without being prompted, then stop. For work that never ends, use a
+`wake.schedules` entry instead.
+
+**Substrates.** A roadmap file in the repo; one `timer_set` timer that is set
+again on each wake; `request_attention` for items blocked on the user.
+
+**Collection.** None. The roadmap is a file, for example `docs/roadmap.md`, so
+the user can review and reorder it in git. For work that doesn't belong to a
+repo, use the `work` collection from recipe 1 instead.
+
+Give each item a status (`ready`, `doing`, `blocked` with the reason, `done`)
+and each group of items a "done when" line. List only work the user agreed to:
+the paddler builds what is there without asking again. Keep ideas elsewhere.
+
+**Charter** (or put it in the roadmap file itself, so it goes away with the
+work):
+
+```markdown
+## Roadmap
+
+On each roadmap wake:
+1. Set tomorrow's timer first. Keep exactly one: check timer_list.
+2. Read the roadmap from the main branch. Continue the `doing` item, else take
+   the first `ready` one and mark it `doing`.
+3. Finish one item: build, verify, land, update its status.
+4. Needs the user? Mark it `blocked`, ask once, take the next `ready` item.
+5. Only `blocked` items left and none has cleared? Reply NO_REPLY.
+6. Everything `done`? Cancel the timer and tell the user.
+```
+
+**Flow.**
+
+1. Write the roadmap, get the user's agreement on items and order, and land it.
+2. Start: `timer_set {at: "2026-12-26T09:00:00-05:00", note: "Daily roadmap wake. FIRST set the same timer for tomorrow, 09:00, with this note. Then follow docs/roadmap.md. When every item is done, cancel the timer."}`.
+   Timers fire once, so the note must carry the instruction to set the next one.
+3. On each wake, call `timer_list`. If no roadmap timer is armed, set the next
+   one before starting work.
+4. When every item is `done`: `timer_cancel {id: "<the armed roadmap timer>"}`,
+   then report.
+
+**Failure modes.**
+
+- Broken chain: a turn that fails before setting the next timer ends the daily
+  wakes. That is why it comes first. If the turn may never run at all (for
+  example a rate limit), a declared schedule is sturdier, but adding and
+  removing it each needs the user's approval.
+- Two chains: a wake that sets a timer without checking `timer_list` doubles
+  the wakes from then on. Cancel the extras.
+- Parallel sessions: another session of the paddler may be on the same item.
+  Land the `doing` status before starting, and re-read the file first.
+- Drift: don't add items yourself. Propose them to the user.
+- Nagging: ask about a blocked item once, not on every wake.
