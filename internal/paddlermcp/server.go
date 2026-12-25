@@ -25,6 +25,8 @@ const (
 	ToolMemoryAdd    = "memory_add"
 	ToolMemoryPatch  = "memory_patch"
 	ToolMemoryRemove = "memory_remove"
+	ToolNoteRead     = "note_read"
+	ToolNoteWrite    = "note_write"
 
 	ToolTriggersPropose = "triggers_propose"
 	ToolTriggersList    = "triggers_list"
@@ -51,9 +53,13 @@ const Path = "/internal/paddlers/"
 // MemoryLimit is the byte cap on a paddler's MEMORY.md.
 const MemoryLimit = 12288
 
+// NoteLimit is the byte cap on one file under a paddler's notes/.
+const NoteLimit = 64 << 10
+
 // endpoints maps a tool to its daemon operation.
 var endpoints = map[string]string{
 	ToolPropose: "propose", ToolMemoryAdd: "memory_add", ToolMemoryPatch: "memory_patch", ToolMemoryRemove: "memory_remove",
+	ToolNoteRead: ToolNoteRead, ToolNoteWrite: ToolNoteWrite,
 	ToolTriggersPropose: ToolTriggersPropose, ToolTriggersList: ToolTriggersList,
 	ToolTimerSet: ToolTimerSet, ToolTimerList: ToolTimerList, ToolTimerCancel: ToolTimerCancel,
 	ToolIntentCreate: ToolIntentCreate, ToolIntentList: ToolIntentList, ToolIntentCancel: ToolIntentCancel,
@@ -257,12 +263,16 @@ func toolDeclarations() []any {
 				"promote":    map[string]any{"type": "boolean", "description": "Make this session the paddler's first primary session when approved (set when asked to make yourself a standing paddler). The session keeps its own context and does not receive the charter; the session policy decides when a wake replaces it with a fresh primary (per-wake: next idle wake; daily: first wake on a later day; persistent: only when the user rotates it; per-thread: it stays the primary while each thread gets its own session)."},
 				"proposalId": str("Revise a pending proposal from this session. For a self-revision, pass the same slug and the full replacement paddlerMd. For a new paddler, pass the complete new draft including any optional fields you want to keep."),
 			}, "slug", "paddlerMd"),
-		tool(ToolMemoryAdd, "Append an entry to your paddler's MEMORY.md. Use it for durable facts, decisions, and preferences future sessions of this paddler need; not for transient task state. The memory is capped: a write that would exceed the cap is rejected with the current contents, so consolidate with memory_patch or memory_remove first. Only available to sessions of a paddler.",
+		tool(ToolMemoryAdd, "Append an entry to your paddler's MEMORY.md. Use it for durable facts, decisions, and preferences future sessions of this paddler need; not for transient task state. MEMORY.md is injected into every session and capped, so keep entries short: put long detail (designs, histories, procedures) in a note with note_write and leave a one-line pointer here. A write that would exceed the cap is rejected with the current contents; make room by moving still-useful detail into notes rather than deleting it. Only available to sessions of a paddler.",
 			map[string]any{"text": str("Text to append (markdown)."), "reason": str(reason)}, "text", "reason"),
 		tool(ToolMemoryPatch, "Replace text in your paddler's MEMORY.md. `old` must match exactly once. Only available to sessions of a paddler.",
 			map[string]any{"old": str("Exact existing text to replace; must occur exactly once."), "new": str("Replacement text."), "reason": str(reason)}, "old", "new", "reason"),
 		tool(ToolMemoryRemove, "Remove text from your paddler's MEMORY.md. `text` must match exactly once. Only available to sessions of a paddler.",
 			map[string]any{"text": str("Exact existing text to remove; must occur exactly once."), "reason": str(reason)}, "text", "reason"),
+		tool(ToolNoteRead, "Read one of your paddler's notes (files under notes/ in its home, committed to git alongside MEMORY.md). Notes are not injected into sessions; only their names are listed in the session context, so read the ones MEMORY.md points to when the work needs them. Omit path to list all notes. Only available to sessions of a paddler.",
+			map[string]any{"path": str("Note path relative to notes/, e.g. vault-design.md or releases/v0.66.md. Omit to list notes.")}),
+		tool(ToolNoteWrite, fmt.Sprintf("Create or replace one of your paddler's notes with the complete content (at most %d bytes); empty content deletes the note. Each change is a git commit with your reason. Use notes for durable detail too long for MEMORY.md, and point to them from MEMORY.md. Only available to sessions of a paddler.", NoteLimit),
+			map[string]any{"path": str("Note path relative to notes/: up to 4 components of letters, digits, '.', '_' and '-', no leading dot; e.g. vault-design.md."), "content": str("Complete new content (markdown). Empty deletes the note."), "reason": str(reason)}, "path", "content", "reason"),
 		tool(ToolTriggersPropose, "Propose a trigger: when matching events happen, Tandem acts without anyone asking. The proposal waits for the user to review, edit, and approve it; this call returns at once with {triggerId, status: \"proposed\"} and nothing fires until approved. Matches inside the debounce window coalesce into one fire listing up to 20 events; a trigger that exceeds maxPerHour stops and escalates to the user. A trigger proposed by a paddler session belongs to that paddler and may only wake that paddler. To change one of your active or paused triggers, propose the complete new definition with replaces set to its id: once approved it updates that trigger in place (same id, status and fire history), so nothing needs deleting. A newer replacement of the same trigger cancels the older pending one. Triggers declared in paddler.md change through a paddler.md revision instead.",
 			map[string]any{
 				"name":        str("Short name shown to the user (at most 80 characters)."),

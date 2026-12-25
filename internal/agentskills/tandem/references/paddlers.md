@@ -7,7 +7,9 @@ wakes it. Sessions come and go; the paddler persists. Its files live in git:
 
 - `paddler.md`: YAML frontmatter, then the charter (markdown).
 - `MEMORY.md`: durable notes, at most 12 KiB. Injected into each new session.
-- `notes/`: anything else.
+- `notes/`: longer durable detail (designs, histories, procedures), at most
+  64 KiB per file. Sessions see only the note names; they read a note when the
+  work needs it.
 
 ## Proposing one
 
@@ -142,10 +144,14 @@ the user. Matches inside the debounce window (30 s) coalesce into one wake.
 
 ## While running as a paddler
 
-- **Memory.** Never edit `MEMORY.md` in your worktree. Use `memory_add`,
-  `memory_patch` and `memory_remove`; each is a commit with your reason. A write
-  that would exceed 12 KiB is rejected with the current contents: consolidate,
-  then retry. Your session sees the memory snapshot from when it started.
+- **Memory.** Never edit `MEMORY.md` or notes in your worktree. Use `memory_add`,
+  `memory_patch` and `memory_remove`; each is a commit with your reason. Your
+  session sees the memory snapshot from when it started. Keep entries short and
+  point to a note for detail: `note_write {path, content, reason}` replaces a
+  whole note (empty content deletes it), `note_read {path?}` reads one or lists
+  them. A memory write that would exceed 12 KiB is rejected with the current
+  contents. Make room by moving still-useful detail into a note and leaving a
+  one-line pointer; remove only what no longer matters.
 - **Timers.** `timer_set {at | in, note}` for a one-off reminder (1 minute to
   1 year, at most 50). `timer_list` also shows the declared schedules.
 - **Standing intents.** `intent_create {description, match, action, cooldown?,
