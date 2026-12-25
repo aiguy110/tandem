@@ -328,9 +328,9 @@ function AccessSections({ slug, paddlerName, hostId }: { slug: string; paddlerNa
       </ul>}
       {people ? <form className="paddler-form" onSubmit={(event) => void add(event)}>
         <div className="paddler-form-pair">
-          <label>Handle<input name="handle" autoComplete="off" autoCapitalize="none" spellCheck={false} required placeholder="tien"
+          <label>Handle<input name="handle" autoComplete="off" autoCapitalize="none" spellCheck={false} required placeholder="john"
             pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" title="Letters, digits, '.', '_' and '-', starting with a letter or digit" disabled={busy} /></label>
-          <label>Name (optional)<input name="name" autoComplete="off" placeholder="Tien" disabled={busy} /></label>
+          <label>Name (optional)<input name="name" autoComplete="off" placeholder="John Doe" disabled={busy} /></label>
         </div>
         <div className="paddler-details-acts"><button type="submit" className="btn" disabled={busy}>Add person with access</button></div>
       </form> : !busy && <button type="button" className="btn" onClick={() => void run({ action: 'list' })}>Retry</button>}
