@@ -113,7 +113,7 @@ Every commitment you take on is a document in your `work` collection:
    these for the briefing (recipe 4); raise a card only when it blocks you now.
 5. Boards are queries:
    - Today: `collection_query {collection: "work", where: {"status": {"in": ["doing", "next"]}}, orderBy: "-priority"}`
-   - Blocked on the user: `collection_query {collection: "work", where: {"waiting.on": "on-user"}}`
+   - Blocked on the user: `collection_query {collection: "work", where: {"status": {"ne": "done"}, "waiting.on": "on-user"}}`
    - Overdue: `collection_query {collection: "work", where: {"status": {"ne": "done"}, "due": {"lt": "2026-12-13"}}}`
    - Another paddler's board (read-only): add `paddler: "<slug>"`.
    Page with `limit` (max 200) and `cursor` from `nextCursor`.
@@ -134,6 +134,13 @@ writing back to Jira.
   compare `timer_list` with `waiting` items and re-arm missing ones. At most 50
   armed timers per paddler; past that, use one daily sweep schedule and compare
   `waiting.until` with now.
+- Finished but still open: the user completed an `on-user` item and nothing told
+  the paddler. Put a **Mark done** button on the dashboard (recipe 6).
+- Closed but still armed: an item closed on the dashboard keeps `waiting`, so an
+  `until-date` timer still fires. On each sweep, query
+  `where: {"status": "done", "waiting": {"exists": true}}`; for each item, patch
+  `waiting: null` with `ifRevision`, then `timer_cancel` the old
+  `waiting.timerId`. If such a timer fires first, leave the item closed.
 - Stale `doing`: a sweep flags items untouched (`orderBy: "_updatedAt"`) for
   more than a few days.
 - Growth: 10000 documents per paddler. Delete `done` items older than 30 days
@@ -339,7 +346,7 @@ wake:
 **Flow.**
 
 1. Gather: `attention_list {state: "open"}` and `collection_query` on `work`
-   (`waiting.on: on-user`, overdue) and `delegations` (stale `open`). For
+   (not `done` and `waiting.on: on-user`; overdue) and `delegations` (stale `open`). For
    the digest, also read `attention_list` with `state: "resolved"` and
    `since` set to the start of the period in Unix milliseconds.
 2. Write the briefing as the turn's reply; Tandem already notifies on a
@@ -405,6 +412,18 @@ second schema just for the page.
    Render collection values as text, not HTML. Small edits such as ticking a
    checkbox can write the paddler's own collections directly with the
    bridge's `patch`, `put` and `delete`; no session is needed.
+
+   Give each open work item a **Mark done** button, so the user can close work
+   the paddler can't verify without starting a session:
+   - On click, `patch` the item with
+     `merge: {status: "done", outcome: "Marked done on the dashboard, <date>"}`
+     and `ifRevision` set to the revision shown.
+   - Leave `waiting` in place so Undo loses nothing, but hide it on done items.
+     The paddler's sweep clears it later (recipe 1, Failure modes).
+   - Offer Undo: keep the previous `status` and `outcome`, and restore them with
+     `ifRevision` set to the revision the write returned (`doc.revision`). If
+     there was no previous outcome, restore it as `null`, which removes the field.
+   - If either write fails, say so and refetch, because the outcome is unknown.
 2. Publish a **new** artifact with `artifact_publish`, then pass its returned
    `artifactId` to `tandem-paddlers.dashboard_set`. The user opens **Dashboard**
    in the local paddler's menu. Artifacts made before ownership existed must be
