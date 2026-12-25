@@ -1056,6 +1056,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		if orchestration.IsNotification(id) {
 			return orchService.HandleNotificationAction(actionCtx, id, action)
 		}
+		if telegram.IsStrangerNotice(id) {
+			return "", attentionSources.strangerAction(id, action)
+		}
 		return updateService.HandleAction(actionCtx, id, action)
 	}
 	handler := wsserver.New(wsserver.Options{PromptRequests: db, Token: token, Registry: agents, Fallback: fallback, Browser: broker, DismissTakeover: func(sessionID, reqID string) error {

@@ -252,8 +252,8 @@ paddlers they may reach, and at most one linked Telegram account per bot.
     group" screen and marks that group as authorized by the owner. Only someone linked to
     the bot can use it.
 - **Strangers are ignored.** Messages from unlinked Telegram accounts go nowhere. The first
-  private one per bot raises a card so the owner knows the bot was found. Unlinked group
-  members raise none.
+  private one per bot raises a card so the owner knows the bot was found. Dismissing the
+  card clears it for good: the bot does not warn again. Unlinked group members raise none.
 - **Framing.** A message from a person other than the owner reaches the paddler as coming
   from someone the owner granted access to it, whom it helps as it would the owner, within
   its normal permissions. People without a grant never get through, so they need no other
