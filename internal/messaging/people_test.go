@@ -74,6 +74,53 @@ func TestPersonGrantsAndFraming(t *testing.T) {
 	}
 }
 
+// The browser's people actions add, grant, revoke and remove, and refuse
+// handles that would silently change or re-create someone.
+func TestPeopleAdmin(t *testing.T) {
+	h := newTestHost(t, "hostA", hostOpts{})
+	setupPaddler(h)
+	reach := func(handle string) bool {
+		t.Helper()
+		ok, err := h.svc.st.PersonMayReach(handle, paddlerTestSlug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	for _, step := range []struct {
+		name  string
+		req   PeopleAdminRequest
+		err   string
+		want  int
+		reach bool
+	}{
+		{"grant unknown person", PeopleAdminRequest{Action: "grant", Person: "tien", Slug: paddlerTestSlug}, "no person", 0, false},
+		{"add owner", PeopleAdminRequest{Action: "add", Person: OwnerHandle, Slug: paddlerTestSlug}, "is not owner", 0, false},
+		{"add invalid handle", PeopleAdminRequest{Action: "add", Person: "my wife", Slug: paddlerTestSlug}, "handle uses letters", 0, false},
+		{"add to unknown paddler", PeopleAdminRequest{Action: "add", Person: "tien", Slug: "nobody"}, "no paddler", 0, false},
+		{"add", PeopleAdminRequest{Action: "add", Person: "tien", Name: "Tien", Slug: paddlerTestSlug}, "", 1, true},
+		{"add again", PeopleAdminRequest{Action: "add", Person: "tien", Name: "Other", Slug: paddlerTestSlug}, "already exists", 1, true},
+		{"revoke", PeopleAdminRequest{Action: "revoke", Person: "tien", Slug: paddlerTestSlug}, "", 1, false},
+		{"grant", PeopleAdminRequest{Action: "grant", Person: "tien", Slug: paddlerTestSlug}, "", 1, true},
+		{"unknown action", PeopleAdminRequest{Action: "promote", Person: "tien"}, "unknown people action", 1, true},
+		{"remove", PeopleAdminRequest{Action: "remove", Person: "tien"}, "", 0, false},
+		{"remove again", PeopleAdminRequest{Action: "remove", Person: "tien"}, "no person", 0, false},
+	} {
+		people, err := h.svc.PeopleAdmin(step.req)
+		if step.err == "" && err != nil || step.err != "" && (err == nil || !strings.Contains(err.Error(), step.err)) {
+			t.Fatalf("%s: err = %v, want %q", step.name, err, step.err)
+		}
+		if err != nil {
+			if people, err = h.svc.People(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(people) != step.want || reach("tien") != step.reach || len(people) == 1 && people[0].Name != "Tien" {
+			t.Fatalf("%s: people = %+v, reach = %v", step.name, people, reach("tien"))
+		}
+	}
+}
+
 // A paddler that heard from a person acts for them: its messages to another
 // host carry the person, and that host rejects them until it accepts the
 // person. Another host's owner is accepted once that host may operate here.

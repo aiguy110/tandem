@@ -1,6 +1,7 @@
 package messaging
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -39,7 +40,7 @@ func personTag(host, handle string) string { return host + "/" + handle }
 // listed paddlers ("<slug>", "paddler:<slug>" or "@paddler:<host>/<slug>").
 func (s *Service) AddPerson(handle, name string, paddlers []string) (PersonInfo, error) {
 	if handle == OwnerHandle || !ValidUserHandle(handle) {
-		return PersonInfo{}, &Rejection{Code: ErrInvalid, Message: "a person's handle must match " + refToken.String() + " and not be " + OwnerHandle}
+		return PersonInfo{}, &Rejection{Code: ErrInvalid, Message: "a person's handle uses letters, digits, '.', '_' and '-', starts with a letter or digit, and is not " + OwnerHandle}
 	}
 	slugs := make([]string, 0, len(paddlers))
 	for _, ref := range paddlers {
@@ -94,6 +95,61 @@ func (s *Service) People() ([]PersonInfo, error) {
 		out[i] = personInfo(p)
 	}
 	return out, nil
+}
+
+// PeopleAdminRequest is one people action from the browser's Paddler Details.
+type PeopleAdminRequest struct {
+	Action string // list, add, grant, revoke or remove
+	Person string // handle; not for list
+	Name   string // add only
+	Slug   string // the paddler to grant or revoke; for add, grant and revoke
+}
+
+// PeopleAdmin runs one browser people action and returns the people on this
+// host afterwards. Unlike AddPerson, add refuses a handle already in use and
+// grant one that is not, so a stale view cannot rename or re-create a person.
+func (s *Service) PeopleAdmin(req PeopleAdminRequest) ([]PersonInfo, error) {
+	if req.Action != "list" && req.Person == "" {
+		return nil, errors.New("person is required")
+	}
+	missing := fmt.Errorf("no person %q on this host", req.Person)
+	switch req.Action {
+	case "list":
+	case "add", "grant":
+		if req.Slug == "" {
+			return nil, errors.New("paddler is required")
+		}
+		existing, err := s.st.PersonByHandle(req.Person)
+		if err != nil {
+			return nil, err
+		}
+		if req.Action == "add" && existing != nil {
+			return nil, fmt.Errorf("a person with the handle %q already exists on this host", req.Person)
+		}
+		if req.Action == "grant" {
+			if existing == nil {
+				return nil, missing
+			}
+			req.Name = ""
+		}
+		if _, err := s.AddPerson(req.Person, req.Name, []string{req.Slug}); err != nil {
+			return nil, err
+		}
+	case "revoke":
+		// A grant already gone is what the caller asked for.
+		if _, err := s.RevokePersonPaddler(req.Person, req.Slug); err != nil {
+			return nil, err
+		}
+	case "remove":
+		if ok, err := s.RemovePerson(req.Person); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, missing
+		}
+	default:
+		return nil, fmt.Errorf("unknown people action %q", req.Action)
+	}
+	return s.People()
 }
 
 // localPaddler resolves a reference to a paddler on this host to its slug.

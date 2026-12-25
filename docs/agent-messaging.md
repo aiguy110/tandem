@@ -473,7 +473,9 @@ The user can send and receive messages like an agent, from outside a session. A 
 ### People
 
 A person other than the owner may message, through a channel, only the paddlers on this
-host they are granted:
+host they are granted. **Paddler Details → People** lists everyone on the paddler's host with
+their grants, adds a person with access to that paddler, gives or revokes access, and
+removes a person. The CLI does the same:
 
 ```
 tandem person add tien --name Tien --paddler broker

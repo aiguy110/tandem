@@ -2513,6 +2513,8 @@ func (c *connection) handle(m clientMessage) {
 		c.handlePaddlers(m)
 	case "telegram_admin":
 		go c.handleTelegramAdmin(m)
+	case "people_admin":
+		c.handlePeopleAdmin(m)
 	case "paddler_script_report":
 		go c.handleRemoteScriptReport(m)
 	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel", "list_collections":

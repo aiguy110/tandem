@@ -151,7 +151,7 @@ it('shows a details load error', async () => {
   expect(await screen.findByText('unknown paddler')).toBeTruthy();
 });
 
-it('connects a Telegram bot and creates owner and granted-person invites on its host', async () => {
+it('connects a Telegram bot, adds a person and creates owner and granted-person invites on its host', async () => {
   const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
   useStore.setState({ hosts: [{ id: owner, name: 'Builder', status: 'connected', access: 'admin' }] });
   __testApplyServerMsg({ t: 'paddlers', hostId: owner, paddlers: [paddler], available: [], proposals: [] });
@@ -179,26 +179,78 @@ it('connects a Telegram bot and creates owner and granted-person invites on its 
   expect(JSON.stringify(useStore.getState())).not.toContain(token);
 
   const submit = telegram.getByRole('button', { name: 'Create invite' }) as HTMLButtonElement;
+  const picker = telegram.getByRole('combobox', { name: 'Invite' }) as HTMLSelectElement;
+  expect(picker.value).toBe('');
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(picker, { target: { value: 'owner' } });
+  expect(telegram.getByRole('note').textContent).toContain('treated as you');
   fireEvent.click(submit);
   const invite = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'telegram_admin' }>;
   expect(invite).toEqual({ t: 'telegram_admin', action: 'invite', person: 'owner', slug: paddler.slug, hostId: owner, corrId: expect.any(String) });
   expect(submit.disabled).toBe(true);
   const link = 'https://t.me/captain_bot?start=test-invite';
   await act(async () => __testApplyServerMsg({ t: 'telegram_admin', corrId: invite.corrId!, bots, invite: { link, expiresAt: '2026-12-18T16:55:00Z' } }));
-  const inviteLink = telegram.getByRole('textbox', { name: 'Telegram invite link' }) as HTMLInputElement;
+  const inviteLink = telegram.getByRole('textbox', { name: 'Telegram invite link for yourself (owner)' }) as HTMLInputElement;
   expect(inviteLink.value).toBe(link);
   expect(inviteLink.readOnly).toBe(true);
 
-  fireEvent.change(telegram.getByRole('textbox', { name: 'Person handle' }), { target: { value: '  tien  ' } });
+  const people = within(screen.getByRole('region', { name: 'People' }));
+  const list = sent.mock.calls.map(([msg]) => msg).find((msg) => msg.t === 'people_admin');
+  expect(list).toEqual({ t: 'people_admin', action: 'list', slug: paddler.slug, hostId: owner, corrId: expect.any(String) });
+  await act(async () => __testApplyServerMsg({ t: 'people_admin', corrId: list!.corrId!, people: [] }));
+  fireEvent.change(people.getByLabelText('Handle'), { target: { value: 'tien' } });
+  fireEvent.change(people.getByLabelText('Name (optional)'), { target: { value: ' Tien ' } });
+  fireEvent.click(people.getByRole('button', { name: 'Add person with access' }));
+  const add = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'people_admin' }>;
+  expect(add).toEqual({ ...list, action: 'add', person: 'tien', name: 'Tien', corrId: expect.any(String) });
+  const tien = { handle: 'tien', name: 'Tien', paddlers: [paddler.slug], createdAt: '2026-12-25T00:00:00Z' };
+  await act(async () => __testApplyServerMsg({ t: 'people_admin', corrId: add.corrId!, people: [tien] }));
+  expect(picker.value).toBe('tien');
   fireEvent.click(submit);
   const grantedInvite = sent.mock.lastCall?.[0] as Extract<ClientMsg, { t: 'telegram_admin' }>;
   expect(grantedInvite).toEqual({ ...invite, person: 'tien', corrId: expect.any(String) });
-  expect(telegram.queryByRole('textbox', { name: 'Telegram invite link' })).toBeNull();
+  expect(telegram.queryByRole('textbox', { name: /Telegram invite link/ })).toBeNull();
   await act(async () => __testApplyServerMsg({
     t: 'ack', corrId: grantedInvite.corrId, ok: false, error: 'person does not have a grant for this paddler',
   }));
   expect(telegram.getByRole('alert').textContent).toBe('person does not have a grant for this paddler');
   expect(submit.disabled).toBe(false);
+});
+
+it('revokes, grants and removes people, and refreshes the Telegram links a change may drop', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });
+  useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
+  render(<PaddlerDetailsModal />);
+  const section = within(screen.getByRole('region', { name: 'People' }));
+  const requests = <T extends 'people_admin' | 'telegram_admin'>(t: T) => sent.mock.calls.map(([msg]) => msg)
+    .filter((msg): msg is Extract<ClientMsg, { t: T }> => msg.t === t);
+  const answer = async (people: string[] | null) => act(async () => __testApplyServerMsg({
+    t: 'people_admin', corrId: requests('people_admin').at(-1)!.corrId!,
+    people: people ? [{ handle: 'tien', name: 'Tien', paddlers: people, createdAt: '2026-12-25T00:00:00Z' }] : [],
+  }));
+  await answer([paddler.slug, 'household']);
+  expect(section.getByText('may message release-captain, household')).toBeTruthy();
+  expect(requests('telegram_admin')).toHaveLength(1);
+
+  fireEvent.click(section.getByRole('button', { name: 'Revoke access for Tien (tien)' }));
+  expect(requests('people_admin').at(-1)).toEqual({ t: 'people_admin', action: 'revoke', person: 'tien', slug: paddler.slug, corrId: expect.any(String) });
+  await answer(['household']);
+  expect(requests('telegram_admin')).toHaveLength(2);
+
+  fireEvent.click(section.getByRole('button', { name: 'Give access to Tien (tien)' }));
+  expect(requests('people_admin').at(-1)).toMatchObject({ action: 'grant', person: 'tien' });
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: requests('people_admin').at(-1)!.corrId!, ok: false, error: 'no person "tien" on this host' }));
+  expect(section.getByRole('alert').textContent).toBe('no person "tien" on this host');
+
+  const before = requests('people_admin').length;
+  fireEvent.click(section.getByRole('button', { name: 'Remove Tien (tien)' }));
+  expect(requests('people_admin')).toHaveLength(before);
+  fireEvent.click(section.getByRole('button', { name: 'Remove person' }));
+  expect(requests('people_admin').at(-1)).toMatchObject({ action: 'remove', person: 'tien' });
+  await answer(null);
+  expect(section.getByText('Nobody added on this host yet.')).toBeTruthy();
+  expect(requests('telegram_admin')).toHaveLength(3);
 });
 
 it('returns Telegram bot metadata without retaining the bot token', async () => {

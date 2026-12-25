@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { isLocalHost, LOCAL_HOST_ID, paddlerKey, useStore } from '../store';
-import type { PaddlerAction, PaddlerDetails, TelegramAdminAction, TelegramBotStatus, TelegramInvite } from '../wire';
+import type { PaddlerAction, PaddlerDetails, PeopleAdminAction, PersonInfo, TelegramAdminAction, TelegramBotStatus, TelegramInvite } from '../wire';
 import { addressHostLabel, addressLabel } from '../messaging';
 import { formatBytes, hostLabel, railSession, relativeTime } from '../paddlers';
 import { openDashboard } from '../artifacts';
@@ -225,7 +225,7 @@ export function PaddlerDetailsModal() {
           </ul>}
       </DetailSection>
 
-      {(!hostAccess || hostAccess === 'admin') && <TelegramSection key={paddlerKey(hostId, slug)} slug={slug} hostId={remote} />}
+      {(!hostAccess || hostAccess === 'admin') && <AccessSections key={paddlerKey(hostId, slug)} slug={slug} paddlerName={paddler.name} hostId={remote} />}
 
       <DetailSection title="Links" count={links.length} badges={<span className="count">{paddler.linkCount}</span>}>
         {(limit) => links.length === 0 ? <div className="paddlers-empty">{paddler.linkCount ? 'Link peers are not listed by this host.' : 'No messaging links.'}</div>
@@ -239,12 +239,119 @@ export function PaddlerDetailsModal() {
   </Shell>;
 }
 
-function TelegramSection({ slug, hostId }: { slug: string; hostId?: string }) {
+const OWNER = 'owner';
+
+const personLabel = (person: PersonInfo) => (person.name ? `${person.name} (${person.handle})` : person.handle);
+
+// Who besides the owner may message this paddler, and the Telegram bot they
+// can do it through. Together because an invite needs a person with access, and
+// revoking access unlinks their Telegram account.
+function AccessSections({ slug, paddlerName, hostId }: { slug: string; paddlerName: string; hostId?: string }) {
+  const request = useStore((s) => s.requestPeopleAdmin);
+  const [people, setPeople] = useState<PersonInfo[]>();
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const [removing, setRemoving] = useState<string>();
+  // Who the next Telegram invite is for; '' until the user chooses.
+  const [invitee, setInvitee] = useState('');
+  // Bumped when a change here may have unlinked a Telegram account.
+  const [unlinks, setUnlinks] = useState(0);
+
+  const run = useCallback(async (action: PeopleAdminAction, signal?: AbortSignal) => {
+    setBusy(true);
+    setError('');
+    try {
+      const next = await request(slug, action, hostId, signal);
+      if (signal?.aborted) return false;
+      setPeople(next);
+      setRemoving(undefined);
+      if (action.action === 'revoke' || action.action === 'remove') setUnlinks((n) => n + 1);
+      return true;
+    } catch (err) {
+      if (!signal?.aborted) setError(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      if (!signal?.aborted) setBusy(false);
+    }
+  }, [request, slug, hostId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void run({ action: 'list' }, controller.signal);
+    return () => controller.abort();
+  }, [run]);
+
+  const add = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const person = String(data.get('handle') ?? '').trim();
+    const name = String(data.get('name') ?? '').trim();
+    if (!person) return;
+    if (await run({ action: 'add', person, ...(name ? { name } : {}) })) {
+      form.reset();
+      setInvitee(person);
+    }
+  };
+
+  const granted = (people ?? []).filter((person) => person.paddlers.includes(slug));
+  const others = (people ?? []).filter((person) => !person.paddlers.includes(slug));
+  return <>
+    <section aria-label="People" aria-busy={busy}>
+      <h3>People <span className="count">{granted.length} with access</span></h3>
+      <p className="paddler-details-card">People other than you who may message {paddlerName} through a channel such as Telegram.</p>
+      {error && <div className="paddlers-error" role="alert">{error}</div>}
+      {!people && busy && <div className="paddlers-empty" role="status">Loading people…</div>}
+      {people?.length === 0 && <div className="paddlers-empty">Nobody added on this host yet.</div>}
+      {people && people.length > 0 && <ul className="paddler-details-list" aria-label="People on this host">
+        {[...granted, ...others].map((person) => {
+          const access = person.paddlers.includes(slug);
+          const label = personLabel(person);
+          return <li key={person.handle} className={removing === person.handle ? 'paddler-person-remove' : undefined}>
+            {removing === person.handle ? <>
+              <span>Remove {label} from this host? They lose access to every paddler, and their channels and Telegram accounts are unlinked.</span>
+              <button type="button" className="btn" disabled={busy} onClick={() => void run({ action: 'remove', person: person.handle })}>Remove person</button>
+              <button type="button" className="orch-link" disabled={busy} onClick={() => setRemoving(undefined)}>Cancel</button>
+            </> : <>
+              <span className="paddler-inbox-summary">
+                {label} <span className="paddler-faint">{person.paddlers.length ? `may message ${person.paddlers.join(', ')}` : 'no access'}</span>
+              </span>
+              <button type="button" className="orch-link" disabled={busy}
+                aria-label={access ? `Revoke access for ${label}` : `Give access to ${label}`}
+                onClick={() => void run({ action: access ? 'revoke' : 'grant', person: person.handle })}>
+                {access ? 'Revoke access' : 'Give access'}
+              </button>
+              <button type="button" className="orch-link" disabled={busy} aria-label={`Remove ${label}`} onClick={() => setRemoving(person.handle)}>Remove…</button>
+            </>}
+          </li>;
+        })}
+      </ul>}
+      {people ? <form className="paddler-form" onSubmit={(event) => void add(event)}>
+        <div className="paddler-form-pair">
+          <label>Handle<input name="handle" autoComplete="off" autoCapitalize="none" spellCheck={false} required placeholder="tien"
+            pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" title="Letters, digits, '.', '_' and '-', starting with a letter or digit" disabled={busy} /></label>
+          <label>Name (optional)<input name="name" autoComplete="off" placeholder="Tien" disabled={busy} /></label>
+        </div>
+        <div className="paddler-details-acts"><button type="submit" className="btn" disabled={busy}>Add person with access</button></div>
+      </form> : !busy && <button type="button" className="btn" onClick={() => void run({ action: 'list' })}>Retry</button>}
+    </section>
+    <TelegramSection slug={slug} hostId={hostId} granted={granted} invitee={invitee} onInvitee={setInvitee} unlinks={unlinks} />
+  </>;
+}
+
+function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }: {
+  slug: string;
+  hostId?: string;
+  granted: PersonInfo[];
+  invitee: string;
+  onInvitee: (person: string) => void;
+  unlinks: number;
+}) {
   const request = useStore((s) => s.requestTelegramAdmin);
   const [bot, setBot] = useState<TelegramBotStatus | null | undefined>();
   const [pending, setPending] = useState<TelegramAdminAction['action'] | null>('status');
   const [error, setError] = useState('');
-  const [invite, setInvite] = useState<TelegramInvite>();
+  const [invite, setInvite] = useState<TelegramInvite & { person: string }>();
   const [copiedLink, setCopiedLink] = useState<string>();
 
   const run = useCallback(async (action: TelegramAdminAction, signal?: AbortSignal) => {
@@ -259,10 +366,8 @@ function TelegramSection({ slug, hostId }: { slug: string; hostId?: string }) {
       if (signal?.aborted) return;
       const next = result.bots.find((item) => item.paddler === slug);
       setBot(next ?? null);
-      if (!next || action.action === 'invite') {
-        setInvite(result.invite);
-        setCopiedLink(undefined);
-      }
+      if (!next) setInvite(undefined);
+      else if (action.action === 'invite' && result.invite) setInvite({ ...result.invite, person: action.person });
     } catch (err) {
       if (!signal?.aborted) setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -272,9 +377,10 @@ function TelegramSection({ slug, hostId }: { slug: string; hostId?: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
+    setInvite(undefined);
     void run({ action: 'status' }, controller.signal);
     return () => controller.abort();
-  }, [run]);
+  }, [run, unlinks]);
 
   const connect = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -284,10 +390,11 @@ function TelegramSection({ slug, hostId }: { slug: string; hostId?: string }) {
     if (botToken) void run({ action: 'connect', botToken });
     else setError('Enter your BotFather token.');
   };
+  // Someone whose access was revoked is no longer a choice.
+  const person = invitee === OWNER || granted.some((entry) => entry.handle === invitee) ? invitee : '';
   const createInvite = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const person = String(new FormData(event.currentTarget).get('person') ?? '').trim() || 'owner';
-    void run({ action: 'invite', person });
+    if (person) void run({ action: 'invite', person });
   };
   const copy = async (link: string) => {
     try {
@@ -314,11 +421,17 @@ function TelegramSection({ slug, hostId }: { slug: string; hostId?: string }) {
     {bot && <>
       <p className="paddler-details-card">Connected as <strong>@{bot.username}</strong> · {bot.topics ? 'Topics enabled' : 'Topics disabled'}</p>
       <form className="paddler-form" onSubmit={createInvite}>
-        <label>Person handle<input name="person" autoComplete="off" spellCheck={false} placeholder="owner" disabled={busy} /></label>
-        <p className="paddler-details-card">Leave blank for the owner, or enter the handle of someone already granted access to this paddler.</p>
-        <div className="paddler-details-acts"><button type="submit" className="btn" disabled={busy}>Create invite</button></div>
-        {invite && <>
-          <label>Telegram invite link<input readOnly value={invite.link} onFocus={(event) => event.currentTarget.select()} /></label>
+        <label>Invite<select value={person} onChange={(event) => onInvitee(event.target.value)} required disabled={busy}>
+          <option value="" disabled>Choose who the link is for…</option>
+          {granted.map((entry) => <option key={entry.handle} value={entry.handle}>{personLabel(entry)}</option>)}
+          <option value={OWNER}>Yourself (owner)</option>
+        </select></label>
+        {person === OWNER
+          ? <div className="paddlers-error" role="note">Whoever opens this link first is treated as you, the owner. Only open it with your own Telegram account; for anyone else, add them under People.</div>
+          : <p className="paddler-details-card">To invite someone else, give them access under People first.</p>}
+        <div className="paddler-details-acts"><button type="submit" className="btn" disabled={busy || !person}>Create invite</button></div>
+        {invite?.person === person && <>
+          <label>Telegram invite link for {invite.person === OWNER ? 'yourself (owner)' : invite.person}<input readOnly value={invite.link} onFocus={(event) => event.currentTarget.select()} /></label>
           <p className="paddler-details-card">One-time link · Expires {new Date(invite.expiresAt).toLocaleString()}</p>
           <div className="paddler-details-acts">
             <button type="button" className="btn" disabled={busy} onClick={() => void copy(invite.link)}>Copy invite link</button>
@@ -330,7 +443,7 @@ function TelegramSection({ slug, hostId }: { slug: string; hostId?: string }) {
         ? <div className="paddlers-empty">No Telegram accounts linked.</div>
         : <ul className="paddler-details-list" aria-label="Linked Telegram accounts">
           {bot.links.map(({ person, telegramName }) => <li key={person}>
-            <span>{person}{telegramName && ` · ${telegramName}`}</span>
+            <span>{person === OWNER ? 'owner (treated as you)' : person}{telegramName && ` · ${telegramName}`}</span>
             <button type="button" className="btn" aria-label={`Unlink ${person}`} disabled={busy} onClick={() => void run({ action: 'unlink', person })}>Unlink</button>
           </li>)}
         </ul>}

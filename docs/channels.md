@@ -144,10 +144,13 @@ do not use the Tandem UI (the owner's wife, Tien).
    reads it again.
 2. In **Paddler Details → Telegram**, connect the bot with the BotFather token.
    Or pass the token through stdin: `tandem telegram connect PADDLER < TOKEN_FILE`.
-3. Create an invite in the same panel, or run `tandem telegram invite PADDLER [PERSON]`.
-   Omit `PERSON` for yourself (`owner`). Other people must already have a grant for
-   the paddler. Open the invite with the intended Telegram account and tap **Start**.
-   The link is usable once within 24 hours; keep it private.
+3. For someone other than yourself, add them or give them access in **Paddler Details →
+   People** (or `tandem person add`).
+4. Choose who the invite is for in **Telegram** and create it, or run
+   `tandem telegram invite PADDLER [PERSON]`; omitting `PERSON` means yourself (`owner`).
+   Open the invite with the intended Telegram account and tap **Start**. The link is
+   usable once within 24 hours; keep it private. Whoever opens an owner invite first is
+   treated as you. If the wrong account did, use **Unlink** next to `owner`.
 
 `tandem telegram status` lists bots and linked people. Use `tandem telegram unlink
 PADDLER PERSON` to remove a pairing or `tandem telegram disconnect PADDLER` to remove

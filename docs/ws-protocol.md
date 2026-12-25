@@ -352,6 +352,7 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 | `paddler_action` | `slug`, `action`: `pause`, `resume`, `new_session`, `reset_memory`, `archive`, or `delete` | Ack |
 | `paddler_rename` | `slug`, `newSlug` | Ack; requires admin access on a federated host |
 | `paddler_reorder` | `slug`, `targetSlug`, `after` | Ack, then a `paddlers` broadcast in the new order. Moves `slug` before `targetSlug` (after it when `after`); the roster lists paddlers in this order. Requires operate access on a federated host |
+| `people_admin` | `action`: `list`, `add`, `grant`, `revoke` or `remove`; `slug` (the paddler to grant or revoke), `person` (handle), `name?` (`add`) | `{t:'people_admin', people:[{handle, name?, paddlers, createdAt}]}`: everyone on the host after the action. `add` refuses an existing handle, `grant` an unknown one. Requires admin access on a federated host, `list` included |
 | `paddler_files` | `slug` | `{t:'paddler_files', slug, paddlerMd, memoryMd}` |
 | `paddler_update` | `slug`, `paddlerMd?`, `memoryMd?` | Ack |
 | `paddler_history` | `slug` | `{t:'paddler_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |

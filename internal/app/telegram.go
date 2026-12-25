@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/telegram"
 )
 
@@ -92,6 +93,9 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if out.Invite == nil {
 			fmt.Fprintln(stderr, "telegram invite: daemon did not return an invite")
 			return 1
+		}
+		if req.Person == "" || req.Person == messaging.OwnerHandle {
+			fmt.Fprintln(stderr, "This invite is for the owner: whoever opens it first is treated as you.")
 		}
 		fmt.Fprintln(stdout, out.Invite.Link)
 	case "disconnect":

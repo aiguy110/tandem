@@ -25,6 +25,7 @@ type Messaging interface {
 	SetListed(sessionID string, listed bool) error
 	State() messaging.State
 	SetPaused(paused bool) error
+	PeopleAdmin(req messaging.PeopleAdminRequest) ([]messaging.PersonInfo, error)
 }
 
 // BroadcastAgentLinks sends a session's current links to every browser
@@ -74,6 +75,27 @@ func (h *Handler) BroadcastMessagingState() {
 
 func agentLinksEnvelope(view messaging.LinksView) map[string]any {
 	return map[string]any{"t": "agent_links", "sessionId": view.SessionID, "endpoint": view.Endpoint, "links": view.Links, "listed": view.Listed, "card": view.Card}
+}
+
+// handlePeopleAdmin lists or changes the people who may message this host's
+// paddlers. Only a browser (or a host with admin access) sends it; agents have
+// no tool for it, so granting access stays with the user.
+func (c *connection) handlePeopleAdmin(m clientMessage) {
+	svc := c.server.opts.Messaging
+	if svc == nil {
+		c.commandError(m, errors.New("agent messaging is unavailable"))
+		return
+	}
+	people, err := svc.PeopleAdmin(messaging.PeopleAdminRequest{Action: m.Action, Person: m.Person, Name: m.Name, Slug: m.Slug})
+	if err != nil {
+		slog.Warn("people browser action failed", "action", m.Action, "person", m.Person, "paddler", m.Slug, "origin", m.FederationOrigin, "error", err)
+		c.commandError(m, err)
+		return
+	}
+	if m.Action != "list" {
+		slog.Info("people browser action applied", "action", m.Action, "person", m.Person, "paddler", m.Slug, "origin", m.FederationOrigin)
+	}
+	c.send(withCorr(map[string]any{"t": "people_admin", "people": people}, m.CorrID))
 }
 
 // handleMessaging serves the agent-messaging commands. Browser-originated

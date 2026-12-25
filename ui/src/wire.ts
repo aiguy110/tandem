@@ -1053,7 +1053,7 @@ export interface PaddlerDetails {
 export type TelegramAdminAction =
   | { action: 'status' | 'disconnect' }
   | { action: 'connect'; botToken: string }
-  | { action: 'invite'; person?: string }
+  | { action: 'invite'; person: string }
   | { action: 'unlink'; person: string };
 
 export interface TelegramBotStatus {
@@ -1072,6 +1072,20 @@ export interface TelegramAdminResult {
   bots: TelegramBotStatus[];
   invite?: TelegramInvite;
 }
+
+// Someone other than the owner who may message paddlers on a host.
+export interface PersonInfo {
+  handle: string;
+  name?: string;
+  // Slugs of the paddlers the person may message.
+  paddlers: string[];
+  createdAt: string;
+}
+
+export type PeopleAdminAction =
+  | { action: 'list' }
+  | { action: 'add'; person: string; name?: string }
+  | { action: 'grant' | 'revoke' | 'remove'; person: string };
 
 export interface PaddlerCreateInput {
   slug: string;
@@ -1283,6 +1297,7 @@ export type ClientMsg =
   | { t: 'paddler_history'; slug: string; hostId?: string; corrId?: string }
   | { t: 'paddler_details'; slug: string; hostId?: string; corrId?: string }
   | ({ t: 'telegram_admin'; slug: string; hostId?: string; corrId?: string } & TelegramAdminAction)
+  | ({ t: 'people_admin'; slug: string; hostId?: string; corrId?: string } & PeopleAdminAction)
   | { t: 'paddler_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
   | { t: 'paddler_promote'; sessionId: string; hostId?: string; corrId?: string }
   | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
@@ -1451,6 +1466,7 @@ export type ServerMsg =
   | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
   | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[]; fileGrants?: PaddlerFileGrant[] }
   | ({ t: 'telegram_admin'; corrId: string; error?: string } & Partial<TelegramAdminResult>)
+  | { t: 'people_admin'; corrId: string; people?: PersonInfo[] }
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
   | { t: 'dashboard_read_result'; corrId: string; result?: unknown; error?: string }
   | { t: 'dashboard_write_result'; corrId: string; result?: unknown; error?: string }
