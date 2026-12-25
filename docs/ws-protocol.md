@@ -463,8 +463,15 @@ no `paddler`, and is never queued for replay. `dashboard_read`,
 paddler's host, which checks its own pin and requires federation access
 `view`, `operate` and `admin` respectively. A remote `dashboard_spawn` sends no
 `dashboard_spawn_progress`; only its final ack crosses back.
+`dashboard_access {corrId, slug, action}` reads or changes what people other
+than the owner may do with a paddler's dashboard: `action:'status'`,
+`'set_level'` (`person`, `dashboardLevel`: `none`, `view` or `edit`) or
+`'set_collection'` (`paddler`, `collection`, `allowed`). The reply is
+`{t:'dashboard_access', corrId, access: {levels: {<handle>: 'view' | 'edit'},
+collections: [{paddler, name, allowed}]}}`, or an error ack. It requires
+admin access on a federated host.
 The paddlers roster includes optional `dashboardArtifactId`. Unsolicited
-`{t:'dashboard_changed'}` invalidates open views after artifact, pin or
+`{t:'dashboard_changed'}` invalidates open views after artifact, pin, access or
 collection changes; it contains no collection identifiers or data. Relayed
 from another host it carries that `hostId` and invalidates only its views.
 

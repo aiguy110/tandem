@@ -446,7 +446,7 @@ export class WsClient {
     // requests are scoped to an open document and are cancelled on disconnect.
     // Never queue Telegram or people commands: they can change who has access
     // or carry a BotFather token.
-    if (m.t !== 'browser_input' && m.t !== 'client_diag' && m.t !== 'dashboard_read' && m.t !== 'dashboard_write' && m.t !== 'dashboard_spawn' && m.t !== 'telegram_admin' && m.t !== 'people_admin') this.outbox.push({ m, queuedAt: Date.now() });
+    if (m.t !== 'browser_input' && m.t !== 'client_diag' && m.t !== 'dashboard_read' && m.t !== 'dashboard_write' && m.t !== 'dashboard_spawn' && m.t !== 'telegram_admin' && m.t !== 'people_admin' && m.t !== 'dashboard_access') this.outbox.push({ m, queuedAt: Date.now() });
     return false;
   }
 

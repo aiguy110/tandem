@@ -46,6 +46,31 @@ func (pinnedDashboards) WriteDashboard(context.Context, orchestration.DashboardW
 	return nil, errors.New("unused")
 }
 
+func (pinnedDashboards) DashboardAccess(req orchestration.DashboardAccessRequest) (orchestration.DashboardAccess, error) {
+	if req != (orchestration.DashboardAccessRequest{Action: "set_level", Slug: "board", Person: "tien", Level: "edit"}) {
+		return orchestration.DashboardAccess{}, errors.New("unexpected access request")
+	}
+	return orchestration.DashboardAccess{Levels: map[string]string{"tien": "edit"}}, nil
+}
+
+func TestDashboardAccessCommand(t *testing.T) {
+	_, _, _, _, url := setupWSOptions(t, 0, nil, func(o *Options) { o.Dashboards = pinnedDashboards{} })
+	c := dial(t, url)
+	send(t, c, map[string]any{"t": "dashboard_access", "action": "set_level", "slug": "board", "person": "tien", "dashboardLevel": "edit", "corrId": "access"})
+	for {
+		got := recv(t, c)
+		if got["corrId"] != "access" {
+			continue
+		}
+		access, _ := got["access"].(map[string]any)
+		levels, _ := access["levels"].(map[string]any)
+		if got["t"] != "dashboard_access" || levels["tien"] != "edit" {
+			t.Fatalf("access reply = %#v", got)
+		}
+		return
+	}
+}
+
 func (pinnedDashboards) CheckDashboardPin(_ context.Context, slug, artifactID, revision string) error {
 	if slug != "board" || artifactID != "pinned" || revision != "r1" {
 		return errors.New("dashboard revision changed; reopen it")

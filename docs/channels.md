@@ -322,10 +322,11 @@ carries its sender's Telegram user ID, so Tandem knows who said what.
 
 ### Dashboards
 
-Not built. Decided 2026-12-25: a paddler's pinned [dashboard](artifacts.md#dashboards) opens
-from its Telegram bot as a [Mini App](https://core.telegram.org/bots/webapps), so people who
-don't use the Tandem UI can use it. The dashboard's HTML and the `dashboard/v1` bridge stay
-the same; a small host page replaces Tandem's UI around them.
+Only the access settings below are built. Decided 2026-12-25: a paddler's pinned
+[dashboard](artifacts.md#dashboards) opens from its Telegram bot as a
+[Mini App](https://core.telegram.org/bots/webapps), so people who don't use the Tandem UI
+can use it. The dashboard's HTML and the `dashboard/v1` bridge stay the same; a small host
+page replaces Tandem's UI around them.
 
 - **Launch.** A **Dashboard** button in the private chat. Telegram allows Mini App buttons
   only in private chats, so a group gets a `t.me/<bot>/<app>` link, which needs a one-time
@@ -339,6 +340,13 @@ the same; a small host page replaces Tandem's UI around them.
   list of collections it may use for people other than the owner, empty by default,
   because the bridge can otherwise read every private collection of the paddler and the
   shared ones of others. Both are set in Paddler Details, and the daemon enforces them.
+  (Built: **Paddler Details → Dashboard access**, shown when a dashboard is pinned and
+  someone has been added under People. `ReadDashboardAs` and `WriteDashboardAs` in
+  `internal/orchestration` apply them; the listener below must use those for everyone but
+  the owner.) An allowed collection of another paddler is read only, and stops being
+  readable if that paddler makes it private. Settings belong to the paddler, so they stay
+  when it pins a different dashboard. Revoking someone's permission to message the paddler
+  also unlinks their Telegram account, so they can't log in from Telegram either.
 - **No session starts** from a dashboard opened in Telegram.
 - **Network.** A separate listener on its own port serves only dashboards and their reads
   and writes, never the Tandem UI or API. It is published on the tailnet, not the

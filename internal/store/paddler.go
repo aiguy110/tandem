@@ -529,6 +529,12 @@ func (s *Store) DeletePaddler(slug string) error {
 	if _, err := tx.Exec(`DELETE FROM collection_settings WHERE owner = ?`, slug); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM dashboard_people WHERE slug = ?`, slug); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM dashboard_collections WHERE ? IN (slug, owner)`, slug); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM paddler_former_slugs WHERE slug = ?`, slug); err != nil {
 		return err
 	}

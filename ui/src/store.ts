@@ -50,6 +50,8 @@ import type {
   PaddlerAction,
   PaddlerCommit,
   PaddlerDetails,
+  DashboardAccess,
+  DashboardAccessAction,
   PeopleAdminAction,
   PersonInfo,
   TelegramAdminAction,
@@ -730,6 +732,9 @@ export interface StoreState {
   // Lists or changes who else may message paddlers on the host; resolves to
   // everyone on it afterwards.
   requestPeopleAdmin: (slug: string, action: PeopleAdminAction, hostId?: string, signal?: AbortSignal) => Promise<PersonInfo[]>;
+  // Reads or changes who else may use the paddler's dashboard; resolves to
+  // the access afterwards.
+  requestDashboardAccess: (slug: string, action: DashboardAccessAction, hostId?: string, signal?: AbortSignal) => Promise<DashboardAccess>;
   // Local host only: a paddler's collections, plus one page of collection's documents.
   getPaddlerCollections: (slug: string, collection?: string, cursor?: string) => Promise<CollectionsPage>;
   getPaddlerDashboard: (slug: string, hostId: string | undefined, signal: AbortSignal) => Promise<ArtifactRevisionInfo>;
@@ -970,7 +975,7 @@ const pendingPaddlerLists = new Map<string, string>();
 const pendingPaddlerFiles = new Map<string, { resolve: (files: { paddlerMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
 const pendingPaddlerHistory = new Map<string, { resolve: (commits: PaddlerCommit[]) => void; reject: (error: Error) => void }>();
 const pendingPaddlerDetails = new Map<string, { resolve: (details: PaddlerDetails) => void; reject: (error: Error) => void }>();
-// telegram_admin and people_admin requests in flight.
+// telegram_admin, people_admin and dashboard_access requests in flight.
 const pendingAdmin = new Map<string, (result?: unknown, error?: string) => void>();
 const pendingCollections = new Map<string, { resolve: (page: CollectionsPage) => void; reject: (error: Error) => void }>();
 const pendingDashboardReads = new Map<string, (result?: unknown, error?: string) => void>();
@@ -1764,6 +1769,9 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAdmin.get(msg.corrId)?.(msg.people ?? []);
         return;
       }
+      case 'dashboard_access':
+        pendingAdmin.get(msg.corrId)?.(msg.access);
+        return;
       case 'collections': {
         const pending = pendingCollections.get(msg.corrId);
         if (pending) {
@@ -2325,7 +2333,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     pendingDashboardReads.set(corrId, finish);
     if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
-  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' }>, signal?: AbortSignal) => new Promise<T>((resolve, reject) => {
+  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' }>, signal?: AbortSignal) => new Promise<T>((resolve, reject) => {
     signal?.throwIfAborted();
     const corrId = nextCorr();
     const finish = (result?: unknown, error?: string) => {
@@ -3394,6 +3402,8 @@ export const useStore = create<StoreState>((set, get, api) => {
       requestAdmin<TelegramAdminResult>('Telegram', { t: 'telegram_admin', slug, ...action, ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
     requestPeopleAdmin: (slug, action, hostId, signal) =>
       requestAdmin<PersonInfo[]>('People', { t: 'people_admin', slug, ...action, ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
+    requestDashboardAccess: (slug, action, hostId, signal) =>
+      requestAdmin<DashboardAccess>('Dashboard access', { t: 'dashboard_access', slug, ...action, ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
     getPaddlerCollections: (slug, collection, cursor) => new Promise((resolve, reject) => {
       const corrId = nextCorr();
       pendingCollections.set(corrId, { resolve, reject });

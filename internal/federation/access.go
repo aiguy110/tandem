@@ -309,6 +309,7 @@ var commandLevels = map[string]Level{
 	"paddler_proposal_resolve": LevelAdmin,
 	"telegram_admin":           LevelAdmin,
 	"people_admin":             LevelAdmin,
+	"dashboard_access":         LevelAdmin,
 }
 
 // accessDeniedMarker is part of the error text authorize produces. The

@@ -103,6 +103,7 @@ func (s *Store) DeletePerson(handle string) (bool, error) {
 	}
 	for _, q := range []string{
 		`DELETE FROM agent_msg_person_grants WHERE handle = ?`,
+		`DELETE FROM dashboard_people WHERE handle = ?`,
 		`DELETE FROM agent_msg_user_cursors WHERE channel IN (SELECT name FROM agent_msg_channels WHERE handle = ?)`,
 		`DELETE FROM agent_msg_channels WHERE handle = ?`,
 		`DELETE FROM telegram_topics AS t WHERE EXISTS (SELECT 1 FROM telegram_links l WHERE l.handle = ? AND l.paddler = t.paddler AND l.chatId = t.chatId)`,

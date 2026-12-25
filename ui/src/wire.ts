@@ -1101,6 +1101,21 @@ export type PeopleAdminAction =
   | { action: 'add'; person: string; name?: string }
   | { action: 'grant' | 'revoke' | 'remove'; person: string };
 
+export type DashboardLevel = 'none' | 'view' | 'edit';
+
+// Who besides the owner may use a paddler's dashboard, and with which
+// collections.
+export interface DashboardAccess {
+  // By handle; people not listed have no access.
+  levels: Record<string, 'view' | 'edit'>;
+  collections: { paddler: string; name: string; allowed: boolean }[];
+}
+
+export type DashboardAccessAction =
+  | { action: 'status' }
+  | { action: 'set_level'; person: string; dashboardLevel: DashboardLevel }
+  | { action: 'set_collection'; paddler: string; collection: string; allowed: boolean };
+
 export interface PaddlerCreateInput {
   slug: string;
   name: string;
@@ -1312,6 +1327,7 @@ export type ClientMsg =
   | { t: 'paddler_details'; slug: string; hostId?: string; corrId?: string }
   | ({ t: 'telegram_admin'; slug: string; hostId?: string; corrId?: string } & TelegramAdminAction)
   | ({ t: 'people_admin'; slug: string; hostId?: string; corrId?: string } & PeopleAdminAction)
+  | ({ t: 'dashboard_access'; slug: string; hostId?: string; corrId?: string } & DashboardAccessAction)
   | { t: 'paddler_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
   | { t: 'paddler_promote'; sessionId: string; hostId?: string; corrId?: string }
   | { t: 'paddler_proposal_resolve'; id: string; approve: boolean; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
@@ -1481,6 +1497,7 @@ export type ServerMsg =
   | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[]; fileGrants?: PaddlerFileGrant[] }
   | ({ t: 'telegram_admin'; corrId: string; error?: string } & Partial<TelegramAdminResult>)
   | { t: 'people_admin'; corrId: string; people?: PersonInfo[] }
+  | { t: 'dashboard_access'; corrId: string; access: DashboardAccess }
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
   | { t: 'dashboard_read_result'; corrId: string; result?: unknown; error?: string }
   | { t: 'dashboard_write_result'; corrId: string; result?: unknown; error?: string }

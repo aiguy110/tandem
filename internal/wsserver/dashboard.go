@@ -20,6 +20,7 @@ type DashboardReader interface {
 	ReadDashboard(context.Context, orchestration.DashboardRead) (any, error)
 	WriteDashboard(context.Context, orchestration.DashboardWrite) (any, error)
 	CheckDashboardPin(ctx context.Context, slug, artifactID, revision string) error
+	DashboardAccess(orchestration.DashboardAccessRequest) (orchestration.DashboardAccess, error)
 }
 
 func (c *connection) handleDashboardRead(m clientMessage) {
@@ -68,6 +69,26 @@ func (c *connection) handleDashboardWrite(m clientMessage) {
 		out["error"] = err.Error()
 	}
 	c.send(withCorr(out, m.CorrID))
+}
+
+// handleDashboardAccess reads or changes who besides the owner may use a
+// paddler's dashboard, and with which collections. Only a browser (or a host
+// with admin access) sends it; agents have no tool for it.
+func (c *connection) handleDashboardAccess(m clientMessage) {
+	svc := c.server.opts.Dashboards
+	if svc == nil {
+		c.commandError(m, errors.New("dashboards are unavailable"))
+		return
+	}
+	access, err := svc.DashboardAccess(orchestration.DashboardAccessRequest{
+		Action: m.Action, Slug: m.Slug, Person: m.Person, Level: m.DashboardLevel, Paddler: m.Paddler, Collection: m.Collection, Allowed: m.Allowed,
+	})
+	if err != nil {
+		slog.Warn("dashboard access action failed", "action", m.Action, "paddler", m.Slug, "person", m.Person, "collection", m.Collection, "origin", m.FederationOrigin, "error", err)
+		c.commandError(m, err)
+		return
+	}
+	c.send(withCorr(map[string]any{"t": "dashboard_access", "access": access}, m.CorrID))
 }
 
 // BroadcastDashboardChanged tells dashboard views to refresh. No collection

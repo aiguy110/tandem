@@ -253,6 +253,38 @@ it('revokes, grants and removes people, and refreshes the Telegram links a chang
   expect(requests('telegram_admin')).toHaveLength(3);
 });
 
+it('sets who else may use the dashboard and with which collections', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  __testApplyServerMsg({ t: 'paddlers', paddlers: [{ ...paddler, dashboardArtifactId: 'art-1' }], available: [], proposals: [] });
+  useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
+  render(<PaddlerDetailsModal />);
+  const last = (t: ClientMsg['t']) => sent.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === t).at(-1) as { corrId: string };
+  const person = (handle: string) => ({ handle, paddlers: [], createdAt: '2026-12-25T00:00:00Z' });
+  const people = (...handles: string[]) => act(async () => __testApplyServerMsg({ t: 'people_admin', corrId: last('people_admin').corrId, people: handles.map(person) }));
+  const collections = [{ paddler: paddler.slug, name: 'shopping', allowed: false }, { paddler: 'chef', name: 'menu', allowed: false }];
+  const answer = (levels: Record<string, 'view' | 'edit'>, allowed: boolean) => act(async () => __testApplyServerMsg({
+    t: 'dashboard_access', corrId: last('dashboard_access').corrId, access: { levels, collections: collections.map((c) => ({ ...c, allowed })) },
+  }));
+  await people('sam', 'tien');
+  const section = within(screen.getByRole('region', { name: 'Dashboard access' }));
+  expect(last('dashboard_access')).toMatchObject({ action: 'status', slug: paddler.slug });
+  await answer({ sam: 'view' }, false);
+  expect((section.getByLabelText('sam') as HTMLSelectElement).value).toBe('view');
+  const tien = section.getByLabelText('tien') as HTMLSelectElement;
+  expect(tien.value).toBe('none');
+
+  fireEvent.change(tien, { target: { value: 'edit' } });
+  expect(last('dashboard_access')).toMatchObject({ action: 'set_level', person: 'tien', dashboardLevel: 'edit' });
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: last('dashboard_access').corrId, ok: false, error: 'no such person on this host' }));
+  expect(section.getByRole('alert').textContent).toBe('no such person on this host');
+  expect(tien.value).toBe('none');
+
+  fireEvent.click(section.getByLabelText('chef / menu'));
+  expect(last('dashboard_access')).toMatchObject({ action: 'set_collection', paddler: 'chef', collection: 'menu', allowed: true });
+  await answer({}, true);
+  expect((section.getByLabelText('shopping') as HTMLInputElement).checked).toBe(true);
+});
+
 it('invites the bot to a group, sets the group default and unlinks it', async () => {
   const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
   __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });

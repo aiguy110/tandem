@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { isLocalHost, LOCAL_HOST_ID, paddlerKey, useStore } from '../store';
-import type { PaddlerAction, PaddlerDetails, PeopleAdminAction, PersonInfo, TelegramAdminAction, TelegramBotStatus, TelegramInvite } from '../wire';
+import type { DashboardAccess, DashboardAccessAction, DashboardLevel, PaddlerAction, PaddlerDetails, PeopleAdminAction, PersonInfo, TelegramAdminAction, TelegramBotStatus, TelegramInvite } from '../wire';
 import { addressHostLabel, addressLabel } from '../messaging';
 import { formatBytes, hostLabel, railSession, relativeTime } from '../paddlers';
 import { openDashboard } from '../artifacts';
@@ -225,7 +225,7 @@ export function PaddlerDetailsModal() {
           </ul>}
       </DetailSection>
 
-      {(!hostAccess || hostAccess === 'admin') && <AccessSections key={paddlerKey(hostId, slug)} slug={slug} paddlerName={paddler.name} hostId={remote} />}
+      {(!hostAccess || hostAccess === 'admin') && <AccessSections key={paddlerKey(hostId, slug)} slug={slug} paddlerName={paddler.name} hostId={remote} dashboard={!!paddler.dashboardArtifactId} />}
 
       <DetailSection title="Links" count={links.length} badges={<span className="count">{paddler.linkCount}</span>}>
         {(limit) => links.length === 0 ? <div className="paddlers-empty">{paddler.linkCount ? 'Link peers are not listed by this host.' : 'No messaging links.'}</div>
@@ -246,7 +246,7 @@ const personLabel = (person: PersonInfo) => (person.name ? `${person.name} (${pe
 // Who besides the owner may message this paddler, and the Telegram bot they
 // can do it through. Together because an invite needs a person with access, and
 // revoking access unlinks their Telegram account.
-function AccessSections({ slug, paddlerName, hostId }: { slug: string; paddlerName: string; hostId?: string }) {
+function AccessSections({ slug, paddlerName, hostId, dashboard }: { slug: string; paddlerName: string; hostId?: string; dashboard: boolean }) {
   const request = useStore((s) => s.requestPeopleAdmin);
   const [people, setPeople] = useState<PersonInfo[]>();
   const [busy, setBusy] = useState(true);
@@ -335,8 +335,75 @@ function AccessSections({ slug, paddlerName, hostId }: { slug: string; paddlerNa
         <div className="paddler-details-acts"><button type="submit" className="btn" disabled={busy}>Add person with access</button></div>
       </form> : !busy && <button type="button" className="btn" onClick={() => void run({ action: 'list' })}>Retry</button>}
     </section>
+    {dashboard && people && people.length > 0 && <DashboardAccessSection slug={slug} hostId={hostId} people={people} />}
     <TelegramSection slug={slug} hostId={hostId} granted={granted} invitee={invitee} onInvitee={setInvitee} unlinks={unlinks} />
   </>;
+}
+
+// What people other than the owner may do with the pinned dashboard.
+function DashboardAccessSection({ slug, hostId, people }: { slug: string; hostId?: string; people: PersonInfo[] }) {
+  const request = useStore((s) => s.requestDashboardAccess);
+  const [access, setAccess] = useState<DashboardAccess>();
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+
+  const run = useCallback(async (action: DashboardAccessAction, signal?: AbortSignal) => {
+    setBusy(true);
+    setError('');
+    try {
+      const next = await request(slug, action, hostId, signal);
+      if (!signal?.aborted) setAccess(next);
+    } catch (err) {
+      if (!signal?.aborted) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!signal?.aborted) setBusy(false);
+    }
+  }, [request, slug, hostId]);
+
+  // Removing a person drops their level, so reload when the people change.
+  const handles = people.map((person) => person.handle).join(' ');
+  useEffect(() => {
+    const controller = new AbortController();
+    void run({ action: 'status' }, controller.signal);
+    return () => controller.abort();
+  }, [run, handles]);
+
+  const collections = (own: boolean) => (access?.collections ?? []).filter((c) => (c.paddler === slug) === own);
+  const rows = (own: boolean) => <ul className="paddler-details-list">
+    {collections(own).map((c) => {
+      const name = own ? c.name : `${c.paddler} / ${c.name}`;
+      return <li key={`${c.paddler}/${c.name}`}>
+        <label><input type="checkbox" checked={c.allowed} disabled={busy}
+          onChange={(event) => void run({ action: 'set_collection', paddler: c.paddler, collection: c.name, allowed: event.target.checked })} /> {name}</label>
+      </li>;
+    })}
+  </ul>;
+  const othersAllowed = collections(false).filter((c) => c.allowed).length;
+  return <section aria-label="Dashboard access" aria-busy={busy}>
+    <h3>Dashboard access</h3>
+    <p className="paddler-details-card">What other people may do with this paddler's dashboard, separately from messaging it. They can't open it yet: Telegram dashboards are still being built.</p>
+    {error && <div className="paddlers-error" role="alert">{error}</div>}
+    {!access && busy && <div className="paddlers-empty" role="status">Loading dashboard access…</div>}
+    {!access && !busy && <button type="button" className="btn" onClick={() => void run({ action: 'status' })}>Retry</button>}
+    {access && <>
+      <ul className="paddler-details-list" aria-label="Dashboard levels">
+        {people.map((person) => <li key={person.handle}>
+          <label>{personLabel(person)} <select value={access.levels[person.handle] ?? 'none'} disabled={busy}
+            onChange={(event) => void run({ action: 'set_level', person: person.handle, dashboardLevel: event.target.value as DashboardLevel })}>
+            <option value="none">No access</option>
+            <option value="view">Can view</option>
+            <option value="edit">Can edit</option>
+          </select></label>
+        </li>)}
+      </ul>
+      <p className="paddler-details-card">Collections the dashboard may use for them. Anyone with access can read everything in a checked collection.</p>
+      {collections(true).length === 0 ? <div className="paddlers-empty">This paddler has no collections.</div> : rows(true)}
+      {collections(false).length > 0 && <details>
+        <summary>Other paddlers' shared collections ({othersAllowed} allowed, read only)</summary>
+        {rows(false)}
+      </details>}
+    </>}
+  </section>;
 }
 
 function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }: {

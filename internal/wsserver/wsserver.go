@@ -700,10 +700,13 @@ type clientMessage struct {
 	Collection string `json:"collection,omitempty"`
 	Cursor     string `json:"cursor,omitempty"`
 	// dashboard_read uses the collection query DSL.
-	Op      string          `json:"op,omitempty"`
-	Paddler string          `json:"paddler,omitempty"`
-	Where   json.RawMessage `json:"where,omitempty"`
-	OrderBy string          `json:"orderBy,omitempty"`
+	Op      string `json:"op,omitempty"`
+	Paddler string `json:"paddler,omitempty"`
+	// dashboard_access: a person's level, or whether a collection is allowed.
+	DashboardLevel string          `json:"dashboardLevel,omitempty"`
+	Allowed        bool            `json:"allowed,omitempty"`
+	Where          json.RawMessage `json:"where,omitempty"`
+	OrderBy        string          `json:"orderBy,omitempty"`
 	// dashboard_write: the document (put) or fields to set (patch), and the
 	// optional optimistic-concurrency revision.
 	Data       json.RawMessage `json:"data,omitempty"`
@@ -2518,6 +2521,8 @@ func (c *connection) handle(m clientMessage) {
 		go c.handleTelegramAdmin(m)
 	case "people_admin":
 		c.handlePeopleAdmin(m)
+	case "dashboard_access":
+		c.handleDashboardAccess(m)
 	case "paddler_script_report":
 		go c.handleRemoteScriptReport(m)
 	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel", "list_collections":

@@ -29,7 +29,7 @@ Design: [`channels.md` § Dashboards](channels.md#dashboards).
 
 | Item | Status |
 |---|---|
-| 2.1 Per-person dashboard access (none, view, edit) and each dashboard's allowed collections, set in Paddler Details and enforced by the daemon. | ready |
+| 2.1 Per-person dashboard access (none, view, edit) and each dashboard's allowed collections, set in Paddler Details and enforced by the daemon. | done: on master, not yet released |
 | 2.2 A separate listener that serves only pinned dashboards, with Telegram login. | ready |
 | 2.3 A **Dashboard** button in each linked person's private chat. | ready |
 | 2.4 Open to Tien over the tailnet. | blocked: the user invites her and applies the tailnet policy rule, and picks the first paddler |
