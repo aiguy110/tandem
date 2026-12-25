@@ -104,7 +104,7 @@ type TelegramTopic struct {
 // TelegramCard is an attention card sent to the owner through a bot, and
 // how far the owner has answered it. Session raised it and holds ThreadID,
 // the messaging thread of replies to the card; Title and Body are the request
-// as shown. These four are empty on cards sent by versions before v0.69.2.
+// as shown. These four are empty on cards sent by versions before v0.70.1.
 type TelegramCard struct {
 	ID        int64
 	CardID    string
