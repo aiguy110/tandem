@@ -351,7 +351,11 @@ func (m *Manager) handleUpdate(ctx context.Context, c *Client, b store.TelegramB
 	}
 	attached := msg.files()
 	if text == "" && len(attached) == 0 {
-		reply("Only text and files reach " + b.Paddler + ".")
+		if msg.unsupported() {
+			reply("Only text and files reach " + b.Paddler + ".")
+		} else {
+			log.Debug("telegram message has no content; ignored", "topic_id", topic)
+		}
 		return
 	}
 	files, problem := download(ctx, c, attached, log)

@@ -35,6 +35,13 @@ func (m *Message) normalize() {
 	}
 }
 
+// unsupported reports content a person sent that the bridge does not carry.
+// Telegram's own notices (topic created, message pinned) are empty messages
+// too, and are not that.
+func (m Message) unsupported() bool {
+	return len(m.Sticker)+len(m.Location)+len(m.Contact)+len(m.Poll)+len(m.Dice) > 0
+}
+
 // files lists the message's files, those of the rest of its album included.
 func (m Message) files() []File {
 	var out []File

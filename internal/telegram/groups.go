@@ -110,8 +110,8 @@ func (m *Manager) handleGroup(ctx context.Context, c *Client, b store.TelegramBo
 	text := stripMention(msg.Text, b.Username)
 	attached := msg.files()
 	if text == "" && len(attached) == 0 {
-		// Service messages (joins, pins) are also empty; stay quiet on those.
-		if us || len(msg.Sticker) > 0 {
+		// A bare mention has text; Telegram's notices do not.
+		if msg.Text != "" || msg.unsupported() {
 			reply("Only text and files reach " + b.Paddler + ".")
 		}
 		return

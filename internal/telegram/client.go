@@ -99,8 +99,12 @@ type Message struct {
 	VideoNote *File  `json:"video_note,omitempty"`
 	Audio     *File  `json:"audio,omitempty"`
 	Voice     *File  `json:"voice,omitempty"`
-	// Sticker only matters as something the bridge does not carry.
-	Sticker json.RawMessage `json:"sticker,omitempty"`
+	// These only matter as things the bridge does not carry (unsupported).
+	Sticker  json.RawMessage `json:"sticker,omitempty"`
+	Location json.RawMessage `json:"location,omitempty"`
+	Contact  json.RawMessage `json:"contact,omitempty"`
+	Poll     json.RawMessage `json:"poll,omitempty"`
+	Dice     json.RawMessage `json:"dice,omitempty"`
 	// MediaGroupID joins the messages of an album; album holds the others
 	// once merged (files.go).
 	MediaGroupID string `json:"media_group_id,omitempty"`

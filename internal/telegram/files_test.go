@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"encoding/json"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -50,6 +51,21 @@ func TestTelegramRefusesWhatItCannotCarry(t *testing.T) {
 	f.manager.handleUpdate(f.ctx, f.client, f.bot, sticker)
 	if reply := f.api.lastSent(t); !strings.Contains(reply.Text, "Only text and files") || len(*sent) != 0 {
 		t.Fatalf("reply %+v, forwarded %+v", reply, *sent)
+	}
+}
+
+func TestTelegramNoticesGetNoReply(t *testing.T) {
+	f, sent, _ := cardFixture(t, true, map[string]*attention.Item{})
+	var u Update
+	if err := json.Unmarshal([]byte(`{"update_id":5,"message":{"message_id":5,"from":{"id":1},"chat":{"id":1,"type":"private"},
+		"message_thread_id":5,"is_topic_message":true,"forum_topic_created":{"name":"just checking if...","icon_color":1}}}`), &u); err != nil {
+		t.Fatal(err)
+	}
+	u.Message.From.ID, u.Message.Chat.ID = cardOwner, cardOwner
+	calls := len(f.api.calls)
+	f.manager.handleUpdate(f.ctx, f.client, f.bot, u)
+	if len(f.api.calls) != calls || len(*sent) != 0 {
+		t.Fatalf("notice answered: %+v, forwarded %+v", f.api.calls[calls:], *sent)
 	}
 }
 
