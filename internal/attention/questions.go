@@ -297,6 +297,24 @@ func (s *Service) SubmitCurrent(ctx context.Context, shown Item, in []Answer) er
 	return s.submit(ctx, shown.ID, &shown, in)
 }
 
+// Replied resolves the exact request shown by an external channel as
+// answered, after the channel sent the user's reply to it. A request with
+// questions stays open until they are submitted.
+func (s *Service) Replied(shown Item) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.opts.Feed.Get(shown.ID)
+	sessionID, open := s.cards[shown.ID]
+	if !ok || !open || s.forms[shown.ID] != nil || current.RaisedAt != shown.RaisedAt || !sameSourceData(current, shown) {
+		return nil
+	}
+	if err := s.resolveLocked(shown.ID, sessionID, "answered"); err != nil {
+		return err
+	}
+	slog.Info("attention cleared", "session_id", sessionID, "id", shown.ID, "reason", "channel_reply")
+	return nil
+}
+
 func (s *Service) submit(ctx context.Context, id string, shown *Item, in []Answer) error {
 	s.mu.Lock()
 	if shown != nil {

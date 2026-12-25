@@ -788,7 +788,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	telegramManager := telegram.New(telegram.Options{
 		Store: db, Messaging: messagingService, PaddlerOfSession: paddlerService.PaddlerOfSession,
 		Card: attentionFeed.Get, OpenCards: func() []attention.Item { return attentionFeed.List("open", 0, nil) },
-		Submit: attentionService.SubmitCurrent, Raise: attentionSources.raise, Token: token,
+		Submit: attentionService.SubmitCurrent, Replied: attentionService.Replied, Raise: attentionSources.raise, Token: token,
 	})
 	defer attentionFeed.Subscribe(telegramManager.AttentionChanged)()
 	telegramCtx, stopTelegram := context.WithCancel(ctx)

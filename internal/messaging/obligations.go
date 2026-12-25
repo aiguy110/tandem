@@ -127,7 +127,7 @@ func (s *Service) remindAgent(sess *session.Session, obs []store.AgentMsgObligat
 		System: &SystemInfo{Event: EventReplyReminder},
 	}
 	log := slog.With("session_id", sess.ID, "requests", len(obs))
-	blocks := []agentadapter.PromptBlock{{Type: "text", Text: s.promptText(env)}}
+	blocks := []agentadapter.PromptBlock{{Type: "text", Text: s.promptText(env, sess.ID)}}
 	receipt, err := sess.EnqueuePromptWithEvent(context.Background(), blocks, func(d string) eventlog.Event {
 		return agentMessageEvent("in", env, d, "")
 	})

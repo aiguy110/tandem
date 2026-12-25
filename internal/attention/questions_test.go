@@ -133,6 +133,42 @@ func TestLateAnswerBecomesUserMessage(t *testing.T) {
 	}
 }
 
+func TestChannelReplyResolvesOnlyTheCardShown(t *testing.T) {
+	s, _ := newService(t)
+	raise := func(req Request) Item {
+		t.Helper()
+		req.SessionID = "s1"
+		id, err := s.Raise(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, _ := s.opts.Feed.Get(id)
+		return item
+	}
+	open := func(item Item) bool {
+		current, ok := s.opts.Feed.Get(item.ID)
+		return ok && current.ResolvedAt == 0
+	}
+	stale := raise(Request{Key: "a", Title: "Old text"})
+	replaced := raise(Request{Key: "a", Title: "New text"})
+	other := raise(Request{Key: "b", Title: "Other"})
+	form := raise(Request{Key: "c", Title: "Form", Questions: []Question{{Prompt: "Which?"}}})
+	for _, item := range []Item{stale, form} {
+		if err := s.Replied(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !open(replaced) || !open(form) {
+		t.Fatal("a reply to an old version or to a form resolved it")
+	}
+	if err := s.Replied(replaced); err != nil {
+		t.Fatal(err)
+	}
+	if open(replaced) || !open(other) {
+		t.Fatal("the reply must resolve its own card only")
+	}
+}
+
 func TestDismissAndReplaceEndTheWait(t *testing.T) {
 	s, _ := newFormService(t, time.Minute)
 	out := raiseAsync(t, s)

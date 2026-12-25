@@ -149,8 +149,9 @@ type UserSendResult struct {
 // session) on behalf of channel. allowed, when non-nil, lists the endpoint
 // IDs the channel may send to. The user is the authority over its own
 // links: the first message grants the link to the agent and the agent's
-// link back to the user, so the agent can answer.
-func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed []string, to, body, threadID string) (UserSendResult, error) {
+// link back to the user, so the agent can answer. answers, when non-nil, is
+// the attention request the message replies to.
+func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed []string, to, body, threadID string, answers *RequestRef) (UserSendResult, error) {
 	log := slog.With("user", handle, "channel", channel, "to", to, "thread_id", threadID, "body_bytes", len(body))
 	fail := func(code, msg string) (UserSendResult, error) {
 		log.Warn("user message not sent", "code", code, "detail", msg)
@@ -212,7 +213,7 @@ func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed 
 	// for (owner included); the UI's own prompts carry no tag.
 	env := Envelope{
 		ID: newID("msg_"), ThreadID: threadID, Kind: KindSend, From: from, To: dest, Body: body, Hop: hop, SentAt: s.now().UTC().Format(time.RFC3339),
-		People: []string{personTag(self, handle)},
+		People: []string{personTag(self, handle)}, Answers: answers,
 	}
 	log = log.With("envelope_id", env.ID, "thread_id", threadID)
 	if err := s.st.NoteAgentMsgThreadHop(from.Agent, threadID, hop); err != nil {

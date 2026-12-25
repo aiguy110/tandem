@@ -155,6 +155,19 @@ type Envelope struct {
 	// (see people.go). The receiving host rejects a person it has not
 	// authorized.
 	People []string `json:"people,omitempty"`
+	// Answers is the attention request a user's message replies to, set by
+	// a channel that shows them. It is ignored on any other message.
+	Answers *RequestRef `json:"answers,omitempty"`
+}
+
+// RequestRef is a request_attention card as the user saw it when replying.
+type RequestRef struct {
+	// Session is the ID of the session that raised it.
+	Session string `json:"session"`
+	Title   string `json:"title"`
+	Body    string `json:"body,omitempty"`
+	// Closed reports that the request was no longer open.
+	Closed bool `json:"closed,omitempty"`
 }
 
 // Result is the outcome of delivering one envelope. Status is one of

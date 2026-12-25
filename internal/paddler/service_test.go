@@ -890,6 +890,31 @@ func TestPerThreadSessionsAndSeededReplacement(t *testing.T) {
 	}
 }
 
+func TestClosedThreadHolderIsReloaded(t *testing.T) {
+	svc, fs := testService(t)
+	createRelease(t, svc, perThread, "")
+	raiser, err := svc.SessionFor(t.Context(), "release", "event:quick-send")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.opts.Store.AddPaddlerThread("release", "card-thread", raiser.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.SessionFor(t.Context(), "release", "card-thread"); err != nil || got != raiser {
+		t.Fatalf("open holder: %v, %v", got, err)
+	}
+	if err := fs.db.SetExternalSessionID(raiser.ID, "fake"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Close(t.Context(), raiser.ID, false, false, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.SessionFor(t.Context(), "release", "card-thread")
+	if err != nil || got == raiser || got.ID != raiser.ID {
+		t.Fatalf("closed holder: %v, %v; want %s reloaded", got, err, raiser.ID)
+	}
+}
+
 func TestWorkspaceIsWhereNewSessionsStart(t *testing.T) {
 	svc, fs := testService(t)
 	var spawned string

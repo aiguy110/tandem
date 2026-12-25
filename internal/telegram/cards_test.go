@@ -9,7 +9,138 @@ import (
 
 	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/store"
 )
+
+// cardFixture serves the attention items in items to a linked owner's bot.
+func cardFixture(t *testing.T, topics bool, items map[string]*attention.Item) (telegramFixture, *[]inboundMessage, *[][]attention.Answer) {
+	t.Helper()
+	sent, submitted := &[]inboundMessage{}, &[][]attention.Answer{}
+	f := newTelegramFixture(t, topics, Options{
+		PaddlerOfSession: func(string) (string, bool) { return testPaddler, true },
+		Card: func(id string) (attention.Item, bool) {
+			if item := items[id]; item != nil {
+				return *item, true
+			}
+			return attention.Item{}, false
+		},
+		Submit: func(_ context.Context, shown attention.Item, answers []attention.Answer) error {
+			*submitted = append(*submitted, answers)
+			items[shown.ID].ResolvedAt = 99
+			return nil
+		},
+		Replied:   func(shown attention.Item) error { items[shown.ID].ResolvedAt = 99; return nil },
+		Messaging: fakeTelegramMessaging{receive: func(msg inboundMessage) { *sent = append(*sent, msg) }},
+	})
+	f.message(cardOwner, "private", 0, f.invite(t, messaging.OwnerHandle))
+	return f, sent, submitted
+}
+
+const cardOwner = 10
+
+func request(id, session, title, body string, questions ...attention.Question) *attention.Item {
+	details, _ := json.Marshal(map[string]any{"body": body, "questions": questions})
+	return &attention.Item{ID: id, Kind: "request_attention", Subject: session, Title: title, RaisedAt: 10, Details: details}
+}
+
+// replyTo sends the owner's main-chat reply to an earlier message.
+func (f telegramFixture) replyTo(messageID int64, text string) {
+	f.manager.handleUpdate(f.ctx, f.client, f.bot, Update{Message: &Message{
+		From: &User{ID: cardOwner}, Chat: Chat{ID: cardOwner, Type: "private"}, Text: text, ReplyTo: &Message{MessageID: messageID},
+	}})
+}
+
+func (f telegramFixture) wantCardReply(t *testing.T, got inboundMessage, body string, item *attention.Item, closed bool) {
+	t.Helper()
+	if got.body != body || got.answers == nil || got.answers.Session != item.Subject || got.answers.Title != item.Title || got.answers.Body == "" || got.answers.Closed != closed {
+		t.Fatalf("forwarded %+v (request %+v); want %q answering %q, closed %v", got, got.answers, body, item.Title, closed)
+	}
+	held, err := f.store.PaddlerThread(testPaddler, got.thread)
+	if err != nil || held == nil || held.Session != item.Subject {
+		t.Fatalf("thread %s held by %+v, %v; want %s", got.thread, held, err, item.Subject)
+	}
+}
+
+func TestTelegramCardRepliesReachTheRaisingSession(t *testing.T) {
+	for _, topics := range []bool{true, false} {
+		t.Run(map[bool]string{true: "topics", false: "main chat"}[topics], func(t *testing.T) {
+			first := request("first", "session-1", "Delete backups?", "Reply go to delete.")
+			second := request("second", "session-2", "Ship it?", "Reply go to ship.")
+			f, sent, _ := cardFixture(t, topics, map[string]*attention.Item{"first": first, "second": second})
+			f.manager.handleCard(f.ctx, *first)
+			a := f.api.last(t, "sendMessage")
+			f.manager.handleCard(f.ctx, *second)
+			b := f.api.last(t, "sendMessage")
+
+			// A message tied to neither card names both and answers neither.
+			f.message(cardOwner, "private", 0, "go")
+			loose := (*sent)[0]
+			if loose.answers != nil || !strings.HasSuffix(loose.body, "\n\ngo") || !strings.Contains(loose.body, first.Title) || !strings.Contains(loose.body, second.Title) {
+				t.Fatalf("untied message = %+v; want a warning naming both requests", loose)
+			}
+			if held, err := f.store.PaddlerThread(testPaddler, loose.thread); err != nil || held != nil {
+				t.Fatalf("untied message went to %+v, %v", held, err)
+			}
+			if first.ResolvedAt != 0 || second.ResolvedAt != 0 {
+				t.Fatal("untied message resolved a request")
+			}
+
+			if topics {
+				f.message(cardOwner, "private", a.Topic, "go")
+			} else {
+				f.replyTo(a.messageID, "go")
+			}
+			f.wantCardReply(t, (*sent)[1], "go", first, false)
+			if first.ResolvedAt == 0 || second.ResolvedAt != 0 {
+				t.Fatalf("resolved first=%d second=%d; want only the first", first.ResolvedAt, second.ResolvedAt)
+			}
+			f.replyTo(b.messageID, "wait")
+			f.wantCardReply(t, (*sent)[2], "wait", second, false)
+			f.replyTo(a.messageID, "done?")
+			f.wantCardReply(t, (*sent)[3], "done?", first, true)
+			if (*sent)[1].thread == (*sent)[2].thread || (*sent)[3].thread != (*sent)[1].thread {
+				t.Fatalf("threads mixed: %+v", *sent)
+			}
+
+			// With nothing pending, a plain message carries no warning.
+			f.message(cardOwner, "private", 0, "hello")
+			if got := (*sent)[4]; got.body != "hello" || got.answers != nil {
+				t.Fatalf("plain message = %+v", got)
+			}
+		})
+	}
+}
+
+func TestTelegramMainChatTextAnswersOnlyByReply(t *testing.T) {
+	q := func(id string) attention.Question {
+		return attention.Question{ID: id, Type: attention.QuestionText, Prompt: "Which " + id + "?"}
+	}
+	first := request("first", "session-1", "Pick host", "Need a host.", q("host"))
+	second := request("second", "session-2", "Pick name", "Need a name.", q("name"))
+	f, sent, submitted := cardFixture(t, false, map[string]*attention.Item{"first": first, "second": second})
+	f.manager.handleCard(f.ctx, *first)
+	prompt := f.api.last(t, "sendMessage")
+	f.manager.handleCard(f.ctx, *second)
+	f.message(cardOwner, "private", 0, "go")
+	if len(*submitted) != 0 || len(*sent) != 1 {
+		t.Fatalf("untied message answered a form: %+v, forwarded %+v", *submitted, *sent)
+	}
+	f.replyTo(prompt.messageID, "bifrost")
+	if want := [][]attention.Answer{{{ID: "host", Text: "bifrost"}}}; !reflect.DeepEqual(*submitted, want) || len(*sent) != 1 {
+		t.Fatalf("submitted %+v, forwarded %+v; want %+v", *submitted, *sent, want)
+	}
+}
+
+func TestTelegramReplyToCardSentBeforeThreadsWereRecorded(t *testing.T) {
+	item := request("old", "session-1", "Old request", "From before the upgrade.")
+	f, sent, _ := cardFixture(t, true, map[string]*attention.Item{"old": item})
+	id, _, err := f.store.AddTelegramCard(store.TelegramCard{CardID: item.ID, RaisedAt: item.RaisedAt, Revision: cardRevision(*item), Paddler: testPaddler, ChatID: cardOwner, TopicID: 77})
+	if err != nil || id == 0 {
+		t.Fatal(id, err)
+	}
+	f.message(cardOwner, "private", 77, "go")
+	f.wantCardReply(t, (*sent)[0], "go", item, false)
+}
 
 func TestTelegramCardChoiceAndText(t *testing.T) {
 	const ownerID = 10
@@ -75,7 +206,7 @@ func TestTelegramCardChoiceAndText(t *testing.T) {
 		t.Fatalf("unexpected response to old question: %+v", reply)
 	}
 	f.message(ownerID, "private", choice.Topic+100, "wrong topic")
-	if len(submissions) != 0 || len(forwarded) != 1 || forwarded[0].body != "wrong topic" {
+	if len(submissions) != 0 || len(forwarded) != 1 || forwarded[0].answers != nil || !strings.Contains(forwarded[0].body, `"Release" (session session)`) || !strings.HasSuffix(forwarded[0].body, "\n\nwrong topic") {
 		t.Fatalf("wrong-topic message was not routed normally: submissions %+v, forwarded %+v", submissions, forwarded)
 	}
 	f.message(ownerID, "private", choice.Topic, "Stability fixes")

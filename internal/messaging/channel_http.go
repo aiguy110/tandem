@@ -100,7 +100,7 @@ func (s *Service) ServeChannel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": ErrInvalid + ": invalid request body"})
 			return
 		}
-		res, err := s.UserSend(r.Context(), ch.Handle, ch.Name, ch.AllowedTo, req.To, req.Body, req.ThreadID)
+		res, err := s.UserSend(r.Context(), ch.Handle, ch.Name, ch.AllowedTo, req.To, req.Body, req.ThreadID, nil)
 		if err != nil {
 			writeRejection(w, err, log)
 			return

@@ -285,8 +285,17 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64, timeout time.Dura
 // SendMessage sends plain text to a chat, in topic when it is not 0, split
 // into several messages when long. It returns the last message sent.
 func (c *Client) SendMessage(ctx context.Context, chatID, topic int64, text string, kb *Keyboard) (Message, error) {
-	var last Message
+	sent, err := c.sendParts(ctx, chatID, topic, text, kb)
+	if len(sent) == 0 {
+		return Message{}, err
+	}
+	return sent[len(sent)-1], err
+}
+
+// sendParts is SendMessage returning every message sent.
+func (c *Client) sendParts(ctx context.Context, chatID, topic int64, text string, kb *Keyboard) ([]Message, error) {
 	parts := splitText(text, textLimit)
+	sent := make([]Message, 0, len(parts))
 	for i, part := range parts {
 		params := map[string]any{"chat_id": chatID, "text": part, "link_preview_options": map[string]bool{"is_disabled": true}}
 		if topic != 0 {
@@ -295,11 +304,13 @@ func (c *Client) SendMessage(ctx context.Context, chatID, topic int64, text stri
 		if kb != nil && i == len(parts)-1 {
 			params["reply_markup"] = kb
 		}
-		if err := c.call(ctx, "sendMessage", params, &last); err != nil {
-			return last, err
+		var msg Message
+		if err := c.call(ctx, "sendMessage", params, &msg); err != nil {
+			return sent, err
 		}
+		sent = append(sent, msg)
 	}
-	return last, nil
+	return sent, nil
 }
 
 // EditMessageText replaces a message's text and keyboard (nil removes it).

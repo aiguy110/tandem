@@ -129,7 +129,7 @@ func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerI
 		return true, errInboxBeforeTurn
 	}
 	s.noteActingFor(sess.ID, env)
-	blocks := []agentadapter.PromptBlock{{Type: "text", Text: s.promptText(env)}}
+	blocks := []agentadapter.PromptBlock{{Type: "text", Text: s.promptText(env, sess.ID)}}
 	receipt, err := sess.EnqueuePromptWithStart(ctx, blocks, func(disposition string) eventlog.Event {
 		return agentMessageEvent("in", env, disposition, "")
 	}, func(promptID string) error {

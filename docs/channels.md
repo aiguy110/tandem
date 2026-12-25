@@ -158,9 +158,9 @@ do not use the Tandem UI (the owner's wife, Tien).
 PADDLER PERSON` to remove a pairing or `tandem telegram disconnect PADDLER` to remove
 the bot and its pairings. These actions do not delete messages from Telegram.
 
-Step 2 supports private text chats, private-chat topics and `request_attention` forms.
-Without topics, chat replies continue the latest delivered thread; the next message
-takes precedence as a text answer when an attention form is waiting for one. The approval
+This supports private text chats, private-chat topics and `request_attention` cards.
+Without topics, chat messages continue the latest delivered thread, and only a Telegram
+reply to a card answers it (see [Answering a card](#answering-a-card)). The approval
 buttons described below are not built.
 
 ### Set up a group
@@ -237,6 +237,24 @@ If topics prove insufficient in use, the alternatives, in order of preference:
   The remaining risk is a compromised Telegram account, which could approve. Approving
   sessions on another host needs that host to accept the owner (see
   [Hosts and people](#hosts-and-people)).
+
+### Answering a card
+
+Each card has its own thread, held by the session that raised the request. What the owner
+writes in the card's topic, or as a Telegram reply to the card, goes to that session:
+
+- It answers the card's open text question, if there is one. Otherwise it is sent as a
+  message that names the request it replies to, and resolves a card without questions.
+- An idle session wakes. A closed session of a `per-thread` paddler is reloaded.
+- If the session can't be reloaded, or the paddler uses another session policy and the
+  session was closed, the paddler's next session gets the message with the raising
+  session's ID and the request's title and text.
+- Later messages on the same card still go there, marked as written after it was closed.
+
+A message outside every card never answers one, even when only one is open. If it is in the
+main chat or starts a conversation, the paddler also gets the list of open requests (in a
+group, only their number) and is told to ask which is meant instead of acting on a bare
+"go".
 
 ### People
 

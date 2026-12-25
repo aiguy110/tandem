@@ -20,6 +20,8 @@ import (
 // owner through that paddler's bot: its own topic, then one question at a
 // time (buttons for a choice, the next message in the topic for text).
 // When every question has an answer they are submitted like the web form's.
+// Anything else written in the card's topic, or as a Telegram reply to the
+// card, goes to the session that raised it, on the card's own thread.
 
 type cardDetails struct {
 	Body      string               `json:"body"`
@@ -109,7 +111,15 @@ func (m *Manager) handleCard(ctx context.Context, item attention.Item) {
 		return
 	}
 	log = log.With("paddler", slug, "chat_id", owner.ChatID)
-	id, inserted, err := m.opts.Store.AddTelegramCard(store.TelegramCard{CardID: item.ID, RaisedAt: item.RaisedAt, Revision: revision, Paddler: slug, ChatID: owner.ChatID})
+	threadID, err := newThreadID()
+	if err != nil {
+		log.Error("telegram thread ID generation failed", "error", err)
+		return
+	}
+	id, inserted, err := m.opts.Store.AddTelegramCard(store.TelegramCard{
+		CardID: item.ID, RaisedAt: item.RaisedAt, Revision: revision, Paddler: slug, ChatID: owner.ChatID,
+		Session: item.Subject, ThreadID: threadID, Title: item.Title, Body: requestBody(item),
+	})
 	if err != nil || !inserted {
 		if err != nil {
 			log.Error("telegram card record failed", "error", err)
@@ -130,12 +140,21 @@ func (m *Manager) handleCard(ctx context.Context, item attention.Item) {
 			card.TopicID = t.MessageThreadID
 		}
 	}
+	// Replies must find the raising session as soon as the card is visible.
+	if err := m.bindCard(card, item); err != nil {
+		log.Error("telegram card thread not bound to its session", "topic_id", card.TopicID, "thread_id", card.ThreadID, "error", err)
+	}
 	d := detailsOf(item)
 	text := item.Title
 	if body := firstNonEmpty(d.Body, item.Message); body != "" {
 		text += "\n\n" + body
 	}
-	if _, err := c.SendMessage(ctx, owner.ChatID, card.TopicID, text, nil); err != nil {
+	if card.TopicID == 0 && len(d.Questions) == 0 {
+		text += "\n\nReply to this message to answer."
+	}
+	sent, err := c.sendParts(ctx, owner.ChatID, card.TopicID, text, nil)
+	m.noteCardMessages(card, sent, log)
+	if err != nil {
 		log.Warn("telegram card send failed", "topic_id", card.TopicID, "error", err)
 		card.Closed = true
 		if err := m.opts.Store.UpdateTelegramCard(*card); err != nil {
@@ -143,8 +162,159 @@ func (m *Manager) handleCard(ctx context.Context, item attention.Item) {
 		}
 		return
 	}
-	log.Info("telegram card sent", "topic_id", card.TopicID, "questions", len(d.Questions))
+	log.Info("telegram card sent", "topic_id", card.TopicID, "thread_id", card.ThreadID, "questions", len(d.Questions))
 	m.askStep(ctx, c, card, d.Questions, log)
+}
+
+// requestBody is the request as a session that did not raise it needs it.
+func requestBody(item attention.Item) string {
+	d := detailsOf(item)
+	body := firstNonEmpty(d.Body, item.Message)
+	for _, q := range d.Questions {
+		body += "\n\nQ: " + q.Prompt
+		if len(q.Options) > 0 {
+			body += "\n   Options: " + strings.Join(q.Options, " | ")
+		}
+	}
+	return strings.TrimSpace(body)
+}
+
+// bindCard saves the card with its topic and maps its thread to the session
+// that raised it. It fills in the thread and request of a card sent before
+// those were recorded.
+func (m *Manager) bindCard(card *store.TelegramCard, item attention.Item) error {
+	if card.Session == "" {
+		card.Session, card.Title, card.Body = item.Subject, item.Title, requestBody(item)
+	}
+	if card.ThreadID == "" {
+		if card.TopicID != 0 {
+			t, err := m.opts.Store.TelegramTopic(card.Paddler, card.ChatID, card.TopicID)
+			if err != nil {
+				return err
+			}
+			if t != nil {
+				card.ThreadID = t.ThreadID
+			}
+		}
+		if card.ThreadID == "" {
+			var err error
+			if card.ThreadID, err = newThreadID(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := m.opts.Store.UpdateTelegramCard(*card); err != nil {
+		return err
+	}
+	if card.TopicID != 0 {
+		if err := m.opts.Store.PutTelegramTopic(store.TelegramTopic{Paddler: card.Paddler, ChatID: card.ChatID, TopicID: card.TopicID, ThreadID: card.ThreadID}); err != nil {
+			return err
+		}
+	}
+	// A no-op while the thread has a holder, which may be the replacement of
+	// a raising session that could not be reloaded.
+	_, err := m.opts.Store.AddPaddlerThread(card.Paddler, card.ThreadID, card.Session)
+	return err
+}
+
+func (m *Manager) noteCardMessages(card *store.TelegramCard, sent []Message, log *slog.Logger) {
+	for _, msg := range sent {
+		if err := m.opts.Store.AddTelegramCardMessage(card.ID, msg.MessageID); err != nil {
+			log.Error("telegram card message not recorded", "message_id", msg.MessageID, "error", err)
+		}
+	}
+}
+
+// cardReply is a message about a card that did not answer its question.
+type cardReply struct {
+	card store.TelegramCard
+	item attention.Item
+	// open reports that the request was still waiting for the owner.
+	open bool
+}
+
+// ownerReply finds the card the owner's message is about and records the
+// message if it answers the card's open text question. Otherwise it returns
+// the card for the message to be forwarded to, or nil when the message is
+// about no card: such a message is never taken as an answer.
+func (m *Manager) ownerReply(ctx context.Context, c *Client, b store.TelegramBot, msg Message, topic int64, text string, log *slog.Logger) (reply *cardReply, answered bool, err error) {
+	replyTo := int64(0)
+	if msg.ReplyTo != nil {
+		replyTo = msg.ReplyTo.MessageID
+	}
+	m.cardMu.Lock()
+	defer m.cardMu.Unlock()
+	card, err := m.opts.Store.TelegramCardFor(b.Paddler, msg.Chat.ID, topic, replyTo)
+	if err != nil || card == nil {
+		return nil, false, err
+	}
+	log = log.With("attention_id", card.CardID, "step", card.Step)
+	_, questions, closed := m.openCard(card.ID)
+	if closed == "" && card.Step < len(questions) && questions[card.Step].Type == attention.QuestionText {
+		m.recordAnswer(ctx, c, card, questions, attention.Answer{ID: questions[card.Step].ID, Text: text}, log)
+		return nil, true, nil
+	}
+	item, known := m.opts.Card(card.CardID)
+	if card.Session == "" && !known {
+		log.Warn("telegram message is about a card whose session is no longer known")
+		return nil, false, nil
+	}
+	if err := m.bindCard(card, item); err != nil {
+		return nil, false, err
+	}
+	return &cardReply{card: *card, item: item, open: closed == ""}, false, nil
+}
+
+// replied resolves a card without questions once the owner's reply to it was
+// sent on.
+func (m *Manager) replied(r cardReply, log *slog.Logger) {
+	if !r.open || len(detailsOf(r.item).Questions) > 0 {
+		return
+	}
+	m.cardMu.Lock()
+	defer m.cardMu.Unlock()
+	card := r.card
+	// Closed first: the owner needs no note that their own reply closed it.
+	card.Closed = true
+	if err := m.opts.Store.UpdateTelegramCard(card); err != nil {
+		log.Error("telegram card update failed", "error", err)
+	}
+	if m.opts.Replied == nil {
+		return
+	}
+	if err := m.opts.Replied(r.item); err != nil {
+		log.Error("attention request not resolved after its reply", "error", err)
+	}
+}
+
+// pendingNote warns the paddler that a message the owner wrote outside every
+// card is not an answer to one, or is "" when no request is open. chatID is
+// the owner's private chat. In a group it names no request, because the
+// paddler's replies there are not private.
+func (m *Manager) pendingNote(paddler string, chatID int64, group bool) (string, error) {
+	cards, err := m.opts.Store.OpenTelegramCards("")
+	if err != nil {
+		return "", err
+	}
+	var open []string
+	for _, c := range cards {
+		if c.Paddler != paddler || c.ChatID != chatID {
+			continue
+		}
+		item, ok := m.opts.Card(c.CardID)
+		if ok && item.ResolvedAt == 0 {
+			open = append(open, fmt.Sprintf("%q (session %s)", item.Title, item.Subject))
+		}
+	}
+	if len(open) == 0 {
+		return "", nil
+	}
+	waiting := strings.Join(open, "; ")
+	if group {
+		waiting = fmt.Sprintf("%d, shown to the user in private; do not describe them here", len(open))
+	}
+	return "[Not written as a reply to any attention request. Still waiting for an answer: " + waiting +
+		". If this message reads like an answer or approval, do not act on it or pass it on as one: ask which request is meant. Replying to the request's card in Telegram answers it directly.]\n\n", nil
 }
 
 // askStep shows the card's current question, or submits the answers when
@@ -173,13 +343,21 @@ func (m *Manager) askStep(ctx context.Context, c *Client, card *store.TelegramCa
 			prompt += "\n\nPick any, then Done."
 		}
 	} else {
-		prompt += "\n\nReply with your answer."
+		if card.TopicID == 0 {
+			prompt += "\n\nReply to this message with your answer."
+		} else {
+			prompt += "\n\nReply with your answer."
+		}
 	}
-	msg, err := c.SendMessage(ctx, card.ChatID, card.TopicID, prompt, kb)
+	sent, err := c.sendParts(ctx, card.ChatID, card.TopicID, prompt, kb)
 	if err != nil {
 		log.Warn("telegram question send failed", "step", card.Step, "error", err)
 	}
-	card.MessageID = msg.MessageID
+	m.noteCardMessages(card, sent, log)
+	card.MessageID = 0
+	if len(sent) > 0 {
+		card.MessageID = sent[len(sent)-1].MessageID
+	}
 	if err := m.opts.Store.UpdateTelegramCard(*card); err != nil {
 		log.Error("telegram card update failed", "error", err)
 	}
@@ -303,27 +481,6 @@ func (m *Manager) handleCallback(ctx context.Context, c *Client, b store.Telegra
 	}
 	toast("")
 	m.recordAnswer(ctx, c, card, questions, attention.Answer{ID: question.ID, Choices: picked}, log)
-}
-
-// answerText takes the owner's message as the answer to a text question
-// open in that chat topic. It reports whether the message was an answer.
-func (m *Manager) answerText(ctx context.Context, c *Client, b store.TelegramBot, chatID, topic int64, text string, log *slog.Logger) bool {
-	m.cardMu.Lock()
-	defer m.cardMu.Unlock()
-	open, err := m.opts.Store.OpenTelegramCardIn(b.Paddler, chatID, topic)
-	if err != nil {
-		log.Error("telegram open card lookup failed", "error", err)
-		return false
-	}
-	if open == nil {
-		return false
-	}
-	card, questions, closed := m.openCard(open.ID)
-	if closed != "" || card.Step >= len(questions) || questions[card.Step].Type != attention.QuestionText {
-		return false
-	}
-	m.recordAnswer(ctx, c, card, questions, attention.Answer{ID: questions[card.Step].ID, Text: text}, log.With("attention_id", card.CardID, "step", card.Step))
-	return true
 }
 
 // recordAnswer saves the answer to the current question, closes its

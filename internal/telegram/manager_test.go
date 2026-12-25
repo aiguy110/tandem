@@ -224,6 +224,7 @@ type inboundMessage struct {
 	handle, channel  string
 	allowed          []string
 	to, body, thread string
+	answers          *messaging.RequestRef
 }
 
 type fakeTelegramMessaging struct {
@@ -231,8 +232,8 @@ type fakeTelegramMessaging struct {
 	receive func(inboundMessage)
 }
 
-func (s fakeTelegramMessaging) UserSend(_ context.Context, handle, channel string, allowed []string, to, body, thread string) (messaging.UserSendResult, error) {
-	s.receive(inboundMessage{handle: handle, channel: channel, allowed: allowed, to: to, body: body, thread: thread})
+func (s fakeTelegramMessaging) UserSend(_ context.Context, handle, channel string, allowed []string, to, body, thread string, answers *messaging.RequestRef) (messaging.UserSendResult, error) {
+	s.receive(inboundMessage{handle: handle, channel: channel, allowed: allowed, to: to, body: body, thread: thread, answers: answers})
 	return messaging.UserSendResult{ThreadID: thread}, nil
 }
 

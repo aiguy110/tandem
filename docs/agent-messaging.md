@@ -575,7 +575,8 @@ always works.
 Dismissing a card clears just that card. Sending the session a prompt, steer, or aside
 from the UI (directly or through a federation parent), or closing it, clears all of its
 cards except those with questions (below). Agent messages and orchestration prompts do
-not clear them. Open cards are saved in the daemon's database, so they come back after a
+not clear them, except that a reply to a card on Telegram clears that card
+([channels](channels.md#answering-a-card)). Open cards are saved in the daemon's database, so they come back after a
 daemon restart for sessions that were restored; cards of sessions that did not come back
 are deleted.
 

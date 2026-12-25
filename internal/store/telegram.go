@@ -61,7 +61,13 @@ CREATE TABLE IF NOT EXISTS telegram_cards (
         picked    TEXT NOT NULL DEFAULT '[]',
         closed    INTEGER NOT NULL DEFAULT 0,
         UNIQUE (cardId, raisedAt, revision, paddler)
-      );`
+      );
+CREATE TABLE IF NOT EXISTS telegram_card_messages (
+        card      INTEGER NOT NULL,
+        messageId INTEGER NOT NULL,
+        PRIMARY KEY (card, messageId)
+      );
+CREATE INDEX IF NOT EXISTS telegram_card_messages_id ON telegram_card_messages (messageId);`
 
 // TelegramBot is a paddler's Telegram bot. Token is the Bot API token; it
 // never leaves the daemon.
@@ -96,7 +102,9 @@ type TelegramTopic struct {
 }
 
 // TelegramCard is an attention card sent to the owner through a bot, and
-// how far the owner has answered it.
+// how far the owner has answered it. Session raised it and holds ThreadID,
+// the messaging thread of replies to the card; Title and Body are the request
+// as shown. These four are empty on cards sent by versions before v0.69.2.
 type TelegramCard struct {
 	ID        int64
 	CardID    string
@@ -110,6 +118,10 @@ type TelegramCard struct {
 	Answers   string
 	Picked    string
 	Closed    bool
+	Session   string
+	ThreadID  string
+	Title     string
+	Body      string
 }
 
 // PutTelegramBot connects or reconnects a paddler's bot. Reconnecting a
@@ -415,7 +427,7 @@ ON CONFLICT(paddler, chatId, topicId) DO UPDATE SET threadId = excluded.threadId
 	return err
 }
 
-const telegramCardColumns = `id, cardId, raisedAt, revision, paddler, chatId, topicId, messageId, step, answers, picked, closed`
+const telegramCardColumns = `id, cardId, raisedAt, revision, paddler, chatId, topicId, messageId, step, answers, picked, closed, sessionId, threadId, title, body`
 
 func scanTelegramCards(rows *sql.Rows, err error) ([]TelegramCard, error) {
 	if err != nil {
@@ -425,7 +437,7 @@ func scanTelegramCards(rows *sql.Rows, err error) ([]TelegramCard, error) {
 	var out []TelegramCard
 	for rows.Next() {
 		var c TelegramCard
-		if err := rows.Scan(&c.ID, &c.CardID, &c.RaisedAt, &c.Revision, &c.Paddler, &c.ChatID, &c.TopicID, &c.MessageID, &c.Step, &c.Answers, &c.Picked, &c.Closed); err != nil {
+		if err := rows.Scan(&c.ID, &c.CardID, &c.RaisedAt, &c.Revision, &c.Paddler, &c.ChatID, &c.TopicID, &c.MessageID, &c.Step, &c.Answers, &c.Picked, &c.Closed, &c.Session, &c.ThreadID, &c.Title, &c.Body); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -436,8 +448,8 @@ func scanTelegramCards(rows *sql.Rows, err error) ([]TelegramCard, error) {
 // AddTelegramCard records an attention card about to be sent. It returns
 // false when this raise of the card was already recorded.
 func (s *Store) AddTelegramCard(c TelegramCard) (int64, bool, error) {
-	res, err := s.db.Exec(`INSERT OR IGNORE INTO telegram_cards (cardId, raisedAt, revision, paddler, chatId, topicId) VALUES (?, ?, ?, ?, ?, ?)`,
-		c.CardID, c.RaisedAt, c.Revision, c.Paddler, c.ChatID, c.TopicID)
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO telegram_cards (cardId, raisedAt, revision, paddler, chatId, topicId, sessionId, threadId, title, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.CardID, c.RaisedAt, c.Revision, c.Paddler, c.ChatID, c.TopicID, c.Session, c.ThreadID, c.Title, c.Body)
 	if err != nil {
 		return 0, false, err
 	}
@@ -449,10 +461,10 @@ func (s *Store) AddTelegramCard(c TelegramCard) (int64, bool, error) {
 	return id, true, err
 }
 
-// UpdateTelegramCard saves a card's place, answers and message.
+// UpdateTelegramCard saves a card's place, answers, message and thread.
 func (s *Store) UpdateTelegramCard(c TelegramCard) error {
-	_, err := s.db.Exec(`UPDATE telegram_cards SET topicId = ?, messageId = ?, step = ?, answers = ?, picked = ?, closed = ? WHERE id = ?`,
-		c.TopicID, c.MessageID, c.Step, c.Answers, c.Picked, c.Closed, c.ID)
+	_, err := s.db.Exec(`UPDATE telegram_cards SET topicId = ?, messageId = ?, step = ?, answers = ?, picked = ?, closed = ?, sessionId = ?, threadId = ?, title = ?, body = ? WHERE id = ?`,
+		c.TopicID, c.MessageID, c.Step, c.Answers, c.Picked, c.Closed, c.Session, c.ThreadID, c.Title, c.Body, c.ID)
 	return err
 }
 
@@ -473,10 +485,22 @@ func (s *Store) OpenTelegramCards(cardID string) ([]TelegramCard, error) {
 	return scanTelegramCards(s.db.Query(`SELECT `+telegramCardColumns+` FROM telegram_cards WHERE cardId = ? AND closed = 0`, cardID))
 }
 
-// OpenTelegramCardIn returns the newest open card shown in a chat topic, or
-// nil.
-func (s *Store) OpenTelegramCardIn(slug string, chatID, topicID int64) (*TelegramCard, error) {
-	cards, err := scanTelegramCards(s.db.Query(`SELECT `+telegramCardColumns+` FROM telegram_cards WHERE paddler = ? AND chatId = ? AND topicId = ? AND closed = 0 ORDER BY id DESC LIMIT 1`, slug, chatID, topicID))
+// AddTelegramCardMessage records a message a card was shown in, so a reply
+// to it is known to be about the card.
+func (s *Store) AddTelegramCardMessage(card, messageID int64) error {
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO telegram_card_messages (card, messageId) VALUES (?, ?)`, card, messageID)
+	return err
+}
+
+// TelegramCardFor returns the card, open or closed, that a chat message is
+// about: the one shown in the message it replies to (0: none), else the one
+// whose own topic it is in (0: the main chat, which is no card's). Nil when
+// it is about none.
+func (s *Store) TelegramCardFor(slug string, chatID, topicID, replyTo int64) (*TelegramCard, error) {
+	cards, err := scanTelegramCards(s.db.Query(`SELECT `+telegramCardColumns+` FROM telegram_cards
+WHERE paddler = ?1 AND chatId = ?2 AND ((?3 != 0 AND topicId = ?3)
+  OR (?4 != 0 AND id IN (SELECT card FROM telegram_card_messages WHERE messageId = ?4)))
+ORDER BY EXISTS (SELECT 1 FROM telegram_card_messages AS r WHERE r.card = telegram_cards.id AND r.messageId = ?4) DESC, id DESC LIMIT 1`, slug, chatID, topicID, replyTo))
 	if err != nil || len(cards) == 0 {
 		return nil, err
 	}
@@ -489,6 +513,9 @@ func (s *Store) PruneTelegram(before int64) error {
 	if _, err := s.db.Exec(`DELETE FROM telegram_invites WHERE expiresAt < ? OR (usedAt > 0 AND usedAt < ?)`, before, before); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM telegram_cards WHERE closed = 1 AND raisedAt < ?`, before)
+	if _, err := s.db.Exec(`DELETE FROM telegram_cards WHERE closed = 1 AND raisedAt < ?`, before); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM telegram_card_messages WHERE card NOT IN (SELECT id FROM telegram_cards)`)
 	return err
 }

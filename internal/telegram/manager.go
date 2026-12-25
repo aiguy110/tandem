@@ -20,7 +20,7 @@ import (
 
 // Messaging is the part of the messaging service the bridge uses.
 type Messaging interface {
-	UserSend(ctx context.Context, handle, channel string, allowed []string, to, body, threadID string) (messaging.UserSendResult, error)
+	UserSend(ctx context.Context, handle, channel string, allowed []string, to, body, threadID string, answers *messaging.RequestRef) (messaging.UserSendResult, error)
 	UserMessages(ctx context.Context, handle string, after int64, threadID string, limit int, wait time.Duration) ([]messaging.UserMessage, error)
 }
 
@@ -36,6 +36,9 @@ type Options struct {
 	OpenCards func() []attention.Item
 	// Submit answers a card's questions if the displayed form is still current.
 	Submit func(ctx context.Context, shown attention.Item, answers []attention.Answer) error
+	// Replied resolves a card without questions whose reply was sent to its
+	// session, if the card shown is still current.
+	Replied func(shown attention.Item) error
 	// Raise puts an item in the attention feed.
 	Raise func(attention.Item)
 	// Token is the daemon bearer token the admin route requires.
@@ -340,28 +343,56 @@ func (m *Manager) handleUpdate(ctx context.Context, c *Client, b store.TelegramB
 		reply("Only text messages reach " + b.Paddler + " for now.")
 		return
 	}
-	if link.Handle == messaging.OwnerHandle && m.answerText(ctx, c, b, msg.Chat.ID, topic, text, log) {
-		return
+	at := place{chatID: msg.Chat.ID, topic: topic, topics: b.Topics}
+	if link.Handle == messaging.OwnerHandle {
+		card, answered, err := m.ownerReply(ctx, c, b, *msg, topic, text, log)
+		if err != nil {
+			// Sent on without its card, it could reach the wrong session.
+			log.Error("telegram card lookup failed; message not forwarded", "error", err)
+			reply("Not delivered: Tandem could not check which request this answers. Try again.")
+			return
+		}
+		if answered {
+			return
+		}
+		at.card = card
 	}
-	m.forward(ctx, c, b, *link, place{chatID: msg.Chat.ID, topic: topic, topics: b.Topics}, text, log)
+	m.forward(ctx, c, b, *link, at, text, log)
 }
 
 // place is where a message was written: a chat and its topic (0: the main
 // chat), and whether new topics can be opened there. author names the writer
-// in a group and is "" in a private chat.
+// in a group and is "" in a private chat. card is the attention card the
+// message is about, if any.
 type place struct {
 	chatID, topic int64
 	topics        bool
 	author        string
+	card          *cardReply
+}
+
+func newThreadID() (string, error) {
+	var entropy [10]byte
+	if _, err := rand.Read(entropy[:]); err != nil {
+		return "", err
+	}
+	return "thr_" + hex.EncodeToString(entropy[:]), nil
 }
 
 // forward sends a linked person's text to the paddler on the thread of its
-// topic, opening a topic for a message written outside any.
+// card or topic, opening a topic for a message written outside any.
 func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, link store.TelegramLink, at place, text string, log *slog.Logger) {
 	chatID, topic := at.chatID, at.topic
 	threadID := ""
 	opened := false
-	if topic == 0 && at.topics {
+	var answers *messaging.RequestRef
+	if at.card != nil {
+		card := at.card.card
+		threadID = card.ThreadID
+		answers = &messaging.RequestRef{Session: card.Session, Title: card.Title, Body: card.Body, Closed: !at.card.open}
+		log = log.With("attention_id", card.CardID, "raised_by", card.Session)
+	}
+	if threadID == "" && topic == 0 && at.topics {
 		// A message in the main chat starts a conversation in a new topic.
 		t, err := c.CreateForumTopic(ctx, chatID, topicName(text))
 		if err != nil {
@@ -375,7 +406,7 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 			}
 		}
 	}
-	if !opened {
+	if threadID == "" && !opened {
 		t, err := m.opts.Store.TelegramTopic(b.Paddler, chatID, topic)
 		if err != nil {
 			log.Error("telegram topic lookup failed", "error", err)
@@ -385,16 +416,18 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 			threadID = t.ThreadID
 		}
 	}
+	// A topic with a thread is its own conversation. Outside one, a short
+	// message could be mistaken for the answer to an open request.
+	loose := at.card == nil && link.Handle == messaging.OwnerHandle && (at.topic == 0 || threadID == "")
 	if threadID == "" {
-		var entropy [10]byte
-		if _, err := rand.Read(entropy[:]); err != nil {
+		var err error
+		if threadID, err = newThreadID(); err != nil {
 			log.Error("telegram thread ID generation failed", "error", err)
 			return
 		}
-		threadID = "thr_" + hex.EncodeToString(entropy[:])
 		// A paddler may answer before UserSend returns. Bind the topic first.
 		t := store.TelegramTopic{Paddler: b.Paddler, ChatID: chatID, TopicID: topic, ThreadID: threadID}
-		mapped, err := true, error(nil)
+		mapped := true
 		if at.author != "" {
 			// Several bots can share a group; one of them gets the topic.
 			mapped, err = m.opts.Store.ClaimTelegramGroupTopic(t)
@@ -414,7 +447,18 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 	if at.author != "" {
 		body = groupNote + text
 	}
-	res, err := m.opts.Messaging.UserSend(ctx, link.Handle, ChannelPrefix+b.Paddler, []string{messaging.PaddlerEndpointID(b.Paddler)}, "", body, threadID)
+	if loose {
+		note, err := m.pendingNote(b.Paddler, link.ChatID, at.author != "")
+		if err != nil {
+			log.Error("telegram open card lookup failed; message not forwarded", "error", err)
+			if _, serr := c.SendMessage(ctx, chatID, topic, "Not delivered: Tandem could not check for open requests. Try again.", nil); serr != nil {
+				log.Warn("telegram reply failed", "error", serr)
+			}
+			return
+		}
+		body = note + body
+	}
+	res, err := m.opts.Messaging.UserSend(ctx, link.Handle, ChannelPrefix+b.Paddler, []string{messaging.PaddlerEndpointID(b.Paddler)}, "", body, threadID, answers)
 	if err != nil {
 		log.Warn("telegram message not delivered", "thread_id", threadID, "error", err)
 		if _, serr := c.SendMessage(ctx, chatID, topic, "Not delivered: "+err.Error(), nil); serr != nil {
@@ -423,6 +467,9 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 		return
 	}
 	log.Info("telegram message forwarded", "thread_id", res.ThreadID, "envelope_id", res.ID, "status", res.Status)
+	if at.card != nil {
+		m.replied(*at.card, log)
+	}
 }
 
 func hashCode(code string) string {
