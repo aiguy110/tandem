@@ -22,6 +22,8 @@ import (
 type Messaging interface {
 	UserSend(ctx context.Context, handle, channel string, allowed []string, to, body, threadID string, answers *messaging.RequestRef, files []messaging.File) (messaging.UserSendResult, error)
 	UserMessages(ctx context.Context, handle string, after int64, threadID string, limit int, wait time.Duration) ([]messaging.UserMessage, error)
+	// UserMessageDelivered reports that a person was shown a message.
+	UserMessageDelivered(handle, endpoint string, seq int64)
 }
 
 // Options wires a Manager to the daemon.
@@ -613,6 +615,8 @@ func (m *Manager) deliverLoop(ctx context.Context, b store.TelegramBot, l store.
 						backoff = min(backoff*2, 5*time.Minute)
 						break
 					}
+				} else {
+					m.opts.Messaging.UserMessageDelivered(l.Handle, endpoint, msg.Seq)
 				}
 			}
 			backoff = time.Second

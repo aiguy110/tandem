@@ -235,7 +235,10 @@ If topics prove insufficient in use, the alternatives, in order of preference:
 
 ### What the bot sends
 
-- Messages from the paddler to the people the bot serves, in the thread's topic.
+- Messages from the paddler to the people the bot serves, in the thread's topic. Telegram
+  doesn't tell bots what was read, so a message delivered to the owner counts as seen and
+  its card leaves Tandem's notifications. The card stays if the message asks for a reply
+  (until the owner writes to the paddler) or Telegram refused it.
 - `request_attention` cards: title and body. A card's questions become inline buttons
   where they are a choice, and otherwise are answered by writing in the topic.
 - Approvals for the paddler's sessions on this host, as **Approve** / **Deny** buttons in

@@ -220,6 +220,48 @@ func TestOwnerMessagesShowAsCardsUntilRead(t *testing.T) {
 	gone("the user writing to bob")
 }
 
+func TestChannelDeliveryClearsCardExceptAsks(t *testing.T) {
+	h := newTestHost(t, "hostA", hostOpts{})
+	h.addSession("bob", "bob")
+	seq := int64(0)
+	note := func(body, kind string) int64 {
+		seq++
+		h.svc.noteUserMessage(store.UserMessage{Seq: seq, Handle: OwnerHandle, Direction: "in", PeerHost: "hostA", PeerAgent: "bob", PeerName: "bob", Kind: kind, Body: body})
+		return seq
+	}
+	want := func(what, title, message, severity string) {
+		t.Helper()
+		list := h.center.List()
+		if title == "" {
+			if len(list) != 0 {
+				t.Fatalf("%s: cards = %+v; want none", what, list)
+			}
+			return
+		}
+		if len(list) != 1 || list[0].Title != title || list[0].Message != message || list[0].Severity != severity {
+			t.Fatalf("%s: cards = %+v; want %q %q %s", what, list, title, message, severity)
+		}
+	}
+
+	first := note("first", KindSend)
+	h.svc.UserMessageDelivered("tien", "bob", first)
+	want("delivered to someone else", "Message from bob", "first", "success")
+	h.svc.UserMessageDelivered(OwnerHandle, "bob", first)
+	want("delivered", "", "", "")
+
+	// A message Telegram refused stays when a later one gets through.
+	note("refused", KindSend)
+	h.svc.UserMessageDelivered(OwnerHandle, "bob", note("later", KindSend))
+	want("one undelivered", "Message from bob", "refused", "success")
+	h.svc.UserPrompted("bob")
+
+	h.svc.UserMessageDelivered(OwnerHandle, "bob", note("which one?", KindAsk))
+	h.svc.UserMessageDelivered(OwnerHandle, "bob", note("fyi", KindSend))
+	want("ask delivered", "Message from bob", "which one?", "attention")
+	h.svc.UserPrompted("bob")
+	want("answered", "", "", "")
+}
+
 // A channel names its paddlers by slug, endpoint ID or reference; each
 // resolves to the local paddler. Sessions, unknown and remote paddlers are
 // refused.

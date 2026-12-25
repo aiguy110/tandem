@@ -129,9 +129,10 @@ func (s *Service) admitUserMessage(env Envelope, handle string, log *slog.Logger
 		}
 	} else {
 		log.Info("user message stored", "seq", seq, "thread_id", env.ThreadID)
-		s.users.signal(handle)
+		// The card comes first: a channel woken by the signal may clear it.
 		msg.Seq = seq
 		s.noteUserMessage(msg)
+		s.users.signal(handle)
 	}
 	return Result{ID: env.ID, Status: StatusQueued}
 }

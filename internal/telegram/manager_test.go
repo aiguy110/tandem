@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/messaging"
@@ -267,6 +268,48 @@ type fakeTelegramMessaging struct {
 func (s fakeTelegramMessaging) UserSend(_ context.Context, handle, channel string, allowed []string, to, body, thread string, answers *messaging.RequestRef, files []messaging.File) (messaging.UserSendResult, error) {
 	s.receive(inboundMessage{handle: handle, channel: channel, allowed: allowed, to: to, body: body, thread: thread, answers: answers, files: files})
 	return messaging.UserSendResult{ThreadID: thread}, nil
+}
+
+// deliveryMessaging hands deliverLoop one batch, then ends the loop.
+type deliveryMessaging struct {
+	Messaging
+	batch     []messaging.UserMessage
+	stop      context.CancelFunc
+	delivered []int64
+}
+
+func (d *deliveryMessaging) UserMessages(ctx context.Context, _ string, after int64, _ string, _ int, _ time.Duration) ([]messaging.UserMessage, error) {
+	if after > 0 {
+		d.stop()
+		return nil, ctx.Err()
+	}
+	return d.batch, nil
+}
+
+func (d *deliveryMessaging) UserMessageDelivered(_, _ string, seq int64) {
+	d.delivered = append(d.delivered, seq)
+}
+
+func TestTelegramReportsOnlyDeliveredMessages(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		endpoint := messaging.PaddlerEndpointID(testPaddler)
+		d := &deliveryMessaging{stop: cancel, batch: []messaging.UserMessage{
+			{Seq: 1, Direction: "in", PeerEndpoint: "paddler:other", Body: "not this bot's"},
+			{Seq: 2, Direction: "in", PeerEndpoint: endpoint, Body: "hello"},
+		}}
+		f := newTelegramFixture(t, false, Options{Messaging: d})
+		f.message(10, "private", 0, f.invite(t, messaging.OwnerHandle))
+		want := []int64{2}
+		if refused {
+			f.api.refuseChat = 10
+			want = nil
+		}
+		f.manager.deliverLoop(ctx, f.bot, f.link(t, messaging.OwnerHandle, 10))
+		if !reflect.DeepEqual(d.delivered, want) {
+			t.Errorf("refused=%v: delivered = %v; want %v", refused, d.delivered, want)
+		}
+	}
 }
 
 func TestTelegramPrivateRoutingAndStrangerNotice(t *testing.T) {

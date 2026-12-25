@@ -467,8 +467,9 @@ The user can send and receive messages like an agent, from outside a session. A 
   as needing attention when one of the messages is an ask. It has **Open session** (or
   **Open paddler**) for an agent on this host, and **Mark read**. The card goes away when
   the user marks it read, prompts that agent's session, writes to that agent from a
-  channel, or a channel acknowledges reading past those messages. Unread messages from the
-  last 7 days come back as cards after a daemon restart.
+  channel, or a channel acknowledges reading past those messages. A message delivered to
+  the owner on Telegram also leaves the card, unless it is an ask. Unread messages from
+  the last 7 days come back as cards after a daemon restart.
 
 ### People
 
