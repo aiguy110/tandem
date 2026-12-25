@@ -26,6 +26,15 @@ type BotStatus struct {
 	Username string       `json:"username"`
 	Topics   bool         `json:"topics"`
 	Links    []LinkStatus `json:"links"`
+	// Groups are the group chats the bot serves.
+	Groups []GroupStatus `json:"groups"`
+}
+
+type GroupStatus struct {
+	ChatID int64  `json:"chatId"`
+	Title  string `json:"title"`
+	// Default: main-chat messages that address no bot go to this paddler.
+	Default bool `json:"default"`
 }
 
 type LinkStatus struct {
@@ -47,15 +56,24 @@ func (m *Manager) Status(slug string) ([]BotStatus, error) {
 	if err != nil {
 		return nil, err
 	}
+	groups, err := m.opts.Store.TelegramGroups(slug)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]BotStatus, 0, len(bots))
 	for _, b := range bots {
 		if slug != "" && slug != b.Paddler {
 			continue
 		}
-		status := BotStatus{Paddler: b.Paddler, Username: b.Username, Topics: b.Topics, Links: []LinkStatus{}}
+		status := BotStatus{Paddler: b.Paddler, Username: b.Username, Topics: b.Topics, Links: []LinkStatus{}, Groups: []GroupStatus{}}
 		for _, l := range links {
 			if l.Paddler == b.Paddler {
 				status.Links = append(status.Links, LinkStatus{Person: l.Handle, TelegramName: l.TgName})
+			}
+		}
+		for _, g := range groups {
+			if g.Paddler == b.Paddler {
+				status.Groups = append(status.Groups, GroupStatus{ChatID: g.ChatID, Title: g.Title, Default: g.Default})
 			}
 		}
 		out = append(out, status)
@@ -123,17 +141,44 @@ func (m *Manager) Invite(slug, person string) (Invite, error) {
 	if !ok {
 		return Invite{}, errors.New("person does not have a grant for this paddler")
 	}
-	var secret [16]byte
-	if _, err := rand.Read(secret[:]); err != nil {
+	code, expires, err := newInviteCode()
+	if err != nil {
 		return Invite{}, err
 	}
-	code := base64.RawURLEncoding.EncodeToString(secret[:])
-	expires := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)
 	if err := m.opts.Store.AddTelegramInvite(hashCode(code), slug, person, expires.UnixMilli()); err != nil {
 		return Invite{}, err
 	}
 	slog.Info("telegram invite created", "paddler", slug, "person", person, "expires_at", expires)
 	return Invite{Link: "https://t.me/" + b.Username + "?start=" + code, ExpiresAt: expires}, nil
+}
+
+// InviteGroup mints a link that adds the bot to a group and authorizes that
+// group. It asks for the admin right to manage topics.
+func (m *Manager) InviteGroup(slug string) (Invite, error) {
+	b, err := m.opts.Store.TelegramBot(slug)
+	if err != nil {
+		return Invite{}, err
+	}
+	if b == nil {
+		return Invite{}, errors.New("paddler has no connected Telegram bot")
+	}
+	code, expires, err := newInviteCode()
+	if err != nil {
+		return Invite{}, err
+	}
+	if err := m.opts.Store.AddTelegramGroupInvite(hashCode(code), slug, expires.UnixMilli()); err != nil {
+		return Invite{}, err
+	}
+	slog.Info("telegram group invite created", "paddler", slug, "expires_at", expires)
+	return Invite{Link: "https://t.me/" + b.Username + "?startgroup=" + code + "&admin=manage_topics", ExpiresAt: expires}, nil
+}
+
+func newInviteCode() (string, time.Time, error) {
+	var secret [16]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return "", time.Time{}, err
+	}
+	return base64.RawURLEncoding.EncodeToString(secret[:]), time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond), nil
 }
 
 func (m *Manager) mayReach(person, slug string) (bool, error) {
@@ -149,6 +194,10 @@ type AdminRequest struct {
 	Slug     string `json:"slug"`
 	BotToken string `json:"botToken,omitempty"`
 	Person   string `json:"person,omitempty"`
+	// ChatID names a group for unlink_group and default_group; Default is
+	// whether default_group makes the paddler the group's default.
+	ChatID  int64 `json:"chatId,omitempty"`
+	Default bool  `json:"groupDefault,omitempty"`
 }
 
 type AdminResult struct {
@@ -182,6 +231,30 @@ func (m *Manager) Admin(ctx context.Context, req AdminRequest) (AdminResult, err
 			return out, err
 		}
 		out.Invite = &invite
+	case "invite_group":
+		invite, err := m.InviteGroup(req.Slug)
+		if err != nil {
+			return out, err
+		}
+		out.Invite = &invite
+	case "unlink_group":
+		removed, err := m.opts.Store.DeleteTelegramGroup(req.Slug, req.ChatID)
+		if err != nil {
+			return out, err
+		}
+		if !removed {
+			return out, errors.New("this bot does not serve that group")
+		}
+		slog.Info("telegram group unlinked", "paddler", req.Slug, "chat_id", req.ChatID)
+	case "default_group":
+		served, err := m.opts.Store.SetTelegramGroupDefault(req.Slug, req.ChatID, req.Default)
+		if err != nil {
+			return out, err
+		}
+		if !served {
+			return out, errors.New("this bot does not serve that group")
+		}
+		slog.Info("telegram group default changed", "paddler", req.Slug, "chat_id", req.ChatID, "default", req.Default)
 	case "unlink":
 		if req.Person == "" {
 			return out, errors.New("person is required")

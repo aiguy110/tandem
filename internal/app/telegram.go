@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/aiguy110/tandem/internal/messaging"
@@ -17,9 +18,15 @@ const telegramUsage = `usage: tandem telegram status
        tandem telegram disconnect PADDLER
        tandem telegram invite PADDLER [PERSON]
        tandem telegram unlink PADDLER PERSON
+       tandem telegram group-invite PADDLER
+       tandem telegram group-unlink PADDLER CHAT_ID
+       tandem telegram group-default PADDLER CHAT_ID on|off
 
 Connect reads a BotFather token from standard input, not from arguments.
-An invite defaults to owner and can be redeemed once within 24 hours.`
+An invite defaults to owner and can be redeemed once within 24 hours.
+A group invite adds the bot to one group; a person linked to the bot must
+open it. The group's default paddler gets main-chat messages that mention no
+bot. Status shows each group's CHAT_ID.`
 
 func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	usage := func() int {
@@ -37,10 +44,33 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 1 {
 		req.Slug = args[1]
 	}
-	if len(args) > 2 {
+	group := strings.HasPrefix(req.Action, "group-")
+	if len(args) > 2 && !group {
 		req.Person = args[2]
 	}
+	if len(args) > 2 && group {
+		id, err := strconv.ParseInt(args[2], 10, 64)
+		if err != nil {
+			return usage()
+		}
+		req.ChatID = id
+	}
 	switch req.Action {
+	case "group-invite":
+		if len(args) != 2 || req.Slug == "" {
+			return usage()
+		}
+		req.Action = "invite_group"
+	case "group-unlink":
+		if len(args) != 3 || req.Slug == "" {
+			return usage()
+		}
+		req.Action = "unlink_group"
+	case "group-default":
+		if len(args) != 4 || req.Slug == "" || args[3] != "on" && args[3] != "off" {
+			return usage()
+		}
+		req.Action, req.Default = "default_group", args[3] == "on"
 	case "status":
 		if len(args) != 1 {
 			return usage()
@@ -85,7 +115,7 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = json.Unmarshal(raw, &out)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "telegram %s: %v\n", req.Action, err)
+		fmt.Fprintf(stderr, "telegram %s: %v\n", args[0], err)
 		return 1
 	}
 	switch req.Action {
@@ -98,6 +128,16 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "This invite is for the owner: whoever opens it first is treated as you.")
 		}
 		fmt.Fprintln(stdout, out.Invite.Link)
+	case "invite_group":
+		if out.Invite == nil {
+			fmt.Fprintln(stderr, "telegram group-invite: daemon did not return an invite")
+			return 1
+		}
+		fmt.Fprintln(stdout, out.Invite.Link)
+	case "unlink_group":
+		fmt.Fprintf(stdout, "%s: group %d unlinked\n", req.Slug, req.ChatID)
+	case "default_group":
+		fmt.Fprintf(stdout, "%s: default for group %d is %s\n", req.Slug, req.ChatID, args[3])
 	case "disconnect":
 		fmt.Fprintf(stdout, "%s: Telegram disconnected\n", req.Slug)
 	case "unlink":
@@ -110,6 +150,13 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s: @%s (topics: %t)\n", b.Paddler, b.Username, b.Topics)
 			for _, l := range b.Links {
 				fmt.Fprintf(stdout, "  %s: %s\n", l.Person, l.TelegramName)
+			}
+			for _, g := range b.Groups {
+				note := ""
+				if g.Default {
+					note = " (default)"
+				}
+				fmt.Fprintf(stdout, "  group %d: %s%s\n", g.ChatID, g.Title, note)
 			}
 		}
 	}

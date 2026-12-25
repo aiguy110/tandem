@@ -253,6 +253,41 @@ it('revokes, grants and removes people, and refreshes the Telegram links a chang
   expect(requests('telegram_admin')).toHaveLength(3);
 });
 
+it('invites the bot to a group, sets the group default and unlinks it', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });
+  useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
+  render(<PaddlerDetailsModal />);
+  const telegram = within(screen.getByRole('region', { name: 'Telegram' }));
+  const last = () => sent.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === 'telegram_admin').at(-1)!;
+  const bot = { paddler: paddler.slug, username: 'captain_bot', topics: true, links: [] };
+  const answer = (groups?: { chatId: number; title: string; default: boolean }[], invite?: { link: string; expiresAt: string }) =>
+    act(async () => __testApplyServerMsg({ t: 'telegram_admin', corrId: last().corrId!, bots: [{ ...bot, ...(groups ? { groups } : {}) }], ...(invite ? { invite } : {}) }));
+
+  // A host that predates group chats offers none.
+  await answer();
+  expect(telegram.queryByRole('button', { name: 'Create group invite' })).toBeNull();
+  fireEvent.click(telegram.getByRole('button', { name: 'Refresh status' }));
+  await answer([]);
+
+  fireEvent.click(telegram.getByRole('button', { name: 'Create group invite' }));
+  expect(last()).toMatchObject({ action: 'invite_group', slug: paddler.slug });
+  const link = 'https://t.me/captain_bot?startgroup=code&admin=manage_topics';
+  await answer([], { link, expiresAt: '2026-12-26T00:00:00Z' });
+  expect((telegram.getByRole('textbox', { name: 'Telegram group invite link' }) as HTMLInputElement).value).toBe(link);
+
+  fireEvent.click(telegram.getByRole('button', { name: 'Refresh status' }));
+  await answer([{ chatId: -1001, title: 'Family', default: false }]);
+  fireEvent.click(telegram.getByRole('checkbox', { name: 'Default paddler in Family' }));
+  expect(last()).toMatchObject({ action: 'default_group', chatId: -1001, groupDefault: true });
+  await answer([{ chatId: -1001, title: 'Family', default: true }]);
+  expect((telegram.getByRole('checkbox', { name: 'Default paddler in Family' }) as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(telegram.getByRole('button', { name: 'Unlink group Family' }));
+  expect(last()).toMatchObject({ action: 'unlink_group', chatId: -1001 });
+  await answer([]);
+  expect(telegram.getByText('Not in any group.')).toBeTruthy();
+});
+
 it('returns Telegram bot metadata without retaining the bot token', async () => {
   const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
   const token = '123456:fake-bot-token';

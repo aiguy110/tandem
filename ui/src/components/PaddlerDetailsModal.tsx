@@ -352,6 +352,7 @@ function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }:
   const [pending, setPending] = useState<TelegramAdminAction['action'] | null>('status');
   const [error, setError] = useState('');
   const [invite, setInvite] = useState<TelegramInvite & { person: string }>();
+  const [groupInvite, setGroupInvite] = useState<TelegramInvite>();
   const [copiedLink, setCopiedLink] = useState<string>();
 
   const run = useCallback(async (action: TelegramAdminAction, signal?: AbortSignal) => {
@@ -360,14 +361,17 @@ function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }:
     if (action.action === 'invite') {
       setInvite(undefined);
       setCopiedLink(undefined);
-    }
+    } else if (action.action === 'invite_group') setGroupInvite(undefined);
     try {
       const result = await request(slug, action, hostId, signal);
       if (signal?.aborted) return;
       const next = result.bots.find((item) => item.paddler === slug);
       setBot(next ?? null);
-      if (!next) setInvite(undefined);
-      else if (action.action === 'invite' && result.invite) setInvite({ ...result.invite, person: action.person });
+      if (!next) {
+        setInvite(undefined);
+        setGroupInvite(undefined);
+      } else if (action.action === 'invite' && result.invite) setInvite({ ...result.invite, person: action.person });
+      else if (action.action === 'invite_group') setGroupInvite(result.invite);
     } catch (err) {
       if (!signal?.aborted) setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -378,6 +382,7 @@ function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }:
   useEffect(() => {
     const controller = new AbortController();
     setInvite(undefined);
+    setGroupInvite(undefined);
     void run({ action: 'status' }, controller.signal);
     return () => controller.abort();
   }, [run, unlinks]);
@@ -447,6 +452,31 @@ function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }:
             <button type="button" className="btn" aria-label={`Unlink ${person}`} disabled={busy} onClick={() => void run({ action: 'unlink', person })}>Unlink</button>
           </li>)}
         </ul>}
+      {bot.groups && <>
+        {bot.groups.length === 0
+          ? <div className="paddlers-empty">Not in any group.</div>
+          : <ul className="paddler-details-list" aria-label="Telegram groups">
+            {bot.groups.map((group) => {
+              const name = group.title || `Group ${group.chatId}`;
+              return <li key={group.chatId}>
+                <span>{name}</span>
+                <label><input type="checkbox" checked={group.default} disabled={busy} aria-label={`Default paddler in ${name}`}
+                  onChange={(event) => void run({ action: 'default_group', chatId: group.chatId, groupDefault: event.target.checked })} /> Default</label>
+                <button type="button" className="btn" aria-label={`Unlink group ${name}`} disabled={busy} onClick={() => void run({ action: 'unlink_group', chatId: group.chatId })}>Unlink</button>
+              </li>;
+            })}
+          </ul>}
+        <p className="paddler-details-card">In a group, linked people start a conversation by mentioning @{bot.username}. A default paddler also gets main-chat messages that mention no bot. Everyone in the group sees the replies.</p>
+        <div className="paddler-details-acts"><button type="button" className="btn" disabled={busy} onClick={() => void run({ action: 'invite_group' })}>Create group invite</button></div>
+        {groupInvite && <div className="paddler-form">
+          <label>Telegram group invite link<input readOnly value={groupInvite.link} onFocus={(event) => event.currentTarget.select()} /></label>
+          <p className="paddler-details-card">Open it with a linked Telegram account and choose the group. One-time link · Expires {new Date(groupInvite.expiresAt).toLocaleString()}</p>
+          <div className="paddler-details-acts">
+            <button type="button" className="btn" disabled={busy} onClick={() => void copy(groupInvite.link)}>Copy group invite link</button>
+            {copiedLink === groupInvite.link && <span role="status">Copied</span>}
+          </div>
+        </div>}
+      </>}
     </>}
     <div className="paddler-details-acts">
       <button type="button" className="btn" disabled={busy} onClick={() => void run({ action: 'status' })}>Refresh status</button>

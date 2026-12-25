@@ -15,12 +15,13 @@ Design: [`channels.md` § Group chats](channels.md#group-chats).
 
 | Item | Status |
 |---|---|
-| 1.1 Group invites: `startgroup` links from the UI and CLI that authorize one group, with unlink. Messages from linked people in an authorized group reach the paddler; everyone else is ignored. | ready |
-| 1.2 Replies go to the group and topic their thread started in, and new threads open their own topic. Private chats keep working as they do now. | ready |
-| 1.3 Several paddler bots in one group: topic ownership, @mentions and reply-to, and an optional default paddler for the main chat. | ready |
+| 1.1 Group invites: `startgroup` links from the UI and CLI that authorize one group, with unlink. Messages from linked people in an authorized group reach the paddler; everyone else is ignored. | done: on master, not yet released |
+| 1.2 Replies go to the group and topic their thread started in, and new threads open their own topic. Private chats keep working as they do now. | done: on master, not yet released |
+| 1.3 Several paddler bots in one group: topic ownership, @mentions and reply-to, and an optional default paddler for the main chat. | done: on master, not yet released |
 
 Done when the owner and Tien can both talk to a paddler in one group, and a message from
-an unlinked member goes nowhere.
+an unlinked member goes nowhere. Covered by tests; still to be confirmed by the user in a
+real group.
 
 ## 2. Paddler dashboards in Telegram
 

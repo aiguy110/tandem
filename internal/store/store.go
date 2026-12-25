@@ -807,6 +807,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{userEndpointSchema, "user endpoint message, cursor and channel tables"},
 		{peopleSchema, "people, grant and acting-for tables"},
 		{telegramSchema, "telegram bot, link, invite, topic and card tables"},
+		{telegramGroupSchema, "telegram groups table"},
 		{paddlerSchema, "paddler tables"},
 		{paddlerFileGrantSchema, "paddler file grants table"},
 		{"ALTER TABLE paddler_proposals ADD COLUMN basePaddlerMd TEXT", "paddler_proposals.basePaddlerMd"},

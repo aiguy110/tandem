@@ -1051,7 +1051,9 @@ export interface PaddlerDetails {
 }
 
 export type TelegramAdminAction =
-  | { action: 'status' | 'disconnect' }
+  | { action: 'status' | 'disconnect' | 'invite_group' }
+  | { action: 'unlink_group'; chatId: number }
+  | { action: 'default_group'; chatId: number; groupDefault: boolean }
   | { action: 'connect'; botToken: string }
   | { action: 'invite'; person: string }
   | { action: 'unlink'; person: string };
@@ -1061,6 +1063,15 @@ export interface TelegramBotStatus {
   username: string;
   topics: boolean;
   links: { person: string; telegramName: string }[];
+  // Absent from hosts older than group chats.
+  groups?: TelegramGroupStatus[];
+}
+
+export interface TelegramGroupStatus {
+  chatId: number;
+  title: string;
+  // Main-chat messages that address no bot go to this paddler.
+  default: boolean;
 }
 
 export interface TelegramInvite {

@@ -15,6 +15,7 @@ func (c *connection) handleTelegramAdmin(m clientMessage) {
 		defer cancel()
 		result, err := svc.Admin(ctx, telegram.AdminRequest{
 			Action: m.Action, Slug: m.Slug, BotToken: m.BotToken, Person: m.Person,
+			ChatID: m.ChatID, Default: m.GroupDefault,
 		})
 		if err == nil {
 			reply["bots"] = result.Bots

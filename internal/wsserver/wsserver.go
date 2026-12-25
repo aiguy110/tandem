@@ -686,6 +686,9 @@ type clientMessage struct {
 	NewSlug  string `json:"newSlug,omitempty"`
 	BotToken string `json:"botToken,omitempty"`
 	Person   string `json:"person,omitempty"`
+	// ChatID and GroupDefault are telegram_admin's group and default choice.
+	ChatID       int64 `json:"chatId,omitempty"`
+	GroupDefault bool  `json:"groupDefault,omitempty"`
 	// paddler_reorder: the paddler the moved one lands next to (After says
 	// which side).
 	TargetSlug string  `json:"targetSlug,omitempty"`

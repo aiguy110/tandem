@@ -1,7 +1,8 @@
 // Package telegram runs one Telegram bot per paddler (docs/channels.md,
-// "Telegram"): it long-polls each bot, turns linked people's private-chat
-// messages into messages to the paddler, sends the paddler's replies back,
-// and shows the owner request_attention cards with buttons.
+// "Telegram"): it long-polls each bot, turns linked people's messages in
+// private chats and authorized groups into messages to the paddler, sends the
+// paddler's replies back, and shows the owner request_attention cards with
+// buttons.
 package telegram
 
 import (
@@ -50,10 +51,28 @@ func (u User) DisplayName() string {
 	return name
 }
 
+// shortName is how a group topic names the user.
+func (u User) shortName() string {
+	if name := strings.TrimSpace(u.FirstName); name != "" {
+		return name
+	}
+	return u.DisplayName()
+}
+
 // Chat is the chat a message belongs to.
 type Chat struct {
-	ID   int64  `json:"id"`
-	Type string `json:"type"`
+	ID      int64  `json:"id"`
+	Type    string `json:"type"`
+	Title   string `json:"title,omitempty"`
+	IsForum bool   `json:"is_forum,omitempty"`
+}
+
+// Entity marks a mention or command in a message's text, in UTF-16 units.
+type Entity struct {
+	Type   string `json:"type"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+	User   *User  `json:"user,omitempty"`
 }
 
 // Message is the part of a Telegram message the bridge reads.
@@ -64,6 +83,28 @@ type Message struct {
 	From            *User  `json:"from,omitempty"`
 	Chat            Chat   `json:"chat"`
 	Text            string `json:"text,omitempty"`
+
+	Entities          []Entity `json:"entities,omitempty"`
+	ReplyTo           *Message `json:"reply_to_message,omitempty"`
+	MigrateToChatID   int64    `json:"migrate_to_chat_id,omitempty"`
+	MigrateFromChatID int64    `json:"migrate_from_chat_id,omitempty"`
+
+	// Only their presence matters: the bridge carries text.
+	Photo    json.RawMessage `json:"photo,omitempty"`
+	Voice    json.RawMessage `json:"voice,omitempty"`
+	Audio    json.RawMessage `json:"audio,omitempty"`
+	Video    json.RawMessage `json:"video,omitempty"`
+	Document json.RawMessage `json:"document,omitempty"`
+}
+
+func (m Message) hasMedia() bool {
+	return len(m.Photo)+len(m.Voice)+len(m.Audio)+len(m.Video)+len(m.Document) > 0
+}
+
+// ChatMember is a member's standing in a chat.
+type ChatMember struct {
+	Status          string `json:"status"`
+	CanManageTopics bool   `json:"can_manage_topics,omitempty"`
 }
 
 // CallbackQuery is a press of an inline button.
@@ -278,8 +319,15 @@ func (c *Client) EditMessageReplyMarkup(ctx context.Context, chatID, messageID i
 	return c.call(ctx, "editMessageReplyMarkup", map[string]any{"chat_id": chatID, "message_id": messageID, "reply_markup": kb}, nil)
 }
 
-// CreateForumTopic opens a topic in a chat (a private chat with a bot that
-// has topics enabled).
+// GetChatMember returns a user's standing in a chat.
+func (c *Client) GetChatMember(ctx context.Context, chatID, userID int64) (ChatMember, error) {
+	var m ChatMember
+	err := c.call(ctx, "getChatMember", map[string]any{"chat_id": chatID, "user_id": userID}, &m)
+	return m, err
+}
+
+// CreateForumTopic opens a topic in a forum group, or in a private chat with
+// a bot that has topics enabled.
 func (c *Client) CreateForumTopic(ctx context.Context, chatID int64, name string) (ForumTopic, error) {
 	var t ForumTopic
 	err := c.call(ctx, "createForumTopic", map[string]any{"chat_id": chatID, "name": truncate(name, topicNameLimit)}, &t)

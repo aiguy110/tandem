@@ -97,6 +97,7 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		{`UPDATE telegram_invites SET paddler = ? WHERE paddler = ?`, []any{r.To, r.From}},
 		{`UPDATE telegram_topics SET paddler = ? WHERE paddler = ?`, []any{r.To, r.From}},
 		{`UPDATE telegram_cards SET paddler = ? WHERE paddler = ?`, []any{r.To, r.From}},
+		{`UPDATE telegram_groups SET paddler = ? WHERE paddler = ?`, []any{r.To, r.From}},
 		{`UPDATE agent_msg_user_cursors SET channel = ? WHERE channel = ?`, []any{"telegram:" + r.To, "telegram:" + r.From}},
 		{`UPDATE paddler_file_grants SET slug = ? WHERE slug = ?`, []any{r.To, r.From}},
 		{`UPDATE agent_msg_outbox SET envelope = json_set(envelope, '$.from.agent', ?) WHERE status = 'pending' AND json_valid(envelope) AND json_extract(envelope, '$.from.host') = ? AND json_extract(envelope, '$.from.agent') = ? AND json_extract(envelope, '$.system.event') IS NOT 'endpoint_renamed'`, []any{newEP, r.SelfHost, oldEP}},

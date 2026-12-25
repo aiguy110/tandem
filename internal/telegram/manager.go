@@ -61,6 +61,9 @@ type Manager struct {
 	running map[string]context.CancelFunc
 	// cardMu serializes changes to cards sent to Telegram.
 	cardMu sync.Mutex
+	// groupMu serializes sends to groups; groupSent remembers recent ones.
+	groupMu   sync.Mutex
+	groupSent map[[sha256.Size]byte]groupSend
 }
 
 // ChannelPrefix starts the messaging channel name of a paddler's bot
@@ -79,7 +82,7 @@ func New(opts Options) *Manager {
 	if opts.HTTP == nil {
 		opts.HTTP = &http.Client{Timeout: opts.PollTimeout + 25*time.Second}
 	}
-	return &Manager{opts: opts, kick: make(chan struct{}, 1), cardWake: make(chan struct{}, 1), running: map[string]context.CancelFunc{}}
+	return &Manager{opts: opts, kick: make(chan struct{}, 1), cardWake: make(chan struct{}, 1), running: map[string]context.CancelFunc{}, groupSent: map[[sha256.Size]byte]groupSend{}}
 }
 
 // Kick makes Run reconcile its bots and readers with the store now.
@@ -284,10 +287,19 @@ func (m *Manager) handleUpdate(ctx context.Context, c *Client, b store.TelegramB
 		return
 	}
 	msg := u.Message
-	if msg == nil || msg.From == nil || msg.From.IsBot {
+	if msg == nil || m.migrateGroup(b, *msg, log) || msg.From == nil {
 		return
 	}
 	log = log.With("tg_user_id", msg.From.ID, "chat_id", msg.Chat.ID, "topic_id", msg.MessageThreadID)
+	if msg.From.IsBot {
+		// In a group this is usually an admin who posts anonymously.
+		log.Debug("telegram message from a bot or anonymous admin ignored", "chat_type", msg.Chat.Type)
+		return
+	}
+	if isGroup(msg.Chat) {
+		m.handleGroup(ctx, c, b, *msg, log)
+		return
+	}
 	if msg.Chat.Type != "private" || msg.Chat.ID != msg.From.ID {
 		log.Info("telegram message outside a private chat ignored", "chat_type", msg.Chat.Type)
 		return
@@ -331,15 +343,25 @@ func (m *Manager) handleUpdate(ctx context.Context, c *Client, b store.TelegramB
 	if link.Handle == messaging.OwnerHandle && m.answerText(ctx, c, b, msg.Chat.ID, topic, text, log) {
 		return
 	}
-	m.forward(ctx, c, b, *link, msg.Chat.ID, topic, text, log)
+	m.forward(ctx, c, b, *link, place{chatID: msg.Chat.ID, topic: topic, topics: b.Topics}, text, log)
+}
+
+// place is where a message was written: a chat and its topic (0: the main
+// chat), and whether new topics can be opened there. author names the writer
+// in a group and is "" in a private chat.
+type place struct {
+	chatID, topic int64
+	topics        bool
+	author        string
 }
 
 // forward sends a linked person's text to the paddler on the thread of its
 // topic, opening a topic for a message written outside any.
-func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, link store.TelegramLink, chatID, topic int64, text string, log *slog.Logger) {
+func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, link store.TelegramLink, at place, text string, log *slog.Logger) {
+	chatID, topic := at.chatID, at.topic
 	threadID := ""
 	opened := false
-	if topic == 0 && b.Topics {
+	if topic == 0 && at.topics {
 		// A message in the main chat starts a conversation in a new topic.
 		t, err := c.CreateForumTopic(ctx, chatID, topicName(text))
 		if err != nil {
@@ -348,7 +370,7 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 			opened = true
 			topic = t.MessageThreadID
 			log = log.With("topic_id", topic)
-			if _, err := c.SendMessage(ctx, chatID, topic, "You wrote:\n"+text, nil); err != nil {
+			if _, err := c.SendMessage(ctx, chatID, topic, firstNonEmpty(at.author, "You")+" wrote:\n"+text, nil); err != nil {
 				log.Warn("telegram topic echo failed", "error", err)
 			}
 		}
@@ -371,12 +393,28 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 		}
 		threadID = "thr_" + hex.EncodeToString(entropy[:])
 		// A paddler may answer before UserSend returns. Bind the topic first.
-		if err := m.opts.Store.PutTelegramTopic(store.TelegramTopic{Paddler: b.Paddler, ChatID: chatID, TopicID: topic, ThreadID: threadID}); err != nil {
+		t := store.TelegramTopic{Paddler: b.Paddler, ChatID: chatID, TopicID: topic, ThreadID: threadID}
+		mapped, err := true, error(nil)
+		if at.author != "" {
+			// Several bots can share a group; one of them gets the topic.
+			mapped, err = m.opts.Store.ClaimTelegramGroupTopic(t)
+		} else {
+			err = m.opts.Store.PutTelegramTopic(t)
+		}
+		if err != nil {
 			log.Error("telegram topic map failed", "thread_id", threadID, "error", err)
 			return
 		}
+		if !mapped {
+			log.Info("telegram group topic already belongs to another paddler; message ignored")
+			return
+		}
 	}
-	res, err := m.opts.Messaging.UserSend(ctx, link.Handle, ChannelPrefix+b.Paddler, []string{messaging.PaddlerEndpointID(b.Paddler)}, "", text, threadID)
+	body := text
+	if at.author != "" {
+		body = groupNote + text
+	}
+	res, err := m.opts.Messaging.UserSend(ctx, link.Handle, ChannelPrefix+b.Paddler, []string{messaging.PaddlerEndpointID(b.Paddler)}, "", body, threadID)
 	if err != nil {
 		log.Warn("telegram message not delivered", "thread_id", threadID, "error", err)
 		if _, serr := c.SendMessage(ctx, chatID, topic, "Not delivered: "+err.Error(), nil); serr != nil {
@@ -506,9 +544,25 @@ func (m *Manager) deliverLoop(ctx context.Context, b store.TelegramBot, l store.
 	}
 }
 
-// deliver shows one message from the paddler in the topic of its thread.
+// sendInTopic sends text to a chat's topic, or to its main chat when the
+// topic refuses it.
+func sendInTopic(ctx context.Context, c *Client, chatID, topic int64, text string, log *slog.Logger) error {
+	_, err := c.SendMessage(ctx, chatID, topic, text, nil)
+	if err != nil && topic != 0 && IsAPIError(err, http.StatusBadRequest) {
+		// The topic may have been deleted.
+		log.Warn("telegram send to topic failed; sending to the main chat", "topic_id", topic, "error", err)
+		_, err = c.SendMessage(ctx, chatID, 0, text, nil)
+	}
+	return err
+}
+
+// deliver shows one message from the paddler in the topic of its thread: in
+// the group the thread started in, else in the person's private chat.
 func (m *Manager) deliver(ctx context.Context, c *Client, b store.TelegramBot, l store.TelegramLink, msg messaging.UserMessage, log *slog.Logger) error {
 	log = log.With("seq", msg.Seq, "envelope_id", msg.ID, "thread_id", msg.ThreadID, "kind", msg.Kind)
+	if done, err := m.deliverGroup(ctx, c, b, l.Handle, msg.ThreadID, msg.Body, log); done || err != nil {
+		return err
+	}
 	topic := int64(0)
 	if b.Topics {
 		if msg.ThreadID != "" {
@@ -537,15 +591,8 @@ func (m *Manager) deliver(ctx context.Context, c *Client, b store.TelegramBot, l
 			log.Error("telegram chat thread map failed", "error", err)
 		}
 	}
-	if _, err := c.SendMessage(ctx, l.ChatID, topic, msg.Body, nil); err != nil {
-		if topic != 0 && IsAPIError(err, http.StatusBadRequest) {
-			// The topic may have been deleted; fall back to the main chat.
-			log.Warn("telegram send to topic failed; sending to the main chat", "topic_id", topic, "error", err)
-			_, err = c.SendMessage(ctx, l.ChatID, 0, msg.Body, nil)
-		}
-		if err != nil {
-			return err
-		}
+	if err := sendInTopic(ctx, c, l.ChatID, topic, msg.Body, log); err != nil {
+		return err
 	}
 	log.Info("telegram message delivered", "topic_id", topic)
 	return nil

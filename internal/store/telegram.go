@@ -86,8 +86,8 @@ type TelegramLink struct {
 	LinkedAt int64
 }
 
-// TelegramTopic maps one topic of a private chat (0: the chat itself) to a
-// messaging thread.
+// TelegramTopic maps one topic of a private or group chat (0: the main chat)
+// to a messaging thread.
 type TelegramTopic struct {
 	Paddler  string
 	ChatID   int64
@@ -147,6 +147,7 @@ func deleteTelegramChats(tx *sql.Tx, slug string) error {
 		`DELETE FROM telegram_links WHERE paddler = ?`,
 		`DELETE FROM telegram_invites WHERE paddler = ?`,
 		`DELETE FROM telegram_topics WHERE paddler = ?`,
+		`DELETE FROM telegram_groups WHERE paddler = ?`,
 		`DELETE FROM telegram_cards WHERE paddler = ?`,
 		`DELETE FROM agent_msg_user_cursors WHERE channel = 'telegram:' || ?`,
 	} {

@@ -34,6 +34,8 @@ type fakeBotAPI struct {
 	calls  []botCall
 	topic  int64
 	topics bool
+	// refuseChat makes calls about that chat fail as if the bot was removed.
+	refuseChat int64
 }
 
 func (f *fakeBotAPI) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -42,8 +44,13 @@ func (f *fakeBotAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
 		return nil, err
 	}
+	if f.refuseChat != 0 && call.ChatID == f.refuseChat {
+		return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked"}`))}, nil
+	}
 	var result any = true
 	switch call.method {
+	case "getChatMember":
+		result = ChatMember{Status: "member"}
 	case "getMe":
 		result = User{ID: 100, IsBot: true, Username: "research_bot", HasTopicsEnabled: f.topics}
 	case "getWebhookInfo":

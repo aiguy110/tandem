@@ -1,7 +1,7 @@
 # Channels: reaching Tandem from outside
 
-**Status (2026-12-25):** the user endpoint and Telegram private chat are built. Telegram
-groups and dashboards are next, in the order given in [`roadmap.md`](roadmap.md). This
+**Status (2026-12-25):** the user endpoint, Telegram private chat and Telegram groups are
+built. Telegram dashboards are next, as listed in [`roadmap.md`](roadmap.md). This
 collects what is known about letting the user
 talk to Tandem (in practice, to the broker paddler) from a phone, by voice or chat, and
 what Tandem needs to support it. The design principles are in
@@ -14,7 +14,7 @@ what Tandem needs to support it. The design principles are in
    agents' messages to the user as notification cards; it has no conversation view yet.
 2. A Gemini spike: a small server on outpost with single-user OAuth, a `send` tool, and a
    read-only `check_replies` tool, used to answer the open questions below.
-3. Telegram: private chat is built. Group chat, then dashboards, are on the
+3. Telegram: private and group chat are built. Dashboards are on the
    [roadmap](roadmap.md). Approval buttons are designed below but not scheduled.
 
 The Tandem web UI already works on the user's phone, so a channel is not needed just to
@@ -160,8 +160,28 @@ the bot and its pairings. These actions do not delete messages from Telegram.
 
 Step 2 supports private text chats, private-chat topics and `request_attention` forms.
 Without topics, chat replies continue the latest delivered thread; the next message
-takes precedence as a text answer when an attention form is waiting for one. Approval
-buttons and groups described below are later steps.
+takes precedence as a text answer when an attention form is waiting for one. The approval
+buttons described below are not built.
+
+### Set up a group
+
+1. Link yourself, and everyone else who should be heard, to the bot in private chat first
+   (above).
+2. In Telegram, turn on **Topics** in the group's settings. Without topics the bot still
+   works, with one conversation per bot in the main chat.
+3. In **Paddler Details → Telegram**, choose **Create group invite**, or run
+   `tandem telegram group-invite PADDLER`. Open the link with a linked account and pick
+   the group. Telegram asks to make the bot an admin who can manage topics; accept.
+   Each link authorizes one group, once, within 24 hours.
+4. The bot confirms in the group, and says so if it lacks topics or admin rights.
+5. Mention the bot to start a conversation. It opens a topic, where nobody needs to
+   mention it again.
+
+Repeat step 3 for each paddler's bot that should share the group. **Default** in Paddler
+Details (or `tandem telegram group-default PADDLER CHAT_ID on`) sends main-chat messages
+that mention no bot to that paddler. **Unlink**, or `tandem telegram group-unlink PADDLER
+CHAT_ID`, stops the bot serving the group; remove it from the group in Telegram as well.
+Group admins who post anonymously can't be identified, so they are not heard.
 
 ### Threads are topics
 
@@ -229,10 +249,11 @@ paddlers they may reach, and at most one linked Telegram account per bot.
     Telegram account (by its numeric user ID, which never changes) to the person. Codes
     work once and expire.
   - A group invite, `t.me/<bot>?startgroup=<code>`, opens Telegram's "add this bot to a
-    group" screen and marks that group as authorized by the owner.
+    group" screen and marks that group as authorized by the owner. Only someone linked to
+    the bot can use it.
 - **Strangers are ignored.** Messages from unlinked Telegram accounts go nowhere. The first
-  one per bot raises a card so the owner knows the bot was found. Group messages are
-  ignored in step 2.
+  private one per bot raises a card so the owner knows the bot was found. Unlinked group
+  members raise none.
 - **Framing.** A message from a person other than the owner reaches the paddler as coming
   from someone the owner granted access to it, whom it helps as it would the owner, within
   its normal permissions. People without a grant never get through, so they need no other
@@ -251,11 +272,17 @@ carries its sender's Telegram user ID, so Tandem knows who said what.
   only commands, mentions, and replies to itself.
 - Only members linked to a person are heard. Adding someone to the group grants them
   nothing.
-- Approve/Deny buttons appear in the thread's topic, under the owner-only check above.
+- Approve/Deny buttons (not built) appear in the thread's topic, under the owner-only check
+  above.
 - Several paddler bots can share a group. A topic belongs to the bot that opened it, so
   messages there go only to that paddler. In the main chat, a message goes to the bot it
   @mentions or replies to, otherwise to the group's default paddler if one is set, and is
-  otherwise ignored.
+  otherwise ignored. A topic a member opened works like the main chat until a bot is
+  addressed in it; then it belongs to that bot.
+- The paddler is told that a message was written in a group and that everyone there sees
+  its replies. The same text sent to several people on one thread is shown once.
+- If Telegram refuses a reply in the group (the bot was removed), it goes to the person's
+  private chat instead.
 - A thread's replies go to the chat and topic it started in. Messages for the owner alone
   (an attention card from a session outside any group) go to the owner's private chat with
   that paddler's bot.
