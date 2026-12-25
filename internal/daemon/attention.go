@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,15 @@ func (a *attentionProducers) resolve(id, outcome string) {
 	if err := a.Resolve(id, outcome); err != nil {
 		slog.Error("attention resolution failed", "id", id, "resolution", outcome, "error", err)
 	}
+}
+
+// strangerAction handles a button on the card about an unlinked Telegram
+// sender. Dismissing an already cleared card is not an error.
+func (a *attentionProducers) strangerAction(id, action string) error {
+	if action != "dismiss" {
+		return fmt.Errorf("unknown Telegram notice action %q", action)
+	}
+	return a.Resolve(id, "dismissed")
 }
 
 func attentionDecision(approved bool) string {

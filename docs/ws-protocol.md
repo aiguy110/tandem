@@ -576,6 +576,10 @@ card per sending agent, with `ui:focus-session:<sessionId>` (or
 `ui:open-paddler:<slug>`) for an agent on this host and `dismiss` ("Mark read"). See
 [The user as an endpoint](agent-messaging.md#the-user-as-an-endpoint) for what clears it.
 
+The first message from an unlinked Telegram account to a paddler's bot raises
+`telegram_stranger:<slug>`, once per bot. Clients show a Dismiss button that sends
+`system_notification_action` with the item's `id` and `dismiss`.
+
 Transcript events produced by orchestration:
 
 - A prompt that orchestration queues (a non-message paddler inbox item, or a trigger's

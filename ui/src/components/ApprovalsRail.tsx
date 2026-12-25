@@ -252,7 +252,12 @@ function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: 
     );
   }
 
-  const actions = (details as Pick<SystemNotification, 'actions'> | undefined)?.actions;
+  // A stranger card carries no actions, and its sourceRef is the bot's ID, so
+  // the daemon finds it by item ID.
+  const stranger = kind === 'telegram_stranger';
+  const actions = stranger
+    ? [{ id: 'dismiss', label: 'Dismiss' }]
+    : (details as Pick<SystemNotification, 'actions'> | undefined)?.actions;
   return (
     <div className={`appr notification system-notification ${SEVERITY_CLASS[severity]}`}>
       <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> Tandem{hostBadge}</div>
@@ -278,7 +283,7 @@ function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: 
                   } else if (mcpAuthorize) {
                     runAction(action.id, () => useStore.getState().authorizeMcpServer(sourceRef.slice(MCP_AUTH_PREFIX.length)));
                   } else {
-                    sendAction(sourceRef, action.id);
+                    sendAction(stranger ? id : sourceRef, action.id);
                   }
                 }}
               >

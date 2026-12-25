@@ -8,6 +8,7 @@ import (
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/telegram"
 )
 
 func newAttentionSources(t *testing.T) *attentionProducers {
@@ -80,6 +81,26 @@ func TestAttentionBrowserKeepControlSuppressesCurrentWait(t *testing.T) {
 	}
 	if item, ok := a.Get(id); !ok || item.Resolution != "answered" {
 		t.Fatalf("release did not answer the new wait: %+v", item)
+	}
+}
+
+func TestAttentionTelegramStrangerDismiss(t *testing.T) {
+	a := newAttentionSources(t)
+	id := telegram.StrangerKind + ":research"
+	a.raise(attention.Item{ID: id, Kind: telegram.StrangerKind, Title: "Unknown Telegram user", Severity: "attention"})
+	if err := a.strangerAction(id, "install"); err == nil {
+		t.Fatal("unknown action accepted")
+	}
+	if item, _ := a.Get(id); item.ResolvedAt != 0 {
+		t.Fatalf("unknown action cleared the card: %+v", item)
+	}
+	for range 2 { // two browsers may both dismiss it
+		if err := a.strangerAction(id, "dismiss"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if item, _ := a.Get(id); item.ResolvedAt == 0 || item.Resolution != "dismissed" {
+		t.Fatalf("card not dismissed: %+v", item)
 	}
 }
 

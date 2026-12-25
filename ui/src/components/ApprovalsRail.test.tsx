@@ -59,6 +59,18 @@ it('dispatches browser-local system actions to the host and sends daemon actions
   expect(send).toHaveBeenCalledWith('remote-1/agent-update:omp', 'rebase');
 });
 
+it('dismisses an unknown Telegram user warning by its item ID', async () => {
+  const send = vi.fn(async () => ({}));
+  useStore.setState({ approvalsRailCollapsed: false, actOnSystemNotification: send });
+  __testApplyServerMsg({ t: 'attention_feed', items: [{
+    id: 'fed~remote-1~telegram_stranger:research', kind: 'telegram_stranger', subject: 'paddler:research', sourceRef: 'fed~remote-1~42',
+    severity: 'attention', title: 'Unknown Telegram user wrote to @research_bot', hostId: 'remote-1', blocking: false, raisedAt: 1,
+  }] });
+  render(<ApprovalsRail />);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Dismiss' })));
+  expect(send).toHaveBeenCalledWith('fed~remote-1~telegram_stranger:research', 'dismiss');
+});
+
 it('does not start provider authorization for a relayed MCP sign-in request', () => {
   const authorize = vi.fn(async () => {});
   useStore.setState({ approvalsRailCollapsed: false, authorizeMcpServer: authorize });

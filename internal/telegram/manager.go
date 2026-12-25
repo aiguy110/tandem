@@ -421,7 +421,15 @@ func (m *Manager) redeem(ctx context.Context, c *Client, b store.TelegramBot, ms
 	reply(fmt.Sprintf("Linked as %s. Messages here go to %s.", handle, b.Paddler))
 }
 
+// StrangerKind is the attention kind, and the ID prefix before the paddler's
+// slug, of the card about an unlinked sender.
+const StrangerKind = "telegram_stranger"
+
+// IsStrangerNotice reports whether an attention item ID is a stranger card.
+func IsStrangerNotice(id string) bool { return strings.HasPrefix(id, StrangerKind+":") }
+
 // stranger tells the owner, once per bot, that someone not linked wrote.
+// Dismissing the card does not reset that, so the bot does not warn again.
 func (m *Manager) stranger(b store.TelegramBot, from User, log *slog.Logger) {
 	log.Info("telegram message from an unlinked user ignored", "tg_name", from.DisplayName())
 	first, err := m.opts.Store.NoteTelegramStranger(b.Paddler, b.BotID)
@@ -433,7 +441,7 @@ func (m *Manager) stranger(b store.TelegramBot, from User, log *slog.Logger) {
 		return
 	}
 	m.opts.Raise(attention.Item{
-		ID: "telegram_stranger:" + b.Paddler, Kind: "telegram_stranger", Subject: "paddler:" + b.Paddler, SourceRef: fmt.Sprint(b.BotID),
+		ID: StrangerKind + ":" + b.Paddler, Kind: StrangerKind, Subject: "paddler:" + b.Paddler, SourceRef: fmt.Sprint(b.BotID),
 		Title:    "Unknown Telegram user wrote to @" + b.Username,
 		Message:  fmt.Sprintf("%s (Telegram ID %d) messaged %s's bot and was ignored. To let them in, add them as a person and run: tandem telegram invite %s <person>", from.DisplayName(), from.ID, b.Paddler, b.Paddler),
 		Severity: "attention",
