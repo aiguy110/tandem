@@ -451,7 +451,8 @@ describe('TranscriptPane agent messages', () => {
 
   it('renders an inbound message as a card, not a user prompt', () => {
     const view = agent();
-    view.events = [{ seq: 1, event: { kind: 'agent_message', direction: 'in', envelope: envelope(), status: 'steered' } }];
+    const attachments = [{ name: 'shot.jpg', mimeType: 'image/jpeg', size: 3, assetId: 'a1' }, { name: 'notes.pdf', size: 4 }];
+    view.events = [{ seq: 1, event: { kind: 'agent_message', direction: 'in', envelope: envelope({ attachments }), status: 'steered' } }];
     useStore.setState({
       ...initialState,
       hosts: [{ id: 'local', local: true, status: 'connected', nodeId: 'node-a' }, { id: 'b', name: 'Builder', status: 'connected', nodeId: 'node-b' }],
@@ -465,6 +466,8 @@ describe('TranscriptPane agent messages', () => {
     expect(card.textContent).toContain('ask');
     expect(card.textContent).toContain('steered');
     expect(card.querySelector('strong')?.textContent).toBe('port');
+    expect(card.textContent).toContain('Loading shot.jpg');
+    expect(card.textContent).toContain('notes.pdf');
     expect(container.querySelector('.ev.user')).toBeNull();
   });
 

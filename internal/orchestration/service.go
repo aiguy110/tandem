@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
-	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/promptfiles"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -80,15 +80,10 @@ type Options struct {
 	// QuickSendDir stages quick-send attachments until they are delivered;
 	// "" refuses attachments.
 	QuickSendDir string
-	// PutAsset stores an image as a prompt asset of a session.
-	PutAsset func(sessionID string, data []byte, mimeType string) (assets.Stored, error)
-	// SaveUpload saves a file into a session's workspace, returning its path.
-	SaveUpload func(sessionID, name string, data []byte) (string, error)
-	// HasUploadDirectory reports whether a session's workspace configures a
-	// dedicated upload directory, where images are kept as files as well.
-	HasUploadDirectory func(sessionID string) (bool, error)
-	Token              string
-	Now                func() time.Time
+	// Files gives quick-send attachments to the session that receives them.
+	Files *promptfiles.Materializer
+	Token string
+	Now   func() time.Time
 }
 
 type Service struct {
@@ -108,8 +103,6 @@ type Service struct {
 	chains        map[string][]string
 	sessionChains map[string]sessionChain
 	notifySeq     int
-	// staged caches quick-send attachments materialized for a session.
-	staged map[string]stagedPrompt
 }
 
 type sessionChain struct {
@@ -132,7 +125,7 @@ func New(opts Options) *Service {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &Service{opts: opts, kick: make(chan struct{}, 1), done: make(chan struct{}), chains: map[string][]string{}, sessionChains: map[string]sessionChain{}, staged: map[string]stagedPrompt{}}
+	return &Service{opts: opts, kick: make(chan struct{}, 1), done: make(chan struct{}), chains: map[string][]string{}, sessionChains: map[string]sessionChain{}}
 }
 
 // Start re-raises escalation cards and starts the service goroutine, which

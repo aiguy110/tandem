@@ -108,14 +108,20 @@ func (m *Manager) handleGroup(ctx context.Context, c *Client, b store.TelegramBo
 		return
 	}
 	text := stripMention(msg.Text, b.Username)
-	if text == "" {
-		// Service messages (joins, pins) are also textless; stay quiet on those.
-		if us || msg.hasMedia() {
-			reply("Only text messages reach " + b.Paddler + " for now.")
+	attached := msg.files()
+	if text == "" && len(attached) == 0 {
+		// Service messages (joins, pins) are also empty; stay quiet on those.
+		if us || len(msg.Sticker) > 0 {
+			reply("Only text and files reach " + b.Paddler + ".")
 		}
 		return
 	}
-	m.forward(ctx, c, b, *link, place{chatID: msg.Chat.ID, topic: topic, topics: msg.Chat.IsForum, author: msg.From.shortName()}, text, log)
+	files, problem := download(ctx, c, attached, log)
+	if problem != "" {
+		reply(problem)
+		return
+	}
+	m.forward(ctx, c, b, *link, place{chatID: msg.Chat.ID, topic: topic, topics: msg.Chat.IsForum, author: msg.From.shortName()}, text, files, log)
 }
 
 // redeemGroup authorizes the group a linked person used a group invite in.

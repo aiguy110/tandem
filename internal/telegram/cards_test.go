@@ -68,9 +68,9 @@ func TestTelegramCardRepliesReachTheRaisingSession(t *testing.T) {
 			second := request("second", "session-2", "Ship it?", "Reply go to ship.")
 			f, sent, _ := cardFixture(t, topics, map[string]*attention.Item{"first": first, "second": second})
 			f.manager.handleCard(f.ctx, *first)
-			a := f.api.last(t, "sendMessage")
+			a := f.api.lastSent(t)
 			f.manager.handleCard(f.ctx, *second)
-			b := f.api.last(t, "sendMessage")
+			b := f.api.lastSent(t)
 
 			// A message tied to neither card names both and answers neither.
 			f.message(cardOwner, "private", 0, "go")
@@ -119,7 +119,7 @@ func TestTelegramMainChatTextAnswersOnlyByReply(t *testing.T) {
 	second := request("second", "session-2", "Pick name", "Need a name.", q("name"))
 	f, sent, submitted := cardFixture(t, false, map[string]*attention.Item{"first": first, "second": second})
 	f.manager.handleCard(f.ctx, *first)
-	prompt := f.api.last(t, "sendMessage")
+	prompt := f.api.lastSent(t)
 	f.manager.handleCard(f.ctx, *second)
 	f.message(cardOwner, "private", 0, "go")
 	if len(*submitted) != 0 || len(*sent) != 1 {
@@ -172,7 +172,7 @@ func TestTelegramCardChoiceAndText(t *testing.T) {
 	})
 	f.message(ownerID, "private", 0, f.invite(t, messaging.OwnerHandle))
 	f.manager.handleCard(f.ctx, item)
-	choice := f.api.last(t, "sendMessage")
+	choice := f.api.lastSent(t)
 	if choice.ChatID != ownerID || choice.Topic == 0 || choice.Keyboard == nil || len(choice.Keyboard.InlineKeyboard) != 4 {
 		t.Fatalf("missing choice prompt in the owner's topic: %+v", choice)
 	}
@@ -197,8 +197,8 @@ func TestTelegramCardChoiceAndText(t *testing.T) {
 	press(ownerID, 1) // Toggle Mac back off.
 	press(ownerID, 2)
 	press(ownerID, 3)
-	textPrompt := f.api.last(t, "sendMessage")
-	if textPrompt.Topic != choice.Topic || !strings.Contains(textPrompt.Text, "Release note?") || len(submissions) != 0 {
+	textPrompt := f.api.lastSent(t)
+	if textPrompt.Topic != choice.Topic || !strings.Contains(textPrompt.Text+textPrompt.Rich.HTML, "Release note?") || len(submissions) != 0 {
 		t.Fatalf("expected text question in the same topic without submitting: %+v, submissions %+v", textPrompt, submissions)
 	}
 	press(ownerID, 0)

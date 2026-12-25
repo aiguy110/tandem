@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/promptfiles"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -145,14 +147,11 @@ func (m *Manager) handleCard(ctx context.Context, item attention.Item) {
 		log.Error("telegram card thread not bound to its session", "topic_id", card.TopicID, "thread_id", card.ThreadID, "error", err)
 	}
 	d := detailsOf(item)
-	text := item.Title
-	if body := firstNonEmpty(d.Body, item.Message); body != "" {
-		text += "\n\n" + body
-	}
+	text := richText{Title: item.Title, Body: firstNonEmpty(d.Body, item.Message)}
 	if card.TopicID == 0 && len(d.Questions) == 0 {
-		text += "\n\nReply to this message to answer."
+		text.Footer = "Reply to this message to answer."
 	}
-	sent, err := c.sendParts(ctx, owner.ChatID, card.TopicID, text, nil)
+	sent, err := c.SendRich(ctx, owner.ChatID, card.TopicID, text, nil)
 	m.noteCardMessages(card, sent, log)
 	if err != nil {
 		log.Warn("telegram card send failed", "topic_id", card.TopicID, "error", err)
@@ -237,7 +236,7 @@ type cardReply struct {
 // message if it answers the card's open text question. Otherwise it returns
 // the card for the message to be forwarded to, or nil when the message is
 // about no card: such a message is never taken as an answer.
-func (m *Manager) ownerReply(ctx context.Context, c *Client, b store.TelegramBot, msg Message, topic int64, text string, log *slog.Logger) (reply *cardReply, answered bool, err error) {
+func (m *Manager) ownerReply(ctx context.Context, c *Client, b store.TelegramBot, msg Message, topic int64, text string, files []messaging.File, log *slog.Logger) (reply *cardReply, answered bool, err error) {
 	replyTo := int64(0)
 	if msg.ReplyTo != nil {
 		replyTo = msg.ReplyTo.MessageID
@@ -251,6 +250,14 @@ func (m *Manager) ownerReply(ctx context.Context, c *Client, b store.TelegramBot
 	log = log.With("attention_id", card.CardID, "step", card.Step)
 	_, questions, closed := m.openCard(card.ID)
 	if closed == "" && card.Step < len(questions) && questions[card.Step].Type == attention.QuestionText {
+		if len(files) > 0 {
+			// A form's answers are text, so the files go to the session first.
+			note, err := m.saveFiles(card.Session, files)
+			if err != nil {
+				return nil, false, err
+			}
+			text = strings.TrimSpace(text + "\n\n" + note)
+		}
 		m.recordAnswer(ctx, c, card, questions, attention.Answer{ID: questions[card.Step].ID, Text: text}, log)
 		return nil, true, nil
 	}
@@ -263,6 +270,21 @@ func (m *Manager) ownerReply(ctx context.Context, c *Client, b store.TelegramBot
 		return nil, false, err
 	}
 	return &cardReply{card: *card, item: item, open: closed == ""}, false, nil
+}
+
+// saveFiles saves files for the session that asked and says where they are.
+func (m *Manager) saveFiles(sessionID string, files []messaging.File) (string, error) {
+	if m.opts.SaveUpload == nil {
+		return "", errors.New("attachments are not supported on this host")
+	}
+	paths := make([]string, len(files))
+	for i, f := range files {
+		var err error
+		if paths[i], err = m.opts.SaveUpload(sessionID, f.Name, f.Data); err != nil {
+			return "", fmt.Errorf("save attachment: %w", err)
+		}
+	}
+	return promptfiles.SavedNote(paths), nil
 }
 
 // replied resolves a card without questions once the owner's reply to it was
@@ -332,24 +354,24 @@ func (m *Manager) askStep(ctx context.Context, c *Client, card *store.TelegramCa
 		return
 	}
 	q := questions[card.Step]
-	prompt := q.Prompt
+	prompt := richText{Body: q.Prompt}
 	if len(questions) > 1 {
-		prompt = fmt.Sprintf("(%d/%d) %s", card.Step+1, len(questions), q.Prompt)
+		prompt.Body = fmt.Sprintf("(%d/%d) %s", card.Step+1, len(questions), q.Prompt)
 	}
 	var kb *Keyboard
 	if q.Type == attention.QuestionChoice {
 		kb = choiceKeyboard(card, q, nil)
 		if q.Multiple {
-			prompt += "\n\nPick any, then Done."
+			prompt.Footer = "Pick any, then Done."
 		}
 	} else {
 		if card.TopicID == 0 {
-			prompt += "\n\nReply to this message with your answer."
+			prompt.Footer = "Reply to this message with your answer."
 		} else {
-			prompt += "\n\nReply with your answer."
+			prompt.Footer = "Reply with your answer."
 		}
 	}
-	sent, err := c.sendParts(ctx, card.ChatID, card.TopicID, prompt, kb)
+	sent, err := c.SendRich(ctx, card.ChatID, card.TopicID, prompt, kb)
 	if err != nil {
 		log.Warn("telegram question send failed", "step", card.Step, "error", err)
 	}
@@ -498,7 +520,7 @@ func (m *Manager) recordAnswer(ctx context.Context, c *Client, card *store.Teleg
 		if shown == "" {
 			shown = "(none)"
 		}
-		if err := c.EditMessageText(ctx, card.ChatID, card.MessageID, q.Prompt+"\n\n→ "+shown, nil); err != nil {
+		if err := c.EditRich(ctx, card.ChatID, card.MessageID, richText{Body: q.Prompt, Footer: "→ " + shown}); err != nil {
 			log.Warn("telegram answered question update failed", "error", err)
 		}
 	}

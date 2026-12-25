@@ -112,10 +112,17 @@ var errInboxBeforeTurn = errors.New("paddler inbox turn could not start")
 
 // ConsumePaddlerMessage presents a claimed message as one full prompt turn.
 // Only failures known to precede execution can be retried in this process.
-func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerInboxItem) (bool, error) {
+func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerInboxItem) (retry bool, err error) {
 	var env Envelope
 	if err := json.Unmarshal([]byte(item.Payload), &env); err != nil || item.Kind != messageReceived || env.ID != item.ID || env.To.Agent != PaddlerEndpointID(item.Slug) || env.Kind == KindSystem || !validKind(env.Kind) {
 		return false, errors.New("invalid paddler inbox envelope")
+	}
+	if len(env.Attachments) > 0 {
+		defer func() {
+			if !retry {
+				s.dropFiles(env.ID)
+			}
+		}()
 	}
 	if claimed, err := s.st.PaddlerInboxClaimed(item); err != nil || !claimed || ctx.Err() != nil {
 		return true, errInboxBeforeTurn
@@ -130,8 +137,14 @@ func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerI
 	}
 	s.noteActingFor(sess.ID, env)
 	blocks := []agentadapter.PromptBlock{{Type: "text", Text: s.promptText(env, sess.ID)}}
+	shown := env
+	if len(env.Attachments) > 0 {
+		var files []agentadapter.PromptBlock
+		files, shown = s.withFiles(env, sess)
+		blocks = append(blocks, files...)
+	}
 	receipt, err := sess.EnqueuePromptWithStart(ctx, blocks, func(disposition string) eventlog.Event {
-		return agentMessageEvent("in", env, disposition, "")
+		return agentMessageEvent("in", shown, disposition, "")
 	}, func(promptID string) error {
 		return s.startPaddlerTurn(ctx, item, sess, env, promptID)
 	})

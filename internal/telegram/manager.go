@@ -20,7 +20,7 @@ import (
 
 // Messaging is the part of the messaging service the bridge uses.
 type Messaging interface {
-	UserSend(ctx context.Context, handle, channel string, allowed []string, to, body, threadID string, answers *messaging.RequestRef) (messaging.UserSendResult, error)
+	UserSend(ctx context.Context, handle, channel string, allowed []string, to, body, threadID string, answers *messaging.RequestRef, files []messaging.File) (messaging.UserSendResult, error)
 	UserMessages(ctx context.Context, handle string, after int64, threadID string, limit int, wait time.Duration) ([]messaging.UserMessage, error)
 }
 
@@ -41,6 +41,8 @@ type Options struct {
 	Replied func(shown attention.Item) error
 	// Raise puts an item in the attention feed.
 	Raise func(attention.Item)
+	// SaveUpload saves a file for a session, returning its path.
+	SaveUpload func(sessionID, name string, data []byte) (string, error)
 	// Token is the daemon bearer token the admin route requires.
 	Token string
 	// APIBase overrides the Bot API URL (tests).
@@ -51,6 +53,8 @@ type Options struct {
 	// ReadWait is how long an outbound reader waits for messages; 0 means
 	// 50s.
 	ReadWait time.Duration
+	// AlbumWait is how long to wait for the rest of an album; 0 means 1s.
+	AlbumWait time.Duration
 }
 
 // Manager runs every connected bot.
@@ -81,6 +85,9 @@ func New(opts Options) *Manager {
 	}
 	if opts.ReadWait == 0 {
 		opts.ReadWait = 50 * time.Second
+	}
+	if opts.AlbumWait == 0 {
+		opts.AlbumWait = albumWait
 	}
 	if opts.HTTP == nil {
 		opts.HTTP = &http.Client{Timeout: opts.PollTimeout + 25*time.Second}
@@ -260,7 +267,7 @@ func (m *Manager) poll(ctx context.Context, b store.TelegramBot) {
 			continue
 		}
 		backoff = time.Second
-		for _, u := range ups {
+		for _, u := range mergeAlbums(completeAlbum(ctx, c, offset, ups, m.opts.AlbumWait, log)) {
 			if ctx.Err() != nil {
 				return
 			}
@@ -290,6 +297,9 @@ func (m *Manager) handleUpdate(ctx context.Context, c *Client, b store.TelegramB
 		return
 	}
 	msg := u.Message
+	if msg != nil {
+		msg.normalize()
+	}
 	if msg == nil || m.migrateGroup(b, *msg, log) || msg.From == nil {
 		return
 	}
@@ -339,17 +349,23 @@ func (m *Manager) handleUpdate(ctx context.Context, c *Client, b store.TelegramB
 		reply(fmt.Sprintf("You are linked as %s. Messages here go to %s.", link.Handle, b.Paddler))
 		return
 	}
-	if text == "" {
-		reply("Only text messages reach " + b.Paddler + " for now.")
+	attached := msg.files()
+	if text == "" && len(attached) == 0 {
+		reply("Only text and files reach " + b.Paddler + ".")
+		return
+	}
+	files, problem := download(ctx, c, attached, log)
+	if problem != "" {
+		reply(problem)
 		return
 	}
 	at := place{chatID: msg.Chat.ID, topic: topic, topics: b.Topics}
 	if link.Handle == messaging.OwnerHandle {
-		card, answered, err := m.ownerReply(ctx, c, b, *msg, topic, text, log)
+		card, answered, err := m.ownerReply(ctx, c, b, *msg, topic, text, files, log)
 		if err != nil {
 			// Sent on without its card, it could reach the wrong session.
-			log.Error("telegram card lookup failed; message not forwarded", "error", err)
-			reply("Not delivered: Tandem could not check which request this answers. Try again.")
+			log.Error("telegram card reply failed; message not forwarded", "error", err)
+			reply("Not delivered: Tandem could not match this to its request or save its files. Try again.")
 			return
 		}
 		if answered {
@@ -357,7 +373,7 @@ func (m *Manager) handleUpdate(ctx context.Context, c *Client, b store.TelegramB
 		}
 		at.card = card
 	}
-	m.forward(ctx, c, b, *link, at, text, log)
+	m.forward(ctx, c, b, *link, at, text, files, log)
 }
 
 // place is where a message was written: a chat and its topic (0: the main
@@ -379,9 +395,9 @@ func newThreadID() (string, error) {
 	return "thr_" + hex.EncodeToString(entropy[:]), nil
 }
 
-// forward sends a linked person's text to the paddler on the thread of its
+// forward sends a linked person's text and files to the paddler on the thread of its
 // card or topic, opening a topic for a message written outside any.
-func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, link store.TelegramLink, at place, text string, log *slog.Logger) {
+func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, link store.TelegramLink, at place, text string, files []messaging.File, log *slog.Logger) {
 	chatID, topic := at.chatID, at.topic
 	threadID := ""
 	opened := false
@@ -394,14 +410,18 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 	}
 	if threadID == "" && topic == 0 && at.topics {
 		// A message in the main chat starts a conversation in a new topic.
-		t, err := c.CreateForumTopic(ctx, chatID, topicName(text))
+		echo := text
+		if len(files) > 0 {
+			echo = strings.TrimSpace(text + "\n[Attached: " + fileNames(files) + "]")
+		}
+		t, err := c.CreateForumTopic(ctx, chatID, topicName(firstNonEmpty(text, fileNames(files))))
 		if err != nil {
 			log.Warn("telegram topic creation failed; continuing the main chat's thread", "error", err)
 		} else {
 			opened = true
 			topic = t.MessageThreadID
 			log = log.With("topic_id", topic)
-			if _, err := c.SendMessage(ctx, chatID, topic, firstNonEmpty(at.author, "You")+" wrote:\n"+text, nil); err != nil {
+			if _, err := c.SendMessage(ctx, chatID, topic, firstNonEmpty(at.author, "You")+" wrote:\n"+echo, nil); err != nil {
 				log.Warn("telegram topic echo failed", "error", err)
 			}
 		}
@@ -458,7 +478,7 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 		}
 		body = note + body
 	}
-	res, err := m.opts.Messaging.UserSend(ctx, link.Handle, ChannelPrefix+b.Paddler, []string{messaging.PaddlerEndpointID(b.Paddler)}, "", body, threadID, answers)
+	res, err := m.opts.Messaging.UserSend(ctx, link.Handle, ChannelPrefix+b.Paddler, []string{messaging.PaddlerEndpointID(b.Paddler)}, "", body, threadID, answers, files)
 	if err != nil {
 		log.Warn("telegram message not delivered", "thread_id", threadID, "error", err)
 		if _, serr := c.SendMessage(ctx, chatID, topic, "Not delivered: "+err.Error(), nil); serr != nil {
@@ -599,14 +619,14 @@ func (m *Manager) deliverLoop(ctx context.Context, b store.TelegramBot, l store.
 	}
 }
 
-// sendInTopic sends text to a chat's topic, or to its main chat when the
+// sendInTopic sends an agent's Markdown to a chat's topic, or to its main chat when the
 // topic refuses it.
 func sendInTopic(ctx context.Context, c *Client, chatID, topic int64, text string, log *slog.Logger) error {
-	_, err := c.SendMessage(ctx, chatID, topic, text, nil)
+	_, err := c.SendRich(ctx, chatID, topic, richText{Body: text}, nil)
 	if err != nil && topic != 0 && IsAPIError(err, http.StatusBadRequest) {
 		// The topic may have been deleted.
 		log.Warn("telegram send to topic failed; sending to the main chat", "topic_id", topic, "error", err)
-		_, err = c.SendMessage(ctx, chatID, 0, text, nil)
+		_, err = c.SendRich(ctx, chatID, 0, richText{Body: text}, nil)
 	}
 	return err
 }

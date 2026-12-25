@@ -14,6 +14,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/promptfiles"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -98,6 +99,11 @@ type Options struct {
 	// AcceptPeople lists the people of other hosts (path.Match patterns on
 	// "<hostId>/<handle>") whose messages this host accepts; see people.go.
 	AcceptPeople []string
+	// FilesDir holds files people attached until their message is delivered,
+	// and Files gives them to the receiving session. Without them, messages
+	// with attachments are refused.
+	FilesDir string
+	Files    *promptfiles.Materializer
 }
 
 // Service routes agent messages for one daemon.
@@ -190,6 +196,7 @@ func New(o Options) (*Service, error) {
 		return nil, fmt.Errorf("messaging: read paused flag: %w", err)
 	}
 	s.paused.Store(paused == "1")
+	s.sweepFiles()
 	if err := s.refreshSummary(); err != nil {
 		return nil, err
 	}

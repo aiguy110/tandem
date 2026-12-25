@@ -89,16 +89,22 @@ type Message struct {
 	MigrateToChatID   int64    `json:"migrate_to_chat_id,omitempty"`
 	MigrateFromChatID int64    `json:"migrate_from_chat_id,omitempty"`
 
-	// Only their presence matters: the bridge carries text.
-	Photo    json.RawMessage `json:"photo,omitempty"`
-	Voice    json.RawMessage `json:"voice,omitempty"`
-	Audio    json.RawMessage `json:"audio,omitempty"`
-	Video    json.RawMessage `json:"video,omitempty"`
-	Document json.RawMessage `json:"document,omitempty"`
-}
-
-func (m Message) hasMedia() bool {
-	return len(m.Photo)+len(m.Voice)+len(m.Audio)+len(m.Video)+len(m.Document) > 0
+	// Caption is the text of a message with a file.
+	Caption         string   `json:"caption,omitempty"`
+	CaptionEntities []Entity `json:"caption_entities,omitempty"`
+	// Photo holds one photo in several sizes, the largest last.
+	Photo     []File `json:"photo,omitempty"`
+	Document  *File  `json:"document,omitempty"`
+	Video     *File  `json:"video,omitempty"`
+	VideoNote *File  `json:"video_note,omitempty"`
+	Audio     *File  `json:"audio,omitempty"`
+	Voice     *File  `json:"voice,omitempty"`
+	// Sticker only matters as something the bridge does not carry.
+	Sticker json.RawMessage `json:"sticker,omitempty"`
+	// MediaGroupID joins the messages of an album; album holds the others
+	// once merged (files.go).
+	MediaGroupID string `json:"media_group_id,omitempty"`
+	album        []Message
 }
 
 // ChatMember is a member's standing in a chat.

@@ -15,6 +15,7 @@ import (
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/promptfiles"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -305,6 +306,7 @@ func (s *testSessions) CWD(id string) string { return "/work/" + id }
 
 // testHost is one daemon's worth of messaging: a store, sessions and a service.
 type testHost struct {
+	filesDir string
 	t        *testing.T
 	id       string
 	db       *store.Store
@@ -344,7 +346,7 @@ func newTestHost(t *testing.T, id string, o hostOpts) *testHost {
 		t.Cleanup(func() { _ = db.Close() })
 		o.db = db
 	}
-	h := &testHost{t: t, id: id, db: o.db, sessions: &testSessions{m: map[string]*session.Session{}}, clock: o.clock, adapters: map[string]*fakeAdapter{}, acceptPeople: o.acceptPeople}
+	h := &testHost{filesDir: filepath.Join(t.TempDir(), "files"), t: t, id: id, db: o.db, sessions: &testSessions{m: map[string]*session.Session{}}, clock: o.clock, adapters: map[string]*fakeAdapter{}, acceptPeople: o.acceptPeople}
 	h.svc = h.newService(o.net)
 	if o.net != nil {
 		o.net.mu.Lock()
@@ -361,6 +363,10 @@ func (h *testHost) newService(net *testNet) *Service {
 		OnSummaryChange: func() { atomic.AddInt32(&h.summaryChanges, 1) },
 		OnLinksChanged:  func(id string) { h.mu.Lock(); h.linkChanges = append(h.linkChanges, id); h.mu.Unlock() },
 	}
+	opts.FilesDir = h.filesDir
+	opts.Files = promptfiles.New(promptfiles.Options{SaveUpload: func(sessionID, name string, data []byte) (string, error) {
+		return "/uploads/" + sessionID + "/" + name + "=" + string(data), nil
+	}})
 	if net != nil {
 		opts.Federation = &testFed{net: net, self: h.id}
 	}

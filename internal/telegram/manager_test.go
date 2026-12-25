@@ -22,11 +22,15 @@ import (
 const testPaddler = "research"
 
 type botCall struct {
-	method    string
-	ChatID    int64     `json:"chat_id"`
-	Topic     int64     `json:"message_thread_id"`
-	Text      string    `json:"text"`
-	Keyboard  *Keyboard `json:"reply_markup"`
+	method   string
+	ChatID   int64     `json:"chat_id"`
+	Topic    int64     `json:"message_thread_id"`
+	Text     string    `json:"text"`
+	Keyboard *Keyboard `json:"reply_markup"`
+	Rich     struct {
+		HTML string `json:"html"`
+	} `json:"rich_message"`
+	FileID    string `json:"file_id"`
 	messageID int64
 }
 
@@ -36,9 +40,16 @@ type fakeBotAPI struct {
 	topics bool
 	// refuseChat makes calls about that chat fail as if the bot was removed.
 	refuseChat int64
+	// refuseRich makes Telegram reject formatted messages.
+	refuseRich bool
+	// updates are the answers to successive getUpdates calls.
+	updates [][]Update
 }
 
 func (f *fakeBotAPI) RoundTrip(r *http.Request) (*http.Response, error) {
+	if id, ok := strings.CutPrefix(r.URL.Path, "/file/bot100:test/files/"); ok {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("data of " + id))}, nil
+	}
 	defer r.Body.Close()
 	call := botCall{method: path.Base(r.URL.Path)}
 	if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
@@ -55,7 +66,15 @@ func (f *fakeBotAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 		result = User{ID: 100, IsBot: true, Username: "research_bot", HasTopicsEnabled: f.topics}
 	case "getWebhookInfo":
 		result = map[string]string{"url": ""}
-	case "sendMessage":
+	case "getFile":
+		result = map[string]string{"file_path": "files/" + call.FileID}
+	case "getUpdates":
+		result = f.updates[0]
+		f.updates = f.updates[1:]
+	case "sendMessage", "sendRichMessage":
+		if f.refuseRich && call.method == "sendRichMessage" {
+			return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error_code":400,"description":"Bad Request: can't parse"}`))}, nil
+		}
 		call.messageID = int64(len(f.calls) + 1)
 		result = Message{MessageID: call.messageID, Chat: Chat{ID: call.ChatID, Type: "private"}, MessageThreadID: call.Topic, IsTopicMessage: call.Topic != 0}
 	case "createForumTopic":
@@ -81,6 +100,18 @@ func (f *fakeBotAPI) count(method string) int {
 		}
 	}
 	return n
+}
+
+// lastSent returns the last message sent, formatted or not.
+func (f *fakeBotAPI) lastSent(t *testing.T) botCall {
+	t.Helper()
+	for i := len(f.calls) - 1; i >= 0; i-- {
+		if m := f.calls[i].method; m == "sendMessage" || m == "sendRichMessage" {
+			return f.calls[i]
+		}
+	}
+	t.Fatal("nothing was sent")
+	return botCall{}
 }
 
 func (f *fakeBotAPI) last(t *testing.T, method string) botCall {
@@ -225,6 +256,7 @@ type inboundMessage struct {
 	allowed          []string
 	to, body, thread string
 	answers          *messaging.RequestRef
+	files            []messaging.File
 }
 
 type fakeTelegramMessaging struct {
@@ -232,8 +264,8 @@ type fakeTelegramMessaging struct {
 	receive func(inboundMessage)
 }
 
-func (s fakeTelegramMessaging) UserSend(_ context.Context, handle, channel string, allowed []string, to, body, thread string, answers *messaging.RequestRef) (messaging.UserSendResult, error) {
-	s.receive(inboundMessage{handle: handle, channel: channel, allowed: allowed, to: to, body: body, thread: thread, answers: answers})
+func (s fakeTelegramMessaging) UserSend(_ context.Context, handle, channel string, allowed []string, to, body, thread string, answers *messaging.RequestRef, files []messaging.File) (messaging.UserSendResult, error) {
+	s.receive(inboundMessage{handle: handle, channel: channel, allowed: allowed, to: to, body: body, thread: thread, answers: answers, files: files})
 	return messaging.UserSendResult{ThreadID: thread}, nil
 }
 

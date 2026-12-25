@@ -150,9 +150,10 @@ type UserSendResult struct {
 // IDs the channel may send to. The user is the authority over its own
 // links: the first message grants the link to the agent and the agent's
 // link back to the user, so the agent can answer. answers, when non-nil, is
-// the attention request the message replies to.
-func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed []string, to, body, threadID string, answers *RequestRef) (UserSendResult, error) {
-	log := slog.With("user", handle, "channel", channel, "to", to, "thread_id", threadID, "body_bytes", len(body))
+// the attention request the message replies to. files are attached to the
+// message, which must then go to a paddler.
+func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed []string, to, body, threadID string, answers *RequestRef, files []File) (UserSendResult, error) {
+	log := slog.With("user", handle, "channel", channel, "to", to, "thread_id", threadID, "body_bytes", len(body), "files", len(files))
 	fail := func(code, msg string) (UserSendResult, error) {
 		log.Warn("user message not sent", "code", code, "detail", msg)
 		return UserSendResult{}, &Rejection{Code: code, Message: msg}
@@ -164,7 +165,7 @@ func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed 
 	if known, err := s.userKnown(handle); err != nil || !known {
 		return fail(ErrInvalid, "unknown user "+handle)
 	}
-	if strings.TrimSpace(body) == "" {
+	if strings.TrimSpace(body) == "" && len(files) == 0 {
 		return fail(ErrInvalid, "body is required")
 	}
 	if len(body) > MaxBodyBytes {
@@ -184,6 +185,9 @@ func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed 
 	}
 	if _, isUser := userHandle(agent); isUser {
 		return fail(ErrInvalid, "a user cannot message a user")
+	}
+	if _, ok := paddlerSlug(agent); !ok && len(files) > 0 {
+		return fail(ErrInvalid, "files can only be sent to a paddler")
 	}
 	if handle != OwnerHandle {
 		if ok, err := s.personMayReach(handle, agent); err != nil {
@@ -219,13 +223,26 @@ func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed 
 	if err := s.st.NoteAgentMsgThreadHop(from.Agent, threadID, hop); err != nil {
 		log.Warn("user thread hop record failed", "error", err)
 	}
+	history := body
+	if len(files) > 0 {
+		attached, err := s.stageFiles(env.ID, files)
+		if err != nil {
+			log.Error("message attachments not staged", "error", err)
+			return fail(ErrHostUnreachable, "could not store the attached files")
+		}
+		env.Attachments = attached
+		history = strings.TrimSpace(body + "\n\n[Attached: " + attachmentNames(attached) + "]")
+	}
 	res := s.dispatch(ctx, env, "")
 	if !res.OK() {
+		if len(files) > 0 {
+			s.dropFiles(env.ID)
+		}
 		return fail(res.Error, firstNonEmpty(res.Message, res.Error))
 	}
 	seq, err := s.st.AddUserMessage(store.UserMessage{
 		ID: env.ID, Handle: handle, Direction: "out", ThreadID: threadID, PeerHost: dest.Host, PeerAgent: dest.Agent,
-		PeerName: dest.Name, Kind: env.Kind, Body: body, Channel: channel,
+		PeerName: dest.Name, Kind: env.Kind, Body: history, Channel: channel,
 	})
 	if err != nil {
 		// Delivered but not in the user's history; the agent has it.

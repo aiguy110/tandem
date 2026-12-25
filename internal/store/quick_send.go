@@ -89,9 +89,14 @@ ON CONFLICT(target) DO UPDATE SET lastUsedAt = excluded.lastUsedAt`, target, s.n
 // "claimed" while an attempt presents it to a session, "done", "failed",
 // "discarded"), or "" when it is unknown here.
 func (s *Store) QuickSendState(id string) (string, error) {
+	return s.PaddlerInboxState(QuickSendKind, id)
+}
+
+// PaddlerInboxState is QuickSendState for an item of any kind.
+func (s *Store) PaddlerInboxState(kind, id string) (string, error) {
 	var state string
 	err := s.db.QueryRow(`SELECT CASE WHEN state = 'pending' AND claimed = 1 THEN 'claimed' ELSE state END
-FROM orchestration_paddler_inbox WHERE kind = ? AND eventId = ?`, QuickSendKind, id).Scan(&state)
+FROM orchestration_paddler_inbox WHERE kind = ? AND eventId = ?`, kind, id).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

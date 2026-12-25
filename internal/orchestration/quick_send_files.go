@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
-	"github.com/aiguy110/tandem/internal/assets"
+	"github.com/aiguy110/tandem/internal/promptfiles"
 )
 
 // QuickSendAttachment is a file the user attached to a quick send. Its bytes
@@ -108,13 +108,6 @@ type quickSendFile struct {
 // the startup sweep removes it.
 const staleStagingAge = time.Hour
 
-// stagedPrompt is an item's attachments materialized for one session, kept
-// so a retried delivery to that session does not upload them again.
-type stagedPrompt struct {
-	sessionID string
-	blocks    []agentadapter.PromptBlock
-}
-
 func (s *Service) stagingDir(id string) string {
 	return filepath.Join(s.opts.QuickSendDir, id)
 }
@@ -165,9 +158,9 @@ func (s *Service) stageQuickSend(id string, files []QuickSendAttachment) (staged
 
 // removeStaging drops an item's staged files and any cached materialization.
 func (s *Service) removeStaging(id string) {
-	s.mu.Lock()
-	delete(s.staged, id)
-	s.mu.Unlock()
+	if s.opts.Files != nil {
+		s.opts.Files.Forget(id)
+	}
 	if s.opts.QuickSendDir == "" {
 		return
 	}
@@ -177,63 +170,17 @@ func (s *Service) removeStaging(id string) {
 }
 
 // quickSendBlocks turns an item's staged attachments into prompt blocks for
-// sess: images become prompt assets when the session takes images, everything
-// else (and images it cannot take) is saved as an upload (outside its
-// workspace unless it configures an upload directory) and named in a note, as
-// the prompt bar does.
+// sess.
 func (s *Service) quickSendBlocks(id, sessionID string, imageSupport bool, files []quickSendFile) ([]agentadapter.PromptBlock, error) {
-	s.mu.Lock()
-	if cached, ok := s.staged[id]; ok && cached.sessionID == sessionID {
-		s.mu.Unlock()
-		return cached.blocks, nil
-	}
-	s.mu.Unlock()
-	if s.opts.SaveUpload == nil {
+	if s.opts.Files == nil {
 		return nil, errors.New("quick-send attachments are not supported on this host")
 	}
-	keepImages := false
-	if imageSupport && s.opts.HasUploadDirectory != nil {
-		configured, err := s.opts.HasUploadDirectory(sessionID)
-		if err != nil {
-			return nil, fmt.Errorf("check upload directory: %w", err)
-		}
-		keepImages = configured
-	}
-	var blocks []agentadapter.PromptBlock
-	var paths []string
-	images := 0
+	staged := make([]promptfiles.File, len(files))
 	for i, f := range files {
-		data, err := os.ReadFile(filepath.Join(s.stagingDir(id), strconv.Itoa(i)))
-		if err != nil {
-			return nil, fmt.Errorf("read staged attachment %q: %w", f.Name, err)
-		}
-		asImage := imageSupport && s.opts.PutAsset != nil && assets.IsPromptImageMIME(f.MIMEType)
-		if asImage {
-			stored, err := s.opts.PutAsset(sessionID, data, f.MIMEType)
-			if err != nil {
-				slog.Warn("quick-send image not stored as an asset; saving it as a file", "event_id", id, "session_id", sessionID, "name", f.Name, "error", err)
-				asImage = false
-			} else {
-				images++
-				blocks = append(blocks, agentadapter.PromptBlock{Type: "image", AssetID: stored.AssetID, MIMEType: stored.MIMEType, Name: f.Name})
-			}
-		}
-		if !asImage || keepImages {
-			path, err := s.opts.SaveUpload(sessionID, f.Name, data)
-			if err != nil {
-				return nil, fmt.Errorf("save attachment %q: %w", f.Name, err)
-			}
-			paths = append(paths, path)
-		}
+		staged[i] = promptfiles.File{Name: f.Name, MIMEType: f.MIMEType, Path: filepath.Join(s.stagingDir(id), strconv.Itoa(i))}
 	}
-	if len(paths) > 0 {
-		blocks = append(blocks, agentadapter.PromptBlock{Type: "text", Text: "\n\nTandem saved these uploaded files: " + strings.Join(paths, ", ") + ". Read or use them as needed."})
-	}
-	slog.Info("quick-send attachments materialized", "event_id", id, "session_id", sessionID, "files", len(files), "images", images, "uploads", len(paths))
-	s.mu.Lock()
-	s.staged[id] = stagedPrompt{sessionID: sessionID, blocks: blocks}
-	s.mu.Unlock()
-	return blocks, nil
+	res, err := s.opts.Files.Prepare(id, sessionID, imageSupport, staged)
+	return res.Blocks, err
 }
 
 // sweepQuickSendStaging removes staged files no pending quick send owns:

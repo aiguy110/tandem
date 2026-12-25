@@ -158,7 +158,7 @@ do not use the Tandem UI (the owner's wife, Tien).
 PADDLER PERSON` to remove a pairing or `tandem telegram disconnect PADDLER` to remove
 the bot and its pairings. These actions do not delete messages from Telegram.
 
-This supports private text chats, private-chat topics and `request_attention` cards.
+This supports private chats, private-chat topics and `request_attention` cards.
 Without topics, chat messages continue the latest delivered thread, and only a Telegram
 reply to a card answers it (see [Answering a card](#answering-a-card)). The approval
 buttons described below are not built.
@@ -182,6 +182,21 @@ Details (or `tandem telegram group-default PADDLER CHAT_ID on`) sends main-chat 
 that mention no bot to that paddler. **Unlink**, or `tandem telegram group-unlink PADDLER
 CHAT_ID`, stops the bot serving the group; remove it from the group in Telegram as well.
 Group admins who post anonymously can't be identified, so they are not heard.
+
+### Files and formatting
+
+- **Files you send.** Photos, documents, videos, audio and voice notes reach the paddler
+  with their caption; an album arrives as one message. The session gets images as prompt
+  images when it takes them (up to four per message) and everything else as saved files. A
+  photo sent as the answer to a card's text question is saved for the session that asked,
+  and the answer names the file. Telegram lets a bot download files up to 20 MB; larger ones
+  get a reply saying so. Voice notes are not transcribed, and stickers are not passed on.
+- **Formatting.** Paddlers' messages, cards and questions are Markdown, and are sent as
+  Telegram [rich messages](https://core.telegram.org/bots/api#rich-messages): headings,
+  lists, tables, code and links. HTML is shown as written, images become links, and links
+  Telegram can't open (such as file paths) are shown as text. A message without Markdown is
+  sent as plain text, and so is one Telegram refuses to format.
+- Paddlers can't send files to Telegram yet.
 
 ### Threads are topics
 
@@ -371,7 +386,7 @@ today could resurface through a paddler's memory in an unrelated session later.
 ### Follow-ups
 
 - **Voice notes.** Transcribe Telegram voice messages to text (a turnstile job on
-  bifrost's GPU, or CPU) before they reach the paddler.
+  bifrost's GPU, or CPU) before they reach the paddler. They arrive as audio files now.
 - **Thread routing without topics**, if topics prove insufficient (see
   [Threads are topics](#threads-are-topics)).
 

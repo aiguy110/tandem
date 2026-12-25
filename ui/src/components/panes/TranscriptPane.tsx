@@ -1850,6 +1850,9 @@ function AgentMessageCard({ item, enterClass, onOpenPeer }: { item: Extract<Item
         <span className={`agent-msg-status ${item.status}`}>{item.status}{item.error ? ` · ${item.error}` : ''}</span>
       </header>
       {envelope.body && <div className="agent-msg-body markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(envelope.body) }} onClick={handleCodeCopyClick} />}
+      {envelope.attachments?.map((file, i) => file.assetId
+        ? <TranscriptImage key={i} block={{ type: 'image', assetId: file.assetId, mimeType: file.mimeType ?? 'image/jpeg', name: file.name }} />
+        : <div key={i} className="agent-msg-body">📎 {file.name}</div>)}
     </section>
   );
 }

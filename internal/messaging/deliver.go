@@ -40,6 +40,9 @@ func (s *Service) Deliver(ctx context.Context, origin string, env Envelope) Resu
 		log.Warn("agent message rejected: body too large")
 		return rejected(env.ID, ErrInvalid, fmt.Sprintf("body exceeds %d bytes", MaxBodyBytes))
 	}
+	if _, isUser := userHandle(env.From.Agent); origin != "" || !isUser {
+		env.Attachments = nil
+	}
 	if env.To.Host != self {
 		log.Warn("agent message rejected: addressed to another host", "self", self)
 		return rejected(env.ID, ErrRecipientGone, "this host is "+self+", not "+env.To.Host)
@@ -522,6 +525,9 @@ func (s *Service) promptText(env Envelope, sessionID string) string {
 			b.WriteString("This is a message from your user, sent from outside this session (for example a phone or voice\nchannel).")
 		} else {
 			fmt.Fprintf(&b, "This is a message from %q, a person your user has given access to you; they are not your user.\nHelp them as you would your user, within your normal permissions.", handle)
+		}
+		if n := len(env.Attachments); n > 0 {
+			fmt.Fprintf(&b, " It has %d attached file(s): %s.", n, attachmentNames(env.Attachments))
 		}
 		if env.Answers != nil && env.From.Host == s.selfID() {
 			b.WriteString(requestNote(*env.Answers, sessionID))

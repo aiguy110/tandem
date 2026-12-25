@@ -51,6 +51,7 @@ import (
 	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/paddler"
 	"github.com/aiguy110/tandem/internal/paddlermcp"
+	"github.com/aiguy110/tandem/internal/promptfiles"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/secretbroker"
@@ -590,7 +591,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		default:
 		}
 	}
+	promptFiles := promptfiles.New(promptfiles.Options{PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	messagingService, err := messaging.New(messaging.Options{
+		FilesDir: filepath.Join(cfg.Home, "message-files"), Files: promptFiles,
 		Store: db, Sessions: agents, Federation: federationService, LocalName: federationName, Token: token, Notifications: notificationCenter,
 		ScriptRun: automationService.ActiveRun, AcceptPeople: cfg.FederationAcceptPeople,
 		OnSummaryChange: func() {
@@ -733,9 +736,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 			return h.ResolveQuickSendSpawns(spawnCtx, sess, blocks)
 		},
-		PutAsset:           assetStore.Put,
-		SaveUpload:         agents.Save,
-		HasUploadDirectory: agents.HasConfiguredDirectory,
+		Files: promptFiles,
 		InboxWake: func() {
 			schedulePaddlerBroadcast()
 			paddlerInbox.Wake()
@@ -788,7 +789,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	telegramManager := telegram.New(telegram.Options{
 		Store: db, Messaging: messagingService, PaddlerOfSession: paddlerService.PaddlerOfSession,
 		Card: attentionFeed.Get, OpenCards: func() []attention.Item { return attentionFeed.List("open", 0, nil) },
-		Submit: attentionService.SubmitCurrent, Replied: attentionService.Replied, Raise: attentionSources.raise, Token: token,
+		Submit: attentionService.SubmitCurrent, Replied: attentionService.Replied, Raise: attentionSources.raise, SaveUpload: agents.Save, Token: token,
 	})
 	defer attentionFeed.Subscribe(telegramManager.AttentionChanged)()
 	telegramCtx, stopTelegram := context.WithCancel(ctx)

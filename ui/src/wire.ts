@@ -82,6 +82,9 @@ export interface AgentEnvelope {
   system?: { event: string };
   // A reply that is an interim update: the ask stays open.
   progress?: boolean;
+  // Files a person sent with the message. assetId is set for an image the
+  // session got as a prompt image.
+  attachments?: { name: string; mimeType?: string; size: number; assetId?: string }[];
 }
 export type AgentLinkDelivery = 'steer' | 'queue';
 // A directed grant from -> to, stored on the recipient's host. `to` is the

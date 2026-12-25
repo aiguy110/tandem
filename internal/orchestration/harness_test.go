@@ -13,6 +13,7 @@ import (
 	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/promptfiles"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/workspace"
@@ -161,15 +162,15 @@ func (h *harness) newService() *Service {
 	return New(Options{Store: h.db, Sessions: h.sessions, Paddlers: &fakePaddlers{db: h.db, sessions: h.sessions},
 		Notifications: h.center, Token: "tok", Now: h.clock.Now, InboxWake: func() { h.wakes++ },
 		QuickSendDir: h.stagingDir,
-		PutAsset: func(_ string, data []byte, mime string) (assets.Stored, error) {
+		Files: promptfiles.New(promptfiles.Options{PutAsset: func(_ string, data []byte, mime string) (assets.Stored, error) {
 			return assets.Stored{AssetID: fmt.Sprintf("asset-%d", len(data)), MIMEType: mime, Size: int64(len(data))}, nil
 		},
-		SaveUpload: func(sessionID, name string, data []byte) (string, error) {
-			path := sessionID + "/" + name
-			h.uploads[path] = data
-			return path, nil
-		},
-		HasUploadDirectory: func(string) (bool, error) { return false, nil }})
+			SaveUpload: func(sessionID, name string, data []byte) (string, error) {
+				path := sessionID + "/" + name
+				h.uploads[path] = data
+				return path, nil
+			},
+			HasUploadDirectory: func(string) (bool, error) { return false, nil }})})
 }
 
 func (h *harness) paddler(slug, status string) {
