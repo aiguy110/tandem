@@ -756,22 +756,16 @@ func (s *Service) snapshot(h home) (Manifest, string, error) {
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "## Tandem paddler: %s (%s)\n\n### Charter\n\n%s\n\n### MEMORY.md\n\n%s", m.Name, h.slug, m.Charter, f.MemoryMd)
-	notesDir := filepath.Join(h.dir, "notes")
-	if info, err := os.Lstat(notesDir); err == nil && info.IsDir() {
-		text.WriteString("\n\n### Notes\n")
-		err := filepath.WalkDir(notesDir, func(path string, entry os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.Type().IsRegular() {
-				fmt.Fprintf(&text, "\n- %s", h.rel(path))
-			}
-			return nil
-		})
-		if err != nil {
-			return m, "", err
+	notes, err := h.notes()
+	if err != nil {
+		return m, "", err
+	}
+	if len(notes) != 0 {
+		text.WriteString("\n\n### Notes\n\nRead these with the tandem-paddlers tool note_read when the work needs them.\n")
+		for _, note := range notes {
+			fmt.Fprintf(&text, "\n- %s", note)
 		}
 	}
-	text.WriteString("\n\nThis is the paddler context snapshot for this session. Keep durable learning in your paddler's home memory with the tandem-paddlers tools memory_add, memory_patch, and memory_remove; give a reason for each change. Do not edit a copy of MEMORY.md in your worktree.")
+	text.WriteString("\n\nThis is the paddler context snapshot for this session. Keep durable learning in your paddler's home memory with the tandem-paddlers tools memory_add, memory_patch, and memory_remove, and put longer detail in notes with note_write, pointed to from MEMORY.md; give a reason for each change. Do not edit a copy of MEMORY.md or notes in your worktree.")
 	return m, text.String(), nil
 }

@@ -18,6 +18,11 @@ import (
 
 const paddlerFile = "paddler.md"
 const memoryFile = "MEMORY.md"
+const notesDir = "notes"
+
+// noteSegment is one component of a notes/-relative path. A leading dot is
+// rejected, which also excludes "." and "..".
+var noteSegment = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$`)
 
 var errStaleProposalBase = errors.New("paddler.md changed since this revision was proposed; submit a new proposal against the current file")
 
@@ -127,6 +132,113 @@ func (h home) memory() (string, error) {
 		return "", err
 	}
 	return string(memory), nil
+}
+
+// notePath resolves a notes/-relative name (a leading "notes/" is accepted)
+// to its file in the home. Existing components must be real directories and
+// the note itself a regular file, so a write cannot follow a symlink.
+func (h home) notePath(name string) (string, string, error) {
+	name = strings.TrimPrefix(name, notesDir+"/")
+	parts := strings.Split(name, "/")
+	if len(parts) > 4 {
+		return "", "", errors.New("note paths may be at most 4 components deep")
+	}
+	for _, part := range parts {
+		if !noteSegment.MatchString(part) {
+			return "", "", fmt.Errorf("invalid note path %q: use letters, digits, '.', '_' and '-' per component, no leading dot", name)
+		}
+	}
+	if err := h.checkPath(); err != nil {
+		return "", "", err
+	}
+	path := filepath.Join(h.dir, notesDir)
+	for i, part := range append([]string{""}, parts...) {
+		path = filepath.Join(path, part)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return "", "", err
+		}
+		if last := i == len(parts); last && !info.Mode().IsRegular() {
+			return "", "", fmt.Errorf("note %s is not a regular file", name)
+		} else if !last && !info.IsDir() {
+			return "", "", fmt.Errorf("note path component %s is not a directory", path)
+		}
+	}
+	return name, filepath.Join(h.dir, notesDir, filepath.Join(parts...)), nil
+}
+
+// notes lists the regular files under notes/, relative to it.
+func (h home) notes() ([]string, error) {
+	root := filepath.Join(h.dir, notesDir)
+	out := []string{}
+	if info, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	} else if err != nil {
+		return nil, err
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("paddler notes path %s is not a directory", root)
+	}
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type().IsRegular() {
+			rel, _ := filepath.Rel(root, path)
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	return out, err
+}
+
+// writeNote creates, replaces or (content nil) deletes one note and commits
+// only that path. A failed commit restores the previous file.
+func (h home) writeNote(ctx context.Context, action, actor, reason, path string, content *string) (changed bool, err error) {
+	old, readErr := os.ReadFile(path)
+	existed := readErr == nil
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return false, readErr
+	}
+	if content == nil && !existed {
+		return false, errors.New("note does not exist")
+	}
+	if content != nil && existed && string(old) == *content {
+		return false, nil
+	}
+	rel := h.rel(path)
+	defer func() {
+		if err == nil {
+			return
+		}
+		if existed {
+			err = errors.Join(err, os.WriteFile(path, old, 0o644))
+		} else if e := os.Remove(path); e != nil && !errors.Is(e, os.ErrNotExist) {
+			err = errors.Join(err, e)
+		}
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, e := git(rollback, h.repo, "reset", "-q", "--", rel)
+		err = errors.Join(err, e)
+	}()
+	if content == nil {
+		if err := os.Remove(path); err != nil {
+			return false, err
+		}
+	} else {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return false, err
+		}
+		if err := os.WriteFile(path, []byte(*content), 0o644); err != nil {
+			return false, err
+		}
+	}
+	if _, err := git(ctx, h.repo, "add", "-f", "-A", "--", rel); err != nil {
+		return false, err
+	}
+	return true, h.commit(ctx, action, actor, reason, rel)
 }
 
 func commitMessage(slug, action, actor, reason string) string {

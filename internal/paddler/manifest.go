@@ -17,6 +17,7 @@ import (
 
 const (
 	MemoryLimit = paddlermcp.MemoryLimit
+	NoteLimit   = paddlermcp.NoteLimit
 	persistent  = "persistent"
 	daily       = "daily"
 	perWake     = "per-wake"
@@ -123,5 +124,5 @@ func checkMemory(current, next string) error {
 	if len(next) <= MemoryLimit {
 		return nil
 	}
-	return fmt.Errorf("MEMORY.md would be %d bytes (limit %d). Consolidate with memory_patch or memory_remove first. Current MEMORY.md:\n\n%s", len(next), MemoryLimit, current)
+	return fmt.Errorf("MEMORY.md would be %d bytes (limit %d). Make room without losing context: move detail that is still useful into a note with note_write (e.g. notes/<topic>.md) and replace it in MEMORY.md with a one-line pointer via memory_patch; use memory_remove only for entries that no longer matter. Then retry. Current MEMORY.md:\n\n%s", len(next), MemoryLimit, current)
 }

@@ -29,6 +29,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Old       string  `json:"old"`
 		New       *string `json:"new"`
 		Reason    string  `json:"reason"`
+		Path      string  `json:"path"`
+		Content   string  `json:"content"`
 	}
 	w.Header().Set("Content-Type", "application/json")
 	respond := json.NewEncoder(w)
@@ -50,6 +52,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			result, err = s.memory(r.Context(), req.SessionID, op, req.Old, *req.New, req.Reason)
 		}
+	case paddlermcp.ToolNoteRead:
+		result, err = s.noteRead(r.Context(), req.SessionID, req.Path)
+	case paddlermcp.ToolNoteWrite:
+		result, err = s.noteWrite(r.Context(), req.SessionID, req.Path, req.Content, req.Reason)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_ = respond.Encode(map[string]string{"error": "unknown paddlers operation"})

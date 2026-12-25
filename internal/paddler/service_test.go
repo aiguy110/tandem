@@ -328,7 +328,7 @@ func TestPaddlerMemoryCommitsOnlyItsOwnFilesAndReverts(t *testing.T) {
 	if strings.Contains(agent.Spec.Paddler.Context, "revised fact") {
 		t.Fatal("live session's snapshot changed")
 	}
-	if _, err := svc.memory(t.Context(), agent.ID, "memory_add", strings.Repeat("z", MemoryLimit), "", "oversize"); err == nil || !strings.Contains(err.Error(), before.MemoryMd) || !strings.Contains(err.Error(), "memory_patch or memory_remove") {
+	if _, err := svc.memory(t.Context(), agent.ID, "memory_add", strings.Repeat("z", MemoryLimit), "", "oversize"); err == nil || !strings.Contains(err.Error(), before.MemoryMd) || !strings.Contains(err.Error(), "note_write") {
 		t.Fatalf("cap error = %v", err)
 	}
 	if subj := runGit(t, repo, "log", "-1", "--format=%s%n%b"); !strings.Contains(subj, "Session: "+agent.ID+"\nReason: durable reason") {
@@ -360,6 +360,63 @@ func TestPaddlerMemoryCommitsOnlyItsOwnFilesAndReverts(t *testing.T) {
 	files, err = svc.Files(t.Context(), "release")
 	if err != nil || files.MemoryMd != "" {
 		t.Fatalf("reset = %q, %v", files.MemoryMd, err)
+	}
+}
+
+func TestPaddlerNotesCommitListAndRejectEscapes(t *testing.T) {
+	svc, _ := testService(t)
+	repo := svc.opts.HomeBaseDir
+	createRelease(t, svc, persistent, "see notes/design.md\n")
+	agent, err := svc.SessionFor(t.Context(), "release", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.noteWrite(t.Context(), agent.ID, "design.md", "long design\n", ""); err == nil {
+		t.Fatal("note write without a reason succeeded")
+	}
+	for _, name := range []string{"design.md", "notes/sub/plan.md"} {
+		if _, err := svc.noteWrite(t.Context(), agent.ID, name, "body of "+name+"\n", "keep detail"); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	if subj := runGit(t, repo, "log", "-1", "--format=%s%n%b", "--name-only"); !strings.Contains(subj, "paddler(release): note_write") || !strings.Contains(subj, "paddlers/release/notes/sub/plan.md") {
+		t.Fatalf("commit = %q", subj)
+	}
+	list, err := svc.noteRead(t.Context(), agent.ID, "")
+	if got := list.(NoteList).Notes; err != nil || len(got) != 2 || got[0] != "design.md" || got[1] != "sub/plan.md" {
+		t.Fatalf("list = %v, %v", list, err)
+	}
+	read, err := svc.noteRead(t.Context(), agent.ID, "notes/design.md")
+	if err != nil || *read.(NoteResult).Content != "body of design.md\n" {
+		t.Fatalf("read = %+v, %v", read, err)
+	}
+	if _, ctx, err := svc.snapshot(makeHome(repo, "release", true)); err != nil || !strings.Contains(ctx, "\n- design.md") || !strings.Contains(ctx, "\n- sub/plan.md") || strings.Contains(ctx, "body of") {
+		t.Fatalf("snapshot notes = %s, %v", ctx, err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret")
+	write(t, outside, "outside\n")
+	if err := os.Symlink(outside, filepath.Join(repo, "paddlers", "release", "notes", "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"../MEMORY.md", "/etc/passwd", ".hidden", "a//b", "", "link.md", "a/b/c/d/e.md"} {
+		if _, err := svc.noteWrite(t.Context(), agent.ID, name, "x", "escape"); err == nil {
+			t.Fatalf("write %q succeeded", name)
+		}
+	}
+	if data, _ := os.ReadFile(outside); string(data) != "outside\n" {
+		t.Fatalf("symlink target changed: %q", data)
+	}
+	if _, err := svc.noteWrite(t.Context(), agent.ID, "design.md", "", "obsolete"); err != nil {
+		t.Fatal(err)
+	}
+	if subj := runGit(t, repo, "log", "-1", "--format=%s"); subj != "paddler(release): note_delete" {
+		t.Fatalf("delete commit = %q", subj)
+	}
+	if status := runGit(t, repo, "status", "--porcelain", "--", "paddlers/release/notes/design.md"); status != "" {
+		t.Fatalf("delete left changes: %q", status)
+	}
+	if _, err := svc.noteWrite(t.Context(), agent.ID, "design.md", "", "again"); err == nil {
+		t.Fatal("deleting a missing note succeeded")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -136,22 +137,27 @@ type MemoryResult struct {
 	Limit int  `json:"limit"`
 }
 
-func (s *Service) memory(ctx context.Context, sessionID, op, text, replacement, reason string) (MemoryResult, error) {
+// sessionHome returns the home of the paddler a live session belongs to.
+func (s *Service) sessionHome(ctx context.Context, sessionID string) (home, error) {
 	if s.opts.Sessions.Get(sessionID) == nil {
-		return MemoryResult{}, errors.New("not a paddler session")
+		return home{}, errors.New("not a paddler session")
 	}
 	ident := s.opts.Sessions.SessionPaddler(sessionID)
 	if ident == nil {
-		return MemoryResult{}, errors.New("not a paddler session")
-	}
-	if strings.TrimSpace(reason) == "" {
-		return MemoryResult{}, errors.New("a memory change requires a reason")
+		return home{}, errors.New("not a paddler session")
 	}
 	row, err := s.lookup(ident.Slug)
 	if err != nil {
-		return MemoryResult{}, err
+		return home{}, err
 	}
-	h, err := s.existingHome(ctx, row.Home)
+	return s.existingHome(ctx, row.Home)
+}
+
+func (s *Service) memory(ctx context.Context, sessionID, op, text, replacement, reason string) (MemoryResult, error) {
+	if strings.TrimSpace(reason) == "" {
+		return MemoryResult{}, errors.New("a memory change requires a reason")
+	}
+	h, err := s.sessionHome(ctx, sessionID)
 	if err != nil {
 		return MemoryResult{}, err
 	}
@@ -174,7 +180,81 @@ func (s *Service) memory(ctx context.Context, sessionID, op, text, replacement, 
 	if err := h.write(ctx, op, sessionID, reason, nil, &next, nil); err != nil {
 		return MemoryResult{}, err
 	}
-	return MemoryResult{OK: true, Bytes: len(next), Limit: MemoryLimit}, s.audit(ident.Slug, sessionID, op, reason)
+	return MemoryResult{OK: true, Bytes: len(next), Limit: MemoryLimit}, s.audit(h.slug, sessionID, op, reason)
+}
+
+// NoteResult answers note_write, and note_read of one note (Content set).
+type NoteResult struct {
+	OK      bool    `json:"ok,omitempty"`
+	Path    string  `json:"path"`
+	Content *string `json:"content,omitempty"`
+	Bytes   int     `json:"bytes"`
+	Deleted bool    `json:"deleted,omitempty"`
+}
+
+// NoteList answers note_read without a path.
+type NoteList struct {
+	Notes []string `json:"notes"`
+}
+
+func (s *Service) noteRead(ctx context.Context, sessionID, name string) (any, error) {
+	h, err := s.sessionHome(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer h.lock()()
+	if name == "" {
+		notes, err := h.notes()
+		return NoteList{Notes: notes}, err
+	}
+	name, path, err := h.notePath(name)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("note %s does not exist", name)
+	} else if err != nil {
+		return nil, err
+	}
+	text := string(data)
+	return NoteResult{Path: notesDir + "/" + name, Content: &text, Bytes: len(data)}, nil
+}
+
+// noteWrite replaces a note's whole content; empty content deletes it.
+func (s *Service) noteWrite(ctx context.Context, sessionID, name, content, reason string) (NoteResult, error) {
+	if strings.TrimSpace(reason) == "" {
+		return NoteResult{}, errors.New("a note change requires a reason")
+	}
+	if len(content) > NoteLimit {
+		return NoteResult{}, fmt.Errorf("note is %d bytes (limit %d); split it into several notes", len(content), NoteLimit)
+	}
+	h, err := s.sessionHome(ctx, sessionID)
+	if err != nil {
+		return NoteResult{}, err
+	}
+	defer h.lock()()
+	name, path, err := h.notePath(name)
+	if err != nil {
+		return NoteResult{}, err
+	}
+	var text *string
+	action := "note_write"
+	if content != "" {
+		text = &content
+	} else {
+		action = "note_delete"
+	}
+	changed, err := h.writeNote(ctx, action, sessionID, reason, path, text)
+	if err != nil {
+		return NoteResult{}, fmt.Errorf("note %s: %w", name, err)
+	}
+	result := NoteResult{OK: true, Path: notesDir + "/" + name, Bytes: len(content), Deleted: text == nil}
+	if !changed {
+		return result, nil
+	}
+	s.changed()
+	return result, s.audit(h.slug, sessionID, action, name+": "+reason)
 }
 
 func editMemory(current, op, text, replacement string) (string, error) {
