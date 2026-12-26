@@ -304,6 +304,7 @@ var commandLevels = map[string]Level{
 	// Like reorder_session: only the order the rail lists paddlers in.
 	"paddler_reorder":          LevelOperate,
 	"paddler_update":           LevelAdmin,
+	"paddler_settings":         LevelAdmin,
 	"paddler_revert":           LevelAdmin,
 	"paddler_promote":          LevelAdmin,
 	"paddler_proposal_resolve": LevelAdmin,

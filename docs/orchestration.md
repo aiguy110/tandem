@@ -252,12 +252,15 @@ propose; only humans approve.
 The **Paddlers panel** is a section under each host's header in the sessions rail (under
 the rail head when the rail does not group by host). Each row is one line: a status dot,
 the name, and the inbox depth, with the actions below in a ⋯ menu. Clicking a row opens
-the paddler's details: facts, sessions and threads, recent inbox items with one-line
-summaries, messaging links, and the non-destructive actions. Actions:
+the paddler's details, in tabs: overview (facts, sessions, threads), settings (default
+repo, harness and settings, browser, charter and memory), inbox, automation, access (files
+and messaging links) and people (who may message it, dashboard access, Telegram). Actions:
 
 - **Pause / resume.** While paused, wakes are suppressed, the inbox keeps collecting, and
   timers hold.
-- **New session.** Rotates now, with a flush.
+- **New session….** Opens the spawn modal on the paddler's default repo with its default
+  harness and settings, all editable for this session. Launching rotates the primary, with a
+  flush.
 - **Edit charter.** Opens the file. The change takes effect at the next session.
 - **Memory history.** Shows the git log of the home directory, with revert.
 - **Reset memory.** Clears memory in a commit, so it can be undone.

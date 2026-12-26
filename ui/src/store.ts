@@ -63,6 +63,7 @@ import type {
   DashboardSpawnPhase,
   PaddlerCreateInput,
   PaddlerProposal,
+  PaddlerSettings,
   PaddlerView,
   IntentView,
   ScheduleView,
@@ -245,6 +246,8 @@ export interface PendingSpawn {
   name?: string;
   hostId?: string;
   hostName?: string;
+  // Slug of the paddler this starts a session of.
+  paddler?: string;
   label: string;
   phase: string;
   // Wall-clock ms when the spawn was requested, for an elapsed-time readout.
@@ -603,6 +606,8 @@ export interface StoreState {
   toggleApprovalsRail: () => void;
   setModal: (m: ModalKind) => void;
   openSpawnAtHost: (hostId: string) => void;
+  // The spawn modal for a session of a paddler, filled in with its defaults.
+  openSpawnForPaddler: (hostId: string, slug: string) => void;
   openFleetAtHost: (hostId: string) => void;
   openHostMetrics: (hostId: string) => void;
   // Opens the ACP adapter manager scoped to a host (omitted/local = this host).
@@ -739,6 +744,7 @@ export interface StoreState {
   reorderPaddler: (slug: string, targetSlug: string, after: boolean, hostId: string) => Promise<AckResult>;
   getPaddlerFiles: (slug: string, hostId?: string) => Promise<{ paddlerMd: string; memoryMd: string }>;
   updatePaddlerFiles: (slug: string, files: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
+  updatePaddlerSettings: (slug: string, settings: PaddlerSettings, hostId?: string) => Promise<AckResult>;
   getPaddlerHistory: (slug: string, hostId?: string) => Promise<PaddlerCommit[]>;
   getPaddlerDetails: (slug: string, hostId?: string) => Promise<PaddlerDetails>;
   requestTelegramAdmin: (slug: string, action: TelegramAdminAction, hostId?: string, signal?: AbortSignal) => Promise<TelegramAdminResult>;
@@ -2701,7 +2707,11 @@ export const useStore = create<StoreState>((set, get, api) => {
     },
     openSpawnAtHost: (hostId) => {
       get().refreshHosts();
-      set({ modal: 'spawn', spawnHandoffFrom: null, spawnHostId: hostId, fleetFocusHostId: null });
+      set({ modal: 'spawn', spawnHandoffFrom: null, spawnHostId: hostId, fleetFocusHostId: null, paddlerTarget: null });
+    },
+    openSpawnForPaddler: (hostId, slug) => {
+      get().refreshHosts();
+      set({ modal: 'spawn', spawnHandoffFrom: null, spawnHostId: hostId, fleetFocusHostId: null, paddlerTarget: { hostId, slug } });
     },
     openFleetAtHost: (hostId) => {
       get().refreshHosts();
@@ -2974,7 +2984,8 @@ export const useStore = create<StoreState>((set, get, api) => {
             name: spec.name,
             hostId: remote ? remote.id : undefined,
             hostName: remote ? remote.name ?? remote.id : undefined,
-            label: [spec.agent, where.split('/').filter(Boolean).pop()].filter(Boolean).join(' · '),
+            paddler: spec.paddler?.slug,
+            label: [spec.paddler?.slug, spec.agent, where.split('/').filter(Boolean).pop()].filter(Boolean).join(' · '),
             // Until the daemon's first progress report arrives, say what the
             // client is actually waiting on rather than implying work has begun.
             phase: get().conn !== 'connected'
@@ -3401,6 +3412,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       client.send(isLocalHost(hostId) ? { t: 'paddler_files', slug, corrId } : { t: 'paddler_files', slug, hostId, corrId });
     }),
     updatePaddlerFiles: (slug, files, hostId) => sendPaddlerCommand({ t: 'paddler_update', slug, ...files }, hostId),
+    updatePaddlerSettings: (slug, settings, hostId) => sendPaddlerCommand({ t: 'paddler_settings', slug, settings }, hostId),
     getPaddlerHistory: (slug, hostId) => new Promise((resolve, reject) => {
       const corrId = nextCorr();
       pendingPaddlerHistory.set(corrId, { resolve, reject });

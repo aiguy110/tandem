@@ -272,6 +272,12 @@ descriptor (repo, branch, integration target) instead of degrading to an anonymo
 existing dir. The UI warns and names the other occupants; see spawn-and-workspaces.md's
 "Sharing a worktree".
 
+`spawn_agent` with `spec.paddler: {slug}` starts a session of that standing paddler with the
+spec's workspace, harness, settings and name. The daemon adds the charter and memory; any
+other `paddler` field is ignored. The session becomes the paddler's primary: the previous
+one finishes its turn, saves its memory and closes first, so the ack can take minutes.
+It needs `adapter:'acp'`.
+
 `spawn_agent`'s `spec.handoffFrom` is an agent id whose transcript is rendered into the new
 agent's first user message (`internal/handoff`), at the detail `spec.handoffMode` selects
 (`full`, the default, or `brief`). The rendering is mechanical — no model is invoked — and
@@ -355,6 +361,7 @@ Mutations acknowledge with `{t:'ack', corrId, ok:true}`; errors return
 | `people_admin` | `action`: `list`, `add`, `grant`, `revoke` or `remove`; `slug` (the paddler to grant or revoke), `person` (handle), `name?` (`add`) | `{t:'people_admin', people:[{handle, name?, paddlers, createdAt}]}`: everyone on the host after the action. `add` refuses an existing handle, `grant` an unknown one. Requires admin access on a federated host, `list` included |
 | `paddler_files` | `slug` | `{t:'paddler_files', slug, paddlerMd, memoryMd}` |
 | `paddler_update` | `slug`, `paddlerMd?`, `memoryMd?` | Ack |
+| `paddler_settings` | `slug`, `settings`: `{defaultRepo?, browser?, launch?:{agent?, harness?, profile:{id?, model?, effort?, permission?, snapshot?}}}` | Ack. Changes the session defaults in `paddler.md`'s frontmatter and keeps the rest of the file. Omitted fields stay as they are and `""` removes one. `launch` is stored as the matching launch profile, created if there is none, and removes `permissionMode`; a `launch` without `agent` and `harness` goes back to the repository's most recent profile. `defaultRepo` must be a Git repository. Requires admin access on a federated host |
 | `paddler_history` | `slug` | `{t:'paddler_history', slug, commits:[{sha, subject, at}]}` (newest first, max 100) |
 | `paddler_details` | `slug` | `{t:'paddler_details', slug, inbox:[{id, kind, state, claimed?, attempts?, lane, summary, createdAt, retryAt?, finishedAt?, acknowledged?}], threads:[{thread, sessionId, live?, createdAt, lastActiveAt}], fileGrants:[{path, createdAt}]}`: the 50 newest inbox items (`state` is `pending`, `done`, `failed`, or `discarded`; finished items are pruned after 7 days; `acknowledged` marks a dismissed or superseded failure) and the 50 most recently active threads. Unknown or archived slug: error ack |
 | `paddler_file_grant_revoke` | `slug`, `path` | Ack. Removes the paddler's standing grant for files below `path` outside its sessions' workspaces; the next access asks again. Unknown grant: error ack. Requires operate access on a federated host |

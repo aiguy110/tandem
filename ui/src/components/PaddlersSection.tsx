@@ -161,6 +161,7 @@ function PaddlerRow({ hostId, paddler, color, dragging, dropSide: side, onDragSt
   const act = useStore((s) => s.actOnPaddler);
   const openPaddlerModal = useStore((s) => s.openPaddlerModal);
   const openOrchestration = useStore((s) => s.openOrchestration);
+  const openSpawnForPaddler = useStore((s) => s.openSpawnForPaddler);
   const quickSend = useStore((s) => s.quickSend);
   const showToast = useStore((s) => s.showToast);
   // Pulses like a working session while any of its sessions is working.
@@ -332,7 +333,7 @@ function PaddlerRow({ hostId, paddler, color, dragging, dropSide: side, onDragSt
       {paddler.status === 'paused'
         ? <button type="button" role="menuitem" onClick={() => void run('resume')}>Resume</button>
         : <button type="button" role="menuitem" onClick={() => void run('pause')}>Pause</button>}
-      <button type="button" role="menuitem" onClick={() => void run('new_session')}>New session</button>
+      <button type="button" role="menuitem" onClick={() => { setMenu(null); openSpawnForPaddler(hostId, paddler.slug); }}>New session…</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-rename')}>Rename…</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-files', 'paddler')}>Edit charter</button>
       <button type="button" role="menuitem" onClick={() => openModal('paddler-files', 'memory')}>Edit memory</button>

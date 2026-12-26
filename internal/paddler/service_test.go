@@ -155,6 +155,13 @@ func (f *fakeSessions) SpawnPaddler(ctx context.Context, req registry.PaddlerSpa
 	return f.open(id, agentadapter.Spec{Agent: "claude", Name: req.Name, Paddler: &req.Paddler}, f.adapter())
 }
 
+func (f *fakeSessions) EnsureProfile(agent, _ string, settings agentadapter.ProfileSpec) (string, error) {
+	if agent == "gone" {
+		return "", errors.New("unknown agent: gone")
+	}
+	return "prof-" + agent + "-" + settings.Model, nil
+}
+
 func (f *fakeSessions) open(id string, spec agentadapter.Spec, a *testAdapter) (*session.Session, error) {
 	raw, err := json.Marshal(spec)
 	if err != nil {

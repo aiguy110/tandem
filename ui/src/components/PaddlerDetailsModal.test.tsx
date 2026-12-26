@@ -20,6 +20,8 @@ const paddler: PaddlerView = {
   ],
 };
 
+const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }));
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -47,9 +49,11 @@ it('opens a remote paddler\'s details from its rail row and focuses its sessions
   expect(dialog.getByText('Ships releases')).toBeTruthy();
   expect(dialog.getByText('512 B of 12 KB')).toBeTruthy();
   expect(dialog.getByText('primary')).toBeTruthy();
+  openTab('Access');
   expect(dialog.getByText('Can receive from @Triage (Builder) · paused')).toBeTruthy();
   expect(dialog.getByText('Can message @Shipping (Builder)')).toBeTruthy();
   // Collections and schedules are local-only surfaces.
+  openTab('Settings');
   expect(dialog.queryByRole('button', { name: 'Collections' })).toBeNull();
 
   act(() => __testApplyServerMsg({
@@ -57,7 +61,9 @@ it('opens a remote paddler\'s details from its rail row and focuses its sessions
     inbox: [{ id: 'qs-1', kind: 'quick_send', state: 'pending', lane: 'default', summary: 'quick send: ship it', createdAt: '2026-12-02T00:00:00Z' }],
     threads: [{ thread: 'thread-7', sessionId: 'gone', createdAt: '2026-12-02T00:00:00Z', lastActiveAt: '2026-12-02T00:00:00Z' }],
   }));
+  openTab('Inbox');
   expect(await dialog.findByText('quick send: ship it')).toBeTruthy();
+  openTab('Overview');
   expect(dialog.getByText('thread-7')).toBeTruthy();
   expect(dialog.getByText('closed')).toBeTruthy();
 
@@ -75,12 +81,14 @@ it('opens a remote paddler\'s details from its rail row and focuses its sessions
     manifestHash: '', enabled: true, createdAt: 0, updatedAt: 0, health: { state: 'ok' },
   });
   act(() => __testApplyServerMsg({ t: 'automation', corrId: listing.corrId, jobs: [job('release-watch', 'paddler:release-captain'), job('other-watch', 'paddler:triage')], runs: [] }));
+  openTab('Automation');
   const scripts = within(dialog.getByRole('region', { name: 'Scheduled scripts' }));
   expect(await scripts.findByText('release-watch')).toBeTruthy();
   expect(scripts.queryByText('other-watch')).toBeNull();
   fireEvent.click(scripts.getByRole('button', { name: 'Pause' }));
   expect(sent.mock.lastCall?.[0]).toEqual({ t: 'set_automation_enabled', id: 'release-watch', enabled: false, hostId: owner, corrId: expect.any(String) });
 
+  openTab('Overview');
   fireEvent.click(dialog.getByRole('button', { name: 'Release work' }));
   expect(focus).toHaveBeenCalledWith(primaryId);
   expect(useStore.getState().modal).toBe('none');
@@ -119,9 +127,11 @@ it('previews five items per section and expands only the selected section', asyn
   expect(section('Sessions').getAllByRole('listitem')).toHaveLength(5);
   expect(section('Sessions').queryByRole('button', { name: /Show/ })).toBeNull();
 
-  for (const name of ['Threads', 'Inbox', 'Links']) {
+  for (const [tab, name] of [['Overview', 'Threads'], ['Inbox', 'Inbox'], ['Access', 'Links']]) {
+    openTab(tab);
     expect(section(name).getAllByRole('listitem')).toHaveLength(5);
   }
+  openTab('Automation');
   const scripts = section('Scheduled scripts');
   expect(scripts.getAllByRole('button', { name: 'Run now' })).toHaveLength(5);
   expect(scripts.getByText('script-5')).toBeTruthy();
@@ -130,11 +140,15 @@ it('previews five items per section and expands only the selected section', asyn
   expect(scripts.getAllByRole('button', { name: 'Run now' })).toHaveLength(7);
   expect(scripts.getByText('script-7')).toBeTruthy();
 
+  openTab('Overview');
   const threads = section('Threads');
   fireEvent.click(threads.getByRole('button', { name: 'Show 2 more' }));
   expect(threads.getByText('thread-7')).toBeTruthy();
+  openTab('Inbox');
   expect(section('Inbox').queryByText('message-6')).toBeNull();
+  openTab('Access');
   expect(section('Links').getAllByRole('listitem')).toHaveLength(5);
+  openTab('Overview');
   fireEvent.click(threads.getByRole('button', { name: 'Show less' }));
   expect(threads.queryByText('thread-6')).toBeNull();
   expect(scripts.getByText('script-7')).toBeTruthy();
@@ -148,6 +162,7 @@ it('shows a details load error', async () => {
   const request = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'paddler_details') as Extract<ClientMsg, { t: 'paddler_details' }>;
   expect(request).toEqual({ t: 'paddler_details', slug: paddler.slug, corrId: expect.any(String) });
   act(() => __testApplyServerMsg({ t: 'ack', corrId: request.corrId, ok: false, error: 'unknown paddler' }));
+  openTab('Inbox');
   expect(await screen.findByText('unknown paddler')).toBeTruthy();
 });
 
@@ -158,6 +173,7 @@ it('connects a Telegram bot, adds a person and creates owner and granted-person 
   useStore.getState().openPaddlerModal('paddler-details', { hostId: owner, slug: paddler.slug });
   render(<PaddlerDetailsModal />);
 
+  openTab('People');
   const telegram = within(screen.getByRole('region', { name: 'Telegram' }));
   expect(telegram.getByRole('status').textContent).toContain('Loading');
   const status = sent.mock.calls.map(([msg]) => msg).find((msg) => msg.t === 'telegram_admin');
@@ -222,6 +238,7 @@ it('revokes, grants and removes people, and refreshes the Telegram links a chang
   __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });
   useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
   render(<PaddlerDetailsModal />);
+  openTab('People');
   const section = within(screen.getByRole('region', { name: 'People' }));
   const requests = <T extends 'people_admin' | 'telegram_admin'>(t: T) => sent.mock.calls.map(([msg]) => msg)
     .filter((msg): msg is Extract<ClientMsg, { t: T }> => msg.t === t);
@@ -258,6 +275,7 @@ it('sets who else may use the dashboard and with which collections', async () =>
   __testApplyServerMsg({ t: 'paddlers', paddlers: [{ ...paddler, dashboardArtifactId: 'art-1' }], available: [], proposals: [] });
   useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
   render(<PaddlerDetailsModal />);
+  openTab('People');
   const last = (t: ClientMsg['t']) => sent.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === t).at(-1) as { corrId: string };
   const person = (handle: string) => ({ handle, paddlers: [], createdAt: '2026-12-25T00:00:00Z' });
   const people = (...handles: string[]) => act(async () => __testApplyServerMsg({ t: 'people_admin', corrId: last('people_admin').corrId, people: handles.map(person) }));
@@ -290,6 +308,7 @@ it('invites the bot to a group, sets the group default and unlinks it', async ()
   __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });
   useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
   render(<PaddlerDetailsModal />);
+  openTab('People');
   const telegram = within(screen.getByRole('region', { name: 'Telegram' }));
   const last = () => sent.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === 'telegram_admin').at(-1)!;
   const bot = { paddler: paddler.slug, username: 'captain_bot', topics: true, links: [] };
@@ -391,6 +410,7 @@ it('closes local details for the old slug even if they were reopened before the 
   }
   render(<Modal />);
 
+  openTab('Settings');
   fireEvent.click(screen.getByRole('button', { name: 'Rename…' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'New slug' }), { target: { value: 'release-lead' } });
   fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
@@ -410,6 +430,8 @@ it('does not offer rename for an archived paddler', () => {
   useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
   render(<><PaddlersSection hostId={LOCAL_HOST_ID} /><PaddlerDetailsModal /></>);
   const dialog = within(screen.getByRole('dialog', { name: /Release Captain/ }));
+  openTab('Settings');
+  expect(dialog.getByRole('button', { name: 'Edit charter' })).toBeTruthy();
   expect(dialog.queryByRole('button', { name: 'Rename…' })).toBeNull();
   expect(screen.queryByRole('button', { name: `Actions for ${paddler.name}` })).toBeNull();
 });
@@ -429,6 +451,7 @@ it('dismisses one failed inbox item or clears every failure on the paddler\'s ho
     ],
   }));
   const dialog = within(screen.getByRole('dialog'));
+  openTab('Inbox');
   await dialog.findByText('schedule morning');
   expect(dialog.getByText('dismissed')).toBeTruthy();
   expect(dialog.getAllByRole('button', { name: 'Dismiss' })).toHaveLength(1);

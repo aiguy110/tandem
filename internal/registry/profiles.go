@@ -85,6 +85,16 @@ func (r *Registry) resolveProfileID(spec *agentadapter.Spec) (string, error) {
 	return created.ID, nil
 }
 
+// EnsureProfile returns the id of the launch profile with these settings,
+// creating it if there is none; settings.ID is reused while it still matches.
+func (r *Registry) EnsureProfile(agent, harness string, settings agentadapter.ProfileSpec) (string, error) {
+	spec, err := r.resolve(agentadapter.Spec{Adapter: "acp", Agent: agent, Harness: harness, Profile: &settings})
+	if err != nil {
+		return "", err
+	}
+	return r.resolveProfileID(&spec)
+}
+
 // profileAutoName builds the default concatenated name for a new profile, e.g.
 // "Claude · sonnet · high · acceptEdits · Fresh".
 func (r *Registry) profileAutoName(spec *agentadapter.Spec) string {

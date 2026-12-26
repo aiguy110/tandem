@@ -83,7 +83,7 @@ func (s *Service) SessionFor(ctx context.Context, slug, lane string) (*session.S
 		return nil, messaging.ErrPaddlerUnknown
 	}
 	if lane == "" {
-		return s.startPrimary(ctx, slug, "", false)
+		return s.startPrimary(ctx, slug, nil, false)
 	}
 	row, err := s.lookup(slug)
 	if err != nil {
@@ -105,7 +105,7 @@ func (s *Service) SessionFor(ctx context.Context, slug, lane string) (*session.S
 				return live, nil
 			}
 		}
-		return s.startPrimary(ctx, slug, "", false)
+		return s.startPrimary(ctx, slug, nil, false)
 	}
 	if row.Status == paused {
 		return nil, messaging.ErrPaddlerPaused
@@ -249,7 +249,7 @@ func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, 
 		snapshot += "\n\n" + seed
 	}
 	started := time.Now()
-	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h, ""), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Name: name, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
+	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Name: name, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
 	if err != nil {
 		return nil, err
 	}
@@ -322,16 +322,14 @@ func (s *Service) Workspace(ctx context.Context, slug string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.workspaceFor(m, h, ""), nil
+	return s.workspaceFor(m, h), nil
 }
 
-// workspaceFor picks the repository a new paddler session starts in: repo
-// when set, else the charter's default, else its first workspace, else the
-// repository holding the paddler's home.
-func (s *Service) workspaceFor(m Manifest, h home, repo string) string {
-	if repo == "" {
-		repo = m.DefaultRepo
-	}
+// workspaceFor picks the repository a new paddler session starts in: the
+// charter's default, else its first workspace, else the repository holding the
+// paddler's home. The UI's paddlerRepo mirrors it.
+func (s *Service) workspaceFor(m Manifest, h home) string {
+	repo := m.DefaultRepo
 	if repo == "" && len(m.Workspaces) > 0 {
 		repo = m.Workspaces[0]
 	}

@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { LOCAL_HOST_ID, useStore } from '../store';
 import { fuzzyFilter, fuzzyFilterFields } from '../fuzzy';
-import type { BrowserSnapshot, FederationHost, GitRefInfo, Profile, RepoInfo, SpawnOptions, SpawnSpec, ToolStatus, WireEvent } from '../wire';
+import type { BrowserSnapshot, FederationHost, GitRefInfo, Profile, RepoInfo, SpawnSpec, ToolStatus, WireEvent } from '../wire';
+import { paddlerRepo, railSession } from '../paddlers';
 import { usePresence, useValuePresence } from '../transitions';
-import { ModelPicker, cycleSelectOnArrow } from './ModelPicker';
+import { EMPTY_HARNESS_DEFAULTS, findProfile, harnessChoices, harnessForProfile, HarnessSettingsFields, offeredSettings, useSpawnOptions } from './launchSettings';
+import type { HarnessDefaults } from './launchSettings';
 
 const RECENT_DIRS_KEY = 'tandem.recentDirs';
 const RECENT_DIRS_MAX = 3;
@@ -12,11 +14,6 @@ const RECENT_DIRS_MAX = 3;
 const PROFILES_PER_REPO = 4;
 const SPAWN_AGENT_KEY = 'tandem.spawnAgent.v1';
 const BRANCH_CONTEXT_KEY = 'tandem.branchContext.v1';
-const FALLBACK_HARNESSES = [
-  { id: 'agent:claude', name: 'Claude', agent: 'claude', harness: undefined as string | undefined, hasAcp: true, hasTerminal: true },
-  { id: 'agent:codex', name: 'Codex', agent: 'codex', harness: undefined as string | undefined, hasAcp: true, hasTerminal: true },
-  { id: 'agent:omp', name: 'Oh My Pi', agent: 'omp', harness: undefined as string | undefined, hasAcp: true, hasTerminal: true },
-];
 
 export interface DelegatedWorkPreview {
   completed: number;
@@ -82,14 +79,6 @@ function saveProjectAgent(project: string, agent: string) {
     localStorage.setItem(SPAWN_AGENT_KEY, JSON.stringify(all));
   } catch { /* localStorage unavailable */ }
 }
-
-interface HarnessDefaults {
-  model: string;
-  effort: string;
-  permission: string;
-}
-
-const EMPTY_HARNESS_DEFAULTS: HarnessDefaults = { model: '', effort: '', permission: '' };
 
 // A harness's model/effort/permission memory is no longer stored client-side:
 // it is derived from the daemon-owned profiles list (globally ordered by
@@ -188,6 +177,13 @@ export function SpawnPalette() {
   const spawnHandoffFrom = useStore((s) => s.spawnHandoffFrom);
   const spawnHostId = useStore((s) => s.spawnHostId);
   const agentCatalog = useStore((s) => s.agentCatalog);
+  // Set when this starts a session of a standing paddler: the paddler's host is
+  // fixed and its defaults fill the form. Held from mount, so closing the modal
+  // (which clears the store's target) does not change it on the way out.
+  const [paddlerTarget] = useState(() => useStore.getState().paddlerTarget);
+  const paddler = useStore((s) => (paddlerTarget
+    ? s.paddlersByHost[paddlerTarget.hostId]?.paddlers.find((entry) => entry.slug === paddlerTarget.slug) : undefined));
+  const [paddlerSeeded, setPaddlerSeeded] = useState(false);
   const [hostId, setHostId] = useState(() => spawnHostId ?? LOCAL_HOST_ID);
   const selectedHost = hosts.find((host) => host.id === hostId) ?? hosts[0];
   const remote = !!selectedHost && !selectedHost.local && selectedHost.id !== LOCAL_HOST_ID;
@@ -196,24 +192,8 @@ export function SpawnPalette() {
   const dirsError = dirsErrorByHost[hostId] ?? '';
   const snapshots = remote ? remoteSnapshots : localSnapshots;
   const scopedCatalog = remote ? (agentCatalogByHost[hostId] ?? null) : agentCatalog;
-  const harnesses = useMemo(() => {
-    if (!scopedCatalog) return FALLBACK_HARNESSES;
-    const agentsById = new Map(scopedCatalog.agents.map((entry) => [entry.id, entry]));
-    const configured = scopedCatalog.harnesses.map((harness) => {
-      const definition = agentsById.get(harness.agent);
-      return {
-        id: `harness:${harness.id}`,
-        harness: harness.id,
-        name: harness.name,
-        agent: harness.agent,
-        hasAcp: definition?.hasAcp ?? false,
-        hasTerminal: definition?.hasTerminal ?? false,
-      };
-    });
-    const implicit = scopedCatalog.agents
-      .map((entry) => ({ ...entry, id: `agent:${entry.id}`, agent: entry.id, harness: undefined as string | undefined }));
-    return [...configured, ...implicit];
-  }, [scopedCatalog]);
+  // A paddler needs a transcript, so only its harnesses with ACP apply.
+  const harnesses = useMemo(() => harnessChoices(scopedCatalog).filter((h) => !paddlerTarget || h.hasAcp), [scopedCatalog, paddlerTarget]);
 
   const [query, setQuery] = useState('');
   // null = not moved by the user since the query changed; the first profile row
@@ -263,9 +243,6 @@ export function SpawnPalette() {
   const [menu, setMenu] = useState<{ x: number; y: number; dir: RepoInfo; profile: Profile } | null>(null);
   const { rendered: renderedMenu, closing: menuClosing } = useValuePresence(menu);
   const rowsRef = useRef<HTMLDivElement>(null);
-  const [spawnOptions, setSpawnOptions] = useState<SpawnOptions | null>(null);
-  const [optionsBusy, setOptionsBusy] = useState(false);
-  const [optionsError, setOptionsError] = useState('');
   const [error, setError] = useState<{ code: string; msg: string; dir: RepoInfo } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -297,6 +274,7 @@ export function SpawnPalette() {
     // found on the newly selected host.
     setSel(null);
     setAdvanced(false);
+    setPaddlerSeeded(false);
     setChosenDir(null);
     // Profiles and browser snapshots belong to the host that recorded them, so
     // switching hosts drops the previous host's lists.
@@ -330,7 +308,7 @@ export function SpawnPalette() {
   useEffect(() => setSel(null), [query]);
   const selIndex = Math.min(sel ?? (rows[1]?.kind === 'profile' ? 1 : 0), Math.max(0, rows.length - 1));
   const selectedRow = rows[selIndex];
-  const selectedDir = advanced && chosenDir ? chosenDir : selectedRow?.dir;
+  const selectedDir = advanced && chosenDir ? scopedDirs.find((d) => d.path === chosenDir.path) ?? chosenDir : selectedRow?.dir;
   useEffect(() => {
     rowsRef.current?.querySelector('.row.sel')?.scrollIntoView({ block: 'nearest' });
   }, [selIndex]);
@@ -390,6 +368,16 @@ export function SpawnPalette() {
     setAdvanced(true);
     if (source.workspace.cwd) setWorkspaceMode('join');
   }, [spawnHandoffFrom, agents, hostId, scopedDirs]);
+  // A paddler's session usually starts where its charter says, so open the form
+  // on that repo; "Choose other repo" leads back to the list.
+  useEffect(() => {
+    if (paddlerSeeded || !paddler || !hostProfiles || !scopedCatalog) return;
+    setPaddlerSeeded(true);
+    const path = paddlerRepo(paddler);
+    // Home base and repos outside the scanned roots are not listed.
+    openForm(scopedDirs.find((d) => d.path === path)
+      ?? { path, name: path.split('/').filter(Boolean).pop() ?? path, currentBranch: '', dirty: false, hasLiveAgent: false });
+  }, [paddlerSeeded, paddler, hostProfiles, scopedCatalog, scopedDirs]);
   // "Continue in the source's worktree" stops meaning anything once the source
   // is cleared; fall back to the ordinary isolated worktree.
   useEffect(() => {
@@ -418,16 +406,10 @@ export function SpawnPalette() {
     setEffort(defaults.effort);
     setPermission(defaults.permission);
   };
-  // Resolve the harness entry a profile should launch under (its harness id, else
-  // its agent).
-  const harnessForProfile = (p: { agent: string; harness?: string }) =>
-    (p.harness ? harnesses.find((h) => h.harness === p.harness) : undefined)
-    ?? harnesses.find((h) => !h.harness && h.agent === p.agent)
-    ?? harnesses.find((h) => h.agent === p.agent);
   // Apply a saved profile's settings onto the editable fields. The options-clamp
   // effect prunes any model/effort/permission the resolved harness doesn't offer.
   const applyProfile = (p: Profile) => {
-    const entry = harnessForProfile(p);
+    const entry = harnessForProfile(harnesses, p);
     if (entry) setAgent(entry.id);
     setModel(p.model);
     setEffort(p.effort);
@@ -435,22 +417,28 @@ export function SpawnPalette() {
     setSnapshot(p.snapshotId);
   };
   // Open the launch form for a repo. With `base` it customizes that profile;
-  // without, it starts a new profile seeded from the repo's latest one (or the
-  // per-project harness hint + that harness's last settings when it has none).
+  // without, it starts from the paddler's own profile, or else a new profile
+  // seeded from the repo's latest one (or the per-project harness hint + that
+  // harness's last settings when it has none).
   const openForm = (dir: RepoInfo, base?: Profile) => {
     setChosenDir(dir);
     setAdvanced(true);
     setMenu(null);
     setProfileName('');
-    setBaseProfile(base);
     const data = repoProfiles(dir.path);
-    const seed = base ?? data?.profiles.find((p) => p.id === data.recent[0]);
-    if (seed) {
-      applyProfile(seed);
-      return;
-    }
+    const own = base ? undefined : findProfile(profiles, paddler?.profile);
+    setBaseProfile(base ?? own);
+    const seed = base ?? own ?? data?.profiles.find((p) => p.id === data.recent[0]);
+    if (seed) applyProfile(seed);
+    else seedFromHarness(dir, data?.profiles ?? []);
+    if (base) return;
+    // As when the daemon starts it: the charter's own fields win.
+    if (paddler?.permissionMode) setPermission(paddler.permissionMode);
+    if (paddler?.browser) setSnapshot('');
+  };
+  const seedFromHarness = (dir: RepoInfo, known: Profile[]) => {
     const matched = harnessForProject(dir.path);
-    const defaults = profileDefaults(data?.profiles ?? [], matched?.agent ?? '', matched?.harness ?? '');
+    const defaults = profileDefaults(known, matched?.agent ?? '', matched?.harness ?? '');
     setAgent(matched?.id ?? 'agent:claude');
     setModel(defaults.model);
     setEffort(defaults.effort);
@@ -530,34 +518,15 @@ export function SpawnPalette() {
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [advanced, selectedDir?.path, listProfiles, refreshProfiles, legacyProfiles, listSnapshots, remote, hostId]);
-  useEffect(() => {
-    if (!advanced || adapter !== 'acp' || !selectedDir) {
-      setSpawnOptions(null);
-      setOptionsError('');
-      return;
-    }
-    let cancelled = false;
-    setOptionsBusy(true);
-    setOptionsError('');
-    setSpawnOptions(null);
-    void getSpawnOptions(agentSlug, selectedDir.path, selectedHarness?.harness, hostId).then((options) => {
-      if (cancelled) return;
-      setSpawnOptions(options);
-      // Clamp the current selections to what this harness actually offers; the
-      // profile (or user) is the source of truth, options only prune invalids.
-      const modelOption = options.configOptions.find((o) => o.category === 'model' && o.type === 'select');
-      const effortOption = options.configOptions.find((o) => o.category === 'thought_level' && o.type === 'select');
-      setModel((v) => (v && modelOption?.options?.some((o) => o.value === v) ? v : ''));
-      setEffort((v) => (v && effortOption?.options?.some((o) => o.value === v) ? v : ''));
-      setPermission((v) => (v && options.modes?.availableModes.some((m) => m.id === v) ? v : ''));
-    }).catch((error: Error) => {
-      if (!cancelled) {
-        setSpawnOptions(null);
-        setOptionsError(error.message);
-      }
-    }).finally(() => { if (!cancelled) setOptionsBusy(false); });
-    return () => { cancelled = true; };
-  }, [advanced, agent, agentSlug, adapter, selectedDir?.path, selectedHarness?.harness, getSpawnOptions, hostId]);
+  const optionsState = useSpawnOptions(
+    advanced && adapter === 'acp' && selectedDir ? { agent: agentSlug, harness: selectedHarness?.harness, cwd: selectedDir.path, hostId } : null,
+    (options) => {
+      setModel((v) => offeredSettings(options, { ...EMPTY_HARNESS_DEFAULTS, model: v }).model);
+      setEffort((v) => offeredSettings(options, { ...EMPTY_HARNESS_DEFAULTS, effort: v }).effort);
+      setPermission((v) => offeredSettings(options, { ...EMPTY_HARNESS_DEFAULTS, permission: v }).permission);
+    },
+  );
+  const { options: spawnOptions, busy: optionsBusy } = optionsState;
   useEffect(() => {
     if (!advanced || !selectedDir) {
       setGitRefs([]);
@@ -606,7 +575,7 @@ export function SpawnPalette() {
   const doSpawn = async (dir: RepoInfo, { quick, existingCwd }: { quick?: Profile; existingCwd?: string } = {}) => {
     setBusy(true);
     setError(null);
-    const spawnHarness = quick ? harnessForProfile(quick) : selectedHarness;
+    const spawnHarness = quick ? harnessForProfile(harnesses, quick) : selectedHarness;
     const defaults: HarnessDefaults = quick
       ? { model: quick.model, effort: quick.effort, permission: quick.permission }
       : { model, effort, permission };
@@ -660,6 +629,7 @@ export function SpawnPalette() {
             } : undefined,
           },
       name: quick ? undefined : name || undefined,
+      ...(paddlerTarget?.slug ? { paddler: { slug: paddlerTarget.slug } } : {}),
       sessionConfig: spawnAdapter === 'acp' ? {
         modeId: resolvedDefaults.permission || undefined,
         configOptions: {
@@ -701,6 +671,10 @@ export function SpawnPalette() {
     else void doSpawn(row.dir, { quick: row.profile });
   };
 
+  // A paddler's sessions run on its own host.
+  const pickHost = hosts.length > 1 && !paddlerTarget;
+  const replaced = paddler && railSession(agents, hostId, paddler.primarySessionId);
+
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       if (menu) setMenu(null);
@@ -715,7 +689,7 @@ export function SpawnPalette() {
       return;
     }
     if (advanced) return;
-    if (e.key === 'Tab' && hosts.length > 1) {
+    if (e.key === 'Tab' && pickHost) {
       e.preventDefault();
       const select = hostSelectRef.current;
       if (document.activeElement === select) {
@@ -757,9 +731,18 @@ export function SpawnPalette() {
   return (
     <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && setModal('none')}>
       <div className="modal" onKeyDown={onKey}>
+        {paddlerTarget && (
+          <div className="spawn-paddler">
+            <div className="primary">New session of {paddler?.name ?? paddlerTarget.slug}</div>
+            <div className="sub">
+              Starts with its charter and memory.
+              {replaced && <> Replaces <b>{replaced.name}</b>, which closes once it is idle and has saved its memory.</>}
+            </div>
+          </div>
+        )}
         {!advanced && (
           <>
-            {hosts.length > 1 && (
+            {pickHost && (
               <label className="spawn-host">
                 Host
                 <select ref={hostSelectRef} value={hostId} onChange={(e) => setHostId(e.target.value)}>
@@ -861,7 +844,7 @@ export function SpawnPalette() {
               Connection
               <select value={adapter} onChange={(e) => setAdapter(e.target.value as 'acp' | 'pty')}>
                 <option value="acp" disabled={!selectedHarness?.hasAcp}>Transcript (ACP)</option>
-                <option value="pty" disabled={!selectedHarness?.hasTerminal}>Direct Terminal</option>
+                <option value="pty" disabled={!selectedHarness?.hasTerminal || !!paddlerTarget}>Direct Terminal</option>
               </select>
             </label>
             <label>
@@ -876,12 +859,16 @@ export function SpawnPalette() {
               </select>
             </label>
             {adapter === 'acp' && (
-              <>
-                <label>Model<ModelPicker value={model} options={spawnOptions?.configOptions.find((o) => o.category === 'model')?.options ?? []} onChange={setModel} disabled={optionsBusy || !spawnOptions} defaultLabel="Agent default" /></label>
-                <label>Effort<select value={effort} onChange={(e) => setEffort(e.target.value)} onKeyDown={(e) => cycleSelectOnArrow(e, setEffort)} disabled={optionsBusy || !spawnOptions}><option value="">Agent default</option>{spawnOptions?.configOptions.find((o) => o.category === 'thought_level')?.options?.map((o) => <option key={o.value} value={o.value}>{o.name}</option>)}</select></label>
-                <label>Permissions<select value={permission} onChange={(e) => setPermission(e.target.value)} disabled={optionsBusy || !spawnOptions}><option value="">Agent default</option>{spawnOptions?.modes?.availableModes.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
-                {(optionsBusy || optionsError) && <div style={{ gridColumn: '1 / -1' }} className={optionsError ? 'modal-err' : 'sub'}>{optionsError || `Querying ${agent} ACP options…`}</div>}
-              </>
+              <HarnessSettingsFields
+                value={{ model, effort, permission }}
+                onChange={(change) => {
+                  if (change.model !== undefined) setModel(change.model);
+                  if (change.effort !== undefined) setEffort(change.effort);
+                  if (change.permission !== undefined) setPermission(change.permission);
+                }}
+                state={optionsState}
+                harnessName={selectedHarness?.name ?? agentSlug}
+              />
             )}
             {adapter === 'pty' && (
               <label style={{ gridColumn: '1 / -1' }}>
@@ -898,7 +885,7 @@ export function SpawnPalette() {
             <label>
               Saved browser profile <span className="sub">(starting state)</span>
               <select value={snapshot} onChange={(e) => setSnapshot(e.target.value)}>
-                <option value="">Fresh profile</option>
+                <option value="">{paddler?.browser ? "Paddler's default" : 'Fresh profile'}</option>
                 {snapshots.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
             </label>
@@ -1078,7 +1065,7 @@ export function SpawnPalette() {
           <div className="foot">
             <span><span className="kbd">↵</span> spawn</span>
             <span><span className="kbd">⌘↵</span> customize</span>
-            {hosts.length > 1 && <span><span className="kbd">⇥</span> host ↔ dir</span>}
+            {pickHost && <span><span className="kbd">⇥</span> host ↔ dir</span>}
             <span><span className="kbd">↑↓</span> select</span>
             <span><span className="kbd">Esc</span> close</span>
             {busy && <span style={{ marginLeft: 'auto' }}>spawning…</span>}

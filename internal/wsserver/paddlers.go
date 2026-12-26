@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/paddler"
+	"github.com/aiguy110/tandem/internal/session"
 )
 
 type Paddlers interface {
@@ -18,6 +20,9 @@ type Paddlers interface {
 	Reorder(ctx context.Context, slug, target string, after bool) error
 	Files(context.Context, string) (paddler.Files, error)
 	Update(context.Context, string, *string, *string) error
+	UpdateSettings(context.Context, string, paddler.Settings) error
+	// Launch replaces the paddler's primary with a session the user configured.
+	Launch(context.Context, string, agentadapter.Spec) (*session.Session, error)
 	History(context.Context, string) ([]paddler.Commit, error)
 	Details(context.Context, string) (paddler.Details, error)
 	DismissInbox(ctx context.Context, slug, kind, id string) error
@@ -29,6 +34,10 @@ type Paddlers interface {
 	Workspace(context.Context, string) (string, error)
 }
 
+// paddlerLaunchTimeout covers waiting out the turn and memory flush of the
+// session a new primary replaces.
+const paddlerLaunchTimeout = 10 * time.Minute
+
 func (c *connection) handlePaddlers(m clientMessage) {
 	svc := c.server.opts.Paddlers
 	if svc == nil {
@@ -37,7 +46,7 @@ func (c *connection) handlePaddlers(m clientMessage) {
 	}
 	timeout := 30 * time.Second
 	if m.T == "paddler_action" && m.Action == "new_session" {
-		timeout = 10 * time.Minute
+		timeout = paddlerLaunchTimeout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -71,6 +80,13 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		}
 	case "paddler_update":
 		err = svc.Update(ctx, m.Slug, m.PaddlerMd, m.MemoryMd)
+	case "paddler_settings":
+		if m.Settings == nil {
+			err = errors.New("settings are required")
+		} else if err = svc.UpdateSettings(ctx, m.Slug, *m.Settings); err == nil && m.Settings.Launch != nil {
+			// The settings may have become a new launch profile.
+			c.server.broadcastProfiles("paddler_settings")
+		}
 	case "paddler_history":
 		var history []paddler.Commit
 		history, err = svc.History(ctx, m.Slug)
@@ -105,6 +121,23 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		return
 	}
 	c.send(withCorr(map[string]any{"t": "ack", "ok": true}, m.CorrID))
+}
+
+// launch starts the session a spawn_agent asks for: an ordinary one, or one of
+// the paddler its spec names. Only the slug is taken from the client; the
+// paddler service supplies the charter and memory.
+func (h *Handler) launch(ctx context.Context, spec agentadapter.Spec) (*session.Session, error) {
+	if spec.Paddler == nil {
+		return h.opts.Registry.Spawn(ctx, spec)
+	}
+	if h.opts.Paddlers == nil {
+		return nil, errors.New("paddlers are unavailable")
+	}
+	slug := spec.Paddler.Slug
+	spec.Paddler = nil
+	ctx, cancel := context.WithTimeout(ctx, paddlerLaunchTimeout)
+	defer cancel()
+	return h.opts.Paddlers.Launch(ctx, slug, spec)
 }
 
 func (c *connection) sendPaddlerError(m clientMessage, err error) {

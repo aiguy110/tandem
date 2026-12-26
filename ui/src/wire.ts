@@ -618,6 +618,8 @@ export interface SpawnSpec {
   terminalArgs?: string[]; // argv entries appended to a configured direct-terminal launch
   workspace: Workspace;
   name?: string;
+  // Starts a session of this standing paddler; the daemon adds its charter and memory.
+  paddler?: { slug: string };
   task?: string;
   sessionConfig?: { modeId?: string; configOptions?: Record<string, string | boolean> };
   preset?: string;
@@ -889,7 +891,16 @@ export interface CleanupDiskUsage {
 // registered yet (available), and agent-drafted proposals awaiting review.
 export type PaddlerStatus = 'active' | 'paused' | 'archived';
 export type PaddlerSessionPolicy = 'per-thread' | 'per-wake' | 'daily' | 'persistent';
-export type PaddlerAction = 'pause' | 'resume' | 'new_session' | 'reset_memory' | 'archive' | 'delete';
+// Session defaults in paddler.md; omitted fields stay as they are. launch
+// without an agent goes back to the repo's most recent profile, browser '' to
+// the launch profile's own.
+export interface PaddlerSettings {
+  defaultRepo?: string;
+  browser?: string;
+  launch?: { agent?: string; harness?: string; profile: { id?: string; model?: string; effort?: string; permission?: string; snapshot?: string } };
+}
+
+export type PaddlerAction = 'pause' | 'resume' | 'reset_memory' | 'archive' | 'delete';
 
 export interface PaddlerView {
   slug: string;
@@ -1323,6 +1334,7 @@ export type ClientMsg =
   | { t: 'paddler_reorder'; slug: string; targetSlug: string; after: boolean; hostId?: string; corrId?: string }
   | { t: 'paddler_files'; slug: string; hostId?: string; corrId?: string }
   | { t: 'paddler_update'; slug: string; paddlerMd?: string; memoryMd?: string; hostId?: string; corrId?: string }
+  | { t: 'paddler_settings'; slug: string; settings: PaddlerSettings; hostId?: string; corrId?: string }
   | { t: 'paddler_history'; slug: string; hostId?: string; corrId?: string }
   | { t: 'paddler_details'; slug: string; hostId?: string; corrId?: string }
   | ({ t: 'telegram_admin'; slug: string; hostId?: string; corrId?: string } & TelegramAdminAction)

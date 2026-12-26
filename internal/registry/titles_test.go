@@ -152,6 +152,21 @@ func TestPaddlerSessionSlugNameIsAutoTitled(t *testing.T) {
 	}
 }
 
+func TestConfiguredPaddlerLaunchUsesItsOwnWorkspace(t *testing.T) {
+	r, _, _, _, _ := titled(t, 0, "unused")
+	dir := t.TempDir()
+	launch := existing(dir)
+	launch.Name = "chosen"
+	s, err := r.SpawnPaddler(context.Background(), PaddlerSpawn{Repo: "/charter/default", Profile: "missing", Launch: &launch,
+		Paddler: agentadapter.PaddlerSpec{Slug: "tandem-dev", Primary: true, Context: "charter"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Spec.Workspace.CWD != dir || s.DisplayName() != "chosen" || s.Spec.Paddler == nil || s.Spec.Paddler.Context != "charter" {
+		t.Fatalf("spec = %+v paddler=%+v", s.Spec, s.Spec.Paddler)
+	}
+}
+
 func TestAutoTitleLeavesChosenNamesAlone(t *testing.T) {
 	r, _, f, titler, _ := titled(t, 1, "dark-mode-toggle")
 	spec := existing(t.TempDir())

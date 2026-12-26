@@ -3,13 +3,16 @@ import type { FormEvent, ReactNode } from 'react';
 import { isLocalHost, LOCAL_HOST_ID, paddlerKey, useStore } from '../store';
 import type { DashboardAccess, DashboardAccessAction, DashboardLevel, PaddlerAction, PaddlerDetails, PeopleAdminAction, PersonInfo, TelegramAdminAction, TelegramBotStatus, TelegramInvite } from '../wire';
 import { addressHostLabel, addressLabel } from '../messaging';
-import { formatBytes, hostLabel, railSession, relativeTime } from '../paddlers';
+import { formatBytes, hostLabel, paddlerRepo, railSession, relativeTime } from '../paddlers';
 import { openDashboard } from '../artifacts';
+import { findProfile } from './launchSettings';
+import { PaddlerSettingsForm } from './PaddlerSettings';
 import { jobWakesPaddler, paddlerRefNode, ScriptJobRows, scriptsByHost } from './ScriptJobs';
 
-// Everything the compact rail row leaves out: facts, sessions and threads,
-// recent inbox items, messaging links, and the non-destructive actions.
-// Archive, delete and memory reset stay in the row's ⋯ menu.
+type DetailsTab = 'overview' | 'settings' | 'inbox' | 'automation' | 'access' | 'people';
+
+// Everything the compact rail row leaves out, one tab per concern. Archive,
+// delete and memory reset stay in the row's ⋯ menu.
 export function PaddlerDetailsModal() {
   const target = useStore((s) => s.paddlerTarget);
   const hostId = target?.hostId ?? '';
@@ -27,6 +30,13 @@ export function PaddlerDetailsModal() {
   const getDetails = useStore((s) => s.getPaddlerDetails);
   const automationByHost = useStore((s) => s.automationByHost);
   const refreshAutomation = useStore((s) => s.refreshAutomation);
+  const openSpawnForPaddler = useStore((s) => s.openSpawnForPaddler);
+  const profiles = useStore((s) => s.profilesByHost[hostId]?.profiles);
+  const refreshProfiles = useStore((s) => s.refreshProfiles);
+  const [tab, setTab] = useState<DetailsTab>('overview');
+  // A tab's panel mounts on its first visit, then stays, so switching tabs
+  // keeps unsaved settings and one-time invite links.
+  const [visited, setVisited] = useState<DetailsTab[]>(['overview']);
   const [details, setDetails] = useState<PaddlerDetails | null>(null);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -48,6 +58,9 @@ export function PaddlerDetailsModal() {
   useEffect(() => () => { generation.current++; }, []);
   // A script on any host may wake this paddler, so list every reachable host.
   useEffect(() => { void refreshAutomation().catch(() => undefined); }, [refreshAutomation]);
+
+  // Names the launch profile, which paddler.md may hold by id.
+  useEffect(() => { refreshProfiles(hostId); }, [hostId, refreshProfiles]);
 
   if (!slug) return null;
   const close = () => setModal('none');
@@ -94,12 +107,9 @@ export function PaddlerDetailsModal() {
 
   const overLimit = paddler.memoryLimit > 0 && paddler.memoryBytes > paddler.memoryLimit;
   const facts: [string, ReactNode][] = [
-    ['Sessions', paddler.sessionPolicy],
-    ...(paddler.profile ? [['Profile', paddler.profile] as [string, ReactNode]] : []),
-    ...(paddler.permissionMode ? [['Permissions', paddler.permissionMode] as [string, ReactNode]] : []),
-    ...(paddler.browser ? [['Browser', paddler.browser] as [string, ReactNode]] : []),
-    ['Home', <code key="home">{paddler.home}</code>],
-    ...(paddler.defaultRepo ? [['Default repo', <code key="repo">{paddler.defaultRepo}</code>] as [string, ReactNode]] : []),
+    ['Session policy', paddler.sessionPolicy],
+    ['Starts with', findProfile(profiles ?? [], paddler.profile)?.name ?? paddler.profile ?? 'Last profile used in the repo'],
+    ['Default repo', <code key="repo">{paddlerRepo(paddler)}</code>],
     ...(paddler.workspaces.length ? [['Workspaces', paddler.workspaces.map((dir) => <code key={dir}>{dir}</code>)] as [string, ReactNode]] : []),
     ['Memory', <span key="memory" className={overLimit ? 'paddler-over' : undefined} title={`MEMORY.md: ${paddler.memoryBytes} of ${paddler.memoryLimit} bytes`}>{formatBytes(paddler.memoryBytes)} of {formatBytes(paddler.memoryLimit)}</span>],
     ['Created', relativeTime(paddler.createdAt)],
@@ -116,33 +126,19 @@ export function PaddlerDetailsModal() {
   const links = paddler.links ?? [];
   const hostAccess = remote ? hosts.find((host) => host.id === remote)?.access : undefined;
 
-  return <Shell
-    title={<>{paddler.name} <span className={`paddler-status paddler-status-${paddler.status}`}>{paddler.status}</span></>}
-    sub={<><code>{paddler.ref}</code> · {hostLabel(hosts, hostId)}</>}
-    onClose={close}
-  >
-    <div key={`${hostId}/${slug}`} className="paddler-details">
+  const tabs: { id: DetailsTab; label: string; badge?: ReactNode; panel: ReactNode }[] = [
+    { id: 'overview', label: 'Overview', panel: <>
       {paddler.card && <p className="paddler-details-card">{paddler.card}</p>}
-      {paddler.error && <div className="paddlers-error">{paddler.error}</div>}
       <div className="paddler-details-acts">
+        <button type="button" className="btn primary" onClick={() => openSpawnForPaddler(hostId, slug)}>New session…</button>
         {paddler.status === 'paused'
           ? <button type="button" className="btn" disabled={busy} onClick={() => void run('resume')}>Resume</button>
           : <button type="button" className="btn" disabled={busy} onClick={() => void run('pause')}>Pause</button>}
-        <button type="button" className="btn" disabled={busy} onClick={() => void run('new_session')}>New session</button>
-        {paddler.status !== 'archived' && <button type="button" className="btn" disabled={busy} onClick={() => openPaddlerModal('paddler-rename', { hostId, slug })}>Rename…</button>}
-        <button type="button" className="btn" onClick={() => open('paddler-files', 'paddler')}>Edit charter</button>
-        <button type="button" className="btn" onClick={() => open('paddler-files', 'memory')}>Edit memory</button>
-        <button type="button" className="btn" onClick={() => open('paddler-history')}>Memory history</button>
-        {!remote && <button type="button" className="btn" onClick={() => open('paddler-collections')}>Collections</button>}
         {paddler.dashboardArtifactId && <button type="button" className="btn" onClick={() => { close(); openDashboard(paddler.slug, remote); }}>Dashboard</button>}
-        {!remote && <button type="button" className="btn" onClick={() => openOrchestration({ tab: 'schedules', paddler: paddler.slug })}>Schedules, timers & intents</button>}
       </div>
-      {error && <div className="paddlers-error">{error}</div>}
-
       <dl className="paddler-facts">
         {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
-
       <DetailSection title="Sessions" count={paddler.sessionIds.length}>
         {(limit) => paddler.sessionIds.length === 0 ? <div className="paddlers-empty">No live session.</div> : <ul className="paddler-details-list">
           {firstItems(paddler.sessionIds, limit).map((id) => {
@@ -156,7 +152,6 @@ export function PaddlerDetailsModal() {
           })}
         </ul>}
       </DetailSection>
-
       {threads.length > 0 && <DetailSection title="Threads" count={threads.length}>
         {(limit) => <ul className="paddler-details-list">
           {firstItems(threads, limit).map((thread) => {
@@ -171,7 +166,27 @@ export function PaddlerDetailsModal() {
           })}
         </ul>}
       </DetailSection>}
-
+    </> },
+    { id: 'settings', label: 'Settings', panel: <>
+      <section aria-label="New sessions">
+        <h3>New sessions</h3>
+        <PaddlerSettingsForm hostId={hostId} paddler={paddler} />
+      </section>
+      <section aria-label="Charter and memory">
+        <h3>Charter and memory</h3>
+        <p className="paddler-details-card">Kept in <code>{paddler.home}</code></p>
+        <div className="paddler-details-acts">
+          <button type="button" className="btn" onClick={() => open('paddler-files', 'paddler')}>Edit charter</button>
+          <button type="button" className="btn" onClick={() => open('paddler-files', 'memory')}>Edit memory</button>
+          <button type="button" className="btn" onClick={() => open('paddler-history')}>Memory history</button>
+          {!remote && <button type="button" className="btn" onClick={() => open('paddler-collections')}>Collections</button>}
+          {paddler.status !== 'archived' && <button type="button" className="btn" disabled={busy} onClick={() => openPaddlerModal('paddler-rename', { hostId, slug })}>Rename…</button>}
+        </div>
+      </section>
+    </> },
+    { id: 'inbox', label: 'Inbox',
+      badge: paddler.inboxFailed ? <span className="paddler-over">{paddler.inboxFailed} failed</span> : paddler.inboxPending || undefined,
+      panel: <>
       <DetailSection title="Inbox" count={inbox.length} badges={<>
         {!!paddler.inboxPending && <span className="count">{paddler.inboxPending} queued</span>}
         {!!paddler.inboxFailed && <span className="count paddler-over">{paddler.inboxFailed} failed</span>}
@@ -195,7 +210,8 @@ export function PaddlerDetailsModal() {
           </ul>}
         </>}
       </DetailSection>
-
+    </> },
+    { id: 'automation', label: 'Automation', badge: scriptCount || undefined, panel: <>
       <DetailSection title="Scheduled scripts" count={scriptCount}>
         {(limit) => {
           if (scriptCount === 0) return <div className="paddlers-empty">No registered script wakes this paddler.</div>;
@@ -212,7 +228,11 @@ export function PaddlerDetailsModal() {
           return groups;
         }}
       </DetailSection>
-
+      {!remote && <div className="paddler-details-acts">
+        <button type="button" className="btn" onClick={() => openOrchestration({ tab: 'schedules', paddler: paddler.slug })}>Schedules, timers & intents</button>
+      </div>}
+    </> },
+    { id: 'access', label: 'Access', panel: <>
       <DetailSection title="File access" count={fileGrants.length}>
         {(limit) => fileGrants.length === 0
           ? <div className="paddlers-empty">No standing access outside its workspaces. Grant it from a file-access approval card.</div>
@@ -224,9 +244,6 @@ export function PaddlerDetailsModal() {
             </li>)}
           </ul>}
       </DetailSection>
-
-      {(!hostAccess || hostAccess === 'admin') && <AccessSections key={paddlerKey(hostId, slug)} slug={slug} paddlerName={paddler.name} hostId={remote} dashboard={!!paddler.dashboardArtifactId} />}
-
       <DetailSection title="Links" count={links.length} badges={<span className="count">{paddler.linkCount}</span>}>
         {(limit) => links.length === 0 ? <div className="paddlers-empty">{paddler.linkCount ? 'Link peers are not listed by this host.' : 'No messaging links.'}</div>
           : <ul className="paddler-details-list" aria-label={`Messaging links for ${paddler.name}`}>
@@ -235,7 +252,29 @@ export function PaddlerDetailsModal() {
             </li>)}
           </ul>}
       </DetailSection>
+    </> },
+    ...(!hostAccess || hostAccess === 'admin' ? [{ id: 'people' as const, label: 'People',
+      panel: <AccessSections key={paddlerKey(hostId, slug)} slug={slug} paddlerName={paddler.name} hostId={remote} dashboard={!!paddler.dashboardArtifactId} /> }] : []),
+  ];
+
+  return <Shell
+    title={<>{paddler.name} <span className={`paddler-status paddler-status-${paddler.status}`}>{paddler.status}</span></>}
+    sub={<><code>{paddler.ref}</code> · {hostLabel(hosts, hostId)}</>}
+    onClose={close}
+  >
+    <div className="paddler-tabs" role="tablist" aria-label="Paddler details">
+      {tabs.map(({ id, label, badge }) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'sel' : undefined}
+        onClick={() => { setTab(id); setVisited((prev) => (prev.includes(id) ? prev : [...prev, id])); }}>
+        {label}{badge !== undefined && <> <span className="orch-count">{badge}</span></>}
+      </button>)}
     </div>
+    {(paddler.error || error) && <div className="paddler-details-errors">
+      {paddler.error && <div className="paddlers-error">{paddler.error}</div>}
+      {error && <div className="paddlers-error">{error}</div>}
+    </div>}
+    {tabs.map(({ id, label, panel }) => visited.includes(id) && <div key={`${hostId}/${slug}/${id}`} className="paddler-details" role="tabpanel" aria-label={label} hidden={tab !== id}>
+      {panel}
+    </div>)}
   </Shell>;
 }
 

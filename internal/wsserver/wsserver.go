@@ -693,9 +693,11 @@ type clientMessage struct {
 	// which side).
 	TargetSlug string  `json:"targetSlug,omitempty"`
 	PaddlerMd  *string `json:"paddlerMd,omitempty"`
-	MemoryMd   *string `json:"memoryMd,omitempty"`
-	SHA        string  `json:"sha,omitempty"`
-	Approve    *bool   `json:"approve,omitempty"`
+	// Settings are paddler_settings' changed session defaults.
+	Settings *paddler.Settings `json:"settings,omitempty"`
+	MemoryMd *string           `json:"memoryMd,omitempty"`
+	SHA      string            `json:"sha,omitempty"`
+	Approve  *bool             `json:"approve,omitempty"`
 	// list_collections: a paddler's collection and page cursor.
 	Collection string `json:"collection,omitempty"`
 	Cursor     string `json:"cursor,omitempty"`
@@ -863,6 +865,13 @@ func (c *connection) run() {
 			// on this connection depends on its completion, so it must not hold
 			// up the command queue.
 			go c.handle(m)
+		case "spawn_agent":
+			// Replacing a paddler's session first waits out its current turn.
+			if m.Spec.Paddler != nil {
+				go c.handle(m)
+			} else {
+				c.enqueueCommand(m)
+			}
 		default:
 			c.enqueueCommand(m)
 		}
@@ -2235,10 +2244,6 @@ func (c *connection) handle(m clientMessage) {
 		}
 		c.commandAck(m, sess.ID)
 	case "spawn_agent":
-		if m.Spec.Paddler != nil {
-			c.commandError(m, errors.New("paddler sessions must be started by the paddler service"))
-			return
-		}
 		// The adapter may retain a context derived from spawnCtx, so stop
 		// forwarding reports once the spawn has been acknowledged.
 		var spawnDone atomic.Bool
@@ -2249,7 +2254,7 @@ func (c *connection) handle(m clientMessage) {
 			slog.Info("spawn progress", "corr_id", strings.Trim(string(m.CorrID), `"`), "agent", m.Spec.Agent, "phase", phase)
 			c.send(withCorr(map[string]any{"t": "spawn_progress", "phase": phase}, m.CorrID))
 		})
-		sess, err := c.server.opts.Registry.Spawn(spawnCtx, m.Spec)
+		sess, err := c.server.launch(spawnCtx, m.Spec)
 		spawnDone.Store(true)
 		if err != nil {
 			c.commandError(m, err)
@@ -2515,7 +2520,7 @@ func (c *connection) handle(m clientMessage) {
 		c.server.broadcastProfiles("delete_profile")
 	case "list_paddlers", "paddler_files", "paddler_history", "paddler_details":
 		go c.handlePaddlers(m)
-	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_reorder", "paddler_update", "paddler_revert", "paddler_promote", "paddler_proposal_resolve", "paddler_inbox_dismiss", "paddler_file_grant_revoke":
+	case "paddler_create", "paddler_register", "paddler_action", "paddler_rename", "paddler_reorder", "paddler_update", "paddler_settings", "paddler_revert", "paddler_promote", "paddler_proposal_resolve", "paddler_inbox_dismiss", "paddler_file_grant_revoke":
 		c.handlePaddlers(m)
 	case "telegram_admin":
 		go c.handleTelegramAdmin(m)
@@ -3020,6 +3025,9 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// download and verify a release, so they get the same budget rather
 		// than reporting a timeout for work the child goes on to finish.
 		callTimeout = 10 * time.Minute
+		if m.Spec.Paddler != nil {
+			callTimeout = paddlerLaunchTimeout + time.Minute
+		}
 	case "get_spawn_options":
 		// The options probe starts the agent's harness, so on a host whose
 		// managed distribution changed it first builds the fork from source
@@ -3035,7 +3043,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 		callTimeout = 10 * time.Minute
 	case "paddler_action":
 		if m.Action == "new_session" {
-			callTimeout = 11 * time.Minute
+			callTimeout = paddlerLaunchTimeout + time.Minute
 		}
 	case "subscribe":
 		// The child serves every forwarded subscription on one loopback

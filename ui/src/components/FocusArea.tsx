@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { dashboardSessionOrigin, useLocationHash } from '../artifacts';
-import { useStore, PANES, agentBlockedOn, buildExplanation } from '../store';
+import { LOCAL_HOST_ID, useStore, PANES, agentBlockedOn, buildExplanation } from '../store';
 import type { PaneId } from '../store';
 import { ChatPane } from './panes/ChatPane';
 import { ShellPane } from './panes/ShellPane';
@@ -43,6 +43,7 @@ export function FocusArea() {
   const pendingSpawn = useStore((s) => s.pendingSpawns.find((p) => p.corrId === s.focusedSpawnId));
   const dismissPendingSpawn = useStore((s) => s.dismissPendingSpawn);
   const setModal = useStore((s) => s.setModal);
+  const openSpawnForPaddler = useStore((s) => s.openSpawnForPaddler);
   const [confirm, setConfirm] = useState<null | 'to-cli-busy' | 'to-acp'>(null);
   const [handoffError, setHandoffError] = useState<string | null>(null);
   const restartHarness = useStore((s) => s.restartHarness);
@@ -66,7 +67,7 @@ export function FocusArea() {
             <div className="modal-err spawn-error">{pendingSpawn.error}</div>
             <div className="spawn-error-actions">
               <button className="btn ghost" type="button" onClick={() => dismissPendingSpawn(pendingSpawn.corrId)}>Dismiss</button>
-              <button className="btn" type="button" onClick={() => { dismissPendingSpawn(pendingSpawn.corrId); setModal('spawn'); }}>Back to spawn</button>
+              <button className="btn" type="button" onClick={() => { dismissPendingSpawn(pendingSpawn.corrId); if (pendingSpawn.paddler) openSpawnForPaddler(pendingSpawn.hostId ?? LOCAL_HOST_ID, pendingSpawn.paddler); else setModal('spawn'); }}>Back to spawn</button>
             </div>
           </div>
         ) : (

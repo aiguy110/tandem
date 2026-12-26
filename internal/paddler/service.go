@@ -15,6 +15,7 @@ import (
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/orchestration"
+	"github.com/aiguy110/tandem/internal/progress"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
@@ -30,6 +31,7 @@ type sessions interface {
 	Get(id string) *session.Session
 	List() []*session.Session
 	SpawnPaddler(context.Context, registry.PaddlerSpawn) (*session.Session, error)
+	EnsureProfile(agent, harness string, settings agentadapter.ProfileSpec) (string, error)
 	Close(context.Context, string, bool, bool, bool) (bool, error)
 	OnSessionClosed(func(string))
 	SessionPaddler(string) *agentadapter.PaddlerSpec
@@ -305,7 +307,7 @@ func (s *Service) Action(ctx context.Context, slug, action string) error {
 		return err
 	}
 	if action == "new_session" {
-		_, err := s.Rotate(ctx, slug, "")
+		_, err := s.startPrimary(ctx, slug, nil, true)
 		return err
 	}
 	defer s.changed()
@@ -540,13 +542,19 @@ func (s *Service) close(ctx context.Context, id string) error {
 	return nil
 }
 
-// Rotate replaces a paddler's primary. A nonempty repo overrides the
-// charter's workspace selection for the replacement session.
-func (s *Service) Rotate(ctx context.Context, slug, repo string) (*session.Session, error) {
-	return s.startPrimary(ctx, slug, repo, true)
+// Launch replaces a paddler's primary with a session started the way the user
+// configured it (workspace, harness, settings, name) instead of with the
+// charter's defaults.
+func (s *Service) Launch(ctx context.Context, slug string, launch agentadapter.Spec) (*session.Session, error) {
+	if launch.Adapter == "pty" {
+		return nil, errors.New("a paddler session needs a transcript (ACP) connection, not a direct terminal")
+	}
+	return s.startPrimary(ctx, slug, &launch, true)
 }
 
-func (s *Service) startPrimary(ctx context.Context, slug, repo string, manual bool) (*session.Session, error) {
+// startPrimary returns the paddler's primary, starting one if needed; manual
+// always replaces it. launch, when set, overrides the charter's defaults.
+func (s *Service) startPrimary(ctx context.Context, slug string, launch *agentadapter.Spec, manual bool) (*session.Session, error) {
 	if err := validateSlug(slug); err != nil {
 		return nil, messaging.ErrPaddlerUnknown
 	}
@@ -556,9 +564,10 @@ func (s *Service) startPrimary(ctx context.Context, slug, repo string, manual bo
 			s.flightMu.Unlock()
 			select {
 			case <-f.done:
-				if manual && !f.manual && !f.spawned {
+				if launch != nil || manual && !f.manual && !f.spawned {
 					// A wake that reused a primary (or was denied while
-					// paused) does not satisfy an explicit rotation.
+					// paused) does not satisfy an explicit rotation, and no
+					// other start satisfies one with its own settings.
 					if err := ctx.Err(); err != nil {
 						return nil, err
 					}
@@ -581,7 +590,7 @@ func (s *Service) startPrimary(ctx context.Context, slug, repo string, manual bo
 		f := &flight{done: make(chan struct{}), manual: manual}
 		s.flights[slug] = f
 		s.flightMu.Unlock()
-		f.session, f.err = s.ensurePrimary(ctx, slug, repo, f)
+		f.session, f.err = s.ensurePrimary(ctx, slug, launch, f)
 		s.flightMu.Lock()
 		delete(s.flights, slug)
 		close(f.done)
@@ -590,7 +599,7 @@ func (s *Service) startPrimary(ctx context.Context, slug, repo string, manual bo
 	}
 }
 
-func (s *Service) ensurePrimary(ctx context.Context, slug, repo string, f *flight) (*session.Session, error) {
+func (s *Service) ensurePrimary(ctx context.Context, slug string, launch *agentadapter.Spec, f *flight) (*session.Session, error) {
 	changed := false
 	defer func() {
 		if changed {
@@ -641,6 +650,9 @@ func (s *Service) ensurePrimary(ctx context.Context, slug, repo string, f *fligh
 		}
 	}
 	started := time.Now()
+	if old != nil && !old.IdleForRotation() {
+		progress.Report(ctx, "Waiting for "+old.DisplayName()+" to finish its turn…")
+	}
 	for old != nil {
 		if err := waitIdle(ctx, old); err != nil {
 			return nil, err
@@ -648,6 +660,7 @@ func (s *Service) ensurePrimary(ctx context.Context, slug, repo string, f *fligh
 		if s.opts.Sessions.Get(old.ID) == nil {
 			break
 		}
+		progress.Report(ctx, "Letting "+old.DisplayName()+" save its memory…")
 		err := flush(ctx, old)
 		if errors.Is(err, session.ErrNotIdleForRotation) {
 			continue
@@ -662,7 +675,7 @@ func (s *Service) ensurePrimary(ctx context.Context, slug, repo string, f *fligh
 	if err != nil {
 		return nil, err
 	}
-	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h, repo), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
+	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Launch: launch, Repo: s.workspaceFor(m, h), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
 	if err != nil {
 		return nil, err
 	}

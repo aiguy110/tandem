@@ -3,6 +3,7 @@ package wsserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -109,6 +110,32 @@ func (p *mentionPaddlers) SpawnMentioned(_ context.Context, slug, _ string) (*se
 	p.backend.sessions["worker"] = s
 	p.backend.mu.Unlock()
 	return s, nil
+}
+
+func (p *mentionPaddlers) Launch(ctx context.Context, slug string, spec agentadapter.Spec) (*session.Session, error) {
+	if spec.Paddler != nil || spec.Workspace.Repo != "/src/app" {
+		return nil, fmt.Errorf("launch spec = %+v", spec)
+	}
+	return p.SpawnMentioned(ctx, slug, "")
+}
+
+func TestSpawnAgentStartsAPaddlerSessionThroughItsService(t *testing.T) {
+	adapter := &testAdapter{events: make(chan eventlog.Event, 16), done: make(chan struct{})}
+	paddlers := &mentionPaddlers{adapter: adapter}
+	db, backend, _, _, url := setupWSOptions(t, 0, nil, func(o *Options) { o.Paddlers = paddlers })
+	paddlers.backend, paddlers.db = backend, db
+	c := dial(t, url)
+	send(t, c, map[string]any{"t": "spawn_agent", "corrId": "launch", "spec": map[string]any{"adapter": "acp",
+		"paddler":   map[string]any{"slug": "board", "context": "forged"},
+		"workspace": map[string]any{"kind": "worktree", "repo": "/src/app"}}})
+	for {
+		if got := recv(t, c); got["corrId"] == "launch" {
+			if got["sessionId"] != "worker" || got["error"] != nil {
+				t.Fatalf("ack = %#v", got)
+			}
+			return
+		}
+	}
 }
 
 type dashboardRefs struct{ Messaging }

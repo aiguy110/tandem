@@ -3,7 +3,7 @@
 
 import { LOCAL_HOST_ID, isLocalHost } from './store';
 import type { SessionView } from './store';
-import type { FederationHost } from './wire';
+import type { FederationHost, PaddlerView } from './wire';
 import { sessionRoute } from './messaging';
 
 export const PADDLER_SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -22,6 +22,12 @@ export function railSession(sessions: Record<string, SessionView>, hostId: strin
     const route = sessionRoute(session);
     if (route.sessionId === sessionId && route.hostId === hostId) return session;
   }
+}
+
+// The repository a paddler's sessions start in by default, as the daemon picks
+// it (workspaceFor in internal/paddler/threads.go).
+export function paddlerRepo(paddler: PaddlerView): string {
+  return paddler.defaultRepo || paddler.workspaces[0] || paddler.homeRepo;
 }
 
 export function hostLabel(hosts: FederationHost[], hostId: string): string {

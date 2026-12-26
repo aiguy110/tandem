@@ -67,6 +67,10 @@ type PaddlerSpawn struct {
 	// Browser is a saved browser profile reference (id or unique name) the
 	// session's default browser starts from; "" starts it fresh.
 	Browser string
+	// Launch, when set, is the launch the user configured. Its workspace,
+	// harness, settings and name replace Repo, Profile, PermissionMode and
+	// Name, and a browser profile it names replaces Browser.
+	Launch *agentadapter.Spec
 }
 
 // ErrSpawnRollback means a failed launch may have left a session behind.
@@ -77,6 +81,12 @@ var ErrSpawnRollback = errors.New("could not roll back the session launch")
 func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session.Session, error) {
 	if req.Repo == "" || req.Paddler.Slug == "" {
 		return nil, errors.New("paddler spawn needs a repo and a slug")
+	}
+	if l := req.Launch; l != nil {
+		req.Name = l.Name
+		if l.Profile != nil && l.Profile.Snapshot != "" {
+			req.Browser = l.Profile.Snapshot
+		}
 	}
 	name, nameSource := req.Paddler.Slug, store.NameGenerated
 	if req.Name != "" {
@@ -101,7 +111,14 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 		Paddler:   &ident,
 	}
 	profileRef := req.Profile
-	if profileRef == "" {
+	if req.Launch != nil {
+		profileRef = ""
+		spec = *req.Launch
+		spec.Name, spec.Paddler = name, &ident
+		if spec.Profile != nil {
+			profileRef = spec.Profile.ID
+		}
+	} else if profileRef == "" {
 		recent, err := r.store.ProfileRecency(req.Repo)
 		if err != nil {
 			return nil, err
@@ -110,7 +127,9 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 			profileRef = recent[0]
 		}
 	}
-	if profileRef != "" {
+	if req.Launch != nil {
+		// Already carries its harness and settings.
+	} else if profileRef != "" {
 		profile, err := r.resolveProfileRef(profileRef)
 		if err != nil {
 			return nil, err
@@ -136,10 +155,10 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 		}
 		spec.SessionConfig = config
 	}
-	slog.Info("spawning paddler session", "paddler", ident.Slug, "primary", ident.Primary, "repo", req.Repo, "profile", profileRef, "permission_mode", req.PermissionMode, "browser_profile", ident.Browser, "context_bytes", len(ident.Context))
+	slog.Info("spawning paddler session", "paddler", ident.Slug, "primary", ident.Primary, "configured", req.Launch != nil, "workspace_kind", spec.Workspace.Kind, "repo", spec.Workspace.Repo, "cwd", spec.Workspace.CWD, "profile", profileRef, "permission_mode", req.PermissionMode, "browser_profile", ident.Browser, "context_bytes", len(ident.Context))
 	s, err := r.spawn(ctx, spec, nameSource)
 	if err != nil {
-		slog.Warn("paddler session spawn failed", "paddler", ident.Slug, "repo", req.Repo, "error", err)
+		slog.Warn("paddler session spawn failed", "paddler", ident.Slug, "repo", spec.Workspace.Repo, "cwd", spec.Workspace.CWD, "error", err)
 		return nil, err
 	}
 	slog.Info("paddler session spawned", "paddler", ident.Slug, "session_id", s.ID, "agent", s.Spec.Agent, "primary", ident.Primary)

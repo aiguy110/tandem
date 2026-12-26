@@ -52,26 +52,34 @@ type Manifest struct {
 	Charter  string             `yaml:"-"`
 }
 
-func Parse(slug, text string) (Manifest, error) {
-	var m Manifest
+// splitFrontmatter separates paddler.md's YAML frontmatter from its charter.
+func splitFrontmatter(text string) (front, charter string, err error) {
 	line, rest, _ := strings.Cut(text, "\n")
 	if strings.TrimSuffix(line, "\r") != "---" {
-		return m, errors.New("paddler.md must start with YAML frontmatter delimited by --- lines")
+		return "", "", errors.New("paddler.md must start with YAML frontmatter delimited by --- lines")
 	}
 	end := 0
 	for remaining := rest; ; {
 		line, next, more := strings.Cut(remaining, "\n")
 		if strings.TrimSuffix(line, "\r") == "---" {
-			m.Charter = next
-			break
+			return rest[:end], next, nil
 		}
 		if !more {
-			return m, errors.New("paddler.md frontmatter is missing its closing --- line")
+			return "", "", errors.New("paddler.md frontmatter is missing its closing --- line")
 		}
 		end += len(line) + 1
 		remaining = next
 	}
-	d := yaml.NewDecoder(strings.NewReader(rest[:end]))
+}
+
+func Parse(slug, text string) (Manifest, error) {
+	var m Manifest
+	front, charter, err := splitFrontmatter(text)
+	if err != nil {
+		return m, err
+	}
+	m.Charter = charter
+	d := yaml.NewDecoder(strings.NewReader(front))
 	d.KnownFields(true)
 	if err := d.Decode(&m); err != nil && !errors.Is(err, io.EOF) {
 		return m, fmt.Errorf("paddler.md frontmatter: %w", err)
