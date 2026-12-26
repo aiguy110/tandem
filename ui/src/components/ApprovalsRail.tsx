@@ -202,13 +202,13 @@ function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: 
     const request = details as SecretRequest;
     return (
       <div className="appr secret-request" onClick={remote ? undefined : () => openSecret(request)}>
-        <div className="who"><span className="dot blocked" /> {agentName} · secret{hostBadge}</div>
-        <div className="what">requests {request.service}</div>
+        <div className="who"><span className="dot blocked" /> {agentName} · {request.usage === 'vault' || request.usage === 'vault_unlock' ? 'Bitwarden' : 'secret'}{hostBadge}</div>
+        <div className="what">{request.usage === 'vault_unlock' ? 'asks to unlock Bitwarden' : request.usage === 'vault' ? <>requests login {request.itemName}</> : <>requests {request.service}</>}</div>
         <div className="notification-message">For {request.usage === 'file' ? request.path : request.origin}</div>
         <div className="acts"><button className="btn-approve" disabled={remote} title={remote ? hostHint : undefined} onClick={(event) => {
           event.stopPropagation();
           openSecret(request);
-        }}>Enter securely…</button></div>
+        }}>{request.usage === 'vault_unlock' ? 'Unlock…' : request.usage === 'vault' ? 'Review…' : 'Enter securely…'}</button></div>
       </div>
     );
   }
@@ -378,6 +378,32 @@ function SecretEntryModal({ request, onClose }: { request: SecretRequest; onClos
       setValue(''); onClose();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); setBusy(false); }
   };
+  const scrim = (body: ReactNode, foot: ReactNode) => <div className="modal-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+    <div className="modal secret-modal" role="dialog" aria-modal="true" aria-labelledby="secret-title">
+      <div className="secret-body">{body}</div>
+      {error && <div className="modal-err">{error}</div>}
+      <div className="foot">{foot}</div>
+    </div>
+  </div>;
+  if (request.usage === 'vault_unlock') {
+    return scrim(<>
+      <div className="adv-section" id="secret-title">Unlock Bitwarden</div>
+      <p>An agent wants to look up logins for <code>{request.origin}</code>.</p>
+      <p className="sub">{request.reason}</p>
+      <p className="secret-assurance">Your master password goes only to Tandem’s daemon, which passes it to the Bitwarden CLI and keeps the session key in memory. Agents never see either. The vault locks again after a period of inactivity and when Tandem stops.</p>
+      <label>Master password<input autoFocus type="password" autoComplete="off" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && value && !busy) void resolve(false); }} /></label>
+    </>, <><button className="btn-deny" disabled={busy} onClick={() => void resolve(true)}>Deny</button><span style={{ flex: 1 }} /><button disabled={busy || !value} className="btn-approve" onClick={() => void resolve(false)}>{busy ? 'Unlocking…' : 'Unlock'}</button></>);
+  }
+  if (request.usage === 'vault') {
+    return scrim(<>
+      <div className="adv-section" id="secret-title">Bitwarden login request</div>
+      <p><strong>{request.itemName}</strong>{request.username && <> · <code>{request.username}</code></>}</p>
+      <p>To be filled on <code>{request.origin}</code>{request.hosts && request.hosts.length > 0 && <> (login saved for {request.hosts.join(', ')})</>}</p>
+      <p className="sub">Agent-provided reason (untrusted): {request.reason}</p>
+      <p className="secret-assurance">The agent sees the login’s name and username. It can fill {(request.fields ?? []).join(', ') || 'its fields'} into focused inputs on this origin only, and never reads the password, 2FA code, or hidden fields. Notes, attachments, and password history are never used.</p>
+      {(request.hasTotp || request.hasHidden) && <p className="sub">Warning: {request.hasTotp ? '2FA codes' : ''}{request.hasTotp && request.hasHidden ? ' and ' : ''}{request.hasHidden ? 'hidden fields' : ''} can be typed into visible text boxes, so they may appear in browser screenshots the agent takes.</p>}
+    </>, <><button className="btn-deny" disabled={busy} onClick={() => void resolve(true)}>Deny</button><span style={{ flex: 1 }} /><button disabled={busy} className="btn-approve" onClick={() => void resolve(false)}>{busy ? 'Submitting…' : 'Allow for session'}</button></>);
+  }
   return <div className="modal-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
     <div className="modal secret-modal" role="dialog" aria-modal="true" aria-labelledby="secret-title">
       <div className="secret-body">

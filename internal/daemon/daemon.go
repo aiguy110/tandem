@@ -60,6 +60,7 @@ import (
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/telegram"
 	"github.com/aiguy110/tandem/internal/updater"
+	"github.com/aiguy110/tandem/internal/vault"
 	"github.com/aiguy110/tandem/internal/voice"
 	"github.com/aiguy110/tandem/internal/wsserver"
 )
@@ -275,8 +276,38 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 		},
 	})
+	vaultIdleLock := vault.DefaultIdleLock
+	if raw := strings.TrimSpace(os.Getenv("TANDEM_VAULT_IDLE_LOCK")); raw == "off" {
+		vaultIdleLock = 0
+	} else if raw != "" {
+		if parsed, parseErr := time.ParseDuration(raw); parseErr == nil {
+			vaultIdleLock = parsed
+		} else {
+			slog.Warn("ignoring invalid TANDEM_VAULT_IDLE_LOCK", "value", raw, "error", parseErr)
+		}
+	}
+	bitwarden := vault.New(vault.Options{
+		AppDataDir: filepath.Join(cfg.Home, "bitwarden"),
+		IdleLock:   vaultIdleLock,
+		OnLock: func() {
+			if secrets != nil {
+				secrets.RevokeVaultGrants()
+			}
+		},
+	})
+	defer bitwarden.Lock("daemon_stop")
 	secrets = secretbroker.New(secretbroker.Options{
-		Token:       token,
+		Token: token,
+		Vault: bitwarden,
+		Fill: func(ctx context.Context, sessionID, browserID, origin string, requirePassword bool, value []byte) error {
+			if browserID == "" {
+				browserID = browser.DefaultBrowserID
+			}
+			if !browser.ValidBrowserID(browserID) {
+				return errors.New("invalid browserId")
+			}
+			return broker.FillFocused(ctx, browser.InstanceKey(sessionID, browserID), origin, requirePassword, value)
+		},
 		AgentExists: func(id string) bool { return agents != nil && agents.Get(id) != nil },
 		Workspace: func(id string) string {
 			if agents == nil {
@@ -286,9 +317,12 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		},
 		OnRequest: func(req secretbroker.Request) {
 			details := map[string]any{"kind": "secret_request", "requestId": req.RequestID, "service": req.Service, "reason": req.Reason, "usage": req.Usage, "origin": req.Origin, "path": req.Path, "headerName": req.HeaderName}
+			if req.Usage == "vault" {
+				details["itemId"], details["itemName"], details["username"], details["hosts"], details["fields"], details["hasTotp"], details["hasHidden"] = req.ItemID, req.ItemName, req.Username, req.Hosts, req.Fields, req.HasTOTP, req.HasHidden
+			}
 			pushAgentEvent(agents, req.SessionID, details)
 			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "status", "status": "blocked"})
-			attentionSources.request(attentionSecret, req.SessionID, req.RequestID, "Secure secret requested", "", details)
+			attentionSources.request(attentionSecret, req.SessionID, req.RequestID, secretAttentionTitle(req.Usage), "", details)
 		},
 		OnResolved: func(sessionID, requestID string, granted bool) {
 			attentionSources.resolve(sessionAttentionID(attentionSecret, sessionID, requestID), attentionDecision(granted))
@@ -974,7 +1008,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				takeovers.ServeHTTP(w, r)
 				return
 			}
-		case "/internal/secrets/request", "/internal/secrets/status", "/internal/secrets/resolve", "/internal/secrets/proxy", "/internal/secrets/file/read", "/internal/secrets/file/write":
+		case "/internal/secrets/request", "/internal/secrets/status", "/internal/secrets/resolve", "/internal/secrets/proxy", "/internal/secrets/file/read", "/internal/secrets/file/write", "/internal/secrets/redact",
+			"/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/fill", "/internal/vault/lock":
 			if secrets != nil {
 				secrets.ServeHTTP(w, r)
 				return

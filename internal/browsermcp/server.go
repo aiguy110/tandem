@@ -29,6 +29,7 @@ import (
 
 const (
 	ListSavedProfilesTool = "browser_list_saved_profiles"
+	SecretFillTool        = "secret_browser_fill"
 	ListInstancesTool     = "browser_list_instances"
 	RequestInstanceTool   = "browser_request_instance"
 	CloseInstanceTool     = "browser_close_instance"
@@ -208,6 +209,22 @@ func (s *server) call(name string, raw json.RawMessage) (any, error) {
 		return toolJSON(map[string]any{"instances": instances}), nil
 	case RequestInstanceTool:
 		return s.requestInstance(ctx, raw)
+	case SecretFillTool:
+		var args struct {
+			BrowserID string `json:"browserId"`
+			GrantID   string `json:"grantId"`
+			Field     string `json:"field"`
+		}
+		if json.Unmarshal(raw, &args) != nil || args.GrantID == "" || args.Field == "" {
+			return nil, errors.New("grantId and field are required")
+		}
+		if args.BrowserID == "" {
+			args.BrowserID = browser.DefaultBrowserID
+		}
+		if err := s.control(ctx, http.MethodPost, "/internal/vault/fill", map[string]string{"sessionId": s.cfg.SessionID, "browserId": args.BrowserID, "grantId": args.GrantID, "field": args.Field}, nil); err != nil {
+			return nil, err
+		}
+		return toolText("Filled " + args.Field + " into the focused input. The value was not disclosed; any copy of it in later browser tool output is shown as [REDACTED SECRET]."), nil
 	case CloseInstanceTool:
 		var args struct {
 			BrowserID string `json:"browserId"`
@@ -348,7 +365,72 @@ func (s *server) callPlaywright(ctx context.Context, name string, raw json.RawMe
 		result = scopeRefs(result, browserID)
 		s.scopeSnapshotFiles(result, browserID)
 	}
-	return result, nil
+	return s.redactResult(ctx, result, browserID)
+}
+
+// redactResult replaces every vault value filled into this session's
+// browsers in a result's text blocks and linked snapshot files. It fails
+// closed: output that could not be checked is not returned.
+func (s *server) redactResult(ctx context.Context, result json.RawMessage, browserID string) (json.RawMessage, error) {
+	var decoded map[string]any
+	if json.Unmarshal(result, &decoded) != nil {
+		return nil, errors.New("browser tool returned an unreadable result")
+	}
+	content, _ := decoded["content"].([]any)
+	var blocks []map[string]any
+	var texts []string
+	for _, item := range content {
+		block, _ := item.(map[string]any)
+		if text, ok := block["text"].(string); ok && block["type"] == "text" {
+			blocks = append(blocks, block)
+			texts = append(texts, text)
+		}
+	}
+	var files []string
+	if s.cfg.OutputDir != "" {
+		if root, err := filepath.Abs(filepath.Join(s.cfg.OutputDir, browserID)); err == nil {
+			for _, match := range snapshotLinkPattern.FindAllStringSubmatch(string(result), -1) {
+				path, err := filepath.Abs(match[1])
+				if err != nil || !strings.HasPrefix(path, root+string(filepath.Separator)) {
+					continue
+				}
+				if data, err := os.ReadFile(path); err == nil {
+					files = append(files, path)
+					texts = append(texts, string(data))
+				}
+			}
+		}
+	}
+	if len(texts) == 0 {
+		return result, nil
+	}
+	var out struct {
+		Texts      []string `json:"texts"`
+		Redactions int      `json:"redactions"`
+	}
+	if err := s.control(ctx, http.MethodPost, "/internal/secrets/redact", map[string]any{"sessionId": s.cfg.SessionID, "texts": texts}, &out); err != nil {
+		return nil, fmt.Errorf("could not check browser output for vault values: %w", err)
+	}
+	if out.Redactions == 0 {
+		return result, nil
+	}
+	if len(out.Texts) != len(texts) {
+		return nil, errors.New("vault redaction returned a malformed reply")
+	}
+	for i, block := range blocks {
+		block["text"] = out.Texts[i]
+	}
+	for i, path := range files {
+		if err := os.WriteFile(path, []byte(out.Texts[len(blocks)+i]), 0o644); err != nil {
+			return nil, fmt.Errorf("redact snapshot file: %w", err)
+		}
+	}
+	slog.Info("redacted vault values from browser tool output", "session_id", s.cfg.SessionID, "browser_id", browserID, "redactions", out.Redactions)
+	encoded, err := json.Marshal(decoded)
+	if err != nil {
+		return nil, err
+	}
+	return encoded, nil
 }
 
 type callResult struct {
@@ -719,7 +801,7 @@ func (s *server) playwrightTools() []map[string]any {
 
 func isRouterTool(name string) bool {
 	switch name {
-	case ListSavedProfilesTool, ListInstancesTool, RequestInstanceTool, CloseInstanceTool:
+	case ListSavedProfilesTool, ListInstancesTool, RequestInstanceTool, CloseInstanceTool, SecretFillTool:
 		return true
 	}
 	return false
@@ -768,6 +850,15 @@ func routerDeclarations() []any {
 				"name":           map[string]any{"type": "string", "description": "Optional short label for the browser, e.g. the task it is for."},
 				"window":         map[string]any{"type": "string", "enum": []string{browser.WindowMirrored, browser.WindowNative}, "description": "mirrored (default): shown to the human inside Tandem. native: a real window on the human's desktop, for judging animation and rendering; fails if that host has no desktop."},
 			}, "required": []string{"source", "reason"}},
+		},
+		map[string]any{
+			"name":        SecretFillTool,
+			"description": "Type one field of a Bitwarden login granted by tandem-control vault_request into the input focused in this browser (click it first). Tandem types the value itself and refuses unless the focused input is on the granted origin, outside cross-origin frames, and (for password) type=password. The value is never returned, and later browser output shows it as [REDACTED SECRET].",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+				"browserId": map[string]any{"type": "string", "description": "Browser instance; defaults to \"default\"."},
+				"grantId":   map[string]any{"type": "string", "description": "Grant ID returned by vault_request."},
+				"field":     map[string]any{"type": "string", "description": "username, password, totp, or a custom field name listed by vault_request."},
+			}, "required": []string{"grantId", "field"}},
 		},
 		map[string]any{
 			"name":        CloseInstanceTool,

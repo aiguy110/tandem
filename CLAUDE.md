@@ -61,6 +61,7 @@ For Go changes, run the relevant package tests or `go test ./...`.
 | `TANDEM_AGENT_IDLE_TIMEOUT` | `30m` | Stop an idle ACP agent's harness process after this long (relaunched on next prompt); `off` disables |
 | `TANDEM_AUTO_TITLE` | `on` (`local`) | Automatic session titles: `off` disables; `local` or `languageModel` picks the backend |
 | `TANDEM_SEMANTIC_SEARCH` | `on` | `off` disables the semantic session-search index and the builtin CPU embedder |
+| `TANDEM_VAULT_IDLE_LOCK` | `30m` | Lock the Bitwarden vault (and revoke vault grants) after this long without use; `off` disables |
 
 Agent launches are declared by the shipped `config.yml.example`, overlaid by optional
 `$TANDEM_HOME/config.yml` definitions and reusable profiles. Claude, Codex, and Pi are

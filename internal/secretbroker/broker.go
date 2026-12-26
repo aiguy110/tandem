@@ -41,6 +41,11 @@ type Options struct {
 	OnResolved  func(sessionID, requestID string, granted bool)
 	HTTPClient  *http.Client
 	Now         func() time.Time
+	// Vault backs the vault_* endpoints; nil disables them.
+	Vault Vault
+	// Fill types a vault value into the focused field of a session's
+	// browser after checking the field's frame origin.
+	Fill FillFunc
 }
 
 type Request struct {
@@ -53,6 +58,14 @@ type Request struct {
 	Prefix     string `json:"prefix"`
 	Usage      string `json:"usage,omitempty"`
 	Path       string `json:"path,omitempty"`
+	// Vault login metadata, set only by the daemon for usage "vault".
+	ItemID    string   `json:"itemId,omitempty"`
+	ItemName  string   `json:"itemName,omitempty"`
+	Username  string   `json:"username,omitempty"`
+	Hosts     []string `json:"hosts,omitempty"`
+	Fields    []string `json:"fields,omitempty"`
+	HasTOTP   bool     `json:"hasTotp,omitempty"`
+	HasHidden bool     `json:"hasHidden,omitempty"`
 }
 
 type requestState struct {
@@ -64,9 +77,9 @@ type requestState struct {
 }
 
 type grant struct {
-	id, sessionID, usage, origin, path, headerName, prefix string
-	secret                                                 []byte
-	expires                                                time.Time
+	id, sessionID, usage, origin, path, headerName, prefix, itemID string
+	secret                                                         []byte
+	expires                                                        time.Time
 }
 
 type Broker struct {
@@ -74,6 +87,10 @@ type Broker struct {
 	opts     Options
 	requests map[string]*requestState
 	grants   map[string]*grant
+	// redact holds, per session, every fill-only value filled into that
+	// session's browser. It outlives grants and vault locks: the value can
+	// still be on the page.
+	redact map[string][][]byte
 }
 
 func New(opts Options) *Broker {
@@ -109,7 +126,7 @@ func New(opts Options) *Broker {
 		}
 		opts.HTTPClient = &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	}
-	return &Broker{opts: opts, requests: map[string]*requestState{}, grants: map[string]*grant{}}
+	return &Broker{opts: opts, requests: map[string]*requestState{}, grants: map[string]*grant{}, redact: map[string][][]byte{}}
 }
 
 func privateIP(ip net.IP) bool {
@@ -332,6 +349,8 @@ func (b *Broker) Register(req Request) (string, error) {
 			return "", err
 		}
 	} else {
+		// vault and vault_unlock requests carry daemon-verified metadata and
+		// are created only through the vault endpoints.
 		return "", errors.New("unsupported secret usage")
 	}
 	if req.HeaderName == "" {
@@ -347,15 +366,20 @@ func (b *Broker) Register(req Request) (string, error) {
 	if len(req.Prefix) > 80 || strings.ContainsAny(req.Prefix, "\r\n") {
 		return "", errors.New("invalid credential prefix")
 	}
+	req.HeaderName = canonical
+	return b.add(req)
+}
+
+func (b *Broker) add(req Request) (string, error) {
 	id, err := randomID("sr_")
 	if err != nil {
 		return "", err
 	}
-	req.RequestID, req.HeaderName = id, canonical
+	req.RequestID = id
 	b.mu.Lock()
 	b.requests[id] = &requestState{Request: req, created: b.opts.Now()}
 	b.mu.Unlock()
-	slog.Info("secret requested", "session", req.SessionID, "request_id", id, "service", req.Service, "usage", req.Usage, "origin", req.Origin, "path", req.Path, "header", canonical)
+	slog.Info("secret requested", "session", req.SessionID, "request_id", id, "service", req.Service, "usage", req.Usage, "origin", req.Origin, "path", req.Path, "header", req.HeaderName, "item_id", req.ItemID)
 	if b.opts.OnRequest != nil {
 		b.opts.OnRequest(req)
 	}
@@ -379,7 +403,11 @@ func (b *Broker) Resolve(requestID string, secret []byte, deny bool) error {
 		b.mu.Unlock()
 		return errors.New("no such pending secret request")
 	}
-	if !deny && (len(secret) == 0 || len(secret) > maxSecretBytes) {
+	if r.Usage == "vault_unlock" && !deny {
+		b.mu.Unlock()
+		return b.resolveUnlock(secret)
+	}
+	if !deny && r.Usage != "vault" && (len(secret) == 0 || len(secret) > maxSecretBytes) {
 		b.mu.Unlock()
 		return errors.New("secret must be between 1 byte and 64 KiB")
 	}
@@ -395,7 +423,11 @@ func (b *Broker) Resolve(requestID string, secret []byte, deny bool) error {
 		if usage == "" {
 			usage = "http"
 		}
-		b.grants[id] = &grant{id: id, sessionID: r.SessionID, usage: usage, origin: r.Origin, path: r.Path, headerName: r.HeaderName, prefix: r.Prefix, secret: append([]byte(nil), secret...), expires: b.opts.Now().Add(grantLifetime)}
+		g := &grant{id: id, sessionID: r.SessionID, usage: usage, origin: r.Origin, path: r.Path, headerName: r.HeaderName, prefix: r.Prefix, itemID: r.ItemID, expires: b.opts.Now().Add(grantLifetime)}
+		if usage != "vault" {
+			g.secret = append([]byte(nil), secret...)
+		}
+		b.grants[id] = g
 	}
 	sessionID := r.SessionID
 	b.mu.Unlock()
@@ -511,6 +543,10 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.serveFileRead(w, r)
 	case "/internal/secrets/file/write":
 		b.serveFileWrite(w, r)
+	case "/internal/secrets/redact":
+		b.serveRedact(w, r)
+	case "/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/fill", "/internal/vault/lock":
+		b.serveVault(w, r)
 	default:
 		http.NotFound(w, r)
 	}

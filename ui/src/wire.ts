@@ -219,7 +219,7 @@ export type SessionEvent =
   // Durable full list of the session's standing browser approvals (newest wins).
   | { kind: 'browser_instance_grants'; grants: BrowserInstanceGrant[] }
   | { kind: 'takeover_resolved'; reqId: string }
-  | { kind: 'secret_request'; requestId: string; service: string; reason: string; usage?: 'http' | 'file'; origin: string; path?: string; headerName: string }
+  | { kind: 'secret_request'; requestId: string; service: string; reason: string; usage?: 'http' | 'file' | 'vault' | 'vault_unlock'; origin: string; path?: string; headerName: string; itemId?: string; itemName?: string; username?: string; hosts?: string[]; fields?: string[]; hasTotp?: boolean; hasHidden?: boolean }
   | { kind: 'secret_resolved'; requestId: string; granted: boolean }
   | { kind: 'session_config'; modes: SessionModeState | null; configOptions: SessionConfigOption[] }
   | { kind: 'available_commands'; commands: SlashCommand[] }
