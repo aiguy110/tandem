@@ -43,3 +43,13 @@ func reconcileOrphanedRequests(sessionID, requestKind, resolvedKind string, even
 		resolve(sessionID, requestID)
 	}
 }
+
+func secretAttentionTitle(usage string) string {
+	switch usage {
+	case "vault_unlock":
+		return "Bitwarden unlock requested"
+	case "vault":
+		return "Bitwarden login requested"
+	}
+	return "Secure secret requested"
+}

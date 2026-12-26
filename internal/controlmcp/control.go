@@ -28,6 +28,8 @@ const (
 	SecretFileWriteTool   = "secret_file_write"
 	AttentionTool         = "request_attention"
 	AttentionListTool     = "attention_list"
+	VaultListTool         = "vault_list"
+	VaultRequestTool      = "vault_request"
 )
 
 type Config struct {
@@ -124,6 +126,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 		tools := []any{attentionDeclaration(), attentionListDeclaration(), secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
 		if s.cfg.BrowserEnabled {
 			tools = append([]any{toolDeclaration()}, tools...)
+			tools = append(tools, vaultListDeclaration(), vaultRequestDeclaration())
 		}
 		s.result(req.ID, map[string]any{"tools": tools})
 	case "tools/call":
@@ -282,6 +285,22 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				return
 			}
 			s.result(req.ID, toolText("Secret file written. Its materialized contents were not returned."))
+		case VaultListTool, VaultRequestTool:
+			var args struct {
+				Origin string `json:"origin"`
+				ItemID string `json:"itemId"`
+				Reason string `json:"reason"`
+			}
+			if json.Unmarshal(p.Arguments, &args) != nil || strings.TrimSpace(args.Origin) == "" || (p.Name == VaultRequestTool && args.ItemID == "") {
+				s.rpcError(req.ID, -32602, "vault_list needs an origin; vault_request needs origin and itemId")
+				return
+			}
+			text, err := s.vault(ctx, p.Name, args.Origin, args.ItemID, args.Reason)
+			if err != nil {
+				s.rpcError(req.ID, -32603, err.Error())
+				return
+			}
+			s.result(req.ID, toolText(text))
 		default:
 			s.rpcError(req.ID, -32602, "unknown tool: "+p.Name)
 		}
@@ -464,6 +483,62 @@ func (s *server) requestFileSecret(ctx context.Context, args secretFileRequestAr
 		return "", err
 	}
 	return s.waitForSecret(ctx, registered.RequestID)
+}
+
+// vault runs vault_list or vault_request. A locked vault raises an unlock
+// card; the call waits for the human, then retries once unlocked.
+func (s *server) vault(ctx context.Context, tool, origin, itemID, reason string) (string, error) {
+	path, body := "/internal/vault/list", map[string]string{"sessionId": s.cfg.SessionID, "origin": origin}
+	if tool == VaultRequestTool {
+		path, body["itemId"], body["reason"] = "/internal/vault/request", itemID, reason
+	}
+	for attempt := 0; ; attempt++ {
+		var result struct {
+			Status          string          `json:"status"`
+			UnlockRequestID string          `json:"unlockRequestId"`
+			Origin          string          `json:"origin"`
+			Logins          json.RawMessage `json:"logins"`
+			RequestID       string          `json:"requestId"`
+			Login           struct {
+				Name   string   `json:"name"`
+				Fields []string `json:"fields"`
+			} `json:"login"`
+		}
+		if err := s.daemonJSON(ctx, http.MethodPost, path, "", body, &result); err != nil {
+			return "", err
+		}
+		if result.UnlockRequestID != "" {
+			if attempt > 0 {
+				return "", errors.New("Bitwarden is still locked")
+			}
+			if _, err := s.waitForSecret(ctx, result.UnlockRequestID); err != nil {
+				return "", fmt.Errorf("Bitwarden unlock: %w", err)
+			}
+			continue
+		}
+		if tool == VaultListTool {
+			return "Bitwarden logins matching " + result.Origin + " (metadata only): " + string(result.Logins) + "\nUse vault_request with an itemId to ask the human for one.", nil
+		}
+		grantID, err := s.waitForSecret(ctx, result.RequestID)
+		if err != nil {
+			return "", err
+		}
+		return "Login \"" + result.Login.Name + "\" approved. Fill it with tandem-browser secret_browser_fill {grantId: \"" + grantID + "\", field} after clicking the target input. Fillable fields: " + strings.Join(result.Login.Fields, ", ") + ". Values are never shown to you.", nil
+	}
+}
+
+func vaultListDeclaration() map[string]any {
+	return map[string]any{"name": VaultListTool, "description": "List the user's Bitwarden logins that match a site, using each login's own URI match rules. Returns metadata only (itemId, name, username, hostnames, hasTotp, fields); there is no unscoped listing. If Bitwarden is locked this blocks until the human unlocks it.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+		"origin": map[string]string{"type": "string", "description": "Origin of the login page, for example https://github.com."},
+	}, "required": []string{"origin"}}}
+}
+
+func vaultRequestDeclaration() map[string]any {
+	return map[string]any{"name": VaultRequestTool, "description": "Ask the human to let this session use one Bitwarden login (from vault_list) on one origin. Blocks until approved or denied, then returns a grant ID for tandem-browser secret_browser_fill. Passwords, TOTP codes and hidden fields can only be filled into the page, never read.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+		"origin": map[string]string{"type": "string", "description": "Origin the login will be filled on; the login must match it."},
+		"itemId": map[string]string{"type": "string", "description": "itemId from vault_list."},
+		"reason": map[string]string{"type": "string", "description": "Why you need to sign in; shown to the human as untrusted agent text."},
+	}, "required": []string{"origin", "itemId", "reason"}}}
 }
 
 func (s *server) waitForSecret(ctx context.Context, requestID string) (string, error) {

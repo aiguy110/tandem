@@ -47,3 +47,52 @@ must grant the secret again before Tandem can redact that existing value.
 Only HTTPS origins without credentials, paths, queries, or fragments are
 accepted. Credential headers, `Host`, and `Cookie` cannot be supplied or
 overridden by agent-authored headers.
+
+## Bitwarden vault
+
+Agents can sign in to websites with logins from the user's Bitwarden vault
+without ever seeing the password. Tandem drives the official `bw` CLI (found on
+`PATH`, else `~/.local/bin/bw`) against its own data directory,
+`$TANDEM_HOME/bitwarden`, so it never locks or unlocks the user's terminal `bw`
+session. Log that directory in once from a terminal on the Tandem host:
+
+```bash
+BITWARDENCLI_APPDATA_DIR=~/.tandem/bitwarden bw config server <url>   # self-hosted or EU only
+BITWARDENCLI_APPDATA_DIR=~/.tandem/bitwarden bw login
+```
+
+Tools:
+
+- `vault_list(origin)` (tandem-control) returns the Logins that Bitwarden
+  matches to `origin` under each item's own URI match rules: item ID, name,
+  username, hostnames, `hasTotp`, and fillable field names. There is no
+  unscoped listing.
+- `vault_request(origin, itemId, reason)` (tandem-control) shows the user an
+  approval card with the login, its saved hostnames, and the agent's reason.
+  Approval grants this session that whole Login on that origin and returns a
+  grant ID. The login must match the origin.
+- `secret_browser_fill(browserId, grantId, field)` (tandem-browser) types
+  `username`, `password`, `totp`, or a text/hidden custom field into the input
+  focused in the session's browser.
+
+When the vault is locked, `vault_list` and `vault_request` raise an unlock card
+and block. The user types the master password into Tandem's UI; the daemon hands
+it to `bw unlock` and keeps only the resulting session key, in memory. The vault
+locks after 30 minutes without use (`TANDEM_VAULT_IDLE_LOCK`, a Go duration or
+`off`), when the daemon stops, and when `POST /internal/vault/lock` is called.
+Locking revokes every vault grant.
+
+The daemon performs the fill over its own CDP connection in an isolated world,
+so page scripts cannot fake the focused element. It refuses unless the focused
+element is an enabled text-like `<input>` (`type=password` for `password`)
+whose frame has exactly the granted origin, reached through same-origin frames
+only; fields inside cross-origin iframes are not filled. It also refuses while
+the human holds browser control. Passwords, TOTP codes, and hidden fields are
+fill-only: every Playwright tool result and linked snapshot file is passed
+through the daemon, which replaces each value filled into that session's
+browsers (plain, URL-, JSON-, and base64-encoded) with `[REDACTED SECRET]`,
+also after the grant ends. Values shorter than 4 bytes are not redacted.
+Screenshots cannot be redacted, so a TOTP code or hidden field typed into a
+visible text box may appear in one; the approval card warns about this. Notes,
+attachments, and password history are never read. The same-user caveat above
+applies: an agent that bypasses Tandem's tools can reach the token and the page.
