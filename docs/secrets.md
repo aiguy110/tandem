@@ -79,7 +79,7 @@ Tools:
   with `origin` as its URI, reads it back, and only then returns a grant ID like
   `vault_request` does. If saving fails, the card shows the error and stays
   open. Passwords default to 24 characters with letters, digits, and
-  `!@#$%^&*-_`; `passwordLength` may be 8 to 128, and an empty
+  `!@#$%^*-_`; `passwordLength` may be 8 to 128, and an empty
   `passwordSymbols` means letters and digits only.
 - `secret_browser_fill(browserId, grantId, field)` (tandem-browser) types
   `username`, `password`, `totp`, or a text/hidden custom field into the input

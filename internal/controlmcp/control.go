@@ -584,7 +584,7 @@ func vaultCreateDeclaration() map[string]any {
 		"username":        map[string]string{"type": "string", "description": "Username or email to save and sign up with."},
 		"reason":          map[string]string{"type": "string", "description": "Why you need the account; shown to the human as untrusted agent text."},
 		"passwordLength":  map[string]any{"type": "integer", "minimum": 8, "maximum": 128, "description": "Password length (default 24)."},
-		"passwordSymbols": map[string]string{"type": "string", "description": "Symbols the site allows, for example \"!@#-\"; empty for letters and digits only. Default !@#$%^&*-_"},
+		"passwordSymbols": map[string]string{"type": "string", "description": "Symbols the site allows, for example \"!@#-\"; empty for letters and digits only. Default !@#$%^*-_"},
 	}, "required": []string{"origin", "name", "username", "reason"}}}
 }
 

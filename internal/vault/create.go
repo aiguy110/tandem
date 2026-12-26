@@ -17,7 +17,7 @@ const (
 	DefaultPasswordLength  = 24
 	MinPasswordLength      = 8
 	MaxPasswordLength      = 128
-	DefaultPasswordSymbols = "!@#$%^&*-_"
+	DefaultPasswordSymbols = "!@#$%^*-_"
 
 	lowercase = "abcdefghijklmnopqrstuvwxyz"
 	uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
