@@ -325,7 +325,8 @@ carries its sender's Telegram user ID, so Tandem knows who said what.
 
 ### Dashboards
 
-Only the access settings below are built. Decided 2026-12-25: a paddler's pinned
+The access settings, login and listener below are built; nothing in Telegram links to
+them yet. Decided 2026-12-25: a paddler's pinned
 [dashboard](artifacts.md#dashboards) opens from its Telegram bot as a
 [Mini App](https://core.telegram.org/bots/webapps), so people who don't use the Tandem UI
 can use it. The dashboard's HTML and the `dashboard/v1` bridge stay the same; a small host
@@ -337,7 +338,10 @@ page replaces Tandem's UI around them.
 - **Login.** Telegram signs the user's identity (`initData`). The daemon verifies it with the
   bot's token, finds the linked person, checks their access, and issues a short session.
   The Tandem token never reaches the page. In a group each person is identified
-  individually; being in the group grants nothing.
+  individually; being in the group grants nothing. (Built: `internal/dashboardhost`. An
+  identity can log in for an hour after Telegram signed it. A session lasts 12 hours at
+  most, lives only in the daemon's and the page's memory, and ends as soon as the person is
+  unlinked. The page is `ui/src/dashboardHost.ts`; it shares the bridge with the Tandem UI.)
 - **Access.** Each person has a dashboard level per paddler: none (the default), view, or
   edit. It is separate from permission to message the paddler. Each dashboard also has a
   list of collections it may use for people other than the owner, empty by default,
@@ -345,14 +349,17 @@ page replaces Tandem's UI around them.
   shared ones of others. Both are set in Paddler Details, and the daemon enforces them.
   (Built: **Paddler Details → Dashboard access**, shown when a dashboard is pinned and
   someone has been added under People. `ReadDashboardAs` and `WriteDashboardAs` in
-  `internal/orchestration` apply them; the listener below must use those for everyone but
-  the owner.) An allowed collection of another paddler is read only, and stops being
+  `internal/orchestration` apply them; the listener below uses those for everyone but the
+  owner.) An allowed collection of another paddler is read only, and stops being
   readable if that paddler makes it private. Settings belong to the paddler, so they stay
   when it pins a different dashboard. Revoking someone's permission to message the paddler
   also unlinks their Telegram account, so they can't log in from Telegram either.
 - **No session starts** from a dashboard opened in Telegram.
 - **Network.** A separate listener on its own port serves only dashboards and their reads
-  and writes, never the Tandem UI or API. It is published on the tailnet, not the
+  and writes, never the Tandem UI or API. (Built: set `TANDEM_DASHBOARD_PORT`, or
+  `dashboardPort` under `settings:` in `config.yml`; off by default. It listens on loopback,
+  and Telegram opens only HTTPS, so put a proxy such as `tailscale serve` in front. A
+  paddler's dashboard is at `/d/<slug>`.) It is published on the tailnet, not the
   internet. Someone else's phone joins the tailnet, with a policy that limits it to that
   port, and must have Tailscale connected to open a dashboard. Chat doesn't need it. If
   that proves annoying, outpost can proxy the same listener publicly.

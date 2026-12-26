@@ -1,10 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useStore } from '../store';
 import type { ArtifactRevisionInfo } from '../wire';
+import { ARTIFACT_SANDBOX, artifactDocument } from '../artifactDocument';
 import {
   ARTIFACT_PREVIEW_SANDBOX,
-  ARTIFACT_SANDBOX,
-  artifactDocument,
   closeArtifact,
   downloadArtifact,
   formatBytes,

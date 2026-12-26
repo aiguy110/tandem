@@ -1,26 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ARTIFACT_SANDBOX, artifactDocument, openDashboardSessionRoute, parseDashboardRoute, sameDashboard, useArtifactContent } from '../artifacts';
+import { ARTIFACT_SANDBOX } from '../artifactDocument';
+import { openDashboardSessionRoute, parseDashboardRoute, sameDashboard, useArtifactContent } from '../artifacts';
+import { attachDashboardBridge, dashboardDocument, MAX_SESSION_NAME, MAX_SPAWN_PROMPT_BYTES, type DashboardSpawnInput, type DashboardSpawnReply } from '../dashboardBridge';
 import { hostLabel } from '../paddlers';
 import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
-import type { ArtifactRevisionInfo, DashboardCollectionRead, DashboardCollectionWrite, DashboardSpawnPhase } from '../wire';
+import type { ArtifactRevisionInfo, DashboardSpawnPhase } from '../wire';
 import { ArtifactPageSurface } from './ArtifactView';
 
-const PROTOCOL = 'dashboard/v1';
-const MAX_IN_FLIGHT = 8;
-// Mirrors the daemon's 64 KB document limit (internal/orchestration); the
-// daemon enforces it on the stored document.
-const MAX_WRITE_JSON = 64 << 10;
-// Mirrors the daemon's dashboard_spawn limits (internal/wsserver/dashboard.go).
-const MAX_SPAWN_PROMPT_BYTES = 32 << 10;
-const MAX_SPAWN_TITLE = 200;
-const MAX_SESSION_NAME = 80;
-
 // A dashboard's request to start a session, awaiting the user's confirmation.
-interface SpawnRequest {
-  reply: (message: { result: { sessionId: string; ref: string } } | { error: string }) => void;
-  prompt: string;
-  name: string;
-  autoOpen: boolean;
+interface SpawnRequest extends DashboardSpawnInput {
+  reply: DashboardSpawnReply;
   signal: AbortSignal;
   revision: ArtifactRevisionInfo;
 }
@@ -99,75 +88,6 @@ function DashboardRevision({ hostId, slug, revision, version, offer, active }: {
   />;
 }
 
-function dashboardDocument(html: string, token: string): string {
-  const bootstrap = `<script>{const token=${JSON.stringify(token)};Object.defineProperty(window,'tandemDashboardToken',{value:token});addEventListener('pagehide',()=>parent.postMessage({tandem:'${PROTOCOL}',token,type:'unloaded'},'*'),{once:true});}</script>`;
-  return artifactDocument(html, bootstrap);
-}
-
-function validString(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 8_192;
-}
-
-function collectionRead(message: Record<string, unknown>): DashboardCollectionRead | undefined {
-  const { op, paddler, collection, id, where, orderBy, limit, cursor } = message;
-  if (paddler !== undefined && !validString(paddler)) return;
-  if (op === 'list') return { op, paddler };
-  if (!validString(collection) || !collection) return;
-  if (op === 'get' && validString(id) && id) return { op, paddler, collection, id };
-  if (op !== 'query' || (orderBy !== undefined && !validString(orderBy)) || (cursor !== undefined && !validString(cursor))) return;
-  if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit))) return;
-  let filters: Record<string, unknown> | undefined;
-  if (where !== undefined) {
-    if (where === null || typeof where !== 'object' || Array.isArray(where)) return;
-    try {
-      if (JSON.stringify(where).length > 32_768) return;
-      filters = where as Record<string, unknown>;
-    } catch {
-      // A window message can carry cyclic values and BigInts; the WS can't.
-      return;
-    }
-  }
-  return { op, paddler, collection, where: filters, orderBy, limit, cursor };
-}
-
-function jsonObject(value: unknown): Record<string, unknown> | undefined {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return;
-  try {
-    if (JSON.stringify(value).length > MAX_WRITE_JSON) return;
-  } catch {
-    return;
-  }
-  return value as Record<string, unknown>;
-}
-
-// Writes only ever target the dashboard paddler's own collections, so a
-// frame-supplied paddler is refused rather than ignored.
-function collectionWrite(message: Record<string, unknown>): DashboardCollectionWrite | undefined {
-  const { op, paddler, collection, id, data, merge, ifRevision } = message;
-  if (paddler !== undefined || !validString(collection) || !collection) return;
-  if (ifRevision !== undefined && (typeof ifRevision !== 'number' || !Number.isSafeInteger(ifRevision) || ifRevision < 0)) return;
-  const guard = ifRevision === undefined ? {} : { ifRevision };
-  if (op === 'put') {
-    const doc = jsonObject(data);
-    if (!doc || (id !== undefined && (!validString(id) || !id))) return;
-    return { op, collection, ...(id === undefined ? {} : { id }), data: doc, ...guard };
-  }
-  if (!validString(id) || !id) return;
-  if (op === 'delete') return { op, collection, id, ...guard };
-  const fields = op === 'patch' ? jsonObject(merge) : undefined;
-  return fields && { op: 'patch', collection, id, merge: fields, ...guard };
-}
-
-function spawnRequest(message: Record<string, unknown>): Pick<SpawnRequest, 'prompt' | 'name' | 'autoOpen'> | undefined {
-  const { prompt, title, autoOpen } = message;
-  if (typeof prompt !== 'string' || prompt.length > MAX_SPAWN_PROMPT_BYTES || !prompt.trim() || new TextEncoder().encode(prompt).length > MAX_SPAWN_PROMPT_BYTES) return;
-  if (title !== undefined && (typeof title !== 'string' || title.length > MAX_SPAWN_TITLE * 2 || Array.from(title).length > MAX_SPAWN_TITLE)) return;
-  if (autoOpen !== undefined && typeof autoOpen !== 'boolean') return;
-  const name = (title ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, MAX_SESSION_NAME).replace(/-+$/, '');
-  return { prompt, name, autoOpen: autoOpen === true };
-}
-
 function DashboardFrame({ hostId, slug, revision, version, html, offer }: {
   hostId: string | undefined; slug: string; revision: ArtifactRevisionInfo; version: number; html: string; offer: (request: SpawnRequest) => boolean;
 }) {
@@ -181,103 +101,18 @@ function DashboardFrame({ hostId, slug, revision, version, html, offer }: {
   const { artifactId, revision: revisionId } = pinned;
 
   useLayoutEffect(() => {
-    const iframe = frame.current!;
-    const route = hostId ? { hostId } : {};
-    const current = () => sameDashboard(parseDashboardRoute(location.hash), hostId, slug);
-    const hostVersion = () => useStore.getState().dashboardVersions[hostId ?? LOCAL_HOST_ID] ?? 0;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const ports = new Set<MessagePort>();
-    let watch: MessagePort | undefined;
-    let spawnPort: MessagePort | undefined;
-    const dispose = () => {
-      controller.abort();
-      watch?.close();
-      watch = undefined;
-      spawnPort?.close();
-      spawnPort = undefined;
-      for (const port of ports) port.close();
-      ports.clear();
-    };
-    const onMessage = (event: MessageEvent<unknown>) => {
-      if (signal.aborted || !iframe.contentWindow || event.source !== iframe.contentWindow || event.origin !== 'null') return;
-      if (event.data === null || typeof event.data !== 'object') return;
-      const message = event.data as Record<string, unknown>;
-      if (message.tandem !== PROTOCOL || message.token !== token) return;
-      if (message.type === 'unloaded') {
-        dispose();
-        return;
-      }
-      if (event.ports.length !== 1 || !current()) return;
-      const [port] = event.ports;
-      if (message.op === 'watch') {
-        watch?.close();
-        watch = port;
-        return;
-      }
-      if (message.op === 'spawn') {
-        // Nothing starts without the user confirming in Tandem's own dialog.
-        const request = spawnRequest(message);
-        const reply: SpawnRequest['reply'] = (message) => {
-          if (spawnPort !== port) return;
-          spawnPort = undefined;
-          port.postMessage({ tandem: PROTOCOL, ...message });
-          port.close();
-        };
-        if (request && offer({ reply, signal, revision: pinned, ...request })) {
-          spawnPort = port;
-          return;
-        }
-        port.postMessage({ tandem: PROTOCOL, error: request ? 'Another session request is awaiting confirmation' : 'Invalid dashboard session request' });
-        port.close();
-        return;
-      }
-      const write = message.op === 'put' || message.op === 'patch' || message.op === 'delete';
-      const busy = ports.size >= MAX_IN_FLIGHT;
-      const request = busy ? undefined : write ? collectionWrite(message) : collectionRead(message);
-      if (!request) {
-        const error = busy ? 'Too many dashboard requests in progress' : write ? 'Invalid dashboard write' : 'Invalid dashboard read';
-        port.postMessage({ tandem: PROTOCOL, error });
-        port.close();
-        return;
-      }
-      const { readDashboardCollections, writeDashboardCollection } = useStore.getState();
-      const dashboardVersion = hostVersion();
-      ports.add(port);
-      if (write) {
-        // The write's own change notification bumps dashboardVersion, so its
-        // result is final rather than subject to the stale-read check.
-        void writeDashboardCollection({ ...(request as DashboardCollectionWrite), slug, ...route, artifactId, revision: revisionId }, signal).then(
-          (result) => { if (!signal.aborted) port.postMessage({ tandem: PROTOCOL, result }); },
-          (error: Error) => { if (!signal.aborted) port.postMessage({ tandem: PROTOCOL, error: error.message }); },
-        ).finally(() => { if (ports.delete(port)) port.close(); });
-        return;
-      }
-      const read = request as DashboardCollectionRead;
-      // Reply on the transferred channel, never to the WindowProxy: a new
-      // opaque document may occupy the same iframe by the time this resolves.
-      void readDashboardCollections({ ...read, slug, ...route, artifactId, revision: revisionId }, signal).then(
-        (result) => {
-          if (signal.aborted || !current()) return;
-          if (dashboardVersion !== hostVersion()) {
-            port.postMessage({ tandem: PROTOCOL, error: 'Dashboard data changed; retry the read' });
-          } else {
-            port.postMessage({ tandem: PROTOCOL, result });
-          }
-        },
-        (error: Error) => {
-          if (!signal.aborted && current()) port.postMessage({ tandem: PROTOCOL, error: error.message });
-        },
-      ).finally(() => { if (ports.delete(port)) port.close(); });
-    };
-    notify.current = () => {
-      if (current()) watch?.postMessage({ tandem: PROTOCOL, type: 'changed' });
-    };
-    window.addEventListener('message', onMessage);
+    const target = { slug, ...(hostId ? { hostId } : {}), artifactId, revision: revisionId };
+    const bridge = attachDashboardBridge(frame.current!, token, {
+      current: () => sameDashboard(parseDashboardRoute(location.hash), hostId, slug),
+      version: () => useStore.getState().dashboardVersions[hostId ?? LOCAL_HOST_ID] ?? 0,
+      read: (request, signal) => useStore.getState().readDashboardCollections({ ...request, ...target }, signal),
+      write: (request, signal) => useStore.getState().writeDashboardCollection({ ...request, ...target }, signal),
+      spawn: (request, reply, signal) => offer({ ...request, reply, signal, revision: pinned }),
+    });
+    notify.current = bridge.changed;
     return () => {
-      window.removeEventListener('message', onMessage);
       notify.current = null;
-      dispose();
+      bridge.dispose();
     };
   }, [hostId, slug, pinned, artifactId, revisionId, token, offer]);
 

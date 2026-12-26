@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -36,6 +37,7 @@ import (
 	"github.com/aiguy110/tandem/internal/buildinfo"
 	"github.com/aiguy110/tandem/internal/bunruntime"
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/dashboardhost"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/historyimport"
@@ -59,6 +61,7 @@ import (
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/telegram"
+	"github.com/aiguy110/tandem/internal/ui"
 	"github.com/aiguy110/tandem/internal/updater"
 	"github.com/aiguy110/tandem/internal/vault"
 	"github.com/aiguy110/tandem/internal/voice"
@@ -1149,6 +1152,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return fmt.Errorf("restore agents: %w", err)
 	}
+	dashboards := serveDashboards(cfg, dashboardhost.Options{Store: db, Dashboards: orchService, Content: artifactService.Content})
+	defer dashboards.Close()
 	go func() {
 		for {
 			select {
@@ -1161,6 +1166,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				handler.BroadcastOrchestration()
 			case <-dashboardChanged:
 				handler.BroadcastDashboardChanged()
+				dashboards.Changed()
 			}
 		}
 	}()
@@ -1286,6 +1292,60 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return nil
 	}
 	return err
+}
+
+// dashboardListener is the running Telegram dashboard listener. A nil one is
+// disabled.
+type dashboardListener struct {
+	*dashboardhost.Server
+	http *http.Server
+}
+
+func (l *dashboardListener) Changed() {
+	if l != nil {
+		l.Server.Changed()
+	}
+}
+
+func (l *dashboardListener) Close() {
+	if l != nil {
+		_ = l.http.Close()
+	}
+}
+
+// serveDashboards starts the Telegram dashboard listener if it is configured.
+// It binds only loopback: Telegram opens nothing but HTTPS, so a proxy such as
+// `tailscale serve` always sits in front. Tandem runs without it if it fails.
+func serveDashboards(cfg config.Config, opts dashboardhost.Options) *dashboardListener {
+	if cfg.DashboardPort == 0 {
+		return nil
+	}
+	const dir = "dashboard-host"
+	var err error
+	if cfg.UIDir != "" {
+		opts.Files = os.DirFS(filepath.Join(cfg.UIDir, dir))
+	} else if files, ok := ui.Filesystem(); ok {
+		opts.Files, err = fs.Sub(files, dir)
+	} else {
+		err = errors.New("this build has no embedded UI")
+	}
+	var listener net.Listener
+	if err == nil {
+		listener, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.DashboardPort)))
+	}
+	if err != nil {
+		slog.Error("dashboard listener unavailable", "port", cfg.DashboardPort, "error", err)
+		return nil
+	}
+	server := dashboardhost.New(opts)
+	l := &dashboardListener{Server: server, http: &http.Server{Handler: server, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}}
+	slog.Info("dashboard listener started", "address", listener.Addr().String())
+	go func() {
+		if err := l.http.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("dashboard listener stopped", "error", err)
+		}
+	}()
+	return l
 }
 
 // configuredMCPServers combines Tandem's built-ins with the live global and

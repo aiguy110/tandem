@@ -155,7 +155,10 @@ type Config struct {
 	UploadsDir string `json:"uploadsDir"`
 	Host       string `json:"host"`
 	Port       int    `json:"port"`
-	UIDir      string `json:"uiDir,omitempty"`
+	// DashboardPort is the loopback port that serves paddler dashboards to
+	// Telegram (docs/channels.md, "Dashboards"). Zero disables it.
+	DashboardPort int    `json:"dashboardPort,omitempty"`
+	UIDir         string `json:"uiDir,omitempty"`
 	// ParentURL is the parent this daemon dials, from
 	// settings.federation.parent.url; --parent overrides it.
 	ParentURL string `json:"parentUrl,omitempty"`
@@ -312,6 +315,7 @@ type Settings struct {
 	ProjectRoots  []string `yaml:"projectRoots,omitempty"`
 	Bind          string   `yaml:"bind,omitempty"`
 	Port          int      `yaml:"port,omitempty"`
+	DashboardPort int      `yaml:"dashboardPort,omitempty"`
 	BrowserDriver string   `yaml:"browserDriver,omitempty"`
 	SteelBaseURL  string   `yaml:"steelBaseUrl,omitempty"`
 	SteelAPIKey   string   `yaml:"steelApiKey,omitempty"`
@@ -810,6 +814,10 @@ func LoadWithOptions(o Options) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	dashboardPort, err := settingInt(env, "TANDEM_DASHBOARD_PORT", settings.DashboardPort, 0)
+	if err != nil {
+		return Config{}, err
+	}
 	depth, err := envInt(env, "TANDEM_DIR_SCAN_DEPTH", 1)
 	if err != nil {
 		return Config{}, err
@@ -864,7 +872,7 @@ func LoadWithOptions(o Options) (Config, error) {
 		Home: home, RuntimeRoot: o.RuntimeRoot,
 		DBPath: filepath.Join(home, "tandem.db"), TokenPath: filepath.Join(home, "token"),
 		WorktreesDir: filepath.Join(home, "worktrees"), HomeBaseDir: homeBase, TandemRoot: o.TandemRoot, AssetsDir: filepath.Join(home, "assets"), UploadsDir: filepath.Join(home, "uploads"),
-		Host: bind, Port: port, UIDir: env["TANDEM_UI_DIR"],
+		Host: bind, Port: port, DashboardPort: dashboardPort, UIDir: env["TANDEM_UI_DIR"],
 		ParentURL:    strings.TrimSpace(settings.Federation.Parent.URL),
 		ParentProxy:  strings.TrimSpace(value(env, "TANDEM_PARENT_PROXY", value(env, "TANDEM_MASTER_PROXY", settings.Federation.Parent.Proxy))),
 		ProjectRoots: roots, DirScanDepth: depth,
