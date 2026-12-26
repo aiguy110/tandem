@@ -208,6 +208,8 @@ harnesses: {}
 #     - /home/you/Projects
 #   bind: 127.0.0.1        # HTTP + WS listen address
 #   port: 7717              # HTTP + WS listen port
+#   dashboardPort: 7718     # loopback port serving paddler dashboards to Telegram
+#                           # (docs/channels.md); off when absent
 #   browserDriver: local    # "local" (installed Chrome/Chromium) or "steel"
 #   acpForkRebaseProfile: ""  # agent profile spawned to rebase a tracked ACP
 #                             # fork (see acpForks above); empty leaves the

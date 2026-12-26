@@ -125,6 +125,9 @@ Artifacts, including the HTML of pinned dashboards, are readable independently
 of the bridge, so don't bake private collection values into published HTML.
 Downloads and historical revisions cannot use the bridge.
 
+The parent side of the bridge is `ui/src/dashboardBridge.ts`. The Telegram dashboard page
+([channels.md § Dashboards](channels.md#dashboards)) uses it too, without `spawn`.
+
 ## Revision picker
 
 The full page's header has a revision picker (`list_artifact_revisions`)

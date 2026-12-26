@@ -31,7 +31,7 @@ func options(t *testing.T, env map[string]string) Options {
 
 func TestDefaultsAndEnvironment(t *testing.T) {
 	o := options(t, map[string]string{
-		"TANDEM_BUN_CMD": "/fixtures/bin/bun", "TANDEM_BIND": "0.0.0.0", "TANDEM_PORT": "8123",
+		"TANDEM_BUN_CMD": "/fixtures/bin/bun", "TANDEM_BIND": "0.0.0.0", "TANDEM_PORT": "8123", "TANDEM_DASHBOARD_PORT": "8124",
 		"TANDEM_UI_DIR": "/ui", "TANDEM_PROJECT_ROOTS": filepath.Join("", "one") + string(os.PathListSeparator) + filepath.Join("", "two"),
 		"TANDEM_DIR_SCAN_DEPTH": "3", "TANDEM_BROWSER_DRIVER": "steel", "TANDEM_BROWSER_MCP": "off",
 		"TANDEM_CHROMIUM_EXECUTABLE": "/fixtures/bin/chromium",
@@ -43,7 +43,7 @@ func TestDefaultsAndEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Host != "0.0.0.0" || c.Port != 8123 || c.DirScanDepth != 3 || c.UIDir != "/ui" {
+	if c.Host != "0.0.0.0" || c.Port != 8123 || c.DashboardPort != 8124 || c.DirScanDepth != 3 || c.UIDir != "/ui" {
 		t.Fatalf("environment not applied: %+v", c)
 	}
 	if c.ACP.Default != "claude" || c.SetupAgent != "omp" || len(c.Agents) != 4 || c.Agents["claude"].Name != "Claude" ||

@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../store';
 import type { SessionView } from '../store';
-import { artifactDocument, artifactHash, parseArtifactRoute, type ArtifactEvent } from '../artifacts';
+import { artifactDocument } from '../artifactDocument';
+import { artifactHash, parseArtifactRoute, type ArtifactEvent } from '../artifacts';
 import { ArtifactCard, ArtifactPage } from './ArtifactView';
 
 const initialState = useStore.getState();
