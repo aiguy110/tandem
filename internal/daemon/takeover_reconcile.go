@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -125,14 +124,4 @@ func (r *takeoverReconciler) run(ctx context.Context, restored <-chan struct{}, 
 			r.sweep()
 		}
 	}
-}
-
-// orphanedTakeoverStatus is the status to restore after an abandoned takeover,
-// or "" when the session should keep its current status. Only a session that
-// is blocked solely on takeovers is unblocked.
-func orphanedTakeoverStatus(s *session.Session, otherLive bool) session.Status {
-	if s.Status() != session.Blocked || otherLive || len(s.PendingApprovals()) > 0 {
-		return ""
-	}
-	return takeoverResolvedStatus(s.ActiveTurn(), s.Status())
 }

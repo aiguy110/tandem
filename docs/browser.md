@@ -258,7 +258,8 @@ The Tandem-control MCP (`tandem mcp-control`, over stdio) exposes
 MCP subprocesses. Tandem's Bun runtime (managed, or `TANDEM_BUN_CMD`) launches Playwright
 MCP rather than deriving a runtime from the Tandem executable.
 It POSTs to the daemon's internal HTTP surface (bearer-token authed); the daemon emits
-`{kind:'takeover_request', reqId, reason}` + `status: blocked`, and the tool call blocks until
+`{kind:'takeover_request', reqId, reason}` + `status: blocked` (only when the session is
+working; a request raised by a background job leaves an idle session idle), and the tool call blocks until
 the human **releases** the wheel, then returns and the agent resumes (`working`). The UI shows
 the Browser-pane banner and an attention card in the approvals rail.
 

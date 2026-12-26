@@ -24,7 +24,6 @@ import (
 	"github.com/aiguy110/tandem/internal/httpserver"
 	"github.com/aiguy110/tandem/internal/mcpauth"
 	"github.com/aiguy110/tandem/internal/notifications"
-	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/voice"
 	"github.com/gorilla/websocket"
@@ -36,26 +35,6 @@ import (
 func TestMain(m *testing.M) {
 	os.Setenv("TANDEM_NO_UPDATE_CHECK", "1")
 	os.Exit(m.Run())
-}
-
-func TestTakeoverResolvedStatusDoesNotResurrectCancelledTurn(t *testing.T) {
-	tests := []struct {
-		name    string
-		active  bool
-		current session.Status
-		want    session.Status
-	}{
-		{name: "active takeover resumes turn", active: true, current: session.Blocked, want: session.Working},
-		{name: "cancelled takeover becomes idle", active: false, current: session.Blocked, want: session.Idle},
-		{name: "error is retained", active: false, current: session.Error, want: session.Error},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := takeoverResolvedStatus(tt.active, tt.current); got != tt.want {
-				t.Fatalf("takeoverResolvedStatus(%v, %q) = %q, want %q", tt.active, tt.current, got, tt.want)
-			}
-		})
-	}
 }
 
 func TestConfiguredMCPServersUsesLiveGlobalAndProjectConfiguration(t *testing.T) {

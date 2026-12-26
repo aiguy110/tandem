@@ -258,7 +258,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		OnRequest: func(id, browserID, reqID, reason string) {
 			takeoverReconcile.track(id, reqID)
 			pushAgentEvent(agents, id, map[string]any{"kind": "takeover_request", "reqId": reqID, "reason": reason, "browserId": browserID})
-			pushAgentEvent(agents, id, map[string]any{"kind": "status", "status": "blocked"})
+			blockForRequest(agents.Get(id))
 			attentionSources.request(attentionTakeover, id, reqID, "Browser takeover requested", reason,
 				attentionTakeoverDetails{ReqID: reqID, BrowserID: browserID, Reason: reason})
 		},
@@ -269,14 +269,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			// transcript snapshot must be able to distinguish an old, completed
 			// takeover from one that is still waiting for the human.
 			pushAgentEvent(agents, id, map[string]any{"kind": "takeover_resolved", "reqId": reqID})
-			// Returning the wheel can race with an interrupt. Do not resurrect a
-			// cancelled turn as "working" just because its browser takeover was
-			// released after the prompt ended.
-			if agents != nil {
-				if s := agents.Get(id); s != nil {
-					pushAgentEvent(agents, id, map[string]any{"kind": "status", "status": takeoverResolvedStatus(s.ActiveTurn(), s.Status())})
-				}
-			}
+			unblockAfterRequest(agents.Get(id), false)
 		},
 	})
 	vaultIdleLock := vault.DefaultIdleLock
@@ -327,17 +320,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				details["itemName"], details["username"], details["passwordPolicy"], details["existing"] = req.ItemName, req.Username, req.PasswordPolicy, req.Existing
 			}
 			pushAgentEvent(agents, req.SessionID, details)
-			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "status", "status": "blocked"})
+			blockForRequest(agents.Get(req.SessionID))
 			attentionSources.request(attentionSecret, req.SessionID, req.RequestID, secretAttentionTitle(req.Usage), "", details)
 		},
 		OnResolved: func(sessionID, requestID string, granted bool) {
 			attentionSources.resolve(sessionAttentionID(attentionSecret, sessionID, requestID), attentionDecision(granted))
 			pushAgentEvent(agents, sessionID, map[string]any{"kind": "secret_resolved", "requestId": requestID, "granted": granted})
-			if agents != nil {
-				if s := agents.Get(sessionID); s != nil && s.ActiveTurn() {
-					pushAgentEvent(agents, sessionID, map[string]any{"kind": "status", "status": "working"})
-				}
-			}
+			unblockAfterRequest(agents.Get(sessionID), false)
 		},
 	})
 	exe, exeErr := os.Executable()
@@ -416,15 +405,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		NativeAvailable: func() bool { return broker != nil && broker.NativeWindowAvailable() },
 		OnRequest: func(req browser.InstanceRequest) {
 			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "browser_instance_request", "requestId": req.RequestID, "source": req.Source, "reason": req.Reason, "name": req.Name, "window": req.Window})
-			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "status", "status": "blocked"})
+			blockForRequest(agents.Get(req.SessionID))
 			attentionSources.request(attentionInstance, req.SessionID, req.RequestID, "Additional browser requested", req.Reason, req)
 		},
 		OnResolved: func(sessionID, requestID string, granted bool, browserID string, auto bool) {
 			attentionSources.resolve(sessionAttentionID(attentionInstance, sessionID, requestID), attentionDecision(granted))
 			pushAgentEvent(agents, sessionID, map[string]any{"kind": "browser_instance_resolved", "requestId": requestID, "granted": granted, "browserId": browserID, "autoApproved": auto})
-			if s := agents.Get(sessionID); s != nil && s.ActiveTurn() {
-				pushAgentEvent(agents, sessionID, map[string]any{"kind": "status", "status": "working"})
-			}
+			unblockAfterRequest(agents.Get(sessionID), false)
 		},
 	})
 	browserDialogs := browser.NewDialogControl(browser.DialogControlOptions{
@@ -1207,11 +1194,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	takeoverReconcile.resolve = func(id, reqID string) {
 		attentionSources.resolve(sessionAttentionID(attentionTakeover, id, reqID), "expired")
 		pushAgentEvent(agents, id, map[string]any{"kind": "takeover_resolved", "reqId": reqID})
-		if s := agents.Get(id); s != nil {
-			if status := orphanedTakeoverStatus(s, takeovers.HasLive(id)); status != "" {
-				pushAgentEvent(agents, id, map[string]any{"kind": "status", "status": status})
-			}
-		}
+		unblockAfterRequest(agents.Get(id), takeovers.HasLive(id))
 	}
 	go takeoverReconcile.run(ctx, restored, func() []string {
 		sessions := agents.List()
@@ -2193,20 +2176,6 @@ func pushAgentEvent(agents *registry.Registry, id string, value any) {
 	if err == nil {
 		s.PushEvent(eventlog.Event{Kind: kind, Payload: payload})
 	}
-}
-
-// takeoverResolvedStatus restores the turn state after the user returns a
-// browser takeover. A takeover itself marks a session blocked, but it does not
-// keep a cancelled prompt alive. Preserve an error, otherwise only report
-// working while the session still has an active prompt.
-func takeoverResolvedStatus(active bool, current session.Status) session.Status {
-	if active {
-		return session.Working
-	}
-	if current == session.Error {
-		return session.Error
-	}
-	return session.Idle
 }
 
 // federationPolicy converts config.yml's settings.federation.access rules.

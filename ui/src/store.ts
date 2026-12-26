@@ -3928,6 +3928,9 @@ function usageView(event: Extract<WireEvent, { kind: 'usage' }>): NonNullable<Se
   };
 }
 
+// Takeover, browser, and secret requests do not imply a status: the daemon sends
+// 'blocked' itself when the request interrupts running work, and an idle session
+// that raised one from a background job stays idle.
 function applyEventToView(v: SessionView, event: WireEvent): void {
   if (event.kind === 'status') v.status = event.status;
   if (event.kind === 'permission_request') {
@@ -3941,7 +3944,6 @@ function applyEventToView(v: SessionView, event: WireEvent): void {
   }
   if (event.kind === 'error') v.status = 'error';
   if (event.kind === 'takeover_request') {
-    v.status = 'blocked';
     const browserID = event.browserId ?? DEFAULT_BROWSER_ID;
     // A replayed/live request for a browser the user has already acknowledged
     // must stay hidden until handing control back resolves it at the daemon.
@@ -3951,7 +3953,6 @@ function applyEventToView(v: SessionView, event: WireEvent): void {
   }
   if (event.kind === 'browser_instances') Object.assign(v, browserInstancesPatch(v, event.instances));
   if (event.kind === 'browser_instance_request') {
-    v.status = 'blocked';
     if (!v.browserInstanceRequests.some((r) => r.requestId === event.requestId)) {
       v.browserInstanceRequests = [...v.browserInstanceRequests, { requestId: event.requestId, source: event.source, reason: event.reason, name: event.name, window: event.window }];
     }
@@ -3962,7 +3963,6 @@ function applyEventToView(v: SessionView, event: WireEvent): void {
     v.takeovers = v.takeovers.filter((t) => t.reqId !== event.reqId);
   }
   if (event.kind === 'secret_request') {
-    v.status = 'blocked';
     if (!(v.secretRequests ?? []).some((s) => s.requestId === event.requestId)) v.secretRequests = [...(v.secretRequests ?? []), secretRequestFromEvent(event)];
   }
   if (event.kind === 'secret_resolved') v.secretRequests = (v.secretRequests ?? []).filter((s) => s.requestId !== event.requestId);
