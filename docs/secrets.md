@@ -50,8 +50,9 @@ overridden by agent-authored headers.
 
 ## Bitwarden vault
 
-Agents can sign in to websites with logins from the user's Bitwarden vault
-without ever seeing the password. Tandem drives the official `bw` CLI (found on
+Agents can sign in to websites with logins from the user's Bitwarden vault, or
+sign up with a new one, without ever seeing the password. Tandem never edits or
+deletes a vault item. Tandem drives the official `bw` CLI (found on
 `PATH`, else `~/.local/bin/bw`) against its own data directory,
 `$TANDEM_HOME/bitwarden`, so it never locks or unlocks the user's terminal `bw`
 session. Log that directory in once from a terminal on the Tandem host:
@@ -71,11 +72,20 @@ Tools:
   approval card with the login, its saved hostnames, and the agent's reason.
   Approval grants this session that whole Login on that origin and returns a
   grant ID. The login must match the origin.
+- `vault_create(origin, name, username, reason, passwordLength?, passwordSymbols?)`
+  (tandem-control) asks to create a Login for a new account. The approval card
+  shows those details, the password rules, and the logins the vault already has
+  for that site. On approval the daemon generates the password, saves the Login
+  with `origin` as its URI, reads it back, and only then returns a grant ID like
+  `vault_request` does. If saving fails, the card shows the error and stays
+  open. Passwords default to 24 characters with letters, digits, and
+  `!@#$%^&*-_`; `passwordLength` may be 8 to 128, and an empty
+  `passwordSymbols` means letters and digits only.
 - `secret_browser_fill(browserId, grantId, field)` (tandem-browser) types
   `username`, `password`, `totp`, or a text/hidden custom field into the input
   focused in the session's browser.
 
-When the vault is locked, `vault_list` and `vault_request` raise an unlock card
+When the vault is locked, `vault_list`, `vault_request`, and `vault_create` raise an unlock card
 and block. The user types the master password into Tandem's UI; the daemon hands
 it to `bw unlock` and keeps only the resulting session key, in memory. The vault
 locks after 30 minutes without use (`TANDEM_VAULT_IDLE_LOCK`, a Go duration or

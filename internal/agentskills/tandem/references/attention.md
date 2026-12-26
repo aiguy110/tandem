@@ -49,7 +49,9 @@ blocks until the user hands control back). For credentials, use
 `secret_request` / `secret_file_request`; never ask the user to paste secrets
 into the chat. To sign in to a website with the user's Bitwarden login, call
 `vault_list(origin)`, then `vault_request`, click the input, and fill it with
-`secret_browser_fill` (see `docs/secrets.md`).
+`secret_browser_fill` (see `docs/secrets.md`). To sign up for a new account, call
+`vault_create(origin, name, username, reason)`: once the user approves, Tandem
+generates and saves the password, and returns a grant to fill the same way.
 
 ## Reading the attention feed
 

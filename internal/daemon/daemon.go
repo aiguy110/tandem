@@ -323,6 +323,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			if req.Usage == "vault" {
 				details["itemId"], details["itemName"], details["username"], details["hosts"], details["fields"], details["hasTotp"], details["hasHidden"] = req.ItemID, req.ItemName, req.Username, req.Hosts, req.Fields, req.HasTOTP, req.HasHidden
 			}
+			if req.Usage == "vault_create" {
+				details["itemName"], details["username"], details["passwordPolicy"], details["existing"] = req.ItemName, req.Username, req.PasswordPolicy, req.Existing
+			}
 			pushAgentEvent(agents, req.SessionID, details)
 			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "status", "status": "blocked"})
 			attentionSources.request(attentionSecret, req.SessionID, req.RequestID, secretAttentionTitle(req.Usage), "", details)
@@ -1012,7 +1015,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				return
 			}
 		case "/internal/secrets/request", "/internal/secrets/status", "/internal/secrets/resolve", "/internal/secrets/proxy", "/internal/secrets/file/read", "/internal/secrets/file/write", "/internal/secrets/redact",
-			"/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/fill", "/internal/vault/lock":
+			"/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/create", "/internal/vault/fill", "/internal/vault/lock":
 			if secrets != nil {
 				secrets.ServeHTTP(w, r)
 				return

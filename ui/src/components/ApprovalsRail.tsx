@@ -202,13 +202,13 @@ function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: 
     const request = details as SecretRequest;
     return (
       <div className="appr secret-request" onClick={remote ? undefined : () => openSecret(request)}>
-        <div className="who"><span className="dot blocked" /> {agentName} · {request.usage === 'vault' || request.usage === 'vault_unlock' ? 'Bitwarden' : 'secret'}{hostBadge}</div>
-        <div className="what">{request.usage === 'vault_unlock' ? 'asks to unlock Bitwarden' : request.usage === 'vault' ? <>requests login {request.itemName}</> : <>requests {request.service}</>}</div>
+        <div className="who"><span className="dot blocked" /> {agentName} · {request.usage?.startsWith('vault') ? 'Bitwarden' : 'secret'}{hostBadge}</div>
+        <div className="what">{request.usage === 'vault_unlock' ? 'asks to unlock Bitwarden' : request.usage === 'vault' ? <>requests login {request.itemName}</> : request.usage === 'vault_create' ? <>asks to create login {request.itemName}</> : <>requests {request.service}</>}</div>
         <div className="notification-message">For {request.usage === 'file' ? request.path : request.origin}</div>
         <div className="acts"><button className="btn-approve" disabled={remote} title={remote ? hostHint : undefined} onClick={(event) => {
           event.stopPropagation();
           openSecret(request);
-        }}>{request.usage === 'vault_unlock' ? 'Unlock…' : request.usage === 'vault' ? 'Review…' : 'Enter securely…'}</button></div>
+        }}>{request.usage === 'vault_unlock' ? 'Unlock…' : request.usage === 'vault' || request.usage === 'vault_create' ? 'Review…' : 'Enter securely…'}</button></div>
       </div>
     );
   }
@@ -393,6 +393,19 @@ function SecretEntryModal({ request, onClose }: { request: SecretRequest; onClos
       <p className="secret-assurance">Your master password goes only to Tandem’s daemon, which passes it to the Bitwarden CLI and keeps the session key in memory. Agents never see either. The vault locks again after a period of inactivity and when Tandem stops.</p>
       <label>Master password<input autoFocus type="password" autoComplete="off" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && value && !busy) void resolve(false); }} /></label>
     </>, <><button className="btn-deny" disabled={busy} onClick={() => void resolve(true)}>Deny</button><span style={{ flex: 1 }} /><button disabled={busy || !value} className="btn-approve" onClick={() => void resolve(false)}>{busy ? 'Unlocking…' : 'Unlock'}</button></>);
+  }
+  if (request.usage === 'vault_create') {
+    const policy = request.passwordPolicy;
+    const existing = request.existing ?? [];
+    return scrim(<>
+      <div className="adv-section" id="secret-title">Create a Bitwarden login</div>
+      <p><strong>{request.itemName}</strong> · <code>{request.username}</code></p>
+      <p>For signing up on <code>{request.origin}</code></p>
+      <p className="sub">Agent-provided reason (untrusted): {request.reason}</p>
+      {policy && <p>Generated password: {policy.length} characters, letters and digits{policy.symbols ? <>, and symbols from <code>{policy.symbols}</code></> : ' only'}</p>}
+      {existing.length > 0 && <p>You already have {existing.length === 1 ? 'a login' : `${existing.length} logins`} for this site: {existing.map((login) => login.username ? `${login.name} (${login.username})` : login.name).join(', ')}</p>}
+      <p className="secret-assurance">Tandem generates the password and saves this login in your vault before the agent can use it. The agent can then fill the username and password into focused inputs on this origin, and never reads the password.</p>
+    </>, <><button className="btn-deny" disabled={busy} onClick={() => void resolve(true)}>Deny</button><span style={{ flex: 1 }} /><button disabled={busy} className="btn-approve" onClick={() => void resolve(false)}>{busy ? 'Submitting…' : 'Create and allow for session'}</button></>);
   }
   if (request.usage === 'vault') {
     return scrim(<>

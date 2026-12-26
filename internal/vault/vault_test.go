@@ -2,6 +2,8 @@ package vault
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -16,10 +18,25 @@ const fakeItems = `[
  {"id":"n1","type":2,"name":"A secure note"}
 ]`
 
+// createReply stands in for bw create: it decodes the piped item and returns
+// it with an ID, like the CLI does.
+var createReply = func(stdin []byte) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(string(stdin))
+	if err != nil {
+		return nil, err
+	}
+	var it map[string]any
+	if err := json.Unmarshal(raw, &it); err != nil {
+		return nil, err
+	}
+	it["id"] = "new1"
+	return json.Marshal(it)
+}
+
 func fakeVault(t *testing.T, onLock func()) (*Vault, *[]string) {
 	t.Helper()
 	var calls []string
-	runner := func(_ context.Context, command string, env []string, args ...string) ([]byte, error) {
+	runner := func(_ context.Context, command string, env []string, stdin []byte, args ...string) ([]byte, error) {
 		if command != "/fake/bw" || !slices.Contains(env, "BITWARDENCLI_APPDATA_DIR=/data/bw") {
 			t.Fatalf("unexpected command %q or env", command)
 		}
@@ -45,6 +62,8 @@ func fakeVault(t *testing.T, onLock func()) (*Vault, *[]string) {
 			return nil, errors.New("exit status 1: Vault is locked.")
 		}
 		switch {
+		case slices.Equal(args, []string{"create", "item"}):
+			return createReply(stdin)
 		case args[0] == "list" && slices.Equal(args, []string{"list", "items", "--url", "https://github.com"}):
 			return []byte(fakeItems), nil
 		case args[0] == "list":

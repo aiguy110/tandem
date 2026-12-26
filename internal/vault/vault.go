@@ -1,5 +1,5 @@
-// Package vault reads Login items from a Bitwarden vault through the
-// official `bw` CLI. The daemon holds the session key in memory only; agent
+// Package vault reads and creates Login items in a Bitwarden vault through
+// the official `bw` CLI. It never edits or deletes an item. The daemon holds the session key in memory only; agent
 // processes never see it, the master password, or any fill-only value.
 package vault
 
@@ -41,8 +41,9 @@ var (
 	ErrNoSuchField     = errors.New("the login has no such field")
 )
 
-// Runner executes the bw CLI. env holds the full child environment.
-type Runner func(ctx context.Context, command string, env []string, args ...string) ([]byte, error)
+// Runner executes the bw CLI. env holds the full child environment; stdin is
+// empty when nil.
+type Runner func(ctx context.Context, command string, env []string, stdin []byte, args ...string) ([]byte, error)
 
 type Options struct {
 	// Command is the bw executable; empty resolves `bw` on PATH, then
@@ -131,6 +132,10 @@ func (v *Vault) env(extra ...string) []string {
 
 // run invokes bw; callers hold v.mu.
 func (v *Vault) run(ctx context.Context, withKey bool, extraEnv []string, args ...string) ([]byte, error) {
+	return v.runInput(ctx, withKey, extraEnv, nil, args...)
+}
+
+func (v *Vault) runInput(ctx context.Context, withKey bool, extraEnv []string, stdin []byte, args ...string) ([]byte, error) {
 	cmd, err := v.command()
 	if err != nil {
 		return nil, err
@@ -144,7 +149,7 @@ func (v *Vault) run(ctx context.Context, withKey bool, extraEnv []string, args .
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	started := time.Now()
-	out, err := v.opts.Runner(ctx, cmd, v.env(extraEnv...), args...)
+	out, err := v.opts.Runner(ctx, cmd, v.env(extraEnv...), stdin, args...)
 	elapsed := time.Since(started)
 	if err != nil {
 		slog.Warn("bitwarden CLI failed", "command", args[0], "elapsed_ms", elapsed.Milliseconds(), "error", err)
@@ -454,14 +459,18 @@ func (v *Vault) Value(ctx context.Context, origin, itemID, field string) ([]byte
 	return nil, false, ErrNoSuchField
 }
 
-func execRunner(ctx context.Context, command string, env []string, args ...string) ([]byte, error) {
+func execRunner(ctx context.Context, command string, env []string, stdin []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Env = env
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
+		// Input is secret, and stdout could echo it into errors and logs.
+		if msg == "" && stdin == nil {
 			msg = strings.TrimSpace(stdout.String())
 		}
 		if len(msg) > 300 {

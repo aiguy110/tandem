@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -312,5 +313,50 @@ func TestAttentionListTool(t *testing.T) {
 	}
 	if errorCode != -32602 {
 		t.Errorf("invalid tool arguments got error %d, want -32602", errorCode)
+	}
+}
+
+func TestVaultCreateTool(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []map[string]any
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/vault/create":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			bodies = append(bodies, body)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"status":"unlocked","requestId":"sr_1","login":{"name":"Shop","fields":["username","password"]}}`)
+		case "/internal/secrets/status":
+			_, _ = io.WriteString(w, `{"done":true,"denied":false,"grantId":"sg_1"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer daemon.Close()
+	call := func(args string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_create","arguments":` + args + `}}` + "\n"
+	}
+	in := strings.NewReader(call(`{"origin":"https://shop.example","name":"Shop","username":"me","reason":"r"}`) +
+		call(`{"origin":"https://shop.example","name":"Shop","username":"me","reason":"r","passwordLength":12,"passwordSymbols":""}`) +
+		call(`{"origin":"https://shop.example","name":"Shop","reason":"r"}`))
+	var out strings.Builder
+	if err := Run(context.Background(), in, &out, Config{ControlURL: daemon.URL, Token: "tok", SessionID: "a1", BrowserEnabled: true, PollInterval: time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Count(got, "sg_1") != 2 || strings.Count(got, "-32602") != 1 {
+		t.Fatalf("replies = %s", got)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("daemon saw %v", bodies)
+	}
+	// Calls run concurrently, so tell them apart by the rules they set. An
+	// empty symbol list must arrive as one, not as "use the default".
+	for _, body := range bodies {
+		symbols, set := body["passwordSymbols"]
+		if body["sessionId"] != "a1" || body["username"] != "me" || set != (body["passwordLength"] == float64(12)) || (set && symbols != "") {
+			t.Errorf("body = %v", body)
+		}
 	}
 }

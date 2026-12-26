@@ -30,6 +30,7 @@ const (
 	AttentionListTool     = "attention_list"
 	VaultListTool         = "vault_list"
 	VaultRequestTool      = "vault_request"
+	VaultCreateTool       = "vault_create"
 )
 
 type Config struct {
@@ -126,7 +127,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 		tools := []any{attentionDeclaration(), attentionListDeclaration(), secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
 		if s.cfg.BrowserEnabled {
 			tools = append([]any{toolDeclaration()}, tools...)
-			tools = append(tools, vaultListDeclaration(), vaultRequestDeclaration())
+			tools = append(tools, vaultListDeclaration(), vaultRequestDeclaration(), vaultCreateDeclaration())
 		}
 		s.result(req.ID, map[string]any{"tools": tools})
 	case "tools/call":
@@ -295,7 +296,34 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				s.rpcError(req.ID, -32602, "vault_list needs an origin; vault_request needs origin and itemId")
 				return
 			}
-			text, err := s.vault(ctx, p.Name, args.Origin, args.ItemID, args.Reason)
+			body := map[string]any{"origin": args.Origin}
+			if p.Name == VaultRequestTool {
+				body["itemId"], body["reason"] = args.ItemID, args.Reason
+			}
+			text, err := s.vault(ctx, p.Name, body)
+			if err != nil {
+				s.rpcError(req.ID, -32603, err.Error())
+				return
+			}
+			s.result(req.ID, toolText(text))
+		case VaultCreateTool:
+			var args struct {
+				Origin          string  `json:"origin"`
+				Name            string  `json:"name"`
+				Username        string  `json:"username"`
+				Reason          string  `json:"reason"`
+				PasswordLength  int     `json:"passwordLength"`
+				PasswordSymbols *string `json:"passwordSymbols"`
+			}
+			if json.Unmarshal(p.Arguments, &args) != nil || args.Origin == "" || args.Name == "" || args.Username == "" || args.Reason == "" {
+				s.rpcError(req.ID, -32602, "vault_create needs origin, name, username, and reason")
+				return
+			}
+			body := map[string]any{"origin": args.Origin, "name": args.Name, "username": args.Username, "reason": args.Reason, "passwordLength": args.PasswordLength}
+			if args.PasswordSymbols != nil {
+				body["passwordSymbols"] = *args.PasswordSymbols
+			}
+			text, err := s.vault(ctx, p.Name, body)
 			if err != nil {
 				s.rpcError(req.ID, -32603, err.Error())
 				return
@@ -485,12 +513,16 @@ func (s *server) requestFileSecret(ctx context.Context, args secretFileRequestAr
 	return s.waitForSecret(ctx, registered.RequestID)
 }
 
-// vault runs vault_list or vault_request. A locked vault raises an unlock
+// vault runs vault_list, vault_request, or vault_create. A locked vault raises an unlock
 // card; the call waits for the human, then retries once unlocked.
-func (s *server) vault(ctx context.Context, tool, origin, itemID, reason string) (string, error) {
-	path, body := "/internal/vault/list", map[string]string{"sessionId": s.cfg.SessionID, "origin": origin}
-	if tool == VaultRequestTool {
-		path, body["itemId"], body["reason"] = "/internal/vault/request", itemID, reason
+func (s *server) vault(ctx context.Context, tool string, body map[string]any) (string, error) {
+	body["sessionId"] = s.cfg.SessionID
+	path := "/internal/vault/list"
+	switch tool {
+	case VaultRequestTool:
+		path = "/internal/vault/request"
+	case VaultCreateTool:
+		path = "/internal/vault/create"
 	}
 	for attempt := 0; ; attempt++ {
 		var result struct {
@@ -523,7 +555,11 @@ func (s *server) vault(ctx context.Context, tool, origin, itemID, reason string)
 		if err != nil {
 			return "", err
 		}
-		return "Login \"" + result.Login.Name + "\" approved. Fill it with tandem-browser secret_browser_fill {grantId: \"" + grantID + "\", field} after clicking the target input. Fillable fields: " + strings.Join(result.Login.Fields, ", ") + ". Values are never shown to you.", nil
+		approved := "approved. "
+		if tool == VaultCreateTool {
+			approved = "approved and saved in Bitwarden with a generated password. For a confirm-password input, click it and fill password again. "
+		}
+		return "Login \"" + result.Login.Name + "\" " + approved + "Fill it with tandem-browser secret_browser_fill {grantId: \"" + grantID + "\", field} after clicking the target input. Fillable fields: " + strings.Join(result.Login.Fields, ", ") + ". Values are never shown to you.", nil
 	}
 }
 
@@ -539,6 +575,17 @@ func vaultRequestDeclaration() map[string]any {
 		"itemId": map[string]string{"type": "string", "description": "itemId from vault_list."},
 		"reason": map[string]string{"type": "string", "description": "Why you need to sign in; shown to the human as untrusted agent text."},
 	}, "required": []string{"origin", "itemId", "reason"}}}
+}
+
+func vaultCreateDeclaration() map[string]any {
+	return map[string]any{"name": VaultCreateTool, "description": "Ask the human to let you create a new Bitwarden login for signing up to a site. After approval Tandem generates the password, saves the login, and returns a grant ID for tandem-browser secret_browser_fill; you never see the password. Check vault_list first for an existing login. If this call times out or is interrupted, the human may still approve it later, so check vault_list again before retrying. Set the password rules only when the site restricts passwords.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+		"origin":          map[string]string{"type": "string", "description": "Origin the signup form is on, for example https://signup.example.com. Saved as the login's URI and the only origin the grant can fill."},
+		"name":            map[string]string{"type": "string", "description": "Name of the new Bitwarden item, for example \"eBay Developers\"."},
+		"username":        map[string]string{"type": "string", "description": "Username or email to save and sign up with."},
+		"reason":          map[string]string{"type": "string", "description": "Why you need the account; shown to the human as untrusted agent text."},
+		"passwordLength":  map[string]any{"type": "integer", "minimum": 8, "maximum": 128, "description": "Password length (default 24)."},
+		"passwordSymbols": map[string]string{"type": "string", "description": "Symbols the site allows, for example \"!@#-\"; empty for letters and digits only. Default !@#$%^&*-_"},
+	}, "required": []string{"origin", "name", "username", "reason"}}}
 }
 
 func (s *server) waitForSecret(ctx context.Context, requestID string) (string, error) {

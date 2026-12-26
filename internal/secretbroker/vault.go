@@ -5,11 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/aiguy110/tandem/internal/vault"
 )
@@ -22,6 +24,7 @@ type Vault interface {
 	List(ctx context.Context, origin string) ([]vault.Login, error)
 	Lookup(ctx context.Context, origin, itemID string) (vault.Login, error)
 	Value(ctx context.Context, origin, itemID, field string) (value []byte, fillOnly bool, err error)
+	Create(ctx context.Context, in vault.NewLogin) (itemID string, err error)
 	SetupCommands() []string
 }
 
@@ -150,6 +153,59 @@ type VaultLoginRequest struct {
 	Origin    string `json:"origin"`
 	ItemID    string `json:"itemId"`
 	Reason    string `json:"reason"`
+}
+
+type VaultCreateRequest struct {
+	SessionID string `json:"sessionId"`
+	Origin    string `json:"origin"`
+	Name      string `json:"name"`
+	Username  string `json:"username"`
+	Reason    string `json:"reason"`
+	// PasswordLength 0 and PasswordSymbols nil select the defaults; an empty
+	// PasswordSymbols allows no symbols.
+	PasswordLength  int     `json:"passwordLength"`
+	PasswordSymbols *string `json:"passwordSymbols"`
+}
+
+func (in VaultCreateRequest) policy() (vault.PasswordPolicy, error) {
+	p := vault.PasswordPolicy{Length: vault.DefaultPasswordLength, Symbols: vault.DefaultPasswordSymbols}
+	if in.PasswordLength != 0 {
+		p.Length = in.PasswordLength
+	}
+	if in.PasswordSymbols != nil {
+		p.Symbols = *in.PasswordSymbols
+	}
+	return p, p.Validate()
+}
+
+func validLabel(s string, max int) bool {
+	return strings.TrimSpace(s) != "" && len(s) <= max && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
+// createLogin saves an approved login and checks that the vault offers it for
+// its origin. It returns the item ID whenever the item is known to exist,
+// even with an error; req.ItemID is set when an earlier attempt saved it.
+func (b *Broker) createLogin(req Request) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	locked, err := b.vaultReady(ctx, req.SessionID, req.Origin)
+	if err != nil {
+		return req.ItemID, err
+	}
+	if locked != nil {
+		return req.ItemID, errors.New("Bitwarden locked while this request was waiting. Unlock it from its own card, then approve this again")
+	}
+	itemID := req.ItemID
+	if itemID == "" {
+		itemID, err = b.opts.Vault.Create(ctx, vault.NewLogin{Origin: req.Origin, Name: req.ItemName, Username: req.Username, Password: *req.PasswordPolicy})
+		if err != nil {
+			return "", err
+		}
+	}
+	if _, err := b.opts.Vault.Lookup(ctx, req.Origin, itemID); err != nil {
+		return itemID, fmt.Errorf("the login was saved, but Tandem could not read it back for %s: %w", req.Origin, err)
+	}
+	return itemID, nil
 }
 
 type VaultFillRequest struct {
@@ -372,6 +428,52 @@ func (b *Broker) serveVault(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"status": vault.StatusUnlocked, "requestId": id, "login": login})
+	case "/internal/vault/create":
+		var body VaultCreateRequest
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) != nil {
+			fail(errors.New("invalid request"))
+			return
+		}
+		origin, err := b.vaultPreflight(body.SessionID, body.Origin)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if !validLabel(body.Name, 100) || !validLabel(body.Username, 200) || len(body.Reason) > 500 {
+			fail(errors.New("a new login needs a name (at most 100 bytes), a username (at most 200), and a reason (at most 500)"))
+			return
+		}
+		policy, err := body.policy()
+		if err != nil {
+			fail(err)
+			return
+		}
+		locked, err := b.vaultReady(ctx, body.SessionID, origin)
+		if err != nil || locked != nil {
+			if err != nil {
+				fail(err)
+			} else {
+				writeJSON(w, 200, locked)
+			}
+			return
+		}
+		logins, err := b.opts.Vault.List(ctx, origin)
+		if err != nil {
+			fail(err)
+			return
+		}
+		existing := make([]ExistingLogin, 0, len(logins))
+		for _, l := range logins {
+			existing = append(existing, ExistingLogin{Name: l.Name, Username: l.Username})
+		}
+		id, err := b.add(Request{SessionID: body.SessionID, Service: "Bitwarden: " + body.Name, Reason: body.Reason, Origin: origin, Usage: "vault_create",
+			ItemName: body.Name, Username: body.Username, PasswordPolicy: &policy, Existing: existing})
+		if err != nil {
+			fail(err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"status": vault.StatusUnlocked, "requestId": id,
+			"login": vault.Login{Name: body.Name, Username: body.Username, Fields: []string{vault.FieldUsername, vault.FieldPassword}}})
 	case "/internal/vault/fill":
 		var body VaultFillRequest
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) != nil {

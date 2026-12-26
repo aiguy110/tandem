@@ -158,7 +158,7 @@ export interface SecretRequest {
   requestId: string;
   service: string;
   reason: string;
-  usage?: 'http' | 'file' | 'vault' | 'vault_unlock';
+  usage?: 'http' | 'file' | 'vault' | 'vault_create' | 'vault_unlock';
   origin: string;
   path?: string;
   headerName: string;
@@ -170,6 +170,10 @@ export interface SecretRequest {
   fields?: string[];
   hasTotp?: boolean;
   hasHidden?: boolean;
+  // Usage 'vault_create': rules for the generated password, and the logins
+  // already saved for the origin.
+  passwordPolicy?: { length: number; symbols: string };
+  existing?: { name: string; username?: string }[];
 }
 
 export function secretRequestFromEvent({ kind: _kind, ...request }: Extract<SessionEvent, { kind: 'secret_request' }>): SecretRequest {

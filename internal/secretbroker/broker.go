@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiguy110/tandem/internal/vault"
 )
 
 const (
@@ -66,6 +68,15 @@ type Request struct {
 	Fields    []string `json:"fields,omitempty"`
 	HasTOTP   bool     `json:"hasTotp,omitempty"`
 	HasHidden bool     `json:"hasHidden,omitempty"`
+	// Set only for usage "vault_create": the generated password's rules and
+	// the logins the vault already has for the origin.
+	PasswordPolicy *vault.PasswordPolicy `json:"passwordPolicy,omitempty"`
+	Existing       []ExistingLogin       `json:"existing,omitempty"`
+}
+
+type ExistingLogin struct {
+	Name     string `json:"name"`
+	Username string `json:"username,omitempty"`
 }
 
 type requestState struct {
@@ -73,6 +84,8 @@ type requestState struct {
 	created time.Time
 	done    bool
 	denied  bool
+	// saving is set while an approved login is being saved to the vault.
+	saving  bool
 	grantID string
 }
 
@@ -349,7 +362,7 @@ func (b *Broker) Register(req Request) (string, error) {
 			return "", err
 		}
 	} else {
-		// vault and vault_unlock requests carry daemon-verified metadata and
+		// vault, vault_create, and vault_unlock requests carry daemon-verified metadata and
 		// are created only through the vault endpoints.
 		return "", errors.New("unsupported secret usage")
 	}
@@ -407,7 +420,26 @@ func (b *Broker) Resolve(requestID string, secret []byte, deny bool) error {
 		b.mu.Unlock()
 		return b.resolveUnlock(secret)
 	}
-	if !deny && r.Usage != "vault" && (len(secret) == 0 || len(secret) > maxSecretBytes) {
+	if r.saving {
+		b.mu.Unlock()
+		return errors.New("this login is already being saved")
+	}
+	if r.Usage == "vault_create" && !deny {
+		r.saving = true
+		req := r.Request
+		b.mu.Unlock()
+		itemID, err := b.createLogin(req)
+		b.mu.Lock()
+		r.saving = false
+		// Kept on failure too: a retry must not save a second item.
+		r.ItemID = itemID
+		if err != nil {
+			b.mu.Unlock()
+			slog.Warn("vault login creation failed", "session", req.SessionID, "request_id", requestID, "origin", req.Origin, "item_id", itemID, "error", err)
+			return err
+		}
+	}
+	if !deny && r.Usage != "vault" && r.Usage != "vault_create" && (len(secret) == 0 || len(secret) > maxSecretBytes) {
 		b.mu.Unlock()
 		return errors.New("secret must be between 1 byte and 64 KiB")
 	}
@@ -422,6 +454,8 @@ func (b *Broker) Resolve(requestID string, secret []byte, deny bool) error {
 		usage := r.Usage
 		if usage == "" {
 			usage = "http"
+		} else if usage == "vault_create" {
+			usage = "vault"
 		}
 		g := &grant{id: id, sessionID: r.SessionID, usage: usage, origin: r.Origin, path: r.Path, headerName: r.HeaderName, prefix: r.Prefix, itemID: r.ItemID, expires: b.opts.Now().Add(grantLifetime)}
 		if usage != "vault" {
@@ -545,7 +579,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.serveFileWrite(w, r)
 	case "/internal/secrets/redact":
 		b.serveRedact(w, r)
-	case "/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/fill", "/internal/vault/lock":
+	case "/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/create", "/internal/vault/fill", "/internal/vault/lock":
 		b.serveVault(w, r)
 	default:
 		http.NotFound(w, r)
