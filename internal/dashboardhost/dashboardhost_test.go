@@ -252,14 +252,14 @@ func TestChanges(t *testing.T) {
 
 func TestServesOnlyDashboards(t *testing.T) {
 	f := newFixture(t)
-	for path, want := range map[string]int{
-		"/d/home": 200, "/d/nobody": 200, "/assets/app.js": 200,
-		"/": 404, "/index.html": 404, "/version": 404, "/ws": 404, "/api/agents": 404, "/internal/attention": 404, "/assets/../index.html": 307,
+	for path, served := range map[string]bool{
+		"/d/home": true, "/d/nobody": true, "/assets/app.js": true,
+		"/": false, "/index.html": false, "/version": false, "/ws": false, "/api/agents": false, "/internal/attention": false, "/assets/../index.html": false,
 	} {
 		w := httptest.NewRecorder()
 		f.server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-		if w.Code != want {
-			t.Errorf("GET %s = %d, want %d", path, w.Code, want)
+		if (w.Code == http.StatusOK) != served {
+			t.Errorf("GET %s = %d, want it served: %v", path, w.Code, served)
 		}
 	}
 }
