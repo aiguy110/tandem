@@ -49,9 +49,10 @@ func attentionAnswerWait(get func(string) *session.Session) func(string) time.Du
 
 type attentionProducers struct {
 	*attention.Feed
-	db     *store.Store
-	judge  turnJudge  // nil when turn triage is off
-	turnMu sync.Mutex // a read must not resolve a newer turn that replaced its card
+	db      *store.Store
+	judge   turnJudge  // nil when turn triage is off
+	judging sync.Map   // turnKeys being judged now
+	turnMu  sync.Mutex // a read must not resolve a newer turn that replaced its card
 }
 
 func (a *attentionProducers) raise(item attention.Item) {

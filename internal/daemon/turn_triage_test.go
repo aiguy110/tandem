@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -88,6 +89,63 @@ func TestTurnTriagePlacesOnlyTheTurnItJudged(t *testing.T) {
 	if item, _ := turnCard(t, a); item.ResolvedAt == 0 {
 		t.Fatal("a late verdict reopened a card the user had read")
 	}
+}
+
+func TestTriageBacklogScoresCardsTheEndpointMissed(t *testing.T) {
+	a := newAttentionSources(t)
+	raise := func(session, reply, severity string, at int64) turnKey {
+		t.Helper()
+		var seq int64
+		for _, event := range [][2]string{{"user_message", `{"text":"do it"}`},
+			{"message_chunk", `{"text":` + string(mustJSON(t, reply)) + `}`}, {"status", `{"status":"idle"}`}} {
+			var err error
+			if seq, err = a.db.AppendEvent(session, event[0], event[1], 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.raise(attention.Item{ID: attentionTurn + ":" + session, Kind: attentionTurn, Subject: session, RaisedAt: at,
+			Severity: severity, Details: mustJSON(t, attentionTurnDetails{Seq: seq})})
+		return turnKey{session, seq}
+	}
+	scored := func(session string) bool {
+		item, _ := a.Get(attentionTurn + ":" + session)
+		_, waiting := unscoredTurn(item)
+		return !waiting
+	}
+	raise("old", "old", "success", 1)
+	raise("bad", "bad", "success", 3)
+	raise("silent", "NO_REPLY", "success", 2)
+	raise("failed", "failed", "failure", 4)
+
+	var asked []string
+	down := true
+	a.judge = fakeJudge(func(turn turntriage.Turn) (turntriage.Verdict, error) {
+		asked = append(asked, turn.FinalReply)
+		if down || turn.FinalReply == "bad" {
+			return turntriage.Verdict{}, errors.New("down")
+		}
+		return turntriage.Verdict{Bin: turntriage.BinTaskDone, Needs: 0.5}, nil
+	})
+	b := newTriageBacklog(a, unread)
+	sweep := func(want ...string) {
+		t.Helper()
+		asked = nil
+		b.sweep(t.Context())
+		if !slices.Equal(asked, want) {
+			t.Fatalf("asked about %q, want %q", asked, want)
+		}
+	}
+	sweep("bad") // newest first, and no further while the endpoint is down
+	down = false
+	sweep("old", "bad") // the endpoint is back; the turn that failed goes last
+	if !scored("old") || scored("bad") {
+		t.Fatal("wrong cards scored")
+	}
+	sweep("bad") // scored and silent turns are not asked about again
+
+	key := raise("busy", "busy", "success", 5)
+	a.judging.Store(key, true)
+	sweep("bad") // the turn's own request is still running
 }
 
 func TestTurnTriageSkipsTurnsWithoutAFinalReply(t *testing.T) {

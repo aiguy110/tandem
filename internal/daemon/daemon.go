@@ -1217,6 +1217,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		attentionService.Restore()
 		telegramManager.AttentionChanged()
 		messagingService.RestoreUserCards()
+		if attentionSources.judge != nil {
+			go newTriageBacklog(attentionSources, agents.ReadSeq).run(ctx)
+		}
 		for _, summary := range agents.List() {
 			reconcileOrphanedSecrets(summary.ID, db.EventsOfKinds, func(sessionID, requestID string) {
 				pushAgentEvent(agents, sessionID, map[string]any{"kind": "secret_resolved", "requestId": requestID, "granted": false})

@@ -32,6 +32,10 @@ function openSession(sessionId: string, completedTurnSeq?: number) {
   state.revealInRail(sessionId);
 }
 
+const ORDERS: { value: NotificationsOrder; label: string; title: string }[] = [
+  { value: 'need', label: 'By need', title: 'Group finished turns by how much they need you' },
+  { value: 'time', label: 'By time', title: 'Newest first' },
+];
 const ORDER_STORAGE_KEY = 'tandem.notificationsOrder';
 // How long the rail holds still after the user's last movement in it.
 const HOLD_MS = 5000;
@@ -84,8 +88,7 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
   const sortable = useMemo(() => items.some((item) => !isHidden(item) && turnTriage(item)), [items]);
   const { layout, touch, release } = useHeldLayout(live, menu !== null);
   const closeMenu = useCallback(() => setMenu(null), []);
-  const switchOrder = () => {
-    const next = order === 'need' ? 'time' : 'need';
+  const switchOrder = (next: NotificationsOrder) => {
     setOrder(next);
     release();
     try { localStorage.setItem(ORDER_STORAGE_KEY, next); } catch { /* storage unavailable */ }
@@ -127,10 +130,12 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
               Notifications <span className={`count${total ? ` ${badgeClass}` : ''}`}>{total}</span>
             </span>
             {sortable && (
-              <button className="rail-order-btn" onClick={switchOrder}
-                title={order === 'need' ? 'Finished turns are grouped and sorted by how much they need you. Click for newest first.' : 'Newest first. Click to group finished turns by how much they need you.'}>
-                {order === 'need' ? 'By need' : 'By time'}
-              </button>
+              <div className="seg rail-order" role="group" aria-label="Sort notifications">
+                {ORDERS.map(({ value, label, title }) => (
+                  <button key={value} type="button" className={`seg-btn${order === value ? ' active' : ''}`}
+                    aria-pressed={order === value} title={title} onClick={() => switchOrder(value)}>{label}</button>
+                ))}
+              </div>
             )}
             <button className="rail-toggle-btn" title="Collapse notifications" onClick={toggleCollapsed}>›</button>
           </div>

@@ -452,11 +452,8 @@ body.dock-resizing .app { transition: none; }
   border-radius: var(--r-sm); background: transparent; color: var(--text-dim); font-size: var(--fs-xs); text-align: left;
 }
 .attention-fold:hover { background: var(--surface-2); color: var(--text); }
-.rail-order-btn {
-  margin-left: auto; padding: 2px 6px; border: 1px solid var(--border); border-radius: var(--r-sm);
-  background: transparent; color: var(--text-dim); font: inherit; font-size: var(--fs-xs); text-transform: none; letter-spacing: normal;
-}
-.rail-order-btn:hover { background: var(--surface-2); color: var(--text); }
+.rail-order { margin-left: auto; flex: none; }
+.rail-order .seg-btn { padding: 2px 6px; font-size: var(--fs-xs); white-space: nowrap; text-transform: none; letter-spacing: normal; }
 .send-to-menu { width: min(270px, calc(100vw - 16px)); }
 .send-to-filter {
   width: 100%; box-sizing: border-box; margin-bottom: 4px; padding: 6px 8px;
@@ -1834,7 +1831,7 @@ body.dock-resizing .app { transition: none; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--r-sm); overflow: hidden; }
 .seg-btn { padding: 3px 14px; font-size: var(--fs-sm); color: var(--text-dim); background: transparent; border: none; }
 .seg-btn + .seg-btn { border-left: 1px solid var(--border); }
-.seg-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+.seg-btn:hover:not(:disabled, .active) { color: var(--text); background: var(--surface-2); }
 .seg-btn.active { color: var(--agent); background: var(--agent-soft); }
 .seg-btn:disabled { opacity: .5; cursor: default; }
 .link-btn { border: 0; padding: 0; color: var(--accent); background: transparent; font: inherit; cursor: pointer; text-decoration: underline; }

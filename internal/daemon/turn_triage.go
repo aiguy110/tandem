@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/attention"
@@ -19,8 +21,11 @@ import (
 
 const (
 	turnTriageTimeout = 90 * time.Second
+	triageSweepEvery  = 5 * time.Minute
 	maxReminderDelay  = 366 * 24 * time.Hour
 )
+
+var errNoFinalReply = errors.New("no final reply")
 
 // turnJudge gives a verdict on a finished turn.
 type turnJudge interface {
@@ -59,18 +64,30 @@ func (a *attentionProducers) unreadTurn(sessionID string, seq int64, readSeq fun
 	return turn, err
 }
 
+// turnKey names one finished turn.
+type turnKey struct {
+	sessionID string
+	seq       int64
+}
+
 // triageTurn judges the turn that ended at seq and places its card. On any
-// failure the card stays as it was raised.
-func (a *attentionProducers) triageTurn(sessionID string, seq int64, readSeq func(string) int64) {
+// failure the card stays as it was raised, for a triageBacklog to try again;
+// errNoFinalReply means there is nothing to judge.
+func (a *attentionProducers) triageTurn(sessionID string, seq int64, readSeq func(string) int64) error {
+	key := turnKey{sessionID, seq}
+	if _, busy := a.judging.LoadOrStore(key, true); busy {
+		return nil
+	}
+	defer a.judging.Delete(key)
 	log := slog.With("session_id", sessionID, "seq", seq)
 	turn, err := a.unreadTurn(sessionID, seq, readSeq)
 	if err != nil {
 		log.Error("turn triage could not read the turn", "error", err)
-		return
+		return err
 	}
 	if turn.FinalReply == "" {
-		log.Info("turn triage skipped", "reason", "no final reply")
-		return
+		log.Info("turn triage skipped", "reason", errNoFinalReply)
+		return errNoFinalReply
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), turnTriageTimeout)
 	defer cancel()
@@ -78,7 +95,7 @@ func (a *attentionProducers) triageTurn(sessionID string, seq int64, readSeq fun
 	v, err := a.judge.Judge(ctx, turn)
 	if err != nil {
 		log.Warn("turn triage failed", "duration_ms", time.Since(start).Milliseconds(), "error", err)
-		return
+		return err
 	}
 	score := v.Score()
 	if err := a.db.PutTurnVerdict(store.TurnVerdict{SessionID: sessionID, Seq: seq, JudgedAt: time.Now().UnixMilli(),
@@ -92,6 +109,88 @@ func (a *attentionProducers) triageTurn(sessionID string, seq int64, readSeq fun
 	}
 	log.Info("turn triaged", "bin", v.Bin, "score", score, "needs", v.Needs, "awaited", v.Awaited, "folded", v.Folded(),
 		"card_updated", placed, "model", v.Model, "backend", v.Backend, "duration_ms", time.Since(start).Milliseconds())
+	return nil
+}
+
+// triageBacklog scores turn-end cards that have no verdict: those raised before
+// triage was turned on, and those whose request failed.
+type triageBacklog struct {
+	*attentionProducers
+	readSeq  func(string) int64
+	silent   map[turnKey]bool // turns with nothing to judge
+	failures map[turnKey]int
+}
+
+func newTriageBacklog(a *attentionProducers, readSeq func(string) int64) *triageBacklog {
+	return &triageBacklog{attentionProducers: a, readSeq: readSeq, silent: map[turnKey]bool{}, failures: map[turnKey]int{}}
+}
+
+func (b *triageBacklog) run(ctx context.Context) {
+	tick := time.NewTicker(triageSweepEvery)
+	defer tick.Stop()
+	for {
+		b.sweep(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// unscored lists the open cards still waiting for a verdict, newest first.
+// Those that failed before come last, so one bad turn can't hold up the rest.
+func (b *triageBacklog) unscored() []turnKey {
+	items := b.List("open", 0, nil)
+	slices.SortStableFunc(items, func(x, y attention.Item) int { return cmp.Compare(y.RaisedAt, x.RaisedAt) })
+	var turns []turnKey
+	for _, item := range items {
+		if key, ok := unscoredTurn(item); ok && !b.silent[key] {
+			turns = append(turns, key)
+		}
+	}
+	slices.SortStableFunc(turns, func(x, y turnKey) int { return cmp.Compare(b.failures[x], b.failures[y]) })
+	return turns
+}
+
+func unscoredTurn(item attention.Item) (turnKey, bool) {
+	var detail attentionTurnDetails
+	if item.Kind != attentionTurn || item.Severity != "success" || item.ResolvedAt != 0 ||
+		json.Unmarshal(item.Details, &detail) != nil || detail.Triage != nil {
+		return turnKey{}, false
+	}
+	return turnKey{item.Subject, detail.Seq}, true
+}
+
+// sweep scores the backlog one turn at a time. It stops at the first failure,
+// since the endpoint is probably down.
+func (b *triageBacklog) sweep(ctx context.Context) {
+	turns := b.unscored()
+	if len(turns) == 0 {
+		return
+	}
+	slog.Info("turn triage backlog started", "cards", len(turns))
+	for i, key := range turns {
+		if ctx.Err() != nil {
+			return
+		}
+		// The card may have been read, replaced or scored since it was listed.
+		item, ok := b.Get(attentionTurn + ":" + key.sessionID)
+		if current, open := unscoredTurn(item); !ok || !open || current != key {
+			continue
+		}
+		switch err := b.triageTurn(key.sessionID, key.seq, b.readSeq); {
+		case err == nil:
+			delete(b.failures, key)
+		case errors.Is(err, errNoFinalReply):
+			b.silent[key] = true
+		default:
+			b.failures[key]++
+			slog.Warn("turn triage backlog paused", "remaining", len(turns)-i, "retry_in", triageSweepEvery, "error", err)
+			return
+		}
+	}
+	slog.Info("turn triage backlog finished", "cards", len(turns))
 }
 
 // placeTurn updates the card of the turn that ended at seq. It reports false

@@ -128,7 +128,9 @@ it('folds low scorers out of the badge and switches back to plain order', () => 
   expect(screen.queryByText('quiet')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '1 card' }));
   expect(screen.getByText('quiet')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'By need' }));
+  expect(screen.getByRole('button', { pressed: true }).textContent).toBe('By need');
+  fireEvent.click(screen.getByRole('button', { name: 'By time' }));
+  expect(screen.getByRole('button', { pressed: true }).textContent).toBe('By time');
   expect(headings()).toEqual(['FYI']);
   expect(screen.getByText('2')).toBeTruthy();
   localStorage.clear();

@@ -33,9 +33,14 @@ host needs its own setting. A parent shows whatever verdicts its hosts send.
 A turn that said nothing, such as a paddler's memory flush, replaces the card of the turn
 before it. In that case the last unread reply is judged instead.
 
-The card stays as raised if there is no unread reply to judge, the turn failed, or the model
-gives no usable answer after three attempts. A verdict is dropped if its card has been read,
-dismissed or replaced. Permissions, `request_attention` and other cards never go to the model.
+The card stays as raised if there is no unread reply to judge or the turn failed. A verdict is
+dropped if its card has been read, dismissed or replaced. Permissions, `request_attention` and
+other cards never go to the model.
+
+Open turn-end cards without a verdict are scored later (`triageBacklog`). The daemon looks for
+them when it starts and every 5 minutes after, so turning triage on scores the cards already in
+the rail, and an endpoint that was down catches up once it is back. It goes newest first, one
+card at a time, and stops at the first failure until the next round.
 
 ## Sorting
 
@@ -54,8 +59,8 @@ letting it outrank something they must act on.
 - **Holding still:** while the pointer moves, the user scrolls, or a menu is open, nothing in
   the rail moves. New cards wait in a *New* group at the bottom. The rail catches up when
   the mouse leaves it, or after 5 seconds without movement.
-- **By need / By time** in the rail header switches back to the plain newest-first order. The
-  choice is kept per browser.
+- **By need | By time** in the rail header picks between this order and plain newest first, with
+  the current one highlighted. The choice is kept per browser.
 
 ## The card menu
 
