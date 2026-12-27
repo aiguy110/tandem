@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -83,6 +84,37 @@ func ReadTurn(events EventSource, sessionID string, seq int64) (Turn, error) {
 	})
 	if err != nil {
 		return Turn{}, fmt.Errorf("read user message: %w", err)
+	}
+	err = events.EventsBefore(sessionID, seq, []string{"prompt_started", "agent_message", "status"}, func(ev store.StoredEvent) bool {
+		var p struct {
+			PromptID  string
+			Direction string
+			Status    string
+			Envelope  struct {
+				To struct{ Agent string }
+			}
+		}
+		if decodeErr = json.Unmarshal([]byte(ev.Payload), &p); decodeErr != nil {
+			return false
+		}
+		switch ev.Kind {
+		case "prompt_started":
+			turn.PromptID = p.PromptID
+			return false
+		case "agent_message":
+			if p.Direction == "out" && p.Status != messaging.StatusRejected && strings.HasPrefix(p.Envelope.To.Agent, messaging.UserEndpointID("")) {
+				turn.MessagedPerson = true
+			}
+			return true
+		default:
+			return p.Status != string(session.Idle) && p.Status != string(session.Error)
+		}
+	})
+	if err == nil {
+		err = decodeErr
+	}
+	if err != nil {
+		return Turn{}, fmt.Errorf("read turn start: %w", err)
 	}
 	return turn, nil
 }

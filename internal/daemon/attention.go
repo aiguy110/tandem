@@ -25,7 +25,6 @@ const (
 	attentionPermission = "permission"
 	attentionTakeover   = "browser_takeover"
 	attentionWait       = "browser_blocked"
-	attentionTurn       = "turn_complete"
 	attentionSecret     = "secret_request"
 	attentionInstance   = "browser_instance_request"
 )
@@ -49,10 +48,15 @@ func attentionAnswerWait(get func(string) *session.Session) func(string) time.Du
 
 type attentionProducers struct {
 	*attention.Feed
-	db      *store.Store
-	judge   turnJudge  // nil when turn triage is off
-	judging sync.Map   // turnKeys being judged now
-	turnMu  sync.Mutex // a read must not resolve a newer turn that replaced its card
+	db    *store.Store
+	judge turnJudge // nil when turn triage is off
+	// turnJudged publishes the verdict on a finished turn; nil in tests.
+	turnJudged func(sessionID, promptID string, needsUser bool)
+	// pushTurn shows a turn that needs the user on their phone; nil in tests.
+	pushTurn func(item attention.Item, reply string)
+	pushed   sync.Map   // session ID to the end of the last turn pushed
+	judging  sync.Map   // turnKeys being judged now
+	turnMu   sync.Mutex // a read must not resolve a newer turn that replaced its card
 }
 
 func (a *attentionProducers) raise(item attention.Item) {
@@ -215,21 +219,16 @@ func (a *attentionProducers) watchSession(s *session.Session, readSeq func(strin
 	}()
 }
 
-type attentionTurnDetails struct {
-	Seq    int64           `json:"seq"`
-	Triage *turnCardTriage `json:"triage,omitempty"`
-}
-
 func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, severity string, readSeq func(string) int64) {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
 	if seq <= readSeq(sessionID) {
 		return
 	}
-	id := attentionTurn + ":" + sessionID
+	id := attention.TurnKind + ":" + sessionID
 	a.resolve(id, "superseded")
-	details, _ := json.Marshal(attentionTurnDetails{Seq: seq})
-	a.raise(attention.Item{ID: id, Kind: attentionTurn, Subject: sessionID, SourceRef: sessionID, Title: title, Severity: severity, Details: details})
+	details, _ := json.Marshal(attention.TurnDetails{Seq: seq})
+	a.raise(attention.Item{ID: id, Kind: attention.TurnKind, Subject: sessionID, SourceRef: sessionID, Title: title, Severity: severity, Details: details})
 	if a.judge != nil && severity == "success" {
 		go a.triageTurn(sessionID, seq, readSeq)
 	}
@@ -238,13 +237,13 @@ func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, se
 func (a *attentionProducers) readTurn(sessionID string, seq int64) {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	id := attentionTurn + ":" + sessionID
+	id := attention.TurnKind + ":" + sessionID
 	item, ok := a.Get(id)
 	// A card set to remind the user again comes back even if they read the turn.
 	if !ok || item.ResolvedAt != 0 || item.HiddenUntil != 0 {
 		return
 	}
-	var detail attentionTurnDetails
+	var detail attention.TurnDetails
 	if json.Unmarshal(item.Details, &detail) == nil && detail.Seq <= seq {
 		a.resolve(id, "answered")
 	}
@@ -363,7 +362,7 @@ func (a *attentionProducers) restore(center *notifications.Center) error {
 			if !pending[item.ID] {
 				a.resolve(item.ID, "superseded")
 			}
-		case attentionTurn:
+		case attention.TurnKind:
 			rec, err := a.db.Session(item.Subject)
 			if err != nil {
 				return err

@@ -70,5 +70,12 @@ messages to the user show only generic titles, not their original title
 or message. History and listing are host-local even when the parent rail
 shows live attention from federated hosts.
 
+If the host has turn triage on, a finished turn (`kind: "turn_complete"`) carries
+`triage {bin, score, needsUser}`: a decision model's verdict on the agent's final
+reply. Rank turns by `score` (0 to 1), and treat `needsUser: true` as waiting on the
+user. `bin` is `blocked`, `needs_decision`, `next_steps`, `question_answered`,
+`task_done` or `waiting`. A turn without `triage` was not judged; don't read that
+as "nothing needed".
+
 To react without polling, match `attention_raised` or `attention_resolved`
 in a [trigger or standing intent](paddlers.md#event-kinds-for-match).

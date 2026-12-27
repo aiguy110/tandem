@@ -32,7 +32,10 @@ const (
 	// status that trails it.
 	sessionChainGrace = 5 * time.Second
 	listHistory       = 7 * 24 * time.Hour
-	retryDelay        = time.Second
+	// maxEndedTurns is how many of a session's finished turns can still get
+	// their verdict.
+	maxEndedTurns = 8
+	retryDelay    = time.Second
 )
 
 // Sessions is what orchestration needs from the session registry.
@@ -103,6 +106,9 @@ type Service struct {
 	chains        map[string][]string
 	sessionChains map[string]sessionChain
 	notifySeq     int
+	// endedTurns holds each session's latest turn_ended events, oldest first,
+	// for verdicts still to come. Only the service goroutine uses it.
+	endedTurns map[string][]Event
 }
 
 type sessionChain struct {
@@ -125,7 +131,7 @@ func New(opts Options) *Service {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &Service{opts: opts, kick: make(chan struct{}, 1), done: make(chan struct{}), chains: map[string][]string{}, sessionChains: map[string]sessionChain{}}
+	return &Service{opts: opts, kick: make(chan struct{}, 1), done: make(chan struct{}), chains: map[string][]string{}, sessionChains: map[string]sessionChain{}, endedTurns: map[string][]Event{}}
 }
 
 // Start re-raises escalation cards and starts the service goroutine, which
@@ -616,6 +622,10 @@ func (s *Service) forgetSession(sessionID string) {
 	s.mu.Lock()
 	delete(s.sessionChains, sessionID)
 	s.mu.Unlock()
+	s.enqueue(publication{build: func() (Event, bool) {
+		delete(s.endedTurns, sessionID)
+		return Event{}, false
+	}})
 }
 
 func newID(prefix string) string { return prefix + "-" + strings.ToLower(rand.Text()[:16]) }

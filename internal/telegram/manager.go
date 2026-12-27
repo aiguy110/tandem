@@ -433,7 +433,7 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 	if at.card != nil {
 		card := at.card.card
 		threadID = card.ThreadID
-		answers = &messaging.RequestRef{Session: card.Session, Title: card.Title, Body: card.Body, Closed: !at.card.open}
+		answers = &messaging.RequestRef{Session: card.Session, Title: card.Title, Body: card.Body, Turn: isTurnCard(card), Closed: !at.card.open}
 		log = log.With("attention_id", card.CardID, "raised_by", card.Session)
 	}
 	if threadID == "" && topic == 0 && at.topics {

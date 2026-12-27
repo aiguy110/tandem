@@ -160,6 +160,19 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return fmt.Errorf("open attention feed: %w", err)
 	}
 	attentionSources := &attentionProducers{Feed: attentionFeed, db: db, judge: newTurnJudge(cfg.TurnTriage)}
+	attentionSources.turnJudged = func(sessionID, promptID string, needsUser bool) {
+		if orch := orchRef.Load(); orch != nil {
+			orch.TurnJudged(sessionID, promptID, needsUser)
+		}
+	}
+	var telegramRef atomic.Pointer[telegram.Manager]
+	attentionSources.pushTurn = func(item attention.Item, reply string) {
+		if m := telegramRef.Load(); m != nil {
+			pushCtx, cancel := context.WithTimeout(ctx, turnPushTimeout)
+			defer cancel()
+			m.PushTurn(pushCtx, item, attentionSources.proposerName(item.Subject), reply)
+		}
+	}
 	attentionCtx, stopAttention := context.WithCancel(ctx)
 	attentionDone := make(chan struct{})
 	go func() {
@@ -822,8 +835,15 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		DashboardURL: dashboardURL,
 		Store:        db, Messaging: messagingService, PaddlerOfSession: paddlerService.PaddlerOfSession,
 		Card: attentionFeed.Get, OpenCards: func() []attention.Item { return attentionFeed.List("open", 0, nil) },
-		Submit: attentionService.SubmitCurrent, Replied: attentionService.Replied, Raise: attentionSources.raise, SaveUpload: agents.Save, Token: token,
+		Submit: attentionService.SubmitCurrent, Replied: func(shown attention.Item) error {
+			if shown.Kind == attention.TurnKind {
+				attentionSources.turnAnswered(shown)
+				return nil
+			}
+			return attentionService.Replied(shown)
+		}, Raise: attentionSources.raise, SaveUpload: agents.Save, Token: token,
 	})
+	telegramRef.Store(telegramManager)
 	defer attentionFeed.Subscribe(telegramManager.AttentionChanged)()
 	telegramCtx, stopTelegram := context.WithCancel(ctx)
 	telegramDone := make(chan struct{})

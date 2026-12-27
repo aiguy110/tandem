@@ -38,6 +38,9 @@ const (
 	awaitedWeight = 0.3
 	// foldBelow is the score under which a card starts folded.
 	foldBelow = 0.2
+	// needsUserFrom is the needs probability from which a turn may interrupt
+	// the user or wake an agent. It favors missing a turn over a false alarm.
+	needsUserFrom = 0.7
 
 	// The model reads at most 16K tokens. The end of a reply carries its
 	// questions and offers, so it gets most of the room.
@@ -85,6 +88,11 @@ type Turn struct {
 	FinalReply  string
 	// PreviousEnd is the event at which the turn before this one ended, or 0.
 	PreviousEnd int64
+	// PromptID is the queued prompt that started the turn, "" if unknown.
+	PromptID string
+	// MessagedPerson reports that the agent sent someone a message during
+	// the turn, which reached them without its final reply.
+	MessagedPerson bool
 }
 
 // Verdict is the model's judgement of one turn.
@@ -99,6 +107,9 @@ type Verdict struct {
 
 // Score ranks a turn by how much it needs the user, from 0 to 1.
 func (v Verdict) Score() float64 { return v.Needs + (1-v.Needs)*awaitedWeight*v.Awaited }
+
+// NeedsUser reports whether the turn surely enough needs the user to act.
+func (v Verdict) NeedsUser() bool { return v.Needs >= needsUserFrom }
 
 // Folded reports whether the turn's card starts folded.
 func (v Verdict) Folded() bool { return v.Score() < foldBelow }

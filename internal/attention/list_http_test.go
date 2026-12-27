@@ -87,6 +87,39 @@ func TestAttentionListHandler(t *testing.T) {
 	}
 }
 
+func TestAttentionListShowsTurnVerdicts(t *testing.T) {
+	feed, err := NewFeed(openStore(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []Item{
+		{ID: "judged", Kind: TurnKind, Details: json.RawMessage(`{"seq":7,"triage":{"bin":"task_done","score":0.1,"folded":true,"needsUser":false}}`)},
+		{ID: "unjudged", Kind: TurnKind, Details: json.RawMessage(`{"seq":8}`)},
+		{ID: "other", Kind: "request_attention", Details: json.RawMessage(`{"triage":{"bin":"blocked"}}`)},
+	} {
+		if err := feed.Raise(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, ListPath, nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	feed.ListHandler("tok").ServeHTTP(rec, req)
+	var got struct{ Items []map[string]json.RawMessage }
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Items) != 3 {
+		t.Fatalf("list %s: %v", rec.Body, err)
+	}
+	for _, item := range got.Items {
+		want := ""
+		if string(item["id"]) == `"judged"` {
+			want = `{"bin":"task_done","score":0.1,"folded":true,"needsUser":false}`
+		}
+		if string(item["triage"]) != want {
+			t.Errorf("%s has triage %s, want %s", item["id"], item["triage"], want)
+		}
+	}
+}
+
 func TestAttentionListHandlerRejectsUnauthorizedOrInvalidRequests(t *testing.T) {
 	feed, err := NewFeed(openStore(t), nil)
 	if err != nil {

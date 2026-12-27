@@ -552,9 +552,20 @@ func (s *Service) promptText(env Envelope, sessionID string) string {
 // replies to, in full when another session raised it.
 func requestNote(ref RequestRef, sessionID string) string {
 	var b strings.Builder
-	if ref.Session == sessionID {
+	switch {
+	case ref.Turn && ref.Session == sessionID:
+		b.WriteString("\nIt is a reply to the final reply of your turn, which Tandem showed them.")
+		if ref.Closed {
+			b.WriteString(" You may have finished other turns since.")
+		}
+		return b.String()
+	case ref.Turn:
+		fmt.Fprintf(&b, "\nIt is a reply to what another session, %s, said at the end of its turn. That session could\nnot be given the reply. Read its transcript before acting on it. It said:\n<final-reply session=\"%s\">\n%s\n</final-reply>",
+			cleanLabel(ref.Session), cleanLabel(ref.Session), strings.ReplaceAll(strings.TrimSpace(ref.Body), "</final-reply>", "<\\/final-reply>"))
+		return b.String()
+	case ref.Session == sessionID:
 		fmt.Fprintf(&b, "\nIt is a reply to your request_attention %q.", ref.Title)
-	} else {
+	default:
 		fmt.Fprintf(&b, "\nIt is a reply to a request_attention raised by another session, %s, which could not be given\nthe reply. Read that session's transcript before acting on it. The request was:\n<attention-request session=\"%s\">\n%s\n</attention-request>",
 			cleanLabel(ref.Session), cleanLabel(ref.Session), strings.ReplaceAll(strings.TrimSpace(ref.Title+"\n\n"+ref.Body), "</attention-request>", "<\\/attention-request>"))
 	}

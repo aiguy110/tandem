@@ -419,6 +419,21 @@ func (s *Store) TelegramTopicForThread(slug string, chatID int64, threadID strin
 	return &t, nil
 }
 
+// TelegramTopicOfSession returns the chat's newest topic showing a thread that
+// sessionID holds, or nil.
+func (s *Store) TelegramTopicOfSession(slug string, chatID int64, sessionID string) (*TelegramTopic, error) {
+	t := TelegramTopic{Paddler: slug, ChatID: chatID}
+	err := s.db.QueryRow(`SELECT t.topicId, t.threadId FROM telegram_topics t JOIN paddler_threads p ON p.slug = t.paddler AND p.thread = t.threadId
+WHERE t.paddler = ? AND t.chatId = ? AND t.topicId != 0 AND p.session = ? ORDER BY t.createdAt DESC, t.topicId DESC LIMIT 1`, slug, chatID, sessionID).Scan(&t.TopicID, &t.ThreadID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
 // PutTelegramTopic maps a chat topic to a thread ("" until its first
 // message starts one).
 func (s *Store) PutTelegramTopic(t TelegramTopic) error {

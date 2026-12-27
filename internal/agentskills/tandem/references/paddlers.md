@@ -117,7 +117,7 @@ inside Tandem". For changes outside Tandem (Jira, GitHub, CI), see
 |---|---|
 | `session_idle` | `sessionId`, `sessionName`, `repo`, `paddler` |
 | `session_requires_action` | `sessionId`, `sessionName`, `repo`, `paddler`, `title` |
-| `turn_ended` | `sessionId`, `sessionName`, `repo`, `paddler`, `stopReason` |
+| `turn_ended` | `sessionId`, `sessionName`, `repo`, `paddler`, `stopReason`, `needsUser` (`true`, `false`; only with turn triage) |
 | `message_received` | `to`, `from`, `messageKind`, `threadId` |
 | `script_reported` | `repo`, `script`, `outcome`, `wake`, `thread` (named wakes only) |
 | `timer_fired` | `paddler`, `timerId` |
@@ -134,6 +134,11 @@ all of its terms appear as whole words. `scope` is `own` (the default for an
 paddler: events about itself and its sessions), `any`, `session:<id>`,
 `paddler:<slug>` or `repo:<abs path>`. `script_reported.outcome` is one of
 `succeeded_quiet`, `succeeded_wake_requested`, `failed`, `runner_failed`.
+
+To wake only on turns that need the user, match `turn_ended` with
+`fields: {needsUser: "true"}`. A decision model judges the agent's final reply, so
+the match fires a few seconds after the turn ends. It never fires on a host
+without turn triage, or for a turn that could not be judged.
 
 Attention events carry only string metadata, not titles, messages, or
 request payloads. Use `attention_list` to read local summaries. Session

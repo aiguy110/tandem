@@ -43,11 +43,15 @@ const (
 	InboxIntentFired  = "intent_fired"
 )
 
+// fieldNeedsUser says whether a finished turn needs the user. The verdict comes
+// after the turn_ended event, which is then published again with it.
+const fieldNeedsUser = "needsUser"
+
 // kindFields lists the predicate fields each event kind carries.
 var kindFields = map[string][]string{
 	KindSessionIdle:             {"sessionId", "sessionName", "repo", "paddler"},
 	KindSessionRequiresAction:   {"sessionId", "sessionName", "repo", "paddler", "title"},
-	KindTurnEnded:               {"sessionId", "sessionName", "repo", "paddler", "stopReason"},
+	KindTurnEnded:               {"sessionId", "sessionName", "repo", "paddler", "stopReason", fieldNeedsUser},
 	KindMessageReceived:         {"to", "from", "messageKind", "threadId"},
 	KindScriptReported:          {"repo", "script", "outcome", "wake", "thread"},
 	KindTimerFired:              {"paddler", "timerId"},
@@ -74,6 +78,9 @@ type Event struct {
 	// only for owners that received it, or for the user.
 	PrivateText bool  `json:"privateText,omitempty"`
 	Scope       Scope `json:"scope"`
+	// Added names the field an event published again now has. Only a match
+	// on that field selects it: the others had their chance the first time.
+	Added string `json:"added,omitempty"`
 	// Chain lists the triggers and intents whose turns led to this event
 	// (the causation guard).
 	Chain []string `json:"chain,omitempty"`
@@ -108,6 +115,12 @@ func (e Event) summary(owner string) string {
 		out = "session " + quote(f["sessionName"]) + " needs action: " + f["title"]
 	case KindTurnEnded:
 		out = "session " + quote(f["sessionName"]) + " ended a turn (" + f["stopReason"] + ")"
+		switch f[fieldNeedsUser] {
+		case "true":
+			out += " that needs the user"
+		case "false":
+			out += " that does not need the user"
+		}
 	case KindMessageReceived:
 		out = f["messageKind"] + " from " + f["from"] + " to " + f["to"]
 		if body := e.keywordText(owner); body != "" {

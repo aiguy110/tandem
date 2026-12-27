@@ -348,7 +348,9 @@ wake:
 1. Gather: `attention_list {state: "open"}` and `collection_query` on `work`
    (not `done` and `waiting.on: on-user`; overdue) and `delegations` (stale `open`). For
    the digest, also read `attention_list` with `state: "resolved"` and
-   `since` set to the start of the period in Unix milliseconds.
+   `since` set to the start of the period in Unix milliseconds. Finished turns
+   with `triage` are already judged: lead with `needsUser: true`, rank by
+   `score`, and leave out low scorers.
 2. Write the briefing as the turn's reply; Tandem already notifies on a
    completed turn. Keep it short, ranked, with links.
 3. Decision needed now: `request_attention {key: "turnstile-dev-approval", title: "Approve turnstile-dev paddler", message: "Broker has a parked request for it."}`.

@@ -617,7 +617,7 @@ and optionally a kind-specific `details` payload. `raisedAt`, `expiresAt` and
 resolved history. The rail groups open items by `blocking`. `hiddenUntil`, when set,
 keeps an open item's card out of the rail: until that time, or while the item is open if
 negative. A judged `turn_complete` item carries `details.triage {bin, score, folded?,
-corrected?}` ([turn triage](turn-triage.md)).
+needsUser?, corrected?}` ([turn triage](turn-triage.md)).
 
 `attention_update {notificationId, action, …}` (operate level) is the card menu's command and
 takes the feed `id`. It replies with an ack.

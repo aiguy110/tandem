@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -99,6 +101,8 @@ func (s *Service) Watch(sess *session.Session) {
 		s.enqueue(publication{build: func() (Event, bool) {
 			ev := s.sessionEvent(sess, KindTurnEnded, sess.ID+":"+end.PromptID, map[string]string{"stopReason": stopReason}, chain)
 			ev.Text += " " + stopReason
+			turns := append(s.endedTurns[sess.ID], ev)
+			s.endedTurns[sess.ID] = turns[max(0, len(turns)-maxEndedTurns):]
 			return ev, true
 		}})
 	})
@@ -108,6 +112,26 @@ func (s *Service) Watch(sess *session.Session) {
 		unsubTurn()
 		s.forgetSession(sess.ID)
 	}()
+}
+
+// TurnJudged publishes a turn's turn_ended event again with needsUser, for the
+// triggers and intents that match on it. A turn that ended before a restart
+// is no longer known, and gets none.
+func (s *Service) TurnJudged(sessionID, promptID string, needsUser bool) {
+	s.enqueue(publication{build: func() (Event, bool) {
+		for _, ev := range s.endedTurns[sessionID] {
+			if ev.ID != sessionID+":"+promptID {
+				continue
+			}
+			ev.ID += ":judged"
+			ev.At, ev.Added = s.now(), fieldNeedsUser
+			ev.Fields = maps.Clone(ev.Fields)
+			ev.Fields[fieldNeedsUser] = strconv.FormatBool(needsUser)
+			return ev, true
+		}
+		slog.Info("turn verdict not published: turn no longer known", "session_id", sessionID, "prompt_id", promptID)
+		return Event{}, false
+	}})
 }
 
 // latestRateLimitID is the incident ID of the session's last logged

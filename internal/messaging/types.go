@@ -169,6 +169,8 @@ type RequestRef struct {
 	Session string `json:"session"`
 	Title   string `json:"title"`
 	Body    string `json:"body,omitempty"`
+	// Turn means it is the final reply of a turn rather than a request.
+	Turn bool `json:"turn,omitempty"`
 	// Closed reports that the request was no longer open.
 	Closed bool `json:"closed,omitempty"`
 }

@@ -23,6 +23,10 @@ const (
 	turnTriageTimeout = 90 * time.Second
 	triageSweepEvery  = 5 * time.Minute
 	maxReminderDelay  = 366 * 24 * time.Hour
+	// turnPushWindow is how old a turn may be when its verdict arrives and
+	// still be pushed: the backlog also judges cards from long ago.
+	turnPushWindow  = time.Hour
+	turnPushTimeout = 30 * time.Second
 )
 
 var errNoFinalReply = errors.New("no final reply")
@@ -30,14 +34,6 @@ var errNoFinalReply = errors.New("no final reply")
 // turnJudge gives a verdict on a finished turn.
 type turnJudge interface {
 	Judge(context.Context, turntriage.Turn) (turntriage.Verdict, error)
-}
-
-// turnCardTriage places a turn-end card in the rail.
-type turnCardTriage struct {
-	Bin       string  `json:"bin"`
-	Score     float64 `json:"score"`
-	Folded    bool    `json:"folded,omitempty"`
-	Corrected bool    `json:"corrected,omitempty"`
 }
 
 func newTurnJudge(cfg config.TurnTriageConfig) turnJudge {
@@ -53,15 +49,18 @@ func newTurnJudge(cfg config.TurnTriageConfig) turnJudge {
 	return client
 }
 
-// unreadTurn returns the turn a card raised at seq stands for. A turn that said
-// nothing, such as a paddler's memory flush, replaces the card of the one
-// before it, so the last reply the user has not read counts instead.
-func (a *attentionProducers) unreadTurn(sessionID string, seq int64, readSeq func(string) int64) (turntriage.Turn, error) {
-	turn, err := turntriage.ReadTurn(a.db, sessionID, seq)
+// unreadTurn returns the turn a card raised at seq stands for, and the event at
+// which that turn ended. A turn that said nothing, such as a paddler's memory
+// flush, replaces the card of the one before it, so the last reply the user has
+// not read counts instead.
+func (a *attentionProducers) unreadTurn(sessionID string, seq int64, readSeq func(string) int64) (turn turntriage.Turn, end int64, err error) {
+	end = seq
+	turn, err = turntriage.ReadTurn(a.db, sessionID, end)
 	for err == nil && turn.FinalReply == "" && turn.PreviousEnd > readSeq(sessionID) {
-		turn, err = turntriage.ReadTurn(a.db, sessionID, turn.PreviousEnd)
+		end = turn.PreviousEnd
+		turn, err = turntriage.ReadTurn(a.db, sessionID, end)
 	}
-	return turn, err
+	return turn, end, err
 }
 
 // turnKey names one finished turn.
@@ -80,7 +79,7 @@ func (a *attentionProducers) triageTurn(sessionID string, seq int64, readSeq fun
 	}
 	defer a.judging.Delete(key)
 	log := slog.With("session_id", sessionID, "seq", seq)
-	turn, err := a.unreadTurn(sessionID, seq, readSeq)
+	turn, end, err := a.unreadTurn(sessionID, seq, readSeq)
 	if err != nil {
 		log.Error("turn triage could not read the turn", "error", err)
 		return err
@@ -103,13 +102,63 @@ func (a *attentionProducers) triageTurn(sessionID string, seq int64, readSeq fun
 		Model: v.Model, Backend: v.Backend, Questions: turntriage.QuestionsVersion}); err != nil {
 		log.Error("turn verdict not saved", "error", err)
 	}
-	placed, err := a.placeTurn(sessionID, seq, turnCardTriage{Bin: v.Bin, Score: score, Folded: v.Folded()})
+	needsUser := v.NeedsUser()
+	placed, err := a.placeTurn(sessionID, seq, attention.TurnTriage{Bin: v.Bin, Score: score, Folded: v.Folded(), NeedsUser: &needsUser})
 	if err != nil {
 		log.Error("turn verdict not applied", "error", err)
 	}
-	log.Info("turn triaged", "bin", v.Bin, "score", score, "needs", v.Needs, "awaited", v.Awaited, "folded", v.Folded(),
+	if a.turnJudged != nil && turn.PromptID != "" {
+		a.turnJudged(sessionID, turn.PromptID, needsUser)
+	}
+	if placed && needsUser {
+		a.push(sessionID, end, turn, log)
+	}
+	log.Info("turn triaged", "bin", v.Bin, "score", score, "needs", v.Needs, "needs_user", needsUser, "awaited", v.Awaited, "folded", v.Folded(),
 		"card_updated", placed, "model", v.Model, "backend", v.Backend, "duration_ms", time.Since(start).Milliseconds())
 	return nil
+}
+
+// push shows the turn on the user's phone, unless the agent already reached
+// someone about it: with a message, or with a request that is still open. end
+// is the event at which the turn ended.
+func (a *attentionProducers) push(sessionID string, end int64, turn turntriage.Turn, log *slog.Logger) {
+	if a.pushTurn == nil {
+		return
+	}
+	item, ok := a.Get(attention.TurnKind + ":" + sessionID)
+	skip := ""
+	switch {
+	case !ok || item.ResolvedAt != 0:
+		skip = "card closed"
+	case time.Since(time.UnixMilli(item.RaisedAt)) > turnPushWindow:
+		skip = "too old"
+	case turn.MessagedPerson:
+		skip = "agent sent a message"
+	case slices.ContainsFunc(a.List("open", 0, nil), func(i attention.Item) bool {
+		return i.Kind == "request_attention" && i.Subject == sessionID
+	}):
+		skip = "open request"
+	}
+	if skip != "" {
+		log.Info("turn not pushed", "reason", skip)
+		return
+	}
+	// A silent turn raises a new card for the same reply.
+	if last, ok := a.pushed.Swap(sessionID, end); ok && last == end {
+		log.Info("turn not pushed", "reason", "already pushed")
+		return
+	}
+	a.pushTurn(item, turn.FinalReply)
+}
+
+// turnAnswered closes a pushed turn's card once the user replied to it from
+// their phone.
+func (a *attentionProducers) turnAnswered(shown attention.Item) {
+	a.userPrompted(shown.Subject)
+	var detail attention.TurnDetails
+	if json.Unmarshal(shown.Details, &detail) == nil {
+		a.readTurn(shown.Subject, detail.Seq)
+	}
 }
 
 // triageBacklog scores turn-end cards that have no verdict: those raised before
@@ -154,8 +203,8 @@ func (b *triageBacklog) unscored() []turnKey {
 }
 
 func unscoredTurn(item attention.Item) (turnKey, bool) {
-	var detail attentionTurnDetails
-	if item.Kind != attentionTurn || item.Severity != "success" || item.ResolvedAt != 0 ||
+	var detail attention.TurnDetails
+	if item.Kind != attention.TurnKind || item.Severity != "success" || item.ResolvedAt != 0 ||
 		json.Unmarshal(item.Details, &detail) != nil || detail.Triage != nil {
 		return turnKey{}, false
 	}
@@ -175,7 +224,7 @@ func (b *triageBacklog) sweep(ctx context.Context) {
 			return
 		}
 		// The card may have been read, replaced or scored since it was listed.
-		item, ok := b.Get(attentionTurn + ":" + key.sessionID)
+		item, ok := b.Get(attention.TurnKind + ":" + key.sessionID)
 		if current, open := unscoredTurn(item); !ok || !open || current != key {
 			continue
 		}
@@ -195,14 +244,14 @@ func (b *triageBacklog) sweep(ctx context.Context) {
 
 // placeTurn updates the card of the turn that ended at seq. It reports false
 // when that card is gone: read, dismissed, or replaced by a newer turn.
-func (a *attentionProducers) placeTurn(sessionID string, seq int64, triage turnCardTriage) (bool, error) {
+func (a *attentionProducers) placeTurn(sessionID string, seq int64, triage attention.TurnTriage) (bool, error) {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	item, ok := a.Get(attentionTurn + ":" + sessionID)
+	item, ok := a.Get(attention.TurnKind + ":" + sessionID)
 	if !ok || item.ResolvedAt != 0 {
 		return false, nil
 	}
-	var detail attentionTurnDetails
+	var detail attention.TurnDetails
 	if err := json.Unmarshal(item.Details, &detail); err != nil {
 		return false, err
 	}
@@ -220,22 +269,26 @@ func (a *attentionProducers) placeTurn(sessionID string, seq int64, triage turnC
 // correctTurn applies and records the user's correction of a card's place.
 // The card then stays put until it is read or replaced.
 func (a *attentionProducers) correctTurn(item attention.Item, bin, rank string) error {
-	var detail attentionTurnDetails
-	if item.Kind != attentionTurn || json.Unmarshal(item.Details, &detail) != nil || detail.Triage == nil {
+	var detail attention.TurnDetails
+	if item.Kind != attention.TurnKind || json.Unmarshal(item.Details, &detail) != nil || detail.Triage == nil {
 		return errors.New("this notification has no verdict to correct")
 	}
 	triage := *detail.Triage
 	triage.Corrected = true
+	needsUser := false
 	switch {
 	case bin != "" && rank == "" && turntriage.ValidBin(bin):
 		triage.Bin, triage.Folded = bin, false
+		needsUser = bin == turntriage.BinBlocked || bin == turntriage.BinNeedsDecision
 	case bin == "" && rank == "higher":
 		triage.Score, triage.Folded = 1, false
+		needsUser = true
 	case bin == "" && rank == "lower":
 		triage.Score, triage.Folded = 0, true
 	default:
 		return fmt.Errorf("unknown correction: bin %q, rank %q", bin, rank)
 	}
+	triage.NeedsUser = &needsUser
 	if err := a.db.CorrectTurnVerdict(item.Subject, detail.Seq, bin, rank, time.Now().UnixMilli()); err != nil {
 		return err
 	}
@@ -255,7 +308,7 @@ func (a *attentionProducers) userPrompted(sessionID string) {
 	}
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	id := attentionTurn + ":" + sessionID
+	id := attention.TurnKind + ":" + sessionID
 	if item, ok := a.Get(id); ok && item.ResolvedAt == 0 && item.HiddenUntil != 0 {
 		a.resolve(id, "answered")
 	}
@@ -279,7 +332,7 @@ func (a *attentionProducers) updateCard(ctx context.Context, u wsserver.Attentio
 		}
 		return a.Hide(item.ID, u.Until)
 	case "dismiss":
-		if item.Kind == attentionTurn || item.Kind == telegram.StrangerKind {
+		if item.Kind == attention.TurnKind || item.Kind == telegram.StrangerKind {
 			return a.Resolve(item.ID, "dismissed")
 		}
 		if attention.IsNotification(item.ID) {

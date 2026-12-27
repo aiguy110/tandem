@@ -127,6 +127,9 @@ func (m Match) matches(s *subject, owner string) bool {
 	if m.Kind != ev.Kind {
 		return false
 	}
+	if _, named := m.Fields[ev.Added]; ev.Added != "" && !named {
+		return false
+	}
 	for name, want := range m.Fields {
 		if ev.Fields[name] != want {
 			return false

@@ -258,6 +258,10 @@ If topics prove insufficient in use, the alternatives, in order of preference:
   (until the owner writes to the paddler) or Telegram refused it.
 - `request_attention` cards: title and body. A card's questions become inline buttons
   where they are a choice, and otherwise are answered by writing in the topic.
+- The final reply of a turn that [needs the user](turn-triage.md#turns-that-need-the-user), if
+  turn triage is on and the agent didn't already message someone or raise a request. It goes
+  to the owner's private chat, in the session's own topic, and closes without a note when it
+  is read in Tandem or a newer turn replaces it. Without topics, reply to the message.
 - Approvals for the paddler's sessions on this host, as **Approve** / **Deny** buttons in
   the thread's topic. Only the owner can approve:
   - A button press reaches the bot with the presser's Telegram user ID, which Telegram

@@ -28,6 +28,8 @@ type listItem struct {
 	ResolvedAt int64  `json:"resolvedAt"`
 	ExpiresAt  int64  `json:"expiresAt"`
 	Resolution string `json:"resolution"`
+	// Triage is the verdict on a finished turn, when there is one.
+	Triage *TurnTriage `json:"triage,omitempty"`
 }
 
 func attentionSummary(item Item) listItem {
@@ -45,6 +47,7 @@ func attentionSummary(item Item) listItem {
 		Title: title, Message: message, Severity: item.Severity, Blocking: item.Blocking,
 		HostID: item.HostID, HostName: item.HostName, RaisedAt: item.RaisedAt,
 		ResolvedAt: item.ResolvedAt, ExpiresAt: item.ExpiresAt, Resolution: item.Resolution,
+		Triage: turnTriage(item),
 	}
 }
 

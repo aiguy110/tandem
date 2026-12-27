@@ -111,6 +111,74 @@ func TestTelegramCardRepliesReachTheRaisingSession(t *testing.T) {
 	}
 }
 
+func TestTelegramPushedTurnContinuesItsSession(t *testing.T) {
+	turn := func(raisedAt int64) attention.Item {
+		return attention.Item{ID: attention.TurnKind + ":s1", Kind: attention.TurnKind, Subject: "s1", Title: "Turn complete", RaisedAt: raisedAt,
+			Details: json.RawMessage(`{"seq":1,"triage":{"bin":"next_steps","score":0.8}}`)}
+	}
+	for _, topics := range []bool{true, false} {
+		t.Run(map[bool]string{true: "topics", false: "main chat"}[topics], func(t *testing.T) {
+			item := turn(10)
+			f, sent, _ := cardFixture(t, topics, map[string]*attention.Item{item.ID: &item})
+			f.manager.opts.OpenCards = func() []attention.Item { return []attention.Item{item} }
+			say := func(call botCall, text string) inboundMessage {
+				t.Helper()
+				n := len(*sent)
+				if topics {
+					f.message(cardOwner, "private", call.Topic, text)
+				} else {
+					f.replyTo(call.messageID, text)
+				}
+				if len(*sent) != n+1 {
+					t.Fatalf("%q was not forwarded once", text)
+				}
+				return (*sent)[n]
+			}
+			f.manager.PushTurn(f.ctx, item, "Ship it", "Built. Shall I deploy?")
+			first := f.api.lastSent(t)
+			if !strings.Contains(first.Text+first.Rich.HTML, "Shall I deploy?") {
+				t.Fatalf("pushed %+v", first)
+			}
+			// The user correcting the card does not close it.
+			item.Details = json.RawMessage(`{"seq":1,"triage":{"bin":"blocked","score":0.8,"corrected":true}}`)
+			f.manager.syncCards(f.ctx)
+			got := say(first, "yes")
+			if got.answers == nil || !got.answers.Turn || got.answers.Closed || got.answers.Session != "s1" || item.ResolvedAt == 0 {
+				t.Fatalf("reply %+v (%+v), card %+v", got, got.answers, item)
+			}
+			held, err := f.store.PaddlerThread(testPaddler, got.thread)
+			if err != nil || held == nil || held.Session != "s1" {
+				t.Fatalf("reply went to %+v, %v", held, err)
+			}
+
+			// The next turn replaces the card quietly, in the same topic.
+			messages := len(f.api.calls)
+			item = turn(20)
+			f.manager.PushTurn(f.ctx, item, "Ship it", "Deployed. Tag it?")
+			second := f.api.lastSent(t)
+			if second.Topic != first.Topic || (topics && len(f.api.calls) != messages+1) {
+				t.Fatalf("second turn: %+v after %+v", second, first)
+			}
+			item.ResolvedAt = 99
+			messages = len(f.api.calls)
+			f.manager.syncCards(f.ctx)
+			if len(f.api.calls) != messages {
+				t.Fatalf("closing a turn sent %+v", f.api.calls[messages:])
+			}
+			later := say(second, "thanks")
+			if later.thread != got.thread && topics {
+				t.Fatalf("later message on thread %s, want %s", later.thread, got.thread)
+			}
+			if topics && later.answers != nil {
+				t.Fatalf("a plain message in the topic answered %+v", later.answers)
+			}
+			if !topics && (later.answers == nil || !later.answers.Closed) {
+				t.Fatalf("a reply to a closed turn answered %+v", later.answers)
+			}
+		})
+	}
+}
+
 func TestTelegramMainChatTextAnswersOnlyByReply(t *testing.T) {
 	q := func(id string) attention.Question {
 		return attention.Question{ID: id, Type: attention.QuestionText, Prompt: "Which " + id + "?"}

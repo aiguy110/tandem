@@ -62,6 +62,26 @@ letting it outrank something they must act on.
 - **By need | By time** in the rail header picks between this order and plain newest first, with
   the current one highlighted. The choice is kept per browser.
 
+## Turns that need the user
+
+A turn *needs the user* when `needs` is at least 0.7. The cutoff favors missing a turn over
+a false alarm: on the labelled sample it caught 79 of the 101 turns that needed the user and
+none of the 86 others. It was chosen on that same sample, so expect somewhat worse on new
+turns. The verdict is used in three places besides the rail:
+
+- **Telegram.** If the session belongs to a paddler with a connected bot, the final reply is
+  sent to the owner's private chat, in the topic the session already has or a new one. What
+  they write back goes to that session. A turn is not sent if the agent messaged a person
+  during it, if the session has an open `request_attention` card, if its card was already
+  read, or if the verdict came more than an hour late.
+- **`attention_list`.** A judged turn carries `triage {bin, score, needsUser}`, so a briefing
+  can rank turns and skip the rest. A correction by the user changes these values.
+- **Triggers and intents.** `turn_ended` has a `needsUser` field, `true` or `false`. The event
+  is first published without it when the turn ends, and again with it once the verdict
+  is in. Only a match that names `needsUser` sees the second one, so other triggers fire
+  as before, and once. A turn without a verdict never matches, and neither does one that
+  ended before the daemon last started. Correcting a card publishes nothing.
+
 ## The card menu
 
 Right-click a card, or long-press it on touch.
@@ -81,7 +101,7 @@ probabilities, scores, model, backend and question version, the user's correctio
 the user next replied. It points at the turn's events instead of copying the text, and rows
 go with their session.
 
-The question wording, the 0.3 weight and the 0.2 fold cutoff are constants in
+The question wording, the 0.3 weight, the 0.2 fold cutoff and the 0.7 cutoff are constants in
 `internal/turntriage`. They belong to one model and backend, so changing either means
 calibrating again. Corrections only cover mistakes the user noticed, and a wrongly folded
 card is the easiest to miss, so a review also needs replies to folded cards and a random

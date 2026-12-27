@@ -388,7 +388,7 @@ func attentionDeclaration() map[string]any {
 func attentionListDeclaration() map[string]any {
 	return map[string]any{
 		"name":        AttentionListTool,
-		"description": "Read local attention items for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything.",
+		"description": "Read local attention items for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything. A finished turn (kind turn_complete) that turn triage has judged carries triage {bin, score, needsUser}: rank by score, and treat needsUser true as waiting on the user.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"state":    map[string]any{"type": "string", "enum": []string{"open", "resolved", "all"}, "default": "open"},
 			"since":    map[string]string{"type": "integer", "description": "Optional cutoff as a Unix timestamp in milliseconds."},

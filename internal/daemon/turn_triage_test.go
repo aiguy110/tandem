@@ -46,13 +46,13 @@ func mustJSON(t *testing.T, v any) []byte {
 	return raw
 }
 
-func turnCard(t *testing.T, a *attentionProducers) (attention.Item, *turnCardTriage) {
+func turnCard(t *testing.T, a *attentionProducers) (attention.Item, *attention.TurnTriage) {
 	t.Helper()
-	item, ok := a.Get(attentionTurn + ":one")
+	item, ok := a.Get(attention.TurnKind + ":one")
 	if !ok {
 		t.Fatal("no turn card")
 	}
-	var detail attentionTurnDetails
+	var detail attention.TurnDetails
 	if err := json.Unmarshal(item.Details, &detail); err != nil {
 		t.Fatal(err)
 	}
@@ -103,12 +103,12 @@ func TestTriageBacklogScoresCardsTheEndpointMissed(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		a.raise(attention.Item{ID: attentionTurn + ":" + session, Kind: attentionTurn, Subject: session, RaisedAt: at,
-			Severity: severity, Details: mustJSON(t, attentionTurnDetails{Seq: seq})})
+		a.raise(attention.Item{ID: attention.TurnKind + ":" + session, Kind: attention.TurnKind, Subject: session, RaisedAt: at,
+			Severity: severity, Details: mustJSON(t, attention.TurnDetails{Seq: seq})})
 		return turnKey{session, seq}
 	}
 	scored := func(session string) bool {
-		item, _ := a.Get(attentionTurn + ":" + session)
+		item, _ := a.Get(attention.TurnKind + ":" + session)
 		_, waiting := unscoredTurn(item)
 		return !waiting
 	}
@@ -165,7 +165,7 @@ func TestCorrectingATurnMovesItsCard(t *testing.T) {
 	seq := finishTurn(t, a, "Done.")
 	a.completeTurn("one", seq, "Turn complete", "success", unread)
 	correct := func(bin, rank string) error {
-		return a.updateCard(t.Context(), wsserver.AttentionUpdate{ID: attentionTurn + ":one", Action: "correct", Bin: bin, Rank: rank}, nil)
+		return a.updateCard(t.Context(), wsserver.AttentionUpdate{ID: attention.TurnKind + ":one", Action: "correct", Bin: bin, Rank: rank}, nil)
 	}
 	if correct(turntriage.BinBlocked, "") == nil {
 		t.Fatal("corrected a turn that was never judged")
@@ -199,7 +199,7 @@ func TestCorrectingATurnMovesItsCard(t *testing.T) {
 func TestReminderSurvivesReadingButNotReplying(t *testing.T) {
 	a := newAttentionSources(t)
 	seq := finishTurn(t, a, "Done.")
-	id := attentionTurn + ":one"
+	id := attention.TurnKind + ":one"
 	a.completeTurn("one", seq, "Turn complete", "success", unread)
 	remind := func(until time.Time) error {
 		return a.updateCard(t.Context(), wsserver.AttentionUpdate{ID: id, Action: "remind", Until: until.UnixMilli()}, nil)
@@ -242,6 +242,96 @@ func TestDismissHidesARequestWithoutAnsweringIt(t *testing.T) {
 	if acted != "update dismiss" {
 		t.Fatalf("a card with its own dismiss action should use it, got %q", acted)
 	}
+}
+
+func TestOnlyTurnsThatNeedTheUserArePushedOnce(t *testing.T) {
+	var pushed []string
+	verdicts := map[string]bool{}
+	start := func(t *testing.T) *attentionProducers {
+		a := newAttentionSources(t)
+		pushed, verdicts = nil, map[string]bool{}
+		a.judge = fakeJudge(func(turn turntriage.Turn) (turntriage.Verdict, error) {
+			if turn.FinalReply == "Done." {
+				return turntriage.Verdict{Bin: turntriage.BinTaskDone, Needs: 0.6}, nil
+			}
+			return turntriage.Verdict{Bin: turntriage.BinNeedsDecision, Needs: 0.7}, nil
+		})
+		a.pushTurn = func(_ attention.Item, reply string) { pushed = append(pushed, reply) }
+		a.turnJudged = func(_, promptID string, needsUser bool) { verdicts[promptID] = needsUser }
+		return a
+	}
+	finish := func(t *testing.T, a *attentionProducers, prompt, reply string, raisedAt int64, during ...string) {
+		t.Helper()
+		appendEvent(t, a, "prompt_started", `{"promptId":"`+prompt+`"}`)
+		appendEvent(t, a, "user_message", `{"text":"do it"}`)
+		for _, message := range during {
+			appendEvent(t, a, "agent_message", message)
+		}
+		if reply != "" {
+			appendEvent(t, a, "message_chunk", `{"text":`+string(mustJSON(t, reply))+`}`)
+		} else {
+			appendEvent(t, a, "tool_call", `{}`)
+		}
+		seq := appendEvent(t, a, "status", `{"status":"idle"}`)
+		a.resolve(attention.TurnKind+":one", "superseded")
+		a.raise(attention.Item{ID: attention.TurnKind + ":one", Kind: attention.TurnKind, Subject: "one", RaisedAt: raisedAt,
+			Severity: "success", Details: mustJSON(t, attention.TurnDetails{Seq: seq})})
+		if err := a.triageTurn("one", seq, unread); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UnixMilli()
+	want := func(t *testing.T, replies ...string) {
+		t.Helper()
+		if !slices.Equal(pushed, replies) {
+			t.Fatalf("pushed %q, want %q", pushed, replies)
+		}
+	}
+
+	t.Run("needs the user", func(t *testing.T) {
+		a := start(t)
+		finish(t, a, "p1", "Done.", now)
+		finish(t, a, "p2", "Shall I?", now)
+		want(t, "Shall I?")
+		if len(verdicts) != 2 || verdicts["p1"] || !verdicts["p2"] {
+			t.Fatalf("published verdicts %v", verdicts)
+		}
+		item, _ := a.Get(attention.TurnKind + ":one")
+		a.turnAnswered(item)
+		if item, _ := a.Get(attention.TurnKind + ":one"); item.Resolution != "answered" {
+			t.Fatalf("a reply from the phone left the card open: %+v", item)
+		}
+	})
+	t.Run("silent turn after it", func(t *testing.T) {
+		a := start(t)
+		finish(t, a, "p1", "Shall I?", now)
+		appendEvent(t, a, "tool_call", `{}`)
+		flush := appendEvent(t, a, "status", `{"status":"idle"}`)
+		a.completeTurn("one", flush, "Turn complete", "failure", unread) // raised without its own background verdict
+		if err := a.triageTurn("one", flush, unread); err != nil {
+			t.Fatal(err)
+		}
+		want(t, "Shall I?")
+	})
+	t.Run("old card from the backlog", func(t *testing.T) {
+		finish(t, start(t), "p1", "Shall I?", now-2*time.Hour.Milliseconds())
+		want(t)
+	})
+	t.Run("agent messaged the user", func(t *testing.T) {
+		finish(t, start(t), "p1", "Shall I?", now, `{"direction":"out","status":"started","envelope":{"to":{"agent":"user:owner"}}}`)
+		want(t)
+	})
+	t.Run("other or failed messages", func(t *testing.T) {
+		finish(t, start(t), "p1", "Shall I?", now, `{"direction":"out","status":"rejected","envelope":{"to":{"agent":"user:owner"}}}`,
+			`{"direction":"out","status":"started","envelope":{"to":{"agent":"paddler:x"}}}`)
+		want(t, "Shall I?")
+	})
+	t.Run("open request", func(t *testing.T) {
+		a := start(t)
+		a.raise(attention.Item{ID: "ask", Kind: "request_attention", Subject: "one", Title: "Pick"})
+		finish(t, a, "p1", "Shall I?", now)
+		want(t)
+	})
 }
 
 func TestSilentTurnKeepsTheUnreadReplyItReplaced(t *testing.T) {

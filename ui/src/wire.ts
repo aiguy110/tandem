@@ -318,6 +318,7 @@ export interface TurnCardTriage {
   bin: TurnBin;
   score: number;
   folded?: boolean;
+  needsUser?: boolean;
   corrected?: boolean;
 }
 

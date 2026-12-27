@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -677,6 +678,67 @@ func TestTriggerProposalDecisionsReachTheProposer(t *testing.T) {
 	notes, err := h.db.TakeOrchestrationNotes("visa")
 	if err != nil || len(notes) != 2 || !strings.Contains(notes[0].Text, `trigger proposal "kept" (`+approved+`) approved`) {
 		t.Fatalf("notes = %+v err=%v", notes, err)
+	}
+}
+
+func TestTurnVerdictReachesOnlyMatchesOnIt(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("dev", "active")
+	sess, _ := h.session("s1", "")
+	h.svc.Watch(sess)
+	spec := func(name string, fields map[string]string) TriggerSpec {
+		return TriggerSpec{Name: name, Match: Match{Kind: KindTurnEnded, Scope: ScopeAny, Fields: fields}, Action: TriggerAction{Type: ActionWakePaddler, Slug: "dev"}}
+	}
+	every := h.trigger("dev", spec("every", nil))
+	needs := h.trigger("dev", spec("needs", map[string]string{"needsUser": "true"}))
+	receipt, err := sess.EnqueuePrompt(t.Context(), []agentadapter.PromptBlock{{Type: "text", Text: "go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := func(id string) (summaries, chain []string) {
+		t.Helper()
+		_, err := h.db.FireOrchestrationTrigger(id, h.clock.Now().UnixMilli(), 20, 0, func(f *store.OrchTriggerFire) *store.PaddlerInboxItem {
+			summaries, chain = f.Summaries, fireChain(f)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return summaries, chain
+	}
+	eventually(t, "the turn to end", func() bool { h.svc.drain(); return len(h.svc.endedTurns["s1"]) == 1 })
+	if got, _ := pending(every); len(got) != 1 {
+		t.Fatalf("plain trigger got %q", got)
+	}
+	if got, _ := pending(needs); len(got) != 0 {
+		t.Fatalf("needsUser trigger fired before the verdict: %q", got)
+	}
+	h.svc.TurnJudged("s1", "unknown", true)
+	h.svc.TurnJudged("s1", receipt.ID, false)
+	h.svc.drain()
+	if got, _ := pending(needs); len(got) != 0 {
+		t.Fatalf("needsUser trigger fired on another verdict: %q", got)
+	}
+	h.svc.TurnJudged("s1", receipt.ID, true)
+	h.svc.TurnJudged("s1", receipt.ID, true)
+	h.svc.drain()
+	if got, chain := pending(needs); len(got) != 1 || !strings.Contains(got[0], "needs the user") || !slices.Contains(chain, needs) {
+		t.Fatalf("needsUser trigger got %q, chain %v", got, chain)
+	}
+	if got, _ := pending(every); len(got) != 0 {
+		t.Fatalf("the verdict fired a trigger that does not ask for it: %q", got)
+	}
+	// A trigger must not match the verdict on a turn it started.
+	next, err := sess.EnqueuePrompt(t.Context(), []agentadapter.PromptBlock{{Type: "text", Text: "again"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the second turn to end", func() bool { h.svc.drain(); return len(h.svc.endedTurns["s1"]) == 2 })
+	h.svc.endedTurns["s1"][1].Chain = []string{needs}
+	h.svc.TurnJudged("s1", next.ID, true)
+	h.svc.drain()
+	if got, _ := pending(needs); len(got) != 0 {
+		t.Fatalf("a trigger matched its own turn: %q", got)
 	}
 }
 

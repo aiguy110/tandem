@@ -460,7 +460,8 @@ notifications rail is the live view and still routes each action to its source.
 `attention_list` on `tandem-control` reads summaries of open items or resolved history
 on the current daemon; it cannot act on them. Permission and secret requests have
 generic titles and no messages in the list, as do private messages to the user.
-Source payloads are never returned.
+Source payloads are never returned, except the [verdict](turn-triage.md) on a finished
+turn.
 In the first federated version, history and listing remain host-local, while the
 parent-connected rail retains its live view of readable remote attention.
 
@@ -549,7 +550,7 @@ publishing the same event twice is a no-op.
 |---|---|---|---|
 | `session_idle` | `<session>:<log seq>` | `sessionId`, `sessionName`, `repo`, `paddler` | session name |
 | `session_requires_action` | `<session>:<reqId>` | same, plus `title` | session name, request title |
-| `turn_ended` | `<session>:<promptId>` | same, plus `stopReason` | session name, stop reason |
+| `turn_ended` | `<session>:<promptId>` | same, plus `stopReason`, and `needsUser` (`true` or `false`) when published again with the [turn's verdict](turn-triage.md#turns-that-need-the-user) as `<session>:<promptId>:judged` | session name, stop reason |
 | `message_received` | envelope ID | `to`, `from`, `messageKind`, `threadId` | message body (see scope) |
 | `script_reported` | run ID, plus `/<thread>` for a named wake | `repo`, `script`, `outcome`, `wake`, `thread` (named wakes only) | script name, report context (first 4 KiB) |
 | `timer_fired` | timer ID | `paddler`, `timerId` | timer note |
