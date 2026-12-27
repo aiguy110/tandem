@@ -1,23 +1,30 @@
 # Roadmap
 
 Work the user has agreed to, in the order to do it. The Tandem Dev paddler works through
-this file on a six-hourly timer (see [Working through it](#working-through-it)).
+this file one item per session, started by a script (see [Working through it](#working-through-it)).
 
 Work that is understood but not agreed belongs in [`backlog.md`](backlog.md). An item moves
 here only when the user says so.
 
-**Status** is one of `ready`, `doing`, `blocked` (say on what), or `done` (say which
-version shipped it).
+This file holds the content: items in order of priority, and three columns the script reads.
+
+- **Needs**: item IDs that must be done first, and `gate:<name>` for a condition the script
+  checks itself (`gates` in [`roadmap.ts`](../.tandem/scripts/roadmap.ts)).
+- **Touches**: areas the item changes. Two items that share one don't run at the same time.
+- **Done**: empty until it lands, then the version that shipped it.
+
+Whether an item is in progress or blocked is not written here. That lives in Tandem Dev's
+`roadmap` collection, keyed by item ID, and shows on its dashboard.
 
 ## 1. Telegram group chat
 
 Design: [`channels.md` § Group chats](channels.md#group-chats).
 
-| Item | Status |
-|---|---|
-| 1.1 Group invites: `startgroup` links from the UI and CLI that authorize one group, with unlink. Messages from linked people in an authorized group reach the paddler; everyone else is ignored. | done: v0.70.0 |
-| 1.2 Replies go to the group and topic their thread started in, and new threads open their own topic. Private chats keep working as they do now. | done: v0.70.0 |
-| 1.3 Several paddler bots in one group: topic ownership, @mentions and reply-to, and an optional default paddler for the main chat. | done: v0.70.0 |
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 1.1 Group invites: `startgroup` links from the UI and CLI that authorize one group, with unlink. Messages from linked people in an authorized group reach the paddler; everyone else is ignored. | | telegram | v0.70.0 |
+| 1.2 Replies go to the group and topic their thread started in, and new threads open their own topic. Private chats keep working as they do now. | 1.1 | telegram | v0.70.0 |
+| 1.3 Several paddler bots in one group: topic ownership, @mentions and reply-to, and an optional default paddler for the main chat. | 1.2 | telegram | v0.70.0 |
 
 Done when the owner and Tien can both talk to a paddler in one group, and a message from
 an unlinked member goes nowhere. Covered by tests; still to be confirmed by the user in a
@@ -27,13 +34,13 @@ real group.
 
 Design: [`channels.md` § Dashboards](channels.md#dashboards).
 
-| Item | Status |
-|---|---|
-| 2.1 Per-person dashboard access (none, view, edit) and each dashboard's allowed collections, set in Paddler Details and enforced by the daemon. | done: on master, not yet released |
-| 2.2 A separate listener that serves only pinned dashboards, with Telegram login. | done: on master, not yet released |
-| 2.3 A **Dashboard** button in each linked person's private chat. | ready |
-| 2.4 Open to Tien over the tailnet. | blocked: the user invites her and applies the tailnet policy rule, and picks the first paddler |
-| 2.5 Dashboard links in groups. | blocked: needs 1.2 and a one-time app setup in BotFather for each bot |
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 2.1 Per-person dashboard access (none, view, edit) and each dashboard's allowed collections, set in Paddler Details and enforced by the daemon. | | dashboards | v0.73.0 |
+| 2.2 A separate listener that serves only pinned dashboards, with Telegram login. | 2.1 | dashboards | v0.73.0 |
+| 2.3 A **Dashboard** button in each linked person's private chat. | 2.2 | telegram, dashboards | |
+| 2.4 Open to Tien over the tailnet. The user invites her, applies the tailnet policy rule, and picks the first paddler. | 2.3 | dashboards | |
+| 2.5 Dashboard links in groups. Each bot needs a one-time app setup in BotFather by the user. | 1.2, 2.3 | telegram, dashboards | |
 
 Done when Tien can open a dashboard from Telegram and sees only the collections shared
 with it.
@@ -42,29 +49,40 @@ with it.
 
 Design, rules and offline result: [`turn-triage.md`](turn-triage.md).
 
-| Item | Status |
-|---|---|
-| 3.1 A right-click (long-press on touch) menu on every notification card: **Dismiss**, **Remind again**, and **Wrong call** on judged ones. | done |
-| 3.2 Judge finished turns with Elephant-1, sort them into six bins by score, and fold the low scorers. Off by default. The user chose to skip shadow mode. | done |
-| 3.3 Tune from corrections. Once `SELECT count(*) FROM turn_verdicts WHERE correctedAt != 0` on bifrost reaches about 30, rerun them with the labelled sample. Include replies to folded cards and a few random folded ones for the user to check. Bring the user before-and-after numbers; change nothing without their OK. | blocked: needs about 30 corrections |
-| 3.4 Use the verdict elsewhere: Telegram pushes, `attention_list` briefings, and a field on the `turn_ended` event so a trigger can wake only on turns that need the user. | ready |
-| 3.5 Send the requests to turnstile, which picks a local or hosted model. | blocked: turnstile needs a decision endpoint (asked turnstile-dev on 2026-12-26) |
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 3.1 A right-click (long-press on touch) menu on every notification card: **Dismiss**, **Remind again**, and **Wrong call** on judged ones. | | attention | v0.77.0 |
+| 3.2 Judge finished turns with Elephant-1, sort them into six bins by score, and fold the low scorers. Off by default. The user chose to skip shadow mode. | 3.1 | attention | v0.77.0 |
+| 3.3 Tune from corrections. Once `SELECT count(*) FROM turn_verdicts WHERE correctedAt != 0` on bifrost reaches about 30, rerun them with the labelled sample. Include replies to folded cards and a few random folded ones for the user to check. Bring the user before-and-after numbers; change nothing without their OK. | 3.2, gate:turn-corrections | attention | |
+| 3.4 Use the verdict elsewhere: Telegram pushes, `attention_list` briefings, and a field on the `turn_ended` event so a trigger can wake only on turns that need the user. | 3.2 | attention, telegram | |
+| 3.5 Send the requests to turnstile, which picks a local or hosted model. Turnstile needs a decision endpoint first (asked turnstile-dev on 2026-12-26). | 3.2 | attention | |
 
 ## Working through it
 
-Wakes are at 03:00, 09:00, 15:00 and 21:00 America/New_York. On each one:
+[`.tandem/scripts/roadmap.ts`](../.tandem/scripts/roadmap.ts) runs every 30 minutes and
+whenever the `roadmap` collection changes. It uses no model. It marks each item that can be
+worked on as `doing` and wakes Tandem Dev once per item, each in its own session. Nothing to
+do means no session. At most two items run at once, and new ones wait while three are blocked
+on the user.
 
-1. Set the timer for the next slot before anything else, so a failed turn doesn't end the chain.
-   Pass `session: "fresh"`: this file and the timer's note hold all the state a wake needs.
-   Check `timer_list` first: there should be only one roadmap timer.
-2. Read this file on current `master`. Continue the `doing` item if there is one; otherwise
-   take the first `ready` item and mark it `doing`. If an earlier wake's session is still
-   working on the `doing` item (`messages_directory` lists sessions), leave it to finish and
-   reply `NO_REPLY`.
-3. Finish one item per wake: build, verify, land, and update its status here. Follow
-   `AGENTS.md` and the release policy.
-4. If an item needs the user, mark it `blocked`, ask once with `request_attention`, and move
-   on to the next `ready` item.
-5. If nothing is `ready` or `doing` but something is `blocked`, check whether it has cleared.
-   If not, reply `NO_REPLY` and leave the timer set.
-6. When every item is `done`, cancel the timer and tell the user the roadmap is clear.
+In a session woken for an item (the wake's context has `item` and `reason`):
+
+1. Read the item here on current `master`, and its document in the `roadmap` collection.
+   Work only on that item.
+2. Build, verify and land it, following `AGENTS.md` and the release policy. Fill in its
+   **Done** column, then `collection_delete` its document. That starts the next item.
+3. Can't go on? Before ending the turn, replace the document with
+   `{source, state: "blocked", blockedOn: {who: "user" | "external", what, checkAfter?}}`.
+   Ask the user once with `request_attention`. Use `external` with a `checkAfter` time for
+   anything else you are waiting on, including a release. `checkAfter` wakes this session then.
+4. When the answer arrives here, set the document's `state` back to `doing` and continue.
+   Anyone can also set it to `ready`, and the script wakes this session.
+
+`reason` is one of:
+
+- `ready`: first start.
+- `unblocked` or `check`: the item was blocked, on what `was` says. Check whether it has
+  cleared. If not, block it again with a later `checkAfter`.
+- `stopped`: the session ended its turn with the item still `doing`. Finish it or block it.
+- `stalled`: that happened three times. The document is now blocked on the user; tell them
+  what is wrong with `request_attention` and stop.

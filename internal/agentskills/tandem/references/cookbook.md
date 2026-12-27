@@ -448,19 +448,54 @@ can read artifacts. To unpin, call `dashboard_set {artifactId: ""}`.
 ## 7. Working through a roadmap
 
 **When.** The user has agreed a finite list of work and wants the paddler to
-keep at it without being prompted, then stop. For work that never ends, use a
-`wake.schedules` entry instead.
+keep at it without being prompted, in parallel where items are independent, and
+without a session starting when nothing can be done. For work that never ends,
+use a `wake.schedules` entry instead.
 
-**Substrates.** A roadmap file in the repo; one `timer_set` timer that is set
-again on each wake; `request_attention` for items blocked on the user.
+**Substrates.** A roadmap file in the repo; a scheduled dispatcher script, which
+costs no model turns; [named wakes](automation.md#several-wakes-from-one-run),
+one thread per item; a `collection_changed` trigger that runs the script as soon
+as an item is finished or cleared; `request_attention`. The paddler must be
+`session: per-thread`.
 
-**Collection.** None. The roadmap is a file, for example `docs/roadmap.md`, so
-the user can review and reorder it in git. For work that doesn't belong to a
-repo, use the `work` collection from recipe 1 instead.
+**Roadmap file.** It owns the content, so the user can review and reorder it in
+git. List only work the user agreed to: the paddler builds what is there without
+asking again. One table per group of items:
 
-Give each item a status (`ready`, `doing`, `blocked` with the reason, `done`)
-and each group of items a "done when" line. List only work the user agreed to:
-the paddler builds what is there without asking again. Keep ideas elsewhere.
+```markdown
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 1.1 Import the bank CSV | | importer | v0.3.0 |
+| 1.2 Categorise by rule | 1.1 | rules, db | |
+| 1.3 Tune the rules | 1.2, gate:corrections | rules | |
+```
+
+`Needs` holds item IDs and `gate:<name>` conditions, which are functions in the
+script (enough data collected, a GPU idle). Items that share a `Touches` area
+never run together.
+
+**Collection.** `roadmap`, one document per item being worked on or waiting,
+with the item's ID as document ID. It points at the file and holds live state
+only; never copy the item's text or its done mark into it.
+
+```json
+{"source": "docs/roadmap.md#1.2", "state": "blocked",
+ "blockedOn": {"who": "user", "what": "which categories are tax-relevant", "checkAfter": "2027-01-04T09:00:00Z"}}
+```
+
+`state` is `doing`, `blocked` or `ready` (cleared, wake its session again). An
+item without a document has not been started.
+
+**Script.** Copy
+<https://github.com/aiguy110/tandem/blob/master/.tandem/scripts/roadmap.ts> to
+the same path in your repo. On a host that builds Tandem from source it is also
+in that checkout. Change `wake.agentProfile`, the path in the thread pattern if
+you move it, `ROADMAP`, the branch name, the limits and the gates.
+
+Each run reads the file from the main branch and starts an item only when its
+needs are done, its gates are open, no `doing` item shares an area, fewer than
+two items are `doing`, and fewer than three are blocked on the user. It marks the
+item `doing` first, then wakes the thread named after it.
 
 **Charter** (or put it in the roadmap file itself, so it goes away with the
 work):
@@ -468,35 +503,42 @@ work):
 ```markdown
 ## Roadmap
 
-On each roadmap wake:
-1. Set tomorrow's timer first, with session: fresh. Keep exactly one: check timer_list.
-2. Read the roadmap from the main branch. Continue the `doing` item, else take
-   the first `ready` one and mark it `doing`.
-3. Finish one item: build, verify, land, update its status.
-4. Needs the user? Mark it `blocked`, ask once, take the next `ready` item.
-5. Only `blocked` items left and none has cleared? Reply NO_REPLY.
-6. Everything `done`? Cancel the timer and tell the user.
+A roadmap wake names one item and a reason. Work only on that item:
+1. Read it on the main branch, and its document in the `roadmap` collection.
+2. Build, verify, land, fill in its Done column, then delete its document.
+3. Can't go on? Before ending the turn, set state `blocked` with `blockedOn`.
+   Ask the user once with request_attention. For anything else you wait on, use
+   who `external` and a `checkAfter` time.
+4. Answered? Set state `doing` and continue.
+Reason `stopped` means a turn ended with the item still `doing`: finish or block
+it. `stalled` means that kept happening: tell the user and stop.
 ```
 
 **Flow.**
 
-1. Write the roadmap, get the user's agreement on items and order, and land it.
-2. Start: `timer_set {at: "2026-12-26T09:00:00-05:00", session: "fresh", note: "Daily roadmap wake. FIRST set the same timer for tomorrow, 09:00, with this note. Then follow docs/roadmap.md. When every item is done, cancel the timer."}`.
-   Timers fire once, so the note must carry the instruction to set the next one.
-3. On each wake, call `timer_list`. If no roadmap timer is armed, set the next
-   one before starting work.
-4. When every item is `done`: `timer_cancel {id: "<the armed roadmap timer>"}`,
-   then report.
+1. Write the roadmap, get the user's agreement on items and order, and land it
+   with the script on the main branch.
+2. `scripts_preapprove {path: ".tandem/scripts/roadmap.ts", registerSchedule: true}`.
+3. `scripts_run {path: ".tandem/scripts/roadmap.ts"}` starts the first items.
+4. `triggers_propose {name: "Roadmap changed", reason: "Start the next item as soon as one is finished or cleared", match: {kind: "collection_changed", fields: {paddler: "<slug>", collection: "roadmap"}}, action: {type: "run_script", repo: "<abs path of the main checkout>", script: ".tandem/scripts/roadmap.ts"}, maxPerHour: 30}`.
+   Without it, the next item waits for the schedule.
+5. Optional: pin a dashboard (recipe 6) over the `roadmap-view` document the
+   script writes, with a button that sets a blocked item to `ready`.
+6. Every item done: `scripts_unregister {path: ".tandem/scripts/roadmap.ts"}`,
+   then tell the user.
 
 **Failure modes.**
 
-- Broken chain: a turn that fails before setting the next timer ends the daily
-  wakes. That is why it comes first. If the turn may never run at all (for
-  example a rate limit), a declared schedule is sturdier, but adding and
-  removing it each needs the user's approval.
-- Two chains: a wake that sets a timer without checking `timer_list` doubles
-  the wakes from then on. Cancel the extras.
-- Parallel sessions: another session of the paddler may be on the same item.
-  Land the `doing` status before starting, and re-read the file first.
+- Forgotten state: a turn that ends with the item `doing` looks stopped. The
+  script wakes the same session again after 30 minutes, twice, then blocks the
+  item on the user.
+- Lost wake: the item is `doing` with no session, which is handled the same way.
+- Broken file: an unknown need, a cycle or an unreadable row fails the run, which
+  wakes the paddler instead of skipping the item silently.
+- Missing `Touches`: two sessions edit the same code and conflict on merge. When
+  unsure, name the area.
+- Lanes: a per-thread paddler works three inbox threads at once, including the
+  user's own. Keep the limit at two.
 - Drift: don't add items yourself. Propose them to the user.
-- Nagging: ask about a blocked item once, not on every wake.
+- Cost: items now follow each other without a pause. If that uses too much of a
+  subscription, lower the limit or add a gate.

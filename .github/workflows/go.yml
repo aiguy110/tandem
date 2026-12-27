@@ -62,6 +62,7 @@ jobs:
       - name: Stage embedded UI
         run: scripts/stage-go-ui.sh
       - run: go test ./...
+      - run: bun test ./scripts/
 
   build:
     runs-on: ubuntu-latest
