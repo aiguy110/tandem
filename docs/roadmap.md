@@ -40,7 +40,7 @@ Design: [`channels.md` § Dashboards](channels.md#dashboards).
 | 2.2 A separate listener that serves only pinned dashboards, with Telegram login. | 2.1 | dashboards | v0.73.0 |
 | 2.3 A **Dashboard** button in each linked person's private chat. | 2.2 | telegram, dashboards | v0.79.0 |
 | 2.4 Open to Tien over the tailnet. The user invites her, applies the tailnet policy rule, and picks the first paddler. | 2.3 | dashboards | |
-| 2.5 Dashboard links in groups. Each bot needs a one-time app setup in BotFather by the user. | 1.2, 2.3 | telegram, dashboards | |
+| 2.5 Dashboard links in groups. Each bot needs a one-time app setup in BotFather by the user. | 1.2, 2.3 | telegram, dashboards | v0.81.0 |
 
 Done when Tien can open a dashboard from Telegram and sees only the collections shared
 with it.

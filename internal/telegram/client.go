@@ -34,6 +34,8 @@ type User struct {
 	LastName         string `json:"last_name,omitempty"`
 	Username         string `json:"username,omitempty"`
 	HasTopicsEnabled bool   `json:"has_topics_enabled,omitempty"`
+	// HasMainWebApp: the bot has a Main Mini App, set up in BotFather.
+	HasMainWebApp bool `json:"has_main_web_app,omitempty"`
 }
 
 // DisplayName is how logs and cards name the user.
@@ -132,10 +134,12 @@ type Update struct {
 	CallbackQuery *CallbackQuery `json:"callback_query,omitempty"`
 }
 
-// Button is an inline keyboard button.
+// Button is an inline keyboard button: it opens URL, or sends CallbackData
+// back to the bot.
 type Button struct {
 	Text         string `json:"text"`
-	CallbackData string `json:"callback_data"`
+	CallbackData string `json:"callback_data,omitempty"`
+	URL          string `json:"url,omitempty"`
 }
 
 // Keyboard is an inline keyboard: rows of buttons.

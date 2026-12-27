@@ -573,6 +573,7 @@ function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }:
             })}
           </ul>}
         <p className="paddler-details-card">In a group, linked people start a conversation by mentioning @{bot.username}. A default paddler also gets main-chat messages that mention no bot. Everyone in the group sees the replies.</p>
+        {bot.groupDashboard && <TelegramGroupDashboard username={bot.username} dashboard={bot.groupDashboard} />}
         <div className="paddler-details-acts"><button type="button" className="btn" disabled={busy} onClick={() => void run({ action: 'invite_group' })}>Create group invite</button></div>
         {groupInvite && <div className="paddler-form">
           <label>Telegram group invite link<input readOnly value={groupInvite.link} onFocus={(event) => event.currentTarget.select()} /></label>
@@ -589,6 +590,19 @@ function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }:
       {bot && <button type="button" className="btn" disabled={busy} onClick={() => void run({ action: 'disconnect' })}>Disconnect bot</button>}
     </div>
   </section>;
+}
+
+// Telegram has no Dashboard button in groups, only a link that works after a
+// one-time setup in BotFather.
+function TelegramGroupDashboard({ username, dashboard }: { username: string; dashboard: NonNullable<TelegramBotStatus['groupDashboard']> }) {
+  if (dashboard.state === 'unknown') return <p className="paddler-details-card">Could not ask Telegram whether the dashboard opens from groups. Refresh the status to try again.</p>;
+  if (dashboard.state === 'ready') {
+    return <p className="paddler-details-card">Send <code>/dashboard@{username}</code> in a group for a link to the dashboard: <code>{dashboard.link}</code>. It opens only for people with dashboard access.</p>;
+  }
+  return <div className="paddler-form" role="group" aria-label="Dashboard in groups">
+    <p className="paddler-details-card">To open the dashboard from groups, set it up once in <a href="https://t.me/BotFather" target="_blank" rel="noreferrer">BotFather</a>: send <code>/mybots</code>, choose @{username}, then Bot Settings → Configure Mini App → Enable Mini App, and send this address. Then refresh the status here.</p>
+    <label>Mini App address<input readOnly value={dashboard.appUrl} onFocus={(event) => event.currentTarget.select()} /></label>
+  </div>;
 }
 
 const PREVIEW_SIZE = 5;

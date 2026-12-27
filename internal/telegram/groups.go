@@ -39,11 +39,12 @@ func (m *Manager) handleGroup(ctx context.Context, c *Client, b store.TelegramBo
 	if msg.IsTopicMessage {
 		topic = msg.MessageThreadID
 	}
-	reply := func(text string) {
-		if _, err := c.SendMessage(ctx, msg.Chat.ID, topic, text, nil); err != nil {
+	replyWith := func(text string, kb *Keyboard) {
+		if _, err := c.SendMessage(ctx, msg.Chat.ID, topic, text, kb); err != nil {
 			log.Warn("telegram reply failed", "error", err)
 		}
 	}
+	reply := func(text string) { replyWith(text, nil) }
 	link, err := m.opts.Store.TelegramLinkByUser(b.Paddler, msg.From.ID)
 	if err != nil {
 		log.Error("telegram link lookup failed", "error", err)
@@ -64,7 +65,7 @@ func (m *Manager) handleGroup(ctx context.Context, c *Client, b store.TelegramBo
 			reply("Open your own invite to @" + b.Username + " first, then add me to the group with a group invite.")
 			return
 		}
-		m.redeemGroup(ctx, c, b, msg, code, reply, log)
+		m.redeemGroup(ctx, c, b, msg, code, replyWith, log)
 		return
 	}
 	group, err := m.opts.Store.TelegramGroup(b.Paddler, msg.Chat.ID)
@@ -89,6 +90,11 @@ func (m *Manager) handleGroup(ctx context.Context, c *Client, b store.TelegramBo
 		reply(fmt.Sprintf("You are linked as %s. Mention @%s to start a conversation with %s here.", link.Handle, b.Username, b.Paddler))
 		return
 	}
+	_, named, dashboard := command(msg.Text, b.Username, "/dashboard")
+	if dashboard && named {
+		m.sendGroupDashboard(ctx, b, replyWith, log)
+		return
+	}
 	owned := false
 	if topic != 0 {
 		owner, err := m.opts.Store.TelegramGroupTopicOwner(msg.Chat.ID, topic)
@@ -105,6 +111,10 @@ func (m *Manager) handleGroup(ctx context.Context, c *Client, b store.TelegramBo
 	us, other := addressed(msg, b)
 	if !owned && !us && (other || !group.Default) {
 		log.Debug("telegram group message is not for this bot", "for_other_bot", other)
+		return
+	}
+	if dashboard {
+		m.sendGroupDashboard(ctx, b, replyWith, log)
 		return
 	}
 	text := stripMention(msg.Text, b.Username)
@@ -125,16 +135,16 @@ func (m *Manager) handleGroup(ctx context.Context, c *Client, b store.TelegramBo
 }
 
 // redeemGroup authorizes the group a linked person used a group invite in.
-func (m *Manager) redeemGroup(ctx context.Context, c *Client, b store.TelegramBot, msg Message, code string, reply func(string), log *slog.Logger) {
+func (m *Manager) redeemGroup(ctx context.Context, c *Client, b store.TelegramBot, msg Message, code string, reply func(string, *Keyboard), log *slog.Logger) {
 	err := m.opts.Store.RedeemTelegramGroupInvite(hashCode(code), b.Paddler, msg.Chat.ID, msg.Chat.Title)
 	if errors.Is(err, store.ErrTelegramInvite) {
 		log.Info("telegram group invite refused", "reason", "unknown, used or expired")
-		reply("This group invite is unknown, used or expired. Ask for a new one.")
+		reply("This group invite is unknown, used or expired. Ask for a new one.", nil)
 		return
 	}
 	if err != nil {
 		log.Error("telegram group invite redemption failed", "error", err)
-		reply("Linking this group failed. Try again later.")
+		reply("Linking this group failed. Try again later.", nil)
 		return
 	}
 	text := fmt.Sprintf("%s is in this group. Mention @%s to start a conversation. I only hear people linked to me; everyone in the group sees the replies.", b.Paddler, b.Username)
@@ -148,7 +158,14 @@ func (m *Manager) redeemGroup(ctx context.Context, c *Client, b store.TelegramBo
 		text += "\n\nMake me an admin who can manage topics. Until then I may see only mentions and replies to me, and can't open topics."
 	}
 	log.Info("telegram group authorized", "forum", msg.Chat.IsForum, "bot_status", member.Status, "can_manage_topics", member.CanManageTopics)
-	reply(text)
+	var kb *Keyboard
+	if d, err := m.groupDashboard(ctx, b); err != nil {
+		log.Warn("telegram group dashboard lookup failed", "error", err)
+	} else if d != nil && d.State == groupDashboardReady {
+		text += fmt.Sprintf("\n\nSend /dashboard@%s for a link to the dashboard.", b.Username)
+		kb = d.keyboard()
+	}
+	reply(text, kb)
 }
 
 // migrateGroup follows a group that got a new chat ID. Telegram announces it
@@ -211,12 +228,19 @@ func (m *Manager) deliverGroup(ctx context.Context, c *Client, b store.TelegramB
 
 // startCommand parses "/start", "/start CODE" and their "/start@bot" forms.
 func startCommand(text, username string) (code string, ok bool) {
+	code, _, ok = command(text, username, "/start")
+	return code, ok
+}
+
+// command parses "NAME ARGS" and "NAME@bot ARGS". named reports the second
+// form; one that names another bot is not ok.
+func command(text, username, name string) (args string, named, ok bool) {
 	cmd, rest, _ := strings.Cut(strings.TrimSpace(text), " ")
-	name, bot, named := strings.Cut(cmd, "@")
-	if name != "/start" || named && !strings.EqualFold(bot, username) {
-		return "", false
+	got, bot, named := strings.Cut(cmd, "@")
+	if got != name || named && !strings.EqualFold(bot, username) {
+		return "", false, false
 	}
-	return strings.TrimSpace(rest), true
+	return strings.TrimSpace(rest), named, true
 }
 
 // addressed reports whether a message mentions this bot or replies to it,

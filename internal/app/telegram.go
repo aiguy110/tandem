@@ -158,6 +158,16 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				}
 				fmt.Fprintf(stdout, "  group %d: %s%s\n", g.ChatID, g.Title, note)
 			}
+			if d := b.GroupDashboard; d != nil {
+				switch d.State {
+				case "ready":
+					fmt.Fprintf(stdout, "  dashboard in groups: %s\n", d.Link)
+				case "setup":
+					fmt.Fprintf(stdout, "  dashboard in groups: not set up; in BotFather, enable the bot's Mini App with %s\n", d.AppURL)
+				default:
+					fmt.Fprintln(stdout, "  dashboard in groups: could not ask Telegram")
+				}
+			}
 		}
 	}
 	return 0

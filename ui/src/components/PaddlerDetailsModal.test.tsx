@@ -339,6 +339,28 @@ it('invites the bot to a group, sets the group default and unlinks it', async ()
   expect(telegram.getByText('Not in any group.')).toBeTruthy();
 });
 
+it('gives the address BotFather needs for a dashboard in groups, then the link', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });
+  useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
+  render(<PaddlerDetailsModal />);
+  openTab('People');
+  const telegram = within(screen.getByRole('region', { name: 'Telegram' }));
+  const link = 'https://t.me/captain_bot?startapp';
+  const appUrl = 'https://host.example/d/captain';
+  const answer = (state: 'ready' | 'setup') => act(async () => __testApplyServerMsg({
+    t: 'telegram_admin', corrId: sent.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === 'telegram_admin').at(-1)!.corrId!,
+    bots: [{ paddler: paddler.slug, username: 'captain_bot', topics: true, links: [], groups: [{ chatId: -1001, title: 'Family', default: false }], groupDashboard: { state, link, appUrl } }],
+  }));
+  await answer('setup');
+  expect((telegram.getByRole('textbox', { name: 'Mini App address' }) as HTMLInputElement).value).toBe(appUrl);
+  expect(telegram.queryByText(link)).toBeNull();
+  fireEvent.click(telegram.getByRole('button', { name: 'Refresh status' }));
+  await answer('ready');
+  expect(telegram.getByText(link)).toBeTruthy();
+  expect(telegram.queryByRole('textbox', { name: 'Mini App address' })).toBeNull();
+});
+
 it('returns Telegram bot metadata without retaining the bot token', async () => {
   const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
   const token = '123456:fake-bot-token';

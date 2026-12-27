@@ -1,9 +1,7 @@
 # Channels: reaching Tandem from outside
 
 **Status (2026-12-27):** the user endpoint, Telegram private chat, Telegram groups and
-dashboards in private chats are built. Dashboard links in groups are next, as listed in
-[`roadmap.md`](roadmap.md). This
-collects what is known about letting the user
+dashboards are built. This collects what is known about letting the user
 talk to Tandem (in practice, to the broker paddler) from a phone, by voice or chat, and
 what Tandem needs to support it. The design principles are in
 [`orchestration.md`](orchestration.md#channels-and-voice-later).
@@ -15,9 +13,8 @@ what Tandem needs to support it. The design principles are in
    agents' messages to the user as notification cards; it has no conversation view yet.
 2. A Gemini spike: a small server on outpost with single-user OAuth, a `send` tool, and a
    read-only `check_replies` tool, used to answer the open questions below.
-3. Telegram: private and group chat, and dashboards in private chat, are built. Dashboard
-   links in groups are on the [roadmap](roadmap.md). Approval buttons are designed below
-   but not scheduled.
+3. Telegram: private and group chat, and dashboards in both, are built. Approval buttons
+   are designed below but not scheduled.
 
 The Tandem web UI already works on the user's phone, so a channel is not needed just to
 reach Tandem from a phone. Channels add what the UI cannot: hands-free voice (Gemini),
@@ -199,6 +196,18 @@ Each linked person who may open the paddler's pinned dashboard then has a **Dash
 button beside the message field in their private chat with its bot. It comes and goes
 with the pin, their access and their link.
 
+To open it from groups too, set up the bot's Mini App once:
+
+1. In BotFather, send `/mybots`, choose the bot, then **Bot Settings → Configure Mini App →
+   Enable Mini App**, and send the dashboard's address: `dashboardUrl` followed by
+   `/d/PADDLER`. **Paddler Details → Telegram** shows it for a bot that is in a group.
+2. Choose **Refresh status** there to check that Telegram has it.
+3. In the group, a linked person sends `/dashboard@BOT`; in the paddler's own topic
+   `/dashboard` is enough. The bot answers with a **Dashboard** link, which you can pin.
+
+Everyone in the group sees the link, but it opens only for people with dashboard access.
+The bot's profile also gets a button that opens the dashboard, under the same check.
+
 ### Files and formatting
 
 - **Files you send.** Photos, documents, videos, audio and voice notes reach the paddler
@@ -346,8 +355,7 @@ carries its sender's Telegram user ID, so Tandem knows who said what.
 
 ### Dashboards
 
-Built for private chats ([setup](#set-up-dashboards)); group links are not. Decided
-2026-12-25: a paddler's pinned
+Built ([setup](#set-up-dashboards)). Decided 2026-12-25: a paddler's pinned
 [dashboard](artifacts.md#dashboards) opens from its Telegram bot as a
 [Mini App](https://core.telegram.org/bots/webapps), so people who don't use the Tandem UI
 can use it. The dashboard's HTML and the `dashboard/v1` bridge stay the same; a small host
@@ -357,8 +365,12 @@ page replaces Tandem's UI around them.
   [menu button](https://core.telegram.org/bots/api#setchatmenubutton), set per person by
   `internal/telegram/menu.go`. The bot's own menu button returns when it is removed.
   Deleting a paddler leaves its button behind, which then opens a refusal.) Telegram allows
-  Mini App buttons only in private chats, so a group gets a `t.me/<bot>/<app>` link, which
-  needs a one-time app setup in BotFather for each bot.
+  Mini App buttons only in private chats, so a group gets a link to the bot's
+  [Main Mini App](https://core.telegram.org/bots/webapps#launching-the-main-mini-app),
+  `t.me/<bot>?startapp`, which needs a one-time setup in BotFather for each bot. (Built:
+  `internal/telegram/group_dashboard.go`. A named app, `t.me/<bot>/<app>`, would work too,
+  but BotFather asks more for one, and a bot can't tell whether it exists; `getMe` reports
+  the main one.)
 - **Login.** Telegram signs the user's identity (`initData`). The daemon verifies it with the
   bot's token, finds the linked person, checks their access, and issues a short session.
   The Tandem token never reaches the page. In a group each person is identified

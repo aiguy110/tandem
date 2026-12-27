@@ -44,6 +44,8 @@ type fakeBotAPI struct {
 	calls  []botCall
 	topic  int64
 	topics bool
+	// mainApp: the bot has a Main Mini App.
+	mainApp bool
 	// refuseChat makes calls about that chat fail as if the bot was removed.
 	refuseChat int64
 	// refused is called for each call refused that way.
@@ -74,7 +76,7 @@ func (f *fakeBotAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "getChatMember":
 		result = ChatMember{Status: "member"}
 	case "getMe":
-		result = User{ID: 100, IsBot: true, Username: "research_bot", HasTopicsEnabled: f.topics}
+		result = User{ID: 100, IsBot: true, Username: "research_bot", HasTopicsEnabled: f.topics, HasMainWebApp: f.mainApp}
 	case "getWebhookInfo":
 		result = map[string]string{"url": ""}
 	case "getFile":

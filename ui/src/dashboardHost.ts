@@ -33,7 +33,7 @@ export async function runDashboard(root: HTMLElement, slug: string, app: Telegra
   };
   show('Loading…');
   if (!app?.initData) {
-    show("Open this dashboard with the button in its paddler's Telegram chat.");
+    show("Open this dashboard from its paddler's Telegram chat.");
     return;
   }
   app.ready();

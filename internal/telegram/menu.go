@@ -40,6 +40,22 @@ func (m *Manager) DashboardChanged() {
 	}
 }
 
+// dashboardURL is where the listener serves a paddler's pinned dashboard, or
+// "" if it has none or this host does not publish dashboards.
+func (m *Manager) dashboardURL(slug string) (string, error) {
+	if m.opts.DashboardURL == "" {
+		return "", nil
+	}
+	p, err := m.opts.Store.Paddler(slug)
+	if err != nil {
+		return "", err
+	}
+	if p == nil || p.Status == "archived" || p.DashboardArtifactID == "" {
+		return "", nil
+	}
+	return m.opts.DashboardURL + "/d/" + slug, nil
+}
+
 // wantedMenuButtons returns the button for every linked private chat of a
 // connected bot.
 func (m *Manager) wantedMenuButtons(bots map[int64]store.TelegramBot) (map[store.TelegramChat]menuButton, error) {
@@ -53,14 +69,14 @@ func (m *Manager) wantedMenuButtons(bots map[int64]store.TelegramBot) (map[store
 	}
 	want := map[store.TelegramChat]menuButton{}
 	for _, b := range bots {
-		if m.opts.DashboardURL == "" || len(byPaddler[b.Paddler]) == 0 {
+		if len(byPaddler[b.Paddler]) == 0 {
 			continue
 		}
-		p, err := m.opts.Store.Paddler(b.Paddler)
+		url, err := m.dashboardURL(b.Paddler)
 		if err != nil {
 			return nil, err
 		}
-		if p == nil || p.Status == "archived" || p.DashboardArtifactID == "" {
+		if url == "" {
 			continue
 		}
 		levels, err := m.opts.Store.DashboardLevels(b.Paddler)
@@ -72,7 +88,7 @@ func (m *Manager) wantedMenuButtons(bots map[int64]store.TelegramBot) (map[store
 				continue
 			}
 			chat := store.TelegramChat{BotID: b.BotID, ChatID: l.ChatID}
-			want[chat] = menuButton{store.TelegramMenuButton{TelegramChat: chat, URL: m.opts.DashboardURL + "/d/" + b.Paddler}, l.LinkedAt}
+			want[chat] = menuButton{store.TelegramMenuButton{TelegramChat: chat, URL: url}, l.LinkedAt}
 		}
 	}
 	return want, nil

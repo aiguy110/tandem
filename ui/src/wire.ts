@@ -1099,6 +1099,9 @@ export interface TelegramBotStatus {
   links: { person: string; telegramName: string }[];
   // Absent from hosts older than group chats.
   groups?: TelegramGroupStatus[];
+  // How the dashboard opens from groups; only when it has one and is in one.
+  // link works once state is ready; appUrl is what BotFather asks for.
+  groupDashboard?: { state: 'ready' | 'setup' | 'unknown'; link: string; appUrl: string };
 }
 
 export interface TelegramGroupStatus {

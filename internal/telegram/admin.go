@@ -28,6 +28,8 @@ type BotStatus struct {
 	Links    []LinkStatus `json:"links"`
 	// Groups are the group chats the bot serves.
 	Groups []GroupStatus `json:"groups"`
+	// GroupDashboard is set when the bot serves a group and has a dashboard.
+	GroupDashboard *GroupDashboard `json:"groupDashboard,omitempty"`
 }
 
 type GroupStatus struct {
@@ -289,8 +291,10 @@ func (m *Manager) Admin(ctx context.Context, req AdminRequest) (AdminResult, err
 		return out, errors.New("unknown Telegram admin action")
 	}
 	var err error
-	out.Bots, err = m.Status(req.Slug)
-	return out, err
+	if out.Bots, err = m.Status(req.Slug); err != nil {
+		return out, err
+	}
+	return out, m.addGroupDashboards(ctx, out.Bots)
 }
 
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
