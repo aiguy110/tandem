@@ -420,7 +420,7 @@ function DashboardAccessSection({ slug, hostId, people }: { slug: string; hostId
   const othersAllowed = collections(false).filter((c) => c.allowed).length;
   return <section aria-label="Dashboard access" aria-busy={busy}>
     <h3>Dashboard access</h3>
-    <p className="paddler-details-card">What other people may do with this paddler's dashboard, separately from messaging it. They can't open it yet: Telegram dashboards are still being built.</p>
+    <p className="paddler-details-card">What other people may do with this paddler's dashboard, separately from messaging it. They open it with the Dashboard button in their Telegram chat with its bot, which appears once this host has a <code>dashboardUrl</code> in config.yml.</p>
     {error && <div className="paddlers-error" role="alert">{error}</div>}
     {!access && busy && <div className="paddlers-empty" role="status">Loading dashboard access…</div>}
     {!access && !busy && <button type="button" className="btn" onClick={() => void run({ action: 'status' })}>Retry</button>}

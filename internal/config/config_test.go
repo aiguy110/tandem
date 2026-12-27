@@ -82,6 +82,22 @@ func TestDefaultsAndEnvironment(t *testing.T) {
 	}
 }
 
+func TestDashboardURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"": "", "https://host.example:8455/": "https://host.example:8455", "https://host.example": "https://host.example",
+	} {
+		c, err := LoadWithOptions(options(t, map[string]string{"TANDEM_DASHBOARD_URL": raw}))
+		if err != nil || c.DashboardURL != want {
+			t.Errorf("%q: got %q, %v; want %q", raw, c.DashboardURL, err, want)
+		}
+	}
+	for _, raw := range []string{"http://host.example", "host.example", "https://", "https://host.example/sub", "https://host.example?x=1", "https://me@host.example"} {
+		if _, err := LoadWithOptions(options(t, map[string]string{"TANDEM_DASHBOARD_URL": raw})); err == nil {
+			t.Errorf("%q was accepted", raw)
+		}
+	}
+}
+
 func TestDefaultVoicePreparationInstructionsExpandTechnicalNotation(t *testing.T) {
 	instructions := DefaultVoicePreparationInstructions
 	if len(strings.Fields(instructions)) >= 160 {

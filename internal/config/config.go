@@ -157,8 +157,11 @@ type Config struct {
 	Port       int    `json:"port"`
 	// DashboardPort is the loopback port that serves paddler dashboards to
 	// Telegram (docs/channels.md, "Dashboards"). Zero disables it.
-	DashboardPort int    `json:"dashboardPort,omitempty"`
-	UIDir         string `json:"uiDir,omitempty"`
+	DashboardPort int `json:"dashboardPort,omitempty"`
+	// DashboardURL is the HTTPS origin at which people's phones reach
+	// DashboardPort. Empty leaves dashboards out of Telegram chats.
+	DashboardURL string `json:"dashboardUrl,omitempty"`
+	UIDir        string `json:"uiDir,omitempty"`
 	// ParentURL is the parent this daemon dials, from
 	// settings.federation.parent.url; --parent overrides it.
 	ParentURL string `json:"parentUrl,omitempty"`
@@ -327,6 +330,7 @@ type Settings struct {
 	Bind          string   `yaml:"bind,omitempty"`
 	Port          int      `yaml:"port,omitempty"`
 	DashboardPort int      `yaml:"dashboardPort,omitempty"`
+	DashboardURL  string   `yaml:"dashboardUrl,omitempty"`
 	BrowserDriver string   `yaml:"browserDriver,omitempty"`
 	SteelBaseURL  string   `yaml:"steelBaseUrl,omitempty"`
 	SteelAPIKey   string   `yaml:"steelApiKey,omitempty"`
@@ -837,6 +841,10 @@ func LoadWithOptions(o Options) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	dashboardURL, err := httpsOrigin(value(env, "TANDEM_DASHBOARD_URL", settings.DashboardURL))
+	if err != nil {
+		return Config{}, fmt.Errorf("dashboardUrl (TANDEM_DASHBOARD_URL): %w", err)
+	}
 	depth, err := envInt(env, "TANDEM_DIR_SCAN_DEPTH", 1)
 	if err != nil {
 		return Config{}, err
@@ -891,7 +899,7 @@ func LoadWithOptions(o Options) (Config, error) {
 		Home: home, RuntimeRoot: o.RuntimeRoot,
 		DBPath: filepath.Join(home, "tandem.db"), TokenPath: filepath.Join(home, "token"),
 		WorktreesDir: filepath.Join(home, "worktrees"), HomeBaseDir: homeBase, TandemRoot: o.TandemRoot, AssetsDir: filepath.Join(home, "assets"), UploadsDir: filepath.Join(home, "uploads"),
-		Host: bind, Port: port, DashboardPort: dashboardPort, UIDir: env["TANDEM_UI_DIR"],
+		Host: bind, Port: port, DashboardPort: dashboardPort, DashboardURL: dashboardURL, UIDir: env["TANDEM_UI_DIR"],
 		ParentURL:    strings.TrimSpace(settings.Federation.Parent.URL),
 		ParentProxy:  strings.TrimSpace(value(env, "TANDEM_PARENT_PROXY", value(env, "TANDEM_MASTER_PROXY", settings.Federation.Parent.Proxy))),
 		ProjectRoots: roots, DirScanDepth: depth,
@@ -1602,6 +1610,21 @@ func settingInt(m map[string]string, key string, fileVal, fallback int) (int, er
 	}
 	return fallback, nil
 }
+
+// httpsOrigin checks that raw is empty or an https URL without a path, and
+// returns it without a trailing slash.
+func httpsOrigin(raw string) (string, error) {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || raw != "https://"+u.Host {
+		return "", fmt.Errorf("must be an https address without a path, such as https://host.example:8443: %q", raw)
+	}
+	return raw, nil
+}
+
 func nonempty(in []string) []string {
 	out := []string{}
 	for _, v := range in {

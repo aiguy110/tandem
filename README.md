@@ -101,6 +101,7 @@ Common configuration:
 | `TANDEM_HOME` | `~/.tandem` | Root for `tandem.db`, `token`, and `worktrees/` |
 | `TANDEM_PORT` / `TANDEM_BIND` | `7717` / `127.0.0.1` | HTTP + WS listen address |
 | `TANDEM_DASHBOARD_PORT` | off | Loopback port that serves paddler dashboards to Telegram, and nothing else; publish it over HTTPS (see `docs/channels.md`) |
+| `TANDEM_DASHBOARD_URL` | none | HTTPS address of that port as phones reach it; adds Dashboard buttons to Telegram chats |
 | `TANDEM_BUN_CMD` | managed Bun under `$TANDEM_HOME/bun` | Bun executable that runs and installs ACP adapters, Playwright MCP, history importers, and scripts (forces system mode) |
 | `TANDEM_BROWSER_DRIVER` | `local` | `local` (installed Chrome/Chromium, headful under Xvfb) or `steel` (needs `STEEL_BASE_URL`; see below) |
 | `TANDEM_LANGUAGE_MODEL_ENDPOINT` / `_API_KEY` / `_MODEL` | unset | Shared OpenAI-compatible Chat Completions configuration for voice preparation and future summaries/titles |
