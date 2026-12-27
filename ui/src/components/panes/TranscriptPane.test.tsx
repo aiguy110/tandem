@@ -1681,6 +1681,33 @@ describe('TranscriptPane annotations', () => {
     expect(view.queryByText('OK to add Kit actions?')).toBeNull();
   });
 
+  it('dismisses one attention request, with or without questions, and reports a failure', async () => {
+    const actOnSystemNotification = vi.fn().mockResolvedValue({ error: 'host offline' });
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': agent() },
+      order: ['session-1'],
+      focusedId: 'session-1',
+      actOnSystemNotification,
+      attentionItems: [
+        { id: 'attention:session-1:login', kind: 'request_attention', subject: 'session-1', title: 'Log in', severity: 'attention', blocking: true, raisedAt: 1 },
+        { id: 'attention:session-1:ask', kind: 'request_attention', subject: 'session-1', title: 'Which one?', severity: 'attention', blocking: true, raisedAt: 2, details: { questions: [{ id: 'q', type: 'text', prompt: 'Name' }] } },
+      ],
+    }, true);
+
+    const view = render(<TranscriptPane />);
+    const header = view.getByRole('button', { name: /^Attention requested/ });
+    if (header.getAttribute('aria-expanded') !== 'true') fireEvent.click(header);
+    expect(view.getByRole('button', { name: 'Dismiss: Log in' })).toBeTruthy();
+    const dismiss = view.getByRole('button', { name: 'Dismiss: Which one?' }) as HTMLButtonElement;
+    fireEvent.click(dismiss);
+
+    expect(actOnSystemNotification.mock.calls).toEqual([['attention:session-1:ask', 'dismiss']]);
+    expect(dismiss.disabled).toBe(true);
+    expect((await view.findByRole('alert')).textContent).toBe('host offline');
+    expect(dismiss.disabled).toBe(false);
+  });
+
   it("submits an attention request's questions as answers", async () => {
     const answerAttention = vi.fn().mockResolvedValue({ error: 'session gone' });
     useStore.setState({

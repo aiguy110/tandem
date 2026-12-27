@@ -16,8 +16,9 @@ it returns at once and does not wait for the user.
   again without one, replaces that card; different keys show separate cards.
   A session can have at most 5 cards: a sixth new key is rejected, so reuse a
   key to update a need instead of adding one.
-- Dismissing clears one card. The user sending this session a prompt, or the
-  session closing, clears all of its cards. Cards survive a daemon restart.
+- Dismissing (on the card or in that panel) clears one card. The user sending
+  this session a prompt, or the session closing, clears all of its cards. Cards
+  survive a daemon restart.
 - After calling it, end your turn or keep working on what you can. Do not poll.
 
 ## Asking questions

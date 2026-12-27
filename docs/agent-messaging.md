@@ -573,9 +573,10 @@ a keyed card has id `attention:<sessionId>:<key>`. A session can have at most 5 
 call with a sixth new key is rejected with an error, while replacing an existing key
 always works.
 
-Dismissing a card clears just that card. Sending the session a prompt, steer, or aside
-from the UI (directly or through a federation parent), or closing it, clears all of its
-cards except those with questions (below). Agent messages and orchestration prompts do
+Dismissing a card, in the rail or in the session's panel, clears just that card.
+Sending the session a prompt, steer, or aside from the UI (directly or through a
+federation parent), or closing it, clears all of its cards except those with questions
+(below). Agent messages and orchestration prompts do
 not clear them, except that a reply to a card on Telegram clears that card
 ([channels](channels.md#answering-a-card)). Open cards are saved in the daemon's database, so they come back after a
 daemon restart for sessions that were restored; cards of sessions that did not come back

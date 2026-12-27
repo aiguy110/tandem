@@ -1439,7 +1439,7 @@ function AttentionPanel({ sessionId, requests }: { sessionId: string; requests: 
             const body = details?.body || request.message || '';
             return (
               <div className="attention-request" key={request.id}>
-                <div className="attention-request-title">{request.title}</div>
+                <AttentionRequestHead id={request.id} title={request.title} />
                 {body && <div className="attention-request-body markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }} onClick={handleCodeCopyClick} />}
                 {details?.questions?.length ? <AttentionForm id={request.id} questions={details.questions} /> : null}
               </div>
@@ -1453,6 +1453,31 @@ function AttentionPanel({ sessionId, requests }: { sessionId: string; requests: 
         </div>
       )}
     </div>
+  );
+}
+
+function AttentionRequestHead({ id, title }: { id: string; title: string }) {
+  const act = useStore((s) => s.actOnSystemNotification);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const dismiss = async () => {
+    setBusy(true);
+    setError('');
+    const result = await act(id, 'dismiss');
+    // On success the feed drops the request and this unmounts.
+    if (result.error) {
+      setError(result.error);
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <div className="attention-request-head">
+        <div className="attention-request-title">{title}</div>
+        <button type="button" className="btn ghost" disabled={busy} title="Clear this request without answering" aria-label={`Dismiss: ${title}`} onClick={() => void dismiss()}>Dismiss</button>
+      </div>
+      {error && <div className="attention-form-error" role="alert">{error}</div>}
+    </>
   );
 }
 
