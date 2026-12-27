@@ -397,9 +397,11 @@ weekly, and every score below is self-reported or from aggregators:
 
 - Elephant-1 9B (MIT, abstain option) and GLiDE 9B (revenue-capped license). Both
   are rated at or above Jev. At Q4 they need about 6 GB (GLiDE 9B Q4_K_M GGUF is
-  5.84 GB), but neither has a confirmed quantized path that still produces calibrated
-  probabilities. Stock llama.cpp serves GLiDE as a text generator, and the probability
-  head needs custom code. Elephant-1 only has an MLX 4-bit build.
+  5.84 GB). Stock llama.cpp serves GLiDE as a text generator, and the probability
+  head needs custom code. Elephant-1 now has a community Q4_K_M GGUF (5.6 GB) that
+  llama.cpp serves on `/v1/systemone`; its author reports 28 of 32 answers matching the
+  full model, and we have not tested it. The hosted model did well at sorting turn-ends
+  ([roadmap § 3](roadmap.md#3-turn-end-triage)).
 - Liquid d1-3B, for a CPU/edge tier. It has the best published small-model score, and
   it is the only candidate confirmed to serve calibrated probabilities from an official
   GGUF (`llama-server` exposes `/v1/systemone`), at about 2–3 GB. The license is not

@@ -227,7 +227,8 @@ If topics prove insufficient in use, the alternatives, in order of preference:
    plus "new thread", with the recent messages as state. Calibration is what makes it
    safe: route only when the top probability clears a threshold, and otherwise ask the
    user which thread they mean. elephant-1 in bf16 needs about 18 GB, more than bifrost's
-   RTX 3080, so it would run hosted (Baseten, OpenRouter) or quantized; neither is tested.
+   RTX 3080, so it would run hosted (Baseten, OpenRouter) or quantized (a 5.6 GB GGUF for
+   llama.cpp). Neither is tested for routing.
 2. **A conversation window in the main chat.** A message continues the current thread if
    the last exchange was within N minutes, `/new` starts a thread, and a reply-to pins a
    message to the replied message's thread. Messages from a thread other than the
