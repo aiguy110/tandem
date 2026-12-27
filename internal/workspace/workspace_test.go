@@ -641,3 +641,27 @@ func repoRoot(t *testing.T) string {
 		dir = parent
 	}
 }
+
+func TestReadingStatusLeavesTheIndexAlone(t *testing.T) {
+	f := newFixture(t)
+	index := filepath.Join(f.repo, ".git", "index")
+	// A changed mtime makes a plain `git status` lock and rewrite the index.
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(f.repo, "README.md"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (workspace.GitRunner{}).Run(context.Background(), f.repo, "status", "--porcelain"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("reading the status rewrote the index")
+	}
+}

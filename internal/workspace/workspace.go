@@ -78,6 +78,11 @@ func IsCode(err error, code string) bool { var e *Error; return errors.As(err, &
 // GitRunner centralizes cancellable, shell-free Git invocation and diagnostics.
 type GitRunner struct{ Path string }
 
+// gitEnv keeps reads such as `git status` and `git diff` from taking
+// index.lock just to refresh the index. One killed at a deadline would leave
+// the lock behind and block every later write to that repository.
+func gitEnv() []string { return append(os.Environ(), "GIT_OPTIONAL_LOCKS=0") }
+
 func (g GitRunner) Run(ctx context.Context, cwd string, args ...string) (string, error) {
 	bin := g.Path
 	if bin == "" {
@@ -85,6 +90,7 @@ func (g GitRunner) Run(ctx context.Context, cwd string, args ...string) (string,
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = cwd
+	cmd.Env = gitEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -622,6 +628,7 @@ func (g GitRunner) runPatch(ctx context.Context, cwd string, args ...string) (st
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = cwd
+	cmd.Env = gitEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
