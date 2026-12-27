@@ -284,9 +284,8 @@ async function main() {
   }
 
   // The dashboard's copy of the graph: generated here, never edited.
-  const view = JSON.stringify(plan.view);
   const shown = await call("tandem-paddlers.collection_query", { collection: "roadmap-view", limit: 1 });
-  if (shown.docs[0]?.data.items === undefined || JSON.stringify(shown.docs[0].data.items) !== view) {
+  if (!Bun.deepEquals(shown.docs[0]?.data.items, plan.view)) {
     await call("tandem-paddlers.collection_put", { collection: "roadmap-view", id: "current", data: { source: ROADMAP, commit, items: plan.view } });
   }
 

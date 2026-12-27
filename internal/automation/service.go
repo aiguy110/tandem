@@ -333,6 +333,16 @@ func resolveRepository(ctx context.Context, cwd string) (repository, error) {
 	return repository{ID: filepath.Clean(realCommon), Root: realRoot}, nil
 }
 
+// mainRoot is the repository's main checkout, or Root when it has none. Reports
+// name it, so a script run from a worktree continues the same paddler threads
+// as its scheduled runs.
+func (r repository) mainRoot() string {
+	if filepath.Base(r.ID) == ".git" {
+		return filepath.Dir(r.ID)
+	}
+	return r.Root
+}
+
 func gitOutput(ctx context.Context, cwd string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = cwd
@@ -617,7 +627,7 @@ func (s *Service) report(ctx context.Context, repo repository, run storepkg.Auto
 	if s.Reported == nil {
 		return
 	}
-	r := ScriptReport{RunID: run.ID, Repo: repo.Root, Script: run.ScriptPath, Outcome: run.Outcome, Wake: wake, Handoff: task}
+	r := ScriptReport{RunID: run.ID, Repo: repo.mainRoot(), Script: run.ScriptPath, Outcome: run.Outcome, Wake: wake, Handoff: task}
 	if report != nil {
 		r.Context = string(report.Context)
 	}
@@ -629,7 +639,7 @@ func (s *Service) report(ctx context.Context, repo repository, run storepkg.Auto
 // paddlerReports are the bus reports of a run that wakes a paddler: one per
 // named wake, or a single one carrying task when the report names none.
 func paddlerReports(repo repository, run storepkg.AutomationRun, manifest Manifest, profile, reason string, report *Report, task string) []ScriptReport {
-	base := ScriptReport{RunID: run.ID, Repo: repo.Root, Script: run.ScriptPath, Outcome: run.Outcome, Wake: profile, Handoff: task}
+	base := ScriptReport{RunID: run.ID, Repo: repo.mainRoot(), Script: run.ScriptPath, Outcome: run.Outcome, Wake: profile, Handoff: task}
 	if report != nil {
 		base.Context = string(report.Context)
 	}

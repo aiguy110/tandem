@@ -215,6 +215,18 @@ report({wakeAgent: true, context: {shared: true}, wakes: `+wakes+`});
 		t.Fatalf("wakeup = %+v, want failed", wakeup)
 	}
 
+	// A run in another worktree reports as the main checkout, so its wakes
+	// continue the same threads.
+	main := repo.Root
+	repo.Root = filepath.Join(t.TempDir(), "worktree")
+	if out, err := exec.Command("git", "-C", main, "worktree", "add", "--orphan", repo.Root).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v: %s", err, out)
+	}
+	if _, err := run("paddler:visa", `[{thread: "2.3"}]`, ""); err != nil || len(reports) != 1 || reports[0].Repo != main {
+		t.Fatalf("worktree run reports = %+v err=%v, want repo %s", reports, err, main)
+	}
+	repo.Root = main
+
 	// A run that fails after reporting wakes the script's own thread once.
 	if _, err := run("paddler:visa", `[{thread: "a"}, {thread: "b"}]`, "process.exit(1);"); err != nil {
 		t.Fatal(err)
