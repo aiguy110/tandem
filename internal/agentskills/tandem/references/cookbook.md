@@ -401,6 +401,9 @@ account and `collection_put` the `quota` document with `heldUntil: <resetAt>`; a
 Sessions carry no account identity, so the account mapping lives in the
 coordinator's memory.
 
+To hold work back *before* a limit is hit, have the script that starts it read
+`tandem-control.quota_status`; recipe 7 does this.
+
 ---
 
 ## 6. Dashboards over collections
@@ -456,9 +459,13 @@ use a `wake.schedules` entry instead.
 
 **Substrates.** A roadmap file in the repo; a scheduled dispatcher script, which
 costs no model turns; [named wakes](automation.md#several-wakes-from-one-run),
-one thread per item; a `collection_changed` trigger that runs the script as soon
-as an item is finished or cleared; `request_attention`. The paddler must be
-`session: per-thread`.
+one thread per item; `quota_status`, which reports how much of a subscription's
+limits is used; `request_attention`. The paddler must be `session: per-thread`.
+
+**Don't start the next item because the last one finished.** Dependencies say what
+*may* start, not that it should: back-to-back items can use up a subscription in
+an evening. Leave starts to the schedule and the pacing below. Don't add a
+`collection_changed` trigger that runs the script.
 
 **Roadmap file.** It owns the content, so the user can review and reorder it in
 git. List only work the user agreed to: the paddler builds what is there without
@@ -492,12 +499,26 @@ item without a document has not been started.
 <https://github.com/aiguy110/tandem/blob/master/.tandem/scripts/roadmap.ts> to
 the same path in your repo. On a host that builds Tandem from source it is also
 in that checkout. Change `wake.agentProfile`, the path in the thread pattern if
-you move it, `ROADMAP`, the branch name, the limits and the gates.
+you move it, `ROADMAP`, the branch name, the gates, and the limits: `QUOTA` names
+the agent and the pool your paddler's model runs on (call `quota_status` to see
+the pool IDs, such as `anthropic:…` for omp, `plan` for claude, `codex` for codex).
 
 Each run reads the file from the main branch and starts an item only when its
 needs are done, its gates are open, no `doing` item shares an area, fewer than
 two items are `doing`, and fewer than three are blocked on the user. It marks the
 item `doing` first, then wakes the thread named after it.
+
+**Pacing.** Before waking anyone, the script also checks the subscription:
+
+- 5-hour limit: less than 50% used.
+- Weekly limit: at most 10 points ahead of an even pace, so up to 60% halfway
+  through the week.
+- New items start at least three hours apart, however low usage is.
+- Usage it can't read holds everything back.
+
+An item that was already begun resumes without the spacing, but not past the usage
+limits. The dashboard shows what each item waits for. The checks only decide when
+a session starts; a long item can still use a lot once it runs.
 
 **Charter** (or put it in the roadmap file itself, so it goes away with the
 work):
@@ -521,12 +542,11 @@ it. `stalled` means that kept happening: tell the user and stop.
 1. Write the roadmap, get the user's agreement on items and order, and land it
    with the script on the main branch.
 2. `scripts_preapprove {path: ".tandem/scripts/roadmap.ts", registerSchedule: true}`.
-3. `scripts_run {path: ".tandem/scripts/roadmap.ts"}` starts the first items.
-4. `triggers_propose {name: "Roadmap changed", reason: "Start the next item as soon as one is finished or cleared", match: {kind: "collection_changed", fields: {paddler: "<slug>", collection: "roadmap"}}, action: {type: "run_script", repo: "<abs path of the main checkout>", script: ".tandem/scripts/roadmap.ts"}, maxPerHour: 30}`.
-   Without it, the next item waits for the schedule.
-5. Optional: pin a dashboard (recipe 6) over the `roadmap-view` document the
+3. `scripts_run {path: ".tandem/scripts/roadmap.ts"}` starts the first item, or
+   prints why it doesn't.
+4. Optional: pin a dashboard (recipe 6) over the `roadmap-view` document the
    script writes, with a button that sets a blocked item to `ready`.
-6. Every item done: `scripts_unregister {path: ".tandem/scripts/roadmap.ts"}`,
+5. Every item done: `scripts_unregister {path: ".tandem/scripts/roadmap.ts"}`,
    then tell the user.
 
 **Failure modes.**
@@ -542,5 +562,8 @@ it. `stalled` means that kept happening: tell the user and stop.
 - Lanes: a per-thread paddler works three inbox threads at once, including the
   user's own. Keep the limit at two.
 - Drift: don't add items yourself. Propose them to the user.
-- Cost: items now follow each other without a pause. If that uses too much of a
-  subscription, lower the limit or add a gate.
+- Usage never readable: nothing starts, and the dashboard says so. `quota_status`
+  works for agents that support ACP's draft `quota/status`. Claude reports its
+  limits only while one of its sessions is running.
+- Wrong pool: after moving the paddler to another model or subscription, change
+  `QUOTA` too, or the script paces against the old one.

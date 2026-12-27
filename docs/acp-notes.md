@@ -233,3 +233,19 @@ the source session need not be live. Tandem persists each chunk's ACP `messageId
 ## stopReason values
 
 `end_turn | max_tokens | max_turn_requests | refusal | cancelled`.
+
+## Account quota (draft)
+
+ACP's [Quotas and Limits RFD](https://agentclientprotocol.com/rfds/quotas-and-limits) is an
+unstable draft. An agent advertises `agentCapabilities.quota: {}`, answers `quota/status`
+without a session, and may push `quota/status_update` (Tandem ignores the push).
+
+- `Registry.Quota` is the only reader, for every agent. It asks up to three running sessions,
+  then starts an agent process for the read, and reuses an answer for a minute. Scripts and
+  sessions get it from `quota_status` on `tandem-control`.
+- Pools and meters are passed on as sent. A missing value is unknown, never zero, and pool IDs
+  are each agent's own.
+- claude-agent-acp 0.120.1 returns no pools until a session is live. codex-acp 2.18.0 and
+  Tandem's omp fork answer without one. omp uses one pool per account, `<provider>:<hash>`.
+- `-32003` (Quota exceeded) is not handled specially yet; `rate_limit.go` still reads the
+  limit message.

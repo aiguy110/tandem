@@ -13,6 +13,8 @@
  *     reason: Drop the live state of items the roadmap marks done.
  *   - name: tandem-messages.messages_directory
  *     reason: See whether an item's session is still working.
+ *   - name: tandem-control.quota_status
+ *     reason: Hold items back when the subscription's 5-hour or weekly limit is running ahead.
  * schedule:
  *   cron: "every 30m"
  *   concurrency: skip
@@ -38,6 +40,14 @@ export const MAX_ASKING = 3;
 /** How long a session may sit idle on a `doing` item before it is woken again. */
 export const IDLE_GRACE_MS = 30 * 60_000;
 export const MAX_NUDGES = 2;
+/** New items start at least this far apart, however low usage is. */
+export const SPACING_MS = 3 * 3_600_000;
+/** The subscription the items' sessions run on: every pool of `agent` named `pool` or `pool:…`. */
+export const QUOTA = { agent: "omp", pool: "anthropic" };
+/** Limits of a day or less (the 5-hour one) must be used less than this. */
+export const MAX_SHORT_PERCENT = 50;
+/** Longer limits (the weekly one) may run this many points ahead of an even pace. */
+export const PACE_MARGIN = 10;
 
 export interface Item {
   id: string;
@@ -56,6 +66,21 @@ export interface Live {
   idleSince?: number;
   nudges?: number;
   revision: number;
+}
+
+/** The part of ACP's quota pools this script reads; every value can be missing. */
+export interface Pool {
+  poolId: string;
+  label?: string;
+  state?: string;
+  meters: { meterId: string; label?: string; usedPercent?: number; window?: string; resetsAt?: string; status?: string }[];
+}
+
+export interface Pace {
+  /** Why no session may be woken now, or "". */
+  usage: string;
+  /** When the last new item was started, in Unix ms. */
+  lastStart: number;
 }
 
 export type Reason = "ready" | "unblocked" | "check" | "stopped" | "stalled";
@@ -118,9 +143,50 @@ export function parseRoadmap(markdown: string): Item[] {
   return items;
 }
 
+/** An ISO 8601 duration of whole days, hours, minutes or seconds in ms, or 0 if it is anything else. */
+function durationMs(iso = ""): number {
+  const match = /^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(iso);
+  if (!match) return 0;
+  const [w, d, h, m, s] = match.slice(1).map((n) => Number(n ?? 0));
+  return ((((w * 7 + d) * 24 + h) * 60 + m) * 60 + s) * 1000;
+}
+
+/** Why the subscription's usage holds work back, or "". Usage that cannot be read holds it back too. */
+export function usageHold(pools: Pool[], now: number): string {
+  const own = pools.filter((p) => p.poolId === QUOTA.pool || p.poolId.startsWith(`${QUOTA.pool}:`));
+  let measured = 0;
+  for (const pool of own) {
+    for (const meter of pool.meters) {
+      const window = durationMs(meter.window);
+      if (!window) continue; // a balance or spend cap, not a rate
+      const name = meter.label ?? `${pool.label ?? pool.poolId} ${meter.meterId}`;
+      const left = Date.parse(meter.resetsAt ?? "") - now;
+      if (left <= 0) {
+        measured++;
+        continue; // read before the window reset
+      }
+      const used = meter.usedPercent;
+      if (used == null) return `${name}: usage is unknown`;
+      measured++;
+      // Without a reset time, assume the window has only begun.
+      const elapsed = Number.isNaN(left) ? 0 : Math.max(0, 1 - left / window);
+      const short = window <= 24 * 3_600_000;
+      const limit = short ? MAX_SHORT_PERCENT : Math.min(100, elapsed * 100 + PACE_MARGIN);
+      if (short ? used >= limit : used > limit) {
+        return `${name} is ${Math.round(used)}% used; work waits until it is ${short ? "below" : "at most"} ${Math.floor(limit)}%`;
+      }
+    }
+    if (pool.state === "exhausted" && !pool.meters.some((m) => Date.parse(m.resetsAt ?? "") <= now)) {
+      return `${pool.label ?? pool.poolId} is used up`;
+    }
+  }
+  return measured ? "" : `${QUOTA.agent} reported no ${QUOTA.pool} usage limits`;
+}
+
 /**
  * Picks what to wake. `sessions` maps an item ID to its session's status, and
- * `gate` returns "" when a named gate is open, or why it is closed.
+ * `gate` returns "" when a named gate is open, or why it is closed. `pace.usage`
+ * holds every wake back; the spacing applies only to items not begun yet.
  */
 export function decide(
   items: Item[],
@@ -128,6 +194,7 @@ export function decide(
   sessions: Map<string, string>,
   gate: (name: string) => string,
   now: number,
+  pace: Pace,
 ): Decision {
   const out: Decision = { wakes: [], patches: [], drops: [], view: [] };
   const done = new Set(items.filter((i) => i.done).map((i) => i.id));
@@ -157,12 +224,15 @@ export function decide(
       if (l.idleSince) out.patches.push({ id: item.id, merge: { idleSince: null, nudges: null } });
     } else if (!l.idleSince) {
       out.patches.push({ id: item.id, merge: { idleSince: now } });
+    } else if (now - l.idleSince >= IDLE_GRACE_MS && pace.usage) {
+      states.set(item.id, ["doing", `its session stopped; ${pace.usage}`]);
     } else if (now - l.idleSince >= IDLE_GRACE_MS) {
       out.wakes.push({ item, reason: (l.nudges ?? 0) < MAX_NUDGES ? "stopped" : "stalled" });
     }
   }
 
   // Items already begun resume before new ones start.
+  let nextStart = pace.lastStart + SPACING_MS;
   const waiting = open.filter((i) => live.get(i.id)?.state !== "doing");
   const begun = waiting.filter((i) => live.has(i.id));
   for (const item of [...begun, ...waiting.filter((i) => !live.has(i.id))]) {
@@ -181,11 +251,14 @@ export function decide(
     for (const name of item.gates) why ||= gate(name);
     if (!l && asking >= MAX_ASKING) why ||= `${asking} items are waiting for the user`;
     why ||= held(item);
+    why ||= pace.usage;
+    if (!l && now < nextStart) why ||= `new items start ${SPACING_MS / 3_600_000} hours apart; next after ${new Date(nextStart).toISOString().slice(0, 16)}Z`;
     if (why) {
       states.set(item.id, ["waiting", why]);
       continue;
     }
     out.wakes.push({ item, reason });
+    if (!l) nextStart = now + SPACING_MS;
     doing.push(item);
     states.set(item.id, ["doing", ""]);
   }
@@ -247,7 +320,19 @@ async function main() {
   }
 
   const now = Date.now();
-  const plan = decide(items, live, sessions, (name) => closed.get(name)!, now);
+  const shown = (await call("tandem-paddlers.collection_query", { collection: "roadmap-view", limit: 1 })).docs[0]?.data;
+  const pace: Pace = { usage: "", lastStart: shown?.lastStart ?? 0 };
+  const choose = () => decide(items, live, sessions, (name) => closed.get(name)!, now, pace);
+  let plan = choose();
+  // Reading usage can start an agent process, so only when it would matter.
+  if (plan.wakes.length) {
+    try {
+      pace.usage = usageHold((await call("tandem-control.quota_status", { agent: QUOTA.agent })).pools, now);
+    } catch (error) {
+      pace.usage = `usage limits are unknown (${error instanceof Error ? error.message : error})`;
+    }
+    if (pace.usage) plan = choose();
+  }
 
   // Another run or a session may have changed a document since it was read;
   // the write then fails and the next run decides again.
@@ -283,10 +368,11 @@ async function main() {
     }
   }
 
-  // The dashboard's copy of the graph: generated here, never edited.
-  const shown = await call("tandem-paddlers.collection_query", { collection: "roadmap-view", limit: 1 });
-  if (!Bun.deepEquals(shown.docs[0]?.data.items, plan.view)) {
-    await call("tandem-paddlers.collection_put", { collection: "roadmap-view", id: "current", data: { source: ROADMAP, commit, items: plan.view } });
+  // The dashboard's copy of the graph, with the start time that spacing counts
+  // from: generated here, never edited. If this write fails, nothing is woken.
+  const lastStart = wakes.some((w) => w.context.reason === "ready") ? now : pace.lastStart;
+  if (!Bun.deepEquals(shown?.items, plan.view) || lastStart !== pace.lastStart) {
+    await call("tandem-paddlers.collection_put", { collection: "roadmap-view", id: "current", data: { source: ROADMAP, commit, lastStart, items: plan.view } });
   }
 
   console.log(plan.view.map((i) => `${i.id} ${i.state}${i.why && `: ${i.why}`}`).join("\n"));

@@ -59,18 +59,22 @@ Design, rules and offline result: [`turn-triage.md`](turn-triage.md).
 
 ## Working through it
 
-[`.tandem/scripts/roadmap.ts`](../.tandem/scripts/roadmap.ts) runs every 30 minutes and
-whenever the `roadmap` collection changes. It uses no model. It marks each item that can be
+[`.tandem/scripts/roadmap.ts`](../.tandem/scripts/roadmap.ts) runs every 30 minutes. It uses no model. It marks each item that can be
 worked on as `doing` and wakes Tandem Dev once per item, each in its own session. Nothing to
 do means no session. At most two items run at once, and new ones wait while three are blocked
 on the user.
+
+Finishing an item doesn't start the next one. New items start at least three hours apart, and
+no session is woken while the Claude 5-hour limit is at 50% or more, the weekly limit is more
+than 10 points ahead of an even pace, or usage can't be read. Items already begun skip the
+spacing, not the usage limits.
 
 In a session woken for an item (the wake's context has `item` and `reason`):
 
 1. Read the item here on current `master`, and its document in the `roadmap` collection.
    Work only on that item.
 2. Build, verify and land it, following `AGENTS.md` and the release policy. Fill in its
-   **Done** column, then `collection_delete` its document. That starts the next item.
+   **Done** column, then `collection_delete` its document.
 3. Can't go on? Before ending the turn, replace the document with
    `{source, state: "blocked", blockedOn: {who: "user" | "external", what, checkAfter?}}`.
    Ask the user once with `request_attention`. Use `external` with a `checkAfter` time for

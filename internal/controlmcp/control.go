@@ -28,12 +28,16 @@ const (
 	SecretFileWriteTool   = "secret_file_write"
 	AttentionTool         = "request_attention"
 	AttentionListTool     = "attention_list"
+	QuotaStatusTool       = "quota_status"
 	VaultListTool         = "vault_list"
 	VaultRequestTool      = "vault_request"
 	VaultCreateTool       = "vault_create"
 	VaultCaptureTool      = "vault_capture"
 	VaultFileTool         = "vault_file_request"
 )
+
+// QuotaPath is the daemon route quota_status reads.
+const QuotaPath = "/internal/quota"
 
 type Config struct {
 	ControlURL, Token, SessionID string
@@ -126,7 +130,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 	case "ping":
 		s.result(req.ID, map[string]any{})
 	case "tools/list":
-		tools := []any{attentionDeclaration(), attentionListDeclaration(), secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
+		tools := []any{attentionDeclaration(), attentionListDeclaration(), quotaStatusDeclaration(), secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
 		if s.cfg.BrowserEnabled {
 			tools = append([]any{toolDeclaration()}, tools...)
 			tools = append(tools, vaultListDeclaration(), vaultRequestDeclaration(), vaultCreateDeclaration(), vaultCaptureDeclaration(), vaultFileDeclaration())
@@ -223,6 +227,24 @@ func (s *server) handle(ctx context.Context, line []byte) {
 			}
 			var result json.RawMessage
 			if err := s.daemonJSON(ctx, http.MethodGet, attention.ListPath, suffix, nil, &result); err != nil {
+				s.rpcError(req.ID, -32603, err.Error())
+				return
+			}
+			s.result(req.ID, toolText(string(result)))
+		case QuotaStatusTool:
+			var args struct {
+				Agent string `json:"agent"`
+			}
+			if len(p.Arguments) != 0 && json.Unmarshal(p.Arguments, &args) != nil {
+				s.rpcError(req.ID, -32602, "agent must be a string")
+				return
+			}
+			suffix := ""
+			if args.Agent != "" {
+				suffix = "?" + url.Values{"agent": {args.Agent}}.Encode()
+			}
+			var result json.RawMessage
+			if err := s.daemonJSON(ctx, http.MethodGet, QuotaPath, suffix, nil, &result); err != nil {
 				s.rpcError(req.ID, -32603, err.Error())
 				return
 			}
@@ -423,6 +445,16 @@ func attentionListDeclaration() map[string]any {
 			"state":    map[string]any{"type": "string", "enum": []string{"open", "resolved", "all"}, "default": "open"},
 			"since":    map[string]string{"type": "integer", "description": "Optional cutoff as a Unix timestamp in milliseconds."},
 			"blocking": map[string]string{"type": "boolean", "description": "If supplied, select blocking (true) or non-blocking (false) items."},
+		}},
+	}
+}
+
+func quotaStatusDeclaration() map[string]any {
+	return map[string]any{
+		"name":        QuotaStatusTool,
+		"description": "Read how much of the account usage limits (5-hour, weekly, credits) one agent's subscriptions have used, so scheduled work can hold back. Returns {agent, readAt, pools: [{poolId, label, state, meters: [{meterId, usedPercent, window, resetsAt, status}]}]} as the agent reports it; every value except the IDs is optional, and a missing one is unknown, not zero. Fails when the agent does not report limits.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"agent": map[string]string{"type": "string", "description": "Agent ID, such as omp, claude or codex. Defaults to this host's default agent."},
 		}},
 	}
 }

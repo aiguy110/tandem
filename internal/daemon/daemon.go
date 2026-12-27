@@ -37,6 +37,7 @@ import (
 	"github.com/aiguy110/tandem/internal/buildinfo"
 	"github.com/aiguy110/tandem/internal/bunruntime"
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/controlmcp"
 	"github.com/aiguy110/tandem/internal/dashboardhost"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
@@ -960,9 +961,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			return err == nil && rec != nil && rec.ClosedAt == nil
 		}})
 	attentionList := attentionFeed.ListHandler(token)
+	quotaHandler := agents.QuotaHandler(token)
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == attention.ListPath {
 			attentionList.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == controlmcp.QuotaPath {
+			quotaHandler.ServeHTTP(w, r)
 			return
 		}
 		if inference.Handles(r.URL.Path) {

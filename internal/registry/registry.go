@@ -117,6 +117,9 @@ type Registry struct {
 	// externalProbe serializes agent probing, so concurrent catalog requests
 	// share one probe's result instead of each launching every agent.
 	externalProbe sync.Mutex
+	// quotaMu serializes quota reads and guards the last answer per agent.
+	quotaMu sync.Mutex
+	quota   map[string]AgentQuota
 	// catalog is the last built resume catalog, indexed for SearchSessions.
 	catalog           *catalogIndex
 	catalogRefreshing atomic.Bool
@@ -2602,15 +2605,7 @@ func (r *Registry) externalSessions(ctx context.Context, probeAgents bool) ([]Re
 	results := make(chan result, len(probes))
 	for _, p := range probes {
 		go func(p probe) {
-			args := p.launch.Args
-			// A managed launch names the legacy shared node_modules entry
-			// point; sessions run the lockfile's installed distribution
-			// instead, so the probe must too. Probing never installs.
-			if runtimeinstall.ManagedLaunch(p.agent, args) {
-				if entry, ok := runtimeinstall.InstalledEntryPoint(r.config, p.agent); ok {
-					args = append([]string{entry}, args[1:]...)
-				}
-			}
+			args := r.managedLaunchArgs(p.agent, p.launch.Args)
 			supported, sessions := acpadapter.ProbeSessions(ctx, acp.Config{Command: p.launch.Cmd, Args: args, Env: envList(p.launch.Env)})
 			if !supported {
 				slog.Info("ACP agent does not list sessions", "agent", p.agent, "command", p.launch.Cmd, "args", args)

@@ -407,3 +407,32 @@ func TestVaultCaptureAndFileTools(t *testing.T) {
 		t.Fatalf("runs = %d, replies = %s", runs, got)
 	}
 }
+
+func TestQuotaStatusTool(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != QuotaPath || r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		if r.URL.Query().Get("agent") != "omp" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"agent does not report account quota"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"agent":"omp","readAt":1,"pools":[]}`)
+	}))
+	defer daemon.Close()
+	call := func(arguments string) string {
+		var out strings.Builder
+		in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"quota_status","arguments":` + arguments + `}}` + "\n")
+		if err := Run(context.Background(), in, &out, Config{ControlURL: daemon.URL, Token: "tok"}); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if got := call(`{"agent":"omp"}`); !strings.Contains(got, `\"pools\":[]`) {
+		t.Errorf("omp quota = %s", got)
+	}
+	if got := call(`{}`); !strings.Contains(got, "does not report account quota") || !strings.Contains(got, `"error"`) {
+		t.Errorf("unsupported agent = %s", got)
+	}
+}

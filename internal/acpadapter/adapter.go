@@ -245,6 +245,8 @@ type Adapter struct {
 	// subagentSendToParent is set when initialize advertised omp's
 	// `_omp/subagent/send_to_parent` (`_meta.omp.subagentSendToParent`).
 	subagentSendToParent bool
+	// quota is whether the agent answers quota/status.
+	quota bool
 	// additionalDirs lists the roots, beyond cwd, declared on every session
 	// start: the upload directory when the agent supports
 	// `additionalDirectories`.
@@ -321,6 +323,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 			PromptCapabilities struct {
 				Image bool `json:"image"`
 			} `json:"promptCapabilities"`
+			Quota json.RawMessage `json:"quota"`
 		} `json:"agentCapabilities"`
 		Meta struct {
 			Steering struct {
@@ -348,6 +351,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	a.mu.Lock()
 	a.caps = Capabilities{Structured: true, LoadSession: init.AgentCapabilities.LoadSession, ForkSession: init.AgentCapabilities.SessionCapabilities.Fork != nil, Image: init.AgentCapabilities.PromptCapabilities.Image, Steering: init.Meta.Steering.Supported}
 	a.subagentSendToParent = cfg.Subagents != nil && init.Meta.Omp.SubagentSendToParent
+	a.quota = quotaAdvertised(init.AgentCapabilities.Quota)
 	a.authMethods = a.terminalAuthMethods(init.AuthMethods)
 	a.mu.Unlock()
 	if cfg.UploadDir != "" && init.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {

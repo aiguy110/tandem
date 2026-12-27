@@ -131,12 +131,18 @@ function handle(msg) {
           loadSession: true,
           sessionCapabilities: { list: true, fork: {}, ...(process.env.TANDEM_MOCK_ADDITIONAL_DIRECTORIES === 'true' ? { additionalDirectories: {} } : {}) },
           promptCapabilities: { image: process.env.TANDEM_MOCK_IMAGE_CAPABILITY !== 'false' },
+          ...(process.env.TANDEM_MOCK_QUOTA ? { quota: {} } : {}),
         },
       },
     });
     return;
   }
   if (msg.method === '_omp/subagent/send_to_parent') return void sendToParent(msg);
+  if (msg.method === 'quota/status') {
+    // TANDEM_MOCK_QUOTA is the JSON pools list.
+    send({ jsonrpc: '2.0', id: msg.id, result: { pools: JSON.parse(process.env.TANDEM_MOCK_QUOTA) } });
+    return;
+  }
   if (msg.method === 'session/list') {
     // TANDEM_MOCK_LIST_PAGES=N serves N one-session pages linked by cursors;
     // "endless" always offers another page.

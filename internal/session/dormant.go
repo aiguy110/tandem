@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiguy110/tandem/internal/acpadapter"
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
 )
@@ -177,6 +178,31 @@ func (s *Session) RetainLiveAdapter() (_ func(), ok bool) {
 		s.adapterUsers--
 		s.mu.Unlock()
 	}, true
+}
+
+// QuotaStatus reads the account quota through the session's running agent
+// process. It reports false when there is none, or it does not report quota,
+// and never wakes a dormant agent.
+func (s *Session) QuotaStatus(ctx context.Context) (acpadapter.QuotaStatus, bool, error) {
+	release, ok := s.RetainLiveAdapter()
+	if !ok {
+		return acpadapter.QuotaStatus{}, false, nil
+	}
+	defer release()
+	s.mu.RLock()
+	adapter := s.adapter
+	s.mu.RUnlock()
+	reader, ok := adapter.(interface {
+		QuotaStatus(context.Context) (acpadapter.QuotaStatus, error)
+	})
+	if !ok {
+		return acpadapter.QuotaStatus{}, false, nil
+	}
+	status, err := reader.QuotaStatus(ctx)
+	if errors.Is(err, acpadapter.ErrNoQuota) {
+		return acpadapter.QuotaStatus{}, false, nil
+	}
+	return status, true, err
 }
 
 // Hibernate stops an idle agent's process, leaving the session dormant until

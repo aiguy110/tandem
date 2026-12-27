@@ -1,6 +1,6 @@
 // Run with: bun test scripts/roadmap.test.ts
 import { expect, test } from "bun:test";
-import { decide, IDLE_GRACE_MS, type Live, parseRoadmap } from "../.tandem/scripts/roadmap.ts";
+import { decide, IDLE_GRACE_MS, type Live, type Pool, parseRoadmap, SPACING_MS, usageHold } from "../.tandem/scripts/roadmap.ts";
 
 const now = Date.parse("2026-12-27T12:00:00Z");
 const table = (...rows: string[]) => parseRoadmap(["| Item | Needs | Touches | Done |", "|---|---|---|---|", ...rows].join("\n"));
@@ -12,22 +12,63 @@ const items = table(
   "| 1.5 Bot | gate:quota | bot | |",
   "| 1.6 Search | | search | |",
 );
-const run = (live: Record<string, Partial<Live>> = {}, sessions: Record<string, string> = {}, gate = "", graph = items) => {
+const run = (live: Record<string, Partial<Live>> = {}, sessions: Record<string, string> = {}, gate = "", graph = items, pace = { usage: "", lastStart: 0 }) => {
   const docs = new Map(Object.entries(live).map(([id, l]) => [id, { revision: 1, ...l } as Live]));
-  const plan = decide(graph, docs, new Map(Object.entries(sessions)), () => gate, now);
+  const plan = decide(graph, docs, new Map(Object.entries(sessions)), () => gate, now, pace);
   return { ...plan, woken: plan.wakes.map((w) => `${w.item.id} ${w.reason}`), why: Object.fromEntries(plan.view.map((v) => [v.id, v.why])) };
 };
 const asks = { state: "blocked", blockedOn: { who: "user", what: "a choice" } } as const;
 
-test("starts independent items in order, up to the limit", () => {
+test("starts one item at a time, spaced apart and up to the limit", () => {
   const plan = run();
-  expect(plan.woken).toEqual(["1.2 ready", "1.5 ready"]);
-  expect(plan.why).toMatchObject({ "1.4": "needs 1.2", "1.6": "2 items are already in progress" });
+  expect(plan.woken).toEqual(["1.2 ready"]);
+  expect(plan.why).toMatchObject({ "1.4": "needs 1.2", "1.6": "new items start 3 hours apart; next after 2026-12-27T15:00Z" });
+  const after = (ago: number, live = {}) => run(live, { "1.2": "working", "1.5": "working" }, "", items, { usage: "", lastStart: now - ago }).woken;
+  expect(after(SPACING_MS - 1, { "1.2": { state: "doing" } })).toEqual([]);
+  expect(after(SPACING_MS, { "1.2": { state: "doing" } })).toEqual(["1.5 ready"]);
+  expect(after(SPACING_MS, { "1.2": { state: "doing" }, "1.5": { state: "doing" } })).toEqual([]);
+});
+
+test("spacing does not delay begun items, but usage holds everything", () => {
+  const live = { "1.2": { state: "doing", idleSince: 1 }, "1.6": { state: "ready" } } as const;
+  expect(run(live, {}, "", items, { usage: "", lastStart: now }).woken).toEqual(["1.2 stopped", "1.6 unblocked"]);
+  const held = run(live, {}, "", items, { usage: "used up", lastStart: 0 });
+  expect(held.woken).toEqual([]);
+  expect(held.why).toMatchObject({ "1.2": "its session stopped; used up", "1.6": "used up" });
+});
+
+const DAY = 86_400_000;
+const pool = (short: number | undefined, weekly: number | undefined, daysLeft = 3.5, extra: Partial<Pool> = {}): Pool => ({
+  poolId: "anthropic:1a2b",
+  meters: [
+    { meterId: "5h", label: "5-hour", usedPercent: short, window: "PT5H", resetsAt: new Date(now + 3_600_000).toISOString() },
+    { meterId: "7d", label: "Weekly", usedPercent: weekly, window: "P7D", resetsAt: new Date(now + daysLeft * DAY).toISOString() },
+  ],
+  ...extra,
+});
+
+test("usage holds at half the 5-hour limit and 10 points ahead of an even week", () => {
+  expect(usageHold([pool(49, 60)], now)).toBe("");
+  expect(usageHold([pool(50, 0)], now)).toBe("5-hour is 50% used; work waits until it is below 50%");
+  expect(usageHold([pool(0, 61)], now)).toBe("Weekly is 61% used; work waits until it is at most 60%");
+  expect(usageHold([pool(0, 11, 7)], now)).toContain("at most 10%");
+  expect(usageHold([pool(0, 99, 0.1)], now)).toBe("");
+});
+
+test("unknown usage holds, and a window that has reset does not", () => {
+  expect(usageHold([], now)).toBe("omp reported no anthropic usage limits");
+  expect(usageHold([{ ...pool(0, 0), poolId: "openai-codex:1" }], now)).toContain("no anthropic");
+  expect(usageHold([pool(undefined, 0)], now)).toBe("5-hour: usage is unknown");
+  expect(usageHold([{ poolId: "anthropic", meters: [{ meterId: "balance" }] }], now)).toContain("no anthropic");
+  const reset = pool(100, 0, 3.5, { state: "exhausted" });
+  reset.meters[0].resetsAt = new Date(now - 1).toISOString();
+  expect(usageHold([reset], now)).toBe("");
+  expect(usageHold([pool(0, 0, 3.5, { state: "exhausted", label: "Claude" })], now)).toBe("Claude is used up");
 });
 
 test("a shared area and a closed gate hold only their own items", () => {
   const plan = run({}, {}, "no quota left");
-  expect(plan.woken).toEqual(["1.2 ready", "1.6 ready"]);
+  expect(plan.woken).toEqual(["1.2 ready"]);
   expect(plan.why["1.5"]).toBe("no quota left");
   expect(run({ "1.2": { state: "doing" } }, { "1.2": "working" }, "x", items.slice(0, 3)).why["1.3"]).toBe("1.2 is changing ui");
 });
@@ -39,7 +80,7 @@ test("nothing is started twice, and an item at work is left alone", () => {
 });
 
 test("an item blocked on the user holds only what depends on it", () => {
-  expect(run({ "1.2": asks }).woken).toEqual(["1.3 ready", "1.5 ready"]);
+  expect(run({ "1.2": asks }).woken).toEqual(["1.3 ready"]);
 });
 
 test("three open questions pause new items but not begun ones", () => {
