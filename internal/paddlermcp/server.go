@@ -286,9 +286,10 @@ func toolDeclarations() []any {
 		tool(ToolTriggersList, "List the triggers owned by your paddler (or, outside a paddler, the user's), with status, fire counts and pending matches.", map[string]any{}),
 		tool(ToolTimerSet, "Set a timer on your paddler: at the time, a timer_fired item with your note arrives in your paddler's inbox and wakes it (even in a later session). Fires between 1 minute and 1 year from now; at most 50 armed timers. Only available to sessions of a paddler.",
 			map[string]any{
-				"at":   str("When to fire, RFC 3339 (e.g. 2026-12-11T09:00:00-05:00). Give at or in."),
-				"in":   str("Delay from now, e.g. 90m, 36h or 2d. Give at or in."),
-				"note": str("What to do when it fires (at most 500 characters)."),
+				"at":      str("When to fire, RFC 3339 (e.g. 2026-12-11T09:00:00-05:00). Give at or in."),
+				"in":      str("Delay from now, e.g. 90m, 36h or 2d. Give at or in."),
+				"note":    str("What to do when it fires (at most 500 characters). A fresh session sees only this note, your charter and your memory, so make it stand on its own."),
+				"session": map[string]any{"type": "string", "enum": []string{"same", "fresh"}, "description": "For a per-thread paddler, which session the timer wakes. same: this one, with its context and message thread. fresh: a new one. Default: same when it fires within 1 hour, else fresh, because resuming an old context after its prompt cache expired is expensive. Pass same for a later follow-up that belongs in this conversation; pass fresh for recurring work. Under other session policies the policy decides."},
 			}, "note"),
 		tool(ToolTimerList, "List your paddler's armed timers and those that fired or were cancelled in the last 7 days. Only available to sessions of a paddler.", map[string]any{}),
 		tool(ToolTimerCancel, "Cancel one of your paddler's armed timers. Only available to sessions of a paddler.", map[string]any{"id": str("Timer id from timer_set or timer_list.")}, "id"),

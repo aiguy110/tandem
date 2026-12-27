@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS orchestration_timers (
         status     TEXT NOT NULL CHECK (status IN ('armed', 'fired', 'cancelled')),
         createdAt  INTEGER NOT NULL,
         finishedAt INTEGER,
-        thread     TEXT NOT NULL DEFAULT ''
+        thread     TEXT NOT NULL DEFAULT '',
+        setBy      TEXT NOT NULL DEFAULT ''
       );
 CREATE INDEX IF NOT EXISTS orchestration_timers_armed ON orchestration_timers(fireAt) WHERE status = 'armed';
 CREATE INDEX IF NOT EXISTS orchestration_timers_slug ON orchestration_timers(slug, status);
@@ -611,12 +612,15 @@ type OrchTimer struct {
 	Status     string
 	CreatedAt  int64
 	FinishedAt int64
-	// Thread is the conversation thread of the paddler session that set the
-	// timer ("" when none); its firing continues that thread.
+	// Thread is the conversation thread the timer's firing continues; ""
+	// gives it a lane of its own.
 	Thread string
+	// SetBy is the session that set a timer which fires in a fresh session
+	// ("" for any other timer).
+	SetBy string
 }
 
-const orchTimerColumns = `id, slug, note, fireAt, status, createdAt, COALESCE(finishedAt, 0), thread`
+const orchTimerColumns = `id, slug, note, fireAt, status, createdAt, COALESCE(finishedAt, 0), thread, setBy`
 
 func scanOrchTimers(rows *sql.Rows, err error) ([]OrchTimer, error) {
 	if err != nil {
@@ -626,7 +630,7 @@ func scanOrchTimers(rows *sql.Rows, err error) ([]OrchTimer, error) {
 	var out []OrchTimer
 	for rows.Next() {
 		var t OrchTimer
-		if err := rows.Scan(&t.ID, &t.Slug, &t.Note, &t.FireAt, &t.Status, &t.CreatedAt, &t.FinishedAt, &t.Thread); err != nil {
+		if err := rows.Scan(&t.ID, &t.Slug, &t.Note, &t.FireAt, &t.Status, &t.CreatedAt, &t.FinishedAt, &t.Thread, &t.SetBy); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -652,8 +656,8 @@ func (s *Store) AddOrchestrationTimer(t OrchTimer, maxArmed int) error {
 	if t.CreatedAt == 0 {
 		t.CreatedAt = s.now().UnixMilli()
 	}
-	if _, err := tx.Exec(`INSERT INTO orchestration_timers (id, slug, note, fireAt, status, createdAt, thread) VALUES (?, ?, ?, ?, 'armed', ?, ?)`,
-		t.ID, t.Slug, t.Note, t.FireAt, t.CreatedAt, t.Thread); err != nil {
+	if _, err := tx.Exec(`INSERT INTO orchestration_timers (id, slug, note, fireAt, status, createdAt, thread, setBy) VALUES (?, ?, ?, ?, 'armed', ?, ?, ?)`,
+		t.ID, t.Slug, t.Note, t.FireAt, t.CreatedAt, t.Thread, t.SetBy); err != nil {
 		return err
 	}
 	return tx.Commit()

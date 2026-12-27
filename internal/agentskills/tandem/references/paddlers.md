@@ -78,8 +78,9 @@ report).
 - `per-wake`: a fresh primary per wake (a wake arriving while it is busy goes to
   the current primary).
 - `per-thread`: one session per message thread, up to 3 running at once. A reply
-  returns to the session that sent the original; a timer or intent set inside a
-  thread wakes that thread's session. Thread sessions close after 24 h idle and
+  returns to the session that sent the original; an intent set inside a thread
+  wakes that thread's session, and so does a timer due within an hour (later
+  timers start a fresh session by default). Thread sessions close after 24 h idle and
   resume (or restart seeded with their history) when the thread continues.
 
 Before rotating, the old primary gets one turn to save notes with the memory
@@ -152,8 +153,12 @@ the user. Matches inside the debounce window (30 s) coalesce into one wake.
   them. A memory write that would exceed 12 KiB is rejected with the current
   contents. Make room by moving still-useful detail into a note and leaving a
   one-line pointer; remove only what no longer matters.
-- **Timers.** `timer_set {at | in, note}` for a one-off reminder (1 minute to
-  1 year, at most 50). `timer_list` also shows the declared schedules.
+- **Timers.** `timer_set {at | in, note, session?}` for a one-off reminder (1 minute to
+  1 year, at most 50). `timer_list` also shows the declared schedules. For a
+  per-thread paddler, `session` is `same` (this session, with its context and
+  message thread) or `fresh`; the default is `same` within an hour, else `fresh`.
+  Pass `same` when a later follow-up belongs in this conversation. Write the note
+  for a fresh session so that it stands on its own.
 - **Standing intents.** `intent_create {description, match, action, cooldown?,
   maxFires?, expiresIn?}`. `inject` adds a short note to your next prompt;
   `wake` starts a turn.

@@ -22,8 +22,13 @@ const (
 )
 
 const (
-	maxArmedTimers     = 50
-	maxLiveIntents     = 50
+	maxArmedTimers = 50
+	maxLiveIntents = 50
+	// sameSessionDelay is the longest delay after which a per-thread
+	// paddler's timer wakes the session that set it by default. Later than
+	// that the model provider's prompt cache has expired, so resuming the
+	// old context costs more than starting a fresh session.
+	sameSessionDelay   = time.Hour
 	minTimerDelay      = time.Minute
 	maxTimerDelay      = 365 * 24 * time.Hour
 	maxTimerNote       = 500
@@ -63,9 +68,10 @@ type toolRequest struct {
 	// Replaces names the caller's trigger the proposal updates in place.
 	Replaces string `json:"replaces"`
 	// timer_set
-	At   string `json:"at"`
-	In   string `json:"in"`
-	Note string `json:"note"`
+	At      string `json:"at"`
+	In      string `json:"in"`
+	Note    string `json:"note"`
+	Session string `json:"session"`
 	// intent_create
 	Description string `json:"description"`
 	Cooldown    string `json:"cooldown"`
@@ -188,8 +194,8 @@ func (s *Service) callerOwner(sessionID string) string {
 }
 
 // callerThread is the conversation thread a per-thread paddler session was
-// started for ("" for any other session): what its timers and intents
-// continue when they fire.
+// started for ("" for any other session): what its intents, and the timers
+// that wake the same session, continue when they fire.
 func (s *Service) callerThread(sessionID string) string {
 	t, err := s.opts.Store.PaddlerThreadOfSession(sessionID)
 	if err != nil {
@@ -286,24 +292,77 @@ func (s *Service) setTimer(req toolRequest, owner string) (any, error) {
 	default:
 		return nil, errors.New("timer_set needs at or in")
 	}
-	if delay := fireAt.Sub(now); delay < minTimerDelay || delay > maxTimerDelay {
+	delay := fireAt.Sub(now)
+	if delay < minTimerDelay || delay > maxTimerDelay {
 		return nil, errors.New("a timer fires between 1 minute and 1 year from now")
+	}
+	switch req.Session {
+	case "", timerSame, timerFresh:
+	default:
+		return nil, errors.New(`session must be "same" or "fresh"`)
 	}
 	note := strings.TrimSpace(req.Note)
 	if note == "" || utf8.RuneCountInString(note) > maxTimerNote {
 		return nil, fmt.Errorf("a timer needs a note of at most %d characters", maxTimerNote)
 	}
-	t := store.OrchTimer{ID: newID("tmr"), Slug: owner, Note: note, FireAt: fireAt.UnixMilli(), CreatedAt: now.UnixMilli(), Status: "armed", Thread: s.callerThread(req.SessionID)}
+	t := store.OrchTimer{ID: newID("tmr"), Slug: owner, Note: note, FireAt: fireAt.UnixMilli(), CreatedAt: now.UnixMilli(), Status: "armed"}
+	wakes, err := s.routeTimer(&t, req.SessionID, req.Session, delay)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.opts.Store.AddOrchestrationTimer(t, maxArmedTimers); err != nil {
 		if errors.Is(err, store.ErrOrchestrationLimit) {
 			return nil, fmt.Errorf("a paddler has at most %d armed timers; cancel one first", maxArmedTimers)
 		}
 		return nil, err
 	}
-	slog.Info("timer set", "timer_id", t.ID, "paddler", owner, "session_id", req.SessionID, "thread", t.Thread, "fire_at", fireAt.UTC().Format(time.RFC3339))
+	slog.Info("timer set", "timer_id", t.ID, "paddler", owner, "session_id", req.SessionID, "thread", t.Thread, "requested_session", req.Session, "wakes", wakes, "fire_at", fireAt.UTC().Format(time.RFC3339))
 	s.changed()
 	s.wake()
-	return timerView(t), nil
+	view := timerView(t)
+	view.Session = wakes
+	return view, nil
+}
+
+// The sessions a per-thread paddler's timer can wake.
+const (
+	timerSame  = "same"
+	timerFresh = "fresh"
+)
+
+// routeTimer picks the session t wakes and returns the choice, "" when the
+// paddler's session policy decides instead of the timer. want is timer_set's
+// session argument.
+func (s *Service) routeTimer(t *store.OrchTimer, sessionID, want string, delay time.Duration) (string, error) {
+	row, err := s.opts.Store.Paddler(t.Slug)
+	if err != nil {
+		return "", err
+	}
+	if row == nil || row.Lanes <= 1 {
+		if want != timerFresh {
+			t.Thread = s.callerThread(sessionID)
+		}
+		return "", nil
+	}
+	if want == "" {
+		want = timerSame
+		if delay > sameSessionDelay {
+			want = timerFresh
+		}
+	}
+	if want == timerFresh {
+		t.SetBy = sessionID
+		return want, nil
+	}
+	if t.Thread = s.callerThread(sessionID); t.Thread == "" {
+		// The primary holds no thread until it sends a message; give it one
+		// so that the timer comes back to it.
+		t.Thread = "timer:" + t.ID
+		if _, err := s.opts.Store.AddPaddlerThread(t.Slug, t.Thread, sessionID); err != nil {
+			return "", err
+		}
+	}
+	return want, nil
 }
 
 func (s *Service) createIntent(req toolRequest, owner string) (any, error) {

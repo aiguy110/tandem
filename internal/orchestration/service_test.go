@@ -418,6 +418,68 @@ func TestToolsEnforceOwnership(t *testing.T) {
 	}
 }
 
+func TestTimerSessionChoice(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	h.session("primary", "visa")
+	h.session("worker", "visa")
+	if err := h.db.SetPaddlerThread("visa", "thr-1", "worker"); err != nil {
+		t.Fatal(err)
+	}
+	set := func(session, in, want string) (TimerView, store.OrchTimer) {
+		t.Helper()
+		view, err := h.svc.tool("timer_set", toolRequest{SessionID: session, In: in, Note: "n", Session: want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := h.db.OrchestrationTimers("visa", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.ID == view.(TimerView).ID {
+				return view.(TimerView), row
+			}
+		}
+		t.Fatal("timer not stored")
+		return TimerView{}, store.OrchTimer{}
+	}
+	// One session at a time: the policy decides, and a session spawned with
+	// its own thread keeps its timers however late they fire.
+	if view, row := set("worker", "2d", ""); view.Session != "" || row.Thread != "thr-1" || row.SetBy != "" {
+		t.Fatalf("persistent paddler: view=%+v row=%+v", view, row)
+	}
+	if err := h.db.SetPaddlerLanes("visa", 3); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ in, want, session, thread string }{
+		{"60m", "", "same", "thr-1"},
+		{"61m", "", "fresh", ""},
+		{"2d", "same", "same", "thr-1"},
+		{"5m", "fresh", "fresh", ""},
+	} {
+		view, row := set("worker", c.in, c.want)
+		if view.Session != c.session || row.Thread != c.thread || (row.SetBy == "worker") != (c.session == "fresh") {
+			t.Errorf("in %s session %q: view=%+v row=%+v", c.in, c.want, view, row)
+		}
+	}
+	// A primary without a thread gets one, so "same" comes back to it.
+	_, row := set("primary", "5m", "")
+	if held, err := h.db.PaddlerThread("visa", row.Thread); err != nil || held == nil || held.Session != "primary" {
+		t.Fatalf("primary's timer thread %q = %+v err=%v", row.Thread, held, err)
+	}
+	if _, err := h.svc.tool("timer_set", toolRequest{SessionID: "worker", In: "5m", Note: "n", Session: "new"}); err == nil {
+		t.Fatal("timer_set accepted an unknown session choice")
+	}
+	_, row = set("worker", "2d", "")
+	h.svc.fireTimer(row, h.clock.Now())
+	claim := h.claim(KindTimerFired)
+	text, _, err := inboxPrompt(claim.Item)
+	if err != nil || claim.Item.Lane == "thr-1" || !strings.Contains(text, "Session worker set this timer") {
+		t.Fatalf("lane=%q prompt=%q err=%v", claim.Item.Lane, text, err)
+	}
+}
+
 func TestResolveTriggerApprovesEditedSpec(t *testing.T) {
 	h := newHarness(t)
 	h.paddler("visa", "active")

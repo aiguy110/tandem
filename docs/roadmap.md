@@ -75,6 +75,7 @@ about 80% of the rest. It is weak at telling *waiting* from *finished*.
 On each daily wake:
 
 1. Set the next day's timer before anything else, so a failed turn doesn't end the chain.
+   Pass `session: "fresh"`: this file and the timer's note hold all the state a wake needs.
    Check `timer_list` first: there should be only one roadmap timer.
 2. Read this file on current `master`. Continue the `doing` item if there is one; otherwise
    take the first `ready` item and mark it `doing`.

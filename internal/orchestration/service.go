@@ -555,6 +555,9 @@ func (s *Service) promptSession(log *slog.Logger, fire *store.OrchTriggerFire, a
 
 func (s *Service) fireTimer(t store.OrchTimer, now time.Time) {
 	ev := Event{Kind: KindTimerFired, ID: t.ID, At: now, Fields: map[string]string{"paddler": t.Slug, "timerId": t.ID}, Text: t.Note, Scope: Scope{Paddler: t.Slug}}
+	if t.SetBy != "" {
+		ev.Detail = "Session " + t.SetBy + " set this timer at " + formatTime(t.CreatedAt) + ". You are a fresh session without its context."
+	}
 	result, err := s.publish(ev, []string{t.Slug}, t.ID, "")
 	if err != nil {
 		slog.Error("timer fire failed", "timer_id", t.ID, "paddler", t.Slug, "error", err)

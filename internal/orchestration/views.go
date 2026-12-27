@@ -41,6 +41,9 @@ type TimerView struct {
 	FireAt    string `json:"fireAt"`
 	Status    string `json:"status"`
 	CreatedAt string `json:"createdAt"`
+	// Session is "same" or "fresh" in timer_set's result for a per-thread
+	// paddler: which session the timer wakes.
+	Session string `json:"session,omitempty"`
 }
 
 type IntentView struct {

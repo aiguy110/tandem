@@ -824,6 +824,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{"ALTER TABLE orchestration_triggers ADD COLUMN replaces TEXT NOT NULL DEFAULT ''", "orchestration_triggers.replaces"},
 		{"ALTER TABLE orchestration_paddler_inbox ADD COLUMN lane TEXT NOT NULL DEFAULT ''", "orchestration_paddler_inbox.lane"},
 		{"ALTER TABLE orchestration_timers ADD COLUMN thread TEXT NOT NULL DEFAULT ''", "orchestration_timers.thread"},
+		{"ALTER TABLE orchestration_timers ADD COLUMN setBy TEXT NOT NULL DEFAULT ''", "orchestration_timers.setBy"},
 		{"ALTER TABLE orchestration_intents ADD COLUMN thread TEXT NOT NULL DEFAULT ''", "orchestration_intents.thread"},
 		{"ALTER TABLE paddlers ADD COLUMN lanes INTEGER NOT NULL DEFAULT 1", "paddlers.lanes"},
 		{"ALTER TABLE paddlers ADD COLUMN dashboard_artifact_id TEXT NOT NULL DEFAULT ''", "paddlers.dashboard_artifact_id"},

@@ -253,6 +253,9 @@ func inboxPrompt(item store.PaddlerInboxItem) (string, []string, error) {
 				fmt.Fprintf(&b, "[Tandem timer_fired — your paddler.md wake schedule %s is due.]\nNote: %s\n", quote(name), ev.Text)
 			} else {
 				fmt.Fprintf(&b, "[Tandem timer_fired — a timer you set is due.]\nNote: %s\n", ev.Text)
+				if ev.Detail != "" {
+					b.WriteString(ev.Detail + "\n")
+				}
 			}
 		} else {
 			fmt.Fprintf(&b, "[Tandem script_reported — %s]\n", ev.summary(item.Slug))

@@ -166,11 +166,13 @@ timer, trigger, intent, or script report) arriving for the paddler:
 - `persistent` (the default): never rotate automatically. Only the Paddlers panel's
   **New session** action rotates it.
 - `per-thread`: one session per conversation thread. Every inbox item carries a lane:
-  a message's thread, the thread a timer or intent was created on, or its own event
+  a message's thread, the thread an intent or a `same`-session timer was created on, or its own event
   for a schedule, trigger, or script report. Each lane runs in its own session, up to
   3 lanes of one paddler at a time; further items wait. A message reply goes back to
-  the session that sent the original, and a timer or intent set inside a thread wakes
-  that thread's session. Items without a thread start a fresh session. The primary
+  the session that sent the original, and an intent set inside a thread wakes that
+  thread's session. A timer does so too when it fires within an hour, and starts a fresh
+  session after that, unless `timer_set` says otherwise (see [Timers](#timers)). Items
+  without a thread start a fresh session. The primary
   remains the session the Paddlers panel opens and that `inject` intent notes reach;
   those notes are paddler-wide, not per-thread.
 
@@ -635,7 +637,7 @@ the browser, the same way as *Open adapters*.
 
 ### Timers
 
-Paddlers set timers on themselves with `timer_set {at | in, note}`, and manage them
+Paddlers set timers on themselves with `timer_set {at | in, note, session?}`, and manage them
 with `timer_list` and `timer_cancel`. These tools are available only to the paddler's
 sessions.
 
@@ -643,6 +645,11 @@ sessions.
   1 year from now.
 - **Firing.** A timer publishes `timer_fired` and always puts a `timer_fired` item in its
   owner's inbox. Fires due while the daemon was down happen at startup.
+- **Session.** For a `per-thread` paddler, `session: "same"` wakes the session that set
+  the timer and `"fresh"` starts a new one, which is told who set it. The default is
+  `same` up to one hour ahead and `fresh` beyond that: by then the prompt cache has
+  expired, and re-reading a long context costs several times a fresh start. Under the
+  other policies the session policy decides.
 
 ### Standing intents
 

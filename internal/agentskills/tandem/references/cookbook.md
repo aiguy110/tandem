@@ -469,7 +469,7 @@ work):
 ## Roadmap
 
 On each roadmap wake:
-1. Set tomorrow's timer first. Keep exactly one: check timer_list.
+1. Set tomorrow's timer first, with session: fresh. Keep exactly one: check timer_list.
 2. Read the roadmap from the main branch. Continue the `doing` item, else take
    the first `ready` one and mark it `doing`.
 3. Finish one item: build, verify, land, update its status.
@@ -481,7 +481,7 @@ On each roadmap wake:
 **Flow.**
 
 1. Write the roadmap, get the user's agreement on items and order, and land it.
-2. Start: `timer_set {at: "2026-12-26T09:00:00-05:00", note: "Daily roadmap wake. FIRST set the same timer for tomorrow, 09:00, with this note. Then follow docs/roadmap.md. When every item is done, cancel the timer."}`.
+2. Start: `timer_set {at: "2026-12-26T09:00:00-05:00", session: "fresh", note: "Daily roadmap wake. FIRST set the same timer for tomorrow, 09:00, with this note. Then follow docs/roadmap.md. When every item is done, cancel the timer."}`.
    Timers fire once, so the note must carry the instruction to set the next one.
 3. On each wake, call `timer_list`. If no roadmap timer is armed, set the next
    one before starting work.
