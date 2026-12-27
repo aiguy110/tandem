@@ -812,6 +812,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{"ALTER TABLE telegram_cards ADD COLUMN title TEXT NOT NULL DEFAULT ''", "telegram_cards.title"},
 		{"ALTER TABLE telegram_cards ADD COLUMN body TEXT NOT NULL DEFAULT ''", "telegram_cards.body"},
 		{telegramGroupSchema, "telegram groups table"},
+		{telegramMenuSchema, "telegram dashboard buttons table"},
 		{dashboardAccessSchema, "dashboard access tables"},
 		{paddlerSchema, "paddler tables"},
 		{paddlerFileGrantSchema, "paddler file grants table"},

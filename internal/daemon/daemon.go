@@ -813,8 +813,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return err
 	}
 	agents.OnSessionClosed(attentionService.SessionClosed)
+	dashboardURL := cfg.DashboardURL
+	if dashboardURL != "" && cfg.DashboardPort == 0 {
+		slog.Warn("dashboardUrl is set without dashboardPort; Telegram gets no dashboard buttons")
+		dashboardURL = ""
+	}
 	telegramManager := telegram.New(telegram.Options{
-		Store: db, Messaging: messagingService, PaddlerOfSession: paddlerService.PaddlerOfSession,
+		DashboardURL: dashboardURL,
+		Store:        db, Messaging: messagingService, PaddlerOfSession: paddlerService.PaddlerOfSession,
 		Card: attentionFeed.Get, OpenCards: func() []attention.Item { return attentionFeed.List("open", 0, nil) },
 		Submit: attentionService.SubmitCurrent, Replied: attentionService.Replied, Raise: attentionSources.raise, SaveUpload: agents.Save, Token: token,
 	})
@@ -1160,6 +1166,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			case <-dashboardChanged:
 				handler.BroadcastDashboardChanged()
 				dashboards.Changed()
+				telegramManager.DashboardChanged()
 			}
 		}
 	}()

@@ -47,6 +47,7 @@ For Go changes, run the relevant package tests or `go test ./...`.
 | `TANDEM_HOME` | `~/.tandem` | Root for `tandem.db`, `token`, `worktrees/` |
 | `TANDEM_PORT` / `TANDEM_BIND` | `7717` / `127.0.0.1` | HTTP + WS listen address |
 |`TANDEM_DASHBOARD_PORT`|—|Loopback port serving only paddler dashboards, for Telegram (see `docs/channels.md`)|
+|`TANDEM_DASHBOARD_URL`|—|HTTPS address of that port as phones reach it; adds Dashboard buttons to Telegram chats|
 |`TANDEM_UI_DIR`|—| Static UI dist to serve (else a placeholder page) |
 | `TANDEM_PARENT_PROXY` | — | SOCKS5 URL for a child's outbound dials to its `--parent` (e.g. `socks5://127.0.0.1:1080`) |
 | `TANDEM_JOIN_TOKEN` | — | Lets a parent presenting this token adopt this host (see `docs/federation.md`) |

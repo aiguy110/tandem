@@ -31,6 +31,11 @@ type botCall struct {
 	Rich     struct {
 		HTML string `json:"html"`
 	} `json:"rich_message"`
+	Menu struct {
+		WebApp struct {
+			URL string `json:"url"`
+		} `json:"web_app"`
+	} `json:"menu_button"`
 	FileID    string `json:"file_id"`
 	messageID int64
 }
@@ -41,6 +46,8 @@ type fakeBotAPI struct {
 	topics bool
 	// refuseChat makes calls about that chat fail as if the bot was removed.
 	refuseChat int64
+	// refused is called for each call refused that way.
+	refused func()
 	// refuseRich makes Telegram reject formatted messages.
 	refuseRich bool
 	// updates are the answers to successive getUpdates calls.
@@ -57,6 +64,9 @@ func (f *fakeBotAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if f.refuseChat != 0 && call.ChatID == f.refuseChat {
+		if f.refused != nil {
+			f.refused()
+		}
 		return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked"}`))}, nil
 	}
 	var result any = true
@@ -81,7 +91,7 @@ func (f *fakeBotAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "createForumTopic":
 		f.topic++
 		result = ForumTopic{MessageThreadID: f.topic}
-	case "answerCallbackQuery", "editMessageText", "editMessageReplyMarkup":
+	case "answerCallbackQuery", "editMessageText", "editMessageReplyMarkup", "setChatMenuButton":
 	default:
 		return nil, fmt.Errorf("unexpected Bot API method %s", call.method)
 	}

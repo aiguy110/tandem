@@ -115,11 +115,34 @@ func (m *Manager) Connect(ctx context.Context, slug, token string) error {
 	if err := c.checkWebhook(ctx); err != nil {
 		return err
 	}
+	m.menuMu.Lock()
+	defer m.menuMu.Unlock()
+	for _, b := range bots {
+		if b.Paddler == slug && b.BotID != u.ID {
+			m.removeMenuButtons(ctx, b)
+		}
+	}
 	if err := m.opts.Store.PutTelegramBot(store.TelegramBot{Paddler: slug, Token: token, BotID: u.ID, Username: u.Username, Topics: u.HasTopicsEnabled}); err != nil {
 		return err
 	}
 	m.Kick()
 	slog.Info("telegram bot connected", "paddler", slug, "bot", u.Username, "bot_id", u.ID, "topics", u.HasTopicsEnabled)
+	return nil
+}
+
+func (m *Manager) disconnect(ctx context.Context, slug string) error {
+	m.menuMu.Lock()
+	defer m.menuMu.Unlock()
+	b, err := m.opts.Store.TelegramBot(slug)
+	if err != nil || b == nil {
+		return err
+	}
+	m.removeMenuButtons(ctx, *b)
+	if _, err := m.opts.Store.DeleteTelegramBot(slug); err != nil {
+		return err
+	}
+	m.Kick()
+	slog.Info("telegram bot disconnected", "paddler", slug)
 	return nil
 }
 
@@ -217,13 +240,8 @@ func (m *Manager) Admin(ctx context.Context, req AdminRequest) (AdminResult, err
 			return out, err
 		}
 	case "disconnect":
-		removed, err := m.opts.Store.DeleteTelegramBot(req.Slug)
-		if err != nil {
+		if err := m.disconnect(ctx, req.Slug); err != nil {
 			return out, err
-		}
-		if removed {
-			m.Kick()
-			slog.Info("telegram bot disconnected", "paddler", req.Slug)
 		}
 	case "invite":
 		invite, err := m.Invite(req.Slug, req.Person)

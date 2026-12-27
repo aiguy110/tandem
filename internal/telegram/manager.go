@@ -45,6 +45,9 @@ type Options struct {
 	Raise func(attention.Item)
 	// SaveUpload saves a file for a session, returning its path.
 	SaveUpload func(sessionID, name string, data []byte) (string, error)
+	// DashboardURL is the HTTPS origin of the dashboard listener; "" shows no
+	// Dashboard buttons.
+	DashboardURL string
 	// Token is the daemon bearer token the admin route requires.
 	Token string
 	// APIBase overrides the Bot API URL (tests).
@@ -65,11 +68,17 @@ type Manager struct {
 	kick chan struct{}
 	// cardWake coalesces feed changes; reconciliation reads the durable state.
 	cardWake chan struct{}
+	// menuWake coalesces changes that may affect Dashboard buttons.
+	menuWake chan struct{}
 
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
 	// cardMu serializes changes to cards sent to Telegram.
 	cardMu sync.Mutex
+	// menuMu serializes Dashboard button changes; menuRetry is when a failed
+	// one may be tried again.
+	menuMu    sync.Mutex
+	menuRetry map[menuButton]time.Time
 	// groupMu serializes sends to groups; groupSent remembers recent ones.
 	groupMu   sync.Mutex
 	groupSent map[[sha256.Size]byte]groupSend
@@ -94,7 +103,7 @@ func New(opts Options) *Manager {
 	if opts.HTTP == nil {
 		opts.HTTP = &http.Client{Timeout: opts.PollTimeout + 25*time.Second}
 	}
-	return &Manager{opts: opts, kick: make(chan struct{}, 1), cardWake: make(chan struct{}, 1), running: map[string]context.CancelFunc{}, groupSent: map[[sha256.Size]byte]groupSend{}}
+	return &Manager{opts: opts, kick: make(chan struct{}, 1), cardWake: make(chan struct{}, 1), menuWake: make(chan struct{}, 1), running: map[string]context.CancelFunc{}, menuRetry: map[menuButton]time.Time{}, groupSent: map[[sha256.Size]byte]groupSend{}}
 }
 
 // Kick makes Run reconcile its bots and readers with the store now.
@@ -130,11 +139,24 @@ func (m *Manager) Run(ctx context.Context) {
 			}
 		}
 	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-m.menuWake:
+				m.syncMenus(ctx)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
 	lastPrune := time.Time{}
 	for {
 		m.reconcile(ctx, &wg)
+		m.DashboardChanged()
 		if time.Since(lastPrune) > 6*time.Hour {
 			lastPrune = time.Now()
 			if err := m.opts.Store.PruneTelegram(time.Now().Add(-30 * 24 * time.Hour).UnixMilli()); err != nil {

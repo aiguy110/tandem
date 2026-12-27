@@ -364,6 +364,16 @@ func (c *Client) AnswerCallbackQuery(ctx context.Context, id, text string) error
 	return c.call(ctx, "answerCallbackQuery", params, nil)
 }
 
+// SetDashboardButton puts a button that opens url as a Mini App in a private
+// chat, in place of the bot's menu button; url "" restores that one.
+func (c *Client) SetDashboardButton(ctx context.Context, chatID int64, url string) error {
+	button := map[string]any{"type": "default"}
+	if url != "" {
+		button = map[string]any{"type": "web_app", "text": "Dashboard", "web_app": map[string]string{"url": url}}
+	}
+	return c.call(ctx, "setChatMenuButton", map[string]any{"chat_id": chatID, "menu_button": button}, nil)
+}
+
 // splitText cuts text into parts of at most n runes, preferring line breaks.
 func splitText(text string, n int) []string {
 	var parts []string
