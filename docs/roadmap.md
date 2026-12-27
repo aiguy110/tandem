@@ -1,7 +1,7 @@
 # Roadmap
 
 Work the user has agreed to, in the order to do it. The Tandem Dev paddler works through
-this file on a daily timer (see [Working through it](#working-through-it)).
+this file on a six-hourly timer (see [Working through it](#working-through-it)).
 
 Work that is understood but not agreed belongs in [`backlog.md`](backlog.md). An item moves
 here only when the user says so.
@@ -52,13 +52,15 @@ Design, rules and offline result: [`turn-triage.md`](turn-triage.md).
 
 ## Working through it
 
-On each daily wake:
+Wakes are at 03:00, 09:00, 15:00 and 21:00 America/New_York. On each one:
 
-1. Set the next day's timer before anything else, so a failed turn doesn't end the chain.
+1. Set the timer for the next slot before anything else, so a failed turn doesn't end the chain.
    Pass `session: "fresh"`: this file and the timer's note hold all the state a wake needs.
    Check `timer_list` first: there should be only one roadmap timer.
 2. Read this file on current `master`. Continue the `doing` item if there is one; otherwise
-   take the first `ready` item and mark it `doing`.
+   take the first `ready` item and mark it `doing`. If an earlier wake's session is still
+   working on the `doing` item (`messages_directory` lists sessions), leave it to finish and
+   reply `NO_REPLY`.
 3. Finish one item per wake: build, verify, land, and update its status here. Follow
    `AGENTS.md` and the release policy.
 4. If an item needs the user, mark it `blocked`, ask once with `request_attention`, and move
