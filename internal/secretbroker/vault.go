@@ -1,6 +1,7 @@
 package secretbroker
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -25,6 +26,7 @@ type Vault interface {
 	Lookup(ctx context.Context, origin, itemID string) (vault.Login, error)
 	Value(ctx context.Context, origin, itemID, field string) (value []byte, fillOnly bool, err error)
 	Create(ctx context.Context, in vault.NewLogin) (itemID string, err error)
+	AddField(ctx context.Context, origin, itemID, name string, value []byte) error
 	SetupCommands() []string
 }
 
@@ -237,16 +239,8 @@ func (b *Broker) Fill(ctx context.Context, in VaultFillRequest) error {
 			value[i] = 0
 		}
 	}()
-	if fillOnly && len(value) >= minRedactBytes {
-		b.mu.Lock()
-		known := false
-		for _, v := range b.redact[in.SessionID] {
-			known = known || string(v) == string(value)
-		}
-		if !known {
-			b.redact[in.SessionID] = append(b.redact[in.SessionID], append([]byte(nil), value...))
-		}
-		b.mu.Unlock()
+	if fillOnly {
+		b.redactLater(in.SessionID, value)
 	}
 	if err := b.opts.Fill(ctx, in.SessionID, in.BrowserID, origin, in.Field == vault.FieldPassword, value); err != nil {
 		slog.Info("vault fill refused", "session", in.SessionID, "grant", in.GrantID, "field_kind", fieldKind(in.Field), "origin", origin, "error", err)
@@ -254,6 +248,21 @@ func (b *Broker) Fill(ctx context.Context, in VaultFillRequest) error {
 	}
 	slog.Info("vault value filled", "session", in.SessionID, "grant", in.GrantID, "field_kind", fieldKind(in.Field), "origin", origin)
 	return nil
+}
+
+// redactLater adds value to those hidden from the session's browser output.
+func (b *Broker) redactLater(sessionID string, value []byte) {
+	if len(value) < minRedactBytes {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, v := range b.redact[sessionID] {
+		if bytes.Equal(v, value) {
+			return
+		}
+	}
+	b.redact[sessionID] = append(b.redact[sessionID], bytes.Clone(value))
 }
 
 func fieldKind(field string) string {
@@ -474,6 +483,12 @@ func (b *Broker) serveVault(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"status": vault.StatusUnlocked, "requestId": id,
 			"login": vault.Login{Name: body.Name, Username: body.Username, Fields: []string{vault.FieldUsername, vault.FieldPassword}}})
+	case "/internal/vault/capture":
+		b.serveCapture(w, r)
+	case "/internal/vault/capture/run":
+		b.serveCaptureRun(w, r)
+	case "/internal/vault/file":
+		b.serveVaultFile(w, r)
 	case "/internal/vault/fill":
 		var body VaultFillRequest
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) != nil {

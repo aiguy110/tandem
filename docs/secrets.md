@@ -51,8 +51,11 @@ overridden by agent-authored headers.
 ## Bitwarden vault
 
 Agents can sign in to websites with logins from the user's Bitwarden vault, or
-sign up with a new one, without ever seeing the password. Tandem never edits or
-deletes a vault item. Tandem drives the official `bw` CLI (found on
+sign up with a new one, without ever seeing the password. The only edit Tandem
+makes to an existing item is adding a hidden field; it never changes or deletes
+existing values. The Bitwarden CLI replaces a whole item when saving, so Tandem
+syncs and re-reads it first, but a change made elsewhere at the same moment
+could be lost. Tandem drives the official `bw` CLI (found on
 `PATH`, else `~/.local/bin/bw`) against its own data directory,
 `$TANDEM_HOME/bitwarden`, so it never locks or unlocks the user's terminal `bw`
 session. Log that directory in once from a terminal on the Tandem host:
@@ -81,16 +84,28 @@ Tools:
   open. Passwords default to 24 characters with letters, digits, and
   `!@#$%^*-_`; `passwordLength` may be 8 to 128, and an empty
   `passwordSymbols` means letters and digits only.
+- `vault_capture(origin, itemId, field, selector, copy?, browserId?, reason)`
+  (tandem-control) asks to save a secret shown on a page into a Login as a new
+  hidden field. The CSS selector must match exactly one element on `origin`.
+  Tandem reads that element or, with `copy`, clicks it and takes the text the
+  page copies; the real clipboard is not touched. The agent learns only the
+  length. Values shorter than 8 bytes and masks such as `••••` are refused. An
+  approval covers retries of the same capture until it is saved, and a value
+  that could not be saved stays in daemon memory for the retry.
+- `vault_file_request(origin, itemId, field, path, reason)` (tandem-control)
+  works like `secret_file_request`, but the value comes from a Login field
+  instead of being pasted. 2FA codes are refused.
 - `secret_browser_fill(browserId, grantId, field)` (tandem-browser) types
   `username`, `password`, `totp`, or a text/hidden custom field into the input
   focused in the session's browser.
 
-When the vault is locked, `vault_list`, `vault_request`, and `vault_create` raise an unlock card
+When the vault is locked, `vault_list`, `vault_request`, `vault_create`, `vault_capture`, and `vault_file_request` raise an unlock card
 and block. The user types the master password into Tandem's UI; the daemon hands
 it to `bw unlock` and keeps only the resulting session key, in memory. The vault
 locks after 30 minutes without use (`TANDEM_VAULT_IDLE_LOCK`, a Go duration or
 `off`), when the daemon stops, and when `POST /internal/vault/lock` is called.
-Locking revokes every vault grant.
+Locking revokes every fill grant. Values already
+approved for a workspace file, and an unfinished capture, stay in daemon memory.
 
 The daemon performs the fill over its own CDP connection in an isolated world,
 so page scripts cannot fake the focused element. It refuses unless the focused
@@ -99,8 +114,8 @@ whose frame has exactly the granted origin, reached through same-origin frames
 only; fields inside cross-origin iframes are not filled. It also refuses while
 the human holds browser control. Passwords, TOTP codes, and hidden fields are
 fill-only: every Playwright tool result and linked snapshot file is passed
-through the daemon, which replaces each value filled into that session's
-browsers (plain, URL-, JSON-, and base64-encoded) with `[REDACTED SECRET]`,
+through the daemon, which replaces each value filled into or captured from that
+session's browsers (plain, URL-, JSON-, and base64-encoded) with `[REDACTED SECRET]`,
 also after the grant ends. Values shorter than 4 bytes are not redacted.
 Screenshots cannot be redacted, so a TOTP code or hidden field typed into a
 visible text box may appear in one; the approval card warns about this. Notes,

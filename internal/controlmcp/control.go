@@ -31,6 +31,8 @@ const (
 	VaultListTool         = "vault_list"
 	VaultRequestTool      = "vault_request"
 	VaultCreateTool       = "vault_create"
+	VaultCaptureTool      = "vault_capture"
+	VaultFileTool         = "vault_file_request"
 )
 
 type Config struct {
@@ -127,7 +129,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 		tools := []any{attentionDeclaration(), attentionListDeclaration(), secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
 		if s.cfg.BrowserEnabled {
 			tools = append([]any{toolDeclaration()}, tools...)
-			tools = append(tools, vaultListDeclaration(), vaultRequestDeclaration(), vaultCreateDeclaration())
+			tools = append(tools, vaultListDeclaration(), vaultRequestDeclaration(), vaultCreateDeclaration(), vaultCaptureDeclaration(), vaultFileDeclaration())
 		}
 		s.result(req.ID, map[string]any{"tools": tools})
 	case "tools/call":
@@ -329,6 +331,34 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				return
 			}
 			s.result(req.ID, toolText(text))
+		case VaultCaptureTool, VaultFileTool:
+			var args struct {
+				Origin    string `json:"origin"`
+				ItemID    string `json:"itemId"`
+				Field     string `json:"field"`
+				Reason    string `json:"reason"`
+				Selector  string `json:"selector"`
+				Copy      bool   `json:"copy"`
+				BrowserID string `json:"browserId"`
+				Path      string `json:"path"`
+			}
+			if json.Unmarshal(p.Arguments, &args) != nil || args.Origin == "" || args.ItemID == "" || args.Field == "" || args.Reason == "" ||
+				(p.Name == VaultCaptureTool && args.Selector == "") || (p.Name == VaultFileTool && args.Path == "") {
+				s.rpcError(req.ID, -32602, "vault_capture needs origin, itemId, field, selector, and reason; vault_file_request needs origin, itemId, field, path, and reason")
+				return
+			}
+			body := map[string]any{"origin": args.Origin, "itemId": args.ItemID, "field": args.Field, "reason": args.Reason}
+			if p.Name == VaultCaptureTool {
+				body["selector"], body["copy"], body["browserId"] = args.Selector, args.Copy, args.BrowserID
+			} else {
+				body["path"] = args.Path
+			}
+			text, err := s.vault(ctx, p.Name, body)
+			if err != nil {
+				s.rpcError(req.ID, -32603, err.Error())
+				return
+			}
+			s.result(req.ID, toolText(text))
 		default:
 			s.rpcError(req.ID, -32602, "unknown tool: "+p.Name)
 		}
@@ -513,54 +543,73 @@ func (s *server) requestFileSecret(ctx context.Context, args secretFileRequestAr
 	return s.waitForSecret(ctx, registered.RequestID)
 }
 
-// vault runs vault_list, vault_request, or vault_create. A locked vault raises an unlock
-// card; the call waits for the human, then retries once unlocked.
-func (s *server) vault(ctx context.Context, tool string, body map[string]any) (string, error) {
+type vaultReply struct {
+	UnlockRequestID string          `json:"unlockRequestId"`
+	Origin          string          `json:"origin"`
+	Logins          json.RawMessage `json:"logins"`
+	RequestID       string          `json:"requestId"`
+	GrantID         string          `json:"grantId"`
+	Bytes           int             `json:"bytes"`
+	Login           struct {
+		Name   string   `json:"name"`
+		Fields []string `json:"fields"`
+	} `json:"login"`
+}
+
+// vaultCall posts to a vault endpoint. A locked vault raises an unlock card;
+// the call waits for the human, then retries once unlocked.
+func (s *server) vaultCall(ctx context.Context, path string, body map[string]any) (vaultReply, error) {
 	body["sessionId"] = s.cfg.SessionID
-	path := "/internal/vault/list"
-	switch tool {
-	case VaultRequestTool:
-		path = "/internal/vault/request"
-	case VaultCreateTool:
-		path = "/internal/vault/create"
-	}
 	for attempt := 0; ; attempt++ {
-		var result struct {
-			Status          string          `json:"status"`
-			UnlockRequestID string          `json:"unlockRequestId"`
-			Origin          string          `json:"origin"`
-			Logins          json.RawMessage `json:"logins"`
-			RequestID       string          `json:"requestId"`
-			Login           struct {
-				Name   string   `json:"name"`
-				Fields []string `json:"fields"`
-			} `json:"login"`
+		var reply vaultReply
+		if err := s.daemonJSON(ctx, http.MethodPost, path, "", body, &reply); err != nil {
+			return vaultReply{}, err
 		}
-		if err := s.daemonJSON(ctx, http.MethodPost, path, "", body, &result); err != nil {
+		if reply.UnlockRequestID == "" {
+			return reply, nil
+		}
+		if attempt > 0 {
+			return vaultReply{}, errors.New("Bitwarden is still locked")
+		}
+		if _, err := s.waitForSecret(ctx, reply.UnlockRequestID); err != nil {
+			return vaultReply{}, fmt.Errorf("Bitwarden unlock: %w", err)
+		}
+	}
+}
+
+// vault runs one of the vault tools.
+func (s *server) vault(ctx context.Context, tool string, body map[string]any) (string, error) {
+	path := map[string]string{
+		VaultListTool: "/internal/vault/list", VaultRequestTool: "/internal/vault/request", VaultCreateTool: "/internal/vault/create",
+		VaultCaptureTool: "/internal/vault/capture", VaultFileTool: "/internal/vault/file",
+	}[tool]
+	reply, err := s.vaultCall(ctx, path, body)
+	if err != nil {
+		return "", err
+	}
+	if tool == VaultListTool {
+		return "Bitwarden logins matching " + reply.Origin + " (metadata only): " + string(reply.Logins) + "\nUse vault_request with an itemId to ask the human for one.", nil
+	}
+	grantID := reply.GrantID
+	if grantID == "" {
+		if grantID, err = s.waitForSecret(ctx, reply.RequestID); err != nil {
 			return "", err
 		}
-		if result.UnlockRequestID != "" {
-			if attempt > 0 {
-				return "", errors.New("Bitwarden is still locked")
-			}
-			if _, err := s.waitForSecret(ctx, result.UnlockRequestID); err != nil {
-				return "", fmt.Errorf("Bitwarden unlock: %w", err)
-			}
-			continue
-		}
-		if tool == VaultListTool {
-			return "Bitwarden logins matching " + result.Origin + " (metadata only): " + string(result.Logins) + "\nUse vault_request with an itemId to ask the human for one.", nil
-		}
-		grantID, err := s.waitForSecret(ctx, result.RequestID)
+	}
+	approved := "approved. "
+	switch tool {
+	case VaultCaptureTool:
+		saved, err := s.vaultCall(ctx, "/internal/vault/capture/run", map[string]any{"grantId": grantID})
 		if err != nil {
 			return "", err
 		}
-		approved := "approved. "
-		if tool == VaultCreateTool {
-			approved = "approved and saved in Bitwarden with a generated password. For a confirm-password input, click it and fill password again. "
-		}
-		return "Login \"" + result.Login.Name + "\" " + approved + "Fill it with tandem-browser secret_browser_fill {grantId: \"" + grantID + "\", field} after clicking the target input. Fillable fields: " + strings.Join(result.Login.Fields, ", ") + ". Values are never shown to you.", nil
+		return fmt.Sprintf("Saved a %d-byte value from the page as hidden field %q of login %q. You were not shown it, and later browser text output shows it as [REDACTED SECRET]; do not take screenshots while it is visible.", saved.Bytes, body["field"], reply.Login.Name), nil
+	case VaultFileTool:
+		return fmt.Sprintf("Approved for %v. Put the marker {{TANDEM_SECRET:%s}} where the value belongs and write the file with secret_file_write. The value was not disclosed.", body["path"], grantID), nil
+	case VaultCreateTool:
+		approved = "approved and saved in Bitwarden with a generated password. For a confirm-password input, click it and fill password again. "
 	}
+	return "Login \"" + reply.Login.Name + "\" " + approved + "Fill it with tandem-browser secret_browser_fill {grantId: \"" + grantID + "\", field} after clicking the target input. Fillable fields: " + strings.Join(reply.Login.Fields, ", ") + ". Values are never shown to you.", nil
 }
 
 func vaultListDeclaration() map[string]any {
@@ -586,6 +635,28 @@ func vaultCreateDeclaration() map[string]any {
 		"passwordLength":  map[string]any{"type": "integer", "minimum": 8, "maximum": 128, "description": "Password length (default 24)."},
 		"passwordSymbols": map[string]string{"type": "string", "description": "Symbols the site allows, for example \"!@#-\"; empty for letters and digits only. Default !@#$%^*-_"},
 	}, "required": []string{"origin", "name", "username", "reason"}}}
+}
+
+func vaultCaptureDeclaration() map[string]any {
+	return map[string]any{"name": VaultCaptureTool, "description": "Ask the human to let Tandem save a secret shown on a page (an API key, a client secret) into one of their Bitwarden logins, without you seeing it. After approval Tandem reads the element, or with copy=true clicks it and takes what the page copies, and adds it to the login as a new hidden field; you get only its length. Do this before revealing the value: leave it masked, prefer the page's Copy button, and never print or screenshot it. If saving fails, call again with the same arguments; no new approval is needed.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+		"origin":    map[string]string{"type": "string", "description": "Origin of the page showing the secret; the login must match it."},
+		"itemId":    map[string]string{"type": "string", "description": "itemId from vault_list."},
+		"field":     map[string]string{"type": "string", "description": "Name for the new field, for example \"Production Cert ID\". Must not exist on the login yet."},
+		"selector":  map[string]string{"type": "string", "description": "CSS selector matching exactly one element: the one holding the value, or with copy=true the Copy button. Not a snapshot ref."},
+		"copy":      map[string]string{"type": "boolean", "description": "Click the element and take what the page copies, instead of reading the element (default false)."},
+		"browserId": map[string]string{"type": "string", "description": "Browser instance showing the page (default \"default\")."},
+		"reason":    map[string]string{"type": "string", "description": "Why you need this; shown to the human as untrusted agent text."},
+	}, "required": []string{"origin", "itemId", "field", "selector", "reason"}}}
+}
+
+func vaultFileDeclaration() map[string]any {
+	return map[string]any{"name": VaultFileTool, "description": "Ask the human to let you put one field of a Bitwarden login into one workspace file, such as .env, without seeing it. Like secret_file_request, but the value comes from Bitwarden instead of being pasted. Returns a marker for secret_file_write.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+		"origin": map[string]string{"type": "string", "description": "Origin the login is saved for."},
+		"itemId": map[string]string{"type": "string", "description": "itemId from vault_list."},
+		"field":  map[string]string{"type": "string", "description": "username, password, or a custom field name listed by vault_list. Not totp."},
+		"path":   map[string]string{"type": "string", "description": "Workspace-relative file path."},
+		"reason": map[string]string{"type": "string", "description": "Why you need this; shown to the human as untrusted agent text."},
+	}, "required": []string{"origin", "itemId", "field", "path", "reason"}}}
 }
 
 func (s *server) waitForSecret(ctx context.Context, requestID string) (string, error) {

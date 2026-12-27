@@ -1,5 +1,6 @@
 // Package vault reads and creates Login items in a Bitwarden vault through
-// the official `bw` CLI. It never edits or deletes an item. The daemon holds the session key in memory only; agent
+// the official `bw` CLI. Its only edit is adding a hidden field to a Login;
+// it never changes or deletes existing values. The daemon holds the session key in memory only; agent
 // processes never see it, the master password, or any fill-only value.
 package vault
 
@@ -39,6 +40,7 @@ var (
 	ErrUnauthenticated = errors.New("bitwarden CLI is not logged in")
 	ErrNoSuchItem      = errors.New("no such Bitwarden login for this origin")
 	ErrNoSuchField     = errors.New("the login has no such field")
+	ErrFieldExists     = errors.New("the login already has a field with that name; choose another name")
 )
 
 // Runner executes the bw CLI. env holds the full child environment; stdin is

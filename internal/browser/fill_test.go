@@ -38,32 +38,7 @@ func TestFillFocusedRealChromium(t *testing.T) {
 	defer login.Close()
 	origin := login.URL
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	port := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
-	command := exec.CommandContext(ctx, executable, append([]string{"--headless=new", "--disable-extensions", "--no-sandbox"}, localLaunchArgs(port, t.TempDir(), false, "")...)...)
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = command.Process.Kill(); _ = command.Wait() }()
-	waitFor(t, "Chrome CDP endpoint", func() bool {
-		response, err := http.Get("http://" + address + "/json/version")
-		if err != nil {
-			return false
-		}
-		defer response.Body.Close()
-		return response.StatusCode == http.StatusOK
-	})
-	broker := NewBroker(&fakeDriver{cdp: "http://" + address, provisions: map[string]int{}, teardowns: map[string]int{}}, BrokerConfig{})
-	if err := broker.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer broker.Stop(context.Background())
-	defer broker.Teardown(context.Background(), "test")
+	broker := realChromiumBroker(t, ctx, executable)
 	shared, err := broker.SharedBrowser(ctx, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -128,4 +103,41 @@ func TestFillFocusedRealChromium(t *testing.T) {
 	if err := fill(`document.getElementById('pw').focus()`, origin, true, "nope"); err == nil || !strings.Contains(err.Error(), "human holds browser control") {
 		t.Fatalf("fill under user control: %v", err)
 	}
+}
+
+// realChromiumBroker launches a headless Chromium behind browser ID "test".
+func realChromiumBroker(t *testing.T, ctx context.Context, executable string) *Broker {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	// Chromium children can outlive the kill briefly, so removal is best effort.
+	profile, err := os.MkdirTemp("", "tandem-chromium-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(profile) })
+	command := exec.CommandContext(ctx, executable, append([]string{"--headless=new", "--disable-extensions", "--no-sandbox"}, localLaunchArgs(port, profile, false, "")...)...)
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
+	waitFor(t, "Chrome CDP endpoint", func() bool {
+		response, err := http.Get("http://" + address + "/json/version")
+		if err != nil {
+			return false
+		}
+		defer response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	})
+	broker := NewBroker(&fakeDriver{cdp: "http://" + address, provisions: map[string]int{}, teardowns: map[string]int{}}, BrokerConfig{})
+	if err := broker.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { broker.Teardown(context.Background(), "test"); broker.Stop(context.Background()) })
+	return broker
 }

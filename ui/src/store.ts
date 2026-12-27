@@ -160,7 +160,7 @@ export interface SecretRequest {
   requestId: string;
   service: string;
   reason: string;
-  usage?: 'http' | 'file' | 'vault' | 'vault_create' | 'vault_unlock';
+  usage?: 'http' | 'file' | 'vault' | 'vault_create' | 'vault_capture' | 'vault_file' | 'vault_unlock';
   origin: string;
   path?: string;
   headerName: string;
@@ -172,6 +172,11 @@ export interface SecretRequest {
   fields?: string[];
   hasTotp?: boolean;
   hasHidden?: boolean;
+  // Usage 'vault_capture' (field to add, page element) and 'vault_file'
+  // (field to write to path).
+  field?: string;
+  selector?: string;
+  copy?: boolean;
   // Usage 'vault_create': rules for the generated password, and the logins
   // already saved for the origin.
   passwordPolicy?: { length: number; symbols: string };

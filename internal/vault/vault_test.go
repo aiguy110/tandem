@@ -64,6 +64,10 @@ func fakeVault(t *testing.T, onLock func()) (*Vault, *[]string) {
 		switch {
 		case slices.Equal(args, []string{"create", "item"}):
 			return createReply(stdin)
+		case slices.Equal(args, []string{"get", "item", "i1"}):
+			return []byte(fakeFullItem), nil
+		case slices.Equal(args, []string{"edit", "item", "i1"}):
+			return editReply(stdin)
 		case args[0] == "list" && slices.Equal(args, []string{"list", "items", "--url", "https://github.com"}):
 			return []byte(fakeItems), nil
 		case args[0] == "list":

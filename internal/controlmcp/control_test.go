@@ -360,3 +360,50 @@ func TestVaultCreateTool(t *testing.T) {
 		}
 	}
 }
+
+func TestVaultCaptureAndFileTools(t *testing.T) {
+	var mu sync.Mutex
+	runs := 0
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch r.URL.Path {
+		case "/internal/vault/capture":
+			if body["selector"] != "#copy" || body["copy"] != true || body["field"] != "Cert ID" {
+				t.Errorf("capture body = %v", body)
+			}
+			_, _ = io.WriteString(w, `{"requestId":"sr_1","login":{"name":"Shop"}}`)
+		case "/internal/vault/capture/run":
+			mu.Lock()
+			runs++
+			first := runs == 1
+			mu.Unlock()
+			if body["grantId"] != "sg_1" {
+				t.Errorf("run body = %v", body)
+			}
+			if first {
+				_, _ = io.WriteString(w, `{"status":"locked","unlockRequestId":"sr_2"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"bytes":36}`)
+		case "/internal/vault/file":
+			_, _ = io.WriteString(w, `{"requestId":"sr_3","login":{"name":"Shop"}}`)
+		case "/internal/secrets/status":
+			_, _ = io.WriteString(w, `{"done":true,"grantId":"sg_1"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer daemon.Close()
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vault_capture","arguments":{"origin":"https://shop.example","itemId":"i1","field":"Cert ID","selector":"#copy","copy":true,"reason":"r"}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"vault_file_request","arguments":{"origin":"https://shop.example","itemId":"i1","field":"Cert ID","path":".env","reason":"r"}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"vault_capture","arguments":{"origin":"https://shop.example","itemId":"i1","field":"Cert ID","reason":"r"}}}` + "\n")
+	var out strings.Builder
+	if err := Run(context.Background(), in, &out, Config{ControlURL: daemon.URL, Token: "tok", SessionID: "a1", BrowserEnabled: true, PollInterval: time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if runs != 2 || !strings.Contains(got, "36-byte") || !strings.Contains(got, "{{TANDEM_SECRET:sg_1}}") || strings.Count(got, "-32602") != 1 {
+		t.Fatalf("runs = %d, replies = %s", runs, got)
+	}
+}

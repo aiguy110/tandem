@@ -48,6 +48,8 @@ type Options struct {
 	// Fill types a vault value into the focused field of a session's
 	// browser after checking the field's frame origin.
 	Fill FillFunc
+	// Capture takes a value from a page in a session's browser.
+	Capture CaptureFunc
 }
 
 type Request struct {
@@ -72,6 +74,13 @@ type Request struct {
 	// the logins the vault already has for the origin.
 	PasswordPolicy *vault.PasswordPolicy `json:"passwordPolicy,omitempty"`
 	Existing       []ExistingLogin       `json:"existing,omitempty"`
+	// Field is the login field a "vault_capture" request adds or a
+	// "vault_file" request writes to Path.
+	Field string `json:"field,omitempty"`
+	// Set only for usage "vault_capture".
+	Selector  string `json:"selector,omitempty"`
+	Copy      bool   `json:"copy,omitempty"`
+	BrowserID string `json:"browserId,omitempty"`
 }
 
 type ExistingLogin struct {
@@ -84,7 +93,7 @@ type requestState struct {
 	created time.Time
 	done    bool
 	denied  bool
-	// saving is set while an approved login is being saved to the vault.
+	// saving is set while an approval is using the vault.
 	saving  bool
 	grantID string
 }
@@ -93,6 +102,9 @@ type grant struct {
 	id, sessionID, usage, origin, path, headerName, prefix, itemID string
 	secret                                                         []byte
 	expires                                                        time.Time
+	capture                                                        captureTarget
+	// busy is set while a capture runs.
+	busy bool
 }
 
 type Broker struct {
@@ -362,7 +374,7 @@ func (b *Broker) Register(req Request) (string, error) {
 			return "", err
 		}
 	} else {
-		// vault, vault_create, and vault_unlock requests carry daemon-verified metadata and
+		// vault, vault_*, and vault_unlock requests carry daemon-verified metadata and
 		// are created only through the vault endpoints.
 		return "", errors.New("unsupported secret usage")
 	}
@@ -422,7 +434,7 @@ func (b *Broker) Resolve(requestID string, secret []byte, deny bool) error {
 	}
 	if r.saving {
 		b.mu.Unlock()
-		return errors.New("this login is already being saved")
+		return errors.New("this approval is already being processed")
 	}
 	if r.Usage == "vault_create" && !deny {
 		r.saving = true
@@ -439,7 +451,21 @@ func (b *Broker) Resolve(requestID string, secret []byte, deny bool) error {
 			return err
 		}
 	}
-	if !deny && r.Usage != "vault" && r.Usage != "vault_create" && (len(secret) == 0 || len(secret) > maxSecretBytes) {
+	if r.Usage == "vault_file" && !deny {
+		r.saving = true
+		req := r.Request
+		b.mu.Unlock()
+		value, err := b.fileValue(req)
+		b.mu.Lock()
+		r.saving = false
+		if err != nil {
+			b.mu.Unlock()
+			slog.Warn("vault value for file unavailable", "session", req.SessionID, "request_id", requestID, "origin", req.Origin, "item_id", req.ItemID, "error", err)
+			return err
+		}
+		secret = value
+	}
+	if !deny && r.Usage != "vault" && r.Usage != "vault_create" && r.Usage != "vault_capture" && (len(secret) == 0 || len(secret) > maxSecretBytes) {
 		b.mu.Unlock()
 		return errors.New("secret must be between 1 byte and 64 KiB")
 	}
@@ -456,9 +482,13 @@ func (b *Broker) Resolve(requestID string, secret []byte, deny bool) error {
 			usage = "http"
 		} else if usage == "vault_create" {
 			usage = "vault"
+		} else if usage == "vault_file" {
+			usage = "file"
 		}
 		g := &grant{id: id, sessionID: r.SessionID, usage: usage, origin: r.Origin, path: r.Path, headerName: r.HeaderName, prefix: r.Prefix, itemID: r.ItemID, expires: b.opts.Now().Add(grantLifetime)}
-		if usage != "vault" {
+		if usage == "vault_capture" {
+			g.capture = r.captureTarget()
+		} else if usage != "vault" {
 			g.secret = append([]byte(nil), secret...)
 		}
 		b.grants[id] = g
@@ -579,7 +609,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.serveFileWrite(w, r)
 	case "/internal/secrets/redact":
 		b.serveRedact(w, r)
-	case "/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/create", "/internal/vault/fill", "/internal/vault/lock":
+	case "/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/create", "/internal/vault/capture", "/internal/vault/capture/run", "/internal/vault/file", "/internal/vault/fill", "/internal/vault/lock":
 		b.serveVault(w, r)
 	default:
 		http.NotFound(w, r)

@@ -317,6 +317,15 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 			return broker.FillFocused(ctx, browser.InstanceKey(sessionID, browserID), origin, requirePassword, value)
 		},
+		Capture: func(ctx context.Context, sessionID, browserID, origin, selector string, copy, probe bool) ([]byte, error) {
+			if browserID == "" {
+				browserID = browser.DefaultBrowserID
+			}
+			if !browser.ValidBrowserID(browserID) {
+				return nil, errors.New("invalid browserId")
+			}
+			return broker.Capture(ctx, browser.InstanceKey(sessionID, browserID), browser.CaptureRequest{Origin: origin, Selector: selector, Copy: copy, Probe: probe})
+		},
 		AgentExists: func(id string) bool { return agents != nil && agents.Get(id) != nil },
 		Workspace: func(id string) string {
 			if agents == nil {
@@ -331,6 +340,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 			if req.Usage == "vault_create" {
 				details["itemName"], details["username"], details["passwordPolicy"], details["existing"] = req.ItemName, req.Username, req.PasswordPolicy, req.Existing
+			}
+			if req.Usage == "vault_capture" || req.Usage == "vault_file" {
+				details["itemId"], details["itemName"], details["username"], details["hosts"], details["field"], details["selector"], details["copy"] = req.ItemID, req.ItemName, req.Username, req.Hosts, req.Field, req.Selector, req.Copy
 			}
 			pushAgentEvent(agents, req.SessionID, details)
 			blockForRequest(agents.Get(req.SessionID))
@@ -1028,7 +1040,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				return
 			}
 		case "/internal/secrets/request", "/internal/secrets/status", "/internal/secrets/resolve", "/internal/secrets/proxy", "/internal/secrets/file/read", "/internal/secrets/file/write", "/internal/secrets/redact",
-			"/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/create", "/internal/vault/fill", "/internal/vault/lock":
+			"/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/create", "/internal/vault/capture", "/internal/vault/capture/run", "/internal/vault/file", "/internal/vault/fill", "/internal/vault/lock":
 			if secrets != nil {
 				secrets.ServeHTTP(w, r)
 				return

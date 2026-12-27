@@ -52,6 +52,10 @@ func secretAttentionTitle(usage string) string {
 		return "Bitwarden login requested"
 	case "vault_create":
 		return "New Bitwarden login requested"
+	case "vault_capture":
+		return "Saving a page secret to Bitwarden requested"
+	case "vault_file":
+		return "Bitwarden value for a file requested"
 	}
 	return "Secure secret requested"
 }

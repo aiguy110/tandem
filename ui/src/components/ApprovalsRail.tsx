@@ -279,12 +279,12 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
     return (
       <div className="appr secret-request" onClick={remote ? undefined : () => openSecret(request)}>
         <div className="who"><span className="dot blocked" /> {agentName} · {request.usage?.startsWith('vault') ? 'Bitwarden' : 'secret'}{hostBadge}</div>
-        <div className="what">{request.usage === 'vault_unlock' ? 'asks to unlock Bitwarden' : request.usage === 'vault' ? <>requests login {request.itemName}</> : request.usage === 'vault_create' ? <>asks to create login {request.itemName}</> : <>requests {request.service}</>}</div>
-        <div className="notification-message">For {request.usage === 'file' ? request.path : request.origin}</div>
+        <div className="what">{request.usage === 'vault_unlock' ? 'asks to unlock Bitwarden' : request.usage === 'vault' ? <>requests login {request.itemName}</> : request.usage === 'vault_create' ? <>asks to create login {request.itemName}</> : request.usage === 'vault_capture' ? <>asks to save a page secret to {request.itemName}</> : request.usage === 'vault_file' ? <>asks to write {request.field} from {request.itemName} to a file</> : <>requests {request.service}</>}</div>
+        <div className="notification-message">For {request.usage === 'file' || request.usage === 'vault_file' ? request.path : request.origin}</div>
         <div className="acts"><button className="btn-approve" disabled={remote} title={remote ? hostHint : undefined} onClick={(event) => {
           event.stopPropagation();
           openSecret(request);
-        }}>{request.usage === 'vault_unlock' ? 'Unlock…' : request.usage === 'vault' || request.usage === 'vault_create' ? 'Review…' : 'Enter securely…'}</button></div>
+        }}>{request.usage === 'vault_unlock' ? 'Unlock…' : request.usage?.startsWith('vault') ? 'Review…' : 'Enter securely…'}</button></div>
       </div>
     );
   }
@@ -469,6 +469,24 @@ function SecretEntryModal({ request, onClose }: { request: SecretRequest; onClos
       <p className="secret-assurance">Your master password goes only to Tandem’s daemon, which passes it to the Bitwarden CLI and keeps the session key in memory. Agents never see either. The vault locks again after a period of inactivity and when Tandem stops.</p>
       <label>Master password<input autoFocus type="password" autoComplete="off" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && value && !busy) void resolve(false); }} /></label>
     </>, <><button className="btn-deny" disabled={busy} onClick={() => void resolve(true)}>Deny</button><span style={{ flex: 1 }} /><button disabled={busy || !value} className="btn-approve" onClick={() => void resolve(false)}>{busy ? 'Unlocking…' : 'Unlock'}</button></>);
+  }
+  if (request.usage === 'vault_capture') {
+    return scrim(<>
+      <div className="adv-section" id="secret-title">Save a page secret to Bitwarden</div>
+      <p>Add hidden field <strong>{request.field}</strong> to <strong>{request.itemName}</strong>{request.username && <> · <code>{request.username}</code></>}</p>
+      <p>From <code>{request.origin}</code>, {request.copy ? 'by clicking this element and taking what the page copies' : 'by reading this element'}: <code>{request.selector}</code></p>
+      <p className="sub">Agent-provided reason (untrusted): {request.reason}</p>
+      <p className="secret-assurance">Tandem takes the value and saves it without showing it to the agent, which learns only its length. Existing fields are not changed. The agent chose the element, and may already have seen the value if the page was showing it.</p>
+    </>, <><button className="btn-deny" disabled={busy} onClick={() => void resolve(true)}>Deny</button><span style={{ flex: 1 }} /><button disabled={busy} className="btn-approve" onClick={() => void resolve(false)}>{busy ? 'Submitting…' : 'Capture and save'}</button></>);
+  }
+  if (request.usage === 'vault_file') {
+    return scrim(<>
+      <div className="adv-section" id="secret-title">Write a Bitwarden value to a file</div>
+      <p><strong>{request.field}</strong> from <strong>{request.itemName}</strong>{request.username && <> · <code>{request.username}</code></>}{request.hosts && request.hosts.length > 0 && <> (login saved for {request.hosts.join(', ')})</>}</p>
+      <p>To workspace file <code>{request.path}</code></p>
+      <p className="sub">Agent-provided reason (untrusted): {request.reason}</p>
+      <p className="secret-assurance">The agent can write this value into this file for the session, through Tandem’s redacted file tools. The file holds it as plain text, so any program running as you can read it, and it stays there after Bitwarden locks.</p>
+    </>, <><button className="btn-deny" disabled={busy} onClick={() => void resolve(true)}>Deny</button><span style={{ flex: 1 }} /><button disabled={busy} className="btn-approve" onClick={() => void resolve(false)}>{busy ? 'Submitting…' : 'Allow for this file'}</button></>);
   }
   if (request.usage === 'vault_create') {
     const policy = request.passwordPolicy;

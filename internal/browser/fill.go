@@ -64,33 +64,39 @@ func (b *Broker) FillFocused(ctx context.Context, id, origin string, requirePass
 	return shared.fillFocused(ctx, origin, requirePassword, string(value))
 }
 
-type fillCandidate struct {
+// isolatedPage is one tab with an isolated world in its main frame.
+type isolatedPage struct {
 	targetID, session string
 	contextID         int
-	result            fillResult
 }
 
-func (s *SharedBrowser) fillFocused(ctx context.Context, origin string, requirePassword bool, value string) error {
+type fillCandidate struct {
+	isolatedPage
+	result fillResult
+}
+
+// isolatedPages attaches to every tab that can be scripted. The caller must
+// call detach when done.
+func (s *SharedBrowser) isolatedPages(ctx context.Context) (conn *websocket.Conn, pages []isolatedPage, detach func(), err error) {
 	s.mu.Lock()
-	conn := s.conn
+	conn = s.conn
 	s.mu.Unlock()
-	pages, err := s.pageTargets(ctx, conn)
+	targets, err := s.pageTargets(ctx, conn)
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
 	var attached []string
-	defer func() {
+	detach = func() {
 		for _, session := range attached {
 			_ = s.callOn(context.WithoutCancel(ctx), conn, "", "Target.detachFromTarget", map[string]any{"sessionId": session}, nil)
 		}
-	}()
-	var ready, refused []fillCandidate
-	for _, page := range pages {
+	}
+	for _, target := range targets {
 		var att struct {
 			SessionID string `json:"sessionId"`
 		}
-		if err := s.callOn(ctx, conn, "", "Target.attachToTarget", map[string]any{"targetId": page.TargetID, "flatten": true}, &att); err != nil || att.SessionID == "" {
-			slog.Debug("vault fill: attach failed", "session_id", s.ownerID, "target_id", page.TargetID, "error", err)
+		if err := s.callOn(ctx, conn, "", "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &att); err != nil || att.SessionID == "" {
+			slog.Debug("vault browser access: attach failed", "session_id", s.ownerID, "target_id", target.TargetID, "error", err)
 			continue
 		}
 		attached = append(attached, att.SessionID)
@@ -107,10 +113,23 @@ func (s *SharedBrowser) fillFocused(ctx context.Context, origin string, requireP
 		var world struct {
 			ExecutionContextID int `json:"executionContextId"`
 		}
-		if err := s.callOn(ctx, conn, att.SessionID, "Page.createIsolatedWorld", map[string]any{"frameId": tree.FrameTree.Frame.ID, "worldName": "tandem-vault-fill"}, &world); err != nil {
+		if err := s.callOn(ctx, conn, att.SessionID, "Page.createIsolatedWorld", map[string]any{"frameId": tree.FrameTree.Frame.ID, "worldName": "tandem-vault"}, &world); err != nil {
 			continue
 		}
-		c := fillCandidate{targetID: page.TargetID, session: att.SessionID, contextID: world.ExecutionContextID}
+		pages = append(pages, isolatedPage{targetID: target.TargetID, session: att.SessionID, contextID: world.ExecutionContextID})
+	}
+	return conn, pages, detach, nil
+}
+
+func (s *SharedBrowser) fillFocused(ctx context.Context, origin string, requirePassword bool, value string) error {
+	conn, pages, detach, err := s.isolatedPages(ctx)
+	if err != nil {
+		return err
+	}
+	defer detach()
+	var ready, refused []fillCandidate
+	for _, page := range pages {
+		c := fillCandidate{isolatedPage: page}
 		if err := s.evalFill(ctx, conn, c, origin, requirePassword, nil, &c.result); err != nil {
 			continue
 		}
@@ -151,7 +170,12 @@ func (s *SharedBrowser) evalFill(ctx context.Context, conn *websocket.Conn, c fi
 	if err != nil {
 		return err
 	}
-	expression := fillScript + "(..." + string(args) + ")"
+	return s.evalVault(ctx, conn, c.session, map[string]any{"expression": fillScript + "(..." + string(args) + ")", "contextId": c.contextID}, out)
+}
+
+// evalVault evaluates one of the vault scripts and decodes its result.
+func (s *SharedBrowser) evalVault(ctx context.Context, conn *websocket.Conn, session string, params map[string]any, out any) error {
+	params["returnByValue"] = true
 	var evaluated struct {
 		Result struct {
 			Value json.RawMessage `json:"value"`
@@ -160,11 +184,11 @@ func (s *SharedBrowser) evalFill(ctx context.Context, conn *websocket.Conn, c fi
 			Text string `json:"text"`
 		} `json:"exceptionDetails"`
 	}
-	if err := s.callOn(ctx, conn, c.session, "Runtime.evaluate", map[string]any{"expression": expression, "contextId": c.contextID, "returnByValue": true}, &evaluated); err != nil {
+	if err := s.callOn(ctx, conn, session, "Runtime.evaluate", params, &evaluated); err != nil {
 		return err
 	}
 	if evaluated.ExceptionDetails != nil {
-		return fmt.Errorf("fill script failed: %s", evaluated.ExceptionDetails.Text)
+		return fmt.Errorf("page script failed: %s", evaluated.ExceptionDetails.Text)
 	}
 	return json.Unmarshal(evaluated.Result.Value, out)
 }

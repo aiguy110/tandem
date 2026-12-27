@@ -53,6 +53,11 @@ into the chat. To sign in to a website with the user's Bitwarden login, call
 `secret_browser_fill` (see `docs/secrets.md`). To sign up for a new account, call
 `vault_create(origin, name, username, reason)`: once the user approves, Tandem
 generates and saves the password, and returns a grant to fill the same way.
+When a page shows a new API key or client secret, leave it masked and call
+`vault_capture` with a selector for the value or its Copy button (`copy: true`);
+Tandem saves it to a Bitwarden login without showing it to you. To use a
+Bitwarden value in `.env` or a similar file, call `vault_file_request`, then
+write the returned marker with `secret_file_write`.
 
 ## Reading the attention feed
 

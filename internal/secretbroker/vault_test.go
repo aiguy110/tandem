@@ -20,6 +20,8 @@ type fakeVault struct {
 	created   []vault.NewLogin
 	createErr error
 	lookupErr error
+	addErr    error
+	added     []string
 }
 
 func (f *fakeVault) State(context.Context) (vault.State, error) {
@@ -72,6 +74,13 @@ func (f *fakeVault) Value(_ context.Context, _, _, field string) ([]byte, bool, 
 		return []byte(`p&ss "w/rd"`), true, nil
 	}
 	return []byte("me"), false, nil
+}
+func (f *fakeVault) AddField(_ context.Context, origin, id, name string, value []byte) error {
+	if f.addErr != nil {
+		return f.addErr
+	}
+	f.added = append(f.added, strings.Join([]string{origin, id, name, string(value)}, "|"))
+	return nil
 }
 func (f *fakeVault) SetupCommands() []string { return []string{"bw login"} }
 
