@@ -124,6 +124,7 @@ type Options struct {
 	// AnswerAttention submits the user's answers to a request_attention
 	// card's questions.
 	AnswerAttention          func(context.Context, string, []attention.Answer) error
+	UpdateAttention          func(context.Context, AttentionUpdate) error
 	AgentDistributions       func(context.Context) ([]runtimeinstall.AdapterStatus, error)
 	InstallAgentDistribution func(context.Context, string, string) error
 	// ACPForkRebaseProfile reports the agent profile spawned to rebase a
@@ -647,7 +648,11 @@ type clientMessage struct {
 	NotificationID string `json:"notificationId"`
 	// attention_answer: the user's answers to a request_attention form.
 	Answers []attention.Answer `json:"answers,omitempty"`
-	HostID  string             `json:"hostId"`
+	// attention_update: a command from a rail card's menu.
+	Until  int64  `json:"until,omitempty"`
+	Bin    string `json:"bin,omitempty"`
+	Rank   string `json:"rank,omitempty"`
+	HostID string `json:"hostId"`
 	// FederationOrigin is set only by this daemon's own federation bridge on
 	// a command it relays; see federation.OriginField.
 	FederationOrigin string `json:"federationOrigin,omitempty"`
@@ -2328,6 +2333,22 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		if err := c.server.opts.AnswerAttention(context.Background(), m.NotificationID, m.Answers); err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.commandAck(m, "")
+	case "attention_update":
+		if hostID, localID, ok := SplitRemoteSessionID(m.NotificationID); ok {
+			m.HostID, m.NotificationID = hostID, localID
+			c.forwardFederation(m)
+			return
+		}
+		if c.server.opts.UpdateAttention == nil {
+			c.commandError(m, errors.New("notification menus are unavailable"))
+			return
+		}
+		if err := c.server.opts.UpdateAttention(context.Background(), AttentionUpdate{ID: m.NotificationID,
+			Action: m.Action, Until: m.Until, Bin: m.Bin, Rank: m.Rank}); err != nil {
 			c.commandError(m, err)
 			return
 		}

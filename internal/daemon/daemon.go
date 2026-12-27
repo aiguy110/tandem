@@ -159,7 +159,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return fmt.Errorf("open attention feed: %w", err)
 	}
-	attentionSources := &attentionProducers{Feed: attentionFeed, db: db}
+	attentionSources := &attentionProducers{Feed: attentionFeed, db: db, judge: newTurnJudge(cfg.TurnTriage)}
 	attentionCtx, stopAttention := context.WithCancel(ctx)
 	attentionDone := make(chan struct{})
 	go func() {
@@ -1105,7 +1105,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
 	}, History: historyLifecycle, Semantic: semanticIndex, HostMetrics: metricsService, Automation: automationService, Notifications: notificationCenter, NotificationAction: notificationAction,
-		Attention: attentionFeed, AnswerAttention: attentionService.Submit, Telegram: telegramManager, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
+		Attention: attentionFeed, AnswerAttention: attentionService.Submit, UpdateAttention: func(ctx context.Context, u wsserver.AttentionUpdate) error {
+			return attentionSources.updateCard(ctx, u, notificationAction)
+		}, Telegram: telegramManager, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
+			attentionSources.userPrompted(sessionID)
 			attentionService.UserPrompted(sessionID)
 			messagingService.UserPrompted(sessionID)
 		}, AgentDistributions: agentUpdateService.Catalog, InstallAgentDistribution: agentUpdateService.InstallVersion,

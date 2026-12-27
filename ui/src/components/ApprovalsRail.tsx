@@ -1,5 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { DEFAULT_BROWSER_ID, isLocalHost, LOCAL_HOST_ID, notificationsSummary, NOTIFICATION_UI_PREFIX, useStore } from '../store';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { holdLayout, isHidden, layoutAttention, turnTriage, type AttentionSection, type NotificationsOrder } from '../attentionLayout';
+import { AttentionMenu, AttentionMenuTrigger, type MenuTarget } from './AttentionMenu';
+import { attentionSeverity, DEFAULT_BROWSER_ID, isLocalHost, LOCAL_HOST_ID, notificationsSummary, NOTIFICATION_UI_PREFIX, useStore } from '../store';
 import type { BrowserInstanceRequest, NotifSeverity, SecretRequest, Takeover } from '../store';
 import type { Approval, AttentionItem, BrowserSnapshot, SystemNotification } from '../wire';
 import { storedToken } from '../ws/client';
@@ -30,19 +32,72 @@ function openSession(sessionId: string, completedTurnSeq?: number) {
   state.revealInRail(sessionId);
 }
 
+const ORDER_STORAGE_KEY = 'tandem.notificationsOrder';
+// How long the rail holds still after the user's last movement in it.
+const HOLD_MS = 5000;
+
+function savedOrder(): NotificationsOrder {
+  try { return localStorage.getItem(ORDER_STORAGE_KEY) === 'time' ? 'time' : 'need'; } catch { return 'need'; }
+}
+
+// Keeps cards from moving while the user works in the rail. `touch` starts or
+// extends the hold, `release` applies the live layout.
+function useHeldLayout(live: AttentionSection[], pinned: boolean) {
+  const [held, setHeld] = useState<AttentionSection[] | null>(null);
+  const timer = useRef(0);
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const release = useCallback(() => {
+    window.clearTimeout(timer.current);
+    setHeld(null);
+  }, []);
+  const touch = useCallback(() => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(release, HOLD_MS);
+    setHeld((current) => current ?? liveRef.current);
+  }, [release]);
+  useEffect(() => {
+    if (!pinned) return;
+    // An open menu holds the layout for as long as it is open.
+    touch();
+    window.clearTimeout(timer.current);
+    return touch;
+  }, [pinned, touch]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const layout = useMemo(() => (held ? holdLayout(held, live) : live), [held, live]);
+  return { layout, touch, release };
+}
+
 export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: number) => void }) {
   const [secretEntry, setSecretEntry] = useState<SecretRequest | null>(null);
   const items = useStore((s) => s.attentionItems);
   const collapsed = useStore((s) => s.approvalsRailCollapsed);
   const toggleCollapsed = useStore((s) => s.toggleApprovalsRail);
   const { mounted: expandedMounted, closing: railClosing } = usePresence(!collapsed, 225);
-  const { total, severity } = notificationsSummary({ attentionItems: items });
+  const [order, setOrder] = useState(savedOrder);
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
+  const [openFolds, setOpenFolds] = useState<Record<string, boolean>>({});
+  const { total, severity } = notificationsSummary({ attentionItems: items }, order);
   const badgeClass = severity ? SEVERITY_CLASS[severity] : '';
-  const blocking: AttentionItem[] = [];
-  const fyi: AttentionItem[] = [];
-  if (expandedMounted) {
-    for (const item of items) (item.blocking ? blocking : fyi).push(item);
-  }
+  const live = useMemo(() => layoutAttention(items, order), [items, order]);
+  const byId = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
+  const sortable = useMemo(() => items.some((item) => !isHidden(item) && turnTriage(item)), [items]);
+  const { layout, touch, release } = useHeldLayout(live, menu !== null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const switchOrder = () => {
+    const next = order === 'need' ? 'time' : 'need';
+    setOrder(next);
+    release();
+    try { localStorage.setItem(ORDER_STORAGE_KEY, next); } catch { /* storage unavailable */ }
+  };
+  const card = (id: string) => {
+    const item = byId.get(id);
+    return item && (
+      <AttentionMenuTrigger key={id} item={item} open={setMenu}>
+        <AttentionCard item={item} severity={attentionSeverity(item, order)} openSecret={setSecretEntry} />
+      </AttentionMenuTrigger>
+    );
+  };
 
   return (
     <div className={`rail rail-r approvals${collapsed ? ' collapsed' : ''}`}>
@@ -54,7 +109,9 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
         </button>
       )}
       {expandedMounted && (
-        <div className={`rail-expanded${railClosing ? ' closing' : ' entering'}`} aria-hidden={railClosing}>
+        <div className={`rail-expanded${railClosing ? ' closing' : ' entering'}`} aria-hidden={railClosing}
+          onPointerMove={touch} onPointerDown={touch} onScroll={touch}
+          onPointerLeave={(event) => { if (event.pointerType === 'mouse' && !menu) release(); }}>
           <div
             className="dock-resize-handle dock-resize-handle-left"
             role="separator"
@@ -69,26 +126,40 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
             <span className="rail-head-label" onClick={toggleCollapsed}>
               Notifications <span className={`count${total ? ` ${badgeClass}` : ''}`}>{total}</span>
             </span>
+            {sortable && (
+              <button className="rail-order-btn" onClick={switchOrder}
+                title={order === 'need' ? 'Finished turns are grouped and sorted by how much they need you. Click for newest first.' : 'Newest first. Click to group finished turns by how much they need you.'}>
+                {order === 'need' ? 'By need' : 'By time'}
+              </button>
+            )}
             <button className="rail-toggle-btn" title="Collapse notifications" onClick={toggleCollapsed}>›</button>
           </div>
-          {!total && <div className="empty">No notifications. Completed session turns and requests for attention appear here.</div>}
-          {([{ label: 'Blocking', entries: blocking }, { label: 'FYI', entries: fyi }]).map(({ label, entries }) => entries.length > 0 && (
-            <section key={label} aria-label={label}>
+          {!layout.length && <div className="empty">No notifications. Completed session turns and requests for attention appear here.</div>}
+          {layout.map(({ key, label, shown, folded }) => (
+            <section key={key} aria-label={label}>
               <div className="rail-head" style={{ position: 'static' }} role="heading" aria-level={2}>{label}</div>
-              {entries.map((item) => <AttentionCard key={item.id} item={item} openSecret={setSecretEntry} />)}
+              {shown.map(card)}
+              {folded.length > 0 && (
+                <button type="button" className="attention-fold" aria-expanded={!!openFolds[key]}
+                  onClick={() => setOpenFolds((folds) => ({ ...folds, [key]: !folds[key] }))}>
+                  {openFolds[key] ? 'Show fewer' : `${folded.length}${shown.length ? ' more' : folded.length === 1 ? ' card' : ' cards'}`}
+                </button>
+              )}
+              {openFolds[key] && folded.map(card)}
             </section>
           ))}
         </div>
       )}
+      {menu && <AttentionMenu key={`${menu.item.id}:${menu.x}:${menu.y}`} target={menu} onClose={closeMenu} onMoved={release} />}
       {secretEntry && <SecretEntryModal request={secretEntry} onClose={() => setSecretEntry(null)} />}
     </div>
   );
 }
 
-function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: (request: SecretRequest) => void }) {
+function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; severity: NotifSeverity; openSecret: (request: SecretRequest) => void }) {
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const { id, kind, subject: sessionId = '', sourceRef = '', title, message, severity, hostId, hostName, details } = item;
+  const { id, kind, subject: sessionId = '', sourceRef = '', title, message, hostId, hostName, details } = item;
   const agent = useStore((s) => s.sessions[sessionId]);
   const agentName = agent?.name ?? sessionId;
   const remote = !isLocalHost(hostId);
@@ -220,7 +291,7 @@ function AttentionCard({ item, openSecret }: { item: AttentionItem; openSecret: 
     return (
       <div className={`appr notification ${SEVERITY_CLASS[severity]}`} onClick={() => openSession(sessionId, seq)}>
         <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {agentName}{hostBadge}</div>
-        <div className="what">{SEVERITY_LABEL[severity]}</div>
+        <div className="what">{SEVERITY_LABEL[item.severity]}</div>
       </div>
     );
   }

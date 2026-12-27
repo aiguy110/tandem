@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS attention_items (
         resolvedAt INTEGER NOT NULL DEFAULT 0,
         expiresAt  INTEGER NOT NULL,
         resolution TEXT NOT NULL DEFAULT '',
-        details    BLOB
+        details    BLOB,
+        hiddenUntil INTEGER NOT NULL DEFAULT 0
       );
 CREATE UNIQUE INDEX IF NOT EXISTS attention_items_open ON attention_items(id) WHERE resolvedAt = 0;
 CREATE INDEX IF NOT EXISTS attention_items_resolved ON attention_items(resolvedAt) WHERE resolvedAt != 0;
@@ -30,22 +31,25 @@ CREATE INDEX IF NOT EXISTS attention_items_resolved ON attention_items(resolvedA
 // session, or is a typed reference for non-session sources. Times are Unix
 // milliseconds; ResolvedAt is zero while the item is open.
 type AttentionItem struct {
-	ID         string          `json:"id"`
-	Kind       string          `json:"kind"`
-	Subject    string          `json:"subject"`
-	SourceRef  string          `json:"sourceRef"`
-	Title      string          `json:"title"`
-	Message    string          `json:"message"`
-	Severity   string          `json:"severity"`
-	HostID     string          `json:"hostId"`
-	HostName   string          `json:"hostName"`
-	Blocking   bool            `json:"blocking"`
-	Transient  bool            `json:"-"`
-	RaisedAt   int64           `json:"raisedAt"`
-	ResolvedAt int64           `json:"resolvedAt"`
-	ExpiresAt  int64           `json:"expiresAt"`
-	Resolution string          `json:"resolution"`
-	Details    json.RawMessage `json:"details,omitempty"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Subject    string `json:"subject"`
+	SourceRef  string `json:"sourceRef"`
+	Title      string `json:"title"`
+	Message    string `json:"message"`
+	Severity   string `json:"severity"`
+	HostID     string `json:"hostId"`
+	HostName   string `json:"hostName"`
+	Blocking   bool   `json:"blocking"`
+	Transient  bool   `json:"-"`
+	RaisedAt   int64  `json:"raisedAt"`
+	ResolvedAt int64  `json:"resolvedAt"`
+	ExpiresAt  int64  `json:"expiresAt"`
+	Resolution string `json:"resolution"`
+	// HiddenUntil keeps an open item's card out of the rail: until that time,
+	// or until the item resolves when negative.
+	HiddenUntil int64           `json:"hiddenUntil,omitempty"`
+	Details     json.RawMessage `json:"details,omitempty"`
 	// Chain carries orchestration causality to live callbacks only.
 	Chain []string `json:"-"`
 }
@@ -54,15 +58,15 @@ type AttentionItem struct {
 // without changing its raise time. Resolved lifetimes are never replaced.
 func (s *Store) PutAttentionItem(item AttentionItem) error {
 	_, err := s.db.Exec(`INSERT INTO attention_items
-(id, kind, subject, sourceRef, title, message, severity, hostId, hostName, blocking, transient, raisedAt, expiresAt, details)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+(id, kind, subject, sourceRef, title, message, severity, hostId, hostName, blocking, transient, raisedAt, expiresAt, details, hiddenUntil)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) WHERE resolvedAt = 0 DO UPDATE SET
 kind = excluded.kind, subject = excluded.subject, sourceRef = excluded.sourceRef,
 title = excluded.title, message = excluded.message, severity = excluded.severity,
 hostId = excluded.hostId, hostName = excluded.hostName, blocking = excluded.blocking,
-transient = excluded.transient, expiresAt = excluded.expiresAt, details = excluded.details`,
+transient = excluded.transient, expiresAt = excluded.expiresAt, details = excluded.details, hiddenUntil = excluded.hiddenUntil`,
 		item.ID, item.Kind, item.Subject, item.SourceRef, item.Title, item.Message, item.Severity,
-		item.HostID, item.HostName, item.Blocking, item.Transient, item.RaisedAt, item.ExpiresAt, []byte(item.Details))
+		item.HostID, item.HostName, item.Blocking, item.Transient, item.RaisedAt, item.ExpiresAt, []byte(item.Details), item.HiddenUntil)
 	return err
 }
 
@@ -75,7 +79,7 @@ func (s *Store) ResolveAttentionItem(id string, resolvedAt int64, resolution str
 // AttentionItems returns open and resolved lifetimes in insertion order.
 func (s *Store) AttentionItems() ([]AttentionItem, error) {
 	rows, err := s.db.Query(`SELECT id, kind, subject, sourceRef, title, message, severity, hostId, hostName,
-blocking, transient, raisedAt, resolvedAt, expiresAt, resolution, details FROM attention_items ORDER BY lifetime`)
+blocking, transient, raisedAt, resolvedAt, expiresAt, resolution, details, hiddenUntil FROM attention_items ORDER BY lifetime`)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +89,7 @@ blocking, transient, raisedAt, resolvedAt, expiresAt, resolution, details FROM a
 		var item AttentionItem
 		var details []byte
 		if err := rows.Scan(&item.ID, &item.Kind, &item.Subject, &item.SourceRef, &item.Title, &item.Message, &item.Severity,
-			&item.HostID, &item.HostName, &item.Blocking, &item.Transient, &item.RaisedAt, &item.ResolvedAt, &item.ExpiresAt, &item.Resolution, &details); err != nil {
+			&item.HostID, &item.HostName, &item.Blocking, &item.Transient, &item.RaisedAt, &item.ResolvedAt, &item.ExpiresAt, &item.Resolution, &details, &item.HiddenUntil); err != nil {
 			return nil, err
 		}
 		item.Details = details

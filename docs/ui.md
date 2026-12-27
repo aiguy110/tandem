@@ -68,6 +68,9 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   *all* sessions, most-urgent first, with inline approve / deny / edit. Clicking an item
   focuses that agent and the relevant pane. The single most important element in a
   human-as-conductor model.
+  When a host judges finished turns, their cards are grouped and sorted by how much they need
+  the user. Right-click or long-press any card to dismiss it or be reminded later
+  ([turn triage](turn-triage.md)).
   Opening a session from a notification card (turn complete, needs input, permission), a
   `ui:focus-session:` notification action, or a cross-host link chip also reveals its rail row
   (`revealInRail` in `src/store.ts`): the row's host and Sessions sections and any folded

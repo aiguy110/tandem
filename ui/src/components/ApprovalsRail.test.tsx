@@ -111,3 +111,89 @@ it('uses feed session and request IDs for permission and browser decisions witho
   expect(useStore.getState().focusedId).toBe(session);
   expect(send).toHaveBeenCalledWith({ t: 'mark_session_read', sessionId: session, seq: 8 });
 });
+
+const judged = (id: string, bin: string, score: number, folded = false) => ({
+  id, kind: 'turn_complete', subject: id, severity: 'success' as const, blocking: false, title: 'Turn complete', raisedAt: 1,
+  details: { seq: 1, triage: { bin, score, folded } },
+});
+const headings = () => screen.getAllByRole('region').map((group) => group.getAttribute('aria-label'));
+
+it('folds low scorers out of the badge and switches back to plain order', () => {
+  localStorage.clear();
+  useStore.setState({ approvalsRailCollapsed: false });
+  __testApplyServerMsg({ t: 'attention_feed', items: [judged('quiet', 'task_done', 0.1, true), judged('ask', 'needs_decision', 0.9)] as never });
+  render(<ApprovalsRail />);
+  expect(headings()).toEqual(['Needs decision', 'Task done']);
+  expect(screen.getByText('1').classList.contains('sev-attention')).toBe(true);
+  expect(screen.queryByText('quiet')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '1 card' }));
+  expect(screen.getByText('quiet')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'By need' }));
+  expect(headings()).toEqual(['FYI']);
+  expect(screen.getByText('2')).toBeTruthy();
+  localStorage.clear();
+});
+
+it('waits for the user to stop moving in the rail before re-sorting', () => {
+  vi.useFakeTimers();
+  try {
+    useStore.setState({ approvalsRailCollapsed: false });
+    __testApplyServerMsg({ t: 'attention_feed', items: [judged('a', 'task_done', 0.6), judged('b', 'needs_decision', 0.5)] as never });
+    render(<ApprovalsRail />);
+    fireEvent.pointerMove(screen.getByText('a'));
+    act(() => __testApplyServerMsg({ t: 'attention_feed', items: [judged('a', 'task_done', 0.6), judged('b', 'needs_decision', 0.9)] as never }));
+    expect(headings()).toEqual(['Task done', 'Needs decision']);
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(headings()).toEqual(['Needs decision', 'Task done']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('sends reminders and corrections from the right-click menu', async () => {
+  const update = vi.fn(async () => ({}));
+  useStore.setState({ approvalsRailCollapsed: false, updateAttention: update });
+  __testApplyServerMsg({ t: 'attention_feed', items: [judged('a', 'task_done', 0.6),
+    { id: 'plain', kind: 'example', severity: 'attention', blocking: true, title: 'Other', raisedAt: 1 }] as never });
+  render(<ApprovalsRail />);
+  fireEvent.contextMenu(screen.getByText('a'));
+  const before = Date.now();
+  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Remind again: 1 hour' })));
+  const [id, change] = update.mock.calls[0] as unknown as [string, { action: string; until: number }];
+  expect([id, change.action]).toEqual(['a', 'remind']);
+  expect(change.until - before).toBeGreaterThanOrEqual(3_600_000);
+  expect(screen.queryByRole('menu')).toBeNull();
+
+  fireEvent.contextMenu(screen.getByText('a'));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Wrong call…' }));
+  expect(screen.queryByRole('menuitem', { name: 'Task done' })).toBeNull();
+  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Needs decision' })));
+  expect(update).toHaveBeenLastCalledWith('a', { action: 'correct', bin: 'needs_decision' });
+
+  fireEvent.contextMenu(screen.getByText('Other'));
+  expect(screen.queryByRole('menuitem', { name: 'Wrong call…' })).toBeNull();
+  update.mockResolvedValueOnce({ error: 'host offline' } as never);
+  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Dismiss' })));
+  expect(screen.getByRole('alert').textContent).toBe('host offline');
+});
+
+it('opens the menu on a touch long-press without opening the session', () => {
+  vi.useFakeTimers();
+  try {
+    const focus = vi.fn();
+    useStore.setState({ approvalsRailCollapsed: false, focus });
+    __testApplyServerMsg({ t: 'attention_feed', items: [judged('a', 'task_done', 0.6)] as never });
+    render(<ApprovalsRail />);
+    const card = screen.getByText('a');
+    // jsdom has no PointerEvent, so set the pointer type by hand.
+    const down = new MouseEvent('pointerdown', { bubbles: true, clientX: 5, clientY: 5 });
+    Object.defineProperty(down, 'pointerType', { value: 'touch' });
+    fireEvent(card, down);
+    act(() => { vi.advanceTimersByTime(600); });
+    expect(screen.getByRole('menu')).toBeTruthy();
+    fireEvent.click(card);
+    expect(focus).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});

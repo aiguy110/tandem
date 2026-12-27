@@ -614,7 +614,18 @@ complete replacement snapshot on changes. Each open item has `id`, `kind`,
 `subject`, `sourceRef`, `title`, `message`, `blocking`, `severity`, `raisedAt`,
 and optionally a kind-specific `details` payload. `raisedAt`, `expiresAt` and
 `resolvedAt` are Unix milliseconds; zero means unset. Live snapshots exclude
-resolved history. The rail groups open items by `blocking`.
+resolved history. The rail groups open items by `blocking`. `hiddenUntil`, when set,
+keeps an open item's card out of the rail: until that time, or while the item is open if
+negative. A judged `turn_complete` item carries `details.triage {bin, score, folded?,
+corrected?}` ([turn triage](turn-triage.md)).
+
+`attention_update {notificationId, action, …}` (operate level) is the card menu's command and
+takes the feed `id`. It replies with an ack.
+
+- `dismiss` resolves a completed turn or notice, and hides the card of anything still waiting
+  for an answer.
+- `remind` with `until` (Unix milliseconds, within a year) hides the card until then.
+- `correct` with either `bin` or `rank: 'higher' | 'lower'` moves a judged turn's card.
 
 Use the existing kind-specific commands to act. Server-side system actions
 use `sourceRef` as `notificationId`; `keep-control` and `ack-takeover` use
@@ -798,6 +809,8 @@ type ClientMsg =
   | { t: 'dismiss_takeover'; sessionId: string; reqId: string } // clear a browser takeover without taking the wheel; the agent's tool call errors as dismissed
   | { t: 'browser_dialog'; sessionId: string; browserId?: string; action: 'accept'|'dismiss'; // answer a JavaScript dialog from browser_state.dialogs;
       event: { targetId: string; text?: string } }                    // text = prompt reply. Needs no control; not queued behind browser_input
+  | { t: 'attention_update'; notificationId: string; action: 'dismiss' | 'remind' | 'correct';
+      until?: number; bin?: string; rank?: 'higher' | 'lower' }
   | { t: 'list_attention' }     // open feed for this host and connected downstream hosts
   | { t: 'list_system_notifications' }   // legacy clients
   | { t: 'system_notification_action'; notificationId: string; action: string }

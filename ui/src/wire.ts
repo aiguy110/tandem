@@ -305,8 +305,27 @@ export interface AttentionItem {
   resolvedAt?: number;
   expiresAt?: number;
   resolution?: string;
+  // Keeps the card out of the rail: until this time, or while the item is open
+  // when negative. The daemon clears it when a reminder is due.
+  hiddenUntil?: number;
   details?: unknown;
 }
+
+export type TurnBin = 'blocked' | 'needs_decision' | 'next_steps' | 'question_answered' | 'task_done' | 'waiting';
+
+// A decision model's placement of a turn_complete card, in its details.triage.
+export interface TurnCardTriage {
+  bin: TurnBin;
+  score: number;
+  folded?: boolean;
+  corrected?: boolean;
+}
+
+export type AttentionUpdate =
+  | { action: 'dismiss' }
+  | { action: 'remind'; until: number }
+  | { action: 'correct'; bin: TurnBin }
+  | { action: 'correct'; rank: 'higher' | 'lower' };
 
 // A request_attention card's form, saved in its details.questions.
 export interface AttentionQuestion {
@@ -1294,6 +1313,7 @@ export type ClientMsg =
   | { t: 'list_attention'; corrId?: string }
   | { t: 'system_notification_action'; notificationId: string; action: string; corrId?: string }
   | { t: 'attention_answer'; notificationId: string; answers: AttentionAnswer[]; corrId?: string }
+  | ({ t: 'attention_update'; notificationId: string; corrId?: string } & AttentionUpdate)
   | { t: 'list_agent_distributions'; hostId?: string; corrId?: string }
   | { t: 'install_agent_distribution'; agent: string; version: string; hostId?: string; corrId?: string }
   // Agent profile (ID or name; '' clears it) spawned to rebase a tracked ACP fork.

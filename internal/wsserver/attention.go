@@ -12,6 +12,15 @@ import (
 	"github.com/aiguy110/tandem/internal/notifications"
 )
 
+// AttentionUpdate is a command from a rail card's menu.
+type AttentionUpdate struct {
+	ID     string
+	Action string // "dismiss", "remind" or "correct"
+	Until  int64  // remind: when the card comes back, Unix milliseconds
+	Bin    string // correct: the bin the turn belongs in, or
+	Rank   string // whether it should rank "higher" or "lower"
+}
+
 type remoteAttentionSnapshot struct {
 	name    string
 	items   []attention.Item

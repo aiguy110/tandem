@@ -188,6 +188,7 @@ type Config struct {
 	LanguageModel    LanguageModelConfig `json:"languageModel"`
 	Voice            VoiceConfig         `json:"voice"`
 	AutoTitle        AutoTitleConfig     `json:"autoTitle"`
+	TurnTriage       TurnTriageConfig    `json:"turnTriage"`
 	Inference        InferenceConfig     `json:"inference"`
 	// FederationAccess is the host-to-host access policy for commands this
 	// daemon executes for other federated hosts; see docs/federation.md.
@@ -255,6 +256,16 @@ type VoiceConfig struct {
 	TTSModel     string `json:"ttsModel"`
 	TTSVoice     string `json:"ttsVoice"`
 	TTSFormat    string `json:"ttsFormat"`
+}
+
+// TurnTriageConfig is the decision model that sorts turn-end notifications
+// (docs/turn-triage.md). It is off by default because it sends the last
+// message and reply of each finished turn to Endpoint.
+type TurnTriageConfig struct {
+	Enabled  bool   `json:"enabled"`
+	Endpoint string `json:"endpoint"`
+	APIKey   string `json:"apiKey,omitempty"`
+	Model    string `json:"model"`
 }
 
 // AutoTitle backends.
@@ -332,6 +343,7 @@ type Settings struct {
 	LanguageModel LanguageModelSettings `yaml:"languageModel,omitempty"`
 	Voice         VoiceSettings         `yaml:"voice,omitempty"`
 	AutoTitle     AutoTitleSettings     `yaml:"autoTitle,omitempty"`
+	TurnTriage    TurnTriageSettings    `yaml:"turnTriage,omitempty"`
 	Federation    FederationSettings    `yaml:"federation,omitempty"`
 	Inference     InferenceSettings     `yaml:"inference,omitempty"`
 }
@@ -460,6 +472,13 @@ type AutoTitleSettings struct {
 	Enabled             *bool  `yaml:"enabled,omitempty"`
 	Backend             string `yaml:"backend,omitempty"`
 	RefreshAfterPrompts int    `yaml:"refreshAfterPrompts,omitempty"`
+}
+
+type TurnTriageSettings struct {
+	Enabled  bool   `yaml:"enabled,omitempty"`
+	Endpoint string `yaml:"endpoint,omitempty"`
+	APIKey   string `yaml:"apiKey,omitempty"`
+	Model    string `yaml:"model,omitempty"`
 }
 
 type VoiceSettings struct {
@@ -885,6 +904,7 @@ func LoadWithOptions(o Options) (Config, error) {
 		LanguageModel:          resolveLanguageModel(env, settings.LanguageModel, settings.Voice),
 		Voice:                  resolveVoice(env, settings.Voice),
 		AutoTitle:              resolveAutoTitle(env, settings.AutoTitle),
+		TurnTriage:             resolveTurnTriage(settings.TurnTriage, resolveLanguageModel(env, settings.LanguageModel, settings.Voice)),
 		Inference:              inference,
 		FederationAccess:       settings.Federation.Access,
 		FederationAcceptPeople: settings.Federation.AcceptPeople,
@@ -899,6 +919,26 @@ func resolveLanguageModel(env map[string]string, s LanguageModelSettings, legacy
 		APIKey:   firstValue(env, "TANDEM_LANGUAGE_MODEL_API_KEY", "TANDEM_VOICE_CLEANUP_API_KEY", s.APIKey, legacy.LegacyCleanupAPIKey),
 		Model:    firstValue(env, "TANDEM_LANGUAGE_MODEL_MODEL", "TANDEM_VOICE_CLEANUP_MODEL", s.Model, legacy.LegacyCleanupModel),
 	}
+}
+
+// resolveTurnTriage fills in OpenRouter's Elephant-1. Without a key of its own
+// it uses the language model's, but only for the same host.
+func resolveTurnTriage(s TurnTriageSettings, shared LanguageModelConfig) TurnTriageConfig {
+	out := TurnTriageConfig{Enabled: s.Enabled, Endpoint: s.Endpoint, APIKey: s.APIKey, Model: s.Model}
+	if out.Endpoint == "" {
+		out.Endpoint = "https://openrouter.ai/api/v1/decisions"
+	}
+	if out.Model == "" {
+		out.Model = "baseten/elephant-1"
+	}
+	if out.APIKey == "" {
+		own, ownErr := url.Parse(out.Endpoint)
+		other, otherErr := url.Parse(shared.Endpoint)
+		if ownErr == nil && otherErr == nil && own.Scheme == other.Scheme && own.Host == other.Host {
+			out.APIKey = shared.APIKey
+		}
+	}
+	return out
 }
 
 func resolveVoice(env map[string]string, s VoiceSettings) VoiceConfig {
@@ -1445,6 +1485,9 @@ func Redacted(c Config) Config {
 	out.Browser.SteelSessionOptions = redactObject(c.Browser.SteelSessionOptions)
 	if out.LanguageModel.APIKey != "" {
 		out.LanguageModel.APIKey = "[REDACTED]"
+	}
+	if out.TurnTriage.APIKey != "" {
+		out.TurnTriage.APIKey = "[REDACTED]"
 	}
 	if out.Voice.TTSAPIKey != "" {
 		out.Voice.TTSAPIKey = "[REDACTED]"

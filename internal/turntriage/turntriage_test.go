@@ -1,0 +1,127 @@
+package turntriage
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/store"
+)
+
+func testClient(t *testing.T, handler http.HandlerFunc) *Client {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	client, err := New(config.TurnTriageConfig{Endpoint: server.URL, APIKey: "key", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.retry = time.Millisecond
+	return client
+}
+
+func TestJudgeRetriesAndParsesAVerdict(t *testing.T) {
+	calls := 0
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer key" {
+			t.Error("missing credential")
+		}
+		var body struct{ State map[string]string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if reply := body.State["final_reply"]; !strings.HasSuffix(reply, "Shall I?") || len(reply) > replyHead+replyTail+20 {
+			t.Errorf("a long reply must keep its end within the limit, got %d bytes", len(reply))
+		}
+		_, _ = io.WriteString(w, `{"model":"m-1","provider":"P","answers":{"bin":{"choice":"next_steps","probabilities":{"next_steps":0.7}},"needs":{"noul":0.5},"awaited":{"noul":1}}}`)
+	})
+	v, err := client.Judge(t.Context(), Turn{FinalReply: strings.Repeat("x", 50000) + "Shall I?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Bin != BinNextSteps || v.Model != "m-1" || v.Backend != "P" || v.Score() != 0.65 {
+		t.Fatalf("verdict %+v score %v", v, v.Score())
+	}
+}
+
+func TestJudgeRejectsUnusableAnswers(t *testing.T) {
+	for name, response := range map[string]string{
+		"missing score": `{"answers":{"bin":{"choice":"blocked"},"awaited":{"noul":1}}}`,
+		"unknown bin":   `{"answers":{"bin":{"choice":"other"},"needs":{"noul":1},"awaited":{"noul":1}}}`,
+		"not JSON":      `<html>`,
+	} {
+		client := testClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, response) })
+		if v, err := client.Judge(t.Context(), Turn{FinalReply: "x"}); err == nil {
+			t.Errorf("%s: accepted %+v", name, v)
+		}
+	}
+	calls := 0
+	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, "private text")
+	})
+	if _, err := client.Judge(t.Context(), Turn{FinalReply: "x"}); err == nil || strings.Contains(err.Error(), "private") || calls != 1 {
+		t.Fatalf("a rejected request must fail once without echoing its body: %v after %d calls", err, calls)
+	}
+}
+
+func TestReadTurnFindsTheFinalReplyAndItsMessage(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "tandem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	add := func(kind, payload string) int64 {
+		seq, err := db.AppendEvent("one", kind, payload, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+	check := func(seq int64, user, reply string) {
+		t.Helper()
+		turn, err := ReadTurn(db, "one", seq)
+		if err != nil || turn.UserMessage != user || turn.FinalReply != reply {
+			t.Fatalf("turn %+v err %v, want %q and %q", turn, err, user, reply)
+		}
+	}
+	add("user_message", `{"blocks":[{"type":"quote","quote":"old","comment":"why?"},{"type":"text","text":"explain"},{"type":"image"}]}`)
+	add("message_chunk", `{"text":"Looking."}`)
+	add("tool_call", `{}`)
+	add("message_chunk", `{"text":"It "}`)
+	add("message_chunk", `{"text":"subagent talk","parentToolCallId":"t"}`)
+	add("status", `{"status":"working"}`)
+	add("message_chunk", `{"text":"works."}`)
+	first := add("status", `{"status":"idle"}`)
+	check(first, "> old\nwhy?\nexplain\n[image]", "It works.")
+
+	// Another agent's message starts a turn without a user_message event.
+	add("agent_message", `{"direction":"in","envelope":{"from":{"name":"peer"},"body":"status?"}}`)
+	add("agent_message", `{"direction":"out","envelope":{"from":{"name":"me"},"body":"fine"}}`)
+	add("message_chunk", `{"text":"Replied."}`)
+	check(add("status", `{"status":"idle"}`), "[Message from another agent, peer] status?", "Replied.")
+	check(first, "> old\nwhy?\nexplain\n[image]", "It works.")
+
+	// A silent turn points at the one before it, unless the user started it.
+	last := add("status", `{"status":"idle"}`)
+	add("message_chunk", `{"text":"Saving memory."}`)
+	add("tool_call", `{}`)
+	add("message_chunk", `{"text":"NO_REPLY"}`)
+	if turn, err := ReadTurn(db, "one", add("status", `{"status":"idle"}`)); err != nil || turn != (Turn{PreviousEnd: last}) {
+		t.Fatalf("silent turn: %+v, %v", turn, err)
+	}
+	add("user_message", `{"text":"/compact"}`)
+	if turn, err := ReadTurn(db, "one", add("status", `{"status":"idle"}`)); err != nil || turn != (Turn{}) {
+		t.Fatalf("silent turn from the user: %+v, %v", turn, err)
+	}
+}

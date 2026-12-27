@@ -834,6 +834,8 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_inbox(slug, lane) WHERE claimed = 1;`, "orchestration inbox lane claims"},
 		{attentionSchema, "attention cards table"},
 		{attentionItemsSchema, "attention items table"},
+		{"ALTER TABLE attention_items ADD COLUMN hiddenUntil INTEGER NOT NULL DEFAULT 0", "attention_items.hiddenUntil"},
+		{turnVerdictsSchema, "turn verdicts table"},
 		// Failed counts come from unacknowledged failed items, not a counter.
 		{"ALTER TABLE orchestration_paddler_inbox ADD COLUMN acknowledgedAt INTEGER", "orchestration_paddler_inbox.acknowledgedAt"},
 		{orchestrationInboxFailuresIndex, "orchestration inbox failed index"},
@@ -1100,7 +1102,7 @@ func (s *Store) DeleteSession(id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, q := range []string{"DELETE FROM session_assets WHERE sessionId = ?", "DELETE FROM events WHERE sessionId = ?", "DELETE FROM session_audio_settings WHERE sessionId = ?", "DELETE FROM message_audio WHERE sessionId = ?", "DELETE FROM browser_sessions WHERE sessionId = ?", "DELETE FROM annotations WHERE sessionId = ?", "DELETE FROM audio_position WHERE sessionId = ?", "DELETE FROM history_sessions WHERE source = 'tandem' AND sessionId = ?", "DELETE FROM session_former_names WHERE sessionId = ?", "DELETE FROM sessions WHERE id = ?"} {
+	for _, q := range []string{"DELETE FROM session_assets WHERE sessionId = ?", "DELETE FROM events WHERE sessionId = ?", "DELETE FROM session_audio_settings WHERE sessionId = ?", "DELETE FROM message_audio WHERE sessionId = ?", "DELETE FROM browser_sessions WHERE sessionId = ?", "DELETE FROM annotations WHERE sessionId = ?", "DELETE FROM audio_position WHERE sessionId = ?", "DELETE FROM history_sessions WHERE source = 'tandem' AND sessionId = ?", "DELETE FROM session_former_names WHERE sessionId = ?", "DELETE FROM turn_verdicts WHERE sessionId = ?", "DELETE FROM sessions WHERE id = ?"} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
 		}

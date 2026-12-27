@@ -18,6 +18,9 @@ import (
 // Item is one lifetime of an attention source.
 type Item = store.AttentionItem
 
+// HiddenForGood hides a card until its item resolves.
+const HiddenForGood = -1
+
 const (
 	feedRetention     = 7 * 24 * time.Hour
 	feedSweepInterval = 15 * time.Second
@@ -93,8 +96,17 @@ func (f *Feed) Raise(item Item) error {
 			return nil
 		}
 		item.RaisedAt, item.Chain = prev.RaisedAt, prev.Chain
-	} else if item.RaisedAt == 0 {
-		item.RaisedAt = time.Now().UnixMilli()
+		// A hidden card comes back if its state turns into something else,
+		// such as progress into a failure.
+		item.HiddenUntil = 0
+		if item.Severity == prev.Severity {
+			item.HiddenUntil = prev.HiddenUntil
+		}
+	} else {
+		item.HiddenUntil = 0
+		if item.RaisedAt == 0 {
+			item.RaisedAt = time.Now().UnixMilli()
+		}
 	}
 	if len(item.Details) == 0 {
 		item.Details = nil
@@ -123,6 +135,31 @@ func sameSourceData(a, b Item) bool {
 		a.HostID == b.HostID && a.HostName == b.HostName &&
 		a.Blocking == b.Blocking && a.Transient == b.Transient && a.ExpiresAt == b.ExpiresAt &&
 		bytes.Equal(a.Details, b.Details)
+}
+
+// Hide keeps an open item's card out of the rail until the given time (Unix
+// milliseconds), or with HiddenForGood until the item resolves. The item stays
+// open, and whatever waits on it keeps waiting.
+func (f *Feed) Hide(id string, until int64) error {
+	f.mu.Lock()
+	deliver := false
+	defer f.unlockAndDeliver(&deliver)
+	item, exists := f.open[id]
+	if !exists {
+		return errors.New("attention item is not open")
+	}
+	var err error
+	deliver, err = f.hideLocked(item, until)
+	return err
+}
+
+func (f *Feed) hideLocked(item Item, until int64) (deliver bool, err error) {
+	item.HiddenUntil = until
+	if err := f.db.PutAttentionItem(item); err != nil {
+		return false, fmt.Errorf("save hidden attention item: %w", err)
+	}
+	f.open[item.ID] = item
+	return f.queueLocked(Item{}), nil
 }
 
 // Resolve closes an open lifetime. A missing or already-resolved ID is a no-op.
@@ -327,6 +364,16 @@ func (f *Feed) sweep(now time.Time) error {
 	}
 	if pruned && len(expired) == 0 {
 		deliver = f.queueLocked(Item{})
+	}
+	for _, item := range f.open {
+		if item.HiddenUntil > 0 && item.HiddenUntil <= now.UnixMilli() {
+			slog.Info("attention reminder due", "kind", item.Kind, "subject", item.Subject, "id", item.ID)
+			queued, err := f.hideLocked(item, 0)
+			if err != nil {
+				return err
+			}
+			deliver = queued || deliver
+		}
 	}
 	return nil
 }

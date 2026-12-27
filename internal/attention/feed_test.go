@@ -2,6 +2,7 @@ package attention
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -197,5 +198,63 @@ func TestFeedDetailsAreIsolatedFromConsumers(t *testing.T) {
 	got, ok := f.Get("permission")
 	if !ok || string(got.Details) != `{"action":"approve"}` {
 		t.Fatalf("feed details mutated through a caller: %s", got.Details)
+	}
+}
+
+func TestHiddenCardReturnsWhenDueOrWhenItsStateChanges(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "tandem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	f, err := NewFeed(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := Item{ID: "a", Kind: "k", Title: "one", Severity: "attention"}
+	if err := f.Raise(item); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := f.Hide("a", now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	item.Title = "two"
+	if err := f.Raise(item); err != nil {
+		t.Fatal(err)
+	}
+	hidden := func(f *Feed) bool {
+		got, ok := f.Get("a")
+		if !ok || got.ResolvedAt != 0 {
+			t.Fatalf("item not open: %+v", got)
+		}
+		return got.HiddenUntil != 0
+	}
+	if f, err = NewFeed(db, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !hidden(f) {
+		t.Fatal("an edit or a restart brought a hidden card back")
+	}
+	changes := 0
+	defer f.Subscribe(func() { changes++ })()
+	if err := f.sweep(now.Add(30 * time.Minute)); err != nil || !hidden(f) || changes != 0 {
+		t.Fatalf("early sweep: err %v, hidden %v, changes %d", err, hidden(f), changes)
+	}
+	if err := f.sweep(now.Add(2 * time.Hour)); err != nil || hidden(f) || changes != 1 {
+		t.Fatalf("due sweep: err %v, hidden %v, changes %d", err, hidden(f), changes)
+	}
+	if err := f.Hide("a", HiddenForGood); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.sweep(now.Add(24 * time.Hour)); err != nil || !hidden(f) {
+		t.Fatalf("a dismissed card came back: %v", err)
+	}
+	item.Severity = "failure"
+	if err := f.Raise(item); err != nil || hidden(f) {
+		t.Fatalf("a dismissed card must come back when it turns into a failure: %v", err)
+	}
+	if f.Hide("missing", 1) == nil {
+		t.Fatal("hid an item that is not open")
 	}
 }

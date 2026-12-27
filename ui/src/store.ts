@@ -91,6 +91,7 @@ import type {
   SessionModeState,
   AttentionItem,
   AttentionAnswer,
+  AttentionUpdate,
   SlashCommand,
   SpawnSpec,
   SpawnOptions,
@@ -104,6 +105,7 @@ import type {
   SessionEvent,
 } from './wire';
 import { MAX_CLIENT_MESSAGE_BYTES } from './wire';
+import { isHidden, turnTriage, type NotificationsOrder } from './attentionLayout';
 
 // The focus/bandwidth rules: browser frames stream only for the focused Browser
 // pane, and raw PTY / worktree-shell scrollback streams only for the focused
@@ -661,6 +663,8 @@ export interface StoreState {
   actOnSystemNotification: (notificationId: string, action: string) => Promise<AckResult>;
   // Submits the user's answers to a request_attention card's questions.
   answerAttention: (notificationId: string, answers: AttentionAnswer[]) => Promise<AckResult>;
+  // A command from a notification card's menu.
+  updateAttention: (notificationId: string, update: AttentionUpdate) => Promise<AckResult>;
   listAgentDistributions: (hostId?: string) => Promise<AgentDistributions>;
   installAgentDistribution: (agent: string, version: string, hostId?: string) => Promise<void>;
   setAcpForkRebaseProfile: (profile: string, hostId?: string) => Promise<void>;
@@ -3020,6 +3024,12 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAcks.set(corrId, resolve);
         client.send({ t: 'attention_answer', notificationId, answers, corrId });
       }),
+    updateAttention: (notificationId, update) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, resolve);
+        client.send({ t: 'attention_update', notificationId, ...update, corrId });
+      }),
     listAgentDistributions: (hostId) => new Promise<AgentDistributions>((resolve,reject) => {
       const corrId=nextCorr(); pendingAgentDistributions.set(corrId,{resolve,reject});
       client.send(isLocalHost(hostId) ? {t:'list_agent_distributions',corrId} : {t:'list_agent_distributions',hostId,corrId});
@@ -3787,13 +3797,24 @@ export function allApprovals(st: StoreState): { sessionId: string; approval: App
   return out;
 }
 
+// A judged turn that needs the user stands out like any other request.
+export function attentionSeverity(item: AttentionItem, order: NotificationsOrder): NotifSeverity {
+  const bin = order === 'need' ? turnTriage(item)?.bin : undefined;
+  return bin === 'blocked' || bin === 'needs_decision' ? 'attention' : item.severity;
+}
+
 // Notifications-panel badge summary from the same items rendered in the rail.
-export function notificationsSummary(st: Pick<StoreState, 'attentionItems'>): { total: number; severity: NotifSeverity | null } {
+// Hidden cards, and folded ones when sorting by need, do not count.
+export function notificationsSummary(st: Pick<StoreState, 'attentionItems'>, order: NotificationsOrder = 'time'): { total: number; severity: NotifSeverity | null } {
   let severity: NotifSeverity | null = null;
+  let total = 0;
   for (const item of st.attentionItems) {
-    if (severity === null || SEVERITY_RANK[item.severity] > SEVERITY_RANK[severity]) severity = item.severity;
+    if (isHidden(item) || (order === 'need' && turnTriage(item)?.folded)) continue;
+    total++;
+    const own = attentionSeverity(item, order);
+    if (severity === null || SEVERITY_RANK[own] > SEVERITY_RANK[severity]) severity = own;
   }
-  return { total: st.attentionItems.length, severity };
+  return { total, severity };
 }
 
 // Browser-handled notification action ids (docs/orchestration.md, "Notification cards").

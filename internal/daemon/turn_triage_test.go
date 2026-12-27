@@ -1,0 +1,209 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/attention"
+	"github.com/aiguy110/tandem/internal/turntriage"
+	"github.com/aiguy110/tandem/internal/wsserver"
+)
+
+type fakeJudge func(turntriage.Turn) (turntriage.Verdict, error)
+
+func (f fakeJudge) Judge(_ context.Context, turn turntriage.Turn) (turntriage.Verdict, error) {
+	return f(turn)
+}
+
+func unread(string) int64 { return 0 }
+
+func appendEvent(t *testing.T, a *attentionProducers, kind, payload string) int64 {
+	t.Helper()
+	seq, err := a.db.AppendEvent("one", kind, payload, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seq
+}
+
+func finishTurn(t *testing.T, a *attentionProducers, reply string) int64 {
+	t.Helper()
+	appendEvent(t, a, "user_message", `{"text":"do it"}`)
+	appendEvent(t, a, "message_chunk", `{"text":`+string(mustJSON(t, reply))+`}`)
+	return appendEvent(t, a, "status", `{"status":"idle"}`)
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func turnCard(t *testing.T, a *attentionProducers) (attention.Item, *turnCardTriage) {
+	t.Helper()
+	item, ok := a.Get(attentionTurn + ":one")
+	if !ok {
+		t.Fatal("no turn card")
+	}
+	var detail attentionTurnDetails
+	if err := json.Unmarshal(item.Details, &detail); err != nil {
+		t.Fatal(err)
+	}
+	return item, detail.Triage
+}
+
+func TestTurnTriagePlacesOnlyTheTurnItJudged(t *testing.T) {
+	a := newAttentionSources(t)
+	verdict := turntriage.Verdict{Bin: turntriage.BinNeedsDecision, Needs: 0.9}
+	a.judge = fakeJudge(func(turntriage.Turn) (turntriage.Verdict, error) { return verdict, nil })
+	first := finishTurn(t, a, "Shall I?")
+	second := finishTurn(t, a, "Done.")
+	judge := a.judge
+	a.judge = nil // raise the cards without their background verdicts
+	a.completeTurn("one", second, "Turn complete", "success", unread)
+	a.judge = judge
+
+	a.triageTurn("one", first, unread)
+	if _, triage := turnCard(t, a); triage != nil {
+		t.Fatalf("an older turn's verdict was put on the newer card: %+v", triage)
+	}
+	a.judge = fakeJudge(func(turntriage.Turn) (turntriage.Verdict, error) { return turntriage.Verdict{}, errors.New("down") })
+	a.triageTurn("one", second, unread)
+	if item, triage := turnCard(t, a); triage != nil || item.ResolvedAt != 0 {
+		t.Fatalf("a failed verdict changed the card: %+v", item)
+	}
+	a.judge = judge
+	a.triageTurn("one", second, unread)
+	if _, triage := turnCard(t, a); triage == nil || triage.Bin != verdict.Bin || triage.Folded {
+		t.Fatalf("verdict not applied: %+v", triage)
+	}
+	a.readTurn("one", second)
+	a.triageTurn("one", second, unread)
+	if item, _ := turnCard(t, a); item.ResolvedAt == 0 {
+		t.Fatal("a late verdict reopened a card the user had read")
+	}
+}
+
+func TestTurnTriageSkipsTurnsWithoutAFinalReply(t *testing.T) {
+	a := newAttentionSources(t)
+	a.judge = fakeJudge(func(turn turntriage.Turn) (turntriage.Verdict, error) {
+		t.Errorf("the model was asked about %q", turn.FinalReply)
+		return turntriage.Verdict{}, nil
+	})
+	a.triageTurn("one", finishTurn(t, a, "NO_REPLY"), unread)
+	appendEvent(t, a, "message_chunk", `{"text":"Let me look."}`)
+	appendEvent(t, a, "tool_call", `{}`)
+	a.triageTurn("one", appendEvent(t, a, "status", `{"status":"idle"}`), unread)
+}
+
+func TestCorrectingATurnMovesItsCard(t *testing.T) {
+	a := newAttentionSources(t)
+	seq := finishTurn(t, a, "Done.")
+	a.completeTurn("one", seq, "Turn complete", "success", unread)
+	correct := func(bin, rank string) error {
+		return a.updateCard(t.Context(), wsserver.AttentionUpdate{ID: attentionTurn + ":one", Action: "correct", Bin: bin, Rank: rank}, nil)
+	}
+	if correct(turntriage.BinBlocked, "") == nil {
+		t.Fatal("corrected a turn that was never judged")
+	}
+	a.judge = fakeJudge(func(turntriage.Turn) (turntriage.Verdict, error) {
+		return turntriage.Verdict{Bin: turntriage.BinTaskDone, Needs: 0.05}, nil
+	})
+	a.triageTurn("one", seq, unread)
+	if _, triage := turnCard(t, a); !triage.Folded {
+		t.Fatalf("a routine completion should start folded: %+v", triage)
+	}
+	if err := correct(turntriage.BinNeedsDecision, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, triage := turnCard(t, a); triage.Bin != turntriage.BinNeedsDecision || triage.Folded || !triage.Corrected {
+		t.Fatalf("card did not move: %+v", triage)
+	}
+	if err := correct("", "lower"); err != nil {
+		t.Fatal(err)
+	}
+	if _, triage := turnCard(t, a); triage.Score != 0 || !triage.Folded {
+		t.Fatalf("card did not sink: %+v", triage)
+	}
+	for _, bad := range [][2]string{{"", ""}, {"nonsense", ""}, {"", "sideways"}, {turntriage.BinBlocked, "higher"}} {
+		if correct(bad[0], bad[1]) == nil {
+			t.Fatalf("accepted correction %q", bad)
+		}
+	}
+}
+
+func TestReminderSurvivesReadingButNotReplying(t *testing.T) {
+	a := newAttentionSources(t)
+	seq := finishTurn(t, a, "Done.")
+	id := attentionTurn + ":one"
+	a.completeTurn("one", seq, "Turn complete", "success", unread)
+	remind := func(until time.Time) error {
+		return a.updateCard(t.Context(), wsserver.AttentionUpdate{ID: id, Action: "remind", Until: until.UnixMilli()}, nil)
+	}
+	if remind(time.Now().Add(-time.Minute)) == nil {
+		t.Fatal("accepted a reminder in the past")
+	}
+	if err := remind(time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	a.readTurn("one", seq)
+	if item, _ := turnCard(t, a); item.ResolvedAt != 0 || item.HiddenUntil == 0 {
+		t.Fatalf("reading the turn dropped its reminder: %+v", item)
+	}
+	a.userPrompted("one")
+	if item, _ := turnCard(t, a); item.ResolvedAt == 0 {
+		t.Fatal("the reminder outlived the user's reply")
+	}
+}
+
+func TestDismissHidesARequestWithoutAnsweringIt(t *testing.T) {
+	a := newAttentionSources(t)
+	a.request(attentionPermission, "one", "req", "Permission requested", "", nil)
+	a.raise(attention.Item{ID: "system:update", Kind: "system", SourceRef: "update", Severity: "attention",
+		Details: json.RawMessage(`{"actions":[{"id":"install"},{"id":"dismiss"}]}`)})
+	var acted string
+	act := func(_ context.Context, id, action string) (string, error) {
+		acted = id + " " + action
+		return "", nil
+	}
+	permission := sessionAttentionID(attentionPermission, "one", "req")
+	for _, id := range []string{permission, "system:update"} {
+		if err := a.updateCard(t.Context(), wsserver.AttentionUpdate{ID: id, Action: "dismiss"}, act); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if item, _ := a.Get(permission); item.ResolvedAt != 0 || item.HiddenUntil != attention.HiddenForGood {
+		t.Fatalf("permission should stay open with its card hidden: %+v", item)
+	}
+	if acted != "update dismiss" {
+		t.Fatalf("a card with its own dismiss action should use it, got %q", acted)
+	}
+}
+
+func TestSilentTurnKeepsTheUnreadReplyItReplaced(t *testing.T) {
+	a := newAttentionSources(t)
+	asked := finishTurn(t, a, "Shall I?")
+	appendEvent(t, a, "tool_call", `{}`)
+	flush := appendEvent(t, a, "status", `{"status":"idle"}`)
+	a.completeTurn("one", flush, "Turn complete", "success", unread)
+	a.judge = fakeJudge(func(turn turntriage.Turn) (turntriage.Verdict, error) {
+		if turn.FinalReply != "Shall I?" {
+			t.Errorf("judged %q", turn.FinalReply)
+		}
+		return turntriage.Verdict{Bin: turntriage.BinNeedsDecision, Needs: 0.9}, nil
+	})
+	a.triageTurn("one", flush, func(string) int64 { return asked })
+	if _, triage := turnCard(t, a); triage != nil {
+		t.Fatal("judged a reply the user had already read")
+	}
+	a.triageTurn("one", flush, unread)
+	if _, triage := turnCard(t, a); triage == nil || triage.Bin != turntriage.BinNeedsDecision {
+		t.Fatalf("the unread question was lost: %+v", triage)
+	}
+}

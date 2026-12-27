@@ -50,6 +50,7 @@ func attentionAnswerWait(get func(string) *session.Session) func(string) time.Du
 type attentionProducers struct {
 	*attention.Feed
 	db     *store.Store
+	judge  turnJudge  // nil when turn triage is off
 	turnMu sync.Mutex // a read must not resolve a newer turn that replaced its card
 }
 
@@ -214,7 +215,8 @@ func (a *attentionProducers) watchSession(s *session.Session, readSeq func(strin
 }
 
 type attentionTurnDetails struct {
-	Seq int64 `json:"seq"`
+	Seq    int64           `json:"seq"`
+	Triage *turnCardTriage `json:"triage,omitempty"`
 }
 
 func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, severity string, readSeq func(string) int64) {
@@ -227,6 +229,9 @@ func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, se
 	a.resolve(id, "superseded")
 	details, _ := json.Marshal(attentionTurnDetails{Seq: seq})
 	a.raise(attention.Item{ID: id, Kind: attentionTurn, Subject: sessionID, SourceRef: sessionID, Title: title, Severity: severity, Details: details})
+	if a.judge != nil && severity == "success" {
+		go a.triageTurn(sessionID, seq, readSeq)
+	}
 }
 
 func (a *attentionProducers) readTurn(sessionID string, seq int64) {
@@ -234,7 +239,8 @@ func (a *attentionProducers) readTurn(sessionID string, seq int64) {
 	defer a.turnMu.Unlock()
 	id := attentionTurn + ":" + sessionID
 	item, ok := a.Get(id)
-	if !ok || item.ResolvedAt != 0 {
+	// A card set to remind the user again comes back even if they read the turn.
+	if !ok || item.ResolvedAt != 0 || item.HiddenUntil != 0 {
 		return
 	}
 	var detail attentionTurnDetails

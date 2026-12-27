@@ -40,35 +40,15 @@ with it.
 
 ## 3. Turn-end triage
 
-Most notification cards are turn-ends, and most of those only report finished work. A
-decision model (Elephant-1, hosted on OpenRouter) reads the user's last message and the
-agent's final reply, and sorts the card into *needs you*, *finished* or *waiting*.
+Design, rules and offline result: [`turn-triage.md`](turn-triage.md).
 
 | Item | Status |
 |---|---|
-| 3.1 A right-click (long-press on touch) menu on every notification card, opening at the pointer: **Dismiss** and **Remind again** with a choice of delays. | ready |
-| 3.2 Offline test on 200 past turn-ends. | doing: scored; the user is reviewing the borderline cases |
-| 3.3 Shadow mode: classify live turn-ends and store the verdict, probabilities, model and backend, without changing any card. | blocked: the user decides after 3.2 |
-| 3.4 Sort the cards: yellow *Needs you* first, then collapsed *Finished* and *Waiting* groups left out of the badge count. Adds **Wrong call** to the 3.1 menu, stored for tuning. Off by default on other installs. | blocked: needs 3.3 |
-| 3.5 Use the verdict elsewhere: Telegram pushes, `attention_list` briefings, and a field on the `turn_ended` event so a trigger can wake only on *needs you*. | blocked: needs 3.4 |
-| 3.6 Send the requests to turnstile, which picks a local or hosted model. | blocked: turnstile needs a decision endpoint (asked turnstile-dev on 2026-12-26) |
-
-Rules:
-
-- The card appears at once, as today, and is updated when the verdict arrives. A verdict
-  for a turn that has been read or replaced is dropped.
-- Failed turns, permissions and `request_attention` never go to the model. A turn with no
-  final text keeps today's card, and so does a model error or timeout.
-- Cutoffs come from labelled data, not from a preference for one kind of mistake. They
-  belong to one model and backend, so changing either means calibrating again.
-- **Dismiss** hides a card. It does not answer a pending permission or question.
-
-Offline result (2026-12-26): 187 turn-ends scored, after leaving out 13 that need no model
-(a bare `NO_REPLY`, `/compact`). Tandem Dev labelled them, 101 as needing the user. The
-model's probability of *needs you* ranks them with an AUC of 0.99; looking for a question
-mark near the end of the reply gets 0.69. With the cutoff picked on half the sessions and
-tested on the other half, it hid about 2% of the turns that needed the user and collapsed
-about 80% of the rest. It is weak at telling *waiting* from *finished*.
+| 3.1 A right-click (long-press on touch) menu on every notification card: **Dismiss**, **Remind again**, and **Wrong call** on judged ones. | done |
+| 3.2 Judge finished turns with Elephant-1, sort them into six bins by score, and fold the low scorers. Off by default. The user chose to skip shadow mode. | done |
+| 3.3 Tune from corrections. Once `SELECT count(*) FROM turn_verdicts WHERE correctedAt != 0` on bifrost reaches about 30, rerun them with the labelled sample. Include replies to folded cards and a few random folded ones for the user to check. Bring the user before-and-after numbers; change nothing without their OK. | blocked: needs about 30 corrections |
+| 3.4 Use the verdict elsewhere: Telegram pushes, `attention_list` briefings, and a field on the `turn_ended` event so a trigger can wake only on turns that need the user. | ready |
+| 3.5 Send the requests to turnstile, which picks a local or hosted model. | blocked: turnstile needs a decision endpoint (asked turnstile-dev on 2026-12-26) |
 
 ## Working through it
 
