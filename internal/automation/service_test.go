@@ -184,6 +184,57 @@ report({wakeAgent: true, agentProfile: "`+profile+`", context: {slots: 2}});
 	}
 }
 
+// A report with named wakes reaches the paddler once per thread, each with its
+// own context; one that cannot be queued does not stop the rest.
+func TestReportNamedWakes(t *testing.T) {
+	service, repo := testAutomationService(t)
+	var reports []ScriptReport
+	service.Reported = func(_ context.Context, r ScriptReport) error {
+		reports = append(reports, r)
+		if r.Thread == "bad" {
+			return errors.New("inbox full")
+		}
+		return nil
+	}
+	run := func(profile, wakes, after string) (InvocationResult, error) {
+		reports = nil
+		return service.execute(context.Background(), repo, "<evaluate>", []byte(`
+import { report } from "tandem:runtime";
+report({wakeAgent: true, context: {shared: true}, wakes: `+wakes+`});
+`+after), Manifest{Name: "wake", Wake: &WakeSpec{AgentProfile: profile, Prompt: "Work."}}, nil, "evaluate", nil, nil)
+	}
+	result, err := run("paddler:visa", `[{thread: "bad"}, {thread: "2.3", context: {item: "button"}}]`, "")
+	if err == nil || !strings.Contains(err.Error(), "inbox full") {
+		t.Fatalf("err = %v, want the failed wake", err)
+	}
+	if len(reports) != 2 || reports[0].Thread != "bad" || reports[1].Thread != "2.3" || !strings.Contains(reports[0].Context, "shared") || reports[1].Context != `{"item":"button"}` ||
+		!strings.Contains(reports[1].Handoff, `"item": "button"`) || strings.Contains(reports[1].Handoff, "shared") {
+		t.Fatalf("reports = %+v", reports)
+	}
+	if wakeup, _ := service.Store.AutomationWakeup(result.RunID); wakeup == nil || wakeup.Status != "failed" {
+		t.Fatalf("wakeup = %+v, want failed", wakeup)
+	}
+
+	// A run that fails after reporting wakes the script's own thread once.
+	if _, err := run("paddler:visa", `[{thread: "a"}, {thread: "b"}]`, "process.exit(1);"); err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Thread != "" || reports[0].Outcome != "failed" {
+		t.Fatalf("failed run reports = %+v", reports)
+	}
+
+	for name, c := range map[string]struct{ profile, wakes string }{
+		"duplicate thread": {"paddler:visa", `[{thread: "a"}, {thread: "a"}]`},
+		"bad thread name":  {"paddler:visa", `[{thread: "a b"}]`},
+		"too many":         {"paddler:visa", `Array.from({length: 9}, (_, i) => ({thread: "t" + i}))`},
+		"not a paddler":    {"triage", `[{thread: "a"}]`},
+	} {
+		if result, _ := run(c.profile, c.wakes, ""); result.Status != "runner_failed" || len(reports) != 1 || reports[0].Wake != "" {
+			t.Errorf("%s: status = %q reports = %+v, want runner_failed waking no one", name, result.Status, reports)
+		}
+	}
+}
+
 // A scheduled job failing the same way every run wakes its agent once, again
 // when the error changes, and again once failureRewake has passed.
 func TestRepeatedScheduledFailureWakesOnce(t *testing.T) {

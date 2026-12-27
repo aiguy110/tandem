@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -21,6 +22,48 @@ type Report struct {
 	WakeAgent    bool            `json:"wakeAgent"`
 	AgentProfile string          `json:"agentProfile,omitempty"`
 	Context      json.RawMessage `json:"context,omitempty"`
+	// Wakes splits a paddler wake into one per named thread, so a per-thread
+	// paddler works each in its own session. Empty means a single wake on the
+	// script's own thread.
+	Wakes []ReportWake `json:"wakes,omitempty"`
+}
+
+// ReportWake is one named wake of a report.
+type ReportWake struct {
+	// Thread names the wake within the script: later reports naming it
+	// continue in the same session.
+	Thread string `json:"thread"`
+	// Context replaces the report's context for this wake.
+	Context json.RawMessage `json:"context,omitempty"`
+}
+
+// maxReportWakes bounds how many sessions one run can start.
+const maxReportWakes = 8
+
+var wakeThreadPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$`)
+
+// checkWakes validates the named wakes of a report that wakes profile.
+func (r Report) checkWakes(profile string) error {
+	if len(r.Wakes) == 0 {
+		return nil
+	}
+	if !strings.HasPrefix(profile, paddlerWakePrefix) {
+		return errors.New("wakes needs a paddler wake target (paddler:<slug>)")
+	}
+	if len(r.Wakes) > maxReportWakes {
+		return fmt.Errorf("at most %d wakes per report, got %d", maxReportWakes, len(r.Wakes))
+	}
+	seen := make(map[string]bool, len(r.Wakes))
+	for _, w := range r.Wakes {
+		if !wakeThreadPattern.MatchString(w.Thread) {
+			return fmt.Errorf("wake thread %q must be 1-64 letters, digits, and ._/- starting with a letter or digit", w.Thread)
+		}
+		if seen[w.Thread] {
+			return fmt.Errorf("wake thread %q is listed twice", w.Thread)
+		}
+		seen[w.Thread] = true
+	}
+	return nil
 }
 
 // EffectiveAgentProfile applies report-call override semantics to the
@@ -197,6 +240,9 @@ export function report(value) {
   }
   if (value.agentProfile !== undefined && (typeof value.agentProfile !== "string" || value.agentProfile.trim() === "")) {
     throw new TypeError("report() agentProfile must be a non-empty string");
+  }
+  if (value.wakes !== undefined && (!Array.isArray(value.wakes) || value.wakes.some((w) => typeof w?.thread !== "string"))) {
+    throw new TypeError("report() wakes must be an array of {thread, context?}");
   }
   process.stdout.write(marker + JSON.stringify(value) + "\n");
 }

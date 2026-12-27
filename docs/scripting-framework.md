@@ -163,6 +163,8 @@ type ScriptReport =
       wakeAgent: true;
       agentProfile?: string;
       context?: JsonValue;
+      // One wake per named thread; paddler targets only.
+      wakes?: { thread: string; context?: JsonValue }[];
     };
 ```
 

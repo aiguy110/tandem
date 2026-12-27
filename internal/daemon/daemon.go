@@ -494,7 +494,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// Orchestration is built after messaging and paddlers; runs that finish
 	// before then are reported once it exists.
 	automationService.Reported = func(reportCtx context.Context, r automation.ScriptReport) error {
-		report := orchestration.ScriptReport{RunID: r.RunID, Repo: r.Repo, Script: r.Script, Outcome: r.Outcome, Wake: r.Wake, Context: r.Context, Handoff: r.Handoff}
+		report := orchestration.ScriptReport{RunID: r.RunID, Repo: r.Repo, Script: r.Script, Outcome: r.Outcome, Wake: r.Wake, Context: r.Context, Handoff: r.Handoff, Thread: r.Thread}
 		if host, slug, ok := automation.ParsePaddlerWake(r.Wake); ok && host != "" {
 			msgr := msgRef.Load()
 			if msgr == nil {

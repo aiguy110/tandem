@@ -551,7 +551,7 @@ publishing the same event twice is a no-op.
 | `session_requires_action` | `<session>:<reqId>` | same, plus `title` | session name, request title |
 | `turn_ended` | `<session>:<promptId>` | same, plus `stopReason` | session name, stop reason |
 | `message_received` | envelope ID | `to`, `from`, `messageKind`, `threadId` | message body (see scope) |
-| `script_reported` | run ID | `repo`, `script`, `outcome`, `wake` | script name, report context (first 4 KiB) |
+| `script_reported` | run ID, plus `/<thread>` for a named wake | `repo`, `script`, `outcome`, `wake`, `thread` (named wakes only) | script name, report context (first 4 KiB) |
 | `timer_fired` | timer ID | `paddler`, `timerId` | timer note |
 | `collection_changed` | `col:<paddler>:<collection>:<doc>:<revision>:<ms>:<op>` | `paddler`, `collection`, `docId`, `op` | collection name, document ID |
 | `proposal_decided` | `proposal:<proposalId>` | `proposal` (`paddler` or `trigger`), `proposalId`, `name`, `outcome` (`approved` or `denied`), `proposerSession`, `proposerPaddler` | paddler slug or trigger name, outcome |
@@ -681,6 +681,11 @@ Every finished automation run publishes `script_reported`. A wake profile writte
 `paddler:<slug>` (`@tandem wake.agentProfile`, or `agentProfile` in `report()`) puts a
 `script_reported` item in that paddler's inbox instead of spawning a profile session.
 Any other value keeps today's spawn.
+
+A report with `wakes: [{thread, context?}]` queues one item per entry, each on its own
+thread of that script (`ScriptThread` with the name), so a per-thread paddler works each
+in its own session and later reports naming the thread continue there. A failed run always
+uses the script's own thread.
 
 **Polling external systems.** Tandem has no Jira, GitHub, or mail producer. Poll with a
 scheduled script that shells out to the CLI the user already authenticates (`twg`, `gh`),

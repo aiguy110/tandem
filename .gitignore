@@ -36,7 +36,9 @@ pnpm-debug.log*
 # Runtime / daemon state
 *.pid
 *.sock
-.tandem/
+.tandem/*
+# Repository automation scripts are source.
+!.tandem/scripts/
 /runtime/agents/
 /runtime/agents.lock.json
 

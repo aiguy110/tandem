@@ -119,7 +119,7 @@ inside Tandem". For changes outside Tandem (Jira, GitHub, CI), see
 | `session_requires_action` | `sessionId`, `sessionName`, `repo`, `paddler`, `title` |
 | `turn_ended` | `sessionId`, `sessionName`, `repo`, `paddler`, `stopReason` |
 | `message_received` | `to`, `from`, `messageKind`, `threadId` |
-| `script_reported` | `repo`, `script`, `outcome`, `wake` |
+| `script_reported` | `repo`, `script`, `outcome`, `wake`, `thread` (named wakes only) |
 | `timer_fired` | `paddler`, `timerId` |
 | `collection_changed` | `paddler`, `collection`, `docId`, `op` (`created`, `updated`, `deleted`) |
 | `proposal_decided` | `proposal` (`paddler`, `trigger`), `proposalId`, `name`, `outcome` (`approved`, `denied`), `proposerSession`, `proposerPaddler` |

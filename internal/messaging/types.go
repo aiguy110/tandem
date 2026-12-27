@@ -282,6 +282,9 @@ type DirectoryEntry struct {
 	// FormerNames are names the agent held before it was renamed, newest
 	// first. References formatted under them still resolve to the agent.
 	FormerNames []string `json:"formerNames,omitempty"`
+	// Threads are the paddler threads the session holds, most recently active
+	// first. Only the paddler itself sees them, on its own sessions.
+	Threads []string `json:"threads,omitempty"`
 }
 
 // LinkRequestResult is the reply to agent_link_request.

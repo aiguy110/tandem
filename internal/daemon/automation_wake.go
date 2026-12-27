@@ -20,8 +20,8 @@ const remoteScriptReportTimeout = 30 * time.Second
 func deliverRemoteScriptReport(ctx context.Context, msgr *messaging.Service, nodeID, slug string, report orchestration.ScriptReport) error {
 	ctx, cancel := context.WithTimeout(ctx, remoteScriptReportTimeout)
 	defer cancel()
-	log := slog.With("run_id", report.RunID, "script", report.Script, "host", nodeID, "paddler", slug)
-	raw, err := msgr.CallHost(ctx, nodeID, map[string]any{"t": "paddler_script_report", "slug": slug, "scriptReport": report, "corrId": "script-report-" + report.RunID})
+	log := slog.With("run_id", report.RunID, "script", report.Script, "host", nodeID, "paddler", slug, "thread", report.Thread)
+	raw, err := msgr.CallHost(ctx, nodeID, map[string]any{"t": "paddler_script_report", "slug": slug, "scriptReport": report, "corrId": "script-report-" + report.EventID()})
 	if err != nil {
 		log.Warn("remote paddler wake failed", "error", err)
 		return fmt.Errorf("wake paddler %s on host %s: %w", slug, nodeID, err)

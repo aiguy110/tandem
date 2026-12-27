@@ -72,6 +72,7 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 	if requester != nil && requester.Host == self {
 		ownSlug, _ = paddlerSlug(requester.Agent)
 	}
+	threads := s.threadsBySession(ownSlug)
 	canMessage := func(to string) bool {
 		if requester == nil {
 			return false
@@ -111,7 +112,7 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 		entry := DirectoryEntry{
 			Ref: refFor(names, addr), Address: addr, HostName: s.opts.LocalName,
 			Agent: sess.Spec.Agent, Repo: repoOf(sess), CWD: s.opts.Sessions.CWD(sess.ID), Card: card, Status: string(sess.Status()),
-			FormerNames: formerNames[sess.ID],
+			FormerNames: formerNames[sess.ID], Threads: threads[sess.ID],
 		}
 		if matchesQuery(entry, query) {
 			entry.CanMessage = canMessage(sess.ID)
@@ -143,6 +144,26 @@ func (s *Service) LocalDirectory(requester *Address, query string) []DirectoryEn
 	}
 	sortEntries(entries)
 	return entries
+}
+
+// maxDirectoryThreads bounds the threads looked up for one listing.
+const maxDirectoryThreads = 500
+
+// threadsBySession maps each session of paddler slug to the threads it holds.
+func (s *Service) threadsBySession(slug string) map[string][]string {
+	if slug == "" {
+		return nil
+	}
+	rows, err := s.st.PaddlerThreads(slug, maxDirectoryThreads)
+	if err != nil {
+		slog.Warn("agent directory threads lookup failed", "paddler", slug, "error", err)
+		return nil
+	}
+	out := make(map[string][]string, len(rows))
+	for _, t := range rows {
+		out[t.Session] = append(out[t.Session], t.Thread)
+	}
+	return out
 }
 
 func repoOf(sess *session.Session) string {

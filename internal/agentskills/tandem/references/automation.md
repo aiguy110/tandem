@@ -41,7 +41,8 @@ goes to the wake target, so the paddler hears when its poller breaks. A
 scheduled run that fails exactly as the run that last woke the target (same
 exit code and stderr, numbers and IDs aside) does not wake it again for 6
 hours; a different error wakes it at once. Every report of one script reaches
-a per-thread paddler on the same thread, so its runs share one session.
+a per-thread paddler on the same thread, so its runs share one session, unless
+the report names its wakes (see [Reporting](#reporting)).
 
 A script acting for a local paddler (`wake.agentProfile: paddler:<slug>`) may
 request `tandem-messages.messages_directory` and
@@ -80,6 +81,29 @@ report({ wakeAgent: true, context: { changed } });    // wake, with JSON context
 The last `report()` wins; no report means `wakeAgent: false`. Keep `context`
 small: it lands in the woken agent's prompt, and trigger keyword matching sees only
 its first 4 KiB.
+
+### Several wakes from one run
+
+```ts
+report({ wakeAgent: true, wakes: [
+  { thread: "2.3", context: { item: "2.3", why: "ready" } },
+  { thread: "3.4", context: { item: "3.4", why: "ready" } },
+] });
+```
+
+Each entry is a separate inbox item on its own thread, so a per-thread paddler
+works each in its own session, at the same time (up to its inbox limit of three).
+A later report that names the same thread continues in that session. Use it when
+one script hands out independent pieces of work.
+
+- `wakes` needs a `paddler:` wake target. At most 8 entries. `thread` is unique
+  in the report: 1-64 letters, digits, `.`, `_`, `/`, `-`.
+- `context` defaults to the report's `context`.
+- A failed run ignores `wakes` and goes to the script's own thread.
+- `messages_directory`, called by the paddler's script or sessions, lists the
+  threads each of the paddler's sessions holds as `threads`. A named wake's
+  thread ends in `<script path>:<name>`, so a script can see whether an
+  item's session is `working` or `idle`.
 
 ## Polling an external system
 

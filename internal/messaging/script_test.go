@@ -38,6 +38,18 @@ func TestScriptRunMessagesPaddlersAsItsPaddler(t *testing.T) {
 		}
 	}
 
+	// The paddler's script sees which threads the paddler's sessions hold;
+	// anyone else does not.
+	if err := h.db.SetPaddlerThread("roster", "script:/repo:dispatch.ts:2.3", "other"); err != nil {
+		t.Fatal(err)
+	}
+	for run, want := range map[string]int{"run-roster": 1, "run-plain": 0} {
+		entries, err := h.svc.Directory(ctx, run, "Other")
+		if err != nil || len(entries) != 1 || len(entries[0].Threads) != want {
+			t.Fatalf("%s directory = %+v err = %v, want %d thread(s)", run, entries, err, want)
+		}
+	}
+
 	if _, err := h.svc.SendMessage(ctx, "run-roster", paddlerTestRef, "routes changed", "", false, false, 0); rejectionCode(err) != ErrNoLink {
 		t.Fatalf("unlinked script send = %v, want %s", err, ErrNoLink)
 	}

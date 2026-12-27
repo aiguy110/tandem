@@ -49,7 +49,7 @@ var kindFields = map[string][]string{
 	KindSessionRequiresAction:   {"sessionId", "sessionName", "repo", "paddler", "title"},
 	KindTurnEnded:               {"sessionId", "sessionName", "repo", "paddler", "stopReason"},
 	KindMessageReceived:         {"to", "from", "messageKind", "threadId"},
-	KindScriptReported:          {"repo", "script", "outcome", "wake"},
+	KindScriptReported:          {"repo", "script", "outcome", "wake", "thread"},
 	KindTimerFired:              {"paddler", "timerId"},
 	KindCollectionChanged:       {"paddler", "collection", "docId", "op"},
 	KindProposalDecided:         {"proposal", "proposalId", "name", "outcome", "proposerSession", "proposerPaddler", "replaces"},
@@ -119,6 +119,9 @@ func (e Event) summary(owner string) string {
 			out += " in " + filepath.Base(repo)
 		}
 		out += " reported " + f["outcome"]
+		if thread := f["thread"]; thread != "" {
+			out += " for " + quote(thread)
+		}
 	case KindTimerFired:
 		out = "timer: " + oneLine(e.Text)
 	case KindCollectionChanged:

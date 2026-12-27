@@ -88,6 +88,8 @@ type ScriptReport struct {
 	Context string
 	// Handoff is the wake prompt plus run metadata, for a paddler wake.
 	Handoff string
+	// Thread is the named wake this is (Report.Wakes), "" for a plain one.
+	Thread string
 }
 
 type RunRequest struct {
@@ -471,6 +473,9 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 		if err := checkWakeProfile(profile); err != nil {
 			return s.failRun(ctx, repo, run, "runner_failed", fmt.Errorf("report agentProfile: %w", err))
 		}
+		if err := process.Report.checkWakes(profile); err != nil {
+			return s.failRun(ctx, repo, run, "runner_failed", fmt.Errorf("report wakes: %w", err))
+		}
 		run.Outcome, reason = "succeeded_wake_requested", "report"
 	} else {
 		run.Outcome = "succeeded_quiet"
@@ -621,6 +626,31 @@ func (s *Service) report(ctx context.Context, repo repository, run storepkg.Auto
 	}
 }
 
+// paddlerReports are the bus reports of a run that wakes a paddler: one per
+// named wake, or a single one carrying task when the report names none.
+func paddlerReports(repo repository, run storepkg.AutomationRun, manifest Manifest, profile, reason string, report *Report, task string) []ScriptReport {
+	base := ScriptReport{RunID: run.ID, Repo: repo.Root, Script: run.ScriptPath, Outcome: run.Outcome, Wake: profile, Handoff: task}
+	if report != nil {
+		base.Context = string(report.Context)
+	}
+	// A failed run is not a named wake, whatever it reported first.
+	if report == nil || len(report.Wakes) == 0 || reason != "report" {
+		return []ScriptReport{base}
+	}
+	out := make([]ScriptReport, 0, len(report.Wakes))
+	for _, w := range report.Wakes {
+		one := Report{Context: report.Context}
+		if len(w.Context) > 0 {
+			one.Context = w.Context
+		}
+		r := base
+		r.Thread, r.Context = w.Thread, string(one.Context)
+		_, _, r.Handoff = handoff(repo, run, manifest, reason, &one)
+		out = append(out, r)
+	}
+	return out
+}
+
 // wakePaddler queues the run in a standing paddler's inbox instead of
 // spawning a session, and records the wakeup as queued or failed.
 func (s *Service) wakePaddler(ctx context.Context, repo repository, run storepkg.AutomationRun, manifest Manifest, profile, reason string, report *Report) error {
@@ -632,11 +662,14 @@ func (s *Service) wakePaddler(ctx context.Context, repo repository, run storepkg
 	}
 	err := errors.New("paddler wake is unavailable")
 	if s.Reported != nil {
-		r := ScriptReport{RunID: run.ID, Repo: repo.Root, Script: run.ScriptPath, Outcome: run.Outcome, Wake: profile, Handoff: task}
-		if report != nil {
-			r.Context = string(report.Context)
+		err = nil
+		for _, r := range paddlerReports(repo, run, manifest, profile, reason, report, task) {
+			// One wake that cannot be queued does not hold back the others.
+			if wakeErr := s.Reported(ctx, r); wakeErr != nil {
+				slog.Warn("automation paddler wake not queued", "run_id", run.ID, "script", run.ScriptPath, "profile", profile, "thread", r.Thread, "error", wakeErr)
+				err = errors.Join(err, wakeErr)
+			}
 		}
-		err = s.Reported(ctx, r)
 	}
 	wakeup.Status = "queued"
 	if err != nil {

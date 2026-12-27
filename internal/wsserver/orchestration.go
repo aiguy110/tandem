@@ -46,7 +46,7 @@ func (c *connection) handleRemoteScriptReport(m clientMessage) {
 	report.Repo = origin + ":" + report.Repo
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	log := slog.With("connection_id", c.id, "origin", origin, "paddler", m.Slug, "run_id", report.RunID, "script", report.Script)
+	log := slog.With("connection_id", c.id, "origin", origin, "paddler", m.Slug, "run_id", report.RunID, "script", report.Script, "thread", report.Thread)
 	if err := svc.PublishScriptReport(ctx, report); err != nil {
 		log.Warn("remote script report not queued", "error", err)
 		c.commandError(m, err)

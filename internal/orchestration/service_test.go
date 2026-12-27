@@ -358,8 +358,24 @@ func TestPublishScriptReportWakesPaddler(t *testing.T) {
 	text, _, err := inboxPrompt(claim.Item)
 	// Every report of one script continues one thread, so a per-thread
 	// paddler works them in one session rather than one session per run.
-	if claim.Item.ID != "run-1" || claim.Item.Lane != ScriptThread("/repos/visa", "check.ts") || err != nil || !strings.Contains(text, "Look at the slots.") || !strings.Contains(text, "script check.ts in visa reported succeeded_wake_requested") {
+	if claim.Item.ID != "run-1" || claim.Item.Lane != ScriptThread("/repos/visa", "check.ts", "") || err != nil || !strings.Contains(text, "Look at the slots.") || !strings.Contains(text, "script check.ts in visa reported succeeded_wake_requested") {
 		t.Fatalf("item=%+v prompt=%q err=%v", claim.Item, text, err)
+	}
+	// Named wakes of one run arrive on threads of their own, worked together.
+	if err := h.db.SetPaddlerLanes("visa", 3); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"2.3", "3.4"} {
+		if err := h.svc.PublishScriptReport(ctx, ScriptReport{RunID: "run-2", Repo: "/repos/visa", Script: "check.ts", Outcome: "succeeded_wake_requested", Wake: "paddler:visa", Handoff: "Work on " + name, Thread: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"2.3", "3.4"} {
+		claim := h.claim(KindScriptReported)
+		text, _, err := inboxPrompt(claim.Item)
+		if err != nil || claim.Item.Lane != ScriptThread("/repos/visa", "check.ts", name) || !strings.Contains(text, "Work on "+name) {
+			t.Fatalf("named wake %s: item=%+v prompt=%q err=%v", name, claim.Item, text, err)
+		}
 	}
 	for _, wake := range []string{"paddler:gone", "paddler:nobody"} {
 		if err := h.svc.PublishScriptReport(ctx, ScriptReport{RunID: "run-" + wake, Script: "check.ts", Wake: wake}); !errors.Is(err, ErrPaddlerUnavailable) {

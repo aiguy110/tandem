@@ -234,6 +234,18 @@ type ScriptReport struct {
 	Context string `json:"context,omitempty"`
 	// Handoff is the prompt and run metadata a paddler wake receives.
 	Handoff string `json:"handoff,omitempty"`
+	// Thread names one of several wakes of the run; "" is the script's own
+	// thread.
+	Thread string `json:"thread,omitempty"`
+}
+
+// EventID identifies the report on the bus: a run with named wakes reports
+// once per thread.
+func (r ScriptReport) EventID() string {
+	if r.Thread == "" {
+		return r.RunID
+	}
+	return r.RunID + "/" + r.Thread
 }
 
 const scriptContextLimit = 4 << 10
@@ -241,11 +253,15 @@ const scriptContextLimit = 4 << 10
 // ErrPaddlerUnavailable reports a wake for a missing or archived paddler.
 var ErrPaddlerUnavailable = errors.New("paddler is missing or archived")
 
-// ScriptThread is the paddler thread every report of one script continues,
-// so a per-thread paddler works a script's reports in one session (reloaded
+// ScriptThread is the paddler thread the reports of one script continue, so a per-thread paddler works a script's reports in one session (reloaded
 // or replaced if it closed) instead of starting a session per run.
-func ScriptThread(repo, script string) string {
-	return "script:" + repo + ":" + script
+// name, when set, is a thread of its own within the script.
+func ScriptThread(repo, script, name string) string {
+	thread := "script:" + repo + ":" + script
+	if name != "" {
+		thread += ":" + name
+	}
+	return thread
 }
 
 // PublishScriptReport publishes script_reported. A wake profile written as
@@ -254,9 +270,12 @@ func ScriptThread(repo, script string) string {
 // the paddler cannot receive it.
 func (s *Service) PublishScriptReport(ctx context.Context, r ScriptReport) error {
 	slug, wakePaddler := strings.CutPrefix(r.Wake, "paddler:")
-	ev := Event{Kind: KindScriptReported, ID: r.RunID, At: s.now(),
+	ev := Event{Kind: KindScriptReported, ID: r.EventID(), At: s.now(),
 		Fields: map[string]string{"repo": r.Repo, "script": r.Script, "outcome": r.Outcome, "wake": r.Wake},
 		Text:   r.Script + " " + truncateBytes(r.Context, scriptContextLimit), Scope: Scope{Repo: r.Repo}}
+	if r.Thread != "" {
+		ev.Fields["thread"] = r.Thread
+	}
 	if !wakePaddler {
 		s.enqueue(publication{build: func() (Event, bool) { return ev, true }})
 		return nil
@@ -275,7 +294,7 @@ func (s *Service) PublishScriptReport(ctx context.Context, r ScriptReport) error
 	ev.Fields["wake"] = "paddler:" + slug
 	ev.Scope.Paddler, ev.Detail = slug, r.Handoff
 	result := make(chan error, 1)
-	s.enqueue(publication{build: func() (Event, bool) { return ev, true }, inbox: []string{slug}, thread: ScriptThread(r.Repo, r.Script), result: result})
+	s.enqueue(publication{build: func() (Event, bool) { return ev, true }, inbox: []string{slug}, thread: ScriptThread(r.Repo, r.Script, r.Thread), result: result})
 	select {
 	case err := <-result:
 		return err
