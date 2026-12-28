@@ -153,6 +153,7 @@ function Form({ hostId, paddler, catalog, profiles, profile }: {
         </select>
       </label>
     </div>
+    {paddler.sandbox && <p className="paddler-details-card">Sessions run in sandbox <code>{paddler.sandbox}</code>, set in the charter file. They start with an empty directory, not a checkout of the default repo.</p>}
     {!harness && paddler.permissionMode && <p className="paddler-details-card">Permission mode <code>{paddler.permissionMode}</code> from the charter file applies whichever harness is used.</p>}
     {error && <div className="paddlers-error" role="alert">{error}</div>}
     <div className="paddler-details-acts">

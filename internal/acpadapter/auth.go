@@ -39,6 +39,15 @@ func (a *Adapter) terminalAuthMethods(raw []json.RawMessage) []agentadapter.Term
 		if m.Type != "terminal" || m.ID == "" {
 			continue
 		}
+		if a.cfg.AuthLaunch != nil {
+			argv, env, err := a.cfg.AuthLaunch(m.Args, m.Env)
+			if err != nil {
+				slog.Warn("acp sign-in method unavailable", "session", a.cfg.SessionID, "method", m.ID, "error", err)
+				continue
+			}
+			out = append(out, agentadapter.TerminalAuthMethod{ID: m.ID, Name: m.Name, Description: m.Description, Argv: argv, Env: env})
+			continue
+		}
 		argv := append([]string{a.cfg.Transport.Command}, a.cfg.Transport.Args...)
 		argv = append(argv, m.Args...)
 		env := a.cfg.Transport.Env

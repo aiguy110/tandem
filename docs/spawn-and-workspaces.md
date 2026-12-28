@@ -2,7 +2,7 @@
 
 Spawning is the most-repeated action in Tandem, so it's optimized for **minimum
 keystrokes**: sensible defaults, progressive disclosure, and heavy keyboard control.
-No sandboxing yet — agents run in **working directories on the host** (git worktrees where
+Unless a paddler names a [sandbox](sandboxes.md), agents run in **working directories on the host** (git worktrees where
 possible).
 
 ## Resume Session
@@ -187,7 +187,7 @@ Illustrative default map (all rebindable):
 | `⌫` | `agent.close` | Close the focused agent (teardown below) |
 | `m` | `agent.mergeBack` | Review diff → merge or open PR |
 
-## Workspaces (host dirs, no sandbox)
+## Workspaces (host dirs)
 
 Config: **project roots** — `TANDEM_PROJECT_ROOTS` (default `~/Projects`), scanned for
 repos — plus **recents** and **bookmarks**.

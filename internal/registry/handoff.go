@@ -233,5 +233,8 @@ func (r *Registry) rollback(ctx context.Context, ws workspace.Workspace, p works
 	if p.Shared {
 		return
 	}
+	if ws.Kind == workspace.KindSandbox && r.sandboxes != nil {
+		r.sandboxes.CloseWork(p.CWD)
+	}
 	r.workspace.Rollback(ctx, ws, p.CWD, p.CreatedBranch)
 }

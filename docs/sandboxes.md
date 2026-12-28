@@ -1,0 +1,131 @@
+# Sandboxes
+
+A sandbox runs a session's agent in a container instead of on the host. The agent can use only
+what the sandbox's definition gives it: a few HTTPS hosts, chosen tools of chosen MCP servers,
+and SSH targets a person approved for that session.
+
+Use one for a paddler that reads untrusted input (tickets, customer logs) or holds access that
+must not mix between tasks.
+
+Sandboxes need [Podman](https://podman.io) on the host, working rootless
+(`podman run --rm docker.io/library/debian:stable-slim true`). Targets also need the
+`tailscale` and `tailscaled` programs; the host does not have to be on a tailnet itself.
+
+## Define one
+
+Sandboxes are defined under `sandboxes` in `$TANDEM_HOME/config.yml`, never in a project file,
+because sandboxed agents may be able to write to projects. Unknown fields are errors.
+
+```yaml
+sandboxes:
+  support:
+    image: localhost/tandem-sandbox
+    env: {TZ: America/New_York}          # plain variables
+    secretEnv:                           # read from host files; the agent CAN read these
+      ANTHROPIC_API_KEY: ~/.tandem/secrets/model-key
+    shared: [.omp/agent]                 # home directories all its sessions share (a login)
+    private: [.omp/agent/sessions]       # parts of those that stay per session (transcripts)
+    network:
+      allow: [api.anthropic.com, "*.example.com", "git.example.com:8443"]   # default port 443
+    mcp:
+      tickets:
+        url: https://tickets.example.com/mcp
+        secretHeaders:                   # added on the host; the agent never sees them
+          Authorization: {file: ~/.tandem/secrets/tickets-token, prefix: "Bearer "}
+        tools: [search_tickets, read_ticket]     # nothing else is visible or callable
+    tailscale:
+      loginServer: https://headscale.example.com # omit for tailscale.com
+      authKeyFile: ~/.tandem/secrets/tailscale-authkey   # omit to sign in from a card
+      hostname: support-agent
+      tags: ["tag:support"]
+    ssh: {user: agent}
+    access:                              # groups of targets, approved per session
+      acme: {label: Acme Corp, targets: {acme-1: "acme-1:22", acme-2: "100.64.0.7:22"}}
+      globex: {label: Globex, targets: {globex-1: "globex-1:22"}}
+```
+
+Secret files hold one line and must have mode 600.
+
+Edits apply the next time a session's agent starts (restart its harness to apply them now),
+except `tailscale`, which needs a daemon restart.
+
+Build an image from [`docs/examples/sandbox/Containerfile`](examples/sandbox/Containerfile). It
+needs glibc and the tools the agent should use. Tandem mounts the harness runtimes it manages
+and its own helper read-only, so the image needs no harness; the `omp` command is provided too.
+Other agents' CLIs (for the Terminal switch) must be in the image.
+
+## Use it
+
+In a paddler's `paddler.md`:
+
+```yaml
+sandbox: support
+```
+
+Every session of the paddler then runs there, however it is started: by a message, a schedule, a
+host script's report, or by hand. A session that started outside the sandbox is replaced at the
+next wake. Host scripts stay on the host and wake a sandboxed paddler like any other.
+
+Sessions start in an empty directory, not a checkout. Files are kept per session in
+`$TANDEM_HOME/sandboxes/<name>/sessions/<id>/`; deleting a session offers to delete them.
+
+To sign the harness in once for all sessions, share its login directory and run
+`tandem sandbox shell support` on the host (then, for omp, `omp` and `/login`), or do the same in
+a session's Terminal tab. The provider's sign-in hosts must be on the allowlist.
+`tandem sandbox list` checks the configuration.
+
+## What the agent can reach
+
+The container has no network interface but loopback. A helper inside forwards loopback to a Unix
+socket that belongs to this session alone, and the daemon answers there. The socket a request
+arrives on identifies the session; nothing the agent sends can claim to be another.
+
+| Request | Answer |
+|---|---|
+| HTTPS through the proxy (`HTTPS_PROXY` is set) | Allowed hosts only, and only if they resolve to public addresses. |
+| Remote MCP servers | Those under `mcp`, listed tools only. Global and project MCP servers are not passed on. |
+| Tandem tools | `request_attention`, messages, and the paddler's own memory, notes, timers and collections. |
+| Models (`TANDEM_INFERENCE_URL`) | The fleet's models, as in any session. |
+| Access targets | Those of the group granted to this session. |
+| Anything else | Refused, and logged as `sandbox request refused` with the session and destination. |
+
+Not available: scripts, the shared browser, secrets and the vault, artifacts, paddler proposals,
+and triggers and intents (these can act on other sessions).
+
+The container runs rootless as your user with no capabilities, a read-only image, and none of the
+daemon's environment. Harness runtimes and the session's uploads are mounted read-only. Tandem
+gives the agent no file or terminal service on the host, and never runs Git on the host in a
+sandbox's directory. The session's Terminal tab, the CLI switch and sign-in terminals run in
+containers with the same mounts. If a container cannot start, the session does not start; there
+is no fallback to the host.
+
+## Access groups
+
+The agent lists groups with `access_list` and asks for one with `access_request`, giving a
+reason. You get a card in Notifications, on this host and its parents, naming the group and its
+targets. The reason is the agent's own text: treat it as untrusted.
+
+- **One group per session, for its whole life.** The grant survives restarts and cannot be
+  exchanged. Work on another group needs a new session, so nothing learned from one group's
+  machines is carried to another's.
+- After approval the agent uses the target's alias: `ssh acme-1`, `scp file acme-1:`. The alias
+  works only from that session, and each connection is logged.
+- An unanswered request is dropped if the daemon restarts; the agent has to ask again.
+
+Tandem runs a separate Tailscale client for the sandbox, with its own identity and state in
+`$TANDEM_HOME/sandboxes/<name>/tailscale`. It accepts no incoming connections. Without a usable
+auth key, a card shows the sign-in link. Limit that identity in the tailnet's policy as well:
+Tandem decides which session reaches which target, and the policy caps what all of them could.
+
+## What it does not protect against
+
+- Data can still leave through anything allowed: a permitted host, an MCP tool that writes, or a
+  target machine's own internet connection.
+- Tandem does not see or filter commands inside an SSH connection. The account's rights on the
+  target are the limit there.
+- `MEMORY.md`, notes and collections are shared by all sessions of a paddler.
+- `shared` directories are writable by every session of the sandbox. One session could change
+  the harness's settings for the next. Share as little as possible; an API key in `secretEnv`
+  needs no shared directory.
+- `messages_directory` shows the names of other sessions, including the paddler's own.
+- A container shares the host's kernel.

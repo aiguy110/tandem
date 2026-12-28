@@ -665,3 +665,52 @@ func TestReadingStatusLeavesTheIndexAlone(t *testing.T) {
 		t.Fatal("reading the status rewrote the index")
 	}
 }
+
+// Git run on the host in a directory a sandboxed agent writes would execute
+// the hooks and filters it planted there.
+func TestSandboxWorkspaceNeverRunsGit(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(root, "git-ran")
+	fake := filepath.Join(root, "git")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := workspace.NewWithGit(workspace.Config{WorktreesDir: filepath.Join(root, "wt"), SandboxesDir: filepath.Join(root, "sandboxes")}, workspace.GitRunner{Path: fake})
+	ctx := context.Background()
+	p, err := m.Provision(ctx, workspace.Workspace{Kind: workspace.KindSandbox, Sandbox: "trial"}, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.GitState(ctx, p.CWD, p.Workspace); err != nil {
+		t.Error(err)
+	}
+	if _, err := m.ClosePreview(ctx, p.CWD, p.Workspace); err != nil {
+		t.Error(err)
+	}
+	_, _ = m.Diff(ctx, p.CWD, p.Workspace)
+	if _, err := m.Reattach(ctx, p.Workspace, p.CWD); err != nil {
+		t.Error(err)
+	}
+	if _, err := m.Provision(ctx, workspace.Workspace{Kind: workspace.KindExisting, CWD: p.CWD}, "s2"); !workspace.IsCode(err, "sandbox_dir") {
+		t.Errorf("a host session may use the sandbox directory: %v", err)
+	}
+	if _, err := m.Provision(ctx, p.Workspace, "s1"); err == nil {
+		t.Error("a second session got the first one's directory")
+	}
+	outside := filepath.Join(root, "keep", "work")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Teardown(ctx, p.Workspace, outside, true, false); err == nil {
+		t.Error("teardown removed a directory outside the sandboxes")
+	}
+	if err := m.Teardown(ctx, p.Workspace, p.CWD, false, false); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Dir(p.CWD)); !os.IsNotExist(err) {
+		t.Error("teardown left the session's files")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("git ran on the host")
+	}
+}

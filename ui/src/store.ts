@@ -284,7 +284,7 @@ export interface SessionView {
     snapshot?: string;
   };
   workspace: {
-    kind: 'worktree' | 'existing';
+    kind: 'worktree' | 'existing' | 'sandbox';
     repo: string;
     repoPath: string;
     branch: string;

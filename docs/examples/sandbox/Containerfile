@@ -1,0 +1,9 @@
+# A sandbox image (docs/sandboxes.md). Tandem mounts the agent harness and its
+# own helper, so the image only needs glibc and the tools the agent should use.
+#
+#   podman build -t localhost/tandem-sandbox docs/examples/sandbox
+FROM docker.io/library/debian:stable-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      bash ca-certificates curl file git jq less openssh-client procps python3 ripgrep \
+ && rm -rf /var/lib/apt/lists/*

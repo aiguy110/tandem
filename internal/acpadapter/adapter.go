@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/acp"
@@ -93,6 +94,13 @@ type AdapterConfig struct {
 	MCPServers  []MCPServer
 	Assets      AssetStore
 	WorkspaceFS *workspacefs.FS
+	// Confined marks an agent that must not read host files (a sandboxed
+	// one). File references in its output are then resolved only inside Cwd.
+	Confined bool
+	// AuthLaunch replaces how terminal sign-in methods are launched, given
+	// the arguments and environment the agent adds; nil runs Transport's
+	// command on the host.
+	AuthLaunch func(args []string, env map[string]string) (argv, environ []string, err error)
 	// OutsideGrants holds the session's standing approvals for file access
 	// outside WorkspaceFS. Nil starts the adapter with none.
 	OutsideGrants *OutsideGrants
@@ -1991,7 +1999,13 @@ func (a *Adapter) captureToolFile(raw string) (assets.Stored, error) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(a.cfg.Cwd, path)
 	}
-	file, err := os.Open(filepath.Clean(path))
+	var file *os.File
+	var err error
+	if a.cfg.Confined {
+		file, err = openConfined(a.cfg.Cwd, path)
+	} else {
+		file, err = os.Open(filepath.Clean(path))
+	}
 	if err != nil {
 		return assets.Stored{}, err
 	}
@@ -2001,6 +2015,26 @@ func (a *Adapter) captureToolFile(raw string) (assets.Stored, error) {
 		return assets.Stored{}, err
 	}
 	return a.cfg.Assets.Put(a.cfg.SessionID, data, "")
+}
+
+// openConfined opens a regular file under root, following no symlink out of
+// it and not blocking on a FIFO the agent may have planted.
+func openConfined(root, path string) (*os.File, error) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	if info, err := dir.Stat(rel); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, assets.ErrNotFound
+	}
+	return dir.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
 
 func (a *Adapter) updateCurrentMode(mode string) {

@@ -106,6 +106,7 @@ Self-hosted Daemon
 - `internal/acpadapter/` + `internal/ptyadapter/` — structured ACP and raw terminal adapters.
 - `internal/store/` + `internal/eventlog/` — SQLite persistence and replay.
 - `internal/workspace/` + `internal/workspacefs/` — isolated worktrees and ACP filesystem sandboxing.
+- `internal/sandbox/` — containers for sandboxed sessions and the per-session gateway for all they may reach.
 - `internal/terminalhost/` + `internal/browser/` — daemon-owned terminals and shared browser control.
 
 There is no TypeScript backend or rollback daemon in the repository. Backend behavior must be implemented and tested in Go.
@@ -131,6 +132,7 @@ The daemon serves the built UI (`ui/dist`) via `TANDEM_UI_DIR`; there is no sepa
 - `docs/ws-protocol.md` — browser ↔ daemon WebSocket protocol
 - `docs/ui.md` — UI structure and state model
 - `docs/spawn-and-workspaces.md` — spawn mechanics, keymap, worktrees
+- `docs/sandboxes.md` — running a paddler's sessions in containers: config, access groups, limits
 - `docs/terminal.md` — terminal pane (ghostty-web) + spike findings
 - `docs/browser.md` — shared browser (Playwright MCP + Steel, control token)
 - `docs/turn-triage.md` — sorting turn-end notifications with a decision model; the card menu

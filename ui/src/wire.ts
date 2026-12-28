@@ -449,7 +449,8 @@ export interface SessionSummary {
   name: string;
   agent?: string;
   workspace: {
-    kind: 'worktree' | 'existing';
+    /** 'sandbox': files in a container the daemon does not inspect (docs/sandboxes.md). */
+    kind: 'worktree' | 'existing' | 'sandbox';
     repo: string;
     repoPath: string;
     branch: string;
@@ -812,7 +813,7 @@ export interface SpawnOptions {
 }
 
 export interface ClosePreview {
-  kind: 'worktree' | 'existing';
+  kind: 'worktree' | 'existing' | 'sandbox';
   uncommitted: string;
   unmerged: string;
   targetRef?: string;
@@ -934,6 +935,8 @@ export interface PaddlerView {
   permissionMode?: string;
   // Saved browser profile (id or name) each session's default browser starts from.
   browser?: string;
+  // Sandbox (config.yml `sandboxes`) its sessions run in instead of on the host.
+  sandbox?: string;
   workspaces: string[];
   defaultRepo?: string;
   sessionPolicy: PaddlerSessionPolicy;

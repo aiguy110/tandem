@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -57,6 +58,7 @@ import (
 	"github.com/aiguy110/tandem/internal/promptfiles"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
+	"github.com/aiguy110/tandem/internal/sandbox"
 	"github.com/aiguy110/tandem/internal/secretbroker"
 	"github.com/aiguy110/tandem/internal/semantic"
 	"github.com/aiguy110/tandem/internal/session"
@@ -64,6 +66,7 @@ import (
 	"github.com/aiguy110/tandem/internal/telegram"
 	"github.com/aiguy110/tandem/internal/ui"
 	"github.com/aiguy110/tandem/internal/updater"
+	"github.com/aiguy110/tandem/internal/uploads"
 	"github.com/aiguy110/tandem/internal/vault"
 	"github.com/aiguy110/tandem/internal/voice"
 	"github.com/aiguy110/tandem/internal/wsserver"
@@ -384,13 +387,33 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		return err == nil && rec != nil && rec.ClosedAt == nil
 	}
 	inferenceURL := origin + "/v1"
-	factory = registry.DefaultFactory{Assets: assetStore, Config: cfg, OutsideGrants: acpadapter.NewOutsideGrantRegistry(), PaddlerFileGrants: db, MCPServers: func(id, cwd string) ([]browser.MCPServer, error) {
+	sandboxCards := &sandbox.Cards{Center: notificationCenter, SessionName: func(id string) string {
+		if s := agents.Get(id); s != nil {
+			return s.DisplayName()
+		}
+		return id
+	}}
+	sandboxes := sandbox.New(SandboxOptions(cfg, exe, token, sandbox.Options{
+		InferenceKey: inferenceKeys.SessionKey, Ask: sandboxCards.Ask, SignIn: sandboxCards.SignIn,
+		Decided: func(id, message string) {
+			s := agents.Get(id)
+			if s == nil {
+				return
+			}
+			if _, err := s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: message}}); err != nil {
+				slog.Warn("sandbox access decision not delivered", "session_id", id, "error", err)
+			}
+		},
+	}))
+	sandboxes.Sweep()
+	defer sandboxes.Shutdown()
+	factory = registry.DefaultFactory{Sandboxes: sandboxes, Assets: assetStore, Config: cfg, OutsideGrants: acpadapter.NewOutsideGrantRegistry(), PaddlerFileGrants: db, MCPServers: func(id, cwd string) ([]browser.MCPServer, error) {
 		return configuredMCPServers(wiring, mcpAuth, cfg.Home, id, cwd)
 	}, SessionEnv: func(id string) map[string]string {
 		return map[string]string{"TANDEM_INFERENCE_URL": inferenceURL, "TANDEM_INFERENCE_KEY": inferenceKeys.SessionKey(id)}
 	}}
 	audioCache := newMessageAudioCache(ctx, db, voiceRenderer)
-	agents, err = registry.New(registry.Options{Store: db, Config: cfg, Assets: assetStore, Factory: factory, Browser: broker,
+	agents, err = registry.New(registry.Options{Store: db, Config: cfg, Assets: assetStore, Factory: factory, Browser: broker, Sandboxes: sandboxes,
 		OnSession: audioCache.watch,
 		OnAudioPreference: func(s *session.Session, enabled bool) {
 			if enabled {
@@ -1092,6 +1115,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		httpHandler.ServeHTTP(w, r)
 	})
+	sandboxes.SetHandlers(fallback, inferenceHTTP)
 	notificationAction := func(actionCtx context.Context, id, action string) (string, error) {
 		if sessionID, handled, actionErr := federationService.HandleNotificationAction(actionCtx, id, action); handled {
 			return sessionID, actionErr
@@ -1118,6 +1142,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		if strings.HasPrefix(id, mcpauth.NotificationPrefix) {
 			return mcpAuth.HandleAction(actionCtx, id, action)
+		}
+		if sandbox.IsNotification(id) {
+			return sandboxCards.HandleAction(actionCtx, id, action)
 		}
 		if attention.IsNotification(id) {
 			return attentionService.HandleAction(actionCtx, id, action)
@@ -1385,6 +1412,20 @@ func serveDashboards(cfg config.Config, opts dashboardhost.Options) *dashboardLi
 		}
 	}()
 	return l
+}
+
+// SandboxOptions fills in the options every sandbox manager shares.
+func SandboxOptions(cfg config.Config, exe, token string, o sandbox.Options) sandbox.Options {
+	o.Home, o.Executable, o.Token = cfg.Home, exe, token
+	o.ReadOnly = []string{cfg.RuntimeRoot}
+	if cfg.Bun.Managed {
+		o.ReadOnly = append(o.ReadOnly, cfg.Bun.Root)
+	} else if bun, err := exec.LookPath(cfg.Bun.Command); err == nil {
+		o.ReadOnly = append(o.ReadOnly, bun)
+	}
+	o.Uploads = func(id string) string { return uploads.SessionDir(cfg.UploadsDir, id) }
+	o.CLIs = func() map[string][]string { return runtimeinstall.CLIs(cfg) }
+	return o
 }
 
 // configuredMCPServers combines Tandem's built-ins with the live global and

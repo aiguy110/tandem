@@ -18,13 +18,14 @@ import (
 	"github.com/aiguy110/tandem/internal/daemon"
 	"github.com/aiguy110/tandem/internal/messagesmcp"
 	"github.com/aiguy110/tandem/internal/paddlermcp"
+	"github.com/aiguy110/tandem/internal/sandbox"
 	"github.com/aiguy110/tandem/internal/setup"
 	"github.com/aiguy110/tandem/internal/shellenv"
 	"github.com/aiguy110/tandem/internal/updater"
 	"github.com/mattn/go-isatty"
 )
 
-const usage = "usage: tandem [--parent URL|setup [--agent|--complete]|mcp add [--project] [--transport stdio|http] [--header 'Name: Value']... NAME COMMAND-or-URL [ARGS...]|acp status|acp fork AGENT [flags]|acp upstream AGENT|channel list|channel add NAME [--user HANDLE] [--to AGENT]...|channel revoke NAME|inference key list|inference key create NAME|inference key revoke NAME|telegram COMMAND|update|version|debug config]"
+const usage = "usage: tandem [--parent URL|setup [--agent|--complete]|mcp add [--project] [--transport stdio|http] [--header 'Name: Value']... NAME COMMAND-or-URL [ARGS...]|acp status|acp fork AGENT [flags]|acp upstream AGENT|sandbox list|sandbox shell NAME [COMMAND...]|channel list|channel add NAME [--user HANDLE] [--to AGENT]...|channel revoke NAME|inference key list|inference key create NAME|inference key revoke NAME|telegram COMMAND|update|version|debug config]"
 
 var stdinIsTerminal = func() bool {
 	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
@@ -101,6 +102,17 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	// Internal: run inside sandbox containers (docs/sandboxes.md).
+	if len(args) >= 2 && args[0] == "sandbox-exec" && args[1] == "--" {
+		return sandbox.Exec(args[2:], stderr)
+	}
+	if len(args) == 2 && args[0] == "sandbox-connect" {
+		if err := sandbox.Connect(args[1], os.Stdin, stdout); err != nil {
+			fmt.Fprintf(stderr, "sandbox: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	// Internal: the daemon's login shell runs this to report its environment.
 	if len(args) == 1 && args[0] == shellenv.DumpArg {
 		if err := shellenv.Dump(os.Stdout); err != nil {
@@ -130,6 +142,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	// because every acp form takes a subcommand.
 	if len(args) >= 1 && args[0] == "acp" {
 		return runACP(args[1:], stdout, stderr)
+	}
+	if len(args) >= 1 && args[0] == "sandbox" {
+		return runSandbox(args[1:], stdout, stderr)
 	}
 	if len(args) >= 1 && args[0] == "channel" {
 		return runChannel(args[1:], stdout, stderr)

@@ -90,11 +90,11 @@ Diff.
 **Why:** Keeps everything about an agent in one place and keeps v1 tight. Detachable /
 first-class browser surfaces can come later.
 
-## D8 — Workspaces: one git worktree + branch per agent (host dirs, no sandbox)
+## D8 — Workspaces: one git worktree + branch per agent (host dirs by default)
 
 **Choice:** Agents run in host working directories. Spawning into a git repo creates an
 isolated `git worktree` + branch (`tandem/<agent>`, based on current HEAD, checked out under
-`~/.tandem/worktrees/<repo>/<agent>/`); non-git dirs are used as-is. No sandboxing yet.
+`~/.tandem/worktrees/<repo>/<agent>/`); non-git dirs are used as-is.
 
 **Why:** Worktrees give clobber-free parallel agents on one repo for almost free — they're
 just different host directories, no container machinery. Central placement keeps the real
@@ -104,7 +104,12 @@ repo clean and makes worktrees easy to enumerate/GC.
 (work never lost); uncommitted changes block the close with a warning. **Merge-back is an
 explicit human action** (`agent.mergeBack` → review diff → merge or PR), never automatic.
 
-**Deferred:** real sandboxing (containers/per-agent isolation) is future work.
+**Sandboxes are opt-in** ([`sandboxes.md`](sandboxes.md)): a paddler can name one, and its sessions
+then run in a container with no network of its own. Everything it may reach goes through the
+daemon over a socket private to the session, so the socket, not a token the agent could leak or
+forge, is its identity. Each process gets its own container over the same files, which makes
+stopping one exact. Files an agent wrote in a sandbox are never a working directory or a Git
+repository for a host process, as Git hooks and project settings would run on the host.
 
 ## D9 — Spawn UX: dir-first quick-spawn + command palette
 

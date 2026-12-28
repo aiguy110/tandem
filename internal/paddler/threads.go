@@ -222,13 +222,17 @@ func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, 
 	}
 	seed := ""
 	if t != nil {
-		if live := s.opts.Sessions.Get(t.Session); live != nil {
+		declared, err := s.manifest(h)
+		if err != nil {
+			return nil, err
+		}
+		if live := s.opts.Sessions.Get(t.Session); live != nil && sandboxMatches(declared, live) {
 			if err := s.opts.Store.SetPaddlerThread(slug, lane, live.ID); err != nil {
 				log.Warn("paddler thread activity not recorded", "session_id", live.ID, "error", err)
 			}
 			return live, nil
 		}
-		revived, err := s.revive(ctx, slug, t.Session)
+		revived, err := s.revive(ctx, slug, t.Session, declared.Sandbox)
 		if err == nil {
 			if err := s.opts.Store.SetPaddlerThread(slug, lane, revived.ID); err != nil {
 				log.Warn("paddler thread activity not recorded", "session_id", revived.ID, "error", err)
@@ -249,7 +253,7 @@ func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, 
 		snapshot += "\n\n" + seed
 	}
 	started := time.Now()
-	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Name: name, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
+	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Sandbox: m.Sandbox, Name: name, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
 	if err != nil {
 		return nil, err
 	}
@@ -279,14 +283,23 @@ func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, 
 // A harness that cannot load it would start over without the conversation,
 // so that session is closed again and an error returned: the caller then
 // starts a seeded replacement.
-func (s *Service) revive(ctx context.Context, slug, sessionID string) (*session.Session, error) {
+func (s *Service) revive(ctx context.Context, slug, sessionID, sandbox string) (*session.Session, error) {
 	defer s.gate("revive\x00" + sessionID)()
-	if live := s.opts.Sessions.Get(sessionID); live != nil {
-		return live, nil
-	}
 	rec, err := s.opts.Store.Session(sessionID)
 	if err != nil {
 		return nil, err
+	}
+	if rec != nil {
+		var spec agentadapter.Spec
+		if err := json.Unmarshal(rec.Spec, &spec); err != nil {
+			return nil, err
+		}
+		if spec.Workspace.Sandbox != sandbox {
+			return nil, fmt.Errorf("the session ran in sandbox %q but the paddler now uses %q", spec.Workspace.Sandbox, sandbox)
+		}
+	}
+	if live := s.opts.Sessions.Get(sessionID); live != nil {
+		return live, nil
 	}
 	if rec == nil || rec.ExternalSessionID == nil || *rec.ExternalSessionID == "" {
 		return nil, errors.New("the session has no harness conversation to reload")

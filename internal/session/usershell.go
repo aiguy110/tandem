@@ -26,6 +26,22 @@ const userShellShutdownTimeout = 2 * time.Second
 // of the agent adapter, so it is unaffected by ACP↔CLI control swaps and keeps
 // running while the agent works.
 func (s *Session) OpenUserShell(cwd string, cols, rows uint16) error {
+	return s.openUserShell(func() (proc.Spec, error) {
+		return proc.Spec{Argv: []string{defaultUserShell()}, Dir: cwd, Env: withTerm(os.Environ())}, nil
+	}, cols, rows)
+}
+
+// OpenUserShellCommand is OpenUserShell running the command and environment
+// command returns, for sessions whose shell is not on the host. It is called
+// only when a new shell starts.
+func (s *Session) OpenUserShellCommand(command func() (argv, env []string, err error), cols, rows uint16) error {
+	return s.openUserShell(func() (proc.Spec, error) {
+		argv, env, err := command()
+		return proc.Spec{Argv: argv, Env: env}, err
+	}, cols, rows)
+}
+
+func (s *Session) openUserShell(command func() (proc.Spec, error), cols, rows uint16) error {
 	s.shellMu.Lock()
 	defer s.shellMu.Unlock()
 	if s.shellRunning && s.shell != nil {
@@ -34,7 +50,11 @@ func (s *Session) OpenUserShell(cwd string, cols, rows uint16) error {
 		}
 		return nil
 	}
-	return s.startShellLocked(proc.Spec{Argv: []string{defaultUserShell()}, Dir: cwd, Env: withTerm(os.Environ())}, cols, rows, "")
+	spec, err := command()
+	if err != nil {
+		return fmt.Errorf("user shell: %w", err)
+	}
+	return s.startShellLocked(spec, cols, rows, "")
 }
 
 // OpenAuthTerminal runs the agent's terminal sign-in method methodID in the

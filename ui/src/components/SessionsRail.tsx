@@ -387,7 +387,7 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
         return;
       }
       setRowDeleting(id, false);
-      setDeleteWorktree(preview.kind === 'worktree');
+      setDeleteWorktree(preview.kind !== 'existing');
       setDeinitSubmodules((preview.submodules?.length ?? 0) > 0);
       setConfirmation({ id, preview });
     } catch (error) {
@@ -779,6 +779,12 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
                     </label>
                   )}
                 </>
+              )}
+              {confirmation.preview.kind === 'sandbox' && (
+                <label className="delete-worktree-option">
+                  <input type="checkbox" checked={deleteWorktree} onChange={(e) => setDeleteWorktree(e.target.checked)} />
+                  Delete its sandbox files (it cannot be resumed without them)
+                </label>
               )}
             </div>
             <div className="foot">
@@ -1936,7 +1942,7 @@ function AgentDetails({
         <Detail label="Adapter" value={`${agent.adapter.toUpperCase()}${agent.canHandoff ? ' · CLI handoff available' : ''}`} />
         {agent.build && <Detail label="Harness build" value={buildSummaryText(agent.build)} mono />}
         {agent.build?.outdated && <BuildUpdate sessionId={agent.id} build={agent.build} />}
-        <Detail label="Workspace" value={ws.kind === 'worktree' ? 'Isolated worktree' : 'Existing directory'} />
+        <Detail label="Workspace" value={ws.kind === 'worktree' ? 'Isolated worktree' : ws.kind === 'sandbox' ? `Container, ${ws.repo}` : 'Existing directory'} />
         <Detail label="Worktree path" value={ws.cwd} mono />
         <Detail label="Repository root" value={ws.repoPath || 'Unavailable'} mono />
         <Detail label="Branch" value={ws.branch || 'Detached / not a branch'} mono />

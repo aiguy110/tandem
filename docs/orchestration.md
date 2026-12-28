@@ -67,7 +67,7 @@ together.
 
 `paddler.md` frontmatter is declarative, in the same style as the `@tandem` block on
 scripts ([`scripting-framework.md`](scripting-framework.md)): display name, directory card, launch profile,
-permission mode, workspaces, default repo, session policy, quiet hours (parsed, not yet
+permission mode, workspaces, default repo, session policy, [sandbox](sandboxes.md), quiet hours (parsed, not yet
 enforced), and the `wake:` block below. Adding the file activates nothing. Registration
 is explicit.
 

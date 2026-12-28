@@ -25,6 +25,7 @@ import (
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
+	"github.com/aiguy110/tandem/internal/sandbox"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/uploads"
@@ -100,6 +101,7 @@ type Registry struct {
 	workspace *workspace.Manager
 	factory   agentadapter.Factory
 	browser   *browser.Broker
+	sandboxes *sandbox.Manager
 	ring      int
 	sessions  map[string]*session.Session
 	cwds      map[string]string
@@ -464,6 +466,9 @@ type Options struct {
 	// OnSubagentsChanged runs (asynchronously) when a subagent session is
 	// created, reopened, or changes title or state, so agent lists refresh.
 	OnSubagentsChanged func()
+	// Sandboxes runs terminals of sandboxed sessions; the Factory holds the
+	// same manager for their agents.
+	Sandboxes *sandbox.Manager
 }
 
 func New(o Options) (*Registry, error) {
@@ -471,7 +476,7 @@ func New(o Options) (*Registry, error) {
 		return nil, errors.New("registry: store is required")
 	}
 	if o.Workspace == nil {
-		o.Workspace = workspace.New(workspace.Config{WorktreesDir: o.Config.WorktreesDir})
+		o.Workspace = workspace.New(workspace.Config{WorktreesDir: o.Config.WorktreesDir, SandboxesDir: filepath.Join(o.Config.Home, "sandboxes")})
 	}
 	if o.Factory == nil {
 		assetStore := o.Assets
@@ -504,7 +509,7 @@ func New(o Options) (*Registry, error) {
 	if cap == 0 {
 		cap = 1000
 	}
-	return &Registry{store: o.Store, config: o.Config, workspace: o.Workspace, factory: o.Factory, browser: o.Browser, ring: cap, sessions: map[string]*session.Session{}, cwds: map[string]string{}, known: known, counter: max, handoffs: map[string]*sync.Mutex{}, restoring: map[string]restoringAgent{}, repinOnWake: map[string]bool{}, ranks: ranks, browserInstances: map[string]*browserInstanceList{}, defaultSources: map[string]*browser.Instance{}, browserGrants: map[string][]browser.InstanceGrant{}, onSession: o.OnSession, onAudioPreference: o.OnAudioPreference, onAudioFocus: o.OnAudioFocus, subagents: map[string]*subagentChild{}, subIndex: newSubagentIndex(all), onSubagentsChanged: o.OnSubagentsChanged}, nil
+	return &Registry{store: o.Store, config: o.Config, workspace: o.Workspace, factory: o.Factory, browser: o.Browser, sandboxes: o.Sandboxes, ring: cap, sessions: map[string]*session.Session{}, cwds: map[string]string{}, known: known, counter: max, handoffs: map[string]*sync.Mutex{}, restoring: map[string]restoringAgent{}, repinOnWake: map[string]bool{}, ranks: ranks, browserInstances: map[string]*browserInstanceList{}, defaultSources: map[string]*browser.Instance{}, browserGrants: map[string][]browser.InstanceGrant{}, onSession: o.OnSession, onAudioPreference: o.OnAudioPreference, onAudioFocus: o.OnAudioFocus, subagents: map[string]*subagentChild{}, subIndex: newSubagentIndex(all), onSubagentsChanged: o.OnSubagentsChanged}, nil
 }
 
 // initialRailRanks loads persisted rail positions and places live sessions
@@ -803,6 +808,9 @@ func (r *Registry) summary(id, name string, spec agentadapter.Spec, cwd string, 
 	if ws.Kind == workspace.KindExisting {
 		repoPath, repo, branch = ws.CWD, filepath.Base(ws.CWD), ""
 	}
+	if ws.Kind == workspace.KindSandbox {
+		repoPath, repo, branch = "", "sandbox "+ws.Sandbox, ""
+	}
 	agent := spec.Agent
 	if agent == "" {
 		agent = r.config.ACP.Default
@@ -837,6 +845,9 @@ func (r *Registry) ListDirs(ctx context.Context) ([]workspace.RepoInfo, error) {
 	r.mu.RLock()
 	repos := make(map[string]bool, len(r.sessions))
 	for _, s := range r.sessions {
+		if s.Spec.Workspace.Kind == workspace.KindSandbox {
+			continue
+		}
 		p := s.Spec.Workspace.Repo
 		if s.Spec.Workspace.Kind == workspace.KindExisting {
 			p = s.Spec.Workspace.CWD
@@ -1000,6 +1011,12 @@ func (r *Registry) OpenUserShell(id string, cols, rows uint16) error {
 	r.mu.RUnlock()
 	if s == nil {
 		return fmt.Errorf("no such agent: %s", id)
+	}
+	if ws := s.Spec.Workspace; ws.Kind == workspace.KindSandbox {
+		return s.OpenUserShellCommand(func() ([]string, []string, error) {
+			cmd, err := sandboxCommand(r.sandboxes, ws, id, cwd, []string{"/bin/sh", "-c", "command -v bash >/dev/null && exec bash; exec sh"}, nil, true)
+			return cmd.Argv(), cmd.Env, err
+		}, cols, rows)
 	}
 	return s.OpenUserShell(cwd, cols, rows)
 }
@@ -1165,6 +1182,11 @@ func (r *Registry) resolve(spec agentadapter.Spec) (agentadapter.Spec, error) {
 	if spec.Adapter != "acp" && spec.Adapter != "pty" {
 		return spec, fmt.Errorf("unknown adapter: %s", spec.Adapter)
 	}
+	// A harness on the host would load the project settings a sandboxed agent
+	// left there.
+	if spec.Workspace.Kind == workspace.KindExisting && r.workspace.InSandbox(spec.Workspace.CWD) {
+		return spec, fmt.Errorf("a sandbox's files cannot be used as a host workspace: %s", spec.Workspace.CWD)
+	}
 	if spec.ResolvedLaunch != nil {
 		return spec, nil
 	}
@@ -1329,7 +1351,7 @@ func (r *Registry) spawn(ctx context.Context, spec agentadapter.Spec, nameSource
 	if handoff.SourceSessionID != "" {
 		slog.Info("handoff destination started", "destination_session_id", s.ID, "source_session_id", handoff.SourceSessionID, "cutoff_seq", handoff.CutoffSeq, "mode", handoff.Mode, "delegations_total", handoff.Delegations.Total(), "delegations_running", handoff.Delegations.Running, "delegations_unresolved", handoff.Delegations.Unresolved)
 	}
-	if prompt := firstPrompt(handoff.Text, spec.Task); prompt != "" {
+	if prompt := firstPrompt(sessionPreamble(spec), handoff.Text, spec.Task); prompt != "" {
 		go s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: prompt}})
 	}
 	return s, nil
@@ -1379,11 +1401,23 @@ const tandemSessionPreamble = "## Tandem session\n\n" +
 	"call `artifact_docs` before your first `artifact_publish`. " +
 	"If this is a standing paddler session, use `tandem-paddlers` memory tools (`memory_add`, `memory_patch`, `memory_remove`) to record durable learning."
 
+const sandboxSessionPreamble = "## Tandem session\n\n" +
+	"You are in a sandboxed Tandem session: a container without a network of its own. HTTPS reaches only hosts the operator allowed, " +
+	"through the configured proxy. If the `tandem-sandbox` MCP is present, `access_list` and `access_request` get you access to SSH targets. " +
+	"Files outside your home and working directory are read-only or discarded."
+
+func sessionPreamble(spec agentadapter.Spec) string {
+	if spec.Workspace.Kind == workspace.KindSandbox {
+		return sandboxSessionPreamble
+	}
+	return tandemSessionPreamble
+}
+
 // firstPrompt prefixes the first real user turn with Tandem-specific guidance,
 // then combines a hand-off transcript with the task the user typed at spawn.
 // The user's own instruction remains last so it reads as the live ask rather
 // than as part of the handed-off history.
-func firstPrompt(handoffText, task string) string {
+func firstPrompt(preamble, handoffText, task string) string {
 	var prompt string
 	if handoffText == "" {
 		if task != "" {
@@ -1397,7 +1431,7 @@ func firstPrompt(handoffText, task string) string {
 	if prompt == "" {
 		return ""
 	}
-	return tandemSessionPreamble + "\n\n" + prompt
+	return preamble + "\n\n" + prompt
 }
 
 func (r *Registry) start(ctx context.Context, rec store.Session, spec agentadapter.Spec, resume string, captureReplay ...bool) (*session.Session, error) {
@@ -3248,6 +3282,7 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 				return false, err
 			}
 		}
+		r.closeSandbox(id)
 		if r.browser != nil {
 			_ = r.browser.Teardown(ctx, id)
 		}
@@ -3266,7 +3301,9 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 	// A worktree can host several agents (a hand-off continues in place), so it
 	// only goes away with its last occupant. Everything else about the close
 	// proceeds normally; the UI warns beforehand that the checkout will stay.
-	if deleteWorktree && len(r.Cohabitants(cwd, id)) == 0 {
+	// A sandbox's files go last, once nothing in it runs.
+	sandboxed := s.Spec.Workspace.Kind == workspace.KindSandbox
+	if deleteWorktree && !sandboxed && len(r.Cohabitants(cwd, id)) == 0 {
 		if err := r.workspace.Teardown(ctx, s.Spec.Workspace, cwd, force, deinitSubmodules); err != nil {
 			return false, err
 		}
@@ -3285,6 +3322,14 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 	if err := disposeSession(ctx, s); err != nil {
 		return false, err
 	}
+	if sandboxed {
+		r.closeSandbox(id)
+		if deleteWorktree {
+			if err := r.workspace.Teardown(ctx, s.Spec.Workspace, cwd, force, deinitSubmodules); err != nil {
+				slog.Error("sandbox files not deleted", "session_id", id, "cwd", cwd, "error", err)
+			}
+		}
+	}
 	if err := r.store.CloseSession(id); err != nil {
 		return false, err
 	}
@@ -3298,6 +3343,13 @@ func (r *Registry) Close(ctx context.Context, id string, force, deleteWorktree, 
 	r.runCloseHooks(id)
 	return true, nil
 }
+
+func (r *Registry) closeSandbox(id string) {
+	if r.sandboxes != nil {
+		r.sandboxes.Close(id)
+	}
+}
+
 func (r *Registry) DisposeAll(ctx context.Context) error {
 	// An agent still restoring would otherwise start after this sweep and
 	// outlive the daemon's shutdown.

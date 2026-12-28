@@ -67,6 +67,9 @@ type PaddlerSpawn struct {
 	// Browser is a saved browser profile reference (id or unique name) the
 	// session's default browser starts from; "" starts it fresh.
 	Browser string
+	// Sandbox, when set, names the sandbox the session runs in, replacing any
+	// other workspace, a configured one included (docs/sandboxes.md).
+	Sandbox string
 	// Launch, when set, is the launch the user configured. Its workspace,
 	// harness, settings and name replace Repo, Profile, PermissionMode and
 	// Name, and a browser profile it names replaces Browser.
@@ -155,7 +158,10 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 		}
 		spec.SessionConfig = config
 	}
-	slog.Info("spawning paddler session", "paddler", ident.Slug, "primary", ident.Primary, "configured", req.Launch != nil, "workspace_kind", spec.Workspace.Kind, "repo", spec.Workspace.Repo, "cwd", spec.Workspace.CWD, "profile", profileRef, "permission_mode", req.PermissionMode, "browser_profile", ident.Browser, "context_bytes", len(ident.Context))
+	if req.Sandbox != "" {
+		spec.Workspace = workspace.Workspace{Kind: workspace.KindSandbox, Sandbox: req.Sandbox}
+	}
+	slog.Info("spawning paddler session", "paddler", ident.Slug, "primary", ident.Primary, "configured", req.Launch != nil, "workspace_kind", spec.Workspace.Kind, "sandbox", spec.Workspace.Sandbox, "repo", spec.Workspace.Repo, "cwd", spec.Workspace.CWD, "profile", profileRef, "permission_mode", req.PermissionMode, "browser_profile", ident.Browser, "context_bytes", len(ident.Context))
 	s, err := r.spawn(ctx, spec, nameSource)
 	if err != nil {
 		slog.Warn("paddler session spawn failed", "paddler", ident.Slug, "repo", spec.Workspace.Repo, "cwd", spec.Workspace.CWD, "error", err)

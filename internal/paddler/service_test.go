@@ -20,6 +20,7 @@ import (
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/workspace"
 )
 
 func TestManifestRoundTrip(t *testing.T) {
@@ -152,7 +153,7 @@ func (f *fakeSessions) SpawnPaddler(ctx context.Context, req registry.PaddlerSpa
 	f.count++
 	id := fmt.Sprintf("%s-%d", req.Paddler.Slug, f.count)
 	f.mu.Unlock()
-	return f.open(id, agentadapter.Spec{Agent: "claude", Name: req.Name, Paddler: &req.Paddler}, f.adapter())
+	return f.open(id, agentadapter.Spec{Agent: "claude", Name: req.Name, Paddler: &req.Paddler, Workspace: workspace.Workspace{Sandbox: req.Sandbox}}, f.adapter())
 }
 
 func (f *fakeSessions) EnsureProfile(agent, _ string, settings agentadapter.ProfileSpec) (string, error) {
@@ -951,6 +952,48 @@ func TestPerThreadSessionsAndSeededReplacement(t *testing.T) {
 	if next.ID == a.ID || !strings.Contains(ctx, "compacted summary") || !strings.Contains(ctx, "User: latest ask") ||
 		!strings.Contains(ctx, "You: latest answer") || strings.Contains(ctx, "superseded detail") || !strings.Contains(ctx, a.ID) {
 		t.Fatalf("replacement %s context:\n%s", next.ID, ctx)
+	}
+}
+
+// Adding `sandbox:` to a paddler confines it from the next wake on: neither a
+// live nor a closed session outside the sandbox may take it.
+func TestSandboxedPaddlerLeavesItsHostSessions(t *testing.T) {
+	for _, policy := range []string{perThread, persistent} {
+		t.Run(policy, func(t *testing.T) {
+			svc, fs := testService(t)
+			createRelease(t, svc, policy, "")
+			host, err := svc.SessionFor(t.Context(), "release", "thread-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			files, err := svc.Files(t.Context(), "release")
+			if err != nil {
+				t.Fatal(err)
+			}
+			confined := strings.Replace(files.PaddlerMd, "---\n", "---\nsandbox: trial\n", 1)
+			if err := svc.Update(t.Context(), "release", &confined, nil); err != nil {
+				t.Fatal(err)
+			}
+			if policy == perThread {
+				if err := fs.db.SetExternalSessionID(host.ID, "loadable"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := fs.Close(t.Context(), host.ID, false, false, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next, err := svc.SessionFor(t.Context(), "release", "thread-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if next.ID == host.ID || next.Spec.Workspace.Sandbox != "trial" {
+				t.Fatalf("woke %s in sandbox %q", next.ID, next.Spec.Workspace.Sandbox)
+			}
+			again, err := svc.SessionFor(t.Context(), "release", "thread-a")
+			if err != nil || again != next {
+				t.Fatalf("second wake reached %v, %v", again, err)
+			}
+		})
 	}
 }
 

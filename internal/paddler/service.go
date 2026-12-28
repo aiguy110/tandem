@@ -630,7 +630,13 @@ func (s *Service) ensurePrimary(ctx context.Context, slug string, launch *agenta
 		if err != nil {
 			return nil, err
 		}
-		switch m.Session {
+		policy := m.Session
+		if !sandboxMatches(m, old) {
+			// The manifest confined (or freed) the paddler since.
+			policy = "rotate"
+		}
+		switch policy {
+		case "rotate":
 		case perWake:
 			if !old.IdleForRotation() {
 				return old, nil
@@ -675,7 +681,7 @@ func (s *Service) ensurePrimary(ctx context.Context, slug string, launch *agenta
 	if err != nil {
 		return nil, err
 	}
-	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Launch: launch, Repo: s.workspaceFor(m, h), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
+	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Launch: launch, Repo: s.workspaceFor(m, h), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Sandbox: m.Sandbox, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
 	if err != nil {
 		return nil, err
 	}
@@ -700,6 +706,12 @@ func (s *Service) ensurePrimary(ctx context.Context, slug string, launch *agenta
 	}
 	slog.Info("paddler primary ready", "paddler", slug, "session_id", fresh.ID, "action", action, "duration", time.Since(started))
 	return fresh, nil
+}
+
+// sandboxMatches reports whether agent runs where the manifest says the
+// paddler's sessions run.
+func sandboxMatches(m Manifest, agent *session.Session) bool {
+	return agent.Spec.Workspace.Sandbox == m.Sandbox
 }
 
 func (s *Service) livePrimary(row *store.Paddler) *session.Session {

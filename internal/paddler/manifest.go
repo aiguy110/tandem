@@ -40,7 +40,10 @@ type Manifest struct {
 	PermissionMode string `yaml:"permissionMode,omitempty"`
 	// Browser names the saved browser profile (id or unique name) every
 	// session of the paddler starts its default browser from.
-	Browser     string   `yaml:"browser,omitempty"`
+	Browser string `yaml:"browser,omitempty"`
+	// Sandbox names the sandbox (config.yml `sandboxes`) every session of the
+	// paddler runs in instead of on the host.
+	Sandbox     string   `yaml:"sandbox,omitempty"`
 	Workspaces  []string `yaml:"workspaces,omitempty"`
 	DefaultRepo string   `yaml:"defaultRepo,omitempty"`
 	Session     string   `yaml:"session,omitempty"`

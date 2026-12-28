@@ -186,7 +186,7 @@ func TestHandoffSeedsTheFirstMessageFromTheSourceTranscript(t *testing.T) {
 }
 
 func TestFirstPromptAddsTandemGuideBeforeTheUserTask(t *testing.T) {
-	got := firstPrompt("", "fix the parser")
+	got := firstPrompt(tandemSessionPreamble, "", "fix the parser")
 	for _, want := range []string{"## Tandem session", "tandem-scripts", "agent-docs/README.md", "## User task", "fix the parser"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("first prompt is missing %q:\n%s", want, got)
@@ -195,7 +195,7 @@ func TestFirstPromptAddsTandemGuideBeforeTheUserTask(t *testing.T) {
 	if !strings.HasSuffix(got, "fix the parser") {
 		t.Errorf("user task must be last:\n%s", got)
 	}
-	if got := firstPrompt("", ""); got != "" {
+	if got := firstPrompt(tandemSessionPreamble, "", ""); got != "" {
 		t.Errorf("firstPrompt with no task or hand-off = %q, want empty", got)
 	}
 }

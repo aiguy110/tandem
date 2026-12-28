@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/aiguy110/tandem/internal/progress"
 	"log/slog"
 	"maps"
 	"os"
@@ -20,10 +19,13 @@ import (
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/progress"
 	"github.com/aiguy110/tandem/internal/ptyadapter"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
+	"github.com/aiguy110/tandem/internal/sandbox"
 	"github.com/aiguy110/tandem/internal/terminalhost"
 	"github.com/aiguy110/tandem/internal/uploads"
+	"github.com/aiguy110/tandem/internal/workspace"
 	"github.com/aiguy110/tandem/internal/workspacefs"
 )
 
@@ -40,6 +42,59 @@ type DefaultFactory struct {
 	// SessionEnv adds variables to every agent process a session launches
 	// (its inference credentials). Configured agent env wins on conflict.
 	SessionEnv func(sessionID string) map[string]string
+	// Sandboxes runs the sessions whose workspace is a sandbox. Without it
+	// those sessions cannot start.
+	Sandboxes *sandbox.Manager
+}
+
+// sandboxCommand wraps argv to run in the session's container.
+func sandboxCommand(m *sandbox.Manager, ws workspace.Workspace, sessionID, cwd string, argv []string, env map[string]string, tty bool) (sandbox.Command, error) {
+	if m == nil {
+		return sandbox.Command{}, errors.New("sandboxes are not available on this host")
+	}
+	return m.Command(sandbox.Launch{Sandbox: ws.Sandbox, SessionID: sessionID, CWD: cwd, Argv: argv, Env: env, TTY: tty})
+}
+
+// startSandboxed launches a sandboxed session's agent. The agent gets none of
+// the host-side services an ordinary one does: no filesystem or terminal
+// calls, no configured MCP servers, and none of the daemon's environment.
+func (f DefaultFactory) startSandboxed(ctx context.Context, req agentadapter.StartRequest, launch *agentadapter.Launch, env map[string]string) (agentadapter.Adapter, error) {
+	ws := req.Spec.Workspace
+	progress.Report(ctx, "Starting sandbox "+ws.Sandbox+"…")
+	argv := append([]string{launch.Cmd}, launch.Args...)
+	cmd, err := sandboxCommand(f.Sandboxes, ws, req.SessionID, req.CWD, argv, env, false)
+	if err != nil {
+		return nil, err
+	}
+	servers, err := f.Sandboxes.MCPServers(ws.Sandbox, req.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	a, err := acpadapter.StartAdapter(ctx, acpadapter.AdapterConfig{
+		SessionID: req.SessionID, Cwd: req.CWD, ResumeSessionID: req.ResumeSessionID, CaptureReplay: req.CaptureReplay,
+		MCPServers: servers, Assets: f.Assets, Confined: true,
+		UploadDir:            uploads.SessionDir(f.Config.UploadsDir, req.SessionID),
+		ParentToolCallIDPath: launch.ParentToolCallIDPath, Subagents: req.Subagents,
+		SystemPromptAppend: agentadapter.PaddlerSystemPrompt(req.Spec),
+		AuthLaunch: func(args []string, extra map[string]string) ([]string, []string, error) {
+			merged := maps.Clone(env)
+			maps.Copy(merged, extra)
+			signIn, err := sandboxCommand(f.Sandboxes, ws, req.SessionID, req.CWD, append(append([]string{}, argv...), args...), merged, true)
+			return signIn.Argv(), signIn.Env, err
+		},
+		Transport: acp.Config{Command: cmd.Path, Args: cmd.Args, Env: cmd.Env, Stderr: os.Stderr},
+	})
+	if err != nil {
+		f.Sandboxes.Remove(cmd.Container)
+		return nil, fmt.Errorf("start in sandbox %s: %w", ws.Sandbox, err)
+	}
+	go func() {
+		<-a.Done()
+		f.Sandboxes.Remove(cmd.Container)
+	}()
+	wrapped := &acpAdapter{Adapter: a, appender: &eventAppender{fallback: req.Log}, events: make(chan eventlog.Event, 256)}
+	go wrapped.forwardEvents()
+	return wrapped, nil
 }
 
 // withSessionEnv overlays configured onto the session's own variables.
@@ -63,6 +118,20 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 		}
 		progress.Report(ctx, "Launching terminal process…")
 		a := ptyadapter.New(req.SessionID)
+		if req.Spec.Workspace.Kind == workspace.KindSandbox {
+			cmd, err := sandboxCommand(f.Sandboxes, req.Spec.Workspace, req.SessionID, req.CWD, append([]string{launch.Terminal.Cmd}, launch.Terminal.StartArgs...), launch.Terminal.Env, true)
+			if err != nil {
+				return nil, err
+			}
+			if err := a.Spawn(ctx, ptyadapter.SpawnOptions{Command: cmd.Path, Args: cmd.Args, Env: envMap(cmd.Env)}); err != nil {
+				return nil, err
+			}
+			go func() {
+				<-a.Done()
+				f.Sandboxes.Remove(cmd.Container)
+			}()
+			return &ptyAdapter{Adapter: a}, nil
+		}
 		if err := a.Spawn(ctx, ptyadapter.SpawnOptions{Command: launch.Terminal.Cmd, Args: launch.Terminal.StartArgs, Dir: req.CWD, Env: f.withSessionEnv(req.SessionID, launch.Terminal.Env)}); err != nil {
 			return nil, err
 		}
@@ -86,6 +155,16 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 		}
 	} else if entry, ok := runtimeinstall.EntryPoint(req.Spec.Agent, launch.Distribution); !ok || launch.ACP == nil || len(launch.ACP.Args) == 0 || launch.ACP.Args[0] != entry {
 		return nil, fmt.Errorf("managed agent %s has an invalid pinned distribution", req.Spec.Agent)
+	}
+	if req.Spec.Workspace.Kind == workspace.KindSandbox {
+		env := maps.Clone(launch.ACP.Env)
+		if env == nil {
+			env = map[string]string{}
+		}
+		if err := seedCodexModel(req, env); err != nil {
+			return nil, err
+		}
+		return f.startSandboxed(ctx, req, launch.ACP, env)
 	}
 	env := f.withSessionEnv(req.SessionID, launch.ACP.Env)
 	if env == nil {
@@ -173,7 +252,7 @@ func seedCodexModel(req agentadapter.StartRequest, env map[string]string) error 
 		return nil
 	}
 	raw, exists := env["CODEX_CONFIG"]
-	if !exists {
+	if !exists && req.Spec.Workspace.Kind != workspace.KindSandbox {
 		raw = os.Getenv("CODEX_CONFIG")
 	}
 	config := map[string]json.RawMessage{}
@@ -193,6 +272,16 @@ func seedCodexModel(req agentadapter.StartRequest, env map[string]string) error 
 	env["CODEX_CONFIG"] = string(merged)
 	slog.Info("seeded Codex startup model", "session_id", req.SessionID, "model", model, "resume", req.ResumeSessionID != "")
 	return nil
+}
+
+func envMap(list []string) map[string]string {
+	out := make(map[string]string, len(list))
+	for _, entry := range list {
+		if key, value, ok := strings.Cut(entry, "="); ok {
+			out[key] = value
+		}
+	}
+	return out
 }
 
 func envList(m map[string]string) []string {
@@ -292,7 +381,7 @@ func (a *acpAdapter) BindEventSink(sink func(eventlog.Event) (eventlog.LoggedEve
 
 func (a *acpAdapter) Capabilities() agentadapter.Capabilities {
 	c := a.Adapter.Capabilities()
-	return agentadapter.Capabilities{Structured: c.Structured, Terminals: true, LoadSession: c.LoadSession, ForkSession: c.ForkSession, FS: true, Image: c.Image, Steering: c.Steering}
+	return agentadapter.Capabilities{Structured: c.Structured, Terminals: a.host != nil, LoadSession: c.LoadSession, ForkSession: c.ForkSession, FS: a.fs != nil, Image: c.Image, Steering: c.Steering}
 }
 func (a *acpAdapter) Steer(ctx context.Context, b []agentadapter.PromptBlock) error {
 	in := make([]acpadapter.PromptBlock, len(b))
@@ -330,6 +419,9 @@ func (a *acpAdapter) Resize(uint16, uint16) error {
 }
 func (a *acpAdapter) Close(ctx context.Context) error {
 	err := a.Adapter.Close()
+	if a.host == nil { // sandboxed: no host-side services
+		return err
+	}
 	if e := a.host.Close(ctx); err == nil {
 		err = e
 	}

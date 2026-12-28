@@ -12,6 +12,7 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/workspace"
 )
 
 // ForkRequest describes a conversation fork. Forks copy conversation context
@@ -64,6 +65,9 @@ func (r *Registry) Fork(ctx context.Context, req ForkRequest) (*session.Session,
 	}
 	if spec.Subagent != nil {
 		return nil, errors.New("forking a subagent session is not supported yet")
+	}
+	if spec.Workspace.Kind == workspace.KindSandbox {
+		return nil, errors.New("a sandboxed session cannot be forked: its files and access belong to that session alone")
 	}
 	if req.Edit && (req.AtSeq <= 0 || len(req.Blocks) == 0) {
 		return nil, errors.New("an edit needs the edited message and its replacement")
@@ -302,7 +306,7 @@ func withSessionPreamble(blocks []agentadapter.PromptBlock) []agentadapter.Promp
 	out := append([]agentadapter.PromptBlock(nil), blocks...)
 	for i := range out {
 		if out[i].Type == "text" && out[i].Text != "" {
-			out[i].Text = firstPrompt("", out[i].Text)
+			out[i].Text = firstPrompt(tandemSessionPreamble, "", out[i].Text)
 			break
 		}
 	}

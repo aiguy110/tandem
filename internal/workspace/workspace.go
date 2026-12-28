@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,10 @@ type Kind string
 const (
 	KindWorktree Kind = "worktree"
 	KindExisting Kind = "existing"
+	// KindSandbox is a directory only the session's container writes to
+	// (docs/sandboxes.md). Its content is untrusted: Git must never run on it
+	// on the host, where repository config and hooks would execute.
+	KindSandbox Kind = "sandbox"
 )
 
 type RefKind string
@@ -53,11 +58,18 @@ type Workspace struct {
 	Source      *Source      `json:"source,omitempty"`
 	Integration *Integration `json:"integration,omitempty"`
 	BaseRef     string       `json:"baseRef,omitempty"`
+	// Sandbox names the sandbox definition of a KindSandbox workspace.
+	Sandbox string `json:"sandbox,omitempty"`
 }
 
-type Config struct{ WorktreesDir string }
+type Config struct {
+	WorktreesDir string
+	// SandboxesDir holds KindSandbox workspaces.
+	SandboxesDir string
+}
 type Manager struct {
 	worktreesDir string
+	sandboxesDir string
 	git          GitRunner
 }
 type ProvisionResult struct {
@@ -105,15 +117,82 @@ func (g GitRunner) Run(ctx context.Context, cwd string, args ...string) (string,
 }
 
 func New(config Config) *Manager {
-	return &Manager{worktreesDir: config.WorktreesDir, git: GitRunner{}}
+	return NewWithGit(config, GitRunner{})
 }
 func NewWithGit(config Config, git GitRunner) *Manager {
-	return &Manager{worktreesDir: config.WorktreesDir, git: git}
+	return &Manager{worktreesDir: config.WorktreesDir, sandboxesDir: config.SandboxesDir, git: git}
+}
+
+// InSandbox reports whether path lies in the directories sandboxed agents
+// write to, which no host process may use as its working directory.
+func (m *Manager) InSandbox(path string) bool {
+	if m.sandboxesDir == "" || path == "" {
+		return false
+	}
+	resolve := func(p string) string {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		}
+		return p
+	}
+	rel, err := filepath.Rel(resolve(m.sandboxesDir), resolve(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func (m *Manager) provisionSandbox(ws Workspace, sessionName string) (ProvisionResult, error) {
+	if m.sandboxesDir == "" || ws.Sandbox == "" || ws.Sandbox != filepath.Base(ws.Sandbox) || ws.Sandbox == ".." || ws.Sandbox == "." {
+		return ProvisionResult{}, &Error{"invalid_workspace", "a sandbox workspace needs a sandbox name"}
+	}
+	session := filepath.Join(m.sandboxesDir, ws.Sandbox, "sessions", url.PathEscape(sessionName))
+	if err := os.MkdirAll(filepath.Dir(session), 0o700); err != nil {
+		return ProvisionResult{}, err
+	}
+	// A leftover directory holds another session's files and access grant.
+	if err := os.Mkdir(session, 0o700); err != nil {
+		return ProvisionResult{}, &Error{"sandbox_exists", fmt.Sprintf("cannot create the sandbox directory of %s: %v", sessionName, err)}
+	}
+	cwd := filepath.Join(session, "work")
+	if err := os.Mkdir(cwd, 0o700); err != nil {
+		return ProvisionResult{}, err
+	}
+	return ProvisionResult{CWD: cwd, Workspace: Workspace{Kind: KindSandbox, Sandbox: ws.Sandbox, CWD: cwd}}, nil
+}
+
+// removeSandbox deletes a session's sandbox directory: its home, work
+// directory and access grant.
+func (m *Manager) removeSandbox(cwd string) error {
+	session := filepath.Dir(cwd)
+	if m.sandboxesDir == "" || filepath.Base(cwd) != "work" || filepath.Base(filepath.Dir(session)) != "sessions" ||
+		filepath.Dir(filepath.Dir(filepath.Dir(session))) != filepath.Clean(m.sandboxesDir) {
+		return &Error{"unmanaged_sandbox", "refusing to remove a directory that is not a session's sandbox: " + cwd}
+	}
+	err := os.RemoveAll(session)
+	if errors.Is(err, os.ErrPermission) {
+		// The agent owns its files and may have made directories unreadable.
+		_ = filepath.WalkDir(session, func(path string, d os.DirEntry, _ error) error {
+			if d != nil && d.IsDir() {
+				_ = os.Chmod(path, 0o700)
+			}
+			return nil
+		})
+		err = os.RemoveAll(session)
+	}
+	if err != nil {
+		return fmt.Errorf("remove sandbox files: %w", err)
+	}
+	slog.Info("removed sandbox files", "dir", session)
+	return nil
 }
 
 func (m *Manager) Provision(ctx context.Context, ws Workspace, sessionName string) (ProvisionResult, error) {
 	if ws.Kind == KindExisting {
 		return m.provisionExisting(ws)
+	}
+	if ws.Kind == KindSandbox {
+		return m.provisionSandbox(ws, sessionName)
 	}
 	if ws.Kind != KindWorktree {
 		return ProvisionResult{}, &Error{"invalid_workspace", fmt.Sprintf("unknown workspace kind: %s", ws.Kind)}
@@ -125,6 +204,9 @@ func (m *Manager) provisionExisting(ws Workspace) (ProvisionResult, error) {
 	cwd, err := filepath.Abs(ws.CWD)
 	if err != nil {
 		return ProvisionResult{}, err
+	}
+	if m.InSandbox(cwd) {
+		return ProvisionResult{}, &Error{"sandbox_dir", "a sandbox's files cannot be used as a host workspace: " + cwd}
 	}
 	info, statErr := os.Stat(cwd)
 	if statErr != nil || !info.IsDir() {
@@ -260,6 +342,9 @@ type GitState struct {
 }
 
 func (m *Manager) GitState(ctx context.Context, cwd string, ws Workspace) (GitState, error) {
+	if ws.Kind == KindSandbox {
+		return GitState{}, nil
+	}
 	dirty, err := m.IsDirty(ctx, cwd)
 	if err != nil {
 		return GitState{}, err
@@ -369,6 +454,9 @@ type Diff struct {
 }
 
 func (m *Manager) Diff(ctx context.Context, cwd string, ws Workspace) (Diff, error) {
+	if ws.Kind == KindSandbox {
+		return Diff{}, &Error{"sandbox_dir", "changes in a sandbox cannot be shown; use Git in the session's terminal"}
+	}
 	uncommitted, err := m.git.runPatch(ctx, cwd, "diff", "--no-ext-diff", "--binary", "HEAD", "--")
 	if err != nil {
 		return Diff{}, err
@@ -403,6 +491,9 @@ func (m *Manager) Diff(ctx context.Context, cwd string, ws Workspace) (Diff, err
 }
 
 func (m *Manager) ClosePreview(ctx context.Context, cwd string, ws Workspace) (ClosePreview, error) {
+	if ws.Kind == KindSandbox {
+		return ClosePreview{Kind: ws.Kind, NotGitRepo: true}, nil
+	}
 	uncommitted, err := m.git.Run(ctx, cwd, "status", "--short")
 	if err != nil {
 		if ws.Kind == KindExisting && strings.Contains(err.Error(), "not a git repository") {
@@ -664,6 +755,12 @@ func (m *Manager) targetRef(ctx context.Context, ws Workspace) (string, error) {
 
 // Rollback removes a provisioned checkout and, only when newly created, its branch.
 func (m *Manager) Rollback(ctx context.Context, ws Workspace, cwd string, createdBranch bool) {
+	if ws.Kind == KindSandbox {
+		if err := m.removeSandbox(cwd); err != nil {
+			slog.Warn("sandbox rollback failed", "cwd", cwd, "error", err)
+		}
+		return
+	}
 	if ws.Kind != KindWorktree {
 		return
 	}
@@ -679,6 +776,9 @@ func (m *Manager) Rollback(ctx context.Context, ws Workspace, cwd string, create
 func (m *Manager) Teardown(ctx context.Context, ws Workspace, cwd string, force, deinitSubmodules bool) error {
 	if ws.Kind == KindExisting {
 		return nil
+	}
+	if ws.Kind == KindSandbox {
+		return m.removeSandbox(cwd)
 	}
 	if _, err := os.Stat(cwd); os.IsNotExist(err) {
 		_, _ = m.git.Run(ctx, ws.Repo, "worktree", "prune")
@@ -849,7 +949,7 @@ type RebuiltBranch struct {
 }
 
 func (m *Manager) Reattach(ctx context.Context, ws Workspace, cwd string) (Reattached, error) {
-	if ws.Kind == KindExisting {
+	if ws.Kind == KindExisting || ws.Kind == KindSandbox {
 		info, err := os.Stat(cwd)
 		if err != nil || !info.IsDir() {
 			return Reattached{}, &Error{"no_such_dir", "directory no longer exists: " + cwd}
