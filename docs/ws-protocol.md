@@ -840,6 +840,7 @@ type ClientMsg =
   | { t: 'render_message_audio'; sessionId: string; seq: number }        // federation-only, see below
   | { t: 'list_inference_models' }                                       // federation-only, docs/inference.md
   | { t: 'inference_embed'; model: string; texts: string[] }             // federation-only, docs/inference.md
+  | { t: 'inference_chat'|'inference_decide'; model: string; request: object; timeoutMs?: number } // federation-only, docs/inference.md
   | { t: 'get_asset'; sessionId: string; assetId: string };              // federation-only, see below
 
 type PromptBlock =

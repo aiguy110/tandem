@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 type catalogGolden struct {
@@ -417,6 +418,37 @@ func TestEnsureTokenCreationReuseAndPermissions(t *testing.T) {
 	info, _ = os.Stat(path)
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("reused token mode = %o", info.Mode().Perm())
+	}
+}
+
+func TestResolveTurnTriage(t *testing.T) {
+	shared := LanguageModelConfig{Endpoint: "https://openrouter.ai/api/v1/chat/completions", APIKey: "k"}
+	got, err := resolveTurnTriage(TurnTriageSettings{Enabled: true}, shared)
+	if err != nil || got.Backend != TurnTriageEndpoint || got.APIKey != "k" || got.Model != "baseten/elephant-1" || got.Timeout != 0 {
+		t.Fatalf("default = %+v, %v", got, err)
+	}
+	got, err = resolveTurnTriage(TurnTriageSettings{Backend: "inference", Model: "elephant-1"}, shared)
+	if err != nil || got.Endpoint != "" || got.APIKey != "" || got.Timeout != 5*time.Minute {
+		t.Fatalf("inference = %+v, %v", got, err)
+	}
+	if got, err = resolveTurnTriage(TurnTriageSettings{Timeout: "3m"}, shared); err != nil || got.Timeout != 3*time.Minute {
+		t.Fatalf("timeout = %+v, %v", got, err)
+	}
+	for name, s := range map[string]TurnTriageSettings{
+		"unknown backend":         {Backend: "local"},
+		"inference without model": {Backend: "inference"},
+		"inference with endpoint": {Backend: "inference", Model: "m", Endpoint: "http://gpu"},
+		"unparsable timeout":      {Timeout: "3"},
+		"timeout too short":       {Timeout: "0s"},
+		"timeout too long":        {Timeout: "11m"},
+	} {
+		if _, err := resolveTurnTriage(s, shared); err == nil {
+			t.Errorf("%s: accepted %+v", name, s)
+		}
+	}
+	c := Config{Inference: InferenceConfig{Decisions: []ModelProvider{{Model: "m", APIKey: "secret"}}}}
+	if Redacted(c).Inference.Decisions[0].APIKey != "[REDACTED]" || c.Inference.Decisions[0].APIKey != "secret" {
+		t.Error("inference keys must be redacted in the copy only")
 	}
 }
 

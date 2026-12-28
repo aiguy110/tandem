@@ -265,11 +265,33 @@ type VoiceConfig struct {
 // (docs/turn-triage.md). It is off by default because it sends the last
 // message and reply of each finished turn to Endpoint.
 type TurnTriageConfig struct {
-	Enabled  bool   `json:"enabled"`
-	Endpoint string `json:"endpoint"`
+	Enabled bool `json:"enabled"`
+	// Backend is TurnTriageEndpoint or TurnTriageInference; empty means
+	// TurnTriageEndpoint.
+	Backend  string `json:"backend"`
+	Endpoint string `json:"endpoint,omitempty"`
 	APIKey   string `json:"apiKey,omitempty"`
 	Model    string `json:"model"`
+	// Timeout bounds one request, including any wait for a busy GPU. Zero
+	// means the endpoint backend's short default.
+	Timeout time.Duration `json:"timeout,omitempty"`
 }
+
+// Turn triage backends.
+const (
+	// TurnTriageEndpoint calls Endpoint directly.
+	TurnTriageEndpoint = "endpoint"
+	// TurnTriageInference asks for Model through settings.inference: this
+	// host's own decision endpoint, or a federated host sharing the model.
+	TurnTriageInference = "inference"
+
+	// turnTriageInferenceTimeout fits a model that has to wait for a GPU slot
+	// and then load.
+	turnTriageInferenceTimeout = 5 * time.Minute
+	// maxTurnTriageTimeout is what a request to another host may take
+	// (inference.ChatRemoteTimeout).
+	maxTurnTriageTimeout = 10 * time.Minute
+)
 
 // AutoTitle backends.
 const (
@@ -359,13 +381,15 @@ type InferenceSettings struct {
 	Embeddings []ModelProvider `yaml:"embeddings,omitempty"`
 	// Chat lists OpenAI-compatible Chat Completions endpoints.
 	Chat []ModelProvider `yaml:"chat,omitempty"`
+	// Decisions lists decision-model endpoints (/v1/systemone routes).
+	Decisions []ModelProvider `yaml:"decisions,omitempty"`
 	// SemanticSearch, when false, turns off the session-search embedding
 	// index and the builtin CPU embedder. TANDEM_SEMANTIC_SEARCH overrides it.
 	SemanticSearch *bool `yaml:"semanticSearch,omitempty"`
 }
 
-// ModelProvider is one OpenAI-compatible endpoint (an embeddings or a chat
-// completions route). Model is the fleet-wide model ID callers ask for;
+// ModelProvider is one model endpoint (an embeddings, chat completions or
+// systemone route). Model is the fleet-wide model ID callers ask for;
 // EndpointModel, when set, is the name sent to the endpoint instead.
 // ShareWith lists the hosts (host-ID globs, "*", or "ancestors") that may use
 // it over federation; empty keeps it local. Several providers may declare one
@@ -382,6 +406,7 @@ type ModelProvider struct {
 type InferenceConfig struct {
 	Embeddings     []ModelProvider `json:"embeddings,omitempty"`
 	Chat           []ModelProvider `json:"chat,omitempty"`
+	Decisions      []ModelProvider `json:"decisions,omitempty"`
 	SemanticSearch bool            `json:"semanticSearch"`
 }
 
@@ -401,6 +426,9 @@ func resolveInference(env map[string]string, s InferenceSettings) (InferenceConf
 		return InferenceConfig{}, err
 	}
 	if out.Chat, err = resolveModelProviders("chat", s.Chat); err != nil {
+		return InferenceConfig{}, err
+	}
+	if out.Decisions, err = resolveModelProviders("decisions", s.Decisions); err != nil {
 		return InferenceConfig{}, err
 	}
 	return out, nil
@@ -479,10 +507,14 @@ type AutoTitleSettings struct {
 }
 
 type TurnTriageSettings struct {
-	Enabled  bool   `yaml:"enabled,omitempty"`
+	Enabled bool `yaml:"enabled,omitempty"`
+	// Backend is "endpoint" (default) or "inference".
+	Backend  string `yaml:"backend,omitempty"`
 	Endpoint string `yaml:"endpoint,omitempty"`
 	APIKey   string `yaml:"apiKey,omitempty"`
 	Model    string `yaml:"model,omitempty"`
+	// Timeout is a Go duration such as "3m".
+	Timeout string `yaml:"timeout,omitempty"`
 }
 
 type VoiceSettings struct {
@@ -884,6 +916,11 @@ func LoadWithOptions(o Options) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	languageModel := resolveLanguageModel(env, settings.LanguageModel, settings.Voice)
+	turnTriage, err := resolveTurnTriage(settings.TurnTriage, languageModel)
+	if err != nil {
+		return Config{}, err
+	}
 
 	acpAgents := make(map[string]Launch)
 	resume := make(map[string]ResumeLaunch)
@@ -909,10 +946,10 @@ func LoadWithOptions(o Options) (Config, error) {
 		Browser:                BrowserConfig{Driver: driver, UserDataRoot: filepath.Join(home, "browser-profiles"), SnapshotRoot: filepath.Join(home, "browser-snapshots"), ChromiumExecutable: env["TANDEM_CHROMIUM_EXECUTABLE"], SteelBaseURL: value(env, "STEEL_BASE_URL", settings.SteelBaseURL), SteelAPIKey: value(env, "STEEL_API_KEY", settings.SteelAPIKey), SteelSessionOptions: steelOptions, MCPEnabled: env["TANDEM_BROWSER_MCP"] != "off", JSRuntime: bun.Command, PlaywrightMCPCLI: filepath.Join(o.RuntimeRoot, "node_modules", "@playwright", "mcp", "cli.js")},
 		Bun:                    bun,
 		AgentIdleTimeout:       idleTimeout,
-		LanguageModel:          resolveLanguageModel(env, settings.LanguageModel, settings.Voice),
+		LanguageModel:          languageModel,
 		Voice:                  resolveVoice(env, settings.Voice),
 		AutoTitle:              resolveAutoTitle(env, settings.AutoTitle),
-		TurnTriage:             resolveTurnTriage(settings.TurnTriage, resolveLanguageModel(env, settings.LanguageModel, settings.Voice)),
+		TurnTriage:             turnTriage,
 		Inference:              inference,
 		FederationAccess:       settings.Federation.Access,
 		FederationAcceptPeople: settings.Federation.AcceptPeople,
@@ -929,10 +966,36 @@ func resolveLanguageModel(env map[string]string, s LanguageModelSettings, legacy
 	}
 }
 
-// resolveTurnTriage fills in OpenRouter's Elephant-1. Without a key of its own
-// it uses the language model's, but only for the same host.
-func resolveTurnTriage(s TurnTriageSettings, shared LanguageModelConfig) TurnTriageConfig {
-	out := TurnTriageConfig{Enabled: s.Enabled, Endpoint: s.Endpoint, APIKey: s.APIKey, Model: s.Model}
+// resolveTurnTriage fills in OpenRouter's Elephant-1 for the endpoint backend.
+// Without a key of its own it uses the language model's, but only for the same
+// host.
+func resolveTurnTriage(s TurnTriageSettings, shared LanguageModelConfig) (TurnTriageConfig, error) {
+	out := TurnTriageConfig{Enabled: s.Enabled, Backend: strings.TrimSpace(s.Backend), Endpoint: s.Endpoint, APIKey: s.APIKey, Model: strings.TrimSpace(s.Model)}
+	if s.Timeout != "" {
+		d, err := time.ParseDuration(s.Timeout)
+		if err != nil || d < time.Second || d > maxTurnTriageTimeout {
+			return TurnTriageConfig{}, fmt.Errorf("settings.turnTriage.timeout must be a duration from 1s to %s, got %q", maxTurnTriageTimeout, s.Timeout)
+		}
+		out.Timeout = d
+	}
+	switch out.Backend {
+	case "":
+		out.Backend = TurnTriageEndpoint
+	case TurnTriageEndpoint:
+	case TurnTriageInference:
+		if out.Endpoint != "" || out.APIKey != "" {
+			return TurnTriageConfig{}, errors.New("settings.turnTriage: endpoint and apiKey belong in settings.inference.decisions when backend is inference")
+		}
+		if out.Model == "" {
+			return TurnTriageConfig{}, errors.New("settings.turnTriage.model is required when backend is inference")
+		}
+		if out.Timeout == 0 {
+			out.Timeout = turnTriageInferenceTimeout
+		}
+		return out, nil
+	default:
+		return TurnTriageConfig{}, fmt.Errorf("settings.turnTriage.backend must be %s or %s, got %q", TurnTriageEndpoint, TurnTriageInference, out.Backend)
+	}
 	if out.Endpoint == "" {
 		out.Endpoint = "https://openrouter.ai/api/v1/decisions"
 	}
@@ -946,7 +1009,7 @@ func resolveTurnTriage(s TurnTriageSettings, shared LanguageModelConfig) TurnTri
 			out.APIKey = shared.APIKey
 		}
 	}
-	return out
+	return out, nil
 }
 
 func resolveVoice(env map[string]string, s VoiceSettings) VoiceConfig {
@@ -1497,6 +1560,9 @@ func Redacted(c Config) Config {
 	if out.TurnTriage.APIKey != "" {
 		out.TurnTriage.APIKey = "[REDACTED]"
 	}
+	out.Inference.Embeddings = redactProviders(c.Inference.Embeddings)
+	out.Inference.Chat = redactProviders(c.Inference.Chat)
+	out.Inference.Decisions = redactProviders(c.Inference.Decisions)
 	if out.Voice.TTSAPIKey != "" {
 		out.Voice.TTSAPIKey = "[REDACTED]"
 	}
@@ -1504,6 +1570,16 @@ func Redacted(c Config) Config {
 }
 
 func DebugJSON(c Config) ([]byte, error) { return json.MarshalIndent(Redacted(c), "", "  ") }
+
+func redactProviders(in []ModelProvider) []ModelProvider {
+	out := append([]ModelProvider(nil), in...)
+	for i := range out {
+		if out[i].APIKey != "" {
+			out[i].APIKey = "[REDACTED]"
+		}
+	}
+	return out
+}
 
 // redactURLCredentials strips any password from a URL's userinfo so that
 // `tandem debug config` can be pasted into a bug report.

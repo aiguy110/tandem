@@ -235,9 +235,13 @@ harnesses: {}
 #   turnTriage:                # sort turn-end notifications (docs/turn-triage.md)
 #     enabled: false           # true sends each finished turn's last message and
 #                              # reply to the endpoint
+#     backend: endpoint        # endpoint (below) | inference (a model under
+#                              # inference.decisions, here or on another host)
 #     endpoint: https://openrouter.ai/api/v1/decisions
 #     apiKey: ""               # empty: languageModel's key, if on the same host
 #     model: baseten/elephant-1
+#     timeout: ""              # longest wait for one verdict, up to 10m; empty: 20s
+#                              # (endpoint, tried 3 times) or 5m (inference)
 #   inference:                 # model endpoints this host serves (docs/inference.md)
 #     semanticSearch: true     # embed history for session search (CPU fallback); TANDEM_SEMANTIC_SEARCH
 #     embeddings:
@@ -246,6 +250,9 @@ harnesses: {}
 #         apiKey: ""                     # stays on this host
 #         endpointModel: ""              # optional: the name the endpoint expects
 #         shareWith: []                  # host-ID globs, "*", "ancestors"; empty = this host only
+#     decisions:                         # decision models, for turnTriage; same fields
+#       - model: elephant-1
+#         endpoint: http://localhost:8080/v1/systemone
 #   voice:
 #     enabled: true
 #     instructions: "Rewrite the assistant response as clear, natural speech..."

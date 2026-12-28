@@ -61,7 +61,7 @@ type Fleet interface {
 	IsAncestor(hostID string) bool
 }
 
-// Router serves embedding and chat requests from local providers or
+// Router serves embedding, chat and decision requests from local providers or
 // federated hosts.
 type Router struct {
 	local     map[string][]*upstream // configured embedding endpoints per model, in config order
@@ -70,6 +70,8 @@ type Router struct {
 	builtins  []string
 	chat      map[string][]*upstream // configured chat endpoints per model, in config order
 	chatOrder []string
+	decisions map[string][]*upstream // configured decision endpoints per model, in config order
+	decOrder  []string
 	fleet     Fleet
 
 	mu    sync.Mutex
@@ -85,7 +87,7 @@ type discovery struct {
 // New builds a router over cfg's providers and builtins. fleet may be nil on
 // a daemon without federation.
 func New(cfg config.InferenceConfig, fleet Fleet, builtins ...*Builtin) *Router {
-	r := &Router{local: map[string][]*upstream{}, builtin: map[string]*upstream{}, chat: map[string][]*upstream{}, fleet: fleet, cache: map[string]discovery{}}
+	r := &Router{local: map[string][]*upstream{}, builtin: map[string]*upstream{}, chat: map[string][]*upstream{}, decisions: map[string][]*upstream{}, fleet: fleet, cache: map[string]discovery{}}
 	for _, p := range cfg.Embeddings {
 		if len(r.local[p.Model]) == 0 {
 			r.order = append(r.order, p.Model)
@@ -99,6 +101,13 @@ func New(cfg config.InferenceConfig, fleet Fleet, builtins ...*Builtin) *Router 
 		}
 		r.chat[p.Model] = append(r.chat[p.Model], newUpstream(p, KindChat))
 		slog.Info("inference chat provider configured", "model", p.Model, "endpoint", p.Endpoint, "shared_with", p.ShareWith)
+	}
+	for _, p := range cfg.Decisions {
+		if len(r.decisions[p.Model]) == 0 {
+			r.decOrder = append(r.decOrder, p.Model)
+		}
+		r.decisions[p.Model] = append(r.decisions[p.Model], newUpstream(p, KindDecision))
+		slog.Info("inference decision provider configured", "model", p.Model, "endpoint", p.Endpoint, "shared_with", p.ShareWith)
 	}
 	for _, b := range builtins {
 		r.builtin[b.e.model] = b.e
@@ -179,7 +188,21 @@ func (r *Router) ownModels() []Model {
 	for _, id := range r.chatOrder {
 		out = append(out, Model{Kind: KindChat, ID: id})
 	}
+	for _, id := range r.decOrder {
+		out = append(out, Model{Kind: KindDecision, ID: id})
+	}
 	return out
+}
+
+// configured lists this host's configured endpoints for a kind of model.
+func (r *Router) configured(kind, model string) []*upstream {
+	switch kind {
+	case KindChat:
+		return r.chat[model]
+	case KindDecision:
+		return r.decisions[model]
+	}
+	return r.local[model]
 }
 
 // SharedModels lists the models this host serves to origin, a requesting
@@ -199,11 +222,7 @@ func (r *Router) SharedModels(origin string) []Model {
 // user.
 func (r *Router) servers(kind, model, origin string) []*upstream {
 	out := []*upstream{}
-	configured := r.local[model]
-	if kind == KindChat {
-		configured = r.chat[model]
-	}
-	for _, e := range configured {
+	for _, e := range r.configured(kind, model) {
 		if r.mayUse(e, origin) {
 			out = append(out, e)
 		}
@@ -365,7 +384,7 @@ func (r *Router) discover(ctx context.Context, hostID string) []Model {
 		entry.ttl = failedDiscoveryTTL
 	} else {
 		for _, m := range response.Models {
-			if (m.Kind == KindEmbedding || m.Kind == KindChat) && m.ID != "" {
+			if (m.Kind == KindEmbedding || m.Kind == KindChat || m.Kind == KindDecision) && m.ID != "" {
 				entry.models = append(entry.models, Model{Kind: m.Kind, ID: m.ID})
 			}
 		}

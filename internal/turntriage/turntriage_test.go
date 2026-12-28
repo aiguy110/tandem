@@ -1,16 +1,19 @@
 package turntriage
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/inference"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -18,7 +21,7 @@ func testClient(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	client, err := New(config.TurnTriageConfig{Endpoint: server.URL, APIKey: "key", Model: "m"})
+	client, err := New(config.TurnTriageConfig{Endpoint: server.URL, APIKey: "key", Model: "m"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +75,75 @@ func TestJudgeRejectsUnusableAnswers(t *testing.T) {
 	})
 	if _, err := client.Judge(t.Context(), Turn{FinalReply: "x"}); err == nil || strings.Contains(err.Error(), "private") || calls != 1 {
 		t.Fatalf("a rejected request must fail once without echoing its body: %v after %d calls", err, calls)
+	}
+}
+
+const bareAnswers = `{"answers":{"bin":{"choice":"blocked"},"needs":{"noul":1},"awaited":{"noul":0}}}`
+
+func TestVerdictNamesItsSourceWhenTheServerDoesNot(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, bareAnswers) })
+	v, err := client.Judge(t.Context(), Turn{FinalReply: "x"})
+	if err != nil || v.Model != "m" || v.Backend != strings.TrimPrefix(client.config.Endpoint, "http://") {
+		t.Fatalf("verdict %+v, %v", v, err)
+	}
+}
+
+func TestJudgeDoesNotRejoinAQueueItWaitedIn(t *testing.T) {
+	for timeout, want := range map[time.Duration]int32{0: attempts, 30 * time.Millisecond: 1} {
+		var calls atomic.Int32
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			calls.Add(1)
+			<-release
+		}))
+		client, err := New(config.TurnTriageConfig{Endpoint: server.URL, Model: "m", Timeout: timeout}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.retry = time.Millisecond
+		client.client.Timeout = 30 * time.Millisecond
+		_, err = client.Judge(t.Context(), Turn{FinalReply: "x"})
+		close(release)
+		server.Close()
+		if err == nil || calls.Load() != want {
+			t.Errorf("timeout %v: %d calls, want %d (err %v)", timeout, calls.Load(), want, err)
+		}
+	}
+}
+
+type routerFunc func(context.Context, []byte) (*inference.Reply, error)
+
+func (f routerFunc) Decide(ctx context.Context, body []byte) (*inference.Reply, error) {
+	return f(ctx, body)
+}
+
+func TestJudgeThroughTheInferenceRouter(t *testing.T) {
+	cfg := config.TurnTriageConfig{Backend: config.TurnTriageInference, Model: "elephant", Timeout: 20 * time.Millisecond}
+	judge := func(f routerFunc) (Verdict, error) {
+		client, err := New(cfg, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client.Judge(t.Context(), Turn{FinalReply: "x"})
+	}
+	v, err := judge(func(context.Context, []byte) (*inference.Reply, error) {
+		return &inference.Reply{Provider: "gpu/endpoint:x", Body: json.RawMessage(bareAnswers)}, nil
+	})
+	if err != nil || v.Model != "elephant" || v.Backend != "gpu/endpoint:x" || v.Bin != BinBlocked {
+		t.Fatalf("verdict %+v, %v", v, err)
+	}
+	if _, err := judge(func(context.Context, []byte) (*inference.Reply, error) {
+		return nil, &inference.EndpointError{Status: 400, Body: []byte(`{"error":{"message":"private text"}}`)}
+	}); err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatalf("err = %v, want the status without the body", err)
+	}
+	calls := 0
+	if _, err := judge(func(ctx context.Context, _ []byte) (*inference.Reply, error) {
+		calls++
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}); err == nil || calls != 1 {
+		t.Fatalf("a timed-out request: err %v after %d calls, want one", err, calls)
 	}
 }
 

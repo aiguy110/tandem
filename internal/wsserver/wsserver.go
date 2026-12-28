@@ -161,8 +161,8 @@ type Options struct {
 	// browsers fetch local clips from the authenticated HTTP audio route.
 	RenderMessageAudio func(context.Context, string, int64) (voice.Audio, error)
 	// Inference serves this host's own model endpoints to other federated
-	// hosts (list_inference_models, inference_embed, inference_chat;
-	// docs/inference.md).
+	// hosts (list_inference_models, inference_embed, inference_chat,
+	// inference_decide; docs/inference.md).
 	Inference Inference
 	// Asset returns one stored prompt/tool image. It backs the get_asset
 	// command, which exists so a parent can fetch a federated agent's image
@@ -206,6 +206,7 @@ type Inference interface {
 	SharedModels(origin string) []inference.Model
 	ServeEmbed(ctx context.Context, origin, model string, texts []string) ([][]float32, string, error)
 	ServeChat(ctx context.Context, origin string, request []byte) (json.RawMessage, string, error)
+	ServeDecide(ctx context.Context, origin string, request []byte) (json.RawMessage, string, error)
 }
 
 type FederationEvents interface {
@@ -660,11 +661,13 @@ type clientMessage struct {
 	// this host's paddlers.
 	ScriptReport *orchestration.ScriptReport `json:"scriptReport,omitempty"`
 	All          bool                        `json:"all"`
-	// inference_embed: the model and the texts to embed. inference_chat:
-	// the model and the Chat Completions request body.
+	// inference_embed: the model and the texts to embed. inference_chat and
+	// inference_decide: the model, the request body, and how long the
+	// requester waits for the reply.
 	Model            string          `json:"model,omitempty"`
 	Texts            []string        `json:"texts,omitempty"`
 	InferenceRequest json.RawMessage `json:"request,omitempty"`
+	TimeoutMS        int64           `json:"timeoutMs,omitempty"`
 	AssetID          string          `json:"assetId"`
 	ArtifactID       string          `json:"artifactId"`
 	Revision         string          `json:"revision"`
@@ -1312,7 +1315,7 @@ func (c *connection) renderMessageAudio(m clientMessage) {
 // handleInference answers another host's (or the local user's) inference
 // request from this host's own model endpoints.
 func (c *connection) handleInference(m clientMessage) {
-	replyType := map[string]string{"list_inference_models": "inference_models", "inference_embed": "inference_embeddings", "inference_chat": "inference_chat_completion"}[m.T]
+	replyType := map[string]string{"list_inference_models": "inference_models", "inference_embed": "inference_embeddings", "inference_chat": "inference_chat_completion", "inference_decide": "inference_decision"}[m.T]
 	reply := func(extra map[string]any) {
 		envelope := map[string]any{"t": replyType}
 		for k, v := range extra {
@@ -1329,10 +1332,18 @@ func (c *connection) handleInference(m clientMessage) {
 		reply(map[string]any{"models": svc.SharedModels(m.FederationOrigin)})
 		return
 	}
-	if m.T == "inference_chat" {
-		ctx, cancel := context.WithTimeout(context.Background(), inference.ChatRemoteTimeout)
+	if m.T == "inference_chat" || m.T == "inference_decide" {
+		timeout := inference.ChatRemoteTimeout
+		if m.TimeoutMS > 0 && m.TimeoutMS < timeout.Milliseconds() {
+			timeout = time.Duration(m.TimeoutMS) * time.Millisecond
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		response, provider, err := svc.ServeChat(ctx, m.FederationOrigin, m.InferenceRequest)
+		serve := svc.ServeChat
+		if m.T == "inference_decide" {
+			serve = svc.ServeDecide
+		}
+		response, provider, err := serve(ctx, m.FederationOrigin, m.InferenceRequest)
 		var endpointErr *inference.EndpointError
 		switch {
 		case errors.As(err, &endpointErr):
@@ -2502,7 +2513,7 @@ func (c *connection) handle(m clientMessage) {
 		// connection, so rendering inline stalls its snapshots and playback
 		// commands until they time out.
 		go c.renderMessageAudio(m)
-	case "list_inference_models", "inference_embed", "inference_chat":
+	case "list_inference_models", "inference_embed", "inference_chat", "inference_decide":
 		// Inference waits on a model endpoint; keep it off the read loop for
 		// the same reason as audio rendering.
 		go c.handleInference(m)
@@ -3077,8 +3088,8 @@ func (c *connection) forwardFederation(m clientMessage) {
 		callTimeout = 3 * time.Minute
 	case "inference_embed":
 		callTimeout = 2 * time.Minute
-	case "inference_chat":
-		// The whole completion is generated before the reply crosses back.
+	case "inference_chat", "inference_decide":
+		// The whole reply is generated before it crosses back.
 		callTimeout = inference.ChatRemoteTimeout
 	}
 	callCtx, cancel := context.WithTimeout(federation.WithOrigin(context.Background(), origin), callTimeout)

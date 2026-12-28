@@ -70,6 +70,8 @@ func (f *fleet) Call(ctx context.Context, hostID string, payload json.RawMessage
 		Model   string          `json:"model"`
 		Texts   []string        `json:"texts"`
 		Request json.RawMessage `json:"request"`
+
+		TimeoutMS int64 `json:"timeoutMs"`
 	}
 	if err := json.Unmarshal(payload, &m); err != nil {
 		return nil, err
@@ -83,8 +85,15 @@ func (f *fleet) Call(ctx context.Context, hostID string, payload json.RawMessage
 	if m.T == "list_inference_models" {
 		return json.Marshal(map[string]any{"models": r.SharedModels(f.self)})
 	}
-	if m.T == "inference_chat" {
-		response, provider, err := r.ServeChat(ctx, f.self, m.Request)
+	if m.T == "inference_chat" || m.T == "inference_decide" {
+		serve := r.ServeChat
+		if m.T == "inference_decide" {
+			serve = r.ServeDecide
+			if m.TimeoutMS <= 0 || m.TimeoutMS > ChatRemoteTimeout.Milliseconds() {
+				return nil, errors.New("the requester's deadline was not passed on")
+			}
+		}
+		response, provider, err := serve(ctx, f.self, m.Request)
 		var ee *EndpointError
 		if errors.As(err, &ee) {
 			return json.Marshal(map[string]any{"error": err.Error(), "status": ee.Status, "errorBody": string(ee.Body)})

@@ -9,6 +9,8 @@ URL or credentials.
 The first consumer is semantic session search (embedding history entries).
 Chat completion models are routed the same way, and the daemon serves both on
 an OpenAI-compatible `/v1` HTTP surface for agents, scripts and outside tools.
+Decision models are shared too, for [turn triage](turn-triage.md); they have no
+route on the `/v1` surface.
 Later phases: streaming chat replies across hosts, and moving the
 `languageModel`, auto-title and voice clients onto the same router.
 
@@ -27,14 +29,19 @@ settings:
       - model: qwen3-30b                    # same fields; endpoint is a /v1/chat/completions URL
         endpoint: http://gpu-box:8080/v1/chat/completions
         shareWith: ["*"]
+    decisions:
+      - model: elephant-1                   # same fields; endpoint is a /v1/systemone URL
+        endpoint: http://gpu-box:8080/v1/systemone
+        shareWith: ["laptop-*"]
 ```
 
 - `model` is the identity every host uses to ask for the model. Vectors from
   different models (or different builds of one model) are not comparable, so
   the router never substitutes one model for another.
 - `endpoint` is the full URL of an OpenAI-compatible `/v1/embeddings` route
-  (`embeddings`) or `/v1/chat/completions` route (`chat`). An embedding model
-  and a chat model with the same ID are different models.
+  (`embeddings`) or `/v1/chat/completions` route (`chat`), or of a
+  `/v1/systemone` route (`decisions`). Models of different kinds with the same
+  ID are different models.
 - `shareWith` entries are host-ID globs (`path.Match` syntax), `*`, or
   `ancestors`, matched against the requesting host's stable ID. Sharing is
   opt-in per model.
@@ -65,6 +72,14 @@ down. A local endpoint streams when the request asks to; a reply from another
 host is generated completely, then crosses the tunnel in one piece, within 10
 minutes.
 
+`Decide(ctx, request)` does the same for a `/v1/systemone` request body
+(`inference_decide`), which always gets a complete reply. OpenAI-style
+`/v1/decisions` endpoints use a different format and don't work here.
+
+`inference_chat` and `inference_decide` carry the requester's remaining time as
+`timeoutMs`. The serving host stops waiting for its endpoint then, so an
+abandoned request does not stay in a GPU queue.
+
 Remote requests travel as ordinary federation commands, so they reuse the
 tunnel's routing through intermediate hosts, origin attribution, and
 per-command timeouts. A host serves `inference_embed` only from its own
@@ -75,19 +90,23 @@ whether a host may use a model is the model's `shareWith`, not the host-wide
 policy, so sharing a GPU does not also grant viewing transcripts.
 
 A host can only route to hosts in its fleet view. A parent always sees its
-descendants, but a child sees its parent and the parent's other branches only
-when their access policy grants it `view` (`settings.federation.access`). Until
-inference sharing is carried in the fleet view itself, a child using its
-parent's model needs that grant.
+descendants, and a direct child always sees its parent unless the parent's
+access policy says `none`. So one host can hold an endpoint for itself and its
+children. A child sees its parent's other branches, and hosts above its parent,
+only when their access policy grants it `view` (`settings.federation.access`).
+
+`shareWith` limits who may use a model, not where a host sends its requests: a
+request goes to any visible host sharing a model with that ID. Give a model its
+own ID to keep requests away from another host's model.
 
 ## Limits and wire format
 
 - At most 256 texts and 4 MiB of input text per request.
 - Vectors cross the tunnel as base64 little-endian float32, one string per
   input, in input order.
-- Remote embedding calls time out after 2 minutes; remote chat calls after
-  10 minutes.
-- A chat request body is at most 16 MiB.
+- Remote embedding calls time out after 2 minutes; remote chat and decision
+  calls after 10 minutes at most.
+- A chat or decision request body is at most 16 MiB.
 
 ## HTTP API
 

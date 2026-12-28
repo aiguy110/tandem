@@ -5,6 +5,7 @@ package turntriage
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/inference"
 )
 
 // Bins a turn-end can fall into.
@@ -48,7 +50,7 @@ const (
 	replyHead, replyTail = 3000, 9000
 
 	attempts         = 3
-	attemptTimeout   = 20 * time.Second
+	defaultTimeout   = 20 * time.Second
 	maxResponseBytes = 1 << 20
 )
 
@@ -102,7 +104,7 @@ type Verdict struct {
 	Needs         float64 // probability that the user has to respond or act
 	Awaited       float64 // probability that the user is waiting to read it
 	Model         string
-	Backend       string // the provider that served the model
+	Backend       string // the provider that served the model, or where it was reached
 }
 
 // Score ranks a turn by how much it needs the user, from 0 to 1.
@@ -114,26 +116,43 @@ func (v Verdict) NeedsUser() bool { return v.Needs >= needsUserFrom }
 // Folded reports whether the turn's card starts folded.
 func (v Verdict) Folded() bool { return v.Score() < foldBelow }
 
-// Client asks a decision endpoint for verdicts.
+// Router finds a host that serves a decision model (inference.Router).
+type Router interface {
+	Decide(ctx context.Context, request []byte) (*inference.Reply, error)
+}
+
+// Client asks a decision model for verdicts.
 type Client struct {
 	config config.TurnTriageConfig
 	client *http.Client
+	host   string // the endpoint's host
+	router Router // set for the inference backend
 	retry  time.Duration
 }
 
-func New(cfg config.TurnTriageConfig) (*Client, error) {
+// New builds a client for cfg's backend. router is used only by the inference
+// backend.
+func New(cfg config.TurnTriageConfig, router Router) (*Client, error) {
+	if cfg.Model == "" {
+		return nil, errors.New("turn triage model is required")
+	}
+	if cfg.Backend == config.TurnTriageInference {
+		return &Client{config: cfg, router: router}, nil
+	}
 	u, err := url.Parse(cfg.Endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, errors.New("turn triage endpoint must be an absolute HTTP(S) URL")
 	}
-	if cfg.Model == "" {
-		return nil, errors.New("turn triage model is required")
+	timeout := cfg.Timeout
+	if timeout == 0 {
+		timeout = defaultTimeout
 	}
-	return &Client{config: cfg, client: &http.Client{Timeout: attemptTimeout}, retry: time.Second}, nil
+	return &Client{config: cfg, client: &http.Client{Timeout: timeout}, host: u.Host, retry: time.Second}, nil
 }
 
-// Judge asks the model about one turn. It retries rate limits, server errors
-// and network failures.
+// Judge asks the model about one turn. With the endpoint backend it retries
+// rate limits, server errors and network failures; the inference router does
+// its own failover.
 func (c *Client) Judge(ctx context.Context, turn Turn) (Verdict, error) {
 	body, err := json.Marshal(map[string]any{
 		"model": c.config.Model,
@@ -159,10 +178,24 @@ func (c *Client) Judge(ctx context.Context, turn Turn) (Verdict, error) {
 	}
 }
 
-func (c *Client) ask(ctx context.Context, body []byte) (verdict Verdict, retry bool, err error) {
+// send posts a request and returns the response and who served it.
+func (c *Client) send(ctx context.Context, body []byte) (data []byte, served string, retry bool, err error) {
+	if c.router != nil {
+		ctx, cancel := context.WithTimeout(ctx, c.config.Timeout)
+		defer cancel()
+		reply, err := c.router.Decide(ctx, body)
+		var status *inference.EndpointError
+		if errors.As(err, &status) {
+			return nil, "", false, statusError(status.Status)
+		}
+		if err != nil {
+			return nil, "", false, fmt.Errorf("request turn verdict: %w", err)
+		}
+		return reply.Body, reply.Provider, false, nil
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return Verdict{}, false, err
+		return nil, "", false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if c.config.APIKey != "" {
@@ -170,13 +203,32 @@ func (c *Client) ask(ctx context.Context, body []byte) (verdict Verdict, retry b
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return Verdict{}, ctx.Err() == nil, fmt.Errorf("request turn verdict: %w", err)
+		// A configured timeout is how long to wait in the endpoint's queue;
+		// asking again would only rejoin it at the back.
+		var failure *url.Error
+		waited := c.config.Timeout > 0 && errors.As(err, &failure) && failure.Timeout()
+		return nil, "", ctx.Err() == nil && !waited, fmt.Errorf("request turn verdict: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		// The body may echo the turn's text, so it stays out of the error.
-		return Verdict{}, resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500,
-			fmt.Errorf("turn verdict request failed with status %d", resp.StatusCode)
+		return nil, "", resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, statusError(resp.StatusCode)
+	}
+	data, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return nil, "", false, fmt.Errorf("read turn verdict: %w", err)
+	}
+	return data, c.host, false, nil
+}
+
+// statusError leaves out the response body, which may echo the turn's text.
+func statusError(status int) error {
+	return fmt.Errorf("turn verdict request failed with status %d", status)
+}
+
+func (c *Client) ask(ctx context.Context, body []byte) (verdict Verdict, retry bool, err error) {
+	data, served, retry, err := c.send(ctx, body)
+	if err != nil {
+		return Verdict{}, retry, err
 	}
 	var out struct {
 		Model    string `json:"model"`
@@ -191,15 +243,16 @@ func (c *Client) ask(ctx context.Context, body []byte) (verdict Verdict, retry b
 			}
 		} `json:"answers"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&out); err != nil {
+	if err := json.Unmarshal(data, &out); err != nil {
 		return Verdict{}, false, fmt.Errorf("decode turn verdict: %w", err)
 	}
 	a := out.Answers
 	if !ValidBin(a.Bin.Choice) || a.Needs.Noul == nil || a.Awaited.Noul == nil {
 		return Verdict{}, false, errors.New("turn verdict response is missing an answer")
 	}
+	// Local servers such as llama.cpp name neither the model nor a provider.
 	return Verdict{Bin: a.Bin.Choice, Probabilities: a.Bin.Probabilities, Needs: *a.Needs.Noul, Awaited: *a.Awaited.Noul,
-		Model: out.Model, Backend: out.Provider}, false, nil
+		Model: cmp.Or(out.Model, c.config.Model), Backend: cmp.Or(out.Provider, served)}, false, nil
 }
 
 func clip(text string, head, tail int) string {

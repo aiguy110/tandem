@@ -128,6 +128,9 @@ func (h *HTTP) models(w http.ResponseWriter, r *http.Request, log *requestLog) {
 	index := map[[2]string]int{}
 	data := []modelEntry{}
 	for _, m := range h.Router.Models(r.Context()) {
+		if m.Kind == KindDecision {
+			continue // no route here serves it
+		}
 		host := m.HostID
 		if host == "" {
 			host = "local"

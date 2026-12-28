@@ -160,7 +160,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return fmt.Errorf("open attention feed: %w", err)
 	}
-	attentionSources := &attentionProducers{Feed: attentionFeed, db: db, judge: newTurnJudge(cfg.TurnTriage)}
+	attentionSources := &attentionProducers{Feed: attentionFeed, db: db}
 	attentionSources.turnJudged = func(sessionID, promptID string, needsUser bool) {
 		if orch := orchRef.Load(); orch != nil {
 			orch.TurnJudged(sessionID, promptID, needsUser)
@@ -623,6 +623,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		builtinEmbedders = append(builtinEmbedders, builtin)
 	}
 	inferenceRouter := inference.New(cfg.Inference, federationService, builtinEmbedders...)
+	// Set before any session starts, so before anything reads it.
+	attentionSources.judge = newTurnJudge(cfg.TurnTriage, inferenceRouter)
 	inferenceHTTP := &inference.HTTP{Router: inferenceRouter, Keys: inferenceKeys}
 	// semanticIndex stays a nil interface when semantic search is off.
 	var semanticIndex wsserver.SemanticIndex

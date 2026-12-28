@@ -175,6 +175,43 @@ func TestChatRoutesToHostSharingTheChatModel(t *testing.T) {
 	}
 }
 
+func TestDecideRoutesToTheSharingHostWithoutChatFields(t *testing.T) {
+	var got map[string]json.RawMessage
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = nil
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = io.WriteString(w, `{"answers":{}}`)
+	}))
+	t.Cleanup(endpoint.Close)
+	p := provider("elephant", endpoint.URL, "laptop-*")
+	p.EndpointModel = "elephant-q5"
+	gpu := New(config.InferenceConfig{Decisions: []config.ModelProvider{p}}, nil)
+	f := &fleet{
+		self:    "laptop-1",
+		hosts:   []federation.Host{{ID: "gpu", Name: "gpu", Depth: 1, Status: "connected", Upstream: true}},
+		routers: map[string]*Router{"gpu": gpu},
+	}
+	request := []byte(`{"model":"elephant","state":{"a":"b"},"questions":{"q":{"type":"noul"}}}`)
+	reply, err := New(config.InferenceConfig{}, f).Decide(context.Background(), request)
+	if err != nil || string(reply.Body) != `{"answers":{}}` || !strings.HasPrefix(reply.Provider, "gpu/endpoint:") {
+		t.Fatalf("reply = %+v, %v", reply, err)
+	}
+	// Decision servers reject unknown fields, so nothing may be added.
+	if len(got) != 3 || string(got["model"]) != `"elephant-q5"` || string(got["state"]) != `{"a":"b"}` {
+		t.Fatalf("endpoint received %s", got)
+	}
+	// It is not a chat model, and a host it isn't shared with can't use it.
+	if _, err := New(config.InferenceConfig{}, f).Chat(context.Background(), chatBody("elephant", false)); !errors.Is(err, ErrModelUnavailable) {
+		t.Fatalf("chat on a decision model: %v", err)
+	}
+	if _, _, err := gpu.ServeDecide(context.Background(), "desktop-2", request); !errors.Is(err, ErrModelUnavailable) {
+		t.Fatalf("unshared host: %v", err)
+	}
+	if _, err := gpu.Decide(context.Background(), []byte(`{"model":"elephant"}`)); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("missing questions: %v", err)
+	}
+}
+
 func TestChatRejectsMalformedRequests(t *testing.T) {
 	r := New(config.InferenceConfig{}, nil)
 	for name, body := range map[string]string{

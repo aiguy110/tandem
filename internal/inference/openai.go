@@ -26,7 +26,8 @@ const maxEmbeddingResponseBytes = 64 << 20
 const downBackoff = 30 * time.Second
 
 // upstream calls one OpenAI-compatible endpoint: a /v1/embeddings route for an
-// embedding model, a /v1/chat/completions route for a chat model.
+// embedding model, a /v1/chat/completions route for a chat model, a
+// /v1/systemone route for a decision model.
 type upstream struct {
 	model         string // fleet-wide model ID
 	tag           string // names the provider in vectors' provenance
@@ -45,8 +46,8 @@ func newUpstream(p config.ModelProvider, kind string) *upstream {
 	if u, err := url.Parse(p.Endpoint); err == nil {
 		tag = u.Host
 	}
-	// A chat completion may stream for many minutes; the caller's context
-	// bounds it instead.
+	// A chat completion may stream for many minutes and a decision may wait
+	// for a busy GPU; the caller's context bounds them instead.
 	client := &http.Client{}
 	if kind == KindEmbedding {
 		client.Timeout = 2 * time.Minute

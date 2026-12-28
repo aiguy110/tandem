@@ -21,6 +21,38 @@ settings:
 It takes effect at the next daemon start. Each host judges its own sessions, so a federated
 host needs its own setting. A parent shows whatever verdicts its hosts send.
 
+### Using a local GPU
+
+With `backend: inference`, triage asks for a decision model declared under
+`settings.inference.decisions` ([shared inference](inference.md)), on this host or on
+another one that shares it. Only the host with the endpoint holds its URL and key:
+
+```yaml
+# The host that reaches the GPU
+settings:
+  inference:
+    decisions:
+      - model: elephant-1
+        endpoint: http://gpu-box:8080/v1/systemone  # llama.cpp or vLLM, or a proxy such as turnstile
+        apiKey: ""
+        shareWith: ["laptop-*"]                     # IDs of the hosts that may use it
+  turnTriage: {enabled: true, backend: inference, model: elephant-1}
+
+# Every other host
+settings:
+  turnTriage: {enabled: true, backend: inference, model: elephant-1}
+```
+
+- `timeout` is how long to wait for one verdict, including the wait for a busy GPU and for the
+  model to load: 5 minutes by default, 10 at most. A turn that runs out of time is tried
+  again by the backlog.
+- A direct `endpoint` gets 20 seconds and three attempts. Setting `timeout` replaces the
+  20 seconds, and a request that used it up is not repeated.
+- There is no fallback to another endpoint. While the model is unreachable, cards wait
+  unscored.
+- The cutoffs below were chosen with the hosted model, so expect a quantized one to place
+  some cards differently.
+
 ## What happens at the end of a turn
 
 1. `completeTurn` raises the card at once, exactly as without triage.
@@ -97,7 +129,8 @@ Right-click a card, or long-press it on touch.
 ## Tuning
 
 The model does not learn from corrections. `turn_verdicts` keeps each verdict's
-probabilities, scores, model, backend and question version, the user's correction, and when
+probabilities, scores, model, backend (the provider the server names, or else where the model
+was reached) and question version, the user's correction, and when
 the user next replied. It points at the turn's events instead of copying the text, and rows
 go with their session.
 

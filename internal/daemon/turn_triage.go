@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	turnTriageTimeout = 90 * time.Second
-	triageSweepEvery  = 5 * time.Minute
-	maxReminderDelay  = 366 * 24 * time.Hour
+	triageSweepEvery = 5 * time.Minute
+	maxReminderDelay = 366 * 24 * time.Hour
 	// turnPushWindow is how old a turn may be when its verdict arrives and
 	// still be pushed: the backlog also judges cards from long ago.
 	turnPushWindow  = time.Hour
@@ -31,21 +30,21 @@ const (
 
 var errNoFinalReply = errors.New("no final reply")
 
-// turnJudge gives a verdict on a finished turn.
+// turnJudge gives a verdict on a finished turn. It bounds its own requests.
 type turnJudge interface {
 	Judge(context.Context, turntriage.Turn) (turntriage.Verdict, error)
 }
 
-func newTurnJudge(cfg config.TurnTriageConfig) turnJudge {
+func newTurnJudge(cfg config.TurnTriageConfig, router turntriage.Router) turnJudge {
 	if !cfg.Enabled {
 		return nil
 	}
-	client, err := turntriage.New(cfg)
+	client, err := turntriage.New(cfg, router)
 	if err != nil {
 		slog.Error("turn triage disabled: bad configuration", "error", err)
 		return nil
 	}
-	slog.Info("turn triage enabled", "endpoint", cfg.Endpoint, "model", cfg.Model)
+	slog.Info("turn triage enabled", "backend", cfg.Backend, "endpoint", cfg.Endpoint, "model", cfg.Model, "timeout", cfg.Timeout)
 	return client
 }
 
@@ -88,10 +87,8 @@ func (a *attentionProducers) triageTurn(sessionID string, seq int64, readSeq fun
 		log.Info("turn triage skipped", "reason", errNoFinalReply)
 		return errNoFinalReply
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), turnTriageTimeout)
-	defer cancel()
 	start := time.Now()
-	v, err := a.judge.Judge(ctx, turn)
+	v, err := a.judge.Judge(context.Background(), turn)
 	if err != nil {
 		log.Warn("turn triage failed", "duration_ms", time.Since(start).Milliseconds(), "error", err)
 		return err
