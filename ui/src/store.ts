@@ -1126,6 +1126,8 @@ export function paddlerColors(paddlersByHost: Record<string, HostPaddlers>): Map
 // `primary` is false for a per-thread paddler's other sessions.
 export interface SessionPaddler {
   key: string;
+  hostId: string;
+  slug: string;
   name: string;
   primary: boolean;
   color: string;
@@ -1140,7 +1142,7 @@ export function sessionPaddlers(sessions: Record<string, SessionView>, paddlersB
       const key = paddlerKey(hostId, paddler.slug);
       const color = colors.get(key)!;
       for (const id of paddler.sessionIds) {
-        byRoute.set(`${hostId}\n${id}`, { key, name: paddler.name, primary: id === paddler.primarySessionId, color });
+        byRoute.set(`${hostId}\n${id}`, { key, hostId, slug: paddler.slug, name: paddler.name, primary: id === paddler.primarySessionId, color });
       }
     }
   }

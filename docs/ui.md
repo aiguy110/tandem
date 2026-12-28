@@ -64,6 +64,9 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   - **Browser** — the shared Steel screencast + a visible **control-owner indicator** and a
     "grab/release wheel" button (grabbing pauses the agent). Shown only when a browser is
     attached.
+  The pane header shows the session name, with the paddler it belongs to (click for its
+  details) and its repo and branch underneath. When the header is narrow, as on a phone, the
+  tabs and the reply-audio toggle fold into a menu behind one button that names the current view.
 - **Right rail — Approvals.** The conductor's inbox: every `blocked-on-approval` across
   *all* sessions, most-urgent first, with inline approve / deny / edit. Clicking an item
   focuses that agent and the relevant pane. The single most important element in a

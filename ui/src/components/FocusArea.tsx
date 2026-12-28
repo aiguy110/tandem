@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { dashboardSessionOrigin, useLocationHash } from '../artifacts';
-import { LOCAL_HOST_ID, useStore, PANES, agentBlockedOn, buildExplanation } from '../store';
+import { LOCAL_HOST_ID, useStore, PANES, agentBlockedOn, buildExplanation, sessionPaddlers } from '../store';
 import type { PaneId } from '../store';
 import { ChatPane } from './panes/ChatPane';
 import { ShellPane } from './panes/ShellPane';
@@ -49,6 +50,34 @@ export function FocusArea() {
   const restartHarness = useStore((s) => s.restartHarness);
   const [restartingBuild, setRestartingBuild] = useState(false);
   const [buildError, setBuildError] = useState<string | null>(null);
+  const paddlersByHost = useStore((s) => s.paddlersByHost);
+  const openPaddlerModal = useStore((s) => s.openPaddlerModal);
+  const paddler = useMemo(
+    () => (agent ? sessionPaddlers({ [agent.id]: agent }, paddlersByHost).get(agent.id) : undefined),
+    [agent, paddlersByHost],
+  );
+  // In a narrow header the tabs fold into a menu behind one button (styles.css,
+  // .focus-head). Wide headers show them inline and ignore this state.
+  const [viewsOpen, setViewsOpen] = useState(false);
+  const viewsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!viewsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!viewsRef.current?.contains(event.target as Node)) setViewsOpen(false);
+    };
+    // Captured so that this Escape does not also interrupt the agent.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      setViewsOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [viewsOpen]);
 
   // These were previously local to the mounted ChatPane. Keep the same reset
   // behavior now that the switch lives in the persistent focus header.
@@ -56,6 +85,7 @@ export function FocusArea() {
     setConfirm(null);
     setHandoffError(null);
     setBuildError(null);
+    setViewsOpen(false);
   }, [focusedId, pane]);
 
   if (!agent && pendingSpawn) {
@@ -109,107 +139,148 @@ export function FocusArea() {
     setHandoffError(null);
     setConfirm('to-acp');
   };
+  const browserAttn = agent.takeovers.length > 0 || Object.values(agent.browserStates).some(agentBlockedOn);
+  const audioLabel = `${agent.audioOnTurnEnd ? 'Disable' : 'Enable'} completed-reply audio`;
+  const viewLabel = pane === 'chat' && agent.controlMode === 'terminal' ? 'CLI' : LABEL[pane];
   return (
     <div className="focus">
-      <div className="focus-head">
-        {dashboardSession?.sessionId === agent.id && (
-          <button type="button" className="btn ghost" onClick={() => history.back()}>← Back to dashboard</button>
-        )}
-        <span className="focus-title">
-          <button
-            type="button"
-            className="focus-title-name"
-            title="Show in sessions rail"
-            onClick={() => useStore.getState().revealInRail(agent.id)}
-          >
-            {agent.name}
-          </button>
-          <span className="sub">
-            {agent.workspace.repo}
-            {agent.workspace.branch ? ` · ${agent.workspace.branch}` : ''}
-            {agent.workspace.targetRef ? ` → ${agent.workspace.targetRef.replace(/^refs\/heads\//, '').replace(/^refs\/remotes\//, '')}` : ''}
-          </span>
-        </span>
-        {agent.build?.outdated && !agent.subagent && (
-          // Only the open session flags an outdated build; the rail stays quiet.
-          <button
-            type="button"
-            className="session-build-badge"
-            disabled={restartingBuild}
-            title={`${buildError ? `${buildError}\n\n` : ''}${buildExplanation(agent.build)}\n\nClick to restart on the current build.`}
-            onClick={() => {
-              setRestartingBuild(true);
-              setBuildError(null);
-              void restartHarness(agent.id).then((r) => r.error && setBuildError(r.error)).finally(() => setRestartingBuild(false));
-            }}
-          >
-            {restartingBuild ? 'restarting…' : buildError ? 'restart failed' : 'old build'}
-          </button>
-        )}
-        <div className="tabs">
-          <button
-            type="button"
-            className={`audio-toggle${agent.audioOnTurnEnd ? ' active' : ''}`}
-            aria-pressed={agent.audioOnTurnEnd}
-            onClick={() => toggleThreadAudio(agent.id)}
-            title={agent.audioOnTurnEnd ? 'Prepare this thread’s completed replies as audio — on' : 'Prepare this thread’s completed replies as audio — off'}
-          >
-            <ThreadAudioIcon enabled={agent.audioOnTurnEnd} />
-            <span className="sr-only">{agent.audioOnTurnEnd ? 'Disable' : 'Enable'} completed-reply audio</span>
-          </button>
+      <div className={`focus-head${viewsOpen ? ' views-open' : ''}`}>
+        <div className="focus-head-row">
+          {dashboardSession?.sessionId === agent.id && (
+            <button type="button" className="btn ghost" onClick={() => history.back()}>← Back to dashboard</button>
+          )}
+          <div className="focus-title">
+            <button
+              type="button"
+              className="focus-title-name"
+              title={`${agent.name}\n\nShow in sessions rail`}
+              onClick={() => useStore.getState().revealInRail(agent.id)}
+            >
+              {agent.name}
+            </button>
+            <div className="focus-meta">
+              {paddler && (
+                <button
+                  type="button"
+                  className={`focus-paddler${paddler.primary ? '' : ' thread'}`}
+                  style={{ '--paddler-color': paddler.color } as CSSProperties}
+                  title={`${paddler.name} paddler (${paddler.primary ? 'primary' : 'thread'} session)\n\nShow paddler details`}
+                  onClick={() => openPaddlerModal('paddler-details', { hostId: paddler.hostId, slug: paddler.slug })}
+                >
+                  <span className="focus-paddler-name">{paddler.name}</span>
+                </button>
+              )}
+              <span className="sub">
+                {agent.workspace.repo}
+                {agent.workspace.branch ? ` · ${agent.workspace.branch}` : ''}
+                {agent.workspace.targetRef ? ` → ${agent.workspace.targetRef.replace(/^refs\/heads\//, '').replace(/^refs\/remotes\//, '')}` : ''}
+              </span>
+            </div>
+          </div>
+          {agent.build?.outdated && !agent.subagent && (
+            // Only the open session flags an outdated build; the rail stays quiet.
+            <button
+              type="button"
+              className="session-build-badge"
+              disabled={restartingBuild}
+              title={`${buildError ? `${buildError}\n\n` : ''}${buildExplanation(agent.build)}\n\nClick to restart on the current build.`}
+              onClick={() => {
+                setRestartingBuild(true);
+                setBuildError(null);
+                void restartHarness(agent.id).then((r) => r.error && setBuildError(r.error)).finally(() => setRestartingBuild(false));
+              }}
+            >
+              {restartingBuild ? 'restarting…' : buildError ? 'restart failed' : 'old build'}
+            </button>
+          )}
           {agent.controlMode === 'switching' && pane === 'chat' && (
             <span className="chat-switch-note">switching…</span>
           )}
           {handoffError && pane === 'chat' && (
             <span className="chat-switch-note err">{handoffError}</span>
           )}
-          {PANES.map((p, i) => {
-            // The Browser tab is enabled only once a browser exists for the agent
-            // (docs/browser.md: the pane appears/enables when browser_state active).
-            const disabled = p === 'browser' && !agent.browserAnyActive;
-            if (p === 'chat' && pane === 'chat' && agent.canHandoff) {
-              const mode = agent.controlMode;
-              return (
-                <div
-                  key={p}
-                  className="seg chat-tab-switch"
-                  role="tablist"
-                  aria-label="Chat interface"
-                  title={handoffError || 'Chat interface · 1'}
-                >
-                  <button
-                    role="tab"
-                    aria-selected={mode === 'transcript'}
-                    className={`seg-btn${mode === 'transcript' ? ' active' : ''}`}
-                    disabled={mode === 'switching'}
-                    onClick={() => mode === 'terminal' && goAcp()}
-                  >
-                    ACP
-                  </button>
-                  <button
-                    role="tab"
-                    aria-selected={mode === 'terminal'}
-                    className={`seg-btn${mode === 'terminal' ? ' active' : ''}`}
-                    disabled={mode === 'switching'}
-                    onClick={() => mode === 'transcript' && goCli()}
-                  >
-                    CLI
-                  </button>
-                </div>
-              );
-            }
-            return (
+          <div className="focus-views" ref={viewsRef}>
+            <button
+              type="button"
+              className={`btn views-btn${browserAttn && pane !== 'browser' ? ' attn' : ''}`}
+              aria-expanded={viewsOpen}
+              aria-label={`Switch view (${viewLabel})`}
+              title="Switch view"
+              onClick={() => setViewsOpen((was) => !was)}
+            >
+              {viewLabel}
+              <span className="views-caret" aria-hidden="true">▾</span>
+            </button>
+            <div className="tabs">
               <button
-                key={p}
-                className={`tab${pane === p ? ' active' : ''}${disabled ? ' disabled' : ''}${p === 'browser' && (agent.takeovers.length || Object.values(agent.browserStates).some(agentBlockedOn)) ? ' attn' : ''}`}
-                onClick={() => setPane(p)}
-                title={disabled ? 'No browser yet — spins up on first agent browser use' : undefined}
+                type="button"
+                className={`audio-toggle${agent.audioOnTurnEnd ? ' active' : ''}`}
+                aria-pressed={agent.audioOnTurnEnd}
+                aria-label={audioLabel}
+                onClick={() => toggleThreadAudio(agent.id)}
+                title={agent.audioOnTurnEnd ? 'Prepare this thread’s completed replies as audio — on' : 'Prepare this thread’s completed replies as audio — off'}
               >
-                {LABEL[p]}
-                <span className="n">{i + 1}</span>
+                <ThreadAudioIcon enabled={agent.audioOnTurnEnd} />
+                <span className="audio-toggle-label" aria-hidden="true">Reply audio {agent.audioOnTurnEnd ? 'on' : 'off'}</span>
               </button>
-            );
-          })}
+              {PANES.map((p, i) => {
+                // The Browser tab is enabled only once a browser exists for the agent
+                // (docs/browser.md: the pane appears/enables when browser_state active).
+                const disabled = p === 'browser' && !agent.browserAnyActive;
+                if (p === 'chat' && pane === 'chat' && agent.canHandoff) {
+                  const mode = agent.controlMode;
+                  return (
+                    <div
+                      key={p}
+                      className="seg chat-tab-switch"
+                      role="tablist"
+                      aria-label="Chat interface"
+                      title={handoffError || 'Chat interface · 1'}
+                    >
+                      <button
+                        role="tab"
+                        aria-selected={mode === 'transcript'}
+                        className={`seg-btn${mode === 'transcript' ? ' active' : ''}`}
+                        disabled={mode === 'switching'}
+                        onClick={() => {
+                          setViewsOpen(false);
+                          if (mode === 'terminal') goAcp();
+                        }}
+                      >
+                        ACP
+                      </button>
+                      <button
+                        role="tab"
+                        aria-selected={mode === 'terminal'}
+                        className={`seg-btn${mode === 'terminal' ? ' active' : ''}`}
+                        disabled={mode === 'switching'}
+                        onClick={() => {
+                          setViewsOpen(false);
+                          if (mode === 'transcript') goCli();
+                        }}
+                      >
+                        CLI
+                      </button>
+                    </div>
+                  );
+                }
+                return (
+                  <button
+                    key={p}
+                    className={`tab${pane === p ? ' active' : ''}${disabled ? ' disabled' : ''}${p === 'browser' && browserAttn ? ' attn' : ''}`}
+                    onClick={() => {
+                      setViewsOpen(false);
+                      setPane(p);
+                    }}
+                    title={disabled ? 'No browser yet — spins up on first agent browser use' : undefined}
+                  >
+                    {LABEL[p]}
+                    <span className="n">{i + 1}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
       {/* key on focusedId so panes remount per agent (fresh terminal, scroll) */}

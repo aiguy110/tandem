@@ -585,13 +585,35 @@ body.dock-resizing .app { transition: none; }
 
 /* ---- focus area ---- */
 .focus { grid-area: focus; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
-.focus-head { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }
-.focus-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.focus-title-name { all: unset; cursor: pointer; }
+/* A size container, so the header adapts to the room the rails leave it rather
+   than to the viewport. */
+.focus-head { container: focus-head / inline-size; flex: none; padding: 6px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }
+/* Lifts the open view menu over the pane, including the handoff shroud. */
+.focus-head.views-open { position: relative; z-index: 21; }
+.focus-head-row { display: flex; align-items: center; gap: 4px 10px; min-height: 30px; }
+.focus-title { flex: 1 1 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; white-space: nowrap; }
+.focus-title-name { all: unset; box-sizing: border-box; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; line-height: 1.35; cursor: pointer; }
 .focus-title-name:hover { text-decoration: underline; }
-.focus-title-name:focus-visible { outline: 1px solid var(--accent, currentColor); outline-offset: 2px; }
-.focus-title .sub { color: var(--text-dim); font-weight: 400; font-family: var(--font-mono); font-size: var(--fs-xs); margin-left: 8px; }
-.tabs { display: flex; align-items: center; gap: 2px; margin-left: auto; flex-shrink: 0; }
+.focus-title-name:focus-visible { outline: 1px solid var(--accent, currentColor); outline-offset: -1px; }
+.focus-meta { display: flex; align-items: center; gap: 7px; max-width: 100%; min-width: 0; }
+.focus-meta .sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-dim); font-family: var(--font-mono); font-size: var(--fs-xs); }
+/* The paddler a session speaks for, in the color of its rail ring. */
+.focus-paddler {
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; max-width: 65%; padding: 0 7px 0 6px;
+  border: 1px solid color-mix(in srgb, var(--paddler-color) 45%, transparent); border-radius: 999px;
+  background: color-mix(in srgb, var(--paddler-color) 12%, transparent);
+  color: var(--text); font-size: var(--fs-xs); line-height: 1.45; cursor: pointer;
+}
+.focus-paddler::before { content: ''; flex: none; box-sizing: border-box; width: 7px; height: 7px; border: 1.5px solid var(--paddler-color); border-radius: 50%; background: var(--paddler-color); }
+.focus-paddler.thread::before { background: transparent; }
+.focus-paddler:hover { border-color: var(--paddler-color); }
+.focus-paddler:focus-visible { outline: 1px solid var(--paddler-color); outline-offset: 1px; }
+.focus-paddler-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.focus-views { position: relative; flex: none; }
+.views-btn, .audio-toggle-label { display: none; }
+.views-btn.attn { color: var(--warn); border-color: var(--warn); }
+.views-caret { color: var(--text-dim); font-size: var(--fs-xs); }
+.tabs { display: flex; align-items: center; gap: 2px; }
 .audio-toggle {
   display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0;
   border: 1px solid transparent; border-radius: var(--r-sm); background: transparent;
@@ -608,6 +630,32 @@ body.dock-resizing .app { transition: none; }
 .tab:hover { color: var(--text); background: var(--surface-2); }
 .tab.active { color: var(--agent); background: var(--agent-soft); border-color: var(--agent); }
 .tab .n { font-family: var(--font-mono); font-size: var(--fs-xs); opacity: .6; margin-left: 5px; }
+/* Too narrow for the name and the tabs side by side: the name keeps the row and
+   the tabs become a menu under the view button. */
+@container focus-head (max-width: 640px) {
+  .focus-head-row { flex-wrap: wrap; }
+  .focus-head-row > .chat-switch-note { order: 1; }
+  .focus-head-row > .chat-switch-note.err { flex-basis: 100%; }
+  .views-btn { display: inline-flex; }
+  .tabs {
+    position: absolute; top: calc(100% + 6px); right: 0; flex-direction: column; align-items: stretch;
+    min-width: 180px; padding: 5px; border: 1px solid var(--border-strong); border-radius: var(--r-sm);
+    background: var(--surface-2); box-shadow: var(--shadow);
+    visibility: hidden; opacity: 0; transform: scale(.96); transform-origin: top right; pointer-events: none;
+    transition: opacity var(--motion-out) var(--ease-in), transform var(--motion-out) var(--ease-in), visibility 0s var(--motion-out);
+  }
+  .views-open .tabs {
+    visibility: visible; opacity: 1; transform: none; pointer-events: auto;
+    transition: opacity var(--motion-in) var(--ease-out), transform var(--motion-in) var(--ease-out);
+  }
+  .tabs .tab { display: flex; justify-content: space-between; align-items: center; padding: 9px 11px; text-align: left; }
+  .tabs .tab:hover { background: var(--surface-3); }
+  .tabs .tab.active { background: var(--agent-soft); }
+  .tabs .chat-tab-switch { display: flex; margin-bottom: 3px; }
+  .tabs .chat-tab-switch .seg-btn { flex: 1; padding-block: 9px; }
+  .tabs .audio-toggle { order: 1; display: flex; align-items: center; gap: 8px; width: auto; height: auto; margin-top: 3px; padding: 9px 11px; }
+  .audio-toggle-label { display: inline; font-size: var(--fs-sm); }
+}
 .pane { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; position: relative; }
 .pane-placeholder { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--text-faint); text-align: center; padding: 30px; }
 .loading-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 100%; padding: 30px; color: var(--text-faint); font-size: var(--fs-sm); text-align: center; }
