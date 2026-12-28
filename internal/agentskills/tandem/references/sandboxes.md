@@ -22,6 +22,8 @@ sandboxes:
     secretEnv: {ANTHROPIC_API_KEY: ~/.tandem/secrets/model-key}  # the agent can read these
     shared: [.omp/agent]              # home directories all its sessions share, e.g. a login
     private: [.omp/agent/sessions]    # parts of those kept per session
+    readOnly:                         # host directories sessions can read but not change
+      - {from: ~/.tandem/sandbox-data/product-src, to: /opt/src/product}
     network: {allow: [api.anthropic.com, "*.example.com"]}
     mcp:                              # the only remote MCP servers offered
       tickets:
@@ -40,6 +42,11 @@ sandboxes:
 Secret files hold one line and need mode 600. Never print them or ask the user
 to paste one into a session. Changes apply when a session's agent next starts;
 changes to `tailscale` need a daemon restart.
+
+Use `readOnly` for reference material that changes more often than the image.
+Refresh it by swapping in a new directory: edits in place show up in running
+sessions. It can also offer skills to the harness, as the full documentation
+describes; the host's own skills are not passed on.
 
 Create the Tailscale auth key with its tag and leave `tailscale.tags` unset:
 Headscale rejects a tagged key combined with requested tags. The key is needed
