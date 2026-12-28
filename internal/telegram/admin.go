@@ -45,7 +45,10 @@ type LinkStatus struct {
 }
 
 type Invite struct {
-	Link      string    `json:"link"`
+	Link string `json:"link"`
+	// Command does the same as a group invite's link when sent in the group.
+	// Telegram may not send it for a bot that is already a member.
+	Command   string    `json:"command,omitempty"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
@@ -195,7 +198,11 @@ func (m *Manager) InviteGroup(slug string) (Invite, error) {
 		return Invite{}, err
 	}
 	slog.Info("telegram group invite created", "paddler", slug, "expires_at", expires)
-	return Invite{Link: "https://t.me/" + b.Username + "?startgroup=" + code + "&admin=manage_topics", ExpiresAt: expires}, nil
+	return Invite{
+		Link:      "https://t.me/" + b.Username + "?startgroup=" + code + "&admin=manage_topics",
+		Command:   "/start@" + b.Username + " " + code,
+		ExpiresAt: expires,
+	}, nil
 }
 
 func newInviteCode() (string, time.Time, error) {

@@ -122,6 +122,53 @@ func (f groupFixture) expectNone(t *testing.T, what string) {
 	}
 }
 
+func TestTelegramUnauthorizedGroupExplained(t *testing.T) {
+	f := newGroupFixture(t)
+	added := func(id int64) func(*Message) {
+		return func(m *Message) { m.NewChatMembers = []User{{ID: id, IsBot: true}} }
+	}
+	for _, tc := range []struct {
+		what  string
+		user  int64
+		text  string
+		edit  func(*Message)
+		wants int
+	}{
+		{"mention", ownerTg, "@research_bot hello", nil, 1},
+		{"mention by another linked person", tienTg, "@research_bot hello", nil, 1},
+		{"bot added", ownerTg, "", added(f.bot.BotID), 1},
+		{"group created with both bots", ownerTg, "", func(m *Message) { m.GroupChatCreated = true }, 2},
+		{"someone else added", ownerTg, "", added(999), 0},
+		{"ordinary message", ownerTg, "dinner?", nil, 0},
+		{"mention by an unlinked member", guestTg, "@research_bot hello", nil, 0},
+		{"added by an unlinked member", guestTg, "", added(f.bot.BotID), 0},
+	} {
+		calls := len(f.api.calls)
+		if tc.edit == nil {
+			f.say(tc.user, 0, tc.text)
+		} else {
+			f.say(tc.user, 0, tc.text, tc.edit)
+		}
+		if got := len(f.api.calls) - calls; got != tc.wants {
+			t.Errorf("%s: %d replies; want %d", tc.what, got, tc.wants)
+		} else if got > 0 {
+			if reply := f.api.last(t, "sendMessage"); reply.ChatID != groupID || !strings.Contains(reply.Text, "not authorized") {
+				t.Errorf("%s: reply = %+v", tc.what, reply)
+			}
+		}
+		f.expectNone(t, tc.what)
+	}
+
+	invite, err := f.manager.InviteGroup(testPaddler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.say(ownerTg, 0, invite.Command)
+	if g, err := f.store.TelegramGroup(testPaddler, groupID); err != nil || g == nil {
+		t.Fatalf("the invite's command did not authorize the group: %+v, %v", g, err)
+	}
+}
+
 func TestTelegramGroupAuthorization(t *testing.T) {
 	f := newGroupFixture(t)
 	f.say(ownerTg, 0, "@research_bot hello")

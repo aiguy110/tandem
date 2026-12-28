@@ -172,7 +172,10 @@ buttons described below are not built.
    `tandem telegram group-invite PADDLER`. Open the link with a linked account and pick
    the group. Telegram asks to make the bot an admin who can manage topics; accept.
    Each link authorizes one group, once, within 24 hours.
-4. The bot confirms in the group, and says so if it lacks topics or admin rights.
+4. The bot confirms in the group, and says so if it lacks topics or admin rights. If it was
+   already in the group, or does not confirm, send the `/start@BOT CODE` command shown with
+   the link in the group yourself. In a group that is not authorized, the bot answers linked
+   people who add or address it with these steps, and ignores everything else.
 5. Mention the bot to start a conversation. It opens a topic, where nobody needs to
    mention it again.
 
@@ -334,8 +337,9 @@ A bot can serve a group, for example the owner, Tien, and the bot. Every group m
 carries its sender's Telegram user ID, so Tandem knows who said what.
 
 - The group should be a forum (topics on), with the bot as an admin allowed to manage
-  topics. Admin also lets the bot see ordinary messages; otherwise a bot in a group sees
-  only commands, mentions, and replies to itself.
+  topics. Admin also lets the bot see ordinary messages; otherwise, with Telegram's
+  [privacy mode](https://core.telegram.org/bots/features#privacy-mode) on, a bot in a group
+  sees only commands and replies to itself. Mentions are not delivered.
 - Only members linked to a person are heard. Adding someone to the group grants them
   nothing.
 - Approve/Deny buttons (not built) appear in the thread's topic, under the owner-only check

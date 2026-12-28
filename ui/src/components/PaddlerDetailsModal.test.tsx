@@ -312,7 +312,7 @@ it('invites the bot to a group, sets the group default and unlinks it', async ()
   const telegram = within(screen.getByRole('region', { name: 'Telegram' }));
   const last = () => sent.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === 'telegram_admin').at(-1)!;
   const bot = { paddler: paddler.slug, username: 'captain_bot', topics: true, links: [] };
-  const answer = (groups?: { chatId: number; title: string; default: boolean }[], invite?: { link: string; expiresAt: string }) =>
+  const answer = (groups?: { chatId: number; title: string; default: boolean }[], invite?: { link: string; command?: string; expiresAt: string }) =>
     act(async () => __testApplyServerMsg({ t: 'telegram_admin', corrId: last().corrId!, bots: [{ ...bot, ...(groups ? { groups } : {}) }], ...(invite ? { invite } : {}) }));
 
   // A host that predates group chats offers none.
@@ -324,8 +324,10 @@ it('invites the bot to a group, sets the group default and unlinks it', async ()
   fireEvent.click(telegram.getByRole('button', { name: 'Create group invite' }));
   expect(last()).toMatchObject({ action: 'invite_group', slug: paddler.slug });
   const link = 'https://t.me/captain_bot?startgroup=code&admin=manage_topics';
-  await answer([], { link, expiresAt: '2026-12-26T00:00:00Z' });
+  const command = '/start@captain_bot code';
+  await answer([], { link, command, expiresAt: '2026-12-26T00:00:00Z' });
   expect((telegram.getByRole('textbox', { name: 'Telegram group invite link' }) as HTMLInputElement).value).toBe(link);
+  expect((telegram.getByRole('textbox', { name: 'Or send this in the group' }) as HTMLInputElement).value).toBe(command);
 
   fireEvent.click(telegram.getByRole('button', { name: 'Refresh status' }));
   await answer([{ chatId: -1001, title: 'Family', default: false }]);

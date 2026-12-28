@@ -133,6 +133,9 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "telegram group-invite: daemon did not return an invite")
 			return 1
 		}
+		if out.Invite.Command != "" {
+			fmt.Fprintf(stderr, "If the bot is already in the group, or does not confirm there, send this in the group instead:\n  %s\n", out.Invite.Command)
+		}
 		fmt.Fprintln(stdout, out.Invite.Link)
 	case "unlink_group":
 		fmt.Fprintf(stdout, "%s: group %d unlinked\n", req.Slug, req.ChatID)

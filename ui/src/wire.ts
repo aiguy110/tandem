@@ -1113,6 +1113,9 @@ export interface TelegramGroupStatus {
 
 export interface TelegramInvite {
   link: string;
+  // Group invites: authorizes the group when sent there, as the link does.
+  // Absent from older hosts.
+  command?: string;
   expiresAt: string;
 }
 

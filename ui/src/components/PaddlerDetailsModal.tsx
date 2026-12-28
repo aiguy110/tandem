@@ -583,6 +583,14 @@ function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }:
             <button type="button" className="btn" disabled={busy} onClick={() => void copy(groupInvite.link)}>Copy group invite link</button>
             {copiedLink === groupInvite.link && <span role="status">Copied</span>}
           </div>
+          {groupInvite.command && <>
+            <label>Or send this in the group<input readOnly value={groupInvite.command} onFocus={(event) => event.currentTarget.select()} /></label>
+            <p className="paddler-details-card">Use this if the bot is already in the group, or doesn't confirm there after you open the link.</p>
+            <div className="paddler-details-acts">
+              <button type="button" className="btn" disabled={busy} onClick={() => void copy(groupInvite.command!)}>Copy group command</button>
+              {copiedLink === groupInvite.command && <span role="status">Copied</span>}
+            </div>
+          </>}
         </div>}
       </>}
     </>}

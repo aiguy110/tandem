@@ -91,6 +91,11 @@ type Message struct {
 	MigrateToChatID   int64    `json:"migrate_to_chat_id,omitempty"`
 	MigrateFromChatID int64    `json:"migrate_from_chat_id,omitempty"`
 
+	// NewChatMembers and GroupChatCreated announce who was added to a group,
+	// and a new group with its first members.
+	NewChatMembers   []User `json:"new_chat_members,omitempty"`
+	GroupChatCreated bool   `json:"group_chat_created,omitempty"`
+
 	// Caption is the text of a message with a file.
 	Caption         string   `json:"caption,omitempty"`
 	CaptionEntities []Entity `json:"caption_entities,omitempty"`

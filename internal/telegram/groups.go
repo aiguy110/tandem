@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -74,7 +75,13 @@ func (m *Manager) handleGroup(ctx context.Context, c *Client, b store.TelegramBo
 		return
 	}
 	if group == nil {
-		log.Info("telegram message in a group that is not authorized ignored")
+		us, _ := addressed(msg, b)
+		added := joined(msg, b)
+		explain := reach && (us || start || added)
+		log.Info("telegram message in a group that is not authorized ignored", "addressed", us, "bot_added", added, "explained", explain)
+		if explain {
+			reply(unauthorizedGroupText(b, added))
+		}
 		return
 	}
 	if msg.Chat.Title != "" && msg.Chat.Title != group.Title {
@@ -134,6 +141,24 @@ func (m *Manager) handleGroup(ctx context.Context, c *Client, b store.TelegramBo
 	m.forward(ctx, c, b, *link, place{chatID: msg.Chat.ID, topic: topic, topics: msg.Chat.IsForum, author: msg.From.shortName()}, text, files, log)
 }
 
+// joined reports whether msg announces that the bot is now in the group.
+func joined(msg Message, b store.TelegramBot) bool {
+	return msg.GroupChatCreated || slices.ContainsFunc(msg.NewChatMembers, func(u User) bool { return u.ID == b.BotID })
+}
+
+// unauthorizedGroupText says how to authorize a group. A group invite's link
+// adds the bot before it sends the code, so added allows for a code to come.
+func unauthorizedGroupText(b store.TelegramBot, added bool) string {
+	text := "This group is not authorized for " + b.Paddler + " yet, so I ignore messages here."
+	if added {
+		text += " If you just used a group invite, I should confirm in a moment. If I don't:"
+	} else {
+		text += " To authorize it:"
+	}
+	return text + fmt.Sprintf("\n\n1. In Tandem, the owner opens Paddler Details → Telegram for %s and chooses Create group invite."+
+		"\n2. Copy the /start@%s command shown there and send it in this group, from an account linked to me.", b.Paddler, b.Username)
+}
+
 // redeemGroup authorizes the group a linked person used a group invite in.
 func (m *Manager) redeemGroup(ctx context.Context, c *Client, b store.TelegramBot, msg Message, code string, reply func(string, *Keyboard), log *slog.Logger) {
 	err := m.opts.Store.RedeemTelegramGroupInvite(hashCode(code), b.Paddler, msg.Chat.ID, msg.Chat.Title)
@@ -155,7 +180,7 @@ func (m *Manager) redeemGroup(ctx context.Context, c *Client, b store.TelegramBo
 	if err != nil {
 		log.Warn("telegram bot rights check failed", "error", err)
 	} else if member.Status != "administrator" || !member.CanManageTopics {
-		text += "\n\nMake me an admin who can manage topics. Until then I may see only mentions and replies to me, and can't open topics."
+		text += "\n\nMake me an admin who can manage topics. Until then I may see only commands and replies to me, not mentions, and can't open topics."
 	}
 	log.Info("telegram group authorized", "forum", msg.Chat.IsForum, "bot_status", member.Status, "can_manage_topics", member.CanManageTopics)
 	var kb *Keyboard
