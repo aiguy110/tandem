@@ -40,6 +40,7 @@ type testFederation struct {
 	// subscribeTimeout makes a forwarded subscribe time out before the child
 	// answers, as a slow child does while restoring its agents.
 	subscribeTimeout bool
+	subscribeError   error
 	// notificationLists, when set, answers list_system_notifications per host.
 	notificationLists map[string]string
 }
@@ -86,6 +87,9 @@ func (f *testFederation) Call(ctx context.Context, hostID string, payload json.R
 	case "subscribe":
 		if f.subscribeTimeout {
 			return nil, context.DeadlineExceeded
+		}
+		if f.subscribeError != nil {
+			return nil, f.subscribeError
 		}
 		if f.subscribeGate != nil {
 			select {
@@ -2209,6 +2213,33 @@ func TestRemoteHostReconnectRequestsResubscribe(t *testing.T) {
 	ids, _ := got["sessionIds"].([]any)
 	if len(ids) != 1 || ids[0] != remoteID {
 		t.Fatalf("resubscribe sessions = %#v", got)
+	}
+}
+
+// A subscribe sent while the host is unreachable fails, but the browser still
+// wants the session: the host's return must ask it to subscribe again.
+func TestFailedRemoteSubscribeIsRetriedWhenHostReturns(t *testing.T) {
+	db, backend, _, _, _ := setupWS(t, 0)
+	fed := &testFederation{subscribeError: errors.New("route is offline"), hosts: []federation.Host{{ID: "host-one", Name: "builder", Status: "offline"}}}
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Federation: fed})
+	t.Cleanup(handler.Close)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	c := dial(t, "ws"+strings.TrimPrefix(server.URL, "http"))
+
+	remoteID := "fed~host-one~remote-agent"
+	send(t, c, map[string]any{"t": "subscribe", "agentId": remoteID, "channels": []string{"transcript"}, "corrId": "sub"})
+	if got := recv(t, c); got["corrId"] != "sub" || got["error"] == nil {
+		t.Fatalf("failed subscribe = %#v", got)
+	}
+	fed.mu.Lock()
+	publish := fed.subscriber
+	fed.mu.Unlock()
+	publish("host-one", json.RawMessage(`{"t":"federation_host_connected"}`))
+	got := recv(t, c)
+	ids, _ := got["sessionIds"].([]any)
+	if got["t"] != "resubscribe" || len(ids) != 1 || ids[0] != remoteID {
+		t.Fatalf("resubscribe = %#v", got)
 	}
 }
 

@@ -1158,6 +1158,7 @@ func (s *Service) serveChild(conn *websocket.Conn, hello tunnelMessage, peer *st
 		}
 	}
 	defer s.dropChild(hello.HostID, t)
+	sawTopology := false
 	for {
 		var msg tunnelMessage
 		if err := conn.ReadJSON(&msg); err != nil {
@@ -1179,9 +1180,21 @@ func (s *Service) serveChild(conn *websocket.Conn, hello tunnelMessage, peer *st
 				return
 			}
 			s.mu.Lock()
+			// Subscriptions to hosts behind this child ran through its previous
+			// tunnel, so on a new one all of them count as just reconnected.
+			var before []Host
+			if sawTopology {
+				before = s.descendantsLocked(hello.HostID, hello.HostID, []string{hello.HostID}, 1, true)
+			}
+			sawTopology = true
 			s.topologies[hello.HostID] = cloneHosts(msg.Hosts)
+			reconnected := newlyConnected(before, s.descendantsLocked(hello.HostID, hello.HostID, []string{hello.HostID}, 1, true))
 			s.mu.Unlock()
 			s.publish(hello.HostID, json.RawMessage(`{"t":"federation_hosts_changed"}`))
+			for _, id := range reconnected {
+				slog.Info("federation descendant reachable", "host_id", id, "via", hello.HostID)
+				s.publish(id, json.RawMessage(`{"t":"federation_host_connected"}`))
+			}
 		case "event":
 			s.publish(s.relayHostID(hello.HostID, msg.HostID), msg.Payload)
 		}
@@ -1216,6 +1229,23 @@ func (s *Service) dropChild(hostID string, t *tunnel) {
 		s.publish(hostID, json.RawMessage(`{"t":"federation_hosts_changed"}`))
 	}
 	slog.Warn("federation host disconnected", "host_id", hostID)
+}
+
+// newlyConnected lists the hosts connected in after but not in before.
+// Subscriptions to such a host were lost with the connection that carried
+// them, so its subscribers must be told to re-establish theirs.
+func newlyConnected(before, after []Host) []string {
+	was := make(map[string]bool, len(before))
+	for _, h := range before {
+		was[h.ID] = h.Status == "connected"
+	}
+	var ids []string
+	for _, h := range after {
+		if h.Status == "connected" && !was[h.ID] {
+			ids = append(ids, h.ID)
+		}
+	}
+	return ids
 }
 
 func cloneHosts(in []Host) []Host {
@@ -1350,12 +1380,20 @@ func (s *Service) setUpstreamView(hosts []Host) {
 		s.mu.Unlock()
 		return
 	}
+	previous := s.upstreamHostsLocked()
 	s.upstreamView = next
+	// The view is withdrawn whenever the parent link ends, so the first one on
+	// a new link reports every connected host here.
+	reconnected := newlyConnected(previous, s.upstreamHostsLocked())
 	s.mu.Unlock()
 	slog.Info("federation upstream view updated", "hosts", len(next))
 	parentID := routedHostID([]string{upHop})
 	s.publishLocal(parentID, json.RawMessage(`{"t":"federation_hosts_changed"}`))
 	s.publishLocal(parentID, json.RawMessage(`{"t":"agents"}`))
+	for _, id := range reconnected {
+		slog.Info("federation upstream host reachable", "host_id", id)
+		s.publishLocal(id, json.RawMessage(`{"t":"federation_host_connected"}`))
+	}
 	s.refreshChildViews()
 }
 
