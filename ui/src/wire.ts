@@ -1398,6 +1398,8 @@ export type ClientMsg =
   | { t: 'browser_view'; sessionId: string; browserId: string; surface?: BrowserSurface; corrId?: string }
   | { t: 'close_browser_instance'; sessionId: string; browserId: string; corrId?: string }
   | { t: 'dismiss_takeover'; sessionId: string; reqId: string; corrId?: string }
+  // Answers a secret_request; secret is the typed value, when the usage needs one.
+  | { t: 'resolve_secret'; sessionId: string; reqId: string; action: 'approve' | 'deny'; secret?: string; corrId?: string }
   // Answers a JavaScript dialog; event.text is the prompt reply.
   | { t: 'browser_dialog'; sessionId: string; browserId?: string; action: 'accept' | 'dismiss'; event: { targetId: string; text?: string }; corrId?: string }
   // always, on approve, also pre-approves later requests from the same profile.

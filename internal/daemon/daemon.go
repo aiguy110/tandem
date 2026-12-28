@@ -1047,7 +1047,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				takeovers.ServeHTTP(w, r)
 				return
 			}
-		case "/internal/secrets/request", "/internal/secrets/status", "/internal/secrets/resolve", "/internal/secrets/proxy", "/internal/secrets/file/read", "/internal/secrets/file/write", "/internal/secrets/redact",
+		case "/internal/secrets/request", "/internal/secrets/status", "/internal/secrets/proxy", "/internal/secrets/file/read", "/internal/secrets/file/write", "/internal/secrets/redact",
 			"/internal/vault/state", "/internal/vault/list", "/internal/vault/request", "/internal/vault/create", "/internal/vault/capture", "/internal/vault/capture/run", "/internal/vault/file", "/internal/vault/fill", "/internal/vault/lock":
 			if secrets != nil {
 				secrets.ServeHTTP(w, r)
@@ -1147,7 +1147,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		attentionSources.resolve(sessionAttentionID(attentionTakeover, sessionID, reqID), "dismissed")
 		takeoverReconcile.resolve(sessionID, reqID)
 		return nil
-	}, ResolveBrowserInstance: func(resolveCtx context.Context, sessionID, requestID string, granted bool, savedProfileID string, always bool) error {
+	}, ResolveSecret: secrets.ResolveForSession, ResolveBrowserInstance: func(resolveCtx context.Context, sessionID, requestID string, granted bool, savedProfileID string, always bool) error {
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
 	}, History: historyLifecycle, Semantic: semanticIndex, HostMetrics: metricsService, Automation: automationService, Notifications: notificationCenter, NotificationAction: notificationAction,

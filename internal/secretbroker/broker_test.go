@@ -123,17 +123,16 @@ func TestResolveAndProxyNeverReturnSecret(t *testing.T) {
 	}
 }
 
-func TestResolveEndpointDoesNotEchoSecret(t *testing.T) {
+func TestResolveForSessionRejectsAnotherSession(t *testing.T) {
 	b := New(Options{Token: "token"})
 	b.requests["sr_test"] = &requestState{Request: Request{RequestID: "sr_test", SessionID: "a1", Origin: "https://api.example.com", HeaderName: "Authorization"}}
-	req := httptest.NewRequest(http.MethodPost, "/internal/secrets/resolve", strings.NewReader(`{"requestId":"sr_test","secret":"never-echo-me"}`))
-	req.Header.Set("Authorization", "Bearer token")
-	w := httptest.NewRecorder()
-	b.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	if err := b.ResolveForSession("a2", "sr_test", []byte("value"), false); err == nil {
+		t.Fatal("another session's request was resolved")
 	}
-	if strings.Contains(w.Body.String(), "never-echo-me") {
-		t.Fatalf("resolve response disclosed secret: %s", w.Body.String())
+	if err := b.ResolveForSession("a1", "sr_test", []byte("value"), false); err != nil {
+		t.Fatal(err)
+	}
+	if done, denied, grant, err := b.Status("a1", "sr_test"); err != nil || !done || denied || grant == "" {
+		t.Fatalf("status = %v %v %q %v", done, denied, grant, err)
 	}
 }

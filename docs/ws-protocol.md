@@ -635,8 +635,9 @@ sequence has been seen. Permission resolution also emits
 
 Relayed items carry `hostId` and `hostName`. Session subjects, feed IDs, and
 system-notification action IDs are routed; browser, permission and proposal
-source IDs remain local to their owning host. Remote trigger review, secret
-entry and OAuth sign-in still require the owning host's UI. Older hosts can
+source IDs remain local to their owning host. Secret and vault
+requests are answered with `resolve_secret`, which is routed like any session command.
+Remote trigger review and OAuth sign-in still require the owning host's UI. Older hosts can
 relay system cards via `system_notifications`, but cannot provide the unified
 list of session and proposal items. An older intermediate relay may also fail
 to push feed changes from a newer descendant.
@@ -807,6 +808,7 @@ type ClientMsg =
   | { t: 'close_browser_instance'; sessionId: string; browserId: string }
   | { t: 'resolve_browser_instance'; sessionId: string; id: string; action: 'approve'|'deny'; snapshotId?: string } // snapshotId: the human's pick for a user_choice request
   | { t: 'dismiss_takeover'; sessionId: string; reqId: string } // clear a browser takeover without taking the wheel; the agent's tool call errors as dismissed
+  | { t: 'resolve_secret'; sessionId: string; reqId: string; action: 'approve'|'deny'; secret?: string } // answer a secret_request; never logged, stored, or queued while offline
   | { t: 'browser_dialog'; sessionId: string; browserId?: string; action: 'accept'|'dismiss'; // answer a JavaScript dialog from browser_state.dialogs;
       event: { targetId: string; text?: string } }                    // text = prompt reply. Needs no control; not queued behind browser_input
   | { t: 'attention_update'; notificationId: string; action: 'dismiss' | 'remind' | 'correct';

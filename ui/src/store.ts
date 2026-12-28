@@ -833,6 +833,8 @@ export interface StoreState {
   // Clears an agent's takeover request without taking the wheel (e.g. its
   // browser died); the waiting tool call is told it was dismissed.
   dismissTakeover: (sessionId: string, reqId: string) => Promise<AckResult>;
+  // Answers an agent's secret or vault request on the host that owns the session.
+  resolveSecret: (sessionId: string, reqId: string, approve: boolean, secret: string) => Promise<AckResult>;
   // Answers a JavaScript dialog in one of the session's browsers. Works
   // without holding control: a dialog blocks the agent and the human alike.
   answerBrowserDialog: (sessionId: string, browserId: string, targetId: string, accept: boolean, promptText?: string) => Promise<AckResult>;
@@ -3723,6 +3725,18 @@ export const useStore = create<StoreState>((set, get, api) => {
         const corrId = nextCorr();
         pendingAcks.set(corrId, resolve);
         client.send({ t: 'dismiss_takeover', sessionId, reqId, corrId });
+      }),
+    resolveSecret: (sessionId, reqId, approve, secret) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        // Longer than the daemon's own limit for a remote host.
+        const timer = setTimeout(() => { pendingAcks.delete(corrId); resolve({ error: 'Tandem did not answer in time. If the card is still there, try again.' }); }, 130000);
+        pendingAcks.set(corrId, (result) => { clearTimeout(timer); resolve(result); });
+        if (!client.send({ t: 'resolve_secret', sessionId, reqId, action: approve ? 'approve' : 'deny', ...(approve && secret ? { secret } : {}), corrId })) {
+          clearTimeout(timer);
+          pendingAcks.delete(corrId);
+          resolve({ error: 'Not connected to Tandem. Try again once it reconnects.' });
+        }
       }),
     answerBrowserDialog: (sessionId, browserId, targetId, accept, promptText) =>
       new Promise<AckResult>((resolve) => {

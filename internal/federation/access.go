@@ -244,6 +244,7 @@ var commandLevels = map[string]Level{
 	"permission_response":       LevelOperate,
 	"attention_answer":          LevelOperate,
 	"attention_update":          LevelOperate,
+	"resolve_secret":            LevelOperate,
 	"interrupt":                 LevelOperate,
 	"subagent_send_to_parent":   LevelOperate,
 	"set_mode":                  LevelOperate,

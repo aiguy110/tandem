@@ -421,6 +421,14 @@ func (b *Broker) Status(sessionID, requestID string) (done, denied bool, grantID
 	return r.done, r.denied, r.grantID, nil
 }
 
+// ResolveForSession resolves requestID only if sessionID raised it.
+func (b *Broker) ResolveForSession(sessionID, requestID string, secret []byte, deny bool) error {
+	if _, _, _, err := b.Status(sessionID, requestID); err != nil {
+		return err
+	}
+	return b.Resolve(requestID, secret, deny)
+}
+
 func (b *Broker) Resolve(requestID string, secret []byte, deny bool) error {
 	b.mu.Lock()
 	r := b.requests[requestID]
@@ -599,8 +607,6 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.serveRequest(w, r)
 	case "/internal/secrets/status":
 		b.serveStatus(w, r)
-	case "/internal/secrets/resolve":
-		b.serveResolve(w, r)
 	case "/internal/secrets/proxy":
 		b.serveProxy(w, r)
 	case "/internal/secrets/file/read":
@@ -644,28 +650,6 @@ func (b *Broker) serveStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"done": done, "denied": denied, "grantId": grant})
-}
-func (b *Broker) serveResolve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	var body struct {
-		RequestID string `json:"requestId"`
-		Secret    string `json:"secret"`
-		Deny      bool   `json:"deny"`
-	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSecretBytes+4096)).Decode(&body) != nil {
-		writeJSON(w, 400, map[string]string{"error": "invalid request"})
-		return
-	}
-	secret := []byte(body.Secret)
-	if err := b.Resolve(body.RequestID, secret, body.Deny); err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
-		return
-	}
-	body.Secret = ""
-	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 func (b *Broker) serveProxy(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {

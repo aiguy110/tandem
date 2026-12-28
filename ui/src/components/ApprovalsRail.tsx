@@ -4,7 +4,6 @@ import { AttentionMenu, AttentionMenuTrigger, type MenuTarget } from './Attentio
 import { attentionSeverity, DEFAULT_BROWSER_ID, isLocalHost, LOCAL_HOST_ID, notificationsSummary, NOTIFICATION_UI_PREFIX, useStore } from '../store';
 import type { BrowserInstanceRequest, NotifSeverity, SecretRequest, Takeover } from '../store';
 import type { Approval, AttentionItem, BrowserSnapshot, SystemNotification } from '../wire';
-import { storedToken } from '../ws/client';
 import { PermissionRequestDetails } from './PermissionRequest';
 import { SecretInput } from './SecretInput';
 import { usePresence } from '../transitions';
@@ -74,7 +73,7 @@ function useHeldLayout(live: AttentionSection[], pinned: boolean) {
 }
 
 export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: number) => void }) {
-  const [secretEntry, setSecretEntry] = useState<SecretRequest | null>(null);
+  const [secretEntry, setSecretEntry] = useState<SecretEntry | null>(null);
   const items = useStore((s) => s.attentionItems);
   const collapsed = useStore((s) => s.approvalsRailCollapsed);
   const toggleCollapsed = useStore((s) => s.toggleApprovalsRail);
@@ -157,12 +156,15 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
         </div>
       )}
       {menu && <AttentionMenu key={`${menu.item.id}:${menu.x}:${menu.y}`} target={menu} onClose={closeMenu} onMoved={release} />}
-      {secretEntry && <SecretEntryModal request={secretEntry} onClose={() => setSecretEntry(null)} />}
+      {secretEntry && <SecretEntryModal {...secretEntry} onClose={() => setSecretEntry(null)} />}
     </div>
   );
 }
 
-function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; severity: NotifSeverity; openSecret: (request: SecretRequest) => void }) {
+// host is set when the requesting session runs on another host.
+type SecretEntry = { sessionId: string; request: SecretRequest; host?: string };
+
+function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; severity: NotifSeverity; openSecret: (entry: SecretEntry) => void }) {
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [error, setError] = useState('');
   const { id, kind, subject: sessionId = '', sourceRef = '', title, message, hostId, hostName, details } = item;
@@ -277,14 +279,15 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
   }
   if (kind === 'secret_request' && details) {
     const request = details as SecretRequest;
+    const open = () => openSecret({ sessionId, request, host: remote ? host : undefined });
     return (
-      <div className="appr secret-request" onClick={remote ? undefined : () => openSecret(request)}>
+      <div className="appr secret-request" onClick={open}>
         <div className="who"><span className="dot blocked" /> {agentName} · {request.usage?.startsWith('vault') ? 'Bitwarden' : 'secret'}{hostBadge}</div>
         <div className="what">{request.usage === 'vault_unlock' ? 'asks to unlock Bitwarden' : request.usage === 'vault' ? <>requests login {request.itemName}</> : request.usage === 'vault_create' ? <>asks to create login {request.itemName}</> : request.usage === 'vault_capture' ? <>asks to save a page secret to {request.itemName}</> : request.usage === 'vault_file' ? <>asks to write {request.field} from {request.itemName} to a file</> : <>requests {request.service}</>}</div>
         <div className="notification-message">For {request.usage === 'file' || request.usage === 'vault_file' ? request.path : request.origin}</div>
-        <div className="acts"><button className="btn-approve" disabled={remote} title={remote ? hostHint : undefined} onClick={(event) => {
+        <div className="acts"><button className="btn-approve" onClick={(event) => {
           event.stopPropagation();
-          openSecret(request);
+          open();
         }}>{request.usage === 'vault_unlock' ? 'Unlock…' : request.usage?.startsWith('vault') ? 'Review…' : 'Enter securely…'}</button></div>
       </div>
     );
@@ -437,27 +440,22 @@ function BrowserRequestCard({ sessionId, request, agentName, hostId, hostBadge }
   );
 }
 
-function SecretEntryModal({ request, onClose }: { request: SecretRequest; onClose: () => void }) {
+function SecretEntryModal({ sessionId, request, host, onClose }: SecretEntry & { onClose: () => void }) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const resolve = async (deny: boolean) => {
     setBusy(true); setError('');
     try {
-      const token = storedToken();
-      if (!token) throw new Error('Tandem authentication is unavailable');
-      const response = await fetch('/internal/secrets/resolve', {
-        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId: request.requestId, secret: deny ? '' : value, deny }),
-      });
-      const body = await response.json().catch(() => ({})) as { error?: string };
-      if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
+      const result = await useStore.getState().resolveSecret(sessionId, request.requestId, !deny, value);
+      if (result.error) throw new Error(result.error);
       setValue(''); onClose();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); setBusy(false); }
   };
+  const hostNote = host && <p>For a session on <strong>{host}</strong>. Your answer goes to that host through this Tandem.</p>;
   const scrim = (body: ReactNode, foot: ReactNode) => <div className="modal-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
     <div className="modal secret-modal" role="dialog" aria-modal="true" aria-labelledby="secret-title">
-      <div className="secret-body">{body}</div>
+      <div className="secret-body">{body}{hostNote}</div>
       {error && <div className="modal-err">{error}</div>}
       <div className="foot">{foot}</div>
     </div>
@@ -518,6 +516,7 @@ function SecretEntryModal({ request, onClose }: { request: SecretRequest; onClos
         <div className="adv-section" id="secret-title">Secure secret request</div>
         <p><strong>{request.service}</strong> credential for <code>{request.usage === 'file' ? request.path : request.origin}</code></p>
         <p className="sub">Agent-provided reason (untrusted): {request.reason}</p>
+        {hostNote}
         <p className="secret-assurance">The value is sent directly to Tandem’s in-memory broker. It is not added to the prompt, transcript, event log, or agent tool result.</p>
         <label>Secret value<SecretInput aria-label="Secret value" autoFocus value={value} onChange={(e) => setValue(e.target.value)} /></label>
         <div className="sub">{request.usage === 'file'

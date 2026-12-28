@@ -4,8 +4,11 @@ Tandem agents can ask a user for an API credential through the daemon-provided
 `tandem-control` MCP server without placing the credential in model context.
 `secret_request` records and displays only the service, reason, exact HTTPS
 origin, and credential-header name. The notification rail collects the value in
-a password field and submits it directly to an authenticated, non-replayable
-daemon endpoint. Values and grants are memory-only and disappear on restart.
+a password field and submits it over the authenticated WebSocket (`resolve_secret`),
+which never queues it for a later reconnect. A request from a session on another
+host can be answered from any UI with `operate` access to that host: the value
+crosses each federation link on the way and is held only by the owning host. Links
+to an `http://` parent are not encrypted (see [`federation.md`](federation.md)). Values and grants are memory-only and disappear on restart.
 
 An approved request returns an opaque, session-bound grant ID. For network use,
 the agent uses that ID with `secret_http_request`; the daemon verifies the exact

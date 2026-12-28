@@ -112,7 +112,9 @@ type Options struct {
 	// DismissTakeover clears an agent's browser takeover request without the
 	// human taking the wheel, e.g. when the browser it referred to is gone.
 	DismissTakeover func(sessionID, reqID string) error
-	History         HistoryLifecycle
+	// ResolveSecret grants or denies an agent's pending secret or vault request.
+	ResolveSecret func(sessionID, requestID string, secret []byte, deny bool) error
+	History       HistoryLifecycle
 	// Semantic is nil when semantic history search is disabled.
 	Semantic           SemanticIndex
 	HostMetrics        HostMetrics
@@ -587,7 +589,9 @@ type clientMessage struct {
 	Rows            int                        `json:"rows"`
 	ReqID           string                     `json:"reqId"`
 	RequestID       string                     `json:"requestId,omitempty"`
-	PromptID        string                     `json:"promptId"`
+	// Secret is the value a human entered for resolve_secret. Never log it.
+	Secret   string `json:"secret,omitempty"`
+	PromptID string `json:"promptId"`
 	// IncludeQueue on steer appends the session's queued prompts.
 	IncludeQueue bool `json:"includeQueue,omitempty"`
 	// IdleHours (list_cleanup) is how long an open session must be idle to be
@@ -866,10 +870,10 @@ func (c *connection) run() {
 			// Answered by the reader itself so the link probe measures the link,
 			// not whatever command happens to be running on this connection.
 			c.handle(m)
-		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent", "paddler_action", "generate_agent_name", "auth_terminal":
+		case "system_notification_action", "restart_harness", "get_close_preview", "get_diff", "set_browser_window", "subagent_send_to_parent", "paddler_action", "generate_agent_name", "auth_terminal", "resolve_secret":
 			// Each may take seconds to minutes (download a release, relaunch a
 			// harness, walk a worktree, wait for a parent agent to take a
-			// subagent's result, start the local title model) and nothing later
+			// subagent's result, start the local title model, unlock the vault) and nothing later
 			// on this connection depends on its completion, so it must not hold
 			// up the command queue.
 			go c.handle(m)
@@ -2733,6 +2737,25 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		c.commandAck(m, m.SessionID)
+	case "resolve_secret":
+		if _, ok := c.requireSession(m); !ok {
+			return
+		}
+		if c.server.opts.ResolveSecret == nil {
+			c.commandError(m, errors.New("secret requests are unavailable"))
+			return
+		}
+		if m.Action != "approve" && m.Action != "deny" {
+			c.commandError(m, errors.New("action must be approve or deny"))
+			return
+		}
+		if err := c.server.opts.ResolveSecret(m.SessionID, m.ReqID, []byte(m.Secret), m.Action == "deny"); err != nil {
+			slog.Warn("resolve secret request failed", "session_id", m.SessionID, "request_id", m.ReqID, "action", m.Action, "origin_host", m.FederationOrigin, "err", err)
+			c.commandError(m, err)
+			return
+		}
+		slog.Info("secret request resolved by user", "session_id", m.SessionID, "request_id", m.ReqID, "action", m.Action, "origin_host", m.FederationOrigin)
+		c.commandAck(m, m.SessionID)
 	case "resolve_browser_instance":
 		if _, ok := c.requireSession(m); !ok {
 			return
@@ -3086,7 +3109,8 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// Inspecting every worktree, walking a large one for its size, or
 		// removing it can each outlast the default; the child bounds them itself.
 		callTimeout = 3 * time.Minute
-	case "inference_embed":
+	case "inference_embed", "resolve_secret":
+		// Approving a vault request runs the Bitwarden CLI, which may sync.
 		callTimeout = 2 * time.Minute
 	case "inference_chat", "inference_decide":
 		// The whole reply is generated before it crosses back.

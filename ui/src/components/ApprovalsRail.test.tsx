@@ -112,6 +112,36 @@ it('uses feed session and request IDs for permission and browser decisions witho
   expect(send).toHaveBeenCalledWith({ t: 'mark_session_read', sessionId: session, seq: 8 });
 });
 
+it('answers a secret request from a session on another host', async () => {
+  const send = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  const session = 'fed~remote-1~session-1';
+  useStore.setState({ approvalsRailCollapsed: false });
+  __testApplyServerMsg({ t: 'attention_feed', items: [{
+    id: 'fed~remote-1~secret-1', kind: 'secret_request', subject: session, sourceRef: 'sr_1', severity: 'attention', blocking: true, raisedAt: 1,
+    title: 'Secret request', hostId: 'remote-1', hostName: 'LLU',
+    details: { requestId: 'sr_1', service: 'Example token', reason: 'deploy', usage: 'file', origin: '', path: '.env', headerName: '' },
+  }] });
+  render(<ApprovalsRail />);
+  const answer = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Enter securely…' }));
+    fireEvent.change(screen.getByLabelText('Secret value'), { target: { value: 'hunter2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Grant for session' }));
+    return send.mock.calls.at(-1)![0] as { corrId: string };
+  };
+  const command = answer();
+  expect(command).toMatchObject({ t: 'resolve_secret', sessionId: session, reqId: 'sr_1', action: 'approve', secret: 'hunter2' });
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: command.corrId, error: 'host is offline' }));
+  expect(screen.getByText('host is offline')).toBeTruthy();
+  send.mockReturnValue(false);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Grant for session' })));
+  expect(screen.getByText(/Not connected to Tandem/)).toBeTruthy();
+  send.mockReturnValue(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Grant for session' }));
+  const retry = send.mock.calls.at(-1)![0] as { corrId: string };
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: retry.corrId }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 const judged = (id: string, bin: string, score: number, folded = false) => ({
   id, kind: 'turn_complete', subject: id, severity: 'success' as const, blocking: false, title: 'Turn complete', raisedAt: 1,
   details: { seq: 1, triage: { bin, score, folded } },
