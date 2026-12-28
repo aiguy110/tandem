@@ -25,9 +25,9 @@ import (
 
 const (
 	// Paths inside the container.
-	homeDir       = "/home/agent"
-	controlDir    = "/tandem/run"
-	binaryPath    = "/tandem/bin/tandem"
+	homeDir       = config.SandboxHomeDir
+	controlDir    = config.SandboxTandemDir + "/run"
+	binaryPath    = config.SandboxTandemDir + "/bin/tandem"
 	socketName    = "gateway.sock"
 	sshConfigName = "ssh_config"
 
@@ -273,7 +273,7 @@ func (m *Manager) mounts(def config.Sandbox, l Launch, in *instance) ([]string, 
 	}
 	list := []mount{
 		{in.run, controlDir, true},
-		{filepath.Join(in.run, sshConfigName), "/etc/ssh/ssh_config", true},
+		{filepath.Join(in.run, sshConfigName), config.SandboxSSHConfig, true},
 		{m.opts.Executable, binaryPath, true},
 		{filepath.Join(in.dir, "home"), homeDir, false},
 		{l.CWD, l.CWD, false},
@@ -295,6 +295,29 @@ func (m *Manager) mounts(def config.Sandbox, l Launch, in *instance) ([]string, 
 		}
 		list = append(list, mount{dir, dir, true})
 	}
+	// The configuration checked these against the fixed mounts; the runtimes'
+	// paths are only known here.
+	for _, dir := range def.ReadOnly {
+		for _, other := range list {
+			if config.PathsOverlap(dir.To, other.target) {
+				return nil, fmt.Errorf("sandbox %s: readOnly: %s overlaps %s, which Tandem mounts", l.Sandbox, dir.To, other.target)
+			}
+		}
+	}
+	external := make([]string, 0, len(def.ReadOnly))
+	for _, dir := range def.ReadOnly {
+		source, err := m.readOnlySource(dir.From)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox %s: readOnly: %w", l.Sandbox, err)
+		}
+		if strings.ContainsAny(source, ",\"\n") {
+			return nil, fmt.Errorf("sandbox cannot mount %q: unsupported character in the path", source)
+		}
+		slog.Info("sandbox read-only directory", "session_id", l.SessionID, "sandbox", l.Sandbox, "from", dir.From, "source", source, "to", dir.To)
+		// Read-only does not extend to other filesystems mounted below the
+		// source, so those must not come along.
+		external = append(external, "type=bind,source="+source+",target="+dir.To+",readonly,bind-nonrecursive")
+	}
 	add := func(root string, dirs []string) {
 		dirs = append([]string{}, dirs...)
 		sort.Strings(dirs) // a directory before those inside it
@@ -304,7 +327,7 @@ func (m *Manager) mounts(def config.Sandbox, l Launch, in *instance) ([]string, 
 	}
 	add(filepath.Join(m.root(l.Sandbox), "shared"), def.Shared)
 	add(filepath.Join(in.dir, "private"), def.Private)
-	out := make([]string, len(list))
+	out := make([]string, len(list), len(list)+len(external))
 	for i, mt := range list {
 		if strings.ContainsAny(mt.source+mt.target, ",\"\n") {
 			return nil, fmt.Errorf("sandbox cannot mount %q: unsupported character in the path", mt.source)
@@ -324,7 +347,34 @@ func (m *Manager) mounts(def config.Sandbox, l Launch, in *instance) ([]string, 
 			out[i] += ",readonly"
 		}
 	}
-	return out, nil
+	return append(out, external...), nil
+}
+
+// readOnlySource resolves a configured host directory. Resolving on every
+// launch lets the host switch a symlink to a new version. Links inside the
+// directory are resolved in the container, where they cannot lead out of it.
+func (m *Manager) readOnlySource(from string) (string, error) {
+	source, err := filepath.EvalSymlinks(from)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", from)
+	}
+	// Agents write below this directory, so a path through it could be
+	// redirected, and one above it would show sessions each other's files.
+	state, err := filepath.EvalSymlinks(filepath.Join(m.opts.Home, "sandboxes"))
+	if err != nil {
+		return "", err
+	}
+	if config.PathsOverlap(source, state) {
+		return "", fmt.Errorf("%s overlaps %s, which holds the sandboxes' own files", from, state)
+	}
+	return source, nil
 }
 
 // makeParents creates the directories above rel in home, which would otherwise

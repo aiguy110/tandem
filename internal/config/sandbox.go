@@ -36,6 +36,9 @@ type Sandbox struct {
 	// Private lists directories inside a shared one that stay per session,
 	// such as a harness's transcripts.
 	Private []string `yaml:"private,omitempty"`
+	// ReadOnly lists host directories every container of the sandbox sees
+	// but cannot change, such as reference material.
+	ReadOnly []SandboxReadOnly `yaml:"readOnly,omitempty"`
 
 	Network   SandboxNetwork              `yaml:"network,omitempty"`
 	MCP       map[string]SandboxMCPServer `yaml:"mcp,omitempty"`
@@ -44,6 +47,12 @@ type Sandbox struct {
 	// Access maps a group name to the targets a session may reach once a
 	// user approves that group for it. A session can hold one group.
 	Access map[string]SandboxAccessGroup `yaml:"access,omitempty"`
+}
+
+// SandboxReadOnly shows host directory From at To in the container.
+type SandboxReadOnly struct {
+	From string `yaml:"from"`
+	To   string `yaml:"to"`
 }
 
 // SandboxNetwork is the outbound policy. The sandbox has no network of its
@@ -92,6 +101,13 @@ type SandboxAccessGroup struct {
 	Targets map[string]string `yaml:"targets"`
 }
 
+// Directories in the container that Tandem's own mounts use.
+const (
+	SandboxHomeDir   = "/home/agent"
+	SandboxTandemDir = "/tandem"
+	SandboxSSHConfig = "/etc/ssh/ssh_config"
+)
+
 var (
 	sandboxNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 	targetAliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}$`)
@@ -134,7 +150,7 @@ func LoadSandboxes(home string) (map[string]Sandbox, error) {
 		return nil, err
 	}
 	for name, sandbox := range out {
-		if err := sandbox.normalize(name, userHome); err != nil {
+		if err := sandbox.normalize(name, home, userHome); err != nil {
 			return nil, fmt.Errorf("invalid %s: sandboxes.%s: %w", file, name, err)
 		}
 		out[name] = sandbox
@@ -142,7 +158,7 @@ func LoadSandboxes(home string) (map[string]Sandbox, error) {
 	return out, nil
 }
 
-func (s *Sandbox) normalize(name, userHome string) error {
+func (s *Sandbox) normalize(name, home, userHome string) error {
 	if !sandboxNamePattern.MatchString(name) {
 		return errors.New("a sandbox name has lowercase letters, digits and hyphens only")
 	}
@@ -161,7 +177,7 @@ func (s *Sandbox) normalize(name, userHome string) error {
 		if _, dup := s.Env[key]; dup {
 			return fmt.Errorf("%s is set in both env and secretEnv", key)
 		}
-		resolved, err := secretPath(file, userHome)
+		resolved, err := hostPath(file, userHome)
 		if err != nil {
 			return fmt.Errorf("secretEnv.%s: %w", key, err)
 		}
@@ -188,6 +204,25 @@ func (s *Sandbox) normalize(name, userHome string) error {
 		}
 		s.Private[i] = clean
 	}
+	// Session work directories and uploads appear under home at their host paths.
+	reserved := []string{SandboxHomeDir, SandboxTandemDir, SandboxSSHConfig, "/proc", "/sys", "/dev", home}
+	for i, dir := range s.ReadOnly {
+		from, err := hostPath(dir.From, userHome)
+		if err != nil {
+			return fmt.Errorf("readOnly: from: %w", err)
+		}
+		if !path.IsAbs(dir.To) || strings.ContainsAny(dir.To, ",\"\r\n\x00") {
+			return fmt.Errorf("readOnly: to: %q must be an absolute path in the container", dir.To)
+		}
+		to := path.Clean(dir.To)
+		for _, other := range reserved {
+			if PathsOverlap(to, other) {
+				return fmt.Errorf("readOnly: to: %s overlaps %s, which is already used in the container", to, other)
+			}
+		}
+		reserved = append(reserved, to)
+		s.ReadOnly[i] = SandboxReadOnly{From: from, To: to}
+	}
 	for i, entry := range s.Network.Allow {
 		clean, err := normalizeAllow(entry)
 		if err != nil {
@@ -207,14 +242,14 @@ func (s *Sandbox) normalize(name, userHome string) error {
 			return fmt.Errorf("mcp.%s: tools must list at least one tool", id)
 		}
 		for header, secret := range server.SecretHeaders {
-			if secret.File, err = secretPath(secret.File, userHome); err != nil {
+			if secret.File, err = hostPath(secret.File, userHome); err != nil {
 				return fmt.Errorf("mcp.%s.secretHeaders.%s: %w", id, header, err)
 			}
 			server.SecretHeaders[header] = secret
 		}
 	}
 	if t := s.Tailscale; t != nil && t.AuthKeyFile != "" {
-		resolved, err := secretPath(t.AuthKeyFile, userHome)
+		resolved, err := hostPath(t.AuthKeyFile, userHome)
 		if err != nil {
 			return fmt.Errorf("tailscale.authKeyFile: %w", err)
 		}
@@ -284,6 +319,15 @@ func normalizeAllow(entry string) (string, error) {
 	return net.JoinHostPort(host, port), nil
 }
 
+// PathsOverlap reports whether one of two clean absolute paths is the other or
+// contains it.
+func PathsOverlap(a, b string) bool {
+	within := func(child, parent string) bool {
+		return child == parent || strings.HasPrefix(child, strings.TrimSuffix(parent, "/")+"/")
+	}
+	return within(a, b) || within(b, a)
+}
+
 func homeRelative(dir string) (string, error) {
 	clean := path.Clean(dir)
 	if dir == "" || clean == "." || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsAny(clean, ":,\x00") {
@@ -292,7 +336,7 @@ func homeRelative(dir string) (string, error) {
 	return clean, nil
 }
 
-func secretPath(file, userHome string) (string, error) {
+func hostPath(file, userHome string) (string, error) {
 	if rest, ok := strings.CutPrefix(file, "~/"); ok {
 		file = filepath.Join(userHome, rest)
 	}

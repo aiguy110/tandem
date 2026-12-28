@@ -25,6 +25,8 @@ sandboxes:
       ANTHROPIC_API_KEY: ~/.tandem/secrets/model-key
     shared: [.omp/agent]                 # home directories all its sessions share (a login)
     private: [.omp/agent/sessions]       # parts of those that stay per session (transcripts)
+    readOnly:                            # host directories sessions can read but not change
+      - {from: ~/.tandem/sandbox-data/product-src, to: /opt/src/product}
     network:
       allow: [api.anthropic.com, "*.example.com", "git.example.com:8443"]   # default port 443
     mcp:
@@ -53,6 +55,47 @@ Build an image from [`docs/examples/sandbox/Containerfile`](examples/sandbox/Con
 needs glibc and the tools the agent should use. Tandem mounts the harness runtimes it manages
 and its own helper read-only, so the image needs no harness; the `omp` command is provided too.
 Other agents' CLIs (for the Terminal switch) must be in the image.
+
+### Read-only directories
+
+`readOnly` shows host directories in every container of the sandbox: the agent's, the Terminal
+tab's, the CLI switch's and `tandem sandbox shell`'s. Use it for reference material that changes
+more often than the image.
+
+- `from` is an absolute or `~/` directory. If it is missing, the session does not start.
+- `to` must not overlap another `readOnly` target or a path Tandem uses: `/home/agent`, `/tandem`,
+  `/etc/ssh/ssh_config`, `$TANDEM_HOME` or a harness runtime.
+- The agent can read everything in the directory, including a clone's `.git/config` and any token
+  in it. Export the files, or check for credentials first.
+- Symlinks inside the directory are resolved in the container, so they cannot expose other host
+  files. Another filesystem mounted below `from` is not included; the container may refuse to
+  start instead.
+
+Each container gets the directory as it is when the container starts. Files edited in place change
+under running sessions too, possibly halfway through their work. To avoid that, write each version
+to a new directory and swap it in, by rename or by pointing a symlink used as `from` at it.
+Running containers keep the old version; keep it on disk until they end. New ones get the new
+version, including those of an existing session: its Terminal tab, or its agent when it starts
+again after being idle.
+
+### Skills
+
+Global and project skills are not passed on. Offer selected ones to omp from a read-only directory
+that also holds the settings pointing at them:
+
+```
+~/.tandem/sandbox-data/omp/config.yml          skills: {customDirectories: [/opt/omp/skills]}
+~/.tandem/sandbox-data/omp/skills/<name>/SKILL.md
+```
+
+```yaml
+    env: {PI_CONFIG_FILES: /opt/omp/config.yml}
+    readOnly:
+      - {from: ~/.tandem/sandbox-data/omp, to: /opt/omp}
+```
+
+These settings win over those in `.omp/agent`, and no session can change them or the skills. If
+`.omp/agent` is shared, a session can still add skills of its own there, which the next ones load.
 
 ## Use it
 
@@ -97,9 +140,9 @@ Not available: scripts, the shared browser, secrets and the vault, artifacts, pa
 and triggers and intents (these can act on other sessions).
 
 The container runs rootless as your user with no capabilities, a read-only image, and none of the
-daemon's environment. Harness runtimes and the session's uploads are mounted read-only. Tandem
-gives the agent no file or terminal service on the host, and never runs Git on the host in a
-sandbox's directory. The session's Terminal tab, the CLI switch and sign-in terminals run in
+daemon's environment. Harness runtimes, the session's uploads and `readOnly` directories are
+mounted read-only. Tandem gives the agent no file or terminal service on the host, and never runs
+Git on the host in a sandbox's directory. The session's Terminal tab, the CLI switch and sign-in terminals run in
 containers with the same mounts. If a container cannot start, the session does not start; there
 is no fallback to the host.
 

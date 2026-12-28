@@ -136,6 +136,64 @@ func TestMountParentsDoNotFollowSymlinksOut(t *testing.T) {
 	}
 }
 
+func TestReadOnlyDirectories(t *testing.T) {
+	m, l := testManager(t)
+	outside := t.TempDir()
+	v1, v2, current := filepath.Join(outside, "v1"), filepath.Join(outside, "v2"), filepath.Join(outside, "current")
+	for _, dir := range []string{v1, v2} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	define := func(from, to string) {
+		t.Helper()
+		text := testConfig + "    readOnly: [{from: " + from + ", to: " + to + "}]\n"
+		if err := os.WriteFile(filepath.Join(m.opts.Home, "config.yml"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	define(current, "/opt/src")
+	if _, err := m.Command(l); err == nil || !strings.Contains(err.Error(), current) {
+		t.Fatalf("missing source: err = %v", err)
+	}
+	if _, err := os.Lstat(current); err == nil {
+		t.Fatal("a missing source was created")
+	}
+	for _, version := range []string{v1, v2} {
+		_ = os.Remove(current)
+		if err := os.Symlink(version, current); err != nil {
+			t.Fatal(err)
+		}
+		cmd, err := m.Command(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "source=" + version + ",target=/opt/src,readonly"; !strings.Contains(strings.Join(cmd.Args, " "), want) {
+			t.Errorf("missing mount %s", want)
+		}
+	}
+	file := filepath.Join(outside, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime := filepath.Join(outside, "runtime")
+	if err := os.Mkdir(runtime, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.opts.ReadOnly = []string{runtime}
+	for name, tc := range map[string]struct{ from, to, want string }{
+		"file":           {file, "/opt/src", "not a directory"},
+		"agent-writable": {l.CWD, "/opt/src", "sandboxes' own files"},
+		"parent of all":  {m.opts.Home, "/opt/src", "sandboxes' own files"},
+		"over a runtime": {v1, runtime + "/bin", "which Tandem mounts"},
+	} {
+		define(tc.from, tc.to)
+		if _, err := m.Command(l); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
 func TestSessionSocketServesItsGateway(t *testing.T) {
 	m, l := testManager(t)
 	var auth, body string
