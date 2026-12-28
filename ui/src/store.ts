@@ -613,7 +613,9 @@ export interface StoreState {
   setAppearance: (a: Appearance) => void;
   toggleSessionsRail: () => void;
   toggleSubagentFold: (parentId: string) => void;
-  revealInRail: (id: string) => void;
+  // Scrolls the rail to a session's row and pulses it. openRail also expands a
+  // collapsed rail; without it a collapsed rail stays shut.
+  revealInRail: (id: string, openRail?: boolean) => void;
   toggleApprovalsRail: () => void;
   setModal: (m: ModalKind) => void;
   openSpawnAtHost: (hostId: string) => void;
@@ -2681,7 +2683,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     }),
     // Ancestors the user folded shut would hide the row, so drop those
     // choices: the default keeps a focused subagent's parents open.
-    revealInRail: (id) => set((st) => {
+    revealInRail: (id, openRail = false) => set((st) => {
       let subagentFolds = st.subagentFolds;
       const seen = new Set([id]);
       for (let parent = st.sessions[id]?.parentId; parent && !seen.has(parent); parent = st.sessions[parent]?.parentId) {
@@ -2693,7 +2695,11 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (subagentFolds !== st.subagentFolds) {
         try { localStorage.setItem(SUBAGENT_FOLDS_KEY, JSON.stringify(subagentFolds)); } catch { /* storage unavailable */ }
       }
-      return { subagentFolds, railReveal: { id, nonce: (st.railReveal?.nonce ?? 0) + 1 } };
+      return {
+        subagentFolds,
+        railReveal: { id, nonce: (st.railReveal?.nonce ?? 0) + 1 },
+        sessionsRailCollapsed: st.sessionsRailCollapsed && !openRail,
+      };
     }),
     toggleApprovalsRail: () => set((st) => ({ approvalsRailCollapsed: !st.approvalsRailCollapsed })),
     setModal: (m) => {
