@@ -6,6 +6,7 @@ import type { BrowserInstanceRequest, NotifSeverity, SecretRequest, Takeover } f
 import type { Approval, AttentionItem, BrowserSnapshot, SystemNotification } from '../wire';
 import { storedToken } from '../ws/client';
 import { PermissionRequestDetails } from './PermissionRequest';
+import { SecretInput } from './SecretInput';
 import { usePresence } from '../transitions';
 
 const SEVERITY_CLASS: Record<NotifSeverity, string> = {
@@ -467,7 +468,7 @@ function SecretEntryModal({ request, onClose }: { request: SecretRequest; onClos
       <p>An agent wants to look up logins for <code>{request.origin}</code>.</p>
       <p className="sub">{request.reason}</p>
       <p className="secret-assurance">Your master password goes only to Tandem’s daemon, which passes it to the Bitwarden CLI and keeps the session key in memory. Agents never see either. The vault locks again after a period of inactivity and when Tandem stops.</p>
-      <label>Master password<input autoFocus type="password" autoComplete="off" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && value && !busy) void resolve(false); }} /></label>
+      <label>Master password<SecretInput aria-label="Master password" autoFocus value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && value && !busy) void resolve(false); }} /></label>
     </>, <><button className="btn-deny" disabled={busy} onClick={() => void resolve(true)}>Deny</button><span style={{ flex: 1 }} /><button disabled={busy || !value} className="btn-approve" onClick={() => void resolve(false)}>{busy ? 'Unlocking…' : 'Unlock'}</button></>);
   }
   if (request.usage === 'vault_capture') {
@@ -518,7 +519,7 @@ function SecretEntryModal({ request, onClose }: { request: SecretRequest; onClos
         <p><strong>{request.service}</strong> credential for <code>{request.usage === 'file' ? request.path : request.origin}</code></p>
         <p className="sub">Agent-provided reason (untrusted): {request.reason}</p>
         <p className="secret-assurance">The value is sent directly to Tandem’s in-memory broker. It is not added to the prompt, transcript, event log, or agent tool result.</p>
-        <label>Secret value<input autoFocus type="password" autoComplete="off" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)} /></label>
+        <label>Secret value<SecretInput aria-label="Secret value" autoFocus value={value} onChange={(e) => setValue(e.target.value)} /></label>
         <div className="sub">{request.usage === 'file'
           ? <>Written only to the approved workspace file. A cooperative agent can edit it through redacted Tandem file tools without putting the value in its transcript.</>
           : <>Injected only as <code>{request.headerName}</code> when calling the approved origin.</>}</div>

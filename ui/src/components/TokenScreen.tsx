@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useStore } from '../store';
+import { SecretInput } from './SecretInput';
 
 // Shown when no token is present, or the daemon rejected it (4401). The user
 // pastes the bootstrap token; we persist it and reconnect (D15).
@@ -22,9 +23,10 @@ export function TokenScreen({ rejected }: { rejected: boolean }) {
           Paste the bearer token the daemon printed on startup (the <code>#t=</code> fragment of the bootstrap URL), or open the bootstrap URL
           directly.
         </p>
-        <input
+        <SecretInput
           autoFocus
-          type="password"
+          autoComplete="current-password"
+          aria-label="Bearer token"
           placeholder="bearer token"
           value={value}
           onChange={(e) => setValue(e.target.value)}
