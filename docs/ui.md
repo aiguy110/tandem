@@ -78,7 +78,8 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   `ui:focus-session:` notification action, or a cross-host link chip also reveals its rail row
   (`revealInRail` in `src/store.ts`): the row's host and Sessions sections and any folded
   subagent parents open, the rail smooth-scrolls the row clear of the sticky headers, and the
-  row pulses once in view.
+  row pulses once in view. These leave a collapsed rail shut; clicking the session name in the
+  pane header does the same but also opens the rail.
 - **Top — Conductor bar.** `+ Agent` (dir-first quick-spawn), `Assign task`, `⌘K` command
   palette (jump / spawn / run commands, with keybindings shown inline), and `Aa` for the
   Appearance modal — theme plus the app-wide and terminal font sizes, which can be locked to

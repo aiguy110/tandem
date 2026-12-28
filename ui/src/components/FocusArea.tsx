@@ -154,7 +154,7 @@ export function FocusArea() {
               type="button"
               className="focus-title-name"
               title={`${agent.name}\n\nShow in sessions rail`}
-              onClick={() => useStore.getState().revealInRail(agent.id)}
+              onClick={() => useStore.getState().revealInRail(agent.id, true)}
             >
               {agent.name}
             </button>

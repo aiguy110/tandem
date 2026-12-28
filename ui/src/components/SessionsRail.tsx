@@ -25,6 +25,8 @@ const SEVERITY_CLASS: Record<NotifSeverity, string> = {
 
 // A delete slower than this gets its timeline reported to the daemon log.
 const SLOW_DELETE_MS = 3000;
+// How long the .app grid takes to open or close a rail (styles.css).
+const RAIL_SLIDE_MS = 225;
 
 // Left rail — the orchestra. One row per agent in the order arranged by the
 // user, with subagent child sessions nested under their parent. Click =
@@ -128,7 +130,14 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   // Keep the full dock alive until the grid has finished contracting, so its
   // contents stay clipped by the shrinking dock rather than disappearing at
   // the start of the transition.
-  const { mounted: expandedMounted, closing: railClosing } = usePresence(!collapsed, 225);
+  const { mounted: expandedMounted, closing: railClosing } = usePresence(!collapsed, RAIL_SLIDE_MS);
+  // When the rail last went from collapsed to open.
+  const openedAt = useRef(-Infinity);
+  const wasCollapsed = useRef(collapsed);
+  useLayoutEffect(() => {
+    if (wasCollapsed.current && !collapsed) openedAt.current = performance.now();
+    wasCollapsed.current = collapsed;
+  }, [collapsed]);
   const [pendingConfirmation, setConfirmation] = useState<{ id: string; preview: ClosePreview; forceReason?: string } | null>(null);
   // Hold the dialog on screen while it animates away.
   const { rendered: confirmation, closing: confirmClosing } = useValuePresence(pendingConfirmation);
@@ -226,14 +235,27 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   const cancelReveal = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelReveal.current?.(), []);
   useLayoutEffect(() => {
-    if (!revealId) return;
+    // A rail that is just opening mounts its rows on the next render.
+    if (!revealId || (!collapsed && !expandedMounted)) return;
     setRevealId(null);
-    const row = rowNodes.current.get(revealId);
-    const scroller = scrollerRef.current;
-    if (!row || !scroller) return;
     cancelReveal.current?.();
-    cancelReveal.current = scrollRowIntoView(scroller, row, headRef.current);
-  }, [revealId]);
+    cancelReveal.current = null;
+    const reveal = (instant: boolean) => {
+      const row = rowNodes.current.get(revealId);
+      const scroller = scrollerRef.current;
+      cancelReveal.current = row && scroller ? scrollRowIntoView(scroller, row, headRef.current, instant) : null;
+    };
+    // Rows reflow while the rail slides open, so measure once it has settled.
+    // It opens at the top of the list, a place the user was not looking at, so
+    // jump to the row rather than scrolling past everything above it.
+    const settling = openedAt.current + RAIL_SLIDE_MS - performance.now();
+    if (settling <= 0) {
+      reveal(false);
+      return;
+    }
+    const timer = window.setTimeout(() => reveal(true), settling);
+    cancelReveal.current = () => window.clearTimeout(timer);
+  }, [revealId, collapsed, expandedMounted]);
   // Layout, not paint: the rows have to be displaced before the browser has a
   // chance to show them in their new places. Runs after every render but only
   // does anything when a drop or completed deletion asked for it.
@@ -840,7 +862,7 @@ export function scrollGroupIntoView(scroller: HTMLElement, group: HTMLElement, h
 // Smoothly scrolls `row` fully into view inside `scroller`, clear of the sticky
 // rail head and the host dividers stacked above and below it, then pulses it
 // once the scroll has settled. Returns a cancel for the pending pulse.
-export function scrollRowIntoView(scroller: HTMLElement, row: HTMLElement, head: HTMLElement | null): () => void {
+export function scrollRowIntoView(scroller: HTMLElement, row: HTMLElement, head: HTMLElement | null, instant = false): () => void {
   const view = scroller.getBoundingClientRect();
   const rect = row.getBoundingClientRect();
   const own = row.closest('.session-host-group')?.querySelector<HTMLElement>(':scope > .session-host-divider');
@@ -854,9 +876,19 @@ export function scrollRowIntoView(scroller: HTMLElement, row: HTMLElement, head:
   const reduced = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   let timer = 0;
   let animation: Animation | undefined;
-  const pulse = () => {
-    scroller.removeEventListener('scrollend', pulse);
+  // Browsers without scrollend (and a scroll clamped short of its target)
+  // still pulse once the scroller has been still for a while.
+  const awaitStill = () => {
     window.clearTimeout(timer);
+    timer = window.setTimeout(pulse, reduced || instant ? 0 : 700);
+  };
+  const stopWaiting = () => {
+    scroller.removeEventListener('scrollend', pulse);
+    scroller.removeEventListener('scroll', awaitStill);
+    window.clearTimeout(timer);
+  };
+  const pulse = () => {
+    stopWaiting();
     if (typeof row.animate !== 'function') return;
     const ring = 'inset 0 0 0 2px var(--agent)';
     const clear = 'inset 0 0 0 2px transparent';
@@ -869,14 +901,12 @@ export function scrollRowIntoView(scroller: HTMLElement, row: HTMLElement, head:
     pulse();
   } else {
     scroller.addEventListener('scrollend', pulse);
-    // Browsers without scrollend (and a scroll clamped short of its target)
-    // still pulse once a smooth scroll has had time to finish.
-    timer = window.setTimeout(pulse, reduced ? 0 : 700);
-    scroller.scrollBy({ top: delta, behavior: reduced ? 'auto' : 'smooth' });
+    scroller.addEventListener('scroll', awaitStill);
+    awaitStill();
+    scroller.scrollBy({ top: delta, behavior: reduced || instant ? 'auto' : 'smooth' });
   }
   return () => {
-    scroller.removeEventListener('scrollend', pulse);
-    window.clearTimeout(timer);
+    stopWaiting();
     animation?.cancel();
   };
 }
