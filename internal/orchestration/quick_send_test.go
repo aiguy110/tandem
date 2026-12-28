@@ -49,6 +49,9 @@ func TestQuickSendIsDeliveredAsTheUsersMessage(t *testing.T) {
 		t.Fatalf("consume: retry=%v err=%v", retry, err)
 	}
 	h.finish(claim)
+	if entries, err := h.db.PaddlerInboxEntries(t.Context(), "visa", 1); err != nil || len(entries) != 1 || entries[0].Session != "primary" {
+		t.Fatalf("inbox entries = %+v, %v", entries, err)
+	}
 	prompts := adapter.promptTexts()
 	if len(prompts) != 1 || !strings.HasPrefix(prompts[0], text) || !strings.Contains(prompts[0], "quick send") {
 		t.Fatalf("prompt = %q", prompts)

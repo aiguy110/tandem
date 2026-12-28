@@ -1649,6 +1649,8 @@ body.dock-resizing .app { transition: none; }
 .paddler-details-heading { display: flex; align-items: baseline; gap: 10px; font-size: var(--fs-sm); }
 .paddler-tag { padding: 0 5px; border-radius: 999px; background: var(--surface-3); color: var(--text-dim); font-size: var(--fs-xs); }
 .paddler-inbox-summary { flex: 1 1 auto; min-width: 0; }
+.paddler-inbox-session { display: block; font-size: var(--fs-xs); }
+.paddler-inbox-session .orch-link { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 .paddler-inbox li > .paddler-faint { flex: none; white-space: nowrap; }
 .paddler-inbox-state { flex: none; min-width: 6.5em; padding: 0 5px; border-radius: 999px; background: var(--surface-3); color: var(--text-dim); font-size: var(--fs-xs); text-align: center; }
 .paddler-inbox-pending { background: var(--warn-soft); color: var(--warn); }

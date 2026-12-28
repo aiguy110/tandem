@@ -25,6 +25,9 @@ type InboxEntry struct {
 	Attempts int    `json:"attempts,omitempty"`
 	Lane     string `json:"lane"`
 	Summary  string `json:"summary"`
+	// SessionID is the session the item was handed to, which may have closed
+	// since; empty until then.
+	SessionID string `json:"sessionId,omitempty"`
 	// Acknowledged marks a failed item the user dismissed or a later run of
 	// its schedule superseded; it no longer counts as a failure.
 	Acknowledged bool `json:"acknowledged,omitempty"`
@@ -80,10 +83,20 @@ func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
 	for _, g := range grants {
 		d.FileGrants = append(d.FileGrants, FileGrant{Path: g.Path, CreatedAt: formatTime(g.CreatedAt)})
 	}
+	holders := make(map[string]string, len(threads))
+	for _, t := range threads {
+		holders[t.Thread] = t.Session
+	}
 	for _, item := range items {
+		sessionID := item.Session
+		if sessionID == "" && (item.State == "done" || item.State == "failed") {
+			// Finished before sessions were recorded: its thread's session.
+			sessionID = holders[item.Lane]
+		}
 		e := InboxEntry{
 			ID: item.ID, Kind: item.Kind, State: item.State, Claimed: item.Claimed, Attempts: item.Attempts, Lane: item.Lane,
 			Acknowledged: item.AcknowledgedAt > 0,
+			SessionID:    sessionID,
 			Summary:      orchestration.InboxItemSummary(slug, item.Kind, item.Payload),
 			CreatedAt:    formatTime(item.CreatedAt),
 		}

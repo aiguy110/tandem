@@ -94,6 +94,42 @@ it('opens a remote paddler\'s details from its rail row and focuses its sessions
   expect(useStore.getState().modal).toBe('none');
 });
 
+it('jumps from an inbox item to the session that got it', async () => {
+  const focus = vi.fn();
+  const at = paddler.createdAt;
+  const getPaddlerDetails = vi.fn(async () => ({
+    threads: [],
+    inbox: [
+      { id: 'a', kind: 'quick_send', state: 'done' as const, lane: 'a', summary: 'delivered', sessionId: 'primary', createdAt: at },
+      { id: 'b', kind: 'quick_send', state: 'done' as const, lane: 'b', summary: 'finished', sessionId: 'gone', createdAt: at },
+      { id: 'c', kind: 'quick_send', state: 'pending' as const, lane: 'c', summary: 'waiting', createdAt: at },
+    ],
+  }));
+  useStore.setState({ focus, refreshAutomation: async () => undefined, getPaddlerDetails });
+  const agents = (status: 'idle' | 'working') => __testApplyServerMsg({ t: 'agents', agents: [{
+    id: `fed~${owner}~primary`, name: 'Release work', hostId: owner, status,
+    pendingApprovals: 0, controlMode: 'transcript', adapter: 'acp', canHandoff: false,
+    workspace: { kind: 'worktree', repo: '', repoPath: '', cwd: '', branch: '' },
+  }] });
+  agents('idle');
+  __testApplyServerMsg({ t: 'paddlers', hostId: owner, paddlers: [paddler], available: [], proposals: [] });
+  useStore.getState().openPaddlerModal('paddler-details', { hostId: owner, slug: paddler.slug });
+  render(<PaddlerDetailsModal />);
+  openTab('Inbox');
+  const row = async (summary: string) => within((await screen.findByText(summary)).closest('li')!);
+  expect((await row('finished')).getByText('session closed')).toBeTruthy();
+  expect((await row('waiting')).queryByRole('button')).toBeNull();
+
+  // The session starting a turn may mean a queued item just reached it.
+  const loads = getPaddlerDetails.mock.calls.length;
+  await act(async () => agents('working'));
+  expect(getPaddlerDetails.mock.calls.length).toBe(loads + 1);
+
+  fireEvent.click((await row('delivered')).getByRole('button', { name: 'Release work' }));
+  expect(focus).toHaveBeenCalledWith(`fed~${owner}~primary`);
+  expect(useStore.getState().modal).toBe('none');
+});
+
 it('previews five items per section and expands only the selected section', async () => {
   const ids = ['1', '2', '3', '4', '5', '6', '7'];
   const at = paddler.createdAt;

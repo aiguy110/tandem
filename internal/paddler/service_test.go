@@ -1113,6 +1113,9 @@ func TestDetailsListsInboxNewestFirstWithSummariesAndThreads(t *testing.T) {
 	if err != nil || claim == nil || claim.Item.ID != "tmr-1" {
 		t.Fatalf("claim = %+v, %v", claim, err)
 	}
+	if err := db.SetPaddlerInboxSession(claim.Item, "timer-session"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.FinishPaddlerInbox(t.Context(), claim, nil, false, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
@@ -1127,10 +1130,10 @@ func TestDetailsListsInboxNewestFirstWithSummariesAndThreads(t *testing.T) {
 	if len(d.Inbox) != 2 {
 		t.Fatalf("inbox = %+v", d.Inbox)
 	}
-	if got := d.Inbox[0]; got.ID != "qs-1" || got.State != "pending" || got.Summary != "quick send: ship it (+1 file(s))" || got.FinishedAt != "" {
+	if got := d.Inbox[0]; got.ID != "qs-1" || got.State != "pending" || got.Summary != "quick send: ship it (+1 file(s))" || got.FinishedAt != "" || got.SessionID != "" {
 		t.Fatalf("newest item = %+v", got)
 	}
-	if got := d.Inbox[1]; got.ID != "tmr-1" || got.State != "done" || got.Summary != "timer: check the release workflow" || got.FinishedAt == "" || got.Attempts != 1 {
+	if got := d.Inbox[1]; got.ID != "tmr-1" || got.State != "done" || got.Summary != "timer: check the release workflow" || got.FinishedAt == "" || got.Attempts != 1 || got.SessionID != "timer-session" {
 		t.Fatalf("finished item = %+v", got)
 	}
 	if len(d.Threads) != 1 || d.Threads[0].Thread != "thread-1" || d.Threads[0].SessionID != "gone-session" || d.Threads[0].Live {

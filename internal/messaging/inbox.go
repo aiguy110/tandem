@@ -135,6 +135,9 @@ func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerI
 	if err != nil || sess == nil {
 		return true, errInboxBeforeTurn
 	}
+	if err := s.st.SetPaddlerInboxSession(item, sess.ID); err != nil {
+		slog.Warn("paddler inbox session not recorded", "event_id", item.ID, "kind", item.Kind, "paddler", item.Slug, "session_id", sess.ID, "error", err)
+	}
 	s.noteActingFor(sess.ID, env)
 	blocks := []agentadapter.PromptBlock{{Type: "text", Text: s.promptText(env, sess.ID)}}
 	shown := env

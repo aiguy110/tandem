@@ -839,6 +839,7 @@ CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_i
 		{turnVerdictsSchema, "turn verdicts table"},
 		// Failed counts come from unacknowledged failed items, not a counter.
 		{"ALTER TABLE orchestration_paddler_inbox ADD COLUMN acknowledgedAt INTEGER", "orchestration_paddler_inbox.acknowledgedAt"},
+		{"ALTER TABLE orchestration_paddler_inbox ADD COLUMN session TEXT NOT NULL DEFAULT ''", "orchestration_paddler_inbox.session"},
 		{orchestrationInboxFailuresIndex, "orchestration inbox failed index"},
 		{"DROP TABLE IF EXISTS orchestration_inbox_failures", "drop orchestration_inbox_failures"},
 		{inferenceKeySchema, "inference keys table"},

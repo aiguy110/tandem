@@ -123,6 +123,9 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 	if err != nil || sess == nil {
 		return true, errBeforeTurn
 	}
+	if err := s.opts.Store.SetPaddlerInboxSession(item, sess.ID); err != nil {
+		slog.Warn("paddler inbox session not recorded", "event_id", item.ID, "kind", item.Kind, "paddler", item.Slug, "session_id", sess.ID, "error", err)
+	}
 	var blocks []agentadapter.PromptBlock
 	if strings.TrimSpace(text) != "" {
 		blocks = append(blocks, agentadapter.PromptBlock{Type: "text", Text: text})

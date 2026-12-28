@@ -1053,6 +1053,9 @@ export interface PaddlerInboxEntry {
   attempts?: number;
   lane: string;
   summary: string;
+  // The session the item was handed to (possibly closed since). Absent
+  // before that, and from older hosts.
+  sessionId?: string;
   createdAt: string;
   // A pending item waiting out a retry delay.
   retryAt?: string;

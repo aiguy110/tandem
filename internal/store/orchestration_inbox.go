@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS orchestration_paddler_inbox (
         finishedAt INTEGER,
         lane       TEXT NOT NULL DEFAULT '',
         acknowledgedAt INTEGER,
+        session    TEXT NOT NULL DEFAULT '',
         UNIQUE (kind, eventId, slug),
         FOREIGN KEY (kind, eventId) REFERENCES orchestration_events(kind, id)
       );
@@ -216,6 +217,9 @@ type PaddlerInboxEntry struct {
 	// next be tried (later than CreatedAt after a retry); AcknowledgedAt
 	// when the user dismissed a failure, or a later run superseded it.
 	CreatedAt, ReadyAt, FinishedAt, AcknowledgedAt int64
+	// Session is the session the latest attempt was handed to; empty before
+	// one, and for items delivered before this was recorded.
+	Session string
 }
 
 // PaddlerInboxEntries lists a paddler's most recent inbox items, newest
@@ -223,7 +227,7 @@ type PaddlerInboxEntry struct {
 func (s *Store) PaddlerInboxEntries(ctx context.Context, slug string, limit int) ([]PaddlerInboxEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT i.eventId, i.slug, i.kind, COALESCE(e.payload, ''), i.attempts,
 	CASE WHEN i.lane = '' THEN 'event:' || i.eventId ELSE i.lane END, i.state, i.claimed,
-	COALESCE(e.createdAt, i.readyAt), i.readyAt, COALESCE(i.finishedAt, 0), COALESCE(i.acknowledgedAt, 0)
+	COALESCE(e.createdAt, i.readyAt), i.readyAt, COALESCE(i.finishedAt, 0), COALESCE(i.acknowledgedAt, 0), i.session
 FROM orchestration_paddler_inbox AS i
 LEFT JOIN orchestration_events AS e ON e.kind = i.kind AND e.id = i.eventId
 WHERE i.slug = ? ORDER BY i.seq DESC LIMIT ?`, slug, limit)
@@ -234,7 +238,7 @@ WHERE i.slug = ? ORDER BY i.seq DESC LIMIT ?`, slug, limit)
 	var out []PaddlerInboxEntry
 	for rows.Next() {
 		var e PaddlerInboxEntry
-		if err := rows.Scan(&e.ID, &e.Slug, &e.Kind, &e.Payload, &e.Attempts, &e.Lane, &e.State, &e.Claimed, &e.CreatedAt, &e.ReadyAt, &e.FinishedAt, &e.AcknowledgedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.Slug, &e.Kind, &e.Payload, &e.Attempts, &e.Lane, &e.State, &e.Claimed, &e.CreatedAt, &e.ReadyAt, &e.FinishedAt, &e.AcknowledgedAt, &e.Session); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -298,6 +302,14 @@ func (s *Store) PaddlerInboxClaimed(item PaddlerInboxItem) (bool, error) {
 	  AND q.state = 'pending' AND q.claimed = 1 AND i.status = 'active'
 )`, item.Kind, item.ID, item.Slug, item.Attempts).Scan(&claimed)
 	return claimed, err
+}
+
+// SetPaddlerInboxSession records the session a claimed attempt is handed to,
+// so the user can open it from the inbox. A retry records its own session.
+func (s *Store) SetPaddlerInboxSession(item PaddlerInboxItem, sessionID string) error {
+	_, err := s.db.Exec(`UPDATE orchestration_paddler_inbox SET session = ?
+WHERE kind = ? AND eventId = ? AND slug = ? AND attempts = ? AND claimed = 1`, sessionID, item.Kind, item.ID, item.Slug, item.Attempts)
+	return err
 }
 
 // RecoverPaddlerInbox releases interrupted workers' slots at startup. A

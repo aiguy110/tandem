@@ -47,8 +47,10 @@ export function PaddlerDetailsModal() {
   const generation = useRef(0);
   const remote = isLocalHost(hostId) ? undefined : hostId;
 
-  // Reload whenever the roster says the inbox or sessions moved.
-  const rosterKey = paddler ? [paddler.status, paddler.inboxPending ?? 0, paddler.inboxFailed ?? 0, paddler.lastActivity ?? '', paddler.sessionIds.join(',')].join('|') : '';
+  // Reload whenever the roster says the inbox or sessions moved, or one of
+  // the sessions starts or ends a turn (an inbox item reached it).
+  const rosterKey = paddler ? [paddler.status, paddler.inboxPending ?? 0, paddler.inboxFailed ?? 0, paddler.lastActivity ?? '',
+    paddler.sessionIds.map((id) => `${id}:${railSession(sessions, hostId, id)?.status ?? ''}`).join(',')].join('|') : '';
   useEffect(() => {
     if (!slug) return;
     const gen = ++generation.current;
@@ -198,16 +200,26 @@ export function PaddlerDetailsModal() {
           {!details && !loadError && <div className="paddlers-empty">Loading…</div>}
           {details && inbox.length === 0 && <div className="paddlers-empty">Nothing received recently.</div>}
           {inbox.length > 0 && <ul className="paddler-details-list paddler-inbox">
-            {firstItems(inbox, limit).map((item) => <li key={item.id}>
-              <span className={`paddler-inbox-state paddler-inbox-${item.acknowledged ? 'dismissed' : item.state}`}>{item.claimed ? 'delivering' : item.acknowledged ? 'dismissed' : item.state}</span>
-              <span className="paddler-inbox-summary" title={`${item.kind} · ${item.lane}`}>{item.summary}</span>
-              <span className="paddler-faint">
-                {relativeTime(item.createdAt)}
-                {(item.attempts ?? 0) > 1 && ` · ${item.attempts} attempts`}
-                {item.retryAt && ` · retry ${relativeTime(item.retryAt)}`}
-              </span>
-              {item.state === 'failed' && !item.acknowledged && <button type="button" className="orch-link" disabled={busy} onClick={() => void dismiss({ kind: item.kind, id: item.id })}>Dismiss</button>}
-            </li>)}
+            {firstItems(inbox, limit).map((item) => {
+              const session = railSession(sessions, hostId, item.sessionId);
+              return <li key={item.id}>
+                <span className={`paddler-inbox-state paddler-inbox-${item.acknowledged ? 'dismissed' : item.state}`}>{item.claimed ? 'delivering' : item.acknowledged ? 'dismissed' : item.state}</span>
+                <span className="paddler-inbox-summary">
+                  <span title={`${item.kind} · ${item.lane}`}>{item.summary}</span>
+                  {item.sessionId && <span className="paddler-inbox-session">
+                    {session
+                      ? <button type="button" className="orch-link" title="Go to the session that got this item" onClick={() => focusSession(session.id)}>{session.name}</button>
+                      : <span className="paddler-faint" title={item.sessionId}>session closed</span>}
+                  </span>}
+                </span>
+                <span className="paddler-faint">
+                  {relativeTime(item.createdAt)}
+                  {(item.attempts ?? 0) > 1 && ` · ${item.attempts} attempts`}
+                  {item.retryAt && ` · retry ${relativeTime(item.retryAt)}`}
+                </span>
+                {item.state === 'failed' && !item.acknowledged && <button type="button" className="orch-link" disabled={busy} onClick={() => void dismiss({ kind: item.kind, id: item.id })}>Dismiss</button>}
+              </li>;
+            })}
           </ul>}
         </>}
       </DetailSection>
