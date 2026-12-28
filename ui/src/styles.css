@@ -1794,8 +1794,18 @@ body.dock-resizing .app { transition: none; }
 .token-card h1 { margin: 0 0 6px; font-size: var(--fs-lg); }
 .token-card h1 b { color: var(--agent); }
 .token-card p { color: var(--text-dim); line-height: 1.6; }
-.token-card input { width: 100%; margin: 14px 0; padding: 11px 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-sm); }
+.token-card .secret-input { margin: 14px 0; }
+.token-card input { padding: 11px 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-sm); }
 .token-card .err { color: var(--err); font-size: var(--fs-sm); }
+
+/* A masked field with its show/hide button (SecretInput). */
+.secret-input { position: relative; display: flex; }
+.secret-input > input.secret-input-field { flex: 1; min-width: 0; padding-right: 42px; }
+.secret-input-field::-ms-reveal { display: none; }
+.secret-input-toggle { position: absolute; inset: 0 0 0 auto; width: 40px; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-faint); touch-action: manipulation; }
+.secret-input-toggle:hover:not(:disabled) { color: var(--text); }
+.secret-input-toggle:focus-visible { color: var(--text); outline: 1px solid var(--agent); outline-offset: -3px; }
+.secret-input-toggle svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 
 .term-host { flex: 1; min-height: 0; position: relative; background: #0c1216; }
 .term-mount { position: absolute; inset: 0; }

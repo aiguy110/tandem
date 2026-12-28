@@ -7,6 +7,7 @@ import { formatBytes, hostLabel, paddlerRepo, railSession, relativeTime } from '
 import { openDashboard } from '../artifacts';
 import { findProfile } from './launchSettings';
 import { PaddlerSettingsForm } from './PaddlerSettings';
+import { SecretInput } from './SecretInput';
 import { jobWakesPaddler, paddlerRefNode, ScriptJobRows, scriptsByHost } from './ScriptJobs';
 
 type DetailsTab = 'overview' | 'settings' | 'inbox' | 'automation' | 'access' | 'people';
@@ -525,7 +526,7 @@ function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }:
     {bot === null && <>
       <div className="paddlers-empty">No Telegram bot connected.</div>
       <form className="paddler-form" onSubmit={connect}>
-        <label>BotFather token<input type="password" name="botToken" autoComplete="new-password" spellCheck={false} required disabled={busy} /></label>
+        <label>BotFather token<SecretInput aria-label="BotFather token" name="botToken" autoComplete="new-password" required disabled={busy} /></label>
         <div className="paddler-details-acts"><button type="submit" className="btn" disabled={busy}>Connect bot</button></div>
       </form>
     </>}
