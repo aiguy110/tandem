@@ -1,6 +1,6 @@
 ---
 name: tandem
-description: How to work inside Tandem, the self-hosted daemon that runs this coding-agent session. Covers standing paddlers (paddlers_propose, paddler.md frontmatter, the wake block with schedules and triggers, revising a pending proposal, MEMORY.md and the memory tools), timers, standing intents and triggers, scheduled .tandem/scripts automations that poll Jira/GitHub/CI and wake a paddler, agent-to-agent messaging, and asking the user for attention (request_attention). Read it before proposing a paddler, a trigger or a scheduled script, or when a tandem-* MCP tool is involved.
+description: How to work inside Tandem, the self-hosted daemon that runs this coding-agent session. Covers standing paddlers (paddlers_propose, paddler.md frontmatter, the wake block with schedules and triggers, revising a pending proposal, MEMORY.md and the memory tools), timers, standing intents and triggers, scheduled .tandem/scripts automations that poll Jira/GitHub/CI and wake a paddler, sandboxes that confine a paddler's sessions to containers (config.yml `sandboxes`, tandem sandbox shell), agent-to-agent messaging, and asking the user for attention (request_attention). Read it before proposing a paddler, a trigger or a scheduled script, or when a tandem-* MCP tool is involved.
 ---
 
 # Tandem
@@ -48,4 +48,5 @@ at them.
 | The user must come and do something now | `request_attention` |
 | See what needs the user, or review recent resolutions on this host | `attention_list` |
 | See how much of a subscription's 5-hour or weekly limit is used, before starting more work | `quota_status` |
+| Confine a role that reads untrusted input, or whose access must not mix between tasks | `sandbox` in its `paddler.md`; see [sandboxes](references/sandboxes.md) |
 | Work tracking, a delegation ledger, broker routing, briefings, working through a roadmap daily | A recipe from the [cookbook](references/cookbook.md) |

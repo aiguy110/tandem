@@ -66,6 +66,9 @@ What the role is for, what "done" looks like, what it must never do,
 and who to ask.
 ```
 
+`sandbox: <name>` runs every session of the paddler in a container the user has
+defined; see [sandboxes](sandboxes.md).
+
 `quietHours` is accepted but not enforced yet.
 
 ### session policy

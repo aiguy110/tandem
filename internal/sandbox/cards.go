@@ -82,7 +82,7 @@ func (c *Cards) SignIn(sandbox, url string) {
 	c.Center.Upsert(notifications.Notification{
 		ID: id, Severity: "attention",
 		Title:   fmt.Sprintf("Sign sandbox %s in to Tailscale", sandbox),
-		Message: "Its sessions cannot reach their targets until this is done. Open: " + url,
+		Message: "Its sessions cannot reach their targets until this is done. Sign in, or on a Headscale server without web sign-in follow the page's instructions: " + url,
 		Actions: []notifications.Action{{ID: actionSignIn, Label: "Dismiss"}},
 	})
 }

@@ -37,7 +37,7 @@ sandboxes:
       loginServer: https://headscale.example.com # omit for tailscale.com
       authKeyFile: ~/.tandem/secrets/tailscale-authkey   # omit to sign in from a card
       hostname: support-agent
-      tags: ["tag:support"]
+      # tags: ["tag:support"]           # only without a tagged auth key; Headscale rejects both
     ssh: {user: agent}
     access:                              # groups of targets, approved per session
       acme: {label: Acme Corp, targets: {acme-1: "acme-1:22", acme-2: "100.64.0.7:22"}}
@@ -71,7 +71,11 @@ Sessions start in an empty directory, not a checkout. Files are kept per session
 
 To sign the harness in once for all sessions, share its login directory and run
 `tandem sandbox shell support` on the host (then, for omp, `omp` and `/login`), or do the same in
-a session's Terminal tab. The provider's sign-in hosts must be on the allowlist.
+a session's Terminal tab. The login is stored in the shared directory on the host,
+`$TANDEM_HOME/sandboxes/<name>/shared/`, so it outlives containers and restarts. The provider's
+sign-in and token hosts must be on the allowlist. The container has no browser and your browser
+cannot reach its loopback: open the printed link yourself, and if the final redirect to
+`localhost` fails to load, paste that address back (omp: `/login <address>`).
 `tandem sandbox list` checks the configuration.
 
 ## What the agent can reach
@@ -114,7 +118,9 @@ targets. The reason is the agent's own text: treat it as untrusted.
 
 Tandem runs a separate Tailscale client for the sandbox, with its own identity and state in
 `$TANDEM_HOME/sandboxes/<name>/tailscale`. It accepts no incoming connections. Without a usable
-auth key, a card shows the sign-in link. Limit that identity in the tailnet's policy as well:
+auth key, a card shows the sign-in link. On Headscale without OIDC that page only shows a
+command for an admin to run on the server, so an auth key is simpler. The key is needed only for the
+first join. Limit that identity in the tailnet's policy as well:
 Tandem decides which session reaches which target, and the policy caps what all of them could.
 
 ## What it does not protect against
