@@ -204,6 +204,43 @@ func TestThreeNodeFederationDiscoversAndRoutesToLeaf(t *testing.T) {
 	if string(received) != `{"t":"ping"}` {
 		t.Fatalf("leaf received routing metadata: %s", received)
 	}
+
+	// Subscriptions to the leaf run through the middle's tunnel. When that
+	// tunnel is replaced the leaf itself never disconnects, yet it must be
+	// announced as reconnected or its sessions stay frozen at the root.
+	announced := watchReconnects(t, root, descendant.ID)
+	root.mu.Lock()
+	tunnel := root.tunnels[middleID]
+	root.mu.Unlock()
+	_ = tunnel.conn.Close()
+	select {
+	case <-announced:
+	case <-time.After(5 * time.Second):
+		t.Fatal("leaf was not announced after the middle reconnected")
+	}
+}
+
+// watchReconnects reports each federation_host_connected published for hostID.
+func watchReconnects(t *testing.T, service *Service, hostID string) <-chan struct{} {
+	t.Helper()
+	announced := make(chan struct{}, 8)
+	t.Cleanup(service.Subscribe(func(id string, payload json.RawMessage) {
+		if id == hostID && strings.Contains(string(payload), "federation_host_connected") {
+			select {
+			case announced <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	return announced
+}
+
+func TestNewlyConnectedReportsOnlyTransitions(t *testing.T) {
+	before := []Host{{ID: "steady", Status: "connected"}, {ID: "back", Status: "offline"}, {ID: "lost", Status: "connected"}}
+	after := []Host{{ID: "steady", Status: "connected"}, {ID: "back", Status: "connected"}, {ID: "lost", Status: "offline"}, {ID: "new", Status: "connected"}}
+	if got := strings.Join(newlyConnected(before, after), ","); got != "back,new" {
+		t.Fatalf("newly connected = %q", got)
+	}
 }
 
 func TestTopologyCycleGuardRejectsOurUpstreamIdentityAndExcessDepth(t *testing.T) {

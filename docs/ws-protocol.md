@@ -883,7 +883,8 @@ type ServerMsg =
   | { t: 'event';    sessionId: string; seq: number; event: WireEvent }  // live tail (monotonic)
   | { t: 'ack';      corrId?: string; sessionId?: string; error?: string }
   | { t: 'agent_closed'; sessionId: string }
-  // A remote host's tunnel reconnected and its subscriptions were dropped;
+  // A remote host became reachable again, directly or through another host, so
+  // its subscriptions were dropped (or failed while it was away);
   // the client re-sends `subscribe` (from its lastSeq) for each listed session.
   | { t: 'resubscribe'; hostId: string; sessionIds: string[] }
   | { t: 'agents';   agents: SessionSummary[] }                           // Phase 4: reply to list_agents

@@ -3123,17 +3123,14 @@ func (c *connection) forwardFederation(m clientMessage) {
 			// The command reached a connected tunnel and is still queued on
 			// the child, which will finish it and stream the replay and live
 			// events as ordinary events. Dropping the filter here would discard
-			// them, leaving this view frozen while commands keep working. A
-			// lost tunnel instead fails fast and triggers a resubscribe.
+			// them, leaving this view frozen while commands keep working.
 			slog.Warn("remote subscribe timed out; keeping live filter for the child's late replay", "host_id", hostID, "session_id", m.SessionID, "timeout", callTimeout)
 			return
 		}
+		// A failed subscribe keeps its remoteSubs entry: the client still wants
+		// the session, and the entry is what gets it a resubscribe request once
+		// the host is reachable again.
 		slog.Warn("remote browser command failed", "type", m.T, "host_id", hostID, "session_id", m.SessionID, "error", err)
-		if m.T == "subscribe" && remoteID != "" {
-			c.mu.Lock()
-			delete(c.remoteSubs, remoteID)
-			c.mu.Unlock()
-		}
 		c.commandError(m, err)
 		return
 	}

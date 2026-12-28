@@ -397,6 +397,19 @@ func TestParentEventsReachChildUnderItsAddress(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("root event did not reach alpha")
 	}
+
+	// Alpha's subscriptions to root end with the tunnel, so a new one must
+	// announce root again.
+	announced := watchReconnects(t, f.alpha, rootHost.ID)
+	f.alpha.mu.Lock()
+	tunnel := f.alpha.upstream
+	f.alpha.mu.Unlock()
+	_ = tunnel.conn.Close()
+	select {
+	case <-announced:
+	case <-time.After(5 * time.Second):
+		t.Fatal("root was not announced after alpha's link reconnected")
+	}
 }
 
 func TestChildCannotClaimAnOriginOutsideItsSubtree(t *testing.T) {
