@@ -707,7 +707,13 @@ body.dock-resizing .app { transition: none; }
 /* Inner wrapper whose size a ResizeObserver watches to keep the tail pinned
    while rows render, expand, or lay out late (markdown, images, code). */
 .transcript-content { flex: 1 0 auto; display: flex; min-width: 0; flex-direction: column; gap: 10px; }
-.transcript-node { display: flex; min-width: 0; flex-direction: column; gap: 10px; }
+.transcript-node { position: relative; display: flex; min-width: 0; flex-direction: column; gap: 10px; }
+/* In the gap under a message's row, like Listen on the other side. */
+.message-time { position: absolute; top: calc(100% + 5px); left: 0; transform: translateY(-50%); color: var(--text-faint); font-size: var(--fs-xs); line-height: 1; white-space: nowrap; user-select: none; }
+/* Bubbles and cards have borders on both sides of the gap, so widen it. */
+.message-time.boxed { top: calc(100% + 9px); }
+.transcript-node:has(> .message-time.boxed) { margin-bottom: 8px; }
+.message-time.end { left: auto; right: 0; }
 .subagent-group { max-width: 900px; }
 .subagent-icon {
   width: 15px; height: 15px; flex: none;

@@ -1546,11 +1546,12 @@ export type ServerMsg =
   | { t: 'pong'; corrId?: string }
   | { t: 'snapshot_start' | 'snapshot_end'; sessionId: string; replayId: string }
   | { t: 'snapshot_chunk'; sessionId: string; replayId: string; data: string }
-  | { t: 'snapshot'; sessionId: string; seq: number; transcript: { seq: number; event: WireEvent }[]; status: SessionStatus; controlMode: ControlMode; pendingApprovals: Approval[]; queuedPrompts: QueuedPrompt[]; annotations?: Annotation[]; audioReadySeqs?: number[]; audioReady?: { seq: number; durationMs: number }[]; audioPosition?: { seq: number; positionMs: number; updatedAt: number }; partial?: boolean }
+  | { t: 'snapshot'; sessionId: string; seq: number; transcript: { seq: number; ts?: number; event: WireEvent }[]; status: SessionStatus; controlMode: ControlMode; pendingApprovals: Approval[]; queuedPrompts: QueuedPrompt[]; annotations?: Annotation[]; audioReadySeqs?: number[]; audioReady?: { seq: number; durationMs: number }[]; audioPosition?: { seq: number; positionMs: number; updatedAt: number }; partial?: boolean }
   | { t: 'audio_position'; sessionId: string; seq: number; positionMs: number; updatedAt: number }
   | { t: 'prompt_queue'; sessionId: string; queuedPrompts: QueuedPrompt[] }
   | { t: 'annotations'; sessionId: string; annotations: Annotation[] }
-  | { t: 'event'; sessionId: string; seq: number; event: WireEvent }
+  // ts is when the daemon recorded the event (Unix ms); older hosts omit it.
+  | { t: 'event'; sessionId: string; seq: number; ts?: number; event: WireEvent }
   | { t: 'ack'; corrId?: string; ok?: boolean; sessionId?: string; ref?: string; error?: string; promptId?: string; disposition?: 'started' | 'queued' | 'steered'; position?: number; cleared?: number; state?: string }
   | { t: 'spawn_progress'; corrId?: string; phase: string }
   // A phase of the `@new-repo-session:` spawns a prompt asked for; resent

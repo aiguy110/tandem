@@ -17,6 +17,34 @@ beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
 });
 
+describe('message times', () => {
+  it('shows when messages were sent, dated once they are not from today', () => {
+    const now = new Date();
+    const old = new Date(now.getFullYear() - 1, 0, 2, 3, 4).getTime();
+    useStore.setState({
+      sessions: {
+        'session-1': {
+          ...agent(),
+          events: [
+            { seq: 1, ts: old, event: { kind: 'user_message', text: 'Check it.' } },
+            { seq: 2, ts: now.getTime() - 1, event: { kind: 'message_chunk', text: 'All ' } },
+            { seq: 3, ts: now.getTime(), event: { kind: 'message_chunk', text: 'good.' } },
+            { seq: 4, event: { kind: 'user_message', text: 'From an older host.' } },
+          ],
+          lastSeq: 4,
+        },
+      },
+      order: ['session-1'],
+      focusedId: 'session-1',
+    });
+    const { container } = render(<TranscriptPane />);
+    const times = [...container.querySelectorAll('time.message-time')];
+    expect(times.map((el) => el.getAttribute('datetime'))).toEqual([new Date(old).toISOString(), now.toISOString()]);
+    expect(times[0].textContent).toContain(String(now.getFullYear() - 1));
+    expect(times[1].textContent).not.toContain(String(now.getFullYear()));
+  });
+});
+
 function agent(): SessionView {
   return {
     id: 'session-1',

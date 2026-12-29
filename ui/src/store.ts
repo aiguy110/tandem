@@ -300,7 +300,7 @@ export interface SessionView {
     startCommit?: string;
   };
   status: SessionStatus;
-  events: { seq: number; event: WireEvent }[]; // transcript/terminals channel, seq-ordered
+  events: { seq: number; ts?: number; event: WireEvent }[]; // transcript/terminals channel, seq-ordered
   lastSeq: number;
   pendingApprovals: Approval[];
   turnNotifications: TurnNotification[];
@@ -2224,7 +2224,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         return;
       }
       case 'event': {
-        const { sessionId, seq, event } = msg;
+        const { sessionId, seq, ts, event } = msg;
         if (event.kind === 'raw_pty') {
           ptyHub.push(sessionId, event.dataB64);
           set((st) => {
@@ -2258,7 +2258,7 @@ export const useStore = create<StoreState>((set, get, api) => {
           const a = st.sessions[sessionId] ?? shell(sessionId);
           if (seq <= a.lastSeq && st.sessions[sessionId]) return st; // already applied (dedupe)
           const prevStatus = a.status;
-          const next: SessionView = { ...a, events: [...a.events, { seq, event }], lastSeq: Math.max(a.lastSeq, seq) };
+          const next: SessionView = { ...a, events: [...a.events, { seq, ts, event }], lastSeq: Math.max(a.lastSeq, seq) };
           applyEventToView(next, event);
           if (event.kind === 'audio_state' && event.state === 'ready') {
             next.audioReadySeqs = [...new Set([...next.audioReadySeqs, event.seq])].sort((a, b) => a - b);

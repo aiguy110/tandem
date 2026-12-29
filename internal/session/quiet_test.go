@@ -39,6 +39,9 @@ func TestQuietTurnMarksOnlyArmedExactNoReply(t *testing.T) {
 			for !s.ActiveTurn() && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
+			// A harness woken for this prompt reports idle once it has loaded.
+			a.events <- statusEvent("idle")
+			a.events <- statusEvent("working")
 			for _, ev := range tc.chunks {
 				a.events <- ev
 			}
@@ -49,7 +52,8 @@ func TestQuietTurnMarksOnlyArmedExactNoReply(t *testing.T) {
 			}
 			var idle map[string]any
 			deadline = time.Now().Add(2 * time.Second)
-			for idle == nil && time.Now().Before(deadline) {
+			for idles := 0; idles < 2 && time.Now().Before(deadline); {
+				idles = 0
 				history, err := s.Log.FullHistory()
 				if err != nil {
 					t.Fatal(err)
@@ -57,6 +61,10 @@ func TestQuietTurnMarksOnlyArmedExactNoReply(t *testing.T) {
 				for _, ev := range history {
 					var p map[string]any
 					if ev.Event.Kind == "status" && json.Unmarshal(ev.Event.Payload, &p) == nil && p["status"] == "idle" {
+						idles++
+						if idles == 1 && p["quiet"] == true {
+							t.Fatal("the idle before the turn was marked quiet")
+						}
 						idle = p
 					}
 				}

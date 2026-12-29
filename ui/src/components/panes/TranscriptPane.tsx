@@ -37,9 +37,11 @@ import type { ArtifactEvent } from '../../artifacts';
 
 type PlanEvent = Extract<WireEvent, { kind: 'plan' }>;
 
+// ts (Unix ms) is absent on events from hosts too old to send it. A message's
+// is that of its last chunk, live and replayed alike.
 type Item =
-  | { kind: 'user'; key: string; seq: number; blocks: PromptBlock[] }
-  | { kind: 'message'; key: string; seq: number; text: string; parentId?: string }
+  | { kind: 'user'; key: string; seq: number; ts?: number; blocks: PromptBlock[] }
+  | { kind: 'message'; key: string; seq: number; ts?: number; text: string; parentId?: string }
   | { kind: 'thought'; key: string; seq: number; text: string; parentId?: string }
   | { kind: 'tool'; key: string; id: string; title: string; status: ToolStatus; content?: unknown; rawInput?: unknown; toolKind?: string; intent?: string; terminalId?: string; terminalOutput?: string; terminalTruncated?: boolean; parentId?: string; subagents?: string[] }
   | { kind: 'compaction'; key: string; status: ToolStatus; summary: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
@@ -49,8 +51,8 @@ type Item =
   | { kind: 'error'; key: string; message: string; authMethods?: AuthMethod[] }
   | { kind: 'mcp-auth'; key: string; server: string; serverKey: string }
   | { kind: 'workspace-rebuilt'; key: string; branch: string; from: 'saved-tip' | 'integration' | 'source'; ref: string; commit: string }
-  | { kind: 'agent-message'; key: string; id: string; direction: 'in' | 'out'; envelope: AgentEnvelope; status: string; error?: string }
-  | { kind: 'session-message'; key: string; direction: 'in' | 'out'; peer: string; text: string }
+  | { kind: 'agent-message'; key: string; ts?: number; id: string; direction: 'in' | 'out'; envelope: AgentEnvelope; status: string; error?: string }
+  | { kind: 'session-message'; key: string; ts?: number; direction: 'in' | 'out'; peer: string; text: string }
   | { kind: 'spawn-prompt'; key: string; text: string }
   | { kind: 'artifact'; key: string; artifact: ArtifactEvent }
   | { kind: 'rate-limit'; key: string; id: string; harness: string; resetAt: number; enabled: boolean; state: 'pending' | 'sent' | 'failed' | 'superseded'; queuedMessage?: string; error?: string }
@@ -130,7 +132,20 @@ function McpAuthNotice({ server, serverKey }: { server: string; serverKey: strin
     </div>
   );
 }
-function build(events: { seq: number; event: WireEvent }[], pending: Approval[]): Item[] {
+
+// When a message was sent, under its row: the time, with the date once it is
+// not from today. It sits outside the row so quoting never picks it up.
+function MessageTime({ ts, kind }: { ts: number; kind: Item['kind'] }) {
+  const at = new Date(ts);
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const now = new Date();
+  const label = at.toDateString() === now.toDateString()
+    ? time
+    : `${at.toLocaleDateString([], { month: 'short', day: 'numeric', year: at.getFullYear() === now.getFullYear() ? undefined : 'numeric' })}, ${time}`;
+  return <time className={`message-time${kind === 'message' ? '' : ' boxed'}${kind === 'user' ? ' end' : ''}`} dateTime={at.toISOString()} title={at.toLocaleString([], { dateStyle: 'full', timeStyle: 'medium' })}>{label}</time>;
+}
+
+function build(events: { seq: number; ts?: number; event: WireEvent }[], pending: Approval[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, Extract<Item, { kind: 'tool' }>>();
   const terms = new Map<string, Extract<Item, { kind: 'terminal' }>>();
@@ -145,7 +160,7 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
   const mcpNotices = new Set<string>();
   let spawnPrompt: Extract<Item, { kind: 'spawn-prompt' }> | undefined;
 
-  for (const { seq, event: ev } of events) {
+  for (const { seq, ts, event: ev } of events) {
     switch (ev.kind) {
       case 'spawn_prompt':
         // omp resends it when a restarted harness reattaches a live child.
@@ -156,6 +171,7 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
           kind: 'user',
           key: `u${seq}`,
           seq,
+          ts,
           blocks: ev.blocks ?? (ev.text != null ? [{ type: 'text', text: ev.text }] : []),
         });
         break;
@@ -169,7 +185,7 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
           existing.error = ev.error;
           break;
         }
-        const item: Extract<Item, { kind: 'agent-message' }> = { kind: 'agent-message', key: `am${seq}`, id: ev.envelope.id, direction: ev.direction, envelope: ev.envelope, status: ev.status, error: ev.error };
+        const item: Extract<Item, { kind: 'agent-message' }> = { kind: 'agent-message', key: `am${seq}`, ts, id: ev.envelope.id, direction: ev.direction, envelope: ev.envelope, status: ev.status, error: ev.error };
         agentMessages.set(ev.envelope.id, item);
         items.push(item);
         break;
@@ -194,15 +210,17 @@ function build(events: { seq: number; event: WireEvent }[], pending: Approval[])
           existing.text = ev.text;
           break;
         }
-        const item: Extract<Item, { kind: 'session-message' }> = { kind: 'session-message', key: `sm${seq}`, direction: ev.direction, peer: ev.peer, text: ev.text };
+        const item: Extract<Item, { kind: 'session-message' }> = { kind: 'session-message', key: `sm${seq}`, ts, direction: ev.direction, peer: ev.peer, text: ev.text };
         if (id) sessionMessages.set(id, item);
         items.push(item);
         break;
       }
       case 'message_chunk': {
         const last = items[items.length - 1];
-        if (last && last.kind === 'message' && last.parentId === ev.parentId) last.text += ev.text;
-        else items.push({ kind: 'message', key: `m${ev.startSeq ?? seq}`, seq: ev.startSeq ?? seq, text: ev.text, parentId: ev.parentId });
+        if (last && last.kind === 'message' && last.parentId === ev.parentId) {
+          last.text += ev.text;
+          last.ts = ts;
+        } else items.push({ kind: 'message', key: `m${ev.startSeq ?? seq}`, seq: ev.startSeq ?? seq, ts, text: ev.text, parentId: ev.parentId });
         break;
       }
       case 'thought_chunk': {
@@ -1085,7 +1103,14 @@ export function TranscriptPane() {
         ) : undefined}
       />
     );
-    if (node.children.length === 0 || it.kind !== 'tool') return <div key={`${agent.id}:${it.key}`} className="transcript-node">{row}</div>;
+    if (node.children.length === 0 || it.kind !== 'tool') {
+      return (
+        <div key={`${agent.id}:${it.key}`} className="transcript-node">
+          {row}
+          {'ts' in it && it.ts != null && <MessageTime ts={it.ts} kind={it.kind} />}
+        </div>
+      );
+    }
     // The delegate's own calls live inside its tool card's collapsible body, so
     // collapsing the spawning call folds its whole sub-agent run away.
     return (

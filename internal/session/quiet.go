@@ -21,6 +21,9 @@ const quietTextLimit = 64
 type quietTurn struct {
 	promptID string
 	eligible bool
+	// working is set once the turn has reported "working". An idle status
+	// before that belongs to a harness that was just woken, not to this turn.
+	working  bool
 	text     []byte
 	overflow bool
 }
@@ -68,7 +71,14 @@ func (s *Session) observeQuietLocked(ev eventlog.Event, kind, status, text, pare
 		// Only the reply after the last tool call is the final reply.
 		s.quiet.text, s.quiet.overflow = s.quiet.text[:0], false
 	case "status":
+		if status == string(Working) {
+			s.quiet.working = true
+		}
 		if status != string(Idle) && status != string(Error) {
+			return ev
+		}
+		if status == string(Idle) && !s.quiet.working {
+			slog.Debug("idle status before the quiet-eligible turn started", "session_id", s.ID, "prompt_id", s.quiet.promptID)
 			return ev
 		}
 		quiet := status == string(Idle) && !s.quiet.overflow && strings.TrimSpace(string(s.quiet.text)) == QuietReply

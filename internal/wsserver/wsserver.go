@@ -3923,7 +3923,7 @@ func (c *connection) subscribe(m clientMessage) {
 		}
 		transcript := make([]map[string]any, 0, len(wanted))
 		for _, le := range wanted {
-			transcript = append(transcript, map[string]any{"seq": le.Seq, "event": wireEvent(le.Event)})
+			transcript = append(transcript, map[string]any{"seq": le.Seq, "ts": le.TS, "event": wireEvent(le.Event)})
 		}
 		annotations, err := c.server.opts.Registry.ListAnnotations(sess.ID)
 		if err != nil || annotations == nil {
@@ -4156,6 +4156,6 @@ func (c *connection) unsubscribe(m clientMessage) {
 }
 
 func eventMessage(id string, le eventlog.LoggedEvent) map[string]any {
-	return map[string]any{"t": "event", "sessionId": id, "seq": le.Seq, "event": wireEvent(le.Event)}
+	return map[string]any{"t": "event", "sessionId": id, "seq": le.Seq, "ts": le.TS, "event": wireEvent(le.Event)}
 }
 func wireEvent(ev eventlog.Event) json.RawMessage { b, _ := ev.NormalizedJSON(); return b }

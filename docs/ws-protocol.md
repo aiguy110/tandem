@@ -871,7 +871,7 @@ type Channel = 'transcript' | 'pty' | 'terminals' | 'browser' | 'status';
 // reapplied after daemon restart, ACP session reload, and Transcript/Terminal handoff.
 
 // ---- Daemon → Browser ----
-// NOTE (Phase 1 deviation): `snapshot.transcript` carries `{ seq, event }[]`, not bare
+// NOTE (Phase 1 deviation): `snapshot.transcript` carries `{ seq, ts, event }[]`, not bare
 // AgentEvent[], so a reconnecting client can checkpoint per event. `terminals` / `browser`
 // snapshot fields and the dedicated `pty_frame`/`browser_frame` binary frames are Phase 2/3;
 // raw_pty and shell_pty currently ride inside normal `event` messages with `dataB64`
@@ -879,14 +879,14 @@ type Channel = 'transcript' | 'pty' | 'terminals' | 'browser' | 'status';
 // `sessionId`/`error`; `agent_closed` is emitted to every subscriber when an agent is torn down.
 type ServerMsg =
   | { t: 'snapshot'; sessionId: string; seq: number;                     // reconstruct on reconnect
-                     transcript: { seq: number; event: WireEvent }[];
+                     transcript: { seq: number; ts: number; event: WireEvent }[]; // ts: when recorded, Unix ms
                      status: SessionStatus; controlMode: ControlMode;
                      pendingApprovals: Approval[];
                      audioReadySeqs?: number[];                        // deprecated bare form, kept for compat
                      audioReady?: { seq: number; durationMs: number }[]; // durationMs 0 = unknown
                      audioPosition?: { seq: number; positionMs: number; updatedAt: number } } // omitted = nothing stored
   | { t: 'audio_position'; sessionId: string; seq: number; positionMs: number; updatedAt: number } // cross-device sync only; never sent back to the sender
-  | { t: 'event';    sessionId: string; seq: number; event: WireEvent }  // live tail (monotonic)
+  | { t: 'event';    sessionId: string; seq: number; ts: number; event: WireEvent }  // live tail (monotonic)
   | { t: 'ack';      corrId?: string; sessionId?: string; error?: string }
   | { t: 'agent_closed'; sessionId: string }
   // A remote host became reachable again, directly or through another host, so
