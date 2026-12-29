@@ -1088,6 +1088,8 @@ export interface PaddlerDetails {
   threads: PaddlerThread[];
   // Absent from hosts older than file grants.
   fileGrants?: PaddlerFileGrant[];
+  // Live session id to when it last had a message. Absent from older hosts.
+  lastMessages?: Record<string, string>;
 }
 
 export type TelegramAdminAction =
@@ -1541,7 +1543,7 @@ export type ServerMsg =
   | { t: 'quick_send_states'; corrId?: string; hostId?: string; states?: Record<string, string> }
   | { t: 'paddler_files'; corrId: string; hostId?: string; slug: string; paddlerMd: string; memoryMd: string }
   | { t: 'paddler_history'; corrId: string; hostId?: string; slug: string; commits: PaddlerCommit[] }
-  | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[]; fileGrants?: PaddlerFileGrant[] }
+  | { t: 'paddler_details'; corrId: string; hostId?: string; slug: string; inbox: PaddlerInboxEntry[]; threads: PaddlerThread[]; fileGrants?: PaddlerFileGrant[]; lastMessages?: Record<string, string> }
   | ({ t: 'telegram_admin'; corrId: string; error?: string } & Partial<TelegramAdminResult>)
   | { t: 'people_admin'; corrId: string; people?: PersonInfo[] }
   | { t: 'dashboard_access'; corrId: string; access: DashboardAccess }

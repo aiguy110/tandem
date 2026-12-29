@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { __testApplyServerMsg, LOCAL_HOST_ID, useStore } from '../store';
-import type { AutomationJob, ClientMsg, PaddlerView } from '../wire';
+import type { AutomationJob, ClientMsg, PaddlerDetails, PaddlerView } from '../wire';
 import { WsClient } from '../ws/client';
 import { PaddlerDetailsModal } from './PaddlerDetailsModal';
 import { PaddlerRenameModal } from './PaddlerRenameModal';
@@ -160,7 +160,7 @@ it('previews five items per section and expands only the selected section', asyn
 
   const section = (name: string) => within(screen.getByRole('region', { name }));
   await screen.findByRole('region', { name: 'Threads' });
-  expect(section('Sessions').getAllByRole('listitem')).toHaveLength(5);
+  expect(section('Sessions').getAllByRole('row')).toHaveLength(6); // with the header
   expect(section('Sessions').queryByRole('button', { name: /Show/ })).toBeNull();
 
   for (const [tab, name] of [['Overview', 'Threads'], ['Inbox', 'Inbox'], ['Access', 'Links']]) {
@@ -188,6 +188,42 @@ it('previews five items per section and expands only the selected section', asyn
   fireEvent.click(threads.getByRole('button', { name: 'Show less' }));
   expect(threads.queryByText('thread-6')).toBeNull();
   expect(scripts.getByText('script-7')).toBeTruthy();
+});
+
+it('lists sessions newest message first with their turn state', async () => {
+  const hour = 3_600_000;
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const lastMessages: Record<string, string> = { old: ago(5 * hour), fresh: ago(2 * hour) };
+  const getPaddlerDetails = vi.fn(async (): Promise<PaddlerDetails> => ({ threads: [], inbox: [], lastMessages }));
+  useStore.setState({ refreshAutomation: async () => undefined, getPaddlerDetails });
+  const agents = (old: 'working' | 'idle') => __testApplyServerMsg({ t: 'agents', agents: ([['old', old], ['fresh', 'blocked'], ['silent', 'idle']] as const).map(([id, status]) => ({
+    id: `fed~${owner}~${id}`, name: `${id} work`, hostId: owner, status,
+    pendingApprovals: 0, controlMode: 'transcript', adapter: 'acp', canHandoff: false,
+    workspace: { kind: 'worktree', repo: '', repoPath: '', cwd: '', branch: '' },
+  })) });
+  agents('working');
+  __testApplyServerMsg({ t: 'paddlers', hostId: owner, paddlers: [{ ...paddler, sessionIds: ['silent', 'old', 'fresh', 'unlisted'] }], available: [], proposals: [] });
+  useStore.getState().openPaddlerModal('paddler-details', { hostId: owner, slug: paddler.slug });
+  render(<PaddlerDetailsModal />);
+  const rows = () => within(screen.getByRole('region', { name: 'Sessions' })).getAllByRole('row').slice(1)
+    .map((row) => within(row).getAllByRole('cell').map((cell) => cell.textContent));
+  await screen.findByText('5h ago');
+  expect(rows()).toEqual([
+    ['fresh work', '2h ago', 'Waiting for you'],
+    ['old work', '5h ago', 'Running'],
+    ['silent work', 'none', 'Not running'],
+    ['unlisted', 'none', '—'],
+  ]);
+
+  // The turn's end updates the state and fetches the new message time.
+  lastMessages.old = ago(0);
+  await act(async () => agents('idle'));
+  expect(rows()[0]).toEqual(['old work', 'just now', 'Not running']);
+
+  // A host that does not report message times is not shown as having none.
+  getPaddlerDetails.mockResolvedValue({ threads: [], inbox: [] });
+  await act(async () => agents('working'));
+  expect(rows().map(([, at]) => at)).toEqual(['—', '—', '—', '—']);
 });
 
 it('shows a details load error', async () => {

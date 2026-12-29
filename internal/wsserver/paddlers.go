@@ -98,7 +98,7 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		var details paddler.Details
 		details, err = svc.Details(ctx, m.Slug)
 		if err == nil {
-			c.send(withCorr(map[string]any{"t": "paddler_details", "slug": details.Slug, "inbox": details.Inbox, "threads": details.Threads, "fileGrants": details.FileGrants}, m.CorrID))
+			c.send(withCorr(map[string]any{"t": "paddler_details", "slug": details.Slug, "inbox": details.Inbox, "threads": details.Threads, "fileGrants": details.FileGrants, "lastMessages": details.LastMessages}, m.CorrID))
 			return
 		}
 	case "paddler_inbox_dismiss":

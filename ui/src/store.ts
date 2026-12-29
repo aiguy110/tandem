@@ -1809,7 +1809,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         const pending = pendingPaddlerDetails.get(msg.corrId);
         if (pending) {
           pendingPaddlerDetails.delete(msg.corrId);
-          pending.resolve({ inbox: msg.inbox ?? [], threads: msg.threads ?? [], fileGrants: msg.fileGrants ?? [] });
+          pending.resolve({ inbox: msg.inbox ?? [], threads: msg.threads ?? [], fileGrants: msg.fileGrants ?? [], lastMessages: msg.lastMessages });
         }
         return;
       }

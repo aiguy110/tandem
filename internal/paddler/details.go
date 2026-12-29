@@ -54,17 +54,20 @@ type FileGrant struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// Details is what the list view leaves out: recent inbox items, threads and
-// file grants.
+// Details is what the list view leaves out: recent inbox items, threads, file
+// grants and when each live session last had a message.
 type Details struct {
 	Slug       string       `json:"slug"`
 	Inbox      []InboxEntry `json:"inbox"`
 	Threads    []Thread     `json:"threads"`
 	FileGrants []FileGrant  `json:"fileGrants"`
+	// Session id to RFC3339 time; sessions without a message are absent.
+	LastMessages map[string]string `json:"lastMessages"`
 }
 
 func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
-	if _, err := s.lookup(slug); err != nil {
+	row, err := s.lookup(slug)
+	if err != nil {
 		return Details{}, err
 	}
 	items, err := s.opts.Store.PaddlerInboxEntries(ctx, slug, detailsInboxLimit)
@@ -79,9 +82,22 @@ func (s *Service) Details(ctx context.Context, slug string) (Details, error) {
 	if err != nil {
 		return Details{}, err
 	}
-	d := Details{Slug: slug, Inbox: make([]InboxEntry, 0, len(items)), Threads: make([]Thread, 0, len(threads)), FileGrants: make([]FileGrant, 0, len(grants))}
+	var live []string
+	for _, agent := range s.opts.Sessions.List() {
+		if ident := agent.Spec.Paddler; ident != nil && ident.Slug == slug || ident == nil && agent.ID == row.PrimarySession {
+			live = append(live, agent.ID)
+		}
+	}
+	messages, err := s.opts.Store.LastMessages(live)
+	if err != nil {
+		return Details{}, err
+	}
+	d := Details{Slug: slug, LastMessages: make(map[string]string, len(messages)), Inbox: make([]InboxEntry, 0, len(items)), Threads: make([]Thread, 0, len(threads)), FileGrants: make([]FileGrant, 0, len(grants))}
 	for _, g := range grants {
 		d.FileGrants = append(d.FileGrants, FileGrant{Path: g.Path, CreatedAt: formatTime(g.CreatedAt)})
+	}
+	for id, at := range messages {
+		d.LastMessages[id] = formatTime(at)
 	}
 	holders := make(map[string]string, len(threads))
 	for _, t := range threads {

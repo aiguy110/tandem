@@ -1400,7 +1400,19 @@ const activityEventKinds = `'user_message','prompt_started','prompt_queued','age
 // session's events backwards on the primary key, so it stays cheap on a large
 // event log.
 func (s *Store) LastActivity(ids []string) (map[string]int64, error) {
-	stmt, err := s.db.Prepare(`SELECT ts FROM events WHERE sessionId = ? AND kind IN (` + activityEventKinds + `) ORDER BY seq DESC LIMIT 1`)
+	return s.lastEventTimes(ids, `kind IN (`+activityEventKinds+`)`)
+}
+
+// LastMessages returns, per session id, the timestamp (ms) of the latest
+// message in its conversation: a prompt, agent text, or a message to or from
+// another agent. Tool calls, thoughts, and subagents' text do not count.
+// Sessions without a message are omitted.
+func (s *Store) LastMessages(ids []string) (map[string]int64, error) {
+	return s.lastEventTimes(ids, `(kind IN ('user_message','prompt_started','agent_message') OR (kind = 'message_chunk' AND COALESCE(json_extract(payload, '$.parentId'), '') = ''))`)
+}
+
+func (s *Store) lastEventTimes(ids []string, where string) (map[string]int64, error) {
+	stmt, err := s.db.Prepare(`SELECT ts FROM events WHERE sessionId = ? AND ` + where + ` ORDER BY seq DESC LIMIT 1`)
 	if err != nil {
 		return nil, err
 	}

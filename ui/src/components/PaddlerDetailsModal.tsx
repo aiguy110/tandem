@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { isLocalHost, LOCAL_HOST_ID, paddlerKey, useStore } from '../store';
-import type { DashboardAccess, DashboardAccessAction, DashboardLevel, PaddlerAction, PaddlerDetails, PeopleAdminAction, PersonInfo, TelegramAdminAction, TelegramBotStatus, TelegramInvite } from '../wire';
+import type { DashboardAccess, DashboardAccessAction, DashboardLevel, PaddlerAction, PaddlerDetails, PeopleAdminAction, PersonInfo, SessionStatus, TelegramAdminAction, TelegramBotStatus, TelegramInvite } from '../wire';
 import { addressHostLabel, addressLabel } from '../messaging';
 import { formatBytes, hostLabel, paddlerRepo, railSession, relativeTime } from '../paddlers';
 import { openDashboard } from '../artifacts';
@@ -9,6 +9,9 @@ import { findProfile } from './launchSettings';
 import { PaddlerSettingsForm } from './PaddlerSettings';
 import { SecretInput } from './SecretInput';
 import { jobWakesPaddler, paddlerRefNode, ScriptJobRows, scriptsByHost } from './ScriptJobs';
+
+// A blocked session is mid-turn, waiting for an approval or answer.
+const TURN_LABELS: Record<SessionStatus, string> = { working: 'Running', blocked: 'Waiting for you', idle: 'Not running', error: 'Error' };
 
 type DetailsTab = 'overview' | 'settings' | 'inbox' | 'automation' | 'access' | 'people';
 
@@ -121,6 +124,10 @@ export function PaddlerDetailsModal() {
   const inbox = details?.inbox ?? [];
   const threads = details?.threads ?? [];
   const fileGrants = details?.fileGrants ?? [];
+  const lastMessages = details?.lastMessages;
+  // Newest conversation first, so the preview shows the ones in use.
+  const messageTime = (id: string) => Date.parse(lastMessages?.[id] ?? '') || 0;
+  const sessionIds = [...paddler.sessionIds].sort((a, b) => messageTime(b) - messageTime(a));
   const paddlerHost = isLocalHost(hostId) ? LOCAL_HOST_ID : hostId;
   const paddlerNode = paddlerRefNode(paddler.ref);
   const scriptGroups = scriptsByHost(automationByHost, (job, jobHost) => jobWakesPaddler(job, jobHost, paddler.slug, paddlerHost, paddlerNode))
@@ -143,17 +150,25 @@ export function PaddlerDetailsModal() {
         {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
       <DetailSection title="Sessions" count={paddler.sessionIds.length}>
-        {(limit) => paddler.sessionIds.length === 0 ? <div className="paddlers-empty">No live session.</div> : <ul className="paddler-details-list">
-          {firstItems(paddler.sessionIds, limit).map((id) => {
-            const session = railSession(sessions, hostId, id);
-            return <li key={id}>
-              {session
-                ? <button type="button" className="orch-link" onClick={() => focusSession(session.id)}>{session.name}</button>
-                : <code>{id}</code>}
-              {id === paddler.primarySessionId && <span className="paddler-tag">primary</span>}
-            </li>;
-          })}
-        </ul>}
+        {(limit) => paddler.sessionIds.length === 0 ? <div className="paddlers-empty">No live session.</div> : <table className="paddler-sessions">
+          <thead><tr><th scope="col">Session</th><th scope="col">Last message</th><th scope="col">Turn</th></tr></thead>
+          <tbody>
+            {firstItems(sessionIds, limit).map((id) => {
+              const session = railSession(sessions, hostId, id);
+              const at = lastMessages?.[id];
+              return <tr key={id}>
+                <td>
+                  {session
+                    ? <button type="button" className="orch-link" onClick={() => focusSession(session.id)}>{session.name}</button>
+                    : <code>{id}</code>}
+                  {id === paddler.primarySessionId && <> <span className="paddler-tag">primary</span></>}
+                </td>
+                <td className="paddler-faint" title={at && new Date(at).toLocaleString()}>{at ? relativeTime(at) : lastMessages ? 'none' : '—'}</td>
+                <td>{session ? <span className={`status-chip ${session.status}`}>{TURN_LABELS[session.status]}</span> : <span className="paddler-faint">—</span>}</td>
+              </tr>;
+            })}
+          </tbody>
+        </table>}
       </DetailSection>
       {threads.length > 0 && <DetailSection title="Threads" count={threads.length}>
         {(limit) => <ul className="paddler-details-list">

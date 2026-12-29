@@ -1646,6 +1646,12 @@ body.dock-resizing .app { transition: none; }
 .paddler-details-list li.paddler-person-remove { flex-wrap: wrap; }
 .paddler-person-remove > span { flex-basis: 100%; }
 .paddler-details-list code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.paddler-sessions { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.paddler-sessions th, .paddler-sessions td { padding: 3px 12px 3px 0; text-align: left; vertical-align: baseline; white-space: nowrap; }
+.paddler-sessions th { color: var(--text-faint); font-size: var(--fs-xs); font-weight: normal; }
+.paddler-sessions :is(th, td):first-child { width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.paddler-sessions .orch-link { text-align: left; }
+.paddler-sessions .status-chip { text-transform: none; }
 .paddler-details-heading { display: flex; align-items: baseline; gap: 10px; font-size: var(--fs-sm); }
 .paddler-tag { padding: 0 5px; border-radius: 999px; background: var(--surface-3); color: var(--text-dim); font-size: var(--fs-xs); }
 .paddler-inbox-summary { flex: 1 1 auto; min-width: 0; }
