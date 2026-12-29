@@ -13,6 +13,57 @@ import (
 	"github.com/aiguy110/tandem/internal/notifications"
 )
 
+// A command in flight when its tunnel dies can never be answered, so it must
+// fail then instead of holding up its caller until the command's timeout.
+func TestTunnelLossFailsCommandsInFlight(t *testing.T) {
+	f := startUpstreamFleet(t, Policy{{From: "*", Level: LevelAdmin}}, nil, nil)
+	var parent Host
+	eventuallyTest(t, "alpha sees root", func() bool {
+		var ok bool
+		parent, ok = upstreamHost(f.alpha, "root")
+		return ok
+	})
+	inFlight := func(s *Service) bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.waiters) > 0
+	}
+	for _, c := range []struct {
+		name   string
+		caller *Service
+		hostID string
+	}{
+		{"parent to child", f.root, f.alphaID},
+		{"child to parent", f.alpha, parent.ID},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eventuallyTest(t, "target reachable", func() bool {
+				_, err := callAck(t, c.caller, c.hostID, "ping")
+				return err == nil
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.caller.Call(ctx, c.hostID, json.RawMessage(`{"t":"hang"}`))
+				done <- err
+			}()
+			eventuallyTest(t, "command in flight", func() bool { return inFlight(c.caller) })
+			f.root.mu.Lock()
+			conn := f.root.tunnels[f.alphaID].conn
+			f.root.mu.Unlock()
+			_ = conn.Close()
+			if err := <-done; !errors.Is(err, ErrConnectionLost) {
+				t.Fatalf("in-flight command error = %v, want ErrConnectionLost", err)
+			}
+		})
+	}
+	eventuallyTest(t, "commands work after reconnect", func() bool {
+		_, err := callAck(t, f.root, f.alphaID, "ping")
+		return err == nil
+	})
+}
+
 func TestPolicyLevels(t *testing.T) {
 	policy := Policy{
 		{From: "laptop-*", Level: LevelOperate},
@@ -87,6 +138,13 @@ func (l *routingLocal) Execute(ctx context.Context, payload json.RawMessage) (js
 	l.mu.Lock()
 	l.received = append(l.received, commandType)
 	l.mu.Unlock()
+	if commandType == "hang" {
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+		return nil, errors.New("hung")
+	}
 	if commandType == "list_attention" {
 		return json.RawMessage(`{"t":"attention_feed","items":[{"id":"own","details":{"requestId":"public-metadata"}},{"id":"fed~descendant~private","hostId":"descendant"}]}`), nil
 	}

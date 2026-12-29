@@ -370,8 +370,16 @@ type tunnelMessage struct {
 	// relies on this.
 	Name string `json:"name,omitempty"`
 }
+
+// ErrConnectionLost reports that the tunnel carrying a command ended before
+// its response arrived. The remote host may or may not have run the command.
+var ErrConnectionLost = errors.New("federation: connection to host lost before it responded")
+
 type tunnel struct {
-	conn    *websocket.Conn
+	conn *websocket.Conn
+	// closed is closed once the tunnel's read loop has ended and its state is
+	// cleaned up. No response to a command sent on it can arrive after that.
+	closed  chan struct{}
 	writeMu sync.Mutex
 	// sent remembers the last state message of each kind, so an unchanged
 	// snapshot, topology or view is not re-sent. Besides saving bandwidth,
@@ -737,7 +745,9 @@ func (s *Service) Call(ctx context.Context, hostID string, payload json.RawMessa
 		s.queues[directID] = append(s.queues[directID], command{ID: id, Payload: append(json.RawMessage(nil), payload...), Origin: origin})
 	}
 	s.mu.Unlock()
+	var lost <-chan struct{}
 	if tunnel != nil {
+		lost = tunnel.closed
 		if err := tunnel.send(tunnelMessage{T: "command", ID: id, Payload: append(json.RawMessage(nil), payload...), Origin: origin}); err != nil {
 			s.mu.Lock()
 			delete(s.waiters, id)
@@ -754,6 +764,9 @@ func (s *Service) Call(ctx context.Context, hostID string, payload json.RawMessa
 		}
 		slog.Info("federation command completed", "host_id", hostID, "command_id", id, "bytes", len(r.Payload))
 		return r.Payload, nil
+	case <-lost:
+		slog.Warn("federation command lost with its tunnel", "host_id", hostID, "command_id", id)
+		return nil, ErrConnectionLost
 	case <-ctx.Done():
 		slog.Warn("federation command timed out", "host_id", hostID, "command_id", id, "error", ctx.Err())
 		return nil, ctx.Err()
@@ -802,6 +815,9 @@ func (s *Service) callUpstream(ctx context.Context, target Host, origin string, 
 		}
 		slog.Info("federation upstream command completed", "host_id", target.ID, "type", commandType, "command_id", id, "bytes", len(r.Payload))
 		return r.Payload, nil
+	case <-t.closed:
+		slog.Warn("federation upstream command lost with its tunnel", "host_id", target.ID, "type", commandType, "command_id", id)
+		return nil, ErrConnectionLost
 	case <-ctx.Done():
 		slog.Warn("federation upstream command timed out", "host_id", target.ID, "type", commandType, "command_id", id, "error", ctx.Err())
 		return nil, ctx.Err()
@@ -1116,7 +1132,8 @@ func (s *Service) serveChild(conn *websocket.Conn, hello tunnelMessage, peer *st
 			}
 		}
 	}
-	t := &tunnel{conn: conn}
+	t := &tunnel{conn: conn, closed: make(chan struct{})}
+	defer close(t.closed)
 	// The welcome carries the child's ancestor chain, which it needs to
 	// authorize this daemon's commands. Send it before the tunnel is
 	// registered so no concurrent Call can put a command ahead of it.
@@ -2192,7 +2209,8 @@ func (s *Service) serveParent(ctx context.Context, conn *websocket.Conn, hostID 
 		}
 	}()
 	defer close(stopClose)
-	t := &tunnel{conn: conn}
+	t := &tunnel{conn: conn, closed: make(chan struct{})}
+	defer close(t.closed)
 	if err = t.send(tunnelMessage{T: "hello", HostID: hostID, Name: s.name, ProtocolVersion: ProtocolVersion, BuildVersion: s.buildVersion, Ancestors: []string{hostID}, Capabilities: []string{upstreamCapability}, Rules: s.policy}); err != nil {
 		return err
 	}

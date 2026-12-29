@@ -3151,6 +3151,13 @@ func (c *connection) forwardFederation(m clientMessage) {
 			slog.Warn("remote subscribe timed out; keeping live filter for the child's late replay", "host_id", hostID, "session_id", m.SessionID, "timeout", callTimeout)
 			return
 		}
+		if m.T == "subscribe" && remoteID != "" && errors.Is(err, federation.ErrConnectionLost) {
+			// The kept remoteSubs entry gets the client a resubscribe request
+			// when the host reconnects, so there is nothing to report. Returning
+			// now is what lets that resubscribe run: it queues behind this one.
+			slog.Info("remote subscribe lost with its connection; resubscribing on reconnect", "host_id", hostID, "session_id", m.SessionID)
+			return
+		}
 		// A failed subscribe keeps its remoteSubs entry: the client still wants
 		// the session, and the entry is what gets it a resubscribe request once
 		// the host is reachable again.
