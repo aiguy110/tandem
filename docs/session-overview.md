@@ -1,0 +1,123 @@
+# Session overview
+
+**Status: agreed 2026-12-29, not built.** Order and progress: [`roadmap.md` § 4](roadmap.md#4-session-overview).
+
+When agents work for each other, one piece of work reaches the user several times: the
+session that did it ends its turn, and so does every session it reported to. Each turn-end
+gets its own card. The goal is one dashboard that says where every session stands, links to
+it, and lets the user answer it, with the turn-ends it covers gone from the notifications
+rail.
+
+Tandem supplies facts and safety rules. Scripts decide what to summarize, what to show and
+which cards are covered. The overview is a paddler's dashboard like any other: Tandem has no
+global dashboard and gives its owner no special treatment.
+
+## The flow
+
+1. A turn ends. Subscribed scripts get the event, with a reference to the turn.
+2. The summarizer reads the turn, asks a decision model and a small language model for a one-
+   or two-sentence status, and saves it in a collection. A longer summary is another field.
+3. It adds or updates the dashboard's notification card.
+4. It marks the turn-end card handled.
+
+The steps run in that order, so a script that fails partway leaves a duplicate instead of
+hiding something. No agent session starts. The collection write already publishes
+`collection_changed`, so custom event kinds are not needed for now.
+
+## Script subscriptions
+
+A trigger's `run_script` action passes fixed arguments, waits 30 seconds by default, and
+fires at most 60 times an hour. That suits occasional reactions, not a script that handles
+every turn. A subscribed script instead:
+
+- declares the events it wants, with the same match rules as triggers. The user approves the
+  subscription.
+- receives the events themselves, several per run when they arrive together.
+- gets an event again if its run fails, up to a limit, after which the failure is reported.
+  A script must therefore cope with seeing an event twice.
+- is covered by the causation guard, so it can't trigger itself in a loop.
+
+**Turn access.** `turn_ended` carries a turn reference. With an approved tool, a script can
+read that turn: the prompt, the replies and the tool calls. Events still never contain
+transcript text.
+
+**Models.** Scripts can already use chat models through `/v1`. Decision models need a route
+there too ([`inference.md`](inference.md)).
+
+## Handled turn-ends
+
+An approved script or paddler marks one turn handled, giving a reason and optionally what
+covers it: a dashboard, or a turn in another session.
+
+- The card leaves the rail and its count. A **Handled** list shows who handled it and why,
+  with an undo.
+- It is not a dismissal. The session stays unread and triage still finishes.
+- Turns that need the user can be handled too. The dashboard and its card must show them.
+- Telegram pushes still go out, except for a turn already covered by another session's turn.
+  A push usually goes out within seconds, so it can beat that decision.
+- The mark names one turn. The session's next turn raises a new card.
+- Only turn-ends can be handled. Permissions and `request_attention` cards stay in the rail
+  as well as appearing on the dashboard.
+
+**The dashboard's card** is a separate, ordinary notification that a script posts with a
+fixed key. Posting the same key again replaces the card. The script writes its text and link,
+such as "6 updates, 2 need you". Opening it clears it, and the next update raises it again
+with a fresh count.
+
+## Lineage
+
+Each session records:
+
+- **Who started it:** the session, paddler, script or user, and the message if there was one.
+  This never changes.
+- **Every later request it took:** who asked, on which thread, and which turn handled it.
+
+Senders can be on other hosts, so references include the host. Message receipts and threads
+are pruned today, so lineage needs its own record, kept as long as the session.
+
+The session's details show "Started by", "Started" and "Requests from" as links. A tree view
+comes later.
+
+## Turns another session already reported
+
+When a session that took a request ends its turn, a script waits for the requester's next
+turn-end after the answer. A decision model then judges whether that turn told the user
+everything in the first one that they must know or act on. If it is confident, the first turn
+is marked handled, covered by the second.
+
+- The comparison follows the request's message thread, not who started the session.
+- If the requester never reports, or the model is unsure, the turn stays visible.
+- Until then the dashboard nests the session under its requester. This changes only
+  notifications and dashboard rows, never the sessions rail.
+
+## Links
+
+- **Sessions:** a URL that opens Tandem with that session focused, on this host or another.
+  Telegram messages link to the session that sent them, for people who can open Tandem.
+- **Dashboards:** the URL can carry parameters, which Tandem passes to the dashboard. The card
+  uses them to say what changed, so the page can highlight it.
+
+## Actions on the dashboard
+
+A dashboard can open a session and answer a `request_attention` form directly. For a tool
+permission, Tandem shows its own confirmation outside the dashboard's HTML, so a bug in the
+page can't approve a tool call. Revisit this if it proves too slow to use.
+
+Both apply only to a pinned dashboard viewed in Tandem by the user. The Telegram dashboard
+page gets neither.
+
+## Other hosts
+
+A script can subscribe to events on another host and read the turns behind them, if that
+host's federation access policy allows it. It can then mark those turns handled, which
+changes the other host and so needs `operate`.
+
+Events that nothing matches are not stored today, so a dropped connection would lose them.
+Each host keeps a short log of events, and a subscriber resumes from the last one it handled.
+If it was away longer than the log covers, it is told so and can list the open cards instead.
+
+## The overview
+
+It goes on Heimdall's dashboard on bifrost, because that is one place to look. A paddler can
+pin only one dashboard, so this is merged into the existing one. Moving it to its own paddler
+stays possible.
