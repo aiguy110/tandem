@@ -34,6 +34,11 @@ const (
 	// host. The whole reply crosses the tunnel at once, so it covers the
 	// generation and any wait for a GPU.
 	ChatRemoteTimeout = 10 * time.Minute
+
+	// A turnstile proxy names who answered ("cluster" or a hosted provider)
+	// and the exact model there.
+	servedByHeader    = "X-Turnstile-Served-By"
+	servedModelHeader = "X-Turnstile-Served-Model"
 )
 
 // EndpointError is a model endpoint's non-2xx answer, kept so it can be
@@ -141,12 +146,9 @@ func (e *upstream) complete(ctx context.Context, req modelRequest, stream bool) 
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
+	e.setHeaders(httpReq)
 	if stream {
 		httpReq.Header.Set("Accept", "text/event-stream")
-	}
-	if e.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+e.apiKey)
 	}
 	resp, err := e.do(httpReq)
 	if err != nil {
@@ -159,8 +161,12 @@ func (e *upstream) complete(ctx context.Context, req modelRequest, stream bool) 
 		slog.Warn("model endpoint returned an error", "kind", req.kind, "model", e.model, "provider", e.tag, "status", resp.StatusCode)
 		return nil, &EndpointError{Status: resp.StatusCode, Body: data}
 	}
+	provider := e.tag
+	if served := resp.Header.Get(servedByHeader); served != "" {
+		provider += "/" + served
+	}
 	if stream {
-		return &Reply{Provider: e.tag, Stream: resp.Body}, nil
+		return &Reply{Provider: provider, Stream: resp.Body}, nil
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxChatResponseBytes+1))
@@ -173,7 +179,29 @@ func (e *upstream) complete(ctx context.Context, req modelRequest, stream bool) 
 	if !json.Valid(data) {
 		return nil, fmt.Errorf("%s endpoint returned invalid JSON", req.kind)
 	}
-	return &Reply{Provider: e.tag, Body: data}, nil
+	if req.kind == KindDecision {
+		data = nameModel(data, resp.Header.Get(servedModelHeader))
+	}
+	return &Reply{Provider: provider, Body: data}, nil
+}
+
+// nameModel puts model in a decision response that doesn't name one, so the
+// caller, possibly on another host, can tell which weights answered.
+func nameModel(body []byte, model string) []byte {
+	var fields map[string]json.RawMessage
+	if model == "" || json.Unmarshal(body, &fields) != nil || fields == nil {
+		return body
+	}
+	var named string
+	if json.Unmarshal(fields["model"], &named) == nil && named != "" {
+		return body
+	}
+	fields["model"], _ = json.Marshal(model)
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // Chat runs an OpenAI Chat Completions request (the raw request body) on the

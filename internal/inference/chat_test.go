@@ -212,6 +212,47 @@ func TestDecideRoutesToTheSharingHostWithoutChatFields(t *testing.T) {
 	}
 }
 
+func TestDecideThroughAProxySendsHeadersAndReportsWhoServed(t *testing.T) {
+	var got http.Header
+	var body string
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("X-Turnstile-Served-By", "cluster")
+		w.Header().Set("X-Turnstile-Served-Model", "elephant-1-q5")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(endpoint.Close)
+	p := provider("elephant", endpoint.URL)
+	p.APIKey = "key"
+	p.Headers = map[string]string{"x-turnstile-upstream": "allow", "Prefer": "wait=10", "authorization": "Bearer wrong"}
+	r := New(config.InferenceConfig{Decisions: []config.ModelProvider{p}}, nil)
+	request := []byte(`{"model":"elephant","questions":{}}`)
+	for _, c := range []struct{ body, model string }{
+		{`{"answers":{}}`, "elephant-1-q5"},
+		{`{"model":null,"answers":{}}`, "elephant-1-q5"},
+		{`{"model":"baseten/elephant-1","answers":{}}`, "baseten/elephant-1"},
+	} {
+		body = c.body
+		reply, err := r.Decide(context.Background(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			Model   string          `json:"model"`
+			Answers json.RawMessage `json:"answers"`
+		}
+		if err := json.Unmarshal(reply.Body, &out); err != nil || out.Model != c.model || string(out.Answers) != `{}` {
+			t.Errorf("%s: body = %s, %v", c.body, reply.Body, err)
+		}
+		if !strings.HasPrefix(reply.Provider, "endpoint:") || !strings.HasSuffix(reply.Provider, "/cluster") {
+			t.Errorf("provider = %q", reply.Provider)
+		}
+	}
+	if got.Get("X-Turnstile-Upstream") != "allow" || got.Get("Prefer") != "wait=10" || got.Get("Authorization") != "Bearer key" {
+		t.Errorf("headers = %v", got)
+	}
+}
+
 func TestChatRejectsMalformedRequests(t *testing.T) {
 	r := New(config.InferenceConfig{}, nil)
 	for name, body := range map[string]string{

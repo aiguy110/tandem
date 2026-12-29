@@ -253,6 +253,7 @@ harnesses: {}
 #     decisions:                         # decision models, for turnTriage; same fields
 #       - model: elephant-1
 #         endpoint: http://localhost:8080/v1/systemone
+#         headers: {}                    # extra request headers, e.g. X-Turnstile-Upstream: allow
 #   voice:
 #     enabled: true
 #     instructions: "Rewrite the assistant response as clear, natural speech..."

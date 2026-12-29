@@ -34,6 +34,7 @@ type upstream struct {
 	endpoint      string
 	endpointModel string
 	apiKey        string
+	headers       map[string]string
 	shareWith     []string
 	do            func(*http.Request) (*http.Response, error)
 
@@ -54,7 +55,18 @@ func newUpstream(p config.ModelProvider, kind string) *upstream {
 	}
 	return &upstream{
 		model: p.Model, tag: "endpoint:" + tag, endpoint: p.Endpoint, endpointModel: p.EndpointModel,
-		apiKey: p.APIKey, shareWith: p.ShareWith, do: client.Do,
+		apiKey: p.APIKey, headers: p.Headers, shareWith: p.ShareWith, do: client.Do,
+	}
+}
+
+// setHeaders adds the configured headers, then the ones Tandem controls.
+func (e *upstream) setHeaders(req *http.Request) {
+	for name, value := range e.headers {
+		req.Header.Set(name, value)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if e.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+e.apiKey)
 	}
 }
 
@@ -84,10 +96,7 @@ func (e *upstream) embed(ctx context.Context, texts []string) ([][]float32, erro
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if e.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+e.apiKey)
-	}
+	e.setHeaders(req)
 	started := time.Now()
 	resp, err := e.do(req)
 	if err != nil {

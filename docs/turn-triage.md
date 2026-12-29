@@ -48,10 +48,37 @@ settings:
   again by the backlog.
 - A direct `endpoint` gets 20 seconds and three attempts. Setting `timeout` replaces the
   20 seconds, and a request that used it up is not repeated.
-- There is no fallback to another endpoint. While the model is unreachable, cards wait
-  unscored.
+- Tandem doesn't fall back to an endpoint that isn't configured. While the model is
+  unreachable, cards wait unscored.
 - The cutoffs below were chosen with the hosted model, so expect a quantized one to place
   some cards differently.
+
+### Letting turnstile pick a local or hosted model
+
+turnstile can send a request to a hosted provider when its own GPUs don't have the model, or
+can't start it soon enough. It does this only if the request allows it, because the provider
+then sees the text:
+
+```yaml
+settings:
+  inference:
+    decisions:
+      - model: elephant-1
+        endpoint: http://localhost:8080/v1/systemone
+        apiKey: <turnstile key>          # requests without a known key never leave the cluster
+        headers:
+          X-Turnstile-Upstream: allow    # leave out to stay on local GPUs
+          Prefer: wait=10                # seconds the cluster gets to start; optional
+  turnTriage: {enabled: true, backend: inference, model: elephant-1}
+```
+
+- The permission covers every host the model is shared with.
+- Without the permission, a model that turnstile has only from a provider answers 403, and
+  cards wait unscored.
+- `turn_verdicts` records which one judged each turn: a local model has a `backend` ending in
+  `/cluster`; a hosted one has the provider's name.
+- turnstile keeps the text in its activity history, and hosted requests count against the
+  spending limit of its own provider key.
 
 ## What happens at the end of a turn
 
