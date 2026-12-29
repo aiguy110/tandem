@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/inference"
@@ -44,14 +46,21 @@ const (
 	// the user or wake an agent. It favors missing a turn over a false alarm.
 	needsUserFrom = 0.7
 
-	// The model reads at most 16K tokens. The end of a reply carries its
-	// questions and offers, so it gets most of the room.
-	userHead, userTail   = 1000, 1000
-	replyHead, replyTail = 3000, 9000
-
 	attempts         = 3
 	defaultTimeout   = 20 * time.Second
 	maxResponseBytes = 1 << 20
+)
+
+// limit bounds a piece of text in runes and in tokens, as tokenCosts counts.
+type limit struct{ runes, tokens int }
+
+// The end of a reply carries its questions and offers, so it gets most of the
+// room. Prose reaches the rune limits first. The token limits are for tables,
+// hashes and non-Latin text: with the questions, they keep a request within the
+// 10,240 tokens a local model may be set up to read (docs/turn-triage.md).
+var (
+	userHead, userTail   = limit{1000, 750}, limit{1000, 750}
+	replyHead, replyTail = limit{3000, 2000}, limit{9000, 5500}
 )
 
 type question struct {
@@ -255,13 +264,54 @@ func (c *Client) ask(ctx context.Context, body []byte) (verdict Verdict, retry b
 		Model: cmp.Or(out.Model, c.config.Model), Backend: cmp.Or(out.Provider, served)}, false, nil
 }
 
-func clip(text string, head, tail int) string {
-	if len(text) <= head+tail {
-		return text
-	}
+// clip keeps the start and end of text that is over its limits.
+func clip(text string, head, tail limit) string {
 	runes := []rune(text)
-	if len(runes) <= head+tail {
+	costs := tokenCosts(runes)
+	total := 0
+	for _, c := range costs {
+		total += c
+	}
+	if len(runes) <= head.runes+tail.runes && total <= head.tokens+tail.tokens {
 		return text
 	}
-	return string(runes[:head]) + "\n[...]\n" + string(runes[len(runes)-tail:])
+	start := 0
+	for used := 0; start < min(len(runes), head.runes) && used+costs[start] <= head.tokens; start++ {
+		used += costs[start]
+	}
+	end := len(runes)
+	for used := 0; end > start && len(runes)-end < tail.runes && used+costs[end-1] <= tail.tokens; end-- {
+		used += costs[end-1]
+	}
+	return string(runes[:start]) + "\n[...]\n" + string(runes[end:])
+}
+
+// tokenCosts estimates, on the high side, how many tokens each rune adds: one
+// per four letters of a word, one per digit or punctuation mark, and more for
+// symbols such as emoji. A space before a word is free.
+func tokenCosts(runes []rune) []int {
+	costs := make([]int, len(runes))
+	word := 0 // letters so far in the current word
+	for i, r := range runes {
+		lower, upper := r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z'
+		if !lower && !upper {
+			word = 0
+			switch {
+			case r == ' ' && (i == 0 || runes[i-1] != ' '):
+			case r < utf8.RuneSelf || unicode.IsLetter(r):
+				costs[i] = 1
+			default:
+				costs[i] = 3
+			}
+			continue
+		}
+		if upper {
+			word = 0
+		}
+		if word%4 == 0 {
+			costs[i] = 1
+		}
+		word++
+	}
+	return costs
 }

@@ -68,13 +68,18 @@ settings:
         apiKey: <turnstile key>          # requests without a known key never leave the cluster
         headers:
           X-Turnstile-Upstream: allow    # leave out to stay on local GPUs
-          Prefer: wait=10                # seconds the cluster gets to start; optional
+          Prefer: wait=1                 # seconds the cluster gets to start; optional
   turnTriage: {enabled: true, backend: inference, model: elephant-1}
 ```
 
 - The permission covers every host the model is shared with.
 - Without the permission, a model that turnstile has only from a provider answers 403, and
   cards wait unscored.
+- With a `wait` shorter than the model's cold start, the provider judges the first turn while
+  the local model loads.
+- turnstile doesn't send a request to the provider when the local model answers it with an
+  error, so set the model up to read at least 10,240 tokens. Tandem trims every turn to fit
+  that.
 - `turn_verdicts` records which one judged each turn: a local model has a `backend` ending in
   `/cluster`; a hosted one has the provider's name.
 - turnstile keeps the text in its activity history, and hosted requests count against the
@@ -166,6 +171,19 @@ The question wording, the 0.3 weight, the 0.2 fold cutoff and the 0.7 cutoff are
 calibrating again. Corrections only cover mistakes the user noticed, and a wrongly folded
 card is the easiest to miss, so a review also needs replies to folded cards and a random
 sample of folded ones.
+
+Local quant (2026-12-29): elephant-1 Q4_K_M in llama.cpp against the hosted model, on 175 of
+the labelled turns below. The cutoffs suit both, so a rail can mix their verdicts.
+
+| | Hosted | Local Q4_K_M |
+|---|---|---|
+| AUC of `needs` | 0.967 | 0.965 |
+| Folded, of 94 that needed the user | 1 | 0 |
+| Folded, of 81 others | 44 | 37 |
+| *Needs the user*, of 94 that did | 75 | 76 |
+| *Needs the user*, of 81 others | 2 | 1 |
+
+They chose the same bin for 150 of the 175 turns.
 
 Offline result (2026-12-26), on past turn-ends that Tandem Dev labelled:
 
