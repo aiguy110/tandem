@@ -26,8 +26,6 @@
  *     If there is no item, the dispatcher itself failed: fix it (.tandem/scripts/roadmap.ts).
  */
 import { $ } from "bun";
-import { Database } from "bun:sqlite";
-import { homedir } from "node:os";
 
 // The roadmap's text, order and dependencies live in docs/roadmap.md. The
 // `roadmap` collection holds only the live state of items being worked on or
@@ -270,17 +268,7 @@ export function decide(
 }
 
 /** Named conditions an item can list in Needs as `gate:<name>`. */
-const gates: Record<string, () => Promise<string>> = {
-  "turn-corrections": async () => {
-    const db = new Database(`${process.env.TANDEM_HOME ?? `${homedir()}/.tandem`}/tandem.db`, { readonly: true });
-    try {
-      const { n } = db.query("SELECT count(*) AS n FROM turn_verdicts WHERE correctedAt != 0").get() as { n: number };
-      return n >= 30 ? "" : `${n} of 30 corrections collected`;
-    } finally {
-      db.close();
-    }
-  },
-};
+const gates: Record<string, () => Promise<string>> = {};
 
 async function main() {
   // Tandem provides this module only while it runs the script, so a static

@@ -27,8 +27,7 @@ Design: [`channels.md` § Group chats](channels.md#group-chats).
 | 1.3 Several paddler bots in one group: topic ownership, @mentions and reply-to, and an optional default paddler for the main chat. | 1.2 | telegram | v0.70.0 |
 
 Done when the owner and Tien can both talk to a paddler in one group, and a message from
-an unlinked member goes nowhere. Covered by tests; still to be confirmed by the user in a
-real group.
+an unlinked member goes nowhere. The user confirmed it in a real group on 2026-12-29.
 
 ## 2. Paddler dashboards in Telegram
 
@@ -39,7 +38,7 @@ Design: [`channels.md` § Dashboards](channels.md#dashboards).
 | 2.1 Per-person dashboard access (none, view, edit) and each dashboard's allowed collections, set in Paddler Details and enforced by the daemon. | | dashboards | v0.73.0 |
 | 2.2 A separate listener that serves only pinned dashboards, with Telegram login. | 2.1 | dashboards | v0.73.0 |
 | 2.3 A **Dashboard** button in each linked person's private chat. | 2.2 | telegram, dashboards | v0.79.0 |
-| 2.4 Open to Tien over the tailnet. The user invites her, applies the tailnet policy rule, and picks the first paddler. | 2.3 | dashboards | |
+| 2.4 Open to Tien over the tailnet. The user invites her, applies the tailnet policy rule, and picks the first paddler. | 2.3 | dashboards | 2026-12-29, no release |
 | 2.5 Dashboard links in groups. Each bot needs a one-time app setup in BotFather by the user. | 1.2, 2.3 | telegram, dashboards | v0.81.0 |
 
 Done when Tien can open a dashboard from Telegram and sees only the collections shared
@@ -53,9 +52,11 @@ Design, rules and offline result: [`turn-triage.md`](turn-triage.md).
 |---|---|---|---|
 | 3.1 A right-click (long-press on touch) menu on every notification card: **Dismiss**, **Remind again**, and **Wrong call** on judged ones. | | attention | v0.77.0 |
 | 3.2 Judge finished turns with Elephant-1, sort them into six bins by score, and fold the low scorers. Off by default. The user chose to skip shadow mode. | 3.1 | attention | v0.77.0 |
-| 3.3 Tune from corrections. Once `SELECT count(*) FROM turn_verdicts WHERE correctedAt != 0` on bifrost reaches about 30, rerun them with the labelled sample. Include replies to folded cards and a few random folded ones for the user to check. Bring the user before-and-after numbers; change nothing without their OK. | 3.2, gate:turn-corrections | attention | |
 | 3.4 Use the verdict elsewhere: Telegram pushes, `attention_list` briefings, and a field on the `turn_ended` event so a trigger can wake only on turns that need the user. | 3.2 | attention, telegram | v0.80.0 |
 | 3.5 Send the requests to turnstile, which picks a local or hosted model. Turnstile needs a decision endpoint first (asked turnstile-dev on 2026-12-26). | 3.2 | attention | v0.88.1 |
+
+3.3, tuning from about 30 corrections, was dropped on 2026-12-29: the user is happy with the
+sorting and makes too few corrections to tune from.
 
 ## 4. Session overview
 
