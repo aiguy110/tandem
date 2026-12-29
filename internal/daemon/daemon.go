@@ -1052,10 +1052,12 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			mcpAuth.ServeCallback(w, r)
 			return
 		}
-		switch r.URL.Path {
-		case "/internal/automation/run", "/internal/automation/evaluate", "/internal/automation/preapprove":
+		// The service authenticates and rejects unknown operations itself.
+		if strings.HasPrefix(r.URL.Path, "/internal/automation/") {
 			automationService.ServeHTTP(w, r)
 			return
+		}
+		switch r.URL.Path {
 		case "/internal/shutdown-after-turns":
 			deferred.ServeHTTP(w, r)
 			return
