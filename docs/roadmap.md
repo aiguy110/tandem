@@ -55,7 +55,7 @@ Design, rules and offline result: [`turn-triage.md`](turn-triage.md).
 | 3.2 Judge finished turns with Elephant-1, sort them into six bins by score, and fold the low scorers. Off by default. The user chose to skip shadow mode. | 3.1 | attention | v0.77.0 |
 | 3.3 Tune from corrections. Once `SELECT count(*) FROM turn_verdicts WHERE correctedAt != 0` on bifrost reaches about 30, rerun them with the labelled sample. Include replies to folded cards and a few random folded ones for the user to check. Bring the user before-and-after numbers; change nothing without their OK. | 3.2, gate:turn-corrections | attention | |
 | 3.4 Use the verdict elsewhere: Telegram pushes, `attention_list` briefings, and a field on the `turn_ended` event so a trigger can wake only on turns that need the user. | 3.2 | attention, telegram | v0.80.0 |
-| 3.5 Send the requests to turnstile, which picks a local or hosted model. Turnstile needs a decision endpoint first (asked turnstile-dev on 2026-12-26). | 3.2 | attention | |
+| 3.5 Send the requests to turnstile, which picks a local or hosted model. Turnstile needs a decision endpoint first (asked turnstile-dev on 2026-12-26). | 3.2 | attention | v0.88.1 |
 
 ## 4. Session overview
 
