@@ -446,9 +446,10 @@ func TestResolveTurnTriage(t *testing.T) {
 			t.Errorf("%s: accepted %+v", name, s)
 		}
 	}
-	c := Config{Inference: InferenceConfig{Decisions: []ModelProvider{{Model: "m", APIKey: "secret"}}}}
-	if Redacted(c).Inference.Decisions[0].APIKey != "[REDACTED]" || c.Inference.Decisions[0].APIKey != "secret" {
-		t.Error("inference keys must be redacted in the copy only")
+	c := Config{Inference: InferenceConfig{Decisions: []ModelProvider{{Model: "m", APIKey: "secret", Headers: map[string]string{"X-Key": "secret"}}}}}
+	redacted, original := Redacted(c).Inference.Decisions[0], c.Inference.Decisions[0]
+	if redacted.APIKey != "[REDACTED]" || redacted.Headers["X-Key"] != "[REDACTED]" || original.APIKey != "secret" || original.Headers["X-Key"] != "secret" {
+		t.Error("inference keys and headers must be redacted in the copy only")
 	}
 }
 
@@ -746,6 +747,8 @@ func TestResolveInferenceRejectsInvalidProviders(t *testing.T) {
 	for name, p := range map[string][]ModelProvider{
 		"missing model":    {{Endpoint: good.Endpoint}},
 		"relative URL":     {{Model: "gemma", Endpoint: "gpu:8080/v1/embeddings"}},
+		"bad header name":  {{Model: "gemma", Endpoint: good.Endpoint, Headers: map[string]string{"X Key": "v"}}},
+		"bad header value": {{Model: "gemma", Endpoint: good.Endpoint, Headers: map[string]string{"X-Key": "a\nb"}}},
 		"bad share glob":   {{Model: "gemma", Endpoint: good.Endpoint, ShareWith: []string{"laptop-["}}},
 		"blank share glob": {{Model: "gemma", Endpoint: good.Endpoint, ShareWith: []string{" "}}},
 	} {

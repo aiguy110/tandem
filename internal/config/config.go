@@ -392,14 +392,16 @@ type InferenceSettings struct {
 // systemone route). Model is the fleet-wide model ID callers ask for;
 // EndpointModel, when set, is the name sent to the endpoint instead.
 // ShareWith lists the hosts (host-ID globs, "*", or "ancestors") that may use
-// it over federation; empty keeps it local. Several providers may declare one
-// model; they are tried in order.
+// it over federation; empty keeps it local. Headers are sent with every
+// request, e.g. to let a proxy use a hosted model. Several providers may
+// declare one model; they are tried in order.
 type ModelProvider struct {
-	Model         string   `yaml:"model" json:"model"`
-	Endpoint      string   `yaml:"endpoint" json:"endpoint"`
-	APIKey        string   `yaml:"apiKey,omitempty" json:"apiKey,omitempty"`
-	EndpointModel string   `yaml:"endpointModel,omitempty" json:"endpointModel,omitempty"`
-	ShareWith     []string `yaml:"shareWith,omitempty" json:"shareWith,omitempty"`
+	Model         string            `yaml:"model" json:"model"`
+	Endpoint      string            `yaml:"endpoint" json:"endpoint"`
+	APIKey        string            `yaml:"apiKey,omitempty" json:"apiKey,omitempty"`
+	EndpointModel string            `yaml:"endpointModel,omitempty" json:"endpointModel,omitempty"`
+	Headers       map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	ShareWith     []string          `yaml:"shareWith,omitempty" json:"shareWith,omitempty"`
 }
 
 // InferenceConfig is the resolved inference block.
@@ -444,6 +446,11 @@ func resolveModelProviders(field string, in []ModelProvider) ([]ModelProvider, e
 		if u, err := url.Parse(p.Endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return nil, fmt.Errorf("settings.inference.%s[%d]: endpoint must be an absolute HTTP(S) URL: %q", field, i, p.Endpoint)
 		}
+		for name, value := range p.Headers {
+			if !validHeaderName(name) || strings.ContainsAny(value, "\r\n\x00") {
+				return nil, fmt.Errorf("settings.inference.%s[%d]: invalid header %q", field, i, name)
+			}
+		}
 		for _, pattern := range p.ShareWith {
 			if pattern == "ancestors" || pattern == "*" {
 				continue
@@ -455,6 +462,14 @@ func resolveModelProviders(field string, in []ModelProvider) ([]ModelProvider, e
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// validHeaderName reports whether name is made of the characters ordinary HTTP
+// header names use.
+func validHeaderName(name string) bool {
+	return name != "" && strings.IndexFunc(name, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'
+	}) < 0
 }
 
 // CurrentConfigVersion is written by the current setup wizard. The initial
@@ -1576,6 +1591,13 @@ func redactProviders(in []ModelProvider) []ModelProvider {
 	for i := range out {
 		if out[i].APIKey != "" {
 			out[i].APIKey = "[REDACTED]"
+		}
+		if len(out[i].Headers) > 0 {
+			headers := make(map[string]string, len(out[i].Headers))
+			for name := range out[i].Headers {
+				headers[name] = "[REDACTED]"
+			}
+			out[i].Headers = headers
 		}
 	}
 	return out

@@ -42,6 +42,12 @@ settings:
   (`embeddings`) or `/v1/chat/completions` route (`chat`), or of a
   `/v1/systemone` route (`decisions`). Models of different kinds with the same
   ID are different models.
+- `headers` (optional) is a map of extra headers sent with every request to the
+  endpoint. `Content-Type` and, when `apiKey` is set, `Authorization` can't be
+  overridden. A proxy such as turnstile takes its options this way; see
+  [turn triage](turn-triage.md#letting-turnstile-pick-a-local-or-hosted-model).
+  If the reply has turnstile's `X-Turnstile-Served-By` header, its value is
+  added to the provider name in logs and results.
 - `shareWith` entries are host-ID globs (`path.Match` syntax), `*`, or
   `ancestors`, matched against the requesting host's stable ID. Sharing is
   opt-in per model.
