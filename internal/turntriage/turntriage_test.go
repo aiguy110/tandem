@@ -42,7 +42,7 @@ func TestJudgeRetriesAndParsesAVerdict(t *testing.T) {
 		}
 		var body struct{ State map[string]string }
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if reply := body.State["final_reply"]; !strings.HasSuffix(reply, "Shall I?") || len(reply) > replyHead+replyTail+20 {
+		if reply := body.State["final_reply"]; !strings.HasSuffix(reply, "Shall I?") || len(reply) > replyHead.runes+replyTail.runes+20 {
 			t.Errorf("a long reply must keep its end within the limit, got %d bytes", len(reply))
 		}
 		_, _ = io.WriteString(w, `{"model":"m-1","provider":"P","answers":{"bin":{"choice":"next_steps","probabilities":{"next_steps":0.7}},"needs":{"noul":0.5},"awaited":{"noul":1}}}`)
@@ -53,6 +53,23 @@ func TestJudgeRetriesAndParsesAVerdict(t *testing.T) {
 	}
 	if v.Bin != BinNextSteps || v.Model != "m-1" || v.Backend != "P" || v.Score() != 0.65 {
 		t.Fatalf("verdict %+v score %v", v, v.Score())
+	}
+}
+
+func TestClipBoundsTokenDenseTextButLeavesProseAlone(t *testing.T) {
+	prose := strings.Repeat("I changed the parser and the tests pass now. ", 260) // 11,700 runes
+	if clip(prose, replyHead, replyTail) != prose {
+		t.Error("prose within the rune limit was clipped")
+	}
+	// Every digit is a token, and each of these runes can be.
+	for _, r := range []string{"7", "的"} {
+		got := clip("start"+strings.Repeat(r, 11000)+"end", replyHead, replyTail)
+		if n := strings.Count(got, r); n > replyHead.tokens+replyTail.tokens || n < replyTail.tokens-10 {
+			t.Errorf("kept %d of %q", n, r)
+		}
+		if !strings.HasPrefix(got, "start") || !strings.HasSuffix(got, "end") || !strings.Contains(got, "[...]") {
+			t.Errorf("%q: the start, the end or the cut mark is missing", r)
+		}
 	}
 }
 
