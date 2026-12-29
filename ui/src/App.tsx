@@ -139,7 +139,7 @@ export function App() {
       <ModalHost modal={modal} />
       <Toast />
       {artifactRoute && <ArtifactPage key={`${artifactRoute.sessionId}/${artifactRoute.artifactId}`} route={artifactRoute} />}
-      {dashboardPage && <DashboardPage key={`${dashboardPage.hostId ?? ''}/${dashboardPage.slug}`} hostId={dashboardPage.hostId} slug={dashboardPage.slug} active={!!dashboardRoute} />}
+      {dashboardPage && <DashboardPage key={`${dashboardPage.hostId ?? ''}/${dashboardPage.slug}`} hostId={dashboardPage.hostId} slug={dashboardPage.slug} params={dashboardPage.params} active={!!dashboardRoute} />}
     </>
   );
 }

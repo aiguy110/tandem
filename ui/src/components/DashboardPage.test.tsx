@@ -125,6 +125,35 @@ it('routes a remote paddler dashboard to its host and refreshes only on that hos
   expect(watch.postMessage).toHaveBeenCalledWith({ tandem: protocol, type: 'changed' });
 });
 
+it('gives the dashboard its link parameters, and later ones without reloading it', async () => {
+  const query = 'changed=s%201&changed=s2&note=</script><b>';
+  const route = parseDashboardRoute(`#/dashboard/build%20box/releases?${query}`)!;
+  expect(route).toEqual({ hostId: 'build box', slug, params: query });
+  expect(parseDashboardRoute('#/dashboard/releases?from=a/b')).toEqual({ slug, params: 'from=a/b' });
+  expect(parseDashboardRoute('#/dashboard/releases?')).toEqual({ slug });
+  expect(parseDashboardRoute('#/dashboard/?a=1')).toBeNull();
+
+  history.replaceState(null, '', `#/dashboard/releases?${query}`);
+  const page = render(<DashboardPage slug={slug} params={query} />);
+  await reply(requests[0], revision(1));
+  const { frame, source, doc, token } = await frameFor(1);
+  const script = new DOMParser().parseFromString(doc, 'text/html').querySelector('script')!.textContent!;
+  const framed: { tandemDashboardParams?: string } = {};
+  new Function('window', 'addEventListener', script)(framed, () => {});
+  expect(framed.tandemDashboardParams).toBe(query);
+
+  // A link followed before the page watches is delivered once it does.
+  page.rerender(<DashboardPage slug={slug} params="changed=s3" />);
+  const watch = mockPort();
+  send(source, { tandem: protocol, token, op: 'watch' }, watch.port);
+  expect(watch.postMessage).toHaveBeenCalledExactlyOnceWith({ tandem: protocol, type: 'params', params: 'changed=s3' });
+  page.rerender(<DashboardPage slug={slug} />);
+  expect(watch.postMessage).toHaveBeenLastCalledWith({ tandem: protocol, type: 'params', params: '' });
+  expect(watch.postMessage).toHaveBeenCalledTimes(2);
+  expect(screen.getByTitle('Release dashboard 1')).toBe(frame);
+  expect(frame.srcdoc).toBe(doc);
+});
+
 it('forwards only allowlisted read arguments under the pinned reader, not a frame-supplied identity', async () => {
   render(<DashboardPage slug={slug} />);
   await reply(requests[0], revision(2));

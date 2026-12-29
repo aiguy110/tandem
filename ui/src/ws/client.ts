@@ -17,7 +17,8 @@ const TOKEN_KEY = 'tandem.token';
 // Resolve the token: URL fragment (#t=…) wins and is persisted, else localStorage.
 export function resolveToken({ fragmentOnly = false } = {}): string | null {
   const frag = window.location.hash;
-  const m = frag.match(/[#&]t=([^&]+)/);
+  // A route (#/…) can carry a parameter that is also called t.
+  const m = frag.startsWith('#/') ? null : frag.match(/[#&]t=([^&]+)/);
   if (m) {
     const tok = decodeURIComponent(m[1]);
     localStorage.setItem(TOKEN_KEY, tok);

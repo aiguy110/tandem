@@ -27,19 +27,23 @@ const ROUTE_EVENT = 'tandem:artifact-route';
 
 // A paddler's dashboard: `#/dashboard/<slug>` on this host,
 // `#/dashboard/<hostId>/<slug>` on another one. hostId is undefined locally.
+// Either may end in `?<params>`, a query string that only the dashboard reads.
 export interface DashboardRoute {
   hostId?: string;
   slug: string;
+  params?: string;
 }
 
 export function parseDashboardRoute(hash: string): DashboardRoute | null {
   if (!hash.startsWith(DASHBOARD_PREFIX)) return null;
-  const parts = hash.slice(DASHBOARD_PREFIX.length).split('/');
+  const query = hash.indexOf('?');
+  const params = query < 0 ? '' : hash.slice(query + 1);
+  const parts = hash.slice(DASHBOARD_PREFIX.length, query < 0 ? undefined : query).split('/');
   if (parts.length > 2 || parts.some((part) => !part)) return null;
   try {
     const [hostId, slug] = parts.length === 2 ? parts.map(decodeURIComponent) : [undefined, decodeURIComponent(parts[0])];
     if (slug.includes('/') || hostId?.includes('/') || hostId === LOCAL_HOST_ID) return null;
-    return hostId ? { hostId, slug } : { slug };
+    return { ...(hostId ? { hostId } : {}), slug, ...(params ? { params } : {}) };
   } catch {
     return null;
   }
