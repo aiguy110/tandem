@@ -137,6 +137,32 @@ open. It receives {tandem: "dashboard/v1", type: "changed"}; fetch again using
 the reads above. Notifications carry no data and may combine several changes.
 Use textContent for untrusted collection values rather than innerHTML.
 
+Links to a dashboard can carry parameters, for example to highlight what
+changed since the user last looked:
+
+    <Tandem address>/#/dashboard/<slug>?changed=item-1&changed=item-2
+
+Use /#/dashboard/<hostId>/<slug>?... for a paddler on another host. The page
+gets everything after the ? as a string in window.tandemDashboardParams (empty
+if there is none). If the user follows another link while the dashboard is
+open, the page does not reload; the watch port receives
+{tandem: "dashboard/v1", type: "params", params} with the new string, which is
+empty for a link without parameters:
+
+    function highlight(params) {
+      const changed = new URLSearchParams(params).getAll("changed");
+      // mark those rows
+    }
+    highlight(window.tandemDashboardParams);
+    watchPort.onmessage = ({ data }) =>
+      data.type === "params" ? highlight(data.params) : refresh();
+
+Following a link identical to the open one sends nothing, so add a value that
+varies (such as a time) if repeats matter. Anyone can write a link: treat
+parameters as untrusted text, and never write or spawn because of one. Older
+Tandem versions do not open links that have parameters. Dashboards opened from
+Telegram get no parameters.
+
 To change the owning paddler's own collections (never another paddler's), use
 put (collection, data, optional id), patch (collection, id, merge) or delete
 (collection, id). Each takes an optional ifRevision and returns the same result

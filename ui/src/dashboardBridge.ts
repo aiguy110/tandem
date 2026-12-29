@@ -38,11 +38,15 @@ export interface DashboardBridgeHost {
 export interface DashboardBridge {
   // Tells a watching dashboard to read its data again.
   changed(): void;
+  // Passes on the parameters of a link followed while the dashboard is open.
+  setParams(params: string): void;
   dispose(): void;
 }
 
-export function dashboardDocument(html: string, token: string): string {
-  const bootstrap = `<script>{const token=${JSON.stringify(token)};Object.defineProperty(window,'tandemDashboardToken',{value:token});addEventListener('pagehide',()=>parent.postMessage({tandem:'${PROTOCOL}',token,type:'unloaded'},'*'),{once:true});}</script>`;
+// params is the query string of the dashboard's link. Anyone can write a link,
+// so it must not be able to end the script it is embedded in.
+export function dashboardDocument(html: string, token: string, params = ''): string {
+  const bootstrap = `<script>{const token=${JSON.stringify(token)};Object.defineProperty(window,'tandemDashboardToken',{value:token});Object.defineProperty(window,'tandemDashboardParams',{value:${JSON.stringify(params).replace(/</g, '\\u003c')}});addEventListener('pagehide',()=>parent.postMessage({tandem:'${PROTOCOL}',token,type:'unloaded'},'*'),{once:true});}</script>`;
   return artifactDocument(html, bootstrap);
 }
 
@@ -111,13 +115,19 @@ function spawnRequest(message: Record<string, unknown>): DashboardSpawnInput | u
 }
 
 // attachDashboardBridge answers the dashboard document in iframe, which was
-// built by dashboardDocument with the same token.
-export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, host: DashboardBridgeHost): DashboardBridge {
+// built by dashboardDocument with the same token and params.
+export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, host: DashboardBridgeHost, params = ''): DashboardBridge {
   const controller = new AbortController();
   const { signal } = controller;
   const ports = new Set<MessagePort>();
   let watch: MessagePort | undefined;
   let spawnPort: MessagePort | undefined;
+  let sentParams = params;
+  const sendParams = () => {
+    if (!watch || params === sentParams) return;
+    sentParams = params;
+    watch.postMessage({ tandem: PROTOCOL, type: 'params', params });
+  };
   const dispose = () => {
     window.removeEventListener('message', onMessage);
     controller.abort();
@@ -146,6 +156,7 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
     if (message.op === 'watch') {
       watch?.close();
       watch = port;
+      sendParams();
       return;
     }
     if (message.op === 'spawn') {
@@ -205,6 +216,10 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
   window.addEventListener('message', onMessage);
   return {
     changed: () => { if (host.current()) watch?.postMessage({ tandem: PROTOCOL, type: 'changed' }); },
+    setParams: (next) => {
+      params = next;
+      sendParams();
+    },
     dispose,
   };
 }

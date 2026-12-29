@@ -130,6 +130,11 @@ Artifacts, including the HTML of pinned dashboards, are readable independently
 of the bridge, so don't bake private collection values into published HTML.
 Downloads and historical revisions cannot use the bridge.
 
+A dashboard's URL is `#/dashboard/<slug>`, or `#/dashboard/<hostId>/<slug>` for another host's
+paddler. It can end in `?<params>`, which Tandem passes to the page unread, so a link can say
+what to highlight. The page gets them when it loads, and over the bridge when the user
+follows another link while it is open. They stay in the address, so a reload passes them again.
+
 The parent side of the bridge is `ui/src/dashboardBridge.ts`. The Telegram dashboard page
 ([channels.md § Dashboards](channels.md#dashboards)) uses it too, without `spawn`.
 

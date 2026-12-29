@@ -1,6 +1,6 @@
 # Session overview
 
-**Status: agreed 2026-12-29, not built.** Order and progress: [`roadmap.md` § 4](roadmap.md#4-session-overview).
+**Status: agreed 2026-12-29, being built.** Order and progress: [`roadmap.md` § 4](roadmap.md#4-session-overview).
 
 When agents work for each other, one piece of work reaches the user several times: the
 session that did it ends its turn, and so does every session it reported to. Each turn-end
@@ -95,8 +95,9 @@ is marked handled, covered by the second.
 - **Sessions** (built: [`ui.md`](ui.md#session-links)): a URL that opens Tandem with that session
   focused, on this host or another. Telegram messages link to the session that sent them, for
   people who can open Tandem ([setup](channels.md#link-messages-to-their-sessions)).
-- **Dashboards:** the URL can carry parameters, which Tandem passes to the dashboard. The card
-  uses them to say what changed, so the page can highlight it.
+- **Dashboards** (built: [`artifacts.md`](artifacts.md#dashboards)): the URL can carry
+  parameters, which Tandem passes to the dashboard. The card uses them to say what changed, so
+  the page can highlight it.
 
 ## Actions on the dashboard
 

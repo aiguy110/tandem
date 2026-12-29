@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ARTIFACT_SANDBOX } from '../artifactDocument';
 import { openDashboardSessionRoute, parseDashboardRoute, sameDashboard, useArtifactContent } from '../artifacts';
-import { attachDashboardBridge, dashboardDocument, MAX_SESSION_NAME, MAX_SPAWN_PROMPT_BYTES, type DashboardSpawnInput, type DashboardSpawnReply } from '../dashboardBridge';
+import { attachDashboardBridge, dashboardDocument, MAX_SESSION_NAME, MAX_SPAWN_PROMPT_BYTES, type DashboardBridge, type DashboardSpawnInput, type DashboardSpawnReply } from '../dashboardBridge';
 import { hostLabel } from '../paddlers';
 import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
 import type { ArtifactRevisionInfo, DashboardSpawnPhase } from '../wire';
@@ -14,7 +14,7 @@ interface SpawnRequest extends DashboardSpawnInput {
   revision: ArtifactRevisionInfo;
 }
 
-export function DashboardPage({ hostId: requestedHost, slug, active = true }: { hostId?: string; slug: string; active?: boolean }) {
+export function DashboardPage({ hostId: requestedHost, slug, params = '', active = true }: { hostId?: string; slug: string; params?: string; active?: boolean }) {
   // Undefined for this host, so local requests carry no routing field.
   const hostId = isLocalHost(requestedHost) ? undefined : requestedHost;
   const conn = useStore((s) => s.conn);
@@ -39,7 +39,7 @@ export function DashboardPage({ hostId: requestedHost, slug, active = true }: { 
     store.focus(sessionId);
     store.setPane('chat');
     store.revealInRail(sessionId);
-    openDashboardSessionRoute(hostId ? { hostId, slug } : { slug }, sessionId);
+    openDashboardSessionRoute({ ...(hostId ? { hostId } : {}), slug, ...(params ? { params } : {}) }, sessionId);
   };
 
   useEffect(() => {
@@ -64,15 +64,15 @@ export function DashboardPage({ hostId: requestedHost, slug, active = true }: { 
   return <div hidden={!active}>
     {conn === 'connected' && view && 'revision' in view
       ? <DashboardRevision key={view.revision.artifactId + '/' + view.revision.revision}
-          hostId={hostId} slug={slug} revision={view.revision} version={view.version} offer={offer} active={active} />
+          hostId={hostId} slug={slug} params={params} revision={view.revision} version={view.version} offer={offer} active={active} />
       : <ArtifactPageSurface active={active} title="Dashboard" meta={slug}
           content={conn === 'connected' && view && 'error' in view ? { state: 'error', message: view.error } : { state: 'loading' }} />}
     {active && confirm && <DashboardSpawnDialog hostId={hostId} slug={slug} request={confirm} onDismiss={dismiss} onOpen={openSession} />}
   </div>;
 }
 
-function DashboardRevision({ hostId, slug, revision, version, offer, active }: {
-  hostId: string | undefined; slug: string; revision: ArtifactRevisionInfo; version: number; offer: (request: SpawnRequest) => boolean; active: boolean;
+function DashboardRevision({ hostId, slug, params, revision, version, offer, active }: {
+  hostId: string | undefined; slug: string; params: string; revision: ArtifactRevisionInfo; version: number; offer: (request: SpawnRequest) => boolean; active: boolean;
 }) {
   // The publishing session is named by its own host; fetch through the
   // namespaced ID so the daemon routes the document there.
@@ -84,17 +84,19 @@ function DashboardRevision({ hostId, slug, revision, version, offer, active }: {
     filename={revision.filename}
     meta={host ? `Dashboard · ${slug} · ${host}` : `Dashboard · ${slug}`}
     content={content}
-    frame={content.state === 'ready' && <DashboardFrame hostId={hostId} slug={slug} revision={revision} version={version} html={content.html} offer={offer} />}
+    frame={content.state === 'ready' && <DashboardFrame hostId={hostId} slug={slug} params={params} revision={revision} version={version} html={content.html} offer={offer} />}
   />;
 }
 
-function DashboardFrame({ hostId, slug, revision, version, html, offer }: {
-  hostId: string | undefined; slug: string; revision: ArtifactRevisionInfo; version: number; html: string; offer: (request: SpawnRequest) => boolean;
+function DashboardFrame({ hostId, slug, params, revision, version, html, offer }: {
+  hostId: string | undefined; slug: string; params: string; revision: ArtifactRevisionInfo; version: number; html: string; offer: (request: SpawnRequest) => boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const notify = useRef<(() => void) | null>(null);
+  const attached = useRef<DashboardBridge | null>(null);
   const [token] = useState(() => crypto.randomUUID());
-  const doc = useMemo(() => dashboardDocument(html, token), [html, token]);
+  // Later parameters go over the bridge: a new document would lose page state.
+  const [initialParams] = useState(params);
+  const doc = useMemo(() => dashboardDocument(html, token, initialParams), [html, token, initialParams]);
   // This frame is keyed by artifact/revision; the snapshot does not change
   // on collection invalidations.
   const { current: pinned } = useRef(revision);
@@ -108,15 +110,16 @@ function DashboardFrame({ hostId, slug, revision, version, html, offer }: {
       read: (request, signal) => useStore.getState().readDashboardCollections({ ...request, ...target }, signal),
       write: (request, signal) => useStore.getState().writeDashboardCollection({ ...request, ...target }, signal),
       spawn: (request, reply, signal) => offer({ ...request, reply, signal, revision: pinned }),
-    });
-    notify.current = bridge.changed;
+    }, initialParams);
+    attached.current = bridge;
     return () => {
-      notify.current = null;
+      attached.current = null;
       bridge.dispose();
     };
-  }, [hostId, slug, pinned, artifactId, revisionId, token, offer]);
+  }, [hostId, slug, pinned, artifactId, revisionId, token, offer, initialParams]);
 
-  useLayoutEffect(() => { notify.current?.(); }, [version]);
+  useLayoutEffect(() => { attached.current?.changed(); }, [version]);
+  useLayoutEffect(() => { attached.current?.setParams(params); }, [params]);
 
   return <iframe ref={frame} title={revision.title} sandbox={ARTIFACT_SANDBOX} srcDoc={doc} />;
 }

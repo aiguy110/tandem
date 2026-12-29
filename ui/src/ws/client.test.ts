@@ -64,6 +64,9 @@ it('adopts only a new bootstrap token on hash changes, not the saved token on da
     history.replaceState(null, '', '#/dashboard/board');
     expect(resolveToken()).toBe('old-token');
     expect(resolveToken({ fragmentOnly: true })).toBeNull();
+    history.replaceState(null, '', '#/dashboard/board?a=1&t=2');
+    expect(resolveToken()).toBe('old-token');
+    expect(location.hash).toBe('#/dashboard/board?a=1&t=2');
     history.replaceState(null, '', '#t=new-token');
     expect(resolveToken({ fragmentOnly: true })).toBe('new-token');
     expect(location.hash).toBe('');
