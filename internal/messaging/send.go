@@ -355,7 +355,7 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 	env.ID = newID("msg_")
 	env.SentAt = s.now().UTC().Format(time.RFC3339)
 	env.People = s.actingFor(sess.ID, env.ThreadID)
-	env.session = sess.ID
+	env.FromSession = sess.ID
 	log := slog.With("envelope_id", env.ID, "kind", env.Kind, "from", env.From.String(), "to", env.To.String(), "body_bytes", len(env.Body), "request_id", env.RequestID, "people", strings.Join(env.People, ","))
 	reject := func(code, msg string) (Result, error) {
 		log.Warn("agent message not sent", "code", code, "detail", msg)
@@ -403,9 +403,7 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 		// An answer may only ever come by pull; start looking for it.
 		s.kickPull(false)
 	}
-	if err := s.st.NoteAgentMsgThreadHop(env.From.Agent, env.ThreadID, env.Hop); err != nil {
-		log.Warn("agent thread hop record failed", "error", err)
-	}
+	s.noteSentHop(env, log)
 	res := s.dispatch(ctx, env, sess.ID)
 	if !res.OK() {
 		if env.Kind == KindAsk {
@@ -416,6 +414,20 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 	log.Info("agent message sent", "status", res.Status)
 	sess.PushEvent(agentMessageEvent("out", env, res.Status, ""))
 	return res, nil
+}
+
+// noteSentHop records the thread hop of a message about to be sent. Hop 0
+// opens the thread, which tells answers on it from requests (LineageRequest).
+func (s *Service) noteSentHop(env Envelope, log *slog.Logger) {
+	var err error
+	if env.Hop == 0 {
+		err = s.st.OpenAgentMsgThread(env.From.Agent, env.ThreadID)
+	} else {
+		err = s.st.NoteAgentMsgThreadHop(env.From.Agent, env.ThreadID, env.Hop)
+	}
+	if err != nil {
+		log.Warn("agent thread hop record failed", "error", err)
+	}
 }
 
 func firstNonEmpty(values ...string) string {

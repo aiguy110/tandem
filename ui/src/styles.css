@@ -1403,6 +1403,15 @@ body.dock-resizing .app { transition: none; }
 .insp-body .field .k { font-size: var(--fs-xs); color: var(--text-faint); text-transform: uppercase; letter-spacing: .5px; }
 .insp-body .field .v { font-family: var(--font-mono); color: var(--text-dim); }
 
+/* Inspector > Lineage. */
+.insp-lineage { max-height: 200px; overflow: auto; padding: 8px 14px 10px; border-top: 1px solid var(--border); font-size: var(--fs-sm); color: var(--text-dim); }
+.insp-lineage-row { display: flex; align-items: baseline; gap: 12px; padding: 2px 0; }
+.insp-lineage-row > .insp-links-title { flex: none; width: 8rem; }
+.insp-lineage-row > :last-child { min-width: 0; overflow-wrap: anywhere; }
+.insp-lineage ul { list-style: none; margin: 0; padding: 0; }
+.insp-lineage a { color: var(--text); }
+.insp-lineage small { color: var(--text-faint); }
+
 /* Inspector > Links (agent messaging). */
 .insp-links { max-height: 240px; overflow: auto; padding: 8px 14px 14px; border-top: 1px solid var(--border); font-size: var(--fs-sm); }
 .insp-links-head { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-bottom: 6px; }

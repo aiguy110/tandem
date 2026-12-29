@@ -105,9 +105,7 @@ func (s *Service) scriptSend(ctx context.Context, runID, slug, to, body, threadI
 	}
 	env := Envelope{ID: newID("msg_"), ThreadID: threadID, Kind: KindSend, From: from, To: dest, Body: body, Hop: hop, SentAt: s.now().UTC().Format(time.RFC3339)}
 	log = log.With("envelope_id", env.ID, "thread_id", threadID, "to", dest.String())
-	if err := s.st.NoteAgentMsgThreadHop(from.Agent, threadID, hop); err != nil {
-		log.Warn("script thread hop record failed", "error", err)
-	}
+	s.noteSentHop(env, log)
 	res := s.dispatch(ctx, env, "")
 	if !res.OK() {
 		return fail(res.Error, firstNonEmpty(res.Message, res.Error))

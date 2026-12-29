@@ -33,6 +33,7 @@ import (
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/historyimport"
 	"github.com/aiguy110/tandem/internal/inference"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/orchestration"
@@ -2008,7 +2009,7 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, errors.New("session resume is unsupported"))
 			return
 		}
-		sess, err := backend.Resume(context.Background(), m.ExternalSessionID, m.Agent, m.CWD, m.Source)
+		sess, err := backend.Resume(lineage.With(context.Background(), lineage.Source{Kind: lineage.User}), m.ExternalSessionID, m.Agent, m.CWD, m.Source)
 		if err != nil {
 			c.commandError(m, err)
 			return
@@ -2509,6 +2510,8 @@ func (c *connection) handle(m clientMessage) {
 		c.setAudioFocus(m)
 	case "list_agent_links", "set_agent_link", "delete_agent_link", "delete_session_link", "set_agent_listed", "get_messaging_state", "set_messaging_paused", "find_message_session":
 		c.handleMessaging(m)
+	case "session_lineage", "sessions_started_by":
+		c.handleLineage(m)
 	case "agent_directory", "agent_message_deliver", "agent_link_request", "agent_message_pull", "agent_message_pull_ack":
 		// Delivery steers or queues into an agent and a link request raises an
 		// approval; neither should hold up this connection's other commands.
@@ -2977,6 +2980,7 @@ var asyncForwards = map[string]bool{
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
 	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
 	"get_messaging_state": true, "find_message_session": true, "list_agent_links": true, "new_repo_session_targets": true,
+	"session_lineage": true, "sessions_started_by": true,
 	"list_system_notifications": true,
 	"list_attention":            true,
 	"list_host_metrics":         true,

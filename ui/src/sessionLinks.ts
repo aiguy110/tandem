@@ -15,6 +15,10 @@ export function parseSessionRoute(hash: string): string | null {
   }
 }
 
+export function sessionHash(id: string): string {
+  return `${SESSION_PREFIX}${encodeURIComponent(id)}`;
+}
+
 export function sessionUrl(id: string): string {
-  return `${location.origin}${location.pathname}${SESSION_PREFIX}${encodeURIComponent(id)}`;
+  return `${location.origin}${location.pathname}${sessionHash(id)}`;
 }

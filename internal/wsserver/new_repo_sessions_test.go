@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
@@ -20,14 +21,16 @@ import (
 // newRepoSessionBackend adds the registry's new-repo-session spawn to the test backend.
 type newRepoSessionBackend struct {
 	*testBackend
-	db     *store.Store
-	mu     sync.Mutex
-	spawns []string // "<repo> <profileID> <name>"
+	db      *store.Store
+	mu      sync.Mutex
+	spawns  []string // "<repo> <profileID> <name>"
+	origins []lineage.Source
 }
 
-func (b *newRepoSessionBackend) SpawnNewRepoSession(_ context.Context, repo, profileID, name string) (*session.Session, *store.Profile, error) {
+func (b *newRepoSessionBackend) SpawnNewRepoSession(ctx context.Context, repo, profileID, name string) (*session.Session, *store.Profile, error) {
 	b.mu.Lock()
 	b.spawns = append(b.spawns, repo+" "+profileID+" "+name)
+	b.origins = append(b.origins, lineage.From(ctx))
 	b.mu.Unlock()
 	if name == "" {
 		name = "worker"

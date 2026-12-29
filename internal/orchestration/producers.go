@@ -252,6 +252,9 @@ type ScriptReport struct {
 	Repo    string `json:"repo"`
 	Script  string `json:"script"`
 	Outcome string `json:"outcome"`
+	// Host is the node ID of the host the script ran on, "" for this one. The
+	// receiving host sets it.
+	Host string `json:"-"`
 	// Wake is the run's effective wake profile, "" for none.
 	Wake string `json:"wake"`
 	// Context is the report context (only its first 4 KiB is matched).
@@ -299,6 +302,9 @@ func (s *Service) PublishScriptReport(ctx context.Context, r ScriptReport) error
 		Text:   r.Script + " " + truncateBytes(r.Context, scriptContextLimit), Scope: Scope{Repo: r.Repo}}
 	if r.Thread != "" {
 		ev.Fields["thread"] = r.Thread
+	}
+	if r.Host != "" {
+		ev.Fields["host"] = r.Host
 	}
 	if !wakePaddler {
 		s.enqueue(publication{build: func() (Event, bool) { return ev, true }})

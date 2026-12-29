@@ -23,6 +23,7 @@ import (
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/sandbox"
@@ -1311,6 +1312,11 @@ func (r *Registry) spawn(ctx context.Context, spec agentadapter.Spec, nameSource
 		r.releaseKnown(id)
 		return nil, err
 	}
+	if spec.HandoffFrom != "" {
+		r.recordOrigin(id, lineage.Source{Kind: lineage.Handoff, Session: spec.HandoffFrom})
+	} else {
+		r.recordOrigin(id, lineage.From(ctx))
+	}
 	if handoff.SourceSessionID != "" {
 		payload, marshalErr := json.Marshal(map[string]any{
 			"kind": "handoff_received", "sourceSessionId": handoff.SourceSessionID,
@@ -1355,6 +1361,17 @@ func (r *Registry) spawn(ctx context.Context, spec agentadapter.Spec, nameSource
 		go s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: prompt}})
 	}
 	return s, nil
+}
+
+// recordOrigin records who started a session. A session is worth more than
+// its lineage, so a failure is only logged.
+func (r *Registry) recordOrigin(sessionID string, src lineage.Source) {
+	log := slog.With("session_id", sessionID, "kind", src.Kind, "host", src.Host, "from", src.Agent, "from_session", src.Session, "thread_id", src.ThreadID, "message_id", src.MessageID)
+	if err := r.store.SetSessionOrigin(sessionID, src); err != nil {
+		log.Error("session origin not recorded", "error", err)
+		return
+	}
+	log.Info("session origin recorded")
 }
 
 // resolveManagedDistribution makes every new ACP process use the distribution
@@ -2907,6 +2924,7 @@ func (r *Registry) spawnResumed(ctx context.Context, agent, cwd, externalSession
 	raw, _ := json.Marshal(spec)
 	rec := store.Session{ID: name, Name: name, Spec: raw, CWD: p.CWD, ExternalSessionID: &externalSessionID, Status: "idle", CreatedAt: time.Now().UnixMilli()}
 	if err = r.store.UpsertSession(rec); err == nil {
+		r.recordOrigin(name, lineage.From(ctx))
 		var s *session.Session
 		if adapter == "acp" {
 			s, err = r.start(ctx, rec, spec, externalSessionID, true)

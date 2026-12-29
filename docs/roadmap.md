@@ -66,7 +66,7 @@ Design: [`session-overview.md`](session-overview.md).
 |---|---|---|---|
 | 4.1 Session URLs that open Tandem with that session focused, on any visible host. Telegram messages link to the session that sent them. | | links, telegram | v0.88.0 |
 | 4.2 URL parameters on dashboard links, passed to the dashboard so it can highlight what changed. | 4.1 | links, dashboards | v0.89.0 |
-| 4.3 Record lineage: who started each session, and every later request it took, with its thread and turn. Show both as links in the session's details. | | lineage | |
+| 4.3 Record lineage: who started each session, and every later request it took, with its thread and turn. Show both as links in the session's details. | | lineage | v0.90.0 |
 | 4.4 Script subscriptions: approved scripts receive matching events themselves, with retries. | | events | |
 | 4.5 Scripts can read the turn an event refers to, and call decision models through `/v1`. | 4.4 | events, inference | |
 | 4.6 Mark a turn-end handled, with a reason and what covers it. Includes the **Handled** list and undo. | | attention | |

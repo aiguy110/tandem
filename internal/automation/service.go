@@ -21,6 +21,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/cron"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/registry"
 	storepkg "github.com/aiguy110/tandem/internal/store"
 )
@@ -709,7 +710,8 @@ func (s *Service) wake(ctx context.Context, repo repository, run storepkg.Automa
 	if err := s.Store.SaveAutomationWakeup(wakeup); err != nil {
 		return "", err
 	}
-	agent, err := s.Agents.SpawnProfileSeeded(ctx, profile, repo.Root, task, browserKind, browserRef)
+	spawnCtx := lineage.With(ctx, lineage.Source{Kind: lineage.Script, Name: run.ScriptPath, MessageID: run.ID})
+	agent, err := s.Agents.SpawnProfileSeeded(spawnCtx, profile, repo.Root, task, browserKind, browserRef)
 	if err != nil {
 		wakeup.Status = "failed"
 		_ = s.Store.SaveAutomationWakeup(wakeup)

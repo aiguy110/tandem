@@ -66,6 +66,7 @@ with a fresh count.
 
 ## Lineage
 
+Built, except the tree view. Protocol: [`ws-protocol.md`](ws-protocol.md#session-lineage).
 Each session records:
 
 - **Who started it:** the session, paddler, script or user, and the message if there was one.
@@ -75,8 +76,18 @@ Each session records:
 Senders can be on other hosts, so references include the host. Message receipts and threads
 are pruned today, so lineage needs its own record, kept as long as the session.
 
-The session's details show "Started by", "Started" and "Requests from" as links. A tree view
-comes later.
+A request is an ask or message from an agent, a message from a person, or a wake from a
+script, trigger, intent, timer or quick send. Two things are not recorded:
+
+- What the user types in the session. A turn with no request is theirs.
+- Answers: replies, and later messages from an agent on a thread the session's side opened.
+  An agent that asks for something new there is only recorded if it uses an ask.
+
+A message steered into a running turn is recorded with that turn. Sessions started before
+v0.90.0 have no origin, and requests are recorded from then on.
+
+The inspector shows "Started by", "Started" and "Requests from" as links. A tree view comes
+later.
 
 ## Turns another session already reported
 

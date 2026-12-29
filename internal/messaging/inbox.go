@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -131,7 +132,7 @@ func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerI
 	if ids == nil {
 		return true, errInboxBeforeTurn
 	}
-	sess, err := ids.SessionFor(ctx, item.Slug, item.Lane)
+	sess, err := ids.SessionFor(lineage.With(ctx, s.lineageSource(env)), item.Slug, item.Lane)
 	if err != nil || sess == nil {
 		return true, errInboxBeforeTurn
 	}

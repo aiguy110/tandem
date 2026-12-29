@@ -97,6 +97,7 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"get_spawn_options":         true,
 	"fork_session":              true,
 	"resume_session":            true,
+	"session_lineage":           true,
 	"list_paddlers":             true,
 	"paddler_create":            true,
 	"paddler_register":          true,

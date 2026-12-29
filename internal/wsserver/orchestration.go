@@ -40,6 +40,7 @@ func (c *connection) handleRemoteScriptReport(m clientMessage) {
 	report := *r
 	report.Wake = "paddler:" + m.Slug
 	origin := m.FederationOrigin
+	report.Host = origin
 	if origin == "" {
 		origin = "local"
 	}

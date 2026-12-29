@@ -130,7 +130,7 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 		// Do not hold the endpoint lock during a wake. Other admitted
 		// deliveries can join the registry's in-flight start.
 		var code, msg string
-		if sess, code, msg = s.wakePaddler(slug, env.ThreadID, log); sess == nil {
+		if sess, code, msg = s.wakePaddler(slug, env, log); sess == nil {
 			return rejected(env.ID, code, msg)
 		}
 		log = log.With("session_id", sess.ID)

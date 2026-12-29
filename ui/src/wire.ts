@@ -1132,6 +1132,52 @@ export interface TelegramAdminResult {
   invite?: TelegramInvite;
 }
 
+// Who started a session, or asked it for work (docs/session-overview.md,
+// "Lineage"), and how: see internal/lineage for the kinds.
+export interface LineageSource {
+  kind: string;
+  /** Node ID of the asker's host; absent for the host that recorded this. */
+  host?: string;
+  /** The messaging endpoint that asked: a session ID, paddler:<slug> or user:<handle>. */
+  agent?: string;
+  /** The session behind it, as its own host knows it. */
+  session?: string;
+  name?: string;
+  threadId?: string;
+  messageId?: string;
+}
+
+export interface SessionOrigin extends LineageSource {
+  /** Current name of `session` when it is on the recording host. */
+  sessionName?: string;
+  /** Unix milliseconds. */
+  at: number;
+}
+
+export interface SessionRequest extends SessionOrigin {
+  /** The request's event in the transcript, and the turn that handled it. */
+  seq: number;
+  promptId: string;
+}
+
+export interface StartedSession {
+  sessionId: string;
+  name: string;
+  kind: string;
+  at: number;
+  closed?: boolean;
+}
+
+export interface SessionLineage {
+  /** Absent for a session started before this was recorded. */
+  origin?: SessionOrigin;
+  /** Sessions it started on its own host. */
+  started: StartedSession[];
+  /** The latest requests, newest first; requestCount counts them all. */
+  requests: SessionRequest[];
+  requestCount: number;
+}
+
 // Someone other than the owner who may message paddlers on a host.
 export interface PersonInfo {
   handle: string;
@@ -1450,6 +1496,9 @@ export type ClientMsg =
   | { t: 'shell_input'; sessionId: string; bytesB64: string; corrId?: string }
   | { t: 'shell_resize'; sessionId: string; cols: number; rows: number; corrId?: string }
   | { t: 'shell_close'; sessionId: string; corrId?: string }
+  | { t: 'session_lineage'; sessionId: string; hostId?: string; corrId?: string }
+  // The sessions on a host that session `from` (possibly on another) started.
+  | { t: 'sessions_started_by'; from: AgentAddress; hostId?: string; corrId?: string }
   // Agent messaging (docs/agent-messaging.md). sessionId is the host-local
   // recipient session; hostId routes to the host that owns it (omitted = local).
   | { t: 'list_agent_links'; sessionId: string; hostId?: string; corrId?: string }
@@ -1549,6 +1598,8 @@ export type ServerMsg =
   | ({ t: 'telegram_admin'; corrId: string; error?: string } & Partial<TelegramAdminResult>)
   | { t: 'people_admin'; corrId: string; people?: PersonInfo[] }
   | { t: 'dashboard_access'; corrId: string; access: DashboardAccess }
+  | { t: 'session_lineage'; corrId: string; sessionId: string; lineage: SessionLineage }
+  | { t: 'sessions_started'; corrId: string; started: StartedSession[] }
   | ({ t: 'collections'; corrId: string; slug: string; collection?: string } & CollectionsPage)
   | { t: 'dashboard_read_result'; corrId: string; result?: unknown; error?: string }
   | { t: 'dashboard_write_result'; corrId: string; result?: unknown; error?: string }

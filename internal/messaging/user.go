@@ -110,9 +110,13 @@ func (s *Service) admitUserMessage(env Envelope, handle string, log *slog.Logger
 		return *rej
 	}
 	now := ms(s.now())
+	fromSession := ""
+	if env.From.Host == s.selfID() {
+		fromSession = env.FromSession
+	}
 	msg := store.UserMessage{
 		ID: env.ID, Handle: handle, Direction: "in", ThreadID: env.ThreadID, PeerHost: env.From.Host, PeerAgent: env.From.Agent,
-		PeerName: env.From.Name, Kind: env.Kind, RequestID: env.RequestID, Body: env.Body, At: now, SessionID: env.session,
+		PeerName: env.From.Name, Kind: env.Kind, RequestID: env.RequestID, Body: env.Body, At: now, SessionID: fromSession,
 	}
 	seq, inserted, err := s.st.AdmitUserMessage(msg, store.AgentMsgInbound{
 		ID: env.ID, ToSession: to, LinkID: plan.linkID, FromHost: env.From.Host, FromAgent: env.From.Agent,

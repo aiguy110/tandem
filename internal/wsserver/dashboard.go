@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/lineage"
+	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/registry"
 )
@@ -159,7 +161,7 @@ func (c *connection) handleDashboardSpawn(m clientMessage) {
 	started := time.Now()
 	log.Info("creating dashboard session")
 	progress("creating_session", 0)
-	sess, err := spawner.SpawnMentioned(ctx, m.Slug, "")
+	sess, err := spawner.SpawnMentioned(lineage.With(ctx, lineage.Source{Kind: lineage.Dashboard, Agent: messaging.PaddlerEndpointID(m.Slug)}), m.Slug, "")
 	if err != nil {
 		log.Warn("dashboard session creation failed", "duration", time.Since(started), "error_type", fmtErrorType(err))
 		if errors.Is(err, registry.ErrSpawnRollback) {

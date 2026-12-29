@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -220,18 +221,19 @@ func (s *Service) paddlerGate(slug string) (PaddlerEndpoint, string, string) {
 	return e, "", ""
 }
 
-// wakePaddler returns the paddler session for thread (its primary unless
+// wakePaddler returns the paddler session for env's thread (its primary unless
 // the paddler works per thread), starting one under its session policy when
 // none is live (single-flight in the paddler service). The spawn runs on the
 // service context: it is a durable side effect that a caller timing out must
 // not cut short.
-func (s *Service) wakePaddler(slug, thread string, log *slog.Logger) (sess *session.Session, code, message string) {
+func (s *Service) wakePaddler(slug string, env Envelope, log *slog.Logger) (sess *session.Session, code, message string) {
+	thread := env.ThreadID
 	ids := s.paddlers()
 	if ids == nil {
 		return nil, ErrRecipientGone, "no such paddler " + slug
 	}
 	start := s.now()
-	sess, err := ids.SessionFor(s.ctx, slug, thread)
+	sess, err := ids.SessionFor(lineage.With(s.ctx, s.lineageSource(env)), slug, thread)
 	switch {
 	case errors.Is(err, ErrPaddlerPaused):
 		return nil, ErrRecipientUnavailable, "paddler is paused"

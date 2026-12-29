@@ -13,6 +13,8 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/federation"
+	"github.com/aiguy110/tandem/internal/lineage"
+	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/newreposession"
 	"github.com/aiguy110/tandem/internal/progress"
 	"github.com/aiguy110/tandem/internal/session"
@@ -167,8 +169,17 @@ func (h *Handler) spawnNewPaddlerSession(ctx context.Context, slug, name string)
 	return out, nil
 }
 
+// mentionSource is who asked for a spawn a prompt on another host names: the
+// session it was sent to, or the user when that host does not say.
+func mentionSource(m clientMessage) lineage.Source {
+	if m.From == nil || m.From.Agent == "" {
+		return lineage.Source{Kind: lineage.User}
+	}
+	return lineage.Source{Kind: lineage.Mention, Host: m.FederationOrigin, Agent: m.From.Agent, Session: m.From.Agent, Name: m.From.Name}
+}
+
 func (c *connection) handleSpawnNewPaddlerSession(m clientMessage) {
-	ctx, cancel := context.WithTimeout(context.Background(), newRepoSessionSpawnTimeout)
+	ctx, cancel := context.WithTimeout(lineage.With(context.Background(), mentionSource(m)), newRepoSessionSpawnTimeout)
 	defer cancel()
 	spawned, err := c.server.spawnNewPaddlerSession(ctx, m.Slug, m.Name)
 	if err != nil {
@@ -288,7 +299,7 @@ func (h *Handler) spawnNewRepoSession(ctx context.Context, repoSlug, profileSlug
 }
 
 func (c *connection) handleSpawnNewRepoSession(m clientMessage) {
-	ctx, cancel := context.WithTimeout(context.Background(), newRepoSessionSpawnTimeout)
+	ctx, cancel := context.WithTimeout(lineage.With(context.Background(), mentionSource(m)), newRepoSessionSpawnTimeout)
 	defer cancel()
 	spawned, err := c.server.spawnNewRepoSession(ctx, m.Repo, m.Profile, m.Name)
 	if err != nil {
@@ -345,6 +356,8 @@ func (h *Handler) resolveNewRepoSessions(ctx context.Context, sess *session.Sess
 	}
 	ctx, cancel := context.WithTimeout(ctx, newRepoSessionSpawnTimeout)
 	defer cancel()
+	from := messaging.Address{Agent: sess.ID, Name: sess.DisplayName()}
+	ctx = lineage.With(ctx, lineage.Source{Kind: lineage.Mention, Agent: from.Agent, Session: from.Agent, Name: from.Name})
 	log.Info("resolving prompt spawn references")
 	var spawned []spawnedNewRepoSession
 	refs := map[string]string{}
@@ -356,7 +369,7 @@ func (h *Handler) resolveNewRepoSessions(ctx context.Context, sess *session.Sess
 		progress.Report(ctx, "Spawning "+label+" on "+t.Host+"…")
 		// Phases of the spawn itself name the agent they belong to.
 		spawnCtx := progress.With(ctx, func(phase string) { progress.Report(ctx, label+": "+phase) })
-		agent, err := h.spawnForToken(spawnCtx, msgr, t)
+		agent, err := h.spawnForToken(spawnCtx, msgr, t, from)
 		if err != nil {
 			log.Warn("prompt spawn reference failed; closing agents spawned for this prompt", "reference", t.Raw, "error", err, "rollback", len(spawned))
 			h.closeNewRepoSessions(msgr, spawned)
@@ -423,8 +436,8 @@ func userText(b *agentadapter.PromptBlock) *string {
 }
 
 // spawnForToken spawns the agent one reference names, on this host or
-// through federation on the host it names.
-func (h *Handler) spawnForToken(ctx context.Context, msgr newRepoSessionMessaging, t newreposession.Token) (spawnedNewRepoSession, error) {
+// through federation on the host it names. from is the prompted session.
+func (h *Handler) spawnForToken(ctx context.Context, msgr newRepoSessionMessaging, t newreposession.Token, from messaging.Address) (spawnedNewRepoSession, error) {
 	nodeID, local, err := msgr.MatchHost(t.Host)
 	if err != nil {
 		return spawnedNewRepoSession{}, err
@@ -445,6 +458,7 @@ func (h *Handler) spawnForToken(ctx context.Context, msgr newRepoSessionMessagin
 		request = map[string]any{"t": "spawn_new_paddler_session", "slug": t.Paddler, "name": t.Name, "corrId": "new-paddler-session"}
 		wantReply = "new_paddler_session_spawned"
 	}
+	request["from"] = from
 	slog.Info("requesting prompt reference spawn on remote host", "host", nodeID, "request", request["t"], "repo_slug", t.Repo, "profile_slug", t.Profile, "paddler", t.Paddler, "name", t.Name)
 	progress.Report(ctx, "Waiting for host "+t.Host+" to spawn the agent…")
 	raw, err := msgr.CallHost(ctx, nodeID, request)

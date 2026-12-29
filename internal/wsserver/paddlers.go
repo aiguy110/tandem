@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/paddler"
 	"github.com/aiguy110/tandem/internal/session"
 )
@@ -50,6 +51,7 @@ func (c *connection) handlePaddlers(m clientMessage) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	ctx = lineage.With(ctx, lineage.Source{Kind: lineage.User})
 	var err error
 	switch m.T {
 	case "list_paddlers":
@@ -127,6 +129,7 @@ func (c *connection) handlePaddlers(m clientMessage) {
 // the paddler its spec names. Only the slug is taken from the client; the
 // paddler service supplies the charter and memory.
 func (h *Handler) launch(ctx context.Context, spec agentadapter.Spec) (*session.Session, error) {
+	ctx = lineage.With(ctx, lineage.Source{Kind: lineage.User})
 	if spec.Paddler == nil {
 		return h.opts.Registry.Spawn(ctx, spec)
 	}

@@ -844,6 +844,8 @@ CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_i
 		{orchestrationInboxFailuresIndex, "orchestration inbox failed index"},
 		{"DROP TABLE IF EXISTS orchestration_inbox_failures", "drop orchestration_inbox_failures"},
 		{inferenceKeySchema, "inference keys table"},
+		{lineageSchema, "session lineage tables"},
+		{"ALTER TABLE agent_msg_threads ADD COLUMN opened INTEGER NOT NULL DEFAULT 0", "agent_msg_threads.opened"},
 	} {
 		if _, err := db.Exec(migration.sql); err != nil && !isDuplicateColumn(err) {
 			db.Close()
@@ -1105,7 +1107,7 @@ func (s *Store) DeleteSession(id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, q := range []string{"DELETE FROM session_assets WHERE sessionId = ?", "DELETE FROM events WHERE sessionId = ?", "DELETE FROM session_audio_settings WHERE sessionId = ?", "DELETE FROM message_audio WHERE sessionId = ?", "DELETE FROM browser_sessions WHERE sessionId = ?", "DELETE FROM annotations WHERE sessionId = ?", "DELETE FROM audio_position WHERE sessionId = ?", "DELETE FROM history_sessions WHERE source = 'tandem' AND sessionId = ?", "DELETE FROM session_former_names WHERE sessionId = ?", "DELETE FROM turn_verdicts WHERE sessionId = ?", "DELETE FROM sessions WHERE id = ?"} {
+	for _, q := range []string{"DELETE FROM session_assets WHERE sessionId = ?", "DELETE FROM events WHERE sessionId = ?", "DELETE FROM session_audio_settings WHERE sessionId = ?", "DELETE FROM message_audio WHERE sessionId = ?", "DELETE FROM browser_sessions WHERE sessionId = ?", "DELETE FROM annotations WHERE sessionId = ?", "DELETE FROM audio_position WHERE sessionId = ?", "DELETE FROM history_sessions WHERE source = 'tandem' AND sessionId = ?", "DELETE FROM session_former_names WHERE sessionId = ?", "DELETE FROM turn_verdicts WHERE sessionId = ?", "DELETE FROM session_origins WHERE sessionId = ?", "DELETE FROM session_requests WHERE sessionId = ?", "DELETE FROM sessions WHERE id = ?"} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
 		}

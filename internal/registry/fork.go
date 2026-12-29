@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/workspace"
@@ -132,6 +133,7 @@ func (r *Registry) Fork(ctx context.Context, req ForkRequest) (*session.Session,
 	if err := r.store.UpsertSession(newRec); err != nil {
 		return fail(err)
 	}
+	r.recordOrigin(name, lineage.Source{Kind: lineage.Fork, Session: rec.ID})
 	seqMap, err := r.seedFork(name, rows, cutoff)
 	if err != nil {
 		return fail(err)

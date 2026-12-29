@@ -10,6 +10,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -119,7 +120,8 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 	if claimed, err := s.opts.Store.PaddlerInboxClaimed(item); err != nil || !claimed || ctx.Err() != nil {
 		return true, errBeforeTurn
 	}
-	sess, err := s.opts.Paddlers.SessionFor(ctx, item.Slug, item.Lane)
+	source := inboxSource(item)
+	sess, err := s.opts.Paddlers.SessionFor(lineage.With(ctx, source), item.Slug, item.Lane)
 	if err != nil || sess == nil {
 		return true, errBeforeTurn
 	}
@@ -163,7 +165,7 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 		}
 		blocks = append(blocks, attached...)
 	}
-	marker := map[string]any{"source": item.Kind, "eventId": item.ID}
+	marker := map[string]any{"source": item.Kind, "eventId": item.ID, "lineage": source}
 	recorded := promptEvent(text, blocks, marker)
 	if quick {
 		// The transcript shows what the user wrote. The agent also gets the
@@ -223,6 +225,38 @@ func promptEvent(text string, blocks []agentadapter.PromptBlock, marker map[stri
 		payload, _ := json.Marshal(map[string]any{"kind": "user_message", "text": text, "blocks": blocks, "orchestration": marker})
 		return eventlog.Event{Kind: "user_message", Payload: payload}
 	}
+}
+
+// inboxSource is who asked for the work of an inbox item, for the lineage of
+// the session that takes it.
+func inboxSource(item store.PaddlerInboxItem) lineage.Source {
+	src := lineage.Source{MessageID: item.ID}
+	if !strings.HasPrefix(item.Lane, "event:") {
+		src.ThreadID = item.Lane
+	}
+	switch item.Kind {
+	case store.QuickSendKind:
+		src.Kind = lineage.QuickSend
+	case InboxTriggerFired, InboxIntentFired:
+		var f Fired
+		_ = json.Unmarshal([]byte(item.Payload), &f)
+		src.Kind, src.Name = lineage.Trigger, f.Name
+		if item.Kind == InboxIntentFired {
+			src.Kind = lineage.Intent
+		}
+	case KindTimerFired, KindScriptReported:
+		var ev Event
+		_ = json.Unmarshal([]byte(item.Payload), &ev)
+		if item.Kind == KindScriptReported {
+			src.Kind, src.Name, src.Host = lineage.Script, ev.Fields["script"], ev.Fields["host"]
+			break
+		}
+		src.Kind = lineage.Timer
+		if schedule, ok := strings.CutPrefix(ev.Fields["timerId"], schedulePrefix); ok {
+			src.Name = schedule
+		}
+	}
+	return src
 }
 
 // inboxPrompt renders an item as a short header naming its kind and source,

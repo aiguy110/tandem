@@ -864,6 +864,25 @@ func (s *Store) AgentMsgThreadHop(sessionID, threadID string) (int, bool, error)
 	return hop, err == nil, err
 }
 
+// OpenAgentMsgThread records that this session (or paddler endpoint) sent the
+// first message of a thread.
+func (s *Store) OpenAgentMsgThread(sessionID, threadID string) error {
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO agent_msg_threads (sessionId, threadId, hop, updatedAt, opened) VALUES (?, ?, 0, ?, 1)`,
+		sessionID, threadID, s.now().UnixMilli())
+	return err
+}
+
+// AgentMsgThreadOpened reports whether this session (or paddler endpoint) sent
+// the first message of a thread, as far as the thread is still remembered.
+func (s *Store) AgentMsgThreadOpened(sessionID, threadID string) (bool, error) {
+	var opened bool
+	err := s.db.QueryRow(`SELECT opened FROM agent_msg_threads WHERE sessionId = ? AND threadId = ?`, sessionID, threadID).Scan(&opened)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return opened, err
+}
+
 // NoteAgentMsgThreadHop raises a thread's recorded hop to at least hop.
 func (s *Store) NoteAgentMsgThreadHop(sessionID, threadID string, hop int) error {
 	return noteAgentMsgThreadHop(s.db, sessionID, threadID, hop, s.now().UnixMilli())

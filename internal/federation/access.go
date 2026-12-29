@@ -196,6 +196,8 @@ var commandLevels = map[string]Level{
 	"get_messaging_state":       LevelView,
 	"list_agent_links":          LevelView,
 	"find_message_session":      LevelView,
+	"session_lineage":           LevelView,
+	"sessions_started_by":       LevelView,
 	"list_paddlers":             LevelView,
 	"list_orchestration":        LevelView,
 	"paddler_files":             LevelView,

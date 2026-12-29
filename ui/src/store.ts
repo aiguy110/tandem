@@ -55,6 +55,8 @@ import type {
   DashboardAccessAction,
   PeopleAdminAction,
   PersonInfo,
+  SessionLineage,
+  StartedSession,
   TelegramAdminAction,
   TelegramAdminResult,
   CollectionsPage,
@@ -759,6 +761,10 @@ export interface StoreState {
   setAgentListed: (sessionId: string, listed: boolean) => Promise<AckResult>;
   // The session on a host that sent ('out') or was given ('in') a message.
   findMessageSession: (hostId: string, id: string, direction: 'in' | 'out') => Promise<AckResult>;
+  // Who started a session and asked it for work, from its own host, and the
+  // sessions on another host that it (`from`) started.
+  requestSessionLineage: (sessionId: string, signal?: AbortSignal) => Promise<SessionLineage>;
+  requestStartedSessions: (from: AgentAddress, hostId: string, signal?: AbortSignal) => Promise<StartedSession[]>;
   refreshMessagingState: (hostId?: string) => void;
   // Pauses/resumes messaging on every host this Tandem has operate on.
   setMessagingPaused: (paused: boolean) => Promise<AckResult>;
@@ -1029,7 +1035,7 @@ const pendingPaddlerLists = new Map<string, string>();
 const pendingPaddlerFiles = new Map<string, { resolve: (files: { paddlerMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
 const pendingPaddlerHistory = new Map<string, { resolve: (commits: PaddlerCommit[]) => void; reject: (error: Error) => void }>();
 const pendingPaddlerDetails = new Map<string, { resolve: (details: PaddlerDetails) => void; reject: (error: Error) => void }>();
-// telegram_admin, people_admin and dashboard_access requests in flight.
+// telegram_admin, people_admin, dashboard_access and lineage requests in flight.
 const pendingAdmin = new Map<string, (result?: unknown, error?: string) => void>();
 const pendingCollections = new Map<string, { resolve: (page: CollectionsPage) => void; reject: (error: Error) => void }>();
 const pendingDashboardReads = new Map<string, (result?: unknown, error?: string) => void>();
@@ -1833,6 +1839,12 @@ export const useStore = create<StoreState>((set, get, api) => {
       case 'dashboard_access':
         pendingAdmin.get(msg.corrId)?.(msg.access);
         return;
+      case 'session_lineage':
+        pendingAdmin.get(msg.corrId)?.(msg.lineage);
+        return;
+      case 'sessions_started':
+        pendingAdmin.get(msg.corrId)?.(msg.started);
+        return;
       case 'collections': {
         const pending = pendingCollections.get(msg.corrId);
         if (pending) {
@@ -2398,7 +2410,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     pendingDashboardReads.set(corrId, finish);
     if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
-  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' }>, signal?: AbortSignal) => new Promise<T>((resolve, reject) => {
+  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' }>, signal?: AbortSignal) => new Promise<T>((resolve, reject) => {
     signal?.throwIfAborted();
     const corrId = nextCorr();
     const finish = (result?: unknown, error?: string) => {
@@ -3434,6 +3446,10 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAcks.set(corrId, resolve);
         client.send({ t: 'find_message_session', id, direction, ...(isLocalHost(hostId) ? {} : { hostId }), corrId });
       }),
+    requestSessionLineage: (sessionId, signal) =>
+      requestAdmin<SessionLineage>('Lineage', { t: 'session_lineage', ...routeFor(sessionId) }, signal),
+    requestStartedSessions: (from, hostId, signal) =>
+      requestAdmin<StartedSession[]>('Started sessions', { t: 'sessions_started_by', from, ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
     refreshMessagingState: (hostId) => client.send(isLocalHost(hostId) ? { t: 'get_messaging_state' } : { t: 'get_messaging_state', hostId }),
     setMessagingPaused: async (paused) => {
       const targets = controllableHosts(get().hosts);

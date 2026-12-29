@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -62,7 +63,10 @@ func TestQuickSendIsDeliveredAsTheUsersMessage(t *testing.T) {
 	}
 	var recorded struct {
 		Text          string
-		Orchestration map[string]string
+		Orchestration struct {
+			Source, EventID string
+			Lineage         lineage.Source
+		}
 	}
 	quietIdle := false
 	for _, ev := range history {
@@ -77,7 +81,8 @@ func TestQuickSendIsDeliveredAsTheUsersMessage(t *testing.T) {
 		}
 	}
 	// The transcript shows the user's words, not the agent-only notes.
-	if recorded.Text != text || recorded.Orchestration["source"] != store.QuickSendKind || recorded.Orchestration["eventId"] != "qs-1" {
+	if recorded.Text != text || recorded.Orchestration.Source != store.QuickSendKind || recorded.Orchestration.EventID != "qs-1" ||
+		recorded.Orchestration.Lineage != (lineage.Source{Kind: lineage.QuickSend, MessageID: "qs-1"}) {
 		t.Fatalf("recorded = %+v", recorded)
 	}
 	if quietIdle {

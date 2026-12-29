@@ -161,9 +161,10 @@ type Envelope struct {
 	// Attachments are files a person sent through a channel of this host.
 	// They are dropped from any other message.
 	Attachments []Attachment `json:"attachments,omitempty"`
-	// session is the session on this host that sent the message, also when
-	// From is the paddler it speaks for. It never leaves this host.
-	session string
+	// FromSession is the session on the sender's host that sent the message,
+	// also when From is the paddler it speaks for. It only names the session
+	// to link to; what the message may do rests on From.
+	FromSession string `json:"fromSession,omitempty"`
 }
 
 // RequestRef is a request_attention card as the user saw it when replying.

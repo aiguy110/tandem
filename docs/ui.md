@@ -87,7 +87,8 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   which every `--fs-*` token in `styles.css` is expressed against). Spawn
   mechanics and the rebindable single-key + chord keymap live in
   [`spawn-and-workspaces.md`](spawn-and-workspaces.md).
-- **Bottom — Inspector.** Contextual to focus: workspace file tree, current task, raw logs.
+- **Bottom — Inspector.** Contextual to focus: workspace and git state, lineage (who started the
+  session, what it started, who asked it for work, each a link), and messaging links.
   Collapsible.
 
 ## Front-end state model

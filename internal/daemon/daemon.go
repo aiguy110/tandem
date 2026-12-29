@@ -49,6 +49,7 @@ import (
 	"github.com/aiguy110/tandem/internal/inbox"
 	"github.com/aiguy110/tandem/internal/inference"
 	"github.com/aiguy110/tandem/internal/languagemodel"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/mcpauth"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
@@ -847,6 +848,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	// Every session, restored ones included, feeds the bus.
 	agents.OnSessionStarted(orchService.Watch)
+	agents.OnSessionStarted(func(s *session.Session) { watchRequests(db, messagingService, s) })
 	agents.OnSessionStarted(func(s *session.Session) { attentionSources.watchSession(s, agents.ReadSeq) })
 	agents.OnSessionClosed(attentionSources.sessionClosed)
 	attentionService, err := attention.New(attention.Options{Token: token, Center: notificationCenter, Store: db, Feed: attentionFeed,
@@ -973,7 +975,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			return "", err
 		}
 		slog.Info("spawning ACP fork rebase agent", "agent", u.Agent, "profile", profile, "clone", clone)
-		session, err := agents.SpawnProfile(ctx, profile, clone, agentupdates.RebasePrompt(u, clone, exe))
+		session, err := agents.SpawnProfile(lineage.With(ctx, lineage.Source{Kind: lineage.User}), profile, clone, agentupdates.RebasePrompt(u, clone, exe))
 		if err != nil {
 			return "", err
 		}

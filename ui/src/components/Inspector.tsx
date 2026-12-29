@@ -1,4 +1,5 @@
 import { useStore } from '../store';
+import { InspectorLineage } from './InspectorLineage';
 import { InspectorLinks } from './InspectorLinks';
 
 // Bottom inspector — contextual to the focused agent. Stub per the spec:
@@ -49,6 +50,7 @@ export function Inspector() {
           </div>
         </div>
       )}
+      {open && agent && <InspectorLineage agent={agent} />}
       {open && agent && <InspectorLinks agent={agent} />}
       {open && !agent && <div className="insp-body">No session focused.</div>}
     </div>

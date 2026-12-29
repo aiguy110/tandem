@@ -789,12 +789,12 @@ type ClientMsg =
   | { t: 'set_config_option'; sessionId: string; configId: string; value: string | boolean }
   | { t: 'spawn_agent'; spec: SpawnSpec }                               // see spawn-and-workspaces.md
   | { t: 'new_repo_session_targets'; hostId?: string }                         // → { t:'new_repo_session_targets', repos:[{slug,path,name}], profiles:[{slug,profile}], recentByProject }: what an `@new-repo-session:` reference may name (agent-messaging.md)
-  | { t: 'spawn_new_repo_session'; repo: string; profile?: string; name?: string } // spawn for an `@new-repo-session:` reference by slug → { t:'new_repo_session_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
+  | { t: 'spawn_new_repo_session'; repo: string; profile?: string; name?: string; from?: Address } // `from` is the prompted session; spawn for an `@new-repo-session:` reference by slug → { t:'new_repo_session_spawned', sessionId, name, repo, repoSlug, profileName? }; admin by default
   | { t: 'dashboard_spawn'; slug: string; artifactId: string; revision: string; text: string; name?: string; hostId?: string } // after native confirmation, current pin/revision only; never replay
   // Same corrId for dashboard_spawn_progress phases creating_session, submitting_prompt, prompt_queued (elapsedMs of the preceding phase; zero for creating_session).
   // launch: cold until the first successful dashboard session creation for this paddler in this daemon, warm thereafter (not a harness cache probe).
   // Final ack supplies sessionId and ref, or error. state: 'dashboard_spawn_uncertain' means rollback was not confirmed.
-  | { t: 'spawn_new_paddler_session'; slug: string; name?: string }             // fresh session of a paddler for an `@new-paddler-session:` reference → { t:'new_paddler_session_spawned', sessionId, name, repo, paddler }; admin by default
+  | { t: 'spawn_new_paddler_session'; slug: string; name?: string; from?: Address }             // fresh session of a paddler for an `@new-paddler-session:` reference → { t:'new_paddler_session_spawned', sessionId, name, repo, paddler }; admin by default
   // A `prompt`/`steer` with `@new-repo-session:` or `@new-paddler-session:` references gets { t:'prompt_progress', corrId, sessionId, phase } before its ack while the agents spawn (latest phase resent every 5 s)
   | { t: 'rename_agent'; sessionId: string; name: string }                // display name only; stable id/worktree unchanged
   | { t: 'generate_agent_name'; sessionId: string }                     // rename to an auto-title model slug of the latest prompt; acked once applied (may take minutes on a cold local model)
@@ -1009,6 +1009,36 @@ the browser can send `{t:'steer', sessionId, text|blocks}` to inject the content
 with `_session/steering`; this bypasses the FIFO. Tandem requests the
 `promptRequired` idle behavior so a completion race never creates a detached
 turn, and leaves the draft available for an explicit send or queue in that case.
+
+### Session lineage
+
+Who started a session and who asked it for work
+([session-overview.md](session-overview.md#lineage)). Both commands accept `hostId`.
+
+```ts
+| { t: 'session_lineage';     sessionId: string }  // view → session_lineage
+| { t: 'sessions_started_by'; from: Address }      // view → sessions_started
+
+// Daemon → Browser
+{ t: 'session_lineage'; sessionId; lineage: {
+    origin?: Origin;             // absent when the session predates lineage
+    started: Started[];          // sessions on this host that it started
+    requests: Request[];         // the latest 200, newest first
+    requestCount: number } }
+{ t: 'sessions_started'; started: Started[] }  // sessions here that `from`, on another host, started
+
+Source  = { kind; host?; agent?; session?; name?; threadId?; messageId? }
+Origin  = Source & { sessionName?; at }
+Request = Origin & { seq; promptId }           // promptId is the turn, as in turn_ended's event ID
+Started = { sessionId; name; kind; at; closed? }
+```
+
+`kind` is `user`, `message`, `mention` (`@new-repo-session:` and `@new-paddler-session:`),
+`fork`, `handoff`, `dashboard`, `script`, `trigger`, `intent`, `timer`, `quick_send` or
+`tandem`. `host` is the asker's node ID, absent when it is the host that answers. `agent` is a
+messaging endpoint and `session` the session behind it. For orchestration, `threadId` and
+`messageId` are the inbox thread and event. A subagent has no `origin`: its summary's
+`parentId` names its parent.
 
 ### Agent messaging
 
