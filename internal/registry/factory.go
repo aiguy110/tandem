@@ -66,7 +66,7 @@ func (f DefaultFactory) startSandboxed(ctx context.Context, req agentadapter.Sta
 	if err != nil {
 		return nil, err
 	}
-	servers, err := f.Sandboxes.MCPServers(ws.Sandbox, req.SessionID)
+	servers, err := f.Sandboxes.MCPServers(ws.Sandbox, req.SessionID, req.CWD)
 	if err != nil {
 		return nil, err
 	}

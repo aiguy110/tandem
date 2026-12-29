@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiguy110/tandem/internal/artifacts"
 )
 
 const (
@@ -24,8 +26,10 @@ const (
 	// TargetSuffix marks a CONNECT authority as an access target alias.
 	TargetSuffix = ".target.tandem"
 
-	maxAPIBody  = 1 << 20
-	dialTimeout = 20 * time.Second
+	maxAPIBody = 1 << 20
+	// maxArtifactBody fits the largest artifact with its JSON escaping.
+	maxArtifactBody = 4 * artifacts.MaxBytes
+	dialTimeout     = 20 * time.Second
 )
 
 // apiRoutes are the daemon routes a sandboxed session may call. The list is
@@ -39,6 +43,15 @@ var apiRoutes = map[string]bool{
 	"/internal/messages/send":         true,
 	"/internal/messages/request_link": true,
 	"/internal/messages/set_card":     true,
+}
+
+// artifactRoutes are added for a sandbox with `artifacts: true`. The artifact
+// service itself holds a sandboxed session to its own paddler's artifacts.
+var artifactRoutes = map[string]bool{
+	artifacts.Path + "publish":   true,
+	artifacts.Path + "list":      true,
+	artifacts.Path + "read":      true,
+	artifacts.Path + "revisions": true,
 }
 
 var paddlerOps = []string{
@@ -77,6 +90,8 @@ type Gateway struct {
 	Target Dialer
 	// AccessTools serves AccessPath when the sandbox has access groups.
 	AccessTools *accessTools
+	// Artifacts permits artifactRoutes.
+	Artifacts bool
 
 	// lookup and dial are replaced by tests.
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
@@ -103,7 +118,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out.Header = http.Header{"Authorization": {"Bearer " + g.InferenceKey}, "Content-Type": {"application/json"}}
 		g.Inference.ServeHTTP(w, out)
 	case g.API != nil && apiRoutes[r.URL.Path] && r.Method == http.MethodPost:
-		g.api(w, r)
+		g.api(w, r, maxAPIBody)
+	case g.API != nil && g.Artifacts && artifactRoutes[r.URL.Path] && r.Method == http.MethodPost:
+		g.api(w, r, maxArtifactBody)
 	default:
 		g.refuse(w, "api", r.URL.Path, "not available in this sandbox")
 	}
@@ -123,9 +140,9 @@ func writeError(w http.ResponseWriter, status int, message string) {
 // api forwards a permitted call as this session. The body is rebuilt so its
 // only session ID is the pinned one: Go's JSON decoder matches field names
 // case-insensitively, so every spelling the sandbox sent is dropped.
-func (g *Gateway) api(w http.ResponseWriter, r *http.Request) {
+func (g *Gateway) api(w http.ResponseWriter, r *http.Request, limit int64) {
 	var body map[string]json.RawMessage
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAPIBody)).Decode(&body); err != nil || body == nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(&body); err != nil || body == nil {
 		writeError(w, http.StatusBadRequest, "request body must be a JSON object")
 		return
 	}

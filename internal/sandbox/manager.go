@@ -434,7 +434,7 @@ func (m *Manager) open(name, id, cwd string, def config.Sandbox) (*instance, err
 	if err := m.writeCLIs(in.run); err != nil {
 		return nil, fmt.Errorf("open sandbox: %w", err)
 	}
-	gateway := &Gateway{SessionID: id, Token: m.opts.Token, Allow: def.Network.Allow, MCP: mcp, Target: in.access.Connect}
+	gateway := &Gateway{SessionID: id, Token: m.opts.Token, Allow: def.Network.Allow, MCP: mcp, Target: in.access.Connect, Artifacts: def.Artifacts}
 	if api := m.api.Load(); api != nil {
 		gateway.API = *api
 	}
@@ -572,16 +572,23 @@ func (m *Manager) CloseWork(cwd string) {
 }
 
 // MCPServers returns the only MCP servers a sandboxed session's agent gets.
-func (m *Manager) MCPServers(name, sessionID string) ([]acpadapter.MCPServer, error) {
+// cwd is the session's work directory.
+func (m *Manager) MCPServers(name, sessionID, cwd string) ([]acpadapter.MCPServer, error) {
 	def, err := m.Definition(name)
 	if err != nil {
 		return nil, err
 	}
 	var out []acpadapter.MCPServer
-	for _, server := range []struct{ name, command string }{{"tandem-control", "mcp-control"}, {"tandem-messages", "mcp-messages"}, {"tandem-paddlers", "mcp-paddlers"}} {
+	type builtin struct{ name, command string }
+	builtins := []builtin{{"tandem-control", "mcp-control"}, {"tandem-messages", "mcp-messages"}, {"tandem-paddlers", "mcp-paddlers"}}
+	if def.Artifacts {
+		builtins = append(builtins, builtin{"tandem-artifacts", "mcp-artifacts"})
+	}
+	for _, server := range builtins {
 		out = append(out, acpadapter.MCPServer{Name: server.name, Command: binaryPath, Args: []string{server.command}, Env: []acp.EnvVariable{
 			{Name: "TANDEM_CONTROL_URL", Value: ControlURL}, {Name: "TANDEM_TOKEN", Value: "sandbox"},
 			{Name: "TANDEM_AGENT_ID", Value: sessionID}, {Name: "TANDEM_BROWSER_ENABLED", Value: "false"},
+			{Name: "TANDEM_WORKSPACE_CWD", Value: cwd}, {Name: "TANDEM_SANDBOX", Value: name},
 		}})
 	}
 	if len(def.Access) > 0 {

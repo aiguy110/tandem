@@ -31,6 +31,11 @@ arguments itself and POSTs to `POST /internal/artifacts/{publish,list,revisions,
 with the agent's session ID. The daemon never touches agent-supplied paths.
 Agents only see artifacts on their own host.
 
+An artifact published from a [sandbox](sandboxes.md#artifacts) is marked `private`, along with its
+later revisions: only the owning paddler's sessions and scripts can list, read or revise it through
+these tools. Its document is static (`internal/artifacts/confine.go`). Browsers show it like any
+other.
+
 ## Revisions and storage
 
 - Every artifact is a line of revisions in a bare git repository,

@@ -1,5 +1,21 @@
 package artifactsmcp
 
+// SandboxDocs precedes every artifact_docs answer in a sandboxed session. The
+// limits are enforced by internal/artifacts/confine.go.
+const SandboxDocs = `# You are in a sandbox: these rules override what follows
+
+- Documents are static. Scripts, <link>, http-equiv meta tags, forms, frames
+  and anything loaded from the network do not work, and <script>, <link> and
+  http-equiv are refused. Put CSS in <style>, images in data: URIs or inline
+  <svg>, and show every step or state on the page instead of animating it.
+  Write http-equiv in text as http&#45;equiv. Ordinary links work.
+- You see and can revise only your own paddler's artifacts. Agents outside your
+  paddler cannot find or read them with these tools; the user can.
+- File paths are paths in your container.
+- Dashboards are not available.
+
+`
+
 // Docs is the artifact_docs tool's answer: agent-facing guidance for
 // publishing artifacts. Keep it in step with docs/artifacts.md.
 const Docs = `# Tandem artifacts

@@ -39,6 +39,9 @@ type Sandbox struct {
 	// ReadOnly lists host directories every container of the sandbox sees
 	// but cannot change, such as reference material.
 	ReadOnly []SandboxReadOnly `yaml:"readOnly,omitempty"`
+	// Artifacts lets the paddler's sessions publish static artifacts and read
+	// its own.
+	Artifacts bool `yaml:"artifacts,omitempty"`
 
 	Network   SandboxNetwork              `yaml:"network,omitempty"`
 	MCP       map[string]SandboxMCPServer `yaml:"mcp,omitempty"`

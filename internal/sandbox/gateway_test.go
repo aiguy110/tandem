@@ -55,6 +55,33 @@ func TestGatewayRefusesRoutesThatActOutside(t *testing.T) {
 	}
 }
 
+func TestArtifactsAreOptIn(t *testing.T) {
+	var reached []string
+	g := &Gateway{SessionID: "mine", API: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(raw), `"sessionId":"mine"`) {
+			t.Errorf("%s not pinned to the session", r.URL.Path)
+		}
+		reached = append(reached, r.URL.Path)
+	})}
+	large := `{"sessionId":"other","content":"` + strings.Repeat("a", 2*maxAPIBody) + `"}`
+	if w := post(t, g, "/internal/artifacts/publish", large); w.Code != http.StatusForbidden || len(reached) != 0 {
+		t.Fatalf("disabled: status %d, reached %v", w.Code, reached)
+	}
+	g.Artifacts = true
+	for path, want := range map[string]int{
+		"/internal/artifacts/publish": 200, "/internal/artifacts/read": 200,
+		"/internal/artifacts/other": 403, "/internal/paddlers/dashboard_set": 403,
+	} {
+		if w := post(t, g, path, large); w.Code != want {
+			t.Errorf("%s: status %d, want %d", path, w.Code, want)
+		}
+	}
+	if w := post(t, g, "/internal/messages/send", large); w.Code != http.StatusBadRequest {
+		t.Errorf("other routes accept large bodies: %d", w.Code)
+	}
+}
+
 // connect issues a CONNECT over a real server and returns its status and, on
 // success, one line echoed through the tunnel.
 func connect(t *testing.T, g *Gateway, authority string) (int, string) {

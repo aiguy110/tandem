@@ -24,6 +24,7 @@ sandboxes:
     private: [.omp/agent/sessions]    # parts of those kept per session
     readOnly:                         # host directories sessions can read but not change
       - {from: ~/.tandem/sandbox-data/product-src, to: /opt/src/product}
+    artifacts: true                   # may publish static documents; default false
     network: {allow: [api.anthropic.com, "*.example.com"]}
     mcp:                              # the only remote MCP servers offered
       tickets:
@@ -72,7 +73,9 @@ write to a shared directory, so an API key separates sessions better.
   needs a new session.
 - If the user has not answered, end your turn; you are sent the decision.
 - Available: `request_attention`, messages, and your memory, notes, timers and
-  collections. Not available: scripts, the shared browser, secrets, artifacts,
+  collections. Not available: scripts, the shared browser, secrets, dashboards,
   proposals, triggers and intents.
+- With `artifacts: true`: publish static HTML and revise your paddler's own
+  artifacts. Agents outside the paddler cannot see them. Call `artifact_docs`.
 - A refused host is not on the allowlist. Tell the user its name; do not look
   for a way around it.

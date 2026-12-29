@@ -1404,6 +1404,7 @@ const tandemSessionPreamble = "## Tandem session\n\n" +
 const sandboxSessionPreamble = "## Tandem session\n\n" +
 	"You are in a sandboxed Tandem session: a container without a network of its own. HTTPS reaches only hosts the operator allowed, " +
 	"through the configured proxy. If the `tandem-sandbox` MCP is present, `access_list` and `access_request` get you access to SSH targets. " +
+	"If the `tandem-artifacts` MCP is present, it publishes static HTML documents for the user: call `artifact_docs` first. " +
 	"Files outside your home and working directory are read-only or discarded."
 
 func sessionPreamble(spec agentadapter.Spec) string {

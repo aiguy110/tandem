@@ -52,6 +52,19 @@ type Publisher struct {
 	FormerOwners []string
 	// Transcript is empty when the publisher has no session transcript.
 	Transcript string
+	// Sandboxed sessions see only their paddler's artifacts and publish
+	// confined, private documents (confine.go).
+	Sandboxed bool
+}
+
+func (p Publisher) owns(rev Revision) bool {
+	return rev.PaddlerOwner != "" && (rev.PaddlerOwner == p.Owner || slices.Contains(p.FormerOwners, rev.PaddlerOwner))
+}
+
+// sees reports whether p's tools may find and read an artifact whose latest
+// revision is rev.
+func (p Publisher) sees(rev Revision) bool {
+	return p.owns(rev) || !p.Sandboxed && !rev.Private
 }
 
 // PaddlerOwner binds a revision to a registration, not a reusable slug.
@@ -65,7 +78,8 @@ type Options struct {
 	Repo     *Repo
 	Sessions Sessions
 	// SessionName names a host-local session for listings ("" if unknown).
-	SessionName      func(sessionID string) string
+	SessionName func(sessionID string) string
+	// ResolvePublisher identifies the caller of a bridge operation.
 	ResolvePublisher func(callerID string) (Publisher, error)
 	// Changed invalidates a pinned dashboard after an owned artifact changes.
 	Changed func()
@@ -136,6 +150,18 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 	if req.BaseRevision != "" && req.ArtifactID == "" {
 		return Revision{}, invalid("baseRevision needs artifactId")
 	}
+	publisher, err := s.caller(req.SessionID)
+	if err != nil {
+		return Revision{}, err
+	}
+	if publisher.Sandboxed {
+		if publisher.Owner == "" {
+			return Revision{}, invalid("only a paddler's sessions can publish artifacts from a sandbox")
+		}
+		if content, err = confine(content); err != nil {
+			return Revision{}, err
+		}
+	}
 	var previous *Revision
 	id := req.ArtifactID
 	if id == "" {
@@ -151,24 +177,19 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 		if err != nil {
 			return Revision{}, err
 		}
+		if !publisher.sees(latest) {
+			return Revision{}, invalid("unknown artifactId " + id + "; use artifact_list to find artifacts")
+		}
 		previous = &latest
 	}
-	publisher := Publisher{Transcript: req.SessionID}
-	if s.opts.ResolvePublisher != nil {
-		var err error
-		publisher, err = s.opts.ResolvePublisher(req.SessionID)
-		if err != nil {
-			return Revision{}, err
-		}
-	}
 	// An update keeps the artifact's ownership, title and download name.
-	owner := publisher.Owner
+	owner, private := publisher.Owner, publisher.Sandboxed
 	title, filename := req.Title, req.Filename
 	if previous != nil {
-		if previous.PaddlerOwner != "" && previous.PaddlerOwner != owner && !slices.Contains(publisher.FormerOwners, previous.PaddlerOwner) {
+		if previous.PaddlerOwner != "" && !publisher.owns(*previous) {
 			return Revision{}, ErrNotOwner
 		}
-		owner = previous.PaddlerOwner
+		owner, private = previous.PaddlerOwner, private || previous.Private
 		if strings.TrimSpace(title) == "" {
 			title = previous.Title
 		}
@@ -179,7 +200,7 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 	title = cleanTitle(title, req.SourcePath)
 	rev, err := s.opts.Repo.Commit(ctx, req.BaseRevision, content, Revision{
 		ArtifactID: id, Type: req.Type, Title: title, Filename: downloadName(filename, req.SourcePath, title),
-		MIMEType: MIMEType, SessionID: req.SessionID, PaddlerOwner: owner, SourcePath: req.SourcePath, CreatedAt: s.opts.Now().UnixMilli(),
+		MIMEType: MIMEType, SessionID: req.SessionID, PaddlerOwner: owner, Private: private, SourcePath: req.SourcePath, CreatedAt: s.opts.Now().UnixMilli(),
 	})
 	if err != nil {
 		if errors.Is(err, ErrConflict) {
@@ -201,6 +222,32 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 		}
 	}
 	return rev, nil
+}
+
+// caller identifies the session or script run behind a bridge operation.
+func (s *Service) caller(id string) (Publisher, error) {
+	if s.opts.ResolvePublisher == nil {
+		return Publisher{Transcript: id}, nil
+	}
+	return s.opts.ResolvePublisher(id)
+}
+
+// checkVisible refuses an artifact the caller's tools may not read. The latest
+// revision decides for the whole history.
+func (s *Service) checkVisible(ctx context.Context, callerID, artifactID string) error {
+	caller, err := s.caller(callerID)
+	if err != nil {
+		return err
+	}
+	latest, err := s.Latest(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	if !caller.sees(latest) {
+		slog.Info("artifact hidden from caller", "session_id", callerID, "artifact_id", artifactID, "sandboxed", caller.Sandboxed, "private", latest.Private)
+		return ErrNotFound
+	}
+	return nil
 }
 
 // Latest returns current artifact metadata without reading its HTML.
@@ -229,6 +276,10 @@ func (s *Service) listed(rev Revision) Revision {
 // first, optionally filtered by a case-insensitive substring of the title,
 // id, or session name.
 func (s *Service) Gallery(ctx context.Context, query string, limit int) ([]Revision, error) {
+	return s.gallery(ctx, query, limit, func(Revision) bool { return true })
+}
+
+func (s *Service) gallery(ctx context.Context, query string, limit int, visible func(Revision) bool) ([]Revision, error) {
 	if s.opts.Repo == nil {
 		return nil, ErrUnavailable
 	}
@@ -239,6 +290,9 @@ func (s *Service) Gallery(ctx context.Context, query string, limit int) ([]Revis
 	query = strings.ToLower(strings.TrimSpace(query))
 	out := make([]Revision, 0, len(revs))
 	for _, rev := range revs {
+		if !visible(rev) {
+			continue
+		}
 		item := s.listed(rev)
 		if query != "" && !strings.Contains(strings.ToLower(item.Title+"\x00"+item.ArtifactID+"\x00"+item.SessionName+"\x00"+item.Filename), query) {
 			continue
@@ -366,19 +420,28 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			value = rev
 		}
 	case "list":
-		var list []Revision
-		list, err = s.Gallery(r.Context(), req.Query, req.Limit)
+		var (
+			caller Publisher
+			list   []Revision
+		)
+		if caller, err = s.caller(req.SessionID); err == nil {
+			list, err = s.gallery(r.Context(), req.Query, req.Limit, caller.sees)
+		}
 		value = map[string]any{"artifacts": list}
 	case "revisions":
 		var list []Revision
-		list, err = s.Revisions(r.Context(), req.ArtifactID)
+		if err = s.checkVisible(r.Context(), req.SessionID, req.ArtifactID); err == nil {
+			list, err = s.Revisions(r.Context(), req.ArtifactID)
+		}
 		value = map[string]any{"artifactId": req.ArtifactID, "revisions": list}
 	case "read":
 		var (
 			data []byte
 			rev  Revision
 		)
-		data, rev, err = s.Content(r.Context(), req.ArtifactID, req.Revision)
+		if err = s.checkVisible(r.Context(), req.SessionID, req.ArtifactID); err == nil {
+			data, rev, err = s.Content(r.Context(), req.ArtifactID, req.Revision)
+		}
 		value = map[string]any{"revision": s.listed(rev), "content": string(data)}
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown artifacts operation"})

@@ -41,7 +41,9 @@ type Config struct {
 	Token        string
 	SessionID    string
 	WorkspaceCWD string
-	HTTPClient   *http.Client
+	// Sandboxed adds the limits of sandboxed sessions to artifact_docs.
+	Sandboxed  bool
+	HTTPClient *http.Client
 }
 
 type server struct {
@@ -125,6 +127,9 @@ func (s *server) handle(ctx context.Context, line []byte) {
 					return
 				}
 				text = guide
+			}
+			if s.cfg.Sandboxed {
+				text = SandboxDocs + text
 			}
 			s.result(req.ID, map[string]any{"content": []any{map[string]string{"type": "text", "text": text}}})
 			return

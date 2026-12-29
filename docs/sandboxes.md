@@ -27,6 +27,7 @@ sandboxes:
     private: [.omp/agent/sessions]       # parts of those that stay per session (transcripts)
     readOnly:                            # host directories sessions can read but not change
       - {from: ~/.tandem/sandbox-data/product-src, to: /opt/src/product}
+    artifacts: true                      # may publish documents for you; default false
     network:
       allow: [api.anthropic.com, "*.example.com", "git.example.com:8443"]   # default port 443
     mcp:
@@ -77,6 +78,23 @@ to a new directory and swap it in, by rename or by pointing a symlink used as `f
 Running containers keep the old version; keep it on disk until they end. New ones get the new
 version, including those of an existing session: its Terminal tab, or its agent when it starts
 again after being idle.
+
+### Artifacts
+
+With `artifacts: true` the paddler's sessions get the [artifact](artifacts.md) tools, with limits:
+
+- They list, read and revise only artifacts their own paddler owns. One published on its behalf by
+  another agent belongs to that agent; the paddler has to publish its own.
+- What they publish is private: agents outside the paddler cannot list, read or revise it with the
+  artifact tools. This is not a barrier to an unsandboxed agent that reads Tandem's files directly.
+- People see it like any artifact: in the chat, the gallery, and from other hosts with `view`
+  access, which also shows the session's transcript.
+- Documents are static. You open them in your own browser, where a script could send their content
+  past the sandbox's allowlist. So `<script>`, `<link>` and `http-equiv` are refused, and a policy
+  in the document blocks everything loaded from the network, including in downloads. CSS in
+  `<style>`, `data:` images and inline SVG work. So do links: check where one goes before clicking.
+- `path` arguments are read and written inside the container.
+- The paddler cannot pin a dashboard, and a static document cannot use the dashboard bridge.
 
 ### Skills
 
@@ -136,8 +154,9 @@ arrives on identifies the session; nothing the agent sends can claim to be anoth
 | Access targets | Those of the group granted to this session. |
 | Anything else | Refused, and logged as `sandbox request refused` with the session and destination. |
 
-Not available: scripts, the shared browser, secrets and the vault, artifacts, paddler proposals,
-and triggers and intents (these can act on other sessions).
+Not available: scripts, the shared browser, secrets and the vault, dashboards, paddler proposals,
+and triggers and intents (these can act on other sessions). [Artifacts](#artifacts) are off by
+default.
 
 The container runs rootless as your user with no capabilities, a read-only image, and none of the
 daemon's environment. Harness runtimes, the session's uploads and `readOnly` directories are
@@ -172,7 +191,8 @@ Tandem decides which session reaches which target, and the policy caps what all 
   target machine's own internet connection.
 - Tandem does not see or filter commands inside an SSH connection. The account's rights on the
   target are the limit there.
-- `MEMORY.md`, notes and collections are shared by all sessions of a paddler.
+- `MEMORY.md`, notes, collections and artifacts are shared by all sessions of a paddler, whichever
+  access group each one holds.
 - `shared` directories are writable by every session of the sandbox. One session could change
   the harness's settings for the next. Share as little as possible; an API key in `secretEnv`
   needs no shared directory.

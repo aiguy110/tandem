@@ -69,6 +69,7 @@ import (
 	"github.com/aiguy110/tandem/internal/uploads"
 	"github.com/aiguy110/tandem/internal/vault"
 	"github.com/aiguy110/tandem/internal/voice"
+	"github.com/aiguy110/tandem/internal/workspace"
 	"github.com/aiguy110/tandem/internal/wsserver"
 )
 
@@ -1596,9 +1597,11 @@ func artifactPublisher(db *store.Store, agents *registry.Registry, scripts *auto
 	var publisher artifacts.Publisher
 	slug, run := scripts.ActiveRun(id)
 	if !run {
-		if agents.Get(id) == nil {
+		sess := agents.Get(id)
+		if sess == nil {
 			return publisher, errors.New("invalid: no such session or active script run")
 		}
+		publisher.Sandboxed = sess.Spec.Workspace.Kind == workspace.KindSandbox
 		publisher.Transcript = id
 		var err error
 		slug, err = db.PaddlerSlugForSession(id)

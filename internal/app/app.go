@@ -69,6 +69,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	// mcp-artifacts is the internal stdio MCP subprocess behind artifact_publish.
 	if len(args) == 1 && args[0] == "mcp-artifacts" {
 		err := artifactsmcp.Run(context.Background(), os.Stdin, stdout, artifactsmcp.Config{
+			Sandboxed:  os.Getenv("TANDEM_SANDBOX") != "",
 			ControlURL: os.Getenv("TANDEM_CONTROL_URL"), Token: os.Getenv("TANDEM_TOKEN"), SessionID: os.Getenv("TANDEM_AGENT_ID"), WorkspaceCWD: os.Getenv("TANDEM_WORKSPACE_CWD"),
 		})
 		if err != nil {

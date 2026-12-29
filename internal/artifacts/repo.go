@@ -76,8 +76,11 @@ type Revision struct {
 	// SessionID is the host-local session or automation run that published it.
 	SessionID    string `json:"sessionId"`
 	PaddlerOwner string `json:"paddlerOwner,omitempty"`
-	SourcePath   string `json:"sourcePath,omitempty"`
-	CreatedAt    int64  `json:"createdAt"`
+	// Private hides the artifact from the tools of agents that are not the
+	// owning paddler's. People see it as any other.
+	Private    bool   `json:"private,omitempty"`
+	SourcePath string `json:"sourcePath,omitempty"`
+	CreatedAt  int64  `json:"createdAt"`
 	// SessionName is filled in for listings; it is not stored.
 	SessionName string `json:"sessionName,omitempty"`
 }
