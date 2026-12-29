@@ -870,8 +870,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		dashboardURL = ""
 	}
 	telegramManager := telegram.New(telegram.Options{
-		DashboardURL: dashboardURL,
-		Store:        db, Messaging: messagingService, PaddlerOfSession: paddlerService.PaddlerOfSession,
+		DashboardURL: dashboardURL, PublicURL: cfg.PublicURL,
+		Store: db, Messaging: messagingService, PaddlerOfSession: paddlerService.PaddlerOfSession,
 		Card: attentionFeed.Get, OpenCards: func() []attention.Item { return attentionFeed.List("open", 0, nil) },
 		Submit: attentionService.SubmitCurrent, Replied: func(shown attention.Item) error {
 			if shown.Kind == attention.TurnKind {

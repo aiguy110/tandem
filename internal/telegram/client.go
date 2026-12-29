@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -150,6 +151,19 @@ type Button struct {
 // Keyboard is an inline keyboard: rows of buttons.
 type Keyboard struct {
 	InlineKeyboard [][]Button `json:"inline_keyboard"`
+}
+
+// linksOnly reports whether every button opens a URL, so that the message
+// works without them.
+func (k *Keyboard) linksOnly() bool {
+	for _, row := range k.InlineKeyboard {
+		for _, b := range row {
+			if b.URL == "" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ForumTopic is a created topic.
@@ -324,7 +338,14 @@ func (c *Client) sendParts(ctx context.Context, chatID, topic int64, text string
 			params["reply_markup"] = kb
 		}
 		var msg Message
-		if err := c.call(ctx, "sendMessage", params, &msg); err != nil {
+		err := c.call(ctx, "sendMessage", params, &msg)
+		if _, hasKeyboard := params["reply_markup"]; hasKeyboard && kb.linksOnly() && IsAPIError(err, http.StatusBadRequest) {
+			// Telegram refuses addresses it finds invalid; the text matters more.
+			slog.Warn("telegram refused a message with a link button; sending it without", "chat_id", chatID, "topic_id", topic, "error", err)
+			delete(params, "reply_markup")
+			err = c.call(ctx, "sendMessage", params, &msg)
+		}
+		if err != nil {
 			return sent, err
 		}
 		sent = append(sent, msg)

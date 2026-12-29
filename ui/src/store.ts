@@ -15,6 +15,7 @@ import { loadAppearance, saveAppearance, type Appearance } from './appearance';
 import { loadSpawnCache, saveSpawnCache, type DirsStatus, type HostProfiles } from './spawnCache';
 import { controllableHosts, findAgentByAddress, readableHosts, sessionRoute } from './messaging';
 import { NEW_REPO_SESSION_PREFIX } from './newRepoSession';
+import { parseSessionRoute, sessionUrl } from './sessionLinks';
 import { NEW_PADDLER_SESSION_PREFIX } from './newPaddlerSession';
 import { QUICK_SEND_HISTORY, quickSendStatus, type QuickSendPrefs, type QuickSendRecord, type QuickSendTarget } from './quickSend';
 import type {
@@ -490,6 +491,8 @@ export interface StoreState {
   appearance: Appearance;
   sessions: Record<string, SessionView>;
   order: string[];
+  // The daemon has sent its session list since this page loaded.
+  agentsListed: boolean;
   focusedId: string | null;
   // Spawns the daemon is still working on, shown as rail entries. Each clears
   // on success or holds its error until dismissed. When one is focused
@@ -538,6 +541,8 @@ export interface StoreState {
   resumeCatalogByHost: Record<string, ResumeCatalog>;
   resumePendingHostIds: Record<string, boolean>;
   resumeLoading: boolean;
+  // What the Resume palette searches for when it opens.
+  resumeQuery: string;
   // Bumped by each history_updated broadcast so an open Resume palette can
   // re-list the host whose history index changed.
   historyUpdate: { revision: number; hostId: string };
@@ -618,6 +623,8 @@ export interface StoreState {
   revealInRail: (id: string, openRail?: boolean) => void;
   toggleApprovalsRail: () => void;
   setModal: (m: ModalKind) => void;
+  openResume: (query: string) => void;
+  copySessionLink: (id: string) => Promise<void>;
   openSpawnAtHost: (hostId: string) => void;
   // The spawn modal for a session of a paddler, filled in with its defaults.
   openSpawnForPaddler: (hostId: string, slug: string) => void;
@@ -1288,6 +1295,10 @@ const initialTheme = (): 'dark' | 'light' => {
 const FOCUSED_SESSION_STORAGE_KEY = 'tandem.focusedSession';
 const LEGACY_FOCUSED_AGENT_STORAGE_KEY = 'tandem.focusedAgent';
 const initialFocusedSession = (): string | null => {
+	// A page opened from a session link must not first show, and mark read, the
+	// session focused last time.
+	const linked = parseSessionRoute(window.location.hash);
+	if (linked) return linked;
 	try {
 		const saved = localStorage.getItem(FOCUSED_SESSION_STORAGE_KEY) ?? localStorage.getItem(LEGACY_FOCUSED_AGENT_STORAGE_KEY);
     return saved && saved.trim() ? saved : null;
@@ -1465,8 +1476,7 @@ export const useStore = create<StoreState>((set, get, api) => {
           const focusedId = st.focusedId && sessions[st.focusedId] ? st.focusedId : st.focusedSpawnId ? null : order[0] ?? null;
           const pane = focusedId ? st.panesBySession[focusedId] ?? 'chat' : 'chat';
           if (focusedId !== st.focusedId) saveFocusedSession(focusedId);
-          return {
-    sessions, order, focusedId, pane };
+          return { sessions, order, focusedId, pane, agentsListed: true };
         });
         // The reconnect path already re-subscribes tracked sessions. Summary
         // refreshes only need to subscribe sessions discovered for the first time.
@@ -2469,6 +2479,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     appearance: loadAppearance(),
     sessions: {},
     order: [],
+    agentsListed: false,
     focusedId: initialFocusedSession(),
     pendingSpawns: [],
     focusedSpawnId: null,
@@ -2505,6 +2516,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     resumeCatalogByHost: {},
     resumePendingHostIds: {},
     resumeLoading: false,
+    resumeQuery: '',
     historyUpdate: { revision: 0, hostId: LOCAL_HOST_ID },
     drafts: initialDrafts(),
     draftAttachments: {},
@@ -2710,7 +2722,21 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (m === 'spawn') get().refreshHosts();
       if (m === 'fleet') get().refreshHosts();
       if (m === 'resume') get().refreshSessions();
-      set({ modal: m, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposalId: null });
+      set({ modal: m, resumeQuery: '', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposalId: null });
+    },
+    openResume: (query) => {
+      get().setModal('resume');
+      set({ resumeQuery: query });
+    },
+    copySessionLink: async (id) => {
+      const url = sessionUrl(id);
+      try {
+        await navigator.clipboard.writeText(url);
+        get().showToast('Link copied');
+      } catch {
+        // No clipboard on plain HTTP, or permission refused.
+        window.prompt('Copy the link to this session:', url);
+      }
     },
     openPaddlerModal: (modal, target) => {
       set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: target, orchestrationView: null, triggerProposalId: null });

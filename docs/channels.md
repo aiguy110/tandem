@@ -211,6 +211,15 @@ To open it from groups too, set up the bot's Mini App once:
 Everyone in the group sees the link, but it opens only for people with dashboard access.
 The bot's profile also gets a button that opens the dashboard, under the same check.
 
+### Link messages to their sessions
+
+Set `publicUrl` under `settings:` in `config.yml` (`TANDEM_PUBLIC_URL`) to the HTTPS address
+at which your own devices reach Tandem, for example `https://HOST.TAILNET.ts.net`, and restart
+Tandem. Messages, cards and finished turns in your private chat then have an **Open in
+Tandem** button that opens the session that sent them
+([session links](ui.md#session-links)). Other people and groups don't get it, because
+opening Tandem takes its token. A message a script sent has no session to open.
+
 ### Files and formatting
 
 - **Files you send.** Photos, documents, videos, audio and voice notes reach the paddler

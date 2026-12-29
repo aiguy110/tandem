@@ -72,7 +72,7 @@ export function ResumePalette() {
   const focus = useStore((s) => s.focus);
   const setModal = useStore((s) => s.setModal);
   const setPane = useStore((s) => s.setPane);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => useStore.getState().resumeQuery);
   const [hostScope, setHostScope] = useState('');
   const [search, setSearch] = useState<SessionSearchProgress>(NO_SEARCH);
   const [searching, setSearching] = useState(false);

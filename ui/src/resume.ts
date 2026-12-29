@@ -160,6 +160,8 @@ function rankEntry(entry: ResumeEntry, query: string, verbatim: boolean): boolea
   consider(FIELD.NAME, sessionName(entry.session));
   consider(FIELD.REPO, repoLabelOf(entry.session));
   consider(FIELD.CONTEXT, contextText(entry.session));
+  // On its own, so that a link to a closed session finds exactly that one.
+  if (entry.session.sessionId) consider(FIELD.CONTEXT, entry.session.sessionId);
   if (entry.hits.length > 0) {
     // The daemon already ranked the transcript results; entry.score holds that
     // ordering, so it is preserved as the within-tier tiebreak.

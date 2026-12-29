@@ -355,6 +355,7 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 	env.ID = newID("msg_")
 	env.SentAt = s.now().UTC().Format(time.RFC3339)
 	env.People = s.actingFor(sess.ID, env.ThreadID)
+	env.session = sess.ID
 	log := slog.With("envelope_id", env.ID, "kind", env.Kind, "from", env.From.String(), "to", env.To.String(), "body_bytes", len(env.Body), "request_id", env.RequestID, "people", strings.Join(env.People, ","))
 	reject := func(code, msg string) (Result, error) {
 		log.Warn("agent message not sent", "code", code, "detail", msg)

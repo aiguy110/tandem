@@ -83,6 +83,21 @@ func TestDefaultsAndEnvironment(t *testing.T) {
 	}
 }
 
+func TestPublicURL(t *testing.T) {
+	o := options(t, nil)
+	if err := os.WriteFile(filepath.Join(o.Env["TANDEM_HOME"], "config.yml"), []byte("settings:\n  publicUrl: https://host.example/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadWithOptions(o)
+	if err != nil || c.PublicURL != "https://host.example" {
+		t.Fatalf("got %q, %v", c.PublicURL, err)
+	}
+	o.Env["TANDEM_PUBLIC_URL"] = "http://host.example"
+	if _, err := LoadWithOptions(o); err == nil || !strings.Contains(err.Error(), "publicUrl") {
+		t.Fatalf("plain HTTP: %v", err)
+	}
+}
+
 func TestDashboardURL(t *testing.T) {
 	for raw, want := range map[string]string{
 		"": "", "https://host.example:8455/": "https://host.example:8455", "https://host.example": "https://host.example",

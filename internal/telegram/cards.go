@@ -236,7 +236,8 @@ func (m *Manager) showCard(ctx context.Context, b store.TelegramBot, recorded st
 	if card.TopicID == 0 && questions == 0 {
 		text.Footer = replyHint
 	}
-	sent, err := c.SendRich(ctx, card.ChatID, card.TopicID, text, nil)
+	link := m.sessionLink(card.Session)
+	sent, err := c.SendRich(ctx, card.ChatID, card.TopicID, text, link)
 	if err != nil && recorded.TopicID != 0 && len(sent) == 0 && IsAPIError(err, http.StatusBadRequest) {
 		// The owner may have deleted the topic the session had.
 		log.Warn("telegram send to topic failed; sending to the main chat", "topic_id", card.TopicID, "error", err)
@@ -244,7 +245,7 @@ func (m *Manager) showCard(ctx context.Context, b store.TelegramBot, recorded st
 		if err := m.opts.Store.UpdateTelegramCard(*card); err != nil {
 			log.Error("telegram card update failed", "error", err)
 		}
-		sent, err = c.SendRich(ctx, card.ChatID, 0, text, nil)
+		sent, err = c.SendRich(ctx, card.ChatID, 0, text, link)
 	}
 	m.noteCardMessages(card, sent, log)
 	if err != nil {

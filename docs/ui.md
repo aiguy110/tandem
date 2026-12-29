@@ -129,6 +129,18 @@ interface AgentView {
   change. Durations live in the `--motion-*` custom properties in `styles.css`, and
   `--motion-out` must stay in sync with `EXIT_MS`.
 
+## Session links
+
+`#/session/<id>` opens Tandem with that session focused. **Copy link** in a session's menu, or
+**Copy link to session** in the command palette, gives the full URL. The ID is the one this
+Tandem uses, so a link to another host's session (`fed~<host>~<id>`) works only here and on
+hosts that see that host under the same ID.
+
+The route is dropped once followed, so a reload keeps whatever was focused since. A session
+that isn't listed gets a few seconds to appear, because other hosts can connect late. Then
+the Resume palette opens, searching for it. Code: `ui/src/sessionLinks.ts` and
+`ui/src/useSessionRoute.ts`.
+
 ## Implementation status (Phase 4)
 
 The React UI in [`ui/`](../ui/) (Vite + TypeScript strict) implements this doc for real: the

@@ -58,6 +58,14 @@ func TestPersonGrantsAndFraming(t *testing.T) {
 	if strings.Contains(prompt, "untrusted") {
 		t.Fatalf("a granted person is framed as untrusted:\n%s", prompt)
 	}
+	// The answer comes from the paddler, but records the session that wrote it.
+	if _, err := h.svc.Send(context.Background(), primary.ID, "@user:hostA/tien", "booked", ""); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := h.svc.UserMessages(context.Background(), "tien", 0, "", 0, 0)
+	if err != nil || len(msgs) != 2 || msgs[0].SessionID != "" || msgs[1].SessionID != primary.ID || msgs[1].PeerEndpoint != paddlerTestID {
+		t.Fatalf("messages = %+v, %v", msgs, err)
+	}
 	adapter.release()
 
 	if code, out := channelCall(t, h, "tok", http.MethodDelete, PeopleAdminPath+"?handle=tien&paddler="+paddlerTestSlug, nil); code != http.StatusOK {

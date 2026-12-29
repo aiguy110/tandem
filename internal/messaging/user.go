@@ -112,7 +112,7 @@ func (s *Service) admitUserMessage(env Envelope, handle string, log *slog.Logger
 	now := ms(s.now())
 	msg := store.UserMessage{
 		ID: env.ID, Handle: handle, Direction: "in", ThreadID: env.ThreadID, PeerHost: env.From.Host, PeerAgent: env.From.Agent,
-		PeerName: env.From.Name, Kind: env.Kind, RequestID: env.RequestID, Body: env.Body, At: now,
+		PeerName: env.From.Name, Kind: env.Kind, RequestID: env.RequestID, Body: env.Body, At: now, SessionID: env.session,
 	}
 	seq, inserted, err := s.st.AdmitUserMessage(msg, store.AgentMsgInbound{
 		ID: env.ID, ToSession: to, LinkID: plan.linkID, FromHost: env.From.Host, FromAgent: env.From.Agent,
@@ -346,11 +346,13 @@ type UserMessage struct {
 	// PeerEndpoint is the peer's endpoint ID when it is on this host
 	// ("paddler:<slug>" or a session ID), for in-process channels.
 	PeerEndpoint string `json:"-"`
-	Kind         string `json:"kind"`
-	RequestID    string `json:"requestId,omitempty"`
-	Body         string `json:"body"`
-	Channel      string `json:"channel,omitempty"`
-	At           string `json:"at"`
+	// SessionID is the session on this host that sent the message, if one did.
+	SessionID string `json:"-"`
+	Kind      string `json:"kind"`
+	RequestID string `json:"requestId,omitempty"`
+	Body      string `json:"body"`
+	Channel   string `json:"channel,omitempty"`
+	At        string `json:"at"`
 }
 
 // MaxUserMessagesPage bounds one read.
@@ -384,7 +386,7 @@ func (s *Service) UserMessages(ctx context.Context, handle string, after int64, 
 				out[i] = UserMessage{
 					Seq: m.Seq, ID: m.ID, Direction: m.Direction, ThreadID: m.ThreadID,
 					Peer: refFor(names, Address{Host: m.PeerHost, Agent: m.PeerAgent, Name: m.PeerName}), PeerName: m.PeerName,
-					Kind: m.Kind, RequestID: m.RequestID, Body: m.Body, Channel: m.Channel,
+					Kind: m.Kind, RequestID: m.RequestID, Body: m.Body, Channel: m.Channel, SessionID: m.SessionID,
 					At: time.UnixMilli(m.At).UTC().Format(time.RFC3339),
 				}
 				if m.PeerHost == self {

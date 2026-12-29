@@ -271,6 +271,13 @@ describe('buildResumeGroups active sessions', () => {
     expect(flattenGroups(groups)).toHaveLength(1);
   });
 
+  it('puts the session with exactly the searched ID first', () => {
+    const wanted = session({ externalSessionId: 'x', sessionId: 'dev-9', title: 'Old work' });
+    const longer = session({ externalSessionId: 'y', sessionId: 'dev-93', title: 'dev-9 follow-up', updatedAt: '2026-02-01T00:00:00Z' });
+    const entries = flattenGroups(buildResumeGroups('dev-9', [longer, wanted], [], []));
+    expect(entries.map((entry) => entry.session.sessionId)).toEqual(['dev-9', 'dev-93']);
+  });
+
   it('finds an active session by name like any other', () => {
     const entries = flattenGroups(buildResumeGroups('fresh', [], [agent({ id: 'fresh', name: 'Fresh agent' })], []));
     expect(entries.map((entry) => entry.liveAgentId)).toEqual(['fresh']);

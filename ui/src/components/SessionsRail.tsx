@@ -1625,6 +1625,9 @@ function SessionRow({
               </button>
             )}
           </>}
+          <button type="button" role="menuitem" title="A URL that opens Tandem with this session" onClick={() => { void useStore.getState().copySessionLink(agent.id); setContextMenu(null); }}>
+            <MenuIcon glyph="⎘" />Copy link
+          </button>
           <button type="button" role="menuitem" onClick={() => openDetails(contextMenu)}>
             <MenuIcon glyph="ⓘ" />View details
           </button>

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,9 @@ type Options struct {
 	// DashboardURL is the HTTPS origin of the dashboard listener; "" shows no
 	// Dashboard buttons.
 	DashboardURL string
+	// PublicURL is the HTTPS origin of the Tandem UI; "" sends the owner no
+	// links to sessions.
+	PublicURL string
 	// Token is the daemon bearer token the admin route requires.
 	Token string
 	// APIBase overrides the Bot API URL (tests).
@@ -649,14 +653,24 @@ func (m *Manager) deliverLoop(ctx context.Context, b store.TelegramBot, l store.
 	}
 }
 
+// sessionLink is a button that opens a session in Tandem
+// (ui/src/sessionLinks.ts), or nil when there is no session or no address to
+// link to. Only the owner can open Tandem, so it is for their private chat.
+func (m *Manager) sessionLink(sessionID string) *Keyboard {
+	if m.opts.PublicURL == "" || sessionID == "" {
+		return nil
+	}
+	return &Keyboard{InlineKeyboard: [][]Button{{{Text: "Open in Tandem", URL: m.opts.PublicURL + "/#/session/" + url.PathEscape(sessionID)}}}}
+}
+
 // sendInTopic sends an agent's Markdown to a chat's topic, or to its main chat when the
 // topic refuses it.
-func sendInTopic(ctx context.Context, c *Client, chatID, topic int64, text string, log *slog.Logger) error {
-	_, err := c.SendRich(ctx, chatID, topic, richText{Body: text}, nil)
+func sendInTopic(ctx context.Context, c *Client, chatID, topic int64, text string, kb *Keyboard, log *slog.Logger) error {
+	_, err := c.SendRich(ctx, chatID, topic, richText{Body: text}, kb)
 	if err != nil && topic != 0 && IsAPIError(err, http.StatusBadRequest) {
 		// The topic may have been deleted.
 		log.Warn("telegram send to topic failed; sending to the main chat", "topic_id", topic, "error", err)
-		_, err = c.SendRich(ctx, chatID, 0, richText{Body: text}, nil)
+		_, err = c.SendRich(ctx, chatID, 0, richText{Body: text}, kb)
 	}
 	return err
 }
@@ -696,9 +710,13 @@ func (m *Manager) deliver(ctx context.Context, c *Client, b store.TelegramBot, l
 			log.Error("telegram chat thread map failed", "error", err)
 		}
 	}
-	if err := sendInTopic(ctx, c, l.ChatID, topic, msg.Body, log); err != nil {
+	var link *Keyboard
+	if l.Handle == messaging.OwnerHandle {
+		link = m.sessionLink(msg.SessionID)
+	}
+	if err := sendInTopic(ctx, c, l.ChatID, topic, msg.Body, link, log); err != nil {
 		return err
 	}
-	log.Info("telegram message delivered", "topic_id", topic)
+	log.Info("telegram message delivered", "topic_id", topic, "session_id", msg.SessionID, "linked", link != nil)
 	return nil
 }

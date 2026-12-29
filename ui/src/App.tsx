@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { useStore } from './store';
 import { useGlobalKeys } from './useGlobalKeys';
+import { useSessionRoute } from './useSessionRoute';
 import { TokenScreen } from './components/TokenScreen';
 import { ConnectionBanner } from './components/ConnectionBanner';
 import { ConductorBar } from './components/ConductorBar';
@@ -105,6 +106,7 @@ export function App() {
   }, [conn]);
 
   useGlobalKeys();
+  useSessionRoute();
   const hash = useLocationHash();
   const artifactRoute = parseArtifactRoute(hash);
   const dashboardRoute = parseDashboardRoute(hash);

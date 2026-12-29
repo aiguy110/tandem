@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS agent_msg_user_messages (
         requestId TEXT NOT NULL DEFAULT '',
         body      TEXT NOT NULL,
         channel   TEXT NOT NULL DEFAULT '',
-        at        INTEGER NOT NULL
+        at        INTEGER NOT NULL,
+        sessionId TEXT NOT NULL DEFAULT ''
       );
 CREATE INDEX IF NOT EXISTS agent_msg_user_messages_handle ON agent_msg_user_messages(handle, seq);
 CREATE TABLE IF NOT EXISTS agent_msg_user_cursors (
@@ -60,9 +61,12 @@ type UserMessage struct {
 	Body      string
 	Channel   string
 	At        int64
+	// SessionID is the session on this host that sent an "in" message, also
+	// when it spoke for a paddler; empty for any other sender.
+	SessionID string
 }
 
-const userMessageColumns = `seq, id, handle, direction, threadId, peerHost, peerAgent, peerName, kind, requestId, body, channel, at`
+const userMessageColumns = `seq, id, handle, direction, threadId, peerHost, peerAgent, peerName, kind, requestId, body, channel, at, sessionId`
 
 // AdmitUserMessage records a message delivered to a user endpoint together
 // with its dedupe receipt and thread hop, in one transaction. inserted is
@@ -106,8 +110,8 @@ func (s *Store) AddUserMessage(m UserMessage) (int64, error) {
 }
 
 func insertUserMessage(db agentMsgWriter, m UserMessage) (int64, error) {
-	res, err := db.Exec(`INSERT INTO agent_msg_user_messages (id, handle, direction, threadId, peerHost, peerAgent, peerName, kind, requestId, body, channel, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.Handle, m.Direction, m.ThreadID, m.PeerHost, m.PeerAgent, m.PeerName, m.Kind, m.RequestID, m.Body, m.Channel, m.At)
+	res, err := db.Exec(`INSERT INTO agent_msg_user_messages (id, handle, direction, threadId, peerHost, peerAgent, peerName, kind, requestId, body, channel, at, sessionId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.Handle, m.Direction, m.ThreadID, m.PeerHost, m.PeerAgent, m.PeerName, m.Kind, m.RequestID, m.Body, m.Channel, m.At, m.SessionID)
 	if err != nil {
 		return 0, err
 	}
@@ -146,7 +150,7 @@ func (s *Store) queryUserMessages(q string, args ...any) ([]UserMessage, error) 
 	var out []UserMessage
 	for rows.Next() {
 		var m UserMessage
-		if err := rows.Scan(&m.Seq, &m.ID, &m.Handle, &m.Direction, &m.ThreadID, &m.PeerHost, &m.PeerAgent, &m.PeerName, &m.Kind, &m.RequestID, &m.Body, &m.Channel, &m.At); err != nil {
+		if err := rows.Scan(&m.Seq, &m.ID, &m.Handle, &m.Direction, &m.ThreadID, &m.PeerHost, &m.PeerAgent, &m.PeerName, &m.Kind, &m.RequestID, &m.Body, &m.Channel, &m.At, &m.SessionID); err != nil {
 			return nil, err
 		}
 		out = append(out, m)

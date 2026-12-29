@@ -239,7 +239,7 @@ func (m *Manager) deliverGroup(ctx context.Context, c *Client, b store.TelegramB
 		log.Info("telegram group message already shown for another person", "first_person", s.person)
 		return true, nil
 	}
-	if err := sendInTopic(ctx, c, t.ChatID, t.TopicID, body, log); err != nil {
+	if err := sendInTopic(ctx, c, t.ChatID, t.TopicID, body, nil, log); err != nil {
 		if IsAPIError(err, http.StatusBadRequest, http.StatusForbidden) {
 			log.Warn("telegram group refused a message; using the private chat", "error", err)
 			return false, nil

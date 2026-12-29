@@ -157,6 +157,16 @@ export function buildCommands(): Command[] {
       },
     },
     {
+      id: 'agent.copyLink',
+      title: 'Copy link to session',
+      subtitle: 'A URL that opens Tandem with the focused session',
+      enabled: () => !!s().focusedId,
+      run: () => {
+        const id = s().focusedId;
+        if (id) void s().copySessionLink(id);
+      },
+    },
+    {
       id: 'browser.toggleWheel',
       title: 'Take / release the wheel',
       subtitle: 'Grab or hand back control of the focused session’s shared browser',

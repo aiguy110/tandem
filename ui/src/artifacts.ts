@@ -118,6 +118,11 @@ export function closeArtifact(): void {
     history.back();
     return;
   }
+  clearRoute();
+}
+
+// Drops the hash route without adding or popping a history entry.
+export function clearRoute(): void {
   history.replaceState(null, '', window.location.pathname + window.location.search);
   window.dispatchEvent(new Event(ROUTE_EVENT));
 }

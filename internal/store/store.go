@@ -805,6 +805,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
       );`, "federation_host_names table"},
 		{agentMessagingSchema, "agent messaging tables"},
 		{userEndpointSchema, "user endpoint message, cursor and channel tables"},
+		{"ALTER TABLE agent_msg_user_messages ADD COLUMN sessionId TEXT NOT NULL DEFAULT ''", "agent_msg_user_messages.sessionId"},
 		{peopleSchema, "people, grant and acting-for tables"},
 		{telegramSchema, "telegram bot, link, invite, topic and card tables"},
 		{"ALTER TABLE telegram_cards ADD COLUMN sessionId TEXT NOT NULL DEFAULT ''", "telegram_cards.sessionId"},

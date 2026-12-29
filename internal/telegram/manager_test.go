@@ -52,6 +52,8 @@ type fakeBotAPI struct {
 	refused func()
 	// refuseRich makes Telegram reject formatted messages.
 	refuseRich bool
+	// refuseLinks makes Telegram reject messages with a link button.
+	refuseLinks bool
 	// updates are the answers to successive getUpdates calls.
 	updates [][]Update
 }
@@ -85,6 +87,9 @@ func (f *fakeBotAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 		result = f.updates[0]
 		f.updates = f.updates[1:]
 	case "sendMessage", "sendRichMessage":
+		if f.refuseLinks && call.Keyboard != nil && call.Keyboard.linksOnly() {
+			return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error_code":400,"description":"Bad Request: inline keyboard button URL is invalid"}`))}, nil
+		}
 		if f.refuseRich && call.method == "sendRichMessage" {
 			return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error_code":400,"description":"Bad Request: can't parse"}`))}, nil
 		}

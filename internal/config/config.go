@@ -161,7 +161,10 @@ type Config struct {
 	// DashboardURL is the HTTPS origin at which people's phones reach
 	// DashboardPort. Empty leaves dashboards out of Telegram chats.
 	DashboardURL string `json:"dashboardUrl,omitempty"`
-	UIDir        string `json:"uiDir,omitempty"`
+	// PublicURL is the HTTPS origin at which the user's devices reach this
+	// Tandem. Empty leaves session links out of Telegram messages.
+	PublicURL string `json:"publicUrl,omitempty"`
+	UIDir     string `json:"uiDir,omitempty"`
 	// ParentURL is the parent this daemon dials, from
 	// settings.federation.parent.url; --parent overrides it.
 	ParentURL string `json:"parentUrl,omitempty"`
@@ -353,6 +356,7 @@ type Settings struct {
 	Port          int      `yaml:"port,omitempty"`
 	DashboardPort int      `yaml:"dashboardPort,omitempty"`
 	DashboardURL  string   `yaml:"dashboardUrl,omitempty"`
+	PublicURL     string   `yaml:"publicUrl,omitempty"`
 	BrowserDriver string   `yaml:"browserDriver,omitempty"`
 	SteelBaseURL  string   `yaml:"steelBaseUrl,omitempty"`
 	SteelAPIKey   string   `yaml:"steelApiKey,omitempty"`
@@ -892,6 +896,10 @@ func LoadWithOptions(o Options) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("dashboardUrl (TANDEM_DASHBOARD_URL): %w", err)
 	}
+	publicURL, err := httpsOrigin(value(env, "TANDEM_PUBLIC_URL", settings.PublicURL))
+	if err != nil {
+		return Config{}, fmt.Errorf("publicUrl (TANDEM_PUBLIC_URL): %w", err)
+	}
 	depth, err := envInt(env, "TANDEM_DIR_SCAN_DEPTH", 1)
 	if err != nil {
 		return Config{}, err
@@ -951,7 +959,7 @@ func LoadWithOptions(o Options) (Config, error) {
 		Home: home, RuntimeRoot: o.RuntimeRoot,
 		DBPath: filepath.Join(home, "tandem.db"), TokenPath: filepath.Join(home, "token"),
 		WorktreesDir: filepath.Join(home, "worktrees"), HomeBaseDir: homeBase, TandemRoot: o.TandemRoot, AssetsDir: filepath.Join(home, "assets"), UploadsDir: filepath.Join(home, "uploads"),
-		Host: bind, Port: port, DashboardPort: dashboardPort, DashboardURL: dashboardURL, UIDir: env["TANDEM_UI_DIR"],
+		Host: bind, Port: port, DashboardPort: dashboardPort, DashboardURL: dashboardURL, PublicURL: publicURL, UIDir: env["TANDEM_UI_DIR"],
 		ParentURL:    strings.TrimSpace(settings.Federation.Parent.URL),
 		ParentProxy:  strings.TrimSpace(value(env, "TANDEM_PARENT_PROXY", value(env, "TANDEM_MASTER_PROXY", settings.Federation.Parent.Proxy))),
 		ProjectRoots: roots, DirScanDepth: depth,

@@ -92,8 +92,9 @@ is marked handled, covered by the second.
 
 ## Links
 
-- **Sessions:** a URL that opens Tandem with that session focused, on this host or another.
-  Telegram messages link to the session that sent them, for people who can open Tandem.
+- **Sessions** (built: [`ui.md`](ui.md#session-links)): a URL that opens Tandem with that session
+  focused, on this host or another. Telegram messages link to the session that sent them, for
+  people who can open Tandem ([setup](channels.md#link-messages-to-their-sessions)).
 - **Dashboards:** the URL can carry parameters, which Tandem passes to the dashboard. The card
   uses them to say what changed, so the page can highlight it.
 
