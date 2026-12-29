@@ -504,7 +504,7 @@ func TestMessageLevelSitsBetweenViewAndOperate(t *testing.T) {
 		}
 	}
 	for command, want := range map[string]Level{
-		"list_agent_links": LevelView, "get_messaging_state": LevelView,
+		"list_agent_links": LevelView, "get_messaging_state": LevelView, "find_message_session": LevelView,
 		"set_agent_link": LevelOperate, "delete_agent_link": LevelOperate,
 		"delete_session_link": LevelOperate,
 		"set_agent_listed":    LevelOperate, "set_messaging_paused": LevelOperate,

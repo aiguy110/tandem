@@ -1457,6 +1457,8 @@ export type ClientMsg =
   | { t: 'delete_agent_link' | 'delete_session_link'; sessionId: string; from: AgentAddress; hostId?: string; corrId?: string }
   | { t: 'set_agent_listed'; sessionId: string; listed: boolean; hostId?: string; corrId?: string }
   | { t: 'get_messaging_state'; hostId?: string; corrId?: string }
+  // Which session sent ('out') or was given ('in') a message; acks its sessionId.
+  | { t: 'find_message_session'; id: string; direction: 'in' | 'out'; hostId?: string; corrId?: string }
   | { t: 'set_messaging_paused'; paused: boolean; hostId?: string; corrId?: string };
 
 export interface BrowserInputWire {

@@ -757,6 +757,8 @@ export interface StoreState {
   setAgentLink: (sessionId: string, link: AgentLinkInput) => Promise<AckResult>;
   deleteAgentLink: (sessionId: string, from: AgentAddress, scope?: 'session') => Promise<AckResult>;
   setAgentListed: (sessionId: string, listed: boolean) => Promise<AckResult>;
+  // The session on a host that sent ('out') or was given ('in') a message.
+  findMessageSession: (hostId: string, id: string, direction: 'in' | 'out') => Promise<AckResult>;
   refreshMessagingState: (hostId?: string) => void;
   // Pauses/resumes messaging on every host this Tandem has operate on.
   setMessagingPaused: (paused: boolean) => Promise<AckResult>;
@@ -3425,6 +3427,12 @@ export const useStore = create<StoreState>((set, get, api) => {
           resolve(result);
         });
         client.send({ t: 'set_agent_listed', ...routeFor(sessionId), listed, corrId });
+      }),
+    findMessageSession: (hostId, id, direction) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, resolve);
+        client.send({ t: 'find_message_session', id, direction, ...(isLocalHost(hostId) ? {} : { hostId }), corrId });
       }),
     refreshMessagingState: (hostId) => client.send(isLocalHost(hostId) ? { t: 'get_messaging_state' } : { t: 'get_messaging_state', hostId }),
     setMessagingPaused: async (paused) => {

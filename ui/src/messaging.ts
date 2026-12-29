@@ -79,10 +79,14 @@ export function findAgentByAddress<T extends SessionRef>(sessions: Record<string
   });
 }
 
+// The host an address is on, if it is known here.
+export function addressHost(hosts: FederationHost[], address: AgentAddress): FederationHost | undefined {
+  return hosts.find((entry) => (entry.nodeId ?? entry.id) === address.host || (entry.local && address.host === LOCAL_HOST));
+}
+
 // A readable host label for an address: the host's display name when known.
 export function addressHostLabel(hosts: FederationHost[], address: AgentAddress): string {
-  const host = hosts.find((entry) => (entry.nodeId ?? entry.id) === address.host || (entry.local && address.host === LOCAL_HOST));
-  return host?.name ?? address.host;
+  return addressHost(hosts, address)?.name ?? address.host;
 }
 
 export function addressLabel(address: AgentAddress): string {

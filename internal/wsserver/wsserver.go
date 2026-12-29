@@ -628,7 +628,9 @@ type clientMessage struct {
 	Event             browser.BrowserInputEvent `json:"event"`
 	Name              string                    `json:"name"`
 	ID                string                    `json:"id"`
-	SnapshotID        string                    `json:"snapshotId"`
+	// Direction is the transcript side find_message_session looks for: "in" or "out".
+	Direction  string `json:"direction,omitempty"`
+	SnapshotID string `json:"snapshotId"`
 	// InboxKind is the kind of the inbox item paddler_inbox_dismiss names by id.
 	InboxKind string `json:"inboxKind,omitempty"`
 	// Always, on resolve_browser_instance approval, records a standing grant.
@@ -2505,7 +2507,7 @@ func (c *connection) handle(m clientMessage) {
 		c.commandAck(m, m.SessionID)
 	case "set_audio_focus":
 		c.setAudioFocus(m)
-	case "list_agent_links", "set_agent_link", "delete_agent_link", "delete_session_link", "set_agent_listed", "get_messaging_state", "set_messaging_paused":
+	case "list_agent_links", "set_agent_link", "delete_agent_link", "delete_session_link", "set_agent_listed", "get_messaging_state", "set_messaging_paused", "find_message_session":
 		c.handleMessaging(m)
 	case "agent_directory", "agent_message_deliver", "agent_link_request", "agent_message_pull", "agent_message_pull_ack":
 		// Delivery steers or queues into an agent and a link request raises an
@@ -2974,7 +2976,7 @@ func (c *connection) startSearch(m clientMessage) {
 var asyncForwards = map[string]bool{
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
 	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
-	"get_messaging_state": true, "list_agent_links": true, "new_repo_session_targets": true,
+	"get_messaging_state": true, "find_message_session": true, "list_agent_links": true, "new_repo_session_targets": true,
 	"list_system_notifications": true,
 	"list_attention":            true,
 	"list_host_metrics":         true,

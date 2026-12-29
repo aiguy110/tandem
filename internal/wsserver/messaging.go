@@ -23,6 +23,7 @@ type Messaging interface {
 	DeleteLink(sessionID string, from messaging.Address) error
 	DeleteSessionLink(sessionID string, from messaging.Address) error
 	SetListed(sessionID string, listed bool) error
+	MessageSession(id, direction string) (string, error)
 	State() messaging.State
 	SetPaused(paused bool) error
 	PeopleAdmin(req messaging.PeopleAdminRequest) ([]messaging.PersonInfo, error)
@@ -155,6 +156,13 @@ func (c *connection) handleMessaging(m clientMessage) {
 		}
 		c.commandAck(m, m.SessionID)
 		c.server.BroadcastAgentLinks(m.SessionID)
+	case "find_message_session":
+		sessionID, err := svc.MessageSession(m.ID, m.Direction)
+		if err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.commandAck(m, sessionID)
 	case "get_messaging_state":
 		state := svc.State()
 		c.send(withCorr(messagingStateEnvelope(state), m.CorrID))

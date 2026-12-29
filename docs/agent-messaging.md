@@ -615,6 +615,7 @@ Commands (client → daemon; all accept `hostId` for routing like other commands
 | `set_agent_link` | `sessionId` (recipient), `link: {from, delivery, budgetPerHour, maxHops, paused}` | operate | ack |
 | `delete_agent_link` | `sessionId`, `from` (Address) | operate | ack |
 | `set_agent_listed` | `sessionId`, `listed` | operate | ack |
+| `find_message_session` | `id` (envelope), `direction` (`out`: the session that sent it, `in`: the one given it) | view | ack with `sessionId` |
 | `get_messaging_state` | — | view | `{t:"messaging_state", paused}` |
 | `set_messaging_paused` | `paused` | operate | ack, then broadcast `messaging_state` |
 | `agent_directory` | `requester` (Address), `query?` | message | `{t:"agent_directory", entries}` |
@@ -658,7 +659,9 @@ browsers learn `unlisted` immediately; UIs offer only directory-listed agents as
 - **Transcript**: `agent_message` renders as a card — inbound "✉ from @api-worker ·
   host", outbound "→ @api-worker · host" with kind (ask/reply/…) and delivery status.
   Clicking the peer opens that agent and scrolls to the event with the same
-  envelope `id` when it is visible.
+  envelope `id` when it is visible. A paddler's address does not name a session, so
+  its host is asked which one sent or received the message (`find_message_session`).
+  A session that is no longer open is looked up in the Resume palette.
 - **Sessions rail**: "⏳ waiting on @x" with elapsed time while `waitingOn` is
   non-empty; a small badge for `openAsks`.
 - **Inspector → Links**: inbound links (edit delivery/budget/hops, pause, remove), "Add

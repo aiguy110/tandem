@@ -252,3 +252,40 @@ func TestMessagingPullUsesFederationOriginAsIdentity(t *testing.T) {
 		t.Fatalf("ack = %#v", got)
 	}
 }
+
+func TestFindMessageSession(t *testing.T) {
+	db, backend, _, _, _ := setupWS(t, 0)
+	svc, err := messaging.New(messaging.Options{Store: db, Sessions: messagingSessions{backend}, SelfID: "hostA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Messaging: svc})
+	t.Cleanup(handler.Close)
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	c := dial(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
+	// Both ends on one host, then a fork that copied the sender's transcript.
+	for _, e := range [][2]string{{"z-sender", "out"}, {"receiver", "in"}, {"a-fork", "out"}} {
+		if _, err := db.AppendEvent(e[0], "agent_message", `{"kind":"agent_message","direction":"`+e[1]+`","envelope":{"id":"msg_1"}}`, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(id, direction string) map[string]any {
+		send(t, c, map[string]any{"t": "find_message_session", "id": id, "direction": direction, "corrId": id + direction})
+		for {
+			if got := recv(t, c); got["corrId"] == id+direction {
+				return got
+			}
+		}
+	}
+	for direction, want := range map[string]string{"out": "z-sender", "in": "receiver"} {
+		if got := find("msg_1", direction); got["sessionId"] != want || got["error"] != nil {
+			t.Errorf("%s: %#v, want %s", direction, got, want)
+		}
+	}
+	for _, bad := range [][2]string{{"msg_2", "in"}, {"msg_1", "sideways"}, {"", "in"}} {
+		if got := find(bad[0], bad[1]); got["error"] == nil {
+			t.Errorf("%v: %#v, want an error", bad, got)
+		}
+	}
+}

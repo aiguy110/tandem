@@ -547,3 +547,22 @@ func (s *Service) notifyLinksChanged(sessionID string) {
 		}
 	}
 }
+
+// MessageSession returns the local session that sent (direction "out") or was
+// given ("in") a message. An envelope to or from a paddler names only the
+// paddler, not which of its sessions took part.
+func (s *Service) MessageSession(id, direction string) (string, error) {
+	if id == "" || (direction != "in" && direction != "out") {
+		return "", errors.New("id and a direction of in or out are required")
+	}
+	sessionID, err := s.st.AgentMsgSession(id, direction)
+	if err != nil {
+		slog.Error("agent message session lookup failed", "envelope_id", id, "direction", direction, "error", err)
+		return "", err
+	}
+	slog.Info("agent message session lookup", "envelope_id", id, "direction", direction, "session_id", sessionID)
+	if sessionID == "" {
+		return "", errors.New("no session on that host has this message yet, or its history was deleted")
+	}
+	return sessionID, nil
+}

@@ -6,7 +6,7 @@ import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
 import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionAnswer, AttentionItem, AttentionQuestion, AuthMethod, ContextMarker, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
-import { addressRef, agentHostLabel, sessionRef, sessionRoute, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
+import { addressHost, addressHostLabel, addressRef, agentHostLabel, sessionRef, sessionRoute, splitSessionId, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
 import { parseNewPaddlerSessionQuery, NEW_PADDLER_SESSION_PREFIX } from '../../newPaddlerSession';
 import { renderMarkdown } from '../../markdown';
@@ -869,10 +869,37 @@ export function TranscriptPane() {
   const pendingEnvelope = useRef<string | null>(null);
   const [scrollTick, setScrollTick] = useState(0);
   const focusAgent = useStore((s) => s.focus);
-  const openPeer = (peer: AgentAddress, envelopeId: string) => {
-    const state = useStore.getState();
-    const target = findAgentByAddress(state.sessions, state.hosts, peer);
-    if (!target) return;
+  const lastPeerOpen = useRef(0);
+  // A paddler's address does not say which of its sessions took part, so its
+  // host looks the message up in its transcripts.
+  const openPeer = async (peer: AgentAddress, envelopeId: string, direction: 'in' | 'out') => {
+    let state = useStore.getState();
+    const open = ++lastPeerOpen.current;
+    let address = peer;
+    if (peer.agent.startsWith('paddler:')) {
+      const host = addressHost(state.hosts, peer);
+      if (!host) {
+        state.showToast(`${addressHostLabel(state.hosts, peer)} can’t be reached from here`);
+        return;
+      }
+      const from = state.focusedId;
+      const found = await state.findMessageSession(host.id, envelopeId, direction === 'in' ? 'out' : 'in');
+      state = useStore.getState();
+      // The user has moved on while the host was looking.
+      if (open !== lastPeerOpen.current || state.focusedId !== from) return;
+      if (found.error || !found.sessionId) {
+        state.showToast(`Couldn’t find the session: ${found.error ?? 'no answer'}`);
+        return;
+      }
+      address = { ...peer, agent: splitSessionId(found.sessionId).sessionId };
+    }
+    const target = findAgentByAddress(state.sessions, state.hosts, address);
+    if (!target) {
+      if (address.agent.includes(':')) return; // a person or a script, not a session
+      state.showToast('That session isn’t open. If it was closed, you can resume it here.');
+      state.openResume(address.agent);
+      return;
+    }
     pendingEnvelope.current = envelopeId;
     if (target.id === agent?.id) setScrollTick((n) => n + 1);
     else focusAgent(target.id);
@@ -1622,7 +1649,7 @@ function Row({
   onRateLimitToggle: (enabled: boolean) => Promise<AckResult>;
   onJumpToQuote: (seq: number, targetId: string) => boolean;
   onJumpToLinkedBlock: (targetId: string) => void;
-  onOpenPeer: (peer: AgentAddress, envelopeId: string) => void;
+  onOpenPeer: (peer: AgentAddress, envelopeId: string, direction: 'in' | 'out') => void;
   // Offered on user messages when the agent can fork: with no argument it
   // forks after this message's turn; with blocks it forks before the message
   // and sends them in its place.
@@ -1852,7 +1879,7 @@ function Row({
 // A message to or from another agent (docs/agent-messaging.md). The peer name
 // opens that agent; data-envelope-id lets the peer's transcript be scrolled to
 // the card for the same envelope.
-function AgentMessageCard({ item, enterClass, onOpenPeer }: { item: Extract<Item, { kind: 'agent-message' }>; enterClass: string; onOpenPeer: (peer: AgentAddress, envelopeId: string) => void }) {
+function AgentMessageCard({ item, enterClass, onOpenPeer }: { item: Extract<Item, { kind: 'agent-message' }>; enterClass: string; onOpenPeer: (peer: AgentAddress, envelopeId: string, direction: 'in' | 'out') => void }) {
   const hosts = useStore((s) => s.hosts);
   const sessions = useStore((s) => s.sessions);
   const { envelope, direction } = item;
@@ -1868,7 +1895,7 @@ function AgentMessageCard({ item, enterClass, onOpenPeer }: { item: Extract<Item
     >
       <header className="agent-msg-head">
         <span className="agent-msg-dir">{direction === 'in' ? '✉ from' : '→'}</span>
-        <button type="button" className="agent-msg-peer" title={`Open ${peerRef}`} onClick={() => onOpenPeer(peer, envelope.id)}>
+        <button type="button" className="agent-msg-peer" title={`Open ${peerRef}`} onClick={() => onOpenPeer(peer, envelope.id, direction)}>
           {peerRef}
         </button>
         <span className="agent-msg-kind">{kind}</span>

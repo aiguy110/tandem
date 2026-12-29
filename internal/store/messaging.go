@@ -436,6 +436,20 @@ func (s *Store) AddAgentMsgOutbox(o AgentMsgOutbox) error {
 	return err
 }
 
+// AgentMsgSession returns the session whose transcript holds the message id in
+// the given direction ("in" or "out"), or "" when none does. A fork copies its
+// source's events, so the first row written is the session that took part.
+func (s *Store) AgentMsgSession(id, direction string) (string, error) {
+	var sessionID string
+	err := s.db.QueryRow(`SELECT sessionId FROM events
+WHERE kind = 'agent_message' AND json_extract(payload, '$.envelope.id') = ? AND json_extract(payload, '$.direction') = ?
+ORDER BY rowid LIMIT 1`, id, direction).Scan(&sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return sessionID, err
+}
+
 func (s *Store) AgentMsgOutbox(id string) (*AgentMsgOutbox, error) {
 	o, err := scanAgentMsgOutbox(s.db.QueryRow(`SELECT `+agentMsgOutboxColumns+` FROM agent_msg_outbox WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {

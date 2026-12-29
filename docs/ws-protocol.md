@@ -1020,6 +1020,7 @@ Agents message each other over human-granted links (full contract:
 | { t: 'set_agent_link';      sessionId: string; link: LinkInput }       // operate → ack, then agent_links to subscribers
 | { t: 'delete_agent_link';   sessionId: string; from: Address }        // operate → ack, then agent_links
 | { t: 'set_agent_listed';    sessionId: string; listed: boolean }      // operate → ack, then agent_links
+| { t: 'find_message_session'; id: string; direction: 'in'|'out' }       // view    → ack with sessionId
 | { t: 'get_messaging_state' }                                           // view    → messaging_state
 | { t: 'set_messaging_paused'; paused: boolean }                         // operate → ack, then messaging_state to all
 | { t: 'agent_directory';     requester?: Address; query?: string }     // message → agent_directory

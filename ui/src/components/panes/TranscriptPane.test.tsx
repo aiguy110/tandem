@@ -509,6 +509,42 @@ describe('TranscriptPane agent messages', () => {
 });
 
 describe('TranscriptPane agent message navigation', () => {
+  const paddlerCard = (direction: 'in' | 'out', found: { sessionId?: string; error?: string }, open = true) => {
+    const me = { host: 'node-a', agent: 'session-1' };
+    const janus = { host: 'node-b', agent: 'paddler:janus', name: 'Janus' };
+    const view = { ...agent(), events: [{ seq: 1, event: { kind: 'agent_message', direction, status: 'started', envelope: {
+      id: 'msg_7', threadId: 'thr_7', kind: 'send', from: direction === 'in' ? janus : me, to: direction === 'in' ? me : janus, body: 'hi', hop: 0, sentAt: '2026-01-01T00:00:00Z',
+    } } as const }] };
+    const peer = { ...agent(), id: 'fed~b~janus-7', name: 'janus-7', hostId: 'b' };
+    const mocks = { findMessageSession: vi.fn().mockResolvedValue(found), focus: vi.fn(), openResume: vi.fn(), showToast: vi.fn() };
+    useStore.setState({
+      ...initialState,
+      hosts: [{ id: 'local', local: true, status: 'connected', nodeId: 'node-a' }, { id: 'b', name: 'Builder', status: 'connected', nodeId: 'node-b' }],
+      sessions: { 'session-1': view, ...(open ? { [peer.id]: peer } : {}) }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
+      ...mocks,
+    }, true);
+    fireEvent.click(render(<TranscriptPane />).getByText('@session:Builder/Janus'));
+    return mocks;
+  };
+
+  it.each([['in', 'out'], ['out', 'in']] as const)('opens the paddler session on the other side of an %s message', async (direction, side) => {
+    const mocks = paddlerCard(direction, { sessionId: 'fed~b~janus-7' });
+    await waitFor(() => expect(mocks.focus).toHaveBeenCalledWith('fed~b~janus-7'));
+    expect(mocks.findMessageSession).toHaveBeenCalledWith('b', 'msg_7', side);
+  });
+
+  it('offers to resume a paddler session that was closed', async () => {
+    const mocks = paddlerCard('in', { sessionId: 'fed~b~janus-7' }, false);
+    await waitFor(() => expect(mocks.openResume).toHaveBeenCalledWith('janus-7'));
+    expect(mocks.focus).not.toHaveBeenCalled();
+  });
+
+  it('says why a paddler session could not be found', async () => {
+    const mocks = paddlerCard('in', { error: 'not here' });
+    await waitFor(() => expect(mocks.showToast).toHaveBeenCalledWith(expect.stringContaining('not here')));
+    expect(mocks.focus).not.toHaveBeenCalled();
+  });
+
   it('scrolls the peer transcript to the card with the same envelope id', () => {
     const scrollTo = vi.fn();
     Element.prototype.scrollTo = scrollTo;
