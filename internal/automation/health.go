@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"time"
 
 	storepkg "github.com/aiguy110/tandem/internal/store"
@@ -29,6 +30,7 @@ const (
 	JobAlertBroken     = "broken"
 	JobAlertDrifted    = "drifted"
 	JobAlertSuppressed = "suppressed"
+	JobAlertWakeFailed = "wake_failed"
 )
 
 // PausedByUser and PausedByScheduler are the AutomationJob.PausedBy values.
@@ -198,7 +200,7 @@ func (s *Service) UnregisterJob(id string) error {
 		return err
 	}
 	slog.Info("automation job unregistered", "job_id", id, "script", job.ScriptPath, "repository", job.RepositoryID)
-	s.clearAlerts(id, JobAlertBroken, JobAlertDrifted, JobAlertSuppressed)
+	s.clearAlerts(id, JobAlertBroken, JobAlertDrifted, JobAlertSuppressed, JobAlertWakeFailed)
 	return nil
 }
 
@@ -253,7 +255,36 @@ func (s *Service) alert(a JobAlert) {
 	}
 }
 
+// wakeFailure marks an execute error that means the script ran but the agent
+// it should have woken was not reached.
+type wakeFailure struct{ err error }
+
+func (e *wakeFailure) Error() string { return e.err.Error() }
+func (e *wakeFailure) Unwrap() error { return e.err }
+
+// noteWake alerts when a job's wake reached no one, once per distinct error
+// until a wake gets through (or the job is registered again). The agent that
+// should have dealt with the run is the one missing, so only the user is left
+// to tell.
+func (s *Service) noteWake(job storepkg.AutomationJob, result InvocationResult, err error) {
+	var failure *wakeFailure
+	switch {
+	case errors.As(err, &failure):
+		detail := failure.Error()
+		if previous, loaded := s.failedWakes.Swap(job.ID, detail); loaded && previous == detail {
+			return
+		}
+		s.alert(JobAlert{Kind: JobAlertWakeFailed, Job: job, Key: result.RunID,
+			Detail: fmt.Sprintf("a run (%s) could not wake anyone: %s", result.Status, detail)})
+	case err == nil && result.AgentProfile != "":
+		s.clearAlerts(job.ID, JobAlertWakeFailed)
+	}
+}
+
 func (s *Service) clearAlerts(jobID string, kinds ...string) {
+	if slices.Contains(kinds, JobAlertWakeFailed) {
+		s.failedWakes.Delete(jobID)
+	}
 	if s.AlertsCleared != nil {
 		s.AlertsCleared(jobID, kinds)
 	}

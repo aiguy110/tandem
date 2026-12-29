@@ -11,7 +11,7 @@ import (
 )
 
 // Orchestration serves the triggers, timers and intents browser commands
-// (docs/ws-protocol.md, "Orchestration"). Local host only.
+// (docs/ws-protocol.md, "Orchestration").
 type Orchestration interface {
 	Snapshot(context.Context) (orchestration.Snapshot, error)
 	ResolveTrigger(ctx context.Context, id string, approve bool, spec *orchestration.TriggerSpec) error
@@ -62,9 +62,8 @@ func (c *connection) handleOrchestration(m clientMessage) {
 		c.commandError(m, errors.New("orchestration is unavailable"))
 		return
 	}
-	if m.FederationOrigin != "" {
-		// v1 is local only: another host may not change this host's triggers.
-		c.commandError(m, errors.New("orchestration is only available on its own host"))
+	if m.T == "list_collections" && m.FederationOrigin != "" {
+		c.commandError(m, errors.New("collections are only available on their own host"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -106,10 +105,11 @@ func (c *connection) handleOrchestration(m clientMessage) {
 		}
 	}
 	if err != nil {
-		slog.Warn("orchestration browser command failed", "connection_id", c.id, "type", m.T, "id", m.ID, "action", m.Action, "error", err)
+		slog.Warn("orchestration browser command failed", "connection_id", c.id, "type", m.T, "id", m.ID, "action", m.Action, "origin", m.FederationOrigin, "error", err)
 		c.commandError(m, err)
 		return
 	}
+	slog.Info("orchestration browser command applied", "connection_id", c.id, "type", m.T, "id", m.ID, "action", m.Action, "origin", m.FederationOrigin)
 	c.commandAck(m, "")
 }
 

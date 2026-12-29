@@ -173,7 +173,6 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
   const remote = !isLocalHost(hostId);
   const host = hostName || hostId;
   const hostBadge = remote ? <span className="notification-host-badge">{host}</span> : null;
-  const hostHint = `Open ${host}'s own Tandem UI`;
   const errorMessage = error ? <div className="notification-message notification-error">{error}</div> : null;
   const runAction = (action: string, work: () => Promise<void>) => {
     setPendingAction(action);
@@ -310,7 +309,7 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
         <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {title}{hostBadge}</div>
         {message && <div className="notification-message" title={message}>{message}</div>}
         <div className="acts">
-          <button className="btn-approve" onClick={() => useStore.getState().openOrchestration({ tab: 'schedules' })}>Open schedules</button>
+          <button className="btn-approve" onClick={() => useStore.getState().openOrchestration({ tab: 'schedules', hostId })}>Open schedules</button>
         </div>
       </div>
     );
@@ -322,10 +321,10 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
         <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {title}{hostBadge}</div>
         {message && <div className="notification-message" title={message}>{message}</div>}
         <div className="acts">
-          <button className="btn-approve" disabled={!paddler && remote} title={!paddler && remote ? hostHint : undefined} onClick={() => {
+          <button className="btn-approve" onClick={() => {
             const state = useStore.getState();
             if (paddler) state.openPaddlerModal('paddler-proposal', { hostId: hostId || LOCAL_HOST_ID, proposalId: sourceRef });
-            else state.openTriggerProposal(sourceRef);
+            else state.openTriggerProposal(sourceRef, hostId);
           }}>Review</button>
         </div>
       </div>

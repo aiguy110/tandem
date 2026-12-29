@@ -49,13 +49,15 @@ type Service struct {
 	// delivered through it to that paddler's inbox instead of spawning a
 	// profile session.
 	Reported func(context.Context, ScriptReport) error
-	// Alerted receives job alerts (broken, drifted, suppressed); AlertsCleared
-	// says the given alert kinds no longer apply to a job.
+	// Alerted receives job alerts (JobAlert*); AlertsCleared says the given
+	// alert kinds no longer apply to a job.
 	Alerted       func(JobAlert)
 	AlertsCleared func(jobID string, kinds []string)
 
 	// activeRuns maps a run ID to the paddler its manifest wakes, if any.
 	activeRuns sync.Map
+	// failedWakes maps a job ID to the wake error last alerted; see noteWake.
+	failedWakes sync.Map
 	// scheduler is set by Scheduler.Start; RunJobNow goes through it.
 	scheduler *Scheduler
 }
@@ -499,7 +501,7 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 		// The paddler's primary takes the run from its inbox; a browser
 		// clone is not handed over.
 		if err := s.wakePaddler(ctx, repo, run, manifest, profile, reason, process.Report); err != nil {
-			return result, err
+			return result, &wakeFailure{err}
 		}
 		result.AgentProfile = profile
 		return result, nil
@@ -511,13 +513,13 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 		if run.BrowserCloneID != "" && s.CaptureBrowser != nil {
 			browserKind, browserRef, cleanup, err = s.CaptureBrowser(ctx, run.BrowserCloneID)
 			if err != nil {
-				return result, fmt.Errorf("capture browser clone for wake: %w", err)
+				return result, &wakeFailure{fmt.Errorf("capture browser clone for wake: %w", err)}
 			}
 		}
 		defer cleanup()
 		sessionID, wakeErr := s.wake(ctx, repo, run, manifest, profile, reason, process.Report, browserKind, browserRef)
 		if wakeErr != nil {
-			return result, wakeErr
+			return result, &wakeFailure{fmt.Errorf("wake %s: %w", profile, wakeErr)}
 		}
 		result.WokenAgentID, result.AgentProfile = sessionID, profile
 	}
@@ -569,8 +571,8 @@ const failureRewake = 6 * time.Hour
 // repeatsWokenFailure reports whether run, a failed scheduled run, repeats a
 // failure that woke an agent less than failureRewake ago: every run of its
 // job since that wake failed with the same exit code and stderr (ignoring
-// numbers and IDs, which differ run to run). Manual and triggered runs (no
-// job) always wake.
+// numbers and IDs, which differ run to run). A wake that reached no one does
+// not count, so the next run tries again. Runs outside a job always wake.
 func (s *Service) repeatsWokenFailure(run storepkg.AutomationRun) bool {
 	if run.JobID == nil || run.ExitCode == nil {
 		return false
@@ -591,7 +593,12 @@ func (s *Service) repeatsWokenFailure(run storepkg.AutomationRun) bool {
 			return false
 		}
 		if prev.Reason == reasonScriptFailed {
-			return prev.StartedAt >= since
+			wakeup, err := s.Store.AutomationWakeup(prev.ID)
+			if err != nil {
+				slog.Warn("automation wakeup lookup failed; waking", "run_id", run.ID, "previous_run_id", prev.ID, "error", err)
+				return false
+			}
+			return wakeup != nil && wakeup.Status != "failed" && prev.StartedAt >= since
 		}
 	}
 	return false
@@ -788,7 +795,7 @@ func (s *Service) registerJob(repo repository, script Script) (storepkg.Automati
 	if err := s.Store.UpsertAutomationJob(job); err != nil {
 		return storepkg.AutomationJob{}, err
 	}
-	s.clearAlerts(job.ID, JobAlertBroken, JobAlertDrifted)
+	s.clearAlerts(job.ID, JobAlertBroken, JobAlertDrifted, JobAlertWakeFailed)
 	return job, nil
 }
 

@@ -31,8 +31,14 @@ export function paddlerRepo(paddler: PaddlerView): string {
 }
 
 export function hostLabel(hosts: FederationHost[], hostId: string): string {
-  const host = hosts.find((candidate) => (isLocalHost(hostId) ? candidate.local || candidate.id === LOCAL_HOST_ID : candidate.id === hostId));
-  return host?.name || host?.hostname || (isLocalHost(hostId) ? 'This host' : hostId);
+  if (isLocalHost(hostId)) {
+    const local = hosts.find((candidate) => candidate.local || candidate.id === LOCAL_HOST_ID);
+    // The local host is named "This host" unless the operator renamed it; the
+    // machine's hostname says more than that default.
+    return local?.name && local.name !== 'This host' ? local.name : local?.hostname || 'This host';
+  }
+  const host = hosts.find((candidate) => candidate.id === hostId);
+  return host?.name || host?.hostname || hostId;
 }
 
 export function formatBytes(bytes: number): string {

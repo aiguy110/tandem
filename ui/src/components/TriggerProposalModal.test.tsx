@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { __testApplyServerMsg, useStore } from '../store';
+import { __testApplyServerMsg, LOCAL_HOST_ID, useStore } from '../store';
 import type { TriggerSpec, TriggerView } from '../wire';
 import { WsClient } from '../ws/client';
 import { ApprovalsRail } from './ApprovalsRail';
@@ -61,7 +61,7 @@ it('shows what a replacement changes and warns when the replaced trigger is gone
   const current: TriggerView = { ...proposal, id: 'trig-old', status: 'paused', action: { type: 'wake_paddler', slug: 'reviewer', prompt: 'old' } };
   const change: TriggerView = { ...proposal, id: 'trig-2', replaces: current.id, maxPerHour: 2, action: { type: 'wake_paddler', slug: 'reviewer', prompt: 'new' } };
   __testApplyServerMsg({ t: 'orchestration', triggers: [current, change], timers: [], intents: [] });
-  useStore.setState({ triggerProposalId: change.id });
+  useStore.setState({ triggerProposal: { hostId: LOCAL_HOST_ID, id: change.id } });
   render(<TriggerProposalModal />);
 
   expect(screen.getByText('Trigger change: Review finished work from Planner')).toBeTruthy();

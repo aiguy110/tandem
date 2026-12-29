@@ -17,13 +17,18 @@ function changedFields(old: TriggerView, next: TriggerSpec, proposal: TriggerVie
 // Review of an agent-proposed trigger. Nothing fires until the human approves;
 // the reviewer may edit the spec first. Denying deletes the proposal.
 export function TriggerProposalModal() {
-  const id = useStore((s) => s.triggerProposalId);
-  return id ? <TriggerProposalReview key={id} id={id} /> : null;
+  const target = useStore((s) => s.triggerProposal);
+  // A remote host's lists may arrive after the modal opens; the review starts
+  // over then, since its editor is seeded from the proposal.
+  const known = useStore((s) => !!target && !!s.orchestrationByHost[target.hostId]?.lists?.triggers.some((trigger) => trigger.id === target.id));
+  return target ? <TriggerProposalReview key={`${target.hostId}/${target.id}/${known}`} id={target.id} hostId={target.hostId} /> : null;
 }
 
-function TriggerProposalReview({ id }: { id: string }) {
-  const proposal = useStore((s) => s.orchestration?.triggers.find((trigger) => trigger.id === id && trigger.status === 'proposed'));
-  const replaced = useStore((s) => (proposal?.replaces ? s.orchestration?.triggers.find((trigger) => trigger.id === proposal.replaces) : undefined));
+function TriggerProposalReview({ id, hostId }: { id: string; hostId: string }) {
+  const orchestration = useStore((s) => s.orchestrationByHost[hostId]);
+  const triggers = orchestration?.lists?.triggers;
+  const proposal = triggers?.find((trigger) => trigger.id === id && trigger.status === 'proposed');
+  const replaced = proposal?.replaces ? triggers?.find((trigger) => trigger.id === proposal.replaces) : undefined;
   const setModal = useStore((s) => s.setModal);
   const resolve = useStore((s) => s.resolveTrigger);
   const [initial] = useState(() => (proposal ? JSON.stringify(editableSpec(proposal), null, 2) : ''));
@@ -42,9 +47,9 @@ function TriggerProposalReview({ id }: { id: string }) {
     setError('');
     try {
       const edited = approve && 'spec' in parsed && specText !== initial ? parsed.spec : undefined;
-      const result = await resolve(proposal.id, approve, edited);
+      const result = await resolve(proposal.id, approve, edited, hostId);
       if (result.error) setError(result.error);
-      else if (useStore.getState().triggerProposalId === id) setModal('none');
+      else if (useStore.getState().triggerProposal?.id === id) setModal('none');
     } finally {
       setBusy(null);
     }
@@ -62,7 +67,7 @@ function TriggerProposalReview({ id }: { id: string }) {
         </div>
         <button type="button" className="automation-close" onClick={() => setModal('none')} aria-label="Close trigger proposal" autoFocus>×</button>
       </div>
-      {!proposal ? <div className="paddler-form"><div className="paddlers-empty">This proposal was already resolved.</div></div> : <div className="paddler-form">
+      {!proposal ? <div className="paddler-form"><div className="paddlers-empty">{triggers ? 'This proposal was already resolved.' : orchestration?.error ?? 'Loading…'}</div></div> : <div className="paddler-form">
         {summarySpec && <div className="trigger-summary">{triggerSummary(summarySpec, proposal.owner)}</div>}
         {proposal.reason && <div className="trigger-reason"><span>Reason</span> <q>{proposal.reason}</q></div>}
         {proposal.replaces && (replaced ? <div className="trigger-replaces">

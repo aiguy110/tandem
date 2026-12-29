@@ -344,7 +344,7 @@ func TestSyncJobReregistersAndKeepsUserPause(t *testing.T) {
 	if got := service.JobHealth(*stored).State; got != JobStatePaused {
 		t.Fatalf("health=%q, want paused", got)
 	}
-	if strings.Join(cleared, ",") != JobAlertBroken+","+JobAlertDrifted {
+	if strings.Join(cleared, ",") != JobAlertBroken+","+JobAlertDrifted+","+JobAlertWakeFailed {
 		t.Fatalf("cleared=%v", cleared)
 	}
 
@@ -360,7 +360,7 @@ func TestSyncJobReregistersAndKeepsUserPause(t *testing.T) {
 	if stored, err := service.Store.AutomationJob(job.ID); err != nil || stored != nil {
 		t.Fatalf("after unregister job=%+v err=%v", stored, err)
 	}
-	if len(cleared) != 3 {
+	if len(cleared) != 4 {
 		t.Fatalf("cleared=%v, want every alert kind", cleared)
 	}
 	if err := service.UnregisterJob(job.ID); err == nil {

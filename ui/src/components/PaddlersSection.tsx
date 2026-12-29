@@ -348,7 +348,7 @@ function PaddlerRow({ hostId, paddler, color, dragging, dropSide: side, onDragSt
           title={`${paddler.name} has not pinned a dashboard. Ask it to propose one.`}
           onClick={() => { setMenu(null); setError(''); setDashboardRequest(DASHBOARD_REQUEST); }}
         >Dashboard (none pinned)…</button>}
-      {!remote && <button type="button" role="menuitem" onClick={() => { setMenu(null); openOrchestration({ tab: 'schedules', paddler: paddler.slug }); }}>Schedules, timers & intents…</button>}
+      <button type="button" role="menuitem" onClick={() => { setMenu(null); openOrchestration({ tab: 'schedules', hostId, paddler: paddler.slug }); }}>Schedules, timers & intents…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('reset_memory')}>Reset memory…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('archive')}>Archive…</button>
       <button type="button" role="menuitem" className="danger" onClick={() => choose('delete')}>Delete…</button>

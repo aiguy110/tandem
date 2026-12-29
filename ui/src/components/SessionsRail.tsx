@@ -6,6 +6,7 @@ import { LOCAL_HOST_ID, isLocalHost, useStore, rankedOrder, agentBadge, maxSever
 import type { NotifSeverity, RailNode, SessionPaddler } from '../store';
 import type { PendingSpawn, SessionView } from '../store';
 import type { AgentWaitingOn, ClosePreview, FederationHost, SessionBuild, SubagentInfo } from '../wire';
+import { hostLabel } from '../paddlers';
 import { addressLabel, addressOf, findAgentByAddress, formatElapsed } from '../messaging';
 import { usesSoftKeyboard } from '../mobile';
 import { dockOrder, dockedBlock, linkGroups, railHost } from '../linkGroups';
@@ -1065,13 +1066,6 @@ function PendingSpawnRow({ spawn, active, onClick, onDismiss }: { spawn: Pending
   );
 }
 
-// The local host is named "This host" unless the operator renamed it; show
-// the machine's hostname instead of that generic default.
-function localHostLabel(host: FederationHost | undefined): string {
-  if (host?.name && host.name !== 'This host') return host.name;
-  return host?.hostname || 'This host';
-}
-
 // A remote host's rows survive its tunnel dropping (the parent keeps the last
 // snapshot), so each divider carries a status dot saying whether what is
 // listed under it is live or the last thing that host reported.
@@ -1083,7 +1077,7 @@ function groupedAgentRows(order: string[], agents: Record<string, SessionView>, 
     const hostId = agent.hostId ?? LOCAL_HOST_ID;
     const configured = hosts.find((host) => host.id === hostId);
     const local = configured?.local || hostId === LOCAL_HOST_ID;
-    const label = local ? localHostLabel(configured) : agent.hostName || configured?.name || hostId;
+    const label = local ? hostLabel(hosts, LOCAL_HOST_ID) : agent.hostName || configured?.name || hostId;
     const group = groups.get(hostId) ?? { hostId, label, local, link: hostLinkStatus(configured?.status, local), ids: [] };
     group.ids.push(id);
     groups.set(hostId, group);
@@ -1096,7 +1090,7 @@ function groupedAgentRows(order: string[], agents: Record<string, SessionView>, 
     if (!local && !['connected', 'accepted', 'offline'].includes(host.status ?? '')) continue;
     groups.set(host.id, {
       hostId: host.id,
-      label: local ? localHostLabel(host) : host.name || host.id,
+      label: local ? hostLabel(hosts, LOCAL_HOST_ID) : host.name || host.id,
       local,
       link: hostLinkStatus(host.status, local),
       ids: [],

@@ -290,7 +290,11 @@ func (s *Scheduler) runJob(ctx context.Context, job storepkg.AutomationJob, sche
 		at := scheduled.UnixMilli()
 		scheduledAt = &at
 	}
-	_, err = s.Service.execute(ctx, repository{ID: job.RepositoryID, Root: repoRoot}, script.Path, script.Source, effective, nil, trigger, &jobID, scheduledAt)
+	result, err := s.Service.execute(ctx, repository{ID: job.RepositoryID, Root: repoRoot}, script.Path, script.Source, effective, nil, trigger, &jobID, scheduledAt)
+	if ctx.Err() == nil {
+		// A wake cut off by daemon shutdown says nothing about its target.
+		s.Service.noteWake(job, result, err)
+	}
 	return err
 }
 

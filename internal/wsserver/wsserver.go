@@ -2983,6 +2983,7 @@ var asyncForwards = map[string]bool{
 	"cleanup_disk_usage":        true,
 	"list_paddlers":             true,
 	"list_automation":           true,
+	"list_orchestration":        true,
 	"paddler_files":             true,
 	"paddler_history":           true,
 	"paddler_details":           true,
@@ -3128,6 +3129,14 @@ func (c *connection) forwardFederation(m clientMessage) {
 	}
 	if m.T == "resume_session" && m.ExternalSessionID != "" {
 		request["sessionId"] = m.ExternalSessionID
+	}
+	if m.T == "trigger_resolve" {
+		// "spec" is the user's trigger edit here, not the spawn spec the
+		// marshalled message carries under the same key.
+		delete(request, "spec")
+		if len(m.TriggerSpec) > 0 {
+			request["spec"] = m.TriggerSpec
+		}
 	}
 	payload, err = json.Marshal(request)
 	if err != nil {

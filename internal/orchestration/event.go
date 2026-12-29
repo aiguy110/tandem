@@ -27,10 +27,12 @@ const (
 	KindAttentionResolved     = "attention_resolved"
 	// Scheduled-script job alerts: the job was paused because its script
 	// kept failing to load, its frontmatter drifted from the registered
-	// schedule, or a wake agent kept suppressing its runs.
+	// schedule, a wake agent kept suppressing its runs, or a run could not
+	// reach the agent it wakes.
 	KindAutomationJobBroken     = "automation_job_broken"
 	KindAutomationJobDrifted    = "automation_job_drifted"
 	KindAutomationJobSuppressed = "automation_job_suppressed"
+	KindAutomationJobWakeFailed = "automation_job_wake_failed"
 	// The user chose to update Tandem, but its source checkout has local
 	// commits the upstream branch lacks, so it needs a merge.
 	KindSourceUpdateDiverged = "source_update_diverged"
@@ -63,6 +65,7 @@ var kindFields = map[string][]string{
 	KindAutomationJobBroken:     {"repo", "script", "jobId"},
 	KindAutomationJobDrifted:    {"repo", "script", "jobId"},
 	KindAutomationJobSuppressed: {"repo", "script", "jobId"},
+	KindAutomationJobWakeFailed: {"repo", "script", "jobId"},
 	KindSourceUpdateDiverged:    {"repo", "release"},
 }
 
@@ -146,7 +149,7 @@ func (e Event) summary(owner string) string {
 		if at := f["resetAt"]; at != "" {
 			out += ", resets " + at
 		}
-	case KindAutomationJobBroken, KindAutomationJobDrifted, KindAutomationJobSuppressed:
+	case KindAutomationJobBroken, KindAutomationJobDrifted, KindAutomationJobSuppressed, KindAutomationJobWakeFailed:
 		out = "scheduled script " + f["script"]
 		if repo := f["repo"]; repo != "" {
 			out += " in " + filepath.Base(repo)

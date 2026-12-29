@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { __testApplyServerMsg, useStore } from './store';
+import { __testApplyServerMsg, LOCAL_HOST_ID, useStore } from './store';
 import type { TriggerView } from './wire';
 import { WsClient } from './ws/client';
 
@@ -18,6 +18,8 @@ function trigger(overrides: Partial<TriggerView> = {}): TriggerView {
   };
 }
 
+const localLists = () => useStore.getState().orchestrationByHost[LOCAL_HOST_ID]?.lists;
+
 describe('orchestration lists', () => {
   it('hydrates from the list reply and follows broadcasts', () => {
     const sent = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
@@ -26,7 +28,7 @@ describe('orchestration lists', () => {
     expect(list).toEqual({ t: 'list_orchestration', corrId: expect.any(String) });
 
     __testApplyServerMsg({ t: 'orchestration', corrId: list?.corrId, triggers: [trigger()], timers: [], intents: [] });
-    expect(useStore.getState().orchestration?.triggers.map((entry) => entry.id)).toEqual(['t1']);
+    expect(localLists()?.triggers.map((entry) => entry.id)).toEqual(['t1']);
 
     // A broadcast carries no corrId and replaces the lists wholesale.
     __testApplyServerMsg({
@@ -35,9 +37,8 @@ describe('orchestration lists', () => {
       timers: [{ id: 'tm1', paddler: 'reviewer', note: 'check the embassy', fireAt: '2026-12-10T00:00:00Z', status: 'armed', createdAt: '2026-12-09T00:00:00Z' }],
       intents: [],
     });
-    const st = useStore.getState();
-    expect(st.orchestration?.timers).toHaveLength(1);
-    expect(st.orchestration?.triggers.map(({ id, status }) => [id, status])).toEqual([['t1', 'active'], ['t2', 'proposed']]);
+    expect(localLists()?.timers).toHaveLength(1);
+    expect(localLists()?.triggers.map(({ id, status }) => [id, status])).toEqual([['t1', 'active'], ['t2', 'proposed']]);
   });
 
   it('records a failed list instead of leaving the modal loading', () => {
@@ -45,8 +46,7 @@ describe('orchestration lists', () => {
     useStore.getState().refreshOrchestration();
     const list = sent.mock.calls.map(([message]) => message).find((message) => message.t === 'list_orchestration');
     __testApplyServerMsg({ t: 'ack', corrId: list?.corrId, error: 'unknown message type' });
-    expect(useStore.getState().orchestrationError).toBe('unknown message type');
-    expect(useStore.getState().orchestration).toBeNull();
+    expect(useStore.getState().orchestrationByHost[LOCAL_HOST_ID]).toEqual({ lists: null, error: 'unknown message type' });
   });
 
   it('resolves trigger commands on their ack', async () => {
@@ -81,11 +81,11 @@ describe('notification ui: actions', () => {
   it('opens the orchestration modal filtered to a paddler or on the triggers tab', () => {
     vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
     useStore.getState().runNotificationUiAction('ui:open-paddler:reviewer');
-    expect(useStore.getState()).toMatchObject({ modal: 'orchestration', orchestrationView: { tab: 'triggers', paddler: 'reviewer' } });
+    expect(useStore.getState()).toMatchObject({ modal: 'orchestration', orchestrationView: { tab: 'triggers', hostId: LOCAL_HOST_ID, paddler: 'reviewer' } });
 
     useStore.getState().runNotificationUiAction('ui:open-triggers');
     expect(useStore.getState().modal).toBe('orchestration');
-    expect(useStore.getState().orchestrationView).toEqual({ tab: 'triggers' });
+    expect(useStore.getState().orchestrationView).toEqual({ tab: 'triggers', hostId: LOCAL_HOST_ID });
   });
 });
 

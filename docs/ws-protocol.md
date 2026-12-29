@@ -438,10 +438,12 @@ with `hostId` set.
 ### Orchestration: triggers, schedules, timers, and standing intents
 
 The event bus, triggers, paddler timers, and standing intents
-([`orchestration.md`](orchestration.md), "Step 3 design") are local to their host
-in v1. These requests take no `hostId`, and the daemon refuses them when another
-host relays them. Mutations acknowledge with `{t:'ack', corrId}`. Errors return
-`{t:'ack', corrId, error}`.
+([`orchestration.md`](orchestration.md), "Step 3 design") belong to their host. All
+requests except `list_collections` take an optional `hostId` and route to that
+federated host, which requires access level view for `list_orchestration`, operate for
+`timer_cancel` and `intent_cancel`, and admin for `trigger_resolve` and
+`trigger_action`. `list_collections` is refused when another host relays it. Mutations
+acknowledge with `{t:'ack', corrId}`. Errors return `{t:'ack', corrId, error}`.
 
 | Request `t` | Fields (besides `corrId`) | Result |
 |---|---|---|
@@ -483,7 +485,8 @@ collection changes; it contains no collection identifiers or data. Relayed
 from another host it carries that `hostId` and invalidates only its views.
 
 After every change the daemon broadcasts `{t:'orchestration', triggers, timers, intents, schedules}`
-without a `corrId`. The broadcast is coalesced like the paddlers roster. A client
+without a `corrId`. The broadcast is coalesced like the paddlers roster and is not
+relayed to other hosts, so a client lists a remote host again after changing it. A client
 requests the first snapshot with `list_orchestration` on connect. The lists hold every
 trigger, armed timers plus timers that fired or were cancelled in the last 7 days,
 armed or cooling-down intents plus intents that finished in the last 7 days, and every
@@ -550,8 +553,9 @@ All five take an optional `hostId` and route to that federated host, whose reply
 that host's own snapshot (the UI keys it by host; there is no push). The federation
 access level is view for `list_automation`, operate for `set_automation_enabled`,
 `sync_automation_job`, and `run_automation_job`, and admin for
-`delete_automation_job`. The Schedules tab groups
-scripts by host, and a paddler's details list every script on any host that wakes it.
+`delete_automation_job`. The orchestration modal shows one host at a time; filtered to
+a paddler, its Schedules tab, like the paddler's details, lists every script on any
+host that wakes it.
 
 Validation: a trigger `name` and a `notify` title are at most 80 characters, prompts at
 most 4,000. `prompt_session` needs a non-empty prompt, `run_script` an absolute repo.

@@ -552,13 +552,13 @@ body.dock-resizing .app { transition: none; }
 .session-host-dot.link-pending { background: var(--warn); }
 .session-host-dot.link-rejected { background: var(--err); }
 .session-host-dot.link-offline { background: var(--text-faint); }
-.resume-host, .spawn-host { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 16px; color: var(--text-dim); font-size: var(--fs-sm); border-bottom: 1px solid var(--border); }
-.resume-host select, .spawn-host select {
+.resume-host, .spawn-host, .orch-host { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 16px; color: var(--text-dim); font-size: var(--fs-sm); border-bottom: 1px solid var(--border); }
+.resume-host select, .spawn-host select, .orch-host select {
   flex: 1; height: 30px; padding: 0 8px; background: var(--surface-2); border: 1px solid var(--border);
   border-radius: var(--r-sm); color: var(--text); font: inherit; font-size: var(--fs-sm); font-family: var(--font-mono);
 }
-.resume-host select:hover, .spawn-host select:hover { border-color: var(--border-strong); }
-.resume-host select:focus, .spawn-host select:focus { outline: none; border-color: var(--agent); }
+.resume-host select:hover, .spawn-host select:hover, .orch-host select:hover { border-color: var(--border-strong); }
+.resume-host select:focus, .spawn-host select:focus, .orch-host select:focus { outline: none; border-color: var(--agent); }
 .resume-host-badge, .notification-host-badge { margin-left: 6px; padding: 1px 5px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-dim); font: 500 var(--fs-xs) var(--font-mono); }
 .session-rename-input {
   width: 100%; min-width: 0; padding: 1px 4px; font: inherit; color: var(--text);

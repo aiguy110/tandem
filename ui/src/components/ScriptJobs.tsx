@@ -192,7 +192,7 @@ function RunDetail({ hostId, run }: { hostId: string; run: AutomationRun }) {
         {run.sourceHash && <span title={run.sourceHash}>source {run.sourceHash.slice(0, 12)}</span>}
       </div>
       {run.wakeup && <div className="automation-run-facts">
-        <span>woke {run.wakeup.agentProfile} ({run.wakeup.status})</span>
+        <span>{run.wakeup.status === 'failed' ? `could not wake ${run.wakeup.agentProfile}` : `woke ${run.wakeup.agentProfile} (${run.wakeup.status})`}</span>
         {session && <button type="button" className="orch-link" onClick={() => openSession(session.id)}>Open session</button>}
       </div>}
       {run.error && <div className="automation-run-section"><div className="automation-run-label">Error</div><pre>{run.error}</pre></div>}

@@ -241,9 +241,9 @@ export function PaddlerDetailsModal() {
           return groups;
         }}
       </DetailSection>
-      {!remote && <div className="paddler-details-acts">
-        <button type="button" className="btn" onClick={() => openOrchestration({ tab: 'schedules', paddler: paddler.slug })}>Schedules, timers & intents</button>
-      </div>}
+      <div className="paddler-details-acts">
+        <button type="button" className="btn" onClick={() => openOrchestration({ tab: 'schedules', hostId, paddler: paddler.slug })}>Schedules, timers & intents</button>
+      </div>
     </> },
     { id: 'access', label: 'Access', panel: <>
       <DetailSection title="File access" count={fileGrants.length}>

@@ -196,6 +196,7 @@ var commandLevels = map[string]Level{
 	"get_messaging_state":       LevelView,
 	"list_agent_links":          LevelView,
 	"list_paddlers":             LevelView,
+	"list_orchestration":        LevelView,
 	"paddler_files":             LevelView,
 	"paddler_history":           LevelView,
 	"paddler_details":           LevelView,
@@ -224,6 +225,11 @@ var commandLevels = map[string]Level{
 	"set_automation_enabled": LevelOperate,
 	"sync_automation_job":    LevelOperate,
 	"run_automation_job":     LevelOperate,
+	// Cancelling a paddler's timer or standing intent only takes a wake away.
+	// Approving, resuming or deleting triggers (trigger_resolve,
+	// trigger_action) is left at the admin default.
+	"timer_cancel":  LevelOperate,
+	"intent_cancel": LevelOperate,
 
 	"refresh_history":           LevelOperate,
 	"enter_terminal":            LevelOperate,

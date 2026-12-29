@@ -3,6 +3,10 @@ package automation
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,6 +150,60 @@ func TestSchedulerPausesJobWhoseScriptKeepsFailingToLoad(t *testing.T) {
 	}
 	if len(cleared) != 1 || cleared[0] != JobAlertBroken {
 		t.Fatalf("cleared=%v, want the broken alert", cleared)
+	}
+}
+
+// A failing job whose paddler is gone wakes no one, so the user is told once;
+// it keeps trying, and the alert clears when the paddler is reachable again.
+func TestSchedulerAlertsWhenWakeReachesNoOne(t *testing.T) {
+	service, repo := testAutomationService(t)
+	var alerts []JobAlert
+	var cleared []string
+	service.Alerted = func(a JobAlert) { alerts = append(alerts, a) }
+	service.AlertsCleared = func(_ string, kinds []string) { cleared = append(cleared, kinds...) }
+	missing, attempts := true, 0
+	service.Reported = func(_ context.Context, r ScriptReport) error {
+		if r.Wake == "" {
+			return nil
+		}
+		attempts++
+		if missing {
+			return errors.New("paddler is missing or archived")
+		}
+		return nil
+	}
+	dir := filepath.Join(repo.Root, ".tandem", "scripts")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := "/**\n * @tandem\n * name: roster\n * schedule:\n *   cron: \"every 30m\"\n * wake:\n *   agentProfile: paddler:gone\n */\nconsole.error('broken');\nprocess.exit(1);\n"
+	if err := os.WriteFile(filepath.Join(dir, "roster.ts"), []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script, err := LoadScript(repo.Root, ".tandem/scripts/roster.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := service.registerJob(repo, script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared = nil
+	scheduler := &Scheduler{Service: service}
+	for range 2 {
+		if err := scheduler.runJob(context.Background(), job, time.Now(), "scheduled"); err == nil {
+			t.Fatal("a wake to a missing paddler succeeded")
+		}
+	}
+	if attempts != 2 || len(alerts) != 1 || alerts[0].Kind != JobAlertWakeFailed || !strings.Contains(alerts[0].Detail, "paddler:gone") || !strings.Contains(alerts[0].Detail, "missing or archived") {
+		t.Fatalf("attempts=%d alerts=%+v, want two attempts and one wake_failed alert", attempts, alerts)
+	}
+	missing = false
+	if err := scheduler.runJob(context.Background(), job, time.Now(), "scheduled"); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 3 || len(alerts) != 1 || len(cleared) != 1 || cleared[0] != JobAlertWakeFailed {
+		t.Fatalf("attempts=%d alerts=%+v cleared=%v, want the alert cleared by the wake", attempts, alerts, cleared)
 	}
 }
 

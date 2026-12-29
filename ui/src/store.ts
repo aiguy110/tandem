@@ -420,8 +420,9 @@ export interface DraftAttachment {
 export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
   | 'paddler-new' | 'paddler-details' | 'paddler-rename' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal' | 'quick-send';
 
-// This daemon's triggers, timers, standing intents, and paddler.md schedules
-// (docs/orchestration.md, "Step 3 design"), as last listed or broadcast. Local host only.
+// One host's triggers, timers, standing intents, and paddler.md schedules
+// (docs/orchestration.md, "Step 3 design"), as last listed or, for this daemon,
+// broadcast.
 export interface OrchestrationState {
   triggers: TriggerView[];
   timers: TimerView[];
@@ -429,11 +430,20 @@ export interface OrchestrationState {
   schedules: ScheduleView[];
 }
 
+export interface HostOrchestration {
+  // null until the first list_orchestration reply or broadcast.
+  lists: OrchestrationState | null;
+  // Why the last list_orchestration failed (e.g. an older daemon).
+  error: string | null;
+}
+
 export type OrchestrationTab = 'triggers' | 'schedules' | 'timers' | 'intents';
 
-// What the orchestration modal shows: a tab, optionally filtered to one paddler.
+// What the orchestration modal shows: a tab of one host's lists, optionally
+// filtered to one of that host's paddlers.
 export interface OrchestrationView {
   tab: OrchestrationTab;
+  hostId: string;
   paddler?: string;
 }
 
@@ -590,13 +600,11 @@ export interface StoreState {
   paddlerTarget: PaddlerTarget | null;
   // Per host (LOCAL_HOST_ID for this one): bumped by its dashboard_changed.
   dashboardVersions: Record<string, number>;
-  // null until the first list_orchestration reply or broadcast.
-  orchestration: OrchestrationState | null;
-  // Why the last list_orchestration failed (e.g. an older daemon).
-  orchestrationError: string | null;
+  // Keyed by host (LOCAL_HOST_ID for this one).
+  orchestrationByHost: Record<string, HostOrchestration>;
   orchestrationView: OrchestrationView | null;
   // The proposed trigger the review modal shows.
-  triggerProposalId: string | null;
+  triggerProposal: { hostId: string; id: string } | null;
   // Quick send (docs/orchestration.md, "Quick send"): this daemon's target
   // preferences (null until listed) and this browser's sends, newest first.
   quickSendPrefs: QuickSendPrefs | null;
@@ -789,15 +797,16 @@ export interface StoreState {
   // Asks a rail session to draft a paddler from what it has learned.
   promoteToPaddler: (sessionId: string) => Promise<AckResult>;
   resolvePaddlerProposal: (id: string, approve: boolean, edits: { paddlerMd?: string; memoryMd?: string }, hostId?: string) => Promise<AckResult>;
-  // Proactive orchestration (docs/orchestration.md, "Step 3 design"); this daemon only.
-  refreshOrchestration: () => void;
+  // Proactive orchestration (docs/orchestration.md, "Step 3 design").
+  // hostId omitted = this daemon.
+  refreshOrchestration: (hostId?: string) => void;
   openOrchestration: (view?: Partial<OrchestrationView>) => void;
-  openTriggerProposal: (id: string) => void;
+  openTriggerProposal: (id: string, hostId?: string) => void;
   // spec replaces the proposed spec when approving.
-  resolveTrigger: (id: string, approve: boolean, spec?: TriggerSpec) => Promise<AckResult>;
-  actOnTrigger: (id: string, action: TriggerActionVerb) => Promise<AckResult>;
-  cancelTimer: (id: string) => Promise<AckResult>;
-  cancelIntent: (id: string) => Promise<AckResult>;
+  resolveTrigger: (id: string, approve: boolean, spec?: TriggerSpec, hostId?: string) => Promise<AckResult>;
+  actOnTrigger: (id: string, action: TriggerActionVerb, hostId?: string) => Promise<AckResult>;
+  cancelTimer: (id: string, hostId?: string) => Promise<AckResult>;
+  cancelIntent: (id: string, hostId?: string) => Promise<AckResult>;
   // Queues text in a paddler's inbox; resolves with the daemon's ack.
   quickSend: (target: QuickSendTarget, text: string, attachments?: QuickSendAttachment[]) => Promise<AckResult>;
   // Asks each target host what became of unsettled sends, whose
@@ -1023,8 +1032,8 @@ const pendingAdmin = new Map<string, (result?: unknown, error?: string) => void>
 const pendingCollections = new Map<string, { resolve: (page: CollectionsPage) => void; reject: (error: Error) => void }>();
 const pendingDashboardReads = new Map<string, (result?: unknown, error?: string) => void>();
 const dashboardSpawnProgress = new Map<string, (phase: DashboardSpawnPhase) => void>();
-// list_orchestration requests in flight.
-const pendingOrchestrationLists = new Set<string>();
+// list_orchestration requests in flight, by the host they list.
+const pendingOrchestrationLists = new Map<string, string>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
 const pendingBrowserPages = new Map<string, { resolve: (pages: BrowserPages) => void; reject: (error: Error) => void }>();
 // list_dirs / batch list_profiles requests in flight, by corrId → host.
@@ -1774,8 +1783,10 @@ export const useStore = create<StoreState>((set, get, api) => {
         return;
       }
       case 'orchestration': {
+        const host = isLocalHost(msg.hostId) ? LOCAL_HOST_ID : msg.hostId!;
         if (msg.corrId) pendingOrchestrationLists.delete(msg.corrId);
-        set({ orchestration: { triggers: msg.triggers ?? [], timers: msg.timers ?? [], intents: msg.intents ?? [], schedules: msg.schedules ?? [] }, orchestrationError: null });
+        const lists = { triggers: msg.triggers ?? [], timers: msg.timers ?? [], intents: msg.intents ?? [], schedules: msg.schedules ?? [] };
+        set((st) => ({ orchestrationByHost: { ...st.orchestrationByHost, [host]: { lists, error: null } } }));
         return;
       }
       case 'paddler_files': {
@@ -1942,10 +1953,12 @@ export const useStore = create<StoreState>((set, get, api) => {
           }));
           return;
         }
-        if (msg.corrId && pendingOrchestrationLists.has(msg.corrId)) {
+        const orchestrationHost = msg.corrId ? pendingOrchestrationLists.get(msg.corrId) : undefined;
+        if (msg.corrId && orchestrationHost !== undefined) {
           pendingOrchestrationLists.delete(msg.corrId);
-          console.warn('list_orchestration failed', { error: msg.error });
-          set({ orchestrationError: msg.error ?? 'orchestration unavailable' });
+          console.warn('list_orchestration failed', { hostId: orchestrationHost, error: msg.error });
+          const error = msg.error ?? 'orchestration unavailable';
+          set((st) => ({ orchestrationByHost: { ...st.orchestrationByHost, [orchestrationHost]: { lists: st.orchestrationByHost[orchestrationHost]?.lists ?? null, error } } }));
           return;
         }
         const paddlerReadPending = msg.corrId ? (pendingPaddlerFiles.get(msg.corrId) ?? pendingPaddlerHistory.get(msg.corrId) ?? pendingPaddlerDetails.get(msg.corrId) ?? pendingCollections.get(msg.corrId)) : undefined;
@@ -2316,15 +2329,17 @@ export const useStore = create<StoreState>((set, get, api) => {
     client.send(message);
   };
   retryPromptCommand = command => { client.send(command); };
-  // Orchestration commands answer with a plain ack; the daemon broadcasts the
-  // changed lists to every client.
-  const sendOrchestrationCommand = (msg: Extract<ClientMsg, { t: 'trigger_resolve' | 'trigger_action' | 'timer_cancel' | 'intent_cancel' }>) => new Promise<AckResult>((resolve) => {
+  // Orchestration commands answer with a plain ack; this daemon broadcasts its
+  // changed lists to every client, a remote host's are listed again.
+  const sendOrchestrationCommand = (msg: Extract<ClientMsg, { t: 'trigger_resolve' | 'trigger_action' | 'timer_cancel' | 'intent_cancel' }>, hostId?: string) => new Promise<AckResult>((resolve) => {
     const corrId = nextCorr();
+    const remote = !isLocalHost(hostId);
     pendingAcks.set(corrId, (result) => {
-      if (result.error) console.warn('Orchestration command failed', { command: msg.t, id: msg.id, error: result.error });
+      if (result.error) console.warn('Orchestration command failed', { command: msg.t, id: msg.id, hostId, error: result.error });
+      else if (remote) get().refreshOrchestration(hostId);
       resolve(result);
     });
-    client.send({ ...msg, corrId });
+    client.send({ ...msg, ...(remote ? { hostId } : {}), corrId });
   });
   // Every automation command answers with its host's fresh job list (or an
   // error), so the reply settles that host's entry.
@@ -2534,13 +2549,12 @@ export const useStore = create<StoreState>((set, get, api) => {
     paddlersByHost: {},
     paddlerTarget: null,
     dashboardVersions: {},
-    orchestration: null,
-    orchestrationError: null,
+    orchestrationByHost: {},
     quickSendPrefs: null,
     quickSends: loadQuickSends(),
     toast: null,
     orchestrationView: null,
-    triggerProposalId: null,
+    triggerProposal: null,
 
     boot: () => {
       const tok = resolveToken();
@@ -2722,7 +2736,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (m === 'spawn') get().refreshHosts();
       if (m === 'fleet') get().refreshHosts();
       if (m === 'resume') get().refreshSessions();
-      set({ modal: m, resumeQuery: '', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposalId: null });
+      set({ modal: m, resumeQuery: '', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposal: null });
     },
     openResume: (query) => {
       get().setModal('resume');
@@ -2739,16 +2753,21 @@ export const useStore = create<StoreState>((set, get, api) => {
       }
     },
     openPaddlerModal: (modal, target) => {
-      set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: target, orchestrationView: null, triggerProposalId: null });
+      set({ modal, spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: target, orchestrationView: null, triggerProposal: null });
     },
     openOrchestration: (view) => {
-      get().refreshOrchestration();
-      // The schedules tab also lists scheduled scripts.
-      void get().refreshAutomation().catch(() => undefined);
-      set({ modal: 'orchestration', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, triggerProposalId: null, orchestrationView: { tab: view?.tab ?? 'triggers', ...(view?.paddler ? { paddler: view.paddler } : {}) } });
+      const hostId = isLocalHost(view?.hostId) ? LOCAL_HOST_ID : view!.hostId!;
+      get().refreshOrchestration(hostId);
+      // The schedules tab also lists scheduled scripts: the host's own, or,
+      // for one paddler, those on any host that wake it.
+      void get().refreshAutomation(view?.paddler ? undefined : hostId).catch(() => undefined);
+      set({ modal: 'orchestration', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, triggerProposal: null, orchestrationView: { tab: view?.tab ?? 'triggers', hostId, ...(view?.paddler ? { paddler: view.paddler } : {}) } });
     },
-    openTriggerProposal: (id) => {
-      set({ modal: 'trigger-proposal', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposalId: id });
+    openTriggerProposal: (id, hostId) => {
+      const host = isLocalHost(hostId) ? LOCAL_HOST_ID : hostId!;
+      // A remote host's changes are not broadcast here.
+      if (host !== LOCAL_HOST_ID) get().refreshOrchestration(host);
+      set({ modal: 'trigger-proposal', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposal: { hostId: host, id } });
     },
     openAdapters: (hostId) => {
       get().refreshHosts();
@@ -3515,15 +3534,16 @@ export const useStore = create<StoreState>((set, get, api) => {
       return sendPaddlerCommand({ t: 'paddler_promote', sessionId: route.sessionId }, route.hostId);
     },
     resolvePaddlerProposal: (id, approve, edits, hostId) => sendPaddlerCommand({ t: 'paddler_proposal_resolve', id, approve, ...edits }, hostId),
-    refreshOrchestration: () => {
+    refreshOrchestration: (hostId) => {
       const corrId = nextCorr();
-      pendingOrchestrationLists.add(corrId);
-      client.send({ t: 'list_orchestration', corrId });
+      const remote = !isLocalHost(hostId);
+      pendingOrchestrationLists.set(corrId, remote ? hostId! : LOCAL_HOST_ID);
+      client.send({ t: 'list_orchestration', ...(remote ? { hostId } : {}), corrId });
     },
-    resolveTrigger: (id, approve, spec) => sendOrchestrationCommand({ t: 'trigger_resolve', id, approve, ...(approve && spec ? { spec } : {}) }),
-    actOnTrigger: (id, action) => sendOrchestrationCommand({ t: 'trigger_action', id, action }),
-    cancelTimer: (id) => sendOrchestrationCommand({ t: 'timer_cancel', id }),
-    cancelIntent: (id) => sendOrchestrationCommand({ t: 'intent_cancel', id }),
+    resolveTrigger: (id, approve, spec, hostId) => sendOrchestrationCommand({ t: 'trigger_resolve', id, approve, ...(approve && spec ? { spec } : {}) }, hostId),
+    actOnTrigger: (id, action, hostId) => sendOrchestrationCommand({ t: 'trigger_action', id, action }, hostId),
+    cancelTimer: (id, hostId) => sendOrchestrationCommand({ t: 'timer_cancel', id }, hostId),
+    cancelIntent: (id, hostId) => sendOrchestrationCommand({ t: 'intent_cancel', id }, hostId),
     reconcileQuickSends: () => {
       const byHost = new Map<string, string[]>();
       for (const record of get().quickSends) {
@@ -3592,12 +3612,12 @@ export const useStore = create<StoreState>((set, get, api) => {
         return {};
       }
       if (action === OPEN_TRIGGERS_ACTION) {
-        get().openOrchestration({ tab: 'triggers' });
+        get().openOrchestration({ tab: 'triggers', hostId });
         return {};
       }
       const paddlerSlug = action.startsWith(OPEN_PADDLER_PREFIX) ? action.slice(OPEN_PADDLER_PREFIX.length) : undefined;
       if (paddlerSlug !== undefined) {
-        get().openOrchestration({ tab: 'triggers', paddler: paddlerSlug });
+        get().openOrchestration({ tab: 'triggers', hostId, paddler: paddlerSlug });
         return {};
       }
       if (action.startsWith(FOCUS_SESSION_PREFIX)) {

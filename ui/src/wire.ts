@@ -1174,9 +1174,9 @@ export interface PaddlerCreateInput {
   memory?: string;
 }
 
-// Proactive orchestration (docs/orchestration.md, "Step 3 design"). Local host only.
+// Proactive orchestration (docs/orchestration.md, "Step 3 design").
 export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired' | 'collection_changed' | 'proposal_decided' | 'rate_limited'
-  | 'automation_job_broken' | 'automation_job_drifted' | 'automation_job_suppressed' | 'source_update_diverged';
+  | 'automation_job_broken' | 'automation_job_drifted' | 'automation_job_suppressed' | 'automation_job_wake_failed' | 'source_update_diverged';
 
 export interface OrchMatch {
   kind: OrchEventKind;
@@ -1379,17 +1379,17 @@ export type ClientMsg =
   // Without id, dismisses every failed inbox item of the paddler.
   | { t: 'paddler_inbox_dismiss'; slug: string; inboxKind?: string; id?: string; hostId?: string; corrId?: string }
   | { t: 'paddler_file_grant_revoke'; slug: string; path: string; hostId?: string; corrId?: string }
-  | { t: 'list_orchestration'; corrId?: string }
+  | { t: 'list_orchestration'; hostId?: string; corrId?: string }
   | { t: 'quick_send'; id: string; slug: string; text: string; attachments?: QuickSendAttachment[]; hostId?: string; corrId?: string }
   | { t: 'quick_send_states'; ids: string[]; hostId?: string; corrId?: string }
   | { t: 'get_quick_send'; corrId?: string }
   | { t: 'set_quick_send_default'; target: string; corrId?: string }
   | { t: 'quick_send_used'; target: string; corrId?: string }
   // spec replaces the proposed spec when approving (the user's edit).
-  | { t: 'trigger_resolve'; id: string; approve: boolean; spec?: TriggerSpec; corrId?: string }
-  | { t: 'trigger_action'; id: string; action: TriggerActionVerb; corrId?: string }
-  | { t: 'timer_cancel'; id: string; corrId?: string }
-  | { t: 'intent_cancel'; id: string; corrId?: string }
+  | { t: 'trigger_resolve'; id: string; approve: boolean; spec?: TriggerSpec; hostId?: string; corrId?: string }
+  | { t: 'trigger_action'; id: string; action: TriggerActionVerb; hostId?: string; corrId?: string }
+  | { t: 'timer_cancel'; id: string; hostId?: string; corrId?: string }
+  | { t: 'intent_cancel'; id: string; hostId?: string; corrId?: string }
   | { t: 'list_collections'; slug: string; collection?: string; cursor?: string; corrId?: string }
   | ({ t: 'dashboard_read'; corrId: string } & DashboardRead)
   | ({ t: 'dashboard_write'; corrId: string } & DashboardWrite)
@@ -1531,7 +1531,7 @@ export type ServerMsg =
   // A reply to list_paddlers (corrId) or a host's own change broadcast (none).
   | { t: 'paddlers'; corrId?: string; hostId?: string; paddlers: PaddlerView[]; available: AvailablePaddler[]; proposals: PaddlerProposal[] }
   // A reply to list_orchestration (corrId) or the daemon's change broadcast (none).
-  | { t: 'orchestration'; corrId?: string; triggers: TriggerView[]; timers: TimerView[]; intents: IntentView[]; schedules?: ScheduleView[] }
+  | { t: 'orchestration'; corrId?: string; hostId?: string; triggers: TriggerView[]; timers: TimerView[]; intents: IntentView[]; schedules?: ScheduleView[] }
   // Quick-send target preferences of the daemon sending it; hostId set = a
   // federated host's, which this browser ignores.
   | { t: 'quick_send_prefs'; corrId?: string; hostId?: string; default?: string; recent?: Record<string, number> }
