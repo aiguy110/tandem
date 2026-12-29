@@ -1,6 +1,59 @@
 import { describe, expect, it } from 'vitest';
 import { renderMarkdown } from './markdown';
 
+function render(src: string): HTMLElement {
+  const host = document.createElement('div');
+  host.innerHTML = renderMarkdown(src);
+  return host;
+}
+
+describe('renderMarkdown with untrusted source', () => {
+  it('shows raw HTML as text instead of applying it', () => {
+    for (const src of [
+      '<style>\nbutton{min-width:84px}\n</style>',
+      'Here is the page:\n<!doctype html>\n<html><head><style>button{min-width:84px}</style></head>\n\n<button onclick="x()">Go</button>',
+      '- item <style>button{color:red}</style>',
+      '| a |\n|---|\n| <img src=x onerror=alert(1)> |',
+      '<script>alert(1)</script>',
+      '<kbd><img src=x onerror=alert(1) //',
+      '<b onclick="alert(1)">x</b>',
+      '<svg/onload=alert(1)>',
+      '<!-- <img src=x onerror=alert(1)> -->',
+    ]) {
+      const host = render(src);
+      expect(host.querySelector('style, script, img, svg, button, [onclick], [onerror]'), src).toBeNull();
+    }
+    expect(render('<style>\nbutton{min-width:84px}\n</style>').textContent).toContain('<style>');
+  });
+
+  it('does not let a code fence language add attributes', () => {
+    const code = render('```x"onmouseover="alert(1)\nhi\n```').querySelector('code')!;
+    expect(code.getAttributeNames()).toEqual(['class']);
+  });
+
+  it('drops script links and keeps ordinary ones', () => {
+    for (const src of [
+      '[x](javascript:alert(1))',
+      '[x](JaVaScRiPt:alert(1))',
+      '[x](java&#x09;script:alert(1))',
+      '[x](javascript&colon;alert(1))',
+      '[x](data:text/html,hi)',
+      '<javascript:alert(1)>',
+    ]) {
+      const link = render(src).querySelector('a');
+      expect(link?.protocol ?? 'none', src).not.toMatch(/^(?:javascript|data):/);
+    }
+    expect(render('[x](https://example.com/a)').querySelector('a')?.getAttribute('href')).toBe('https://example.com/a');
+    expect(render('<https://example.com/>').querySelector('a')).not.toBeNull();
+  });
+
+  it('keeps attribute-free formatting tags', () => {
+    expect(render('| a |\n|---|\n| one<br>two |').querySelector('td br')).not.toBeNull();
+    expect(render('press <kbd>K</kbd>').querySelector('kbd')?.textContent).toBe('K');
+    expect(render('<details>\n<summary>More</summary>\n\n**body**\n\n</details>').querySelector('details summary')).not.toBeNull();
+  });
+});
+
 describe('renderMarkdown math', () => {
   it('renders inline dollar and parenthesized LaTex', () => {
     const html = renderMarkdown('A $K_{7,1}$ matrix and \\(V^T\\).');

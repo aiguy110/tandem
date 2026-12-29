@@ -1,6 +1,8 @@
-// Minimal markdown → HTML for streamed message chunks. `marked` in a locked-down
-// config (no raw HTML passthrough) is enough for agent prose; this is a
-// single-tenant localhost tool (D1/D15), not a public surface.
+// Minimal markdown → HTML for streamed message chunks. The text is untrusted:
+// agents quote web pages, files and each other, and the result goes into the
+// app's own document. `marked` passes raw HTML through by default, which would
+// let a message restyle the whole app or run script, so everything below keeps
+// markup in the source as visible text.
 
 import { marked, type Token, type TokenizerThis, type RendererThis } from 'marked';
 import katex from 'katex';
@@ -8,7 +10,33 @@ import katex from 'katex';
 marked.setOptions({ gfm: true, breaks: true });
 
 function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// Formatting tags agents use in prose and table cells, honored only without
+// attributes.
+const FORMATTING_TAG = /^<(?:br\s*\/?|\/?(?:b|i|u|s|em|strong|sub|sup|kbd|mark|small|details|summary))>/i;
+
+marked.use({
+  tokenizer: {
+    // Returning undefined (not false, which falls back to marked's own
+    // tokenizer) leaves the source to the text rules, which escape it.
+    html: () => undefined,
+    tag(src: string) {
+      const raw = FORMATTING_TAG.exec(src)?.[0];
+      if (!raw) return undefined;
+      return { type: 'html', raw, text: raw, block: false, inLink: false, inRawBlock: false };
+    },
+  },
+});
+
+// Whether following the link runs script. marked leaves entities in `href` and
+// browsers ignore some characters inside a scheme, so the browser's own parser
+// (in an inert template) decides what the scheme is.
+function isScriptUrl(href: string): boolean {
+  const template = document.createElement('template');
+  template.innerHTML = `<a href="${href.replace(/"/g, '&quot;')}"></a>`;
+  return /^(?:javascript|vbscript|data):/.test((template.content.firstChild as HTMLAnchorElement).protocol);
 }
 
 // Wrap fenced code blocks with a copy button; TranscriptPane handles the
@@ -26,6 +54,13 @@ renderer.code = ({ text, lang }) => {
   );
 };
 marked.use({ renderer });
+marked.use({
+  renderer: {
+    link({ href, tokens }) {
+      return isScriptUrl(href) ? this.parser.parseInline(tokens) : false;
+    },
+  },
+});
 
 // Keep math as marked tokens instead of post-processing the generated HTML:
 // that means a `$...$` inside a code span/fence stays literal code.  KaTeX is
