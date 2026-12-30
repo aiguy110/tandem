@@ -2341,7 +2341,7 @@ function formatArgs(rawInput: unknown): string | null {
 // A shell command run via the 'execute' tool kind carries its command text in
 // rawInput.command (structured) — MCP-routed calls nest their params one level
 // down under `arguments`. Fall back to the title, which agents that skip
-// rawInput (e.g. pi's generic tool name) or a bare literal title don't give us
+// rawInput (e.g. a generic tool name) or a bare literal title don't give us
 // a struct for; `fromInput` records whether the command text actually came
 // from rawInput, since a title fallback leaves the real arguments unshown.
 function terminalCommand(item: Extract<Item, { kind: 'tool' }>): { text: string; fromInput: boolean } | null {

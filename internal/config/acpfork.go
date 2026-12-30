@@ -24,7 +24,7 @@ import (
 // the operator when a new upstream release appears, and handing an agent enough
 // context to rebase onto it or to retire the fork once the change is upstreamed.
 type ACPFork struct {
-	// Repo is the fork's git remote, e.g. https://github.com/me/pi-acp. Tandem
+	// Repo is the fork's git remote, e.g. https://github.com/me/codex-acp. Tandem
 	// clones it at Commit, builds it with Bun, and installs the packed result.
 	Repo string `yaml:"repo" json:"repo"`
 	// Ref is the branch carrying the fork's commits. It is what a rebase agent

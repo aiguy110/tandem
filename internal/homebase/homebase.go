@@ -169,7 +169,7 @@ func renderGenerated(cfg config.Config) string {
 
 	b.WriteString("## Skills\n\n")
 	b.WriteString("Skills are user-global, not kept in this repo. They live in `~/.agents/skills` ")
-	b.WriteString("(one `<skill-name>/SKILL.md` directory per skill), which Codex, Pi, and omp read ")
+	b.WriteString("(one `<skill-name>/SKILL.md` directory per skill), which Codex and omp read ")
 	b.WriteString("natively and Claude Code reads via `~/.claude/skills`. Create and refine skills ")
 	b.WriteString("there as you learn something reusable about operating Tandem or the user's ")
 	b.WriteString("environment, and commit them in that repo so a bad change can be reviewed and ")
