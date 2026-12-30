@@ -171,13 +171,18 @@ func (f *Feed) Resolve(id, resolution string) error {
 	if !exists {
 		return nil
 	}
+	var err error
+	deliver, err = f.resolveLocked(item, resolution)
+	return err
+}
+
+func (f *Feed) resolveLocked(item Item, resolution string) (bool, error) {
 	item.ResolvedAt, item.Resolution = time.Now().UnixMilli(), resolution
-	if err := f.db.ResolveAttentionItem(id, item.ResolvedAt, resolution); err != nil {
-		return fmt.Errorf("resolve attention item: %w", err)
+	if err := f.db.ResolveAttentionItem(item.ID, item.ResolvedAt, resolution); err != nil {
+		return false, fmt.Errorf("resolve attention item: %w", err)
 	}
 	f.recordResolutionLocked(item)
-	deliver = f.queueLocked(item)
-	return nil
+	return f.queueLocked(item), nil
 }
 
 func (f *Feed) recordResolutionLocked(item Item) {

@@ -145,6 +145,22 @@ Entries are in order, with `type` `prompt` (`text`, `from`, `threadId`), `reply`
 (`text`). `toolChars` limits each tool input and output (default 2000, 0 to leave
 them out, at most 20000); `truncated` marks what was cut.
 
+### Posting a notification
+
+Request `tandem-control.notification_post` in `tools`:
+
+```ts
+await tools["tandem-control"].notification_post({
+  key: "overview", title: "Session overview", message: "6 updates, 2 need you",
+  link: { dashboard: "heimdall", params: "view=needs-you" },
+});
+```
+
+The same key replaces this script's card in place, across runs and daemon restarts.
+Opening or dismissing clears it until the next post. Use a pinned `dashboard` with
+optional query-string `params`, or `{sessionId}` for an open session on this host.
+External URLs aren't accepted. Post before marking covered turns handled.
+
 ### Marking a turn handled
 
 `tandem-control.turn_mark_handled` moves a finished turn's card from the user's

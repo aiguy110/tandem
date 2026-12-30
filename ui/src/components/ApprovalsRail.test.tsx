@@ -59,6 +59,39 @@ it('dispatches browser-local system actions to the host and sends daemon actions
   expect(send).toHaveBeenCalledWith('remote-1/agent-update:omp', 'rebase');
 });
 
+it('opens a remote dashboard with its parameters and clears only the clicked version', async () => {
+  const updateAttention = vi.fn(async () => ({}));
+  useStore.setState({ approvalsRailCollapsed: false, updateAttention });
+  __testApplyServerMsg({ t: 'attention_feed', items: [{
+    id: 'fed~remote-1~card', kind: 'script_notification', severity: 'success',
+    title: 'Three updates', hostId: 'remote-1', blocking: false, raisedAt: 1,
+    details: { script: 'Digest', version: 'version-3', link: { dashboard: 'ops', params: 'turn=a%2Fb&tag=two' } },
+  }] });
+  const original = window.location.href;
+  try {
+    render(<ApprovalsRail />);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open dashboard' })));
+    expect(window.location.hash).toBe('#/dashboard/remote-1/ops?turn=a%2Fb&tag=two');
+    expect(updateAttention).toHaveBeenCalledWith('fed~remote-1~card', { action: 'open', attentionVersion: 'version-3' });
+  } finally {
+    history.replaceState(null, '', original);
+  }
+});
+
+it('keeps a session notification when its destination is no longer open', async () => {
+  const updateAttention = vi.fn(async () => ({}));
+  useStore.setState({ approvalsRailCollapsed: false, updateAttention });
+  __testApplyServerMsg({ t: 'attention_feed', items: [{
+    id: 'card', kind: 'script_notification', severity: 'success',
+    title: 'Session update', blocking: false, raisedAt: 1,
+    details: { script: 'Digest', version: 'version-3', link: { sessionId: 'gone' } },
+  }] });
+  render(<ApprovalsRail />);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open session' })));
+  expect(screen.getByText('That session is no longer open.')).toBeTruthy();
+  expect(updateAttention).not.toHaveBeenCalled();
+});
+
 it('dismisses an unknown Telegram user warning by its item ID', async () => {
   const send = vi.fn(async () => ({}));
   useStore.setState({ approvalsRailCollapsed: false, actOnSystemNotification: send });

@@ -658,10 +658,11 @@ type clientMessage struct {
 	// attention_answer: the user's answers to a request_attention form.
 	Answers []attention.Answer `json:"answers,omitempty"`
 	// attention_update: a command from a rail card's menu.
-	Until  int64  `json:"until,omitempty"`
-	Bin    string `json:"bin,omitempty"`
-	Rank   string `json:"rank,omitempty"`
-	HostID string `json:"hostId"`
+	Until            int64  `json:"until,omitempty"`
+	Bin              string `json:"bin,omitempty"`
+	Rank             string `json:"rank,omitempty"`
+	AttentionVersion string `json:"attentionVersion,omitempty"`
+	HostID           string `json:"hostId"`
 	// FederationOrigin is set only by this daemon's own federation bridge on
 	// a command it relays; see federation.OriginField.
 	FederationOrigin string `json:"federationOrigin,omitempty"`
@@ -2379,7 +2380,7 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		if err := c.server.opts.UpdateAttention(context.Background(), AttentionUpdate{ID: m.NotificationID,
-			Action: m.Action, Until: m.Until, Bin: m.Bin, Rank: m.Rank}); err != nil {
+			Action: m.Action, Until: m.Until, Bin: m.Bin, Rank: m.Rank, Version: m.AttentionVersion}); err != nil {
 			c.commandError(m, err)
 			return
 		}

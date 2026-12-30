@@ -14,11 +14,12 @@ import (
 
 // AttentionUpdate is a command from a rail card's menu.
 type AttentionUpdate struct {
-	ID     string
-	Action string // "dismiss", "remind", "correct" or "unhandle"
-	Until  int64  // remind: when the card comes back, Unix milliseconds
-	Bin    string // correct: the bin the turn belongs in, or
-	Rank   string // whether it should rank "higher" or "lower"
+	ID      string
+	Action  string // "dismiss", "remind", "correct", "unhandle" or "open"
+	Until   int64  // remind: when the card comes back, Unix milliseconds
+	Bin     string // correct: the bin the turn belongs in, or
+	Rank    string // whether it should rank "higher" or "lower"
+	Version string // open: version of the script notification shown to the user
 }
 
 type remoteAttentionSnapshot struct {

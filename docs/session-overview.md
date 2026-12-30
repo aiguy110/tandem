@@ -69,10 +69,11 @@ sessions are refused.
 - Only turn-ends can be handled. Permissions and `request_attention` cards stay in the rail
   as well as appearing on the dashboard.
 
-**The dashboard's card** is a separate, ordinary notification that a script posts with a
-fixed key. Posting the same key again replaces the card. The script writes its text and link,
-such as "6 updates, 2 need you". Opening it clears it, and the next update raises it again
-with a fresh count.
+**The dashboard's card** is a separate, non-blocking notification that a script posts with
+a fixed key through [`notification_post`](scripting-framework.md#posting-a-notification).
+Posting the same key again replaces the card. The script writes its text and link, such as
+"6 updates, 2 need you". Opening it clears that version, and the next update raises it again
+with a fresh count. Links open Tandem dashboards or sessions, not external pages.
 
 ## Lineage
 

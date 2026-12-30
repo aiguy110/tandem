@@ -1024,6 +1024,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		return slug
 	}
+	scriptNotifications := scriptNotificationHandler{feed: attentionFeed, db: db, token: token,
+		runName: automationService.RunName, runChain: automationService.RunChain}
 	handledTurns := turnHandler{attentionProducers: attentionSources, token: token, readSeq: agents.ReadSeq, paddlerName: paddlerName,
 		caller: func(id string) (attention.HandledBy, bool) {
 			if name := automationService.RunName(id); name != "" {
@@ -1039,6 +1041,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		if r.URL.Path == turnread.Path {
 			turnReader.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == attention.ScriptNotificationPath {
+			scriptNotifications.ServeHTTP(w, r)
 			return
 		}
 		if r.URL.Path == attention.HandledPath {

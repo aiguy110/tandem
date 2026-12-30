@@ -640,6 +640,9 @@ takes the feed `id`. It replies with an ack.
 - `remind` with `until` (Unix milliseconds, within a year) hides the card until then.
 - `correct` with either `bin` or `rank: 'higher' | 'lower'` moves a judged turn's card.
 - `unhandle` puts a handled turn's card back in the rail.
+- `open` with `attentionVersion` resolves a `script_notification` card after the client opens
+  its link, but only if the version still matches. Its `details` carry `{script, version,
+  link: {dashboard, params?} | {sessionId}}`; destinations belong to the item's host.
 
 Use the existing kind-specific commands to act. Server-side system actions
 use `sourceRef` as `notificationId`; `keep-control` and `ack-takeover` use
@@ -827,6 +830,7 @@ type ClientMsg =
       event: { targetId: string; text?: string } }                    // text = prompt reply. Needs no control; not queued behind browser_input
   | { t: 'attention_update'; notificationId: string; action: 'dismiss' | 'remind' | 'correct' | 'unhandle';
       until?: number; bin?: string; rank?: 'higher' | 'lower' }
+  | { t: 'attention_update'; notificationId: string; action: 'open'; attentionVersion: string }
   | { t: 'list_attention' }     // open feed for this host and connected downstream hosts
   | { t: 'list_system_notifications' }   // legacy clients
   | { t: 'system_notification_action'; notificationId: string; action: string }
