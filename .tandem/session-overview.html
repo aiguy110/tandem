@@ -176,6 +176,7 @@
       askRows.set(ask.id, { version: ask.version, li });
     }
     asksSection.hidden = !asks.length;
+    if (asks.length) root.hidden = false;
   }
   function group(title, rows) {
     const section = element('section');
@@ -208,7 +209,8 @@
       if (version !== generation) return;
       if (error) {
         updates.replaceChildren();
-        root.hidden = true;
+        status.textContent = '';
+        root.hidden = !askRows.size;
         return;
       }
       const rows = result.doc?.data.rows ?? [];
