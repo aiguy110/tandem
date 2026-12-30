@@ -289,3 +289,53 @@ results carry a host identity so equal agent or session IDs cannot collide. Resu
 remote result happens on the host that owns its history and returns a namespaced live
 agent to the parent's ordinary agent rail. A disconnected host remains visible but cannot
 be searched or resumed until it reconnects.
+
+## Proposed Iroh federation
+
+Planning only; the preceding sections describe what ships today.
+
+**Separate transport from trust.** Use one durable [Iroh endpoint](https://docs.iroh.computer/connect-two-endpoints.md)
+per daemon for new host-to-host connections: direct where possible, relay otherwise.
+Keep Tandem host/session IDs for existing references; bind a peer's host ID to its
+authenticated Iroh endpoint, not to a name or a claim in a message. Connecting over
+Iroh grants no Tandem access by itself. Keep the browser-to-daemon connection unchanged.
+
+**Agent invites.** In a session's Inspector or Paddler Details, choose **Create invite**,
+set expiration and messaging scope (proposed: send/ask with replies, or replies only
+for the invited endpoint), then copy the ticket. On another host, paste it, select
+one local session or paddler, preview the grant, and confirm. Neither host joins
+the other's fleet or exposes its directory. The UI lists outstanding invites and
+active links with their peer, scope, expiration, and revoke action.
+
+The copied ticket combines Iroh connection details with a one-time Tandem redemption
+secret. The issuer stores the grant; redemption consumes the secret and binds the
+grant to the authenticated peer and selected endpoint. Proposed default: expiration
+bounds both redemption and subsequent messaging, so redeeming a short-lived invite
+cannot create permanent access. Both hosts can end the link; each enforces its own
+revocation locally even if the peer is offline. Enforce scope and expiry at delivery,
+including queued retries after reconnect. Treat the ticket as a bearer secret until
+redeemed: keep it out of logs and URLs. Session links follow the existing session ID
+on resume, not handoff; paddler links follow the paddler across primary rotation but
+must not revive after archive and recreation.
+
+Use a messaging-only protocol entry point, separate from fleet control. Resolve only
+the linked peer and reuse Tandem's inbox, outbox, ask/reply, deduplication, and delivery
+limits. An invite does not grant transcript, terminal, prompt, event-feed, or other
+host access. Iroh relays carry live traffic; they are not offline mailboxes.
+
+**Persistent host links.** Fleet View should offer a separate **Add host** flow and
+show each host link's permissions and **Revoke** action. The controlled host explicitly
+approves its access policy; no admin by default for a new link. Revocation must cut
+off live access and prevent automatic reconnection from restoring it. Start with the
+existing tree semantics for fleets; do not make a new mesh policy a prerequisite for
+direct agent links. Keep existing HTTP/YAML connections working during migration and
+require explicit pairing to move one to Iroh; a matching hostname is not proof.
+
+**Implementation order.** First verify direct and forced-relay connections, restart
+with the same endpoint ID, and packaging on release targets. Compare the
+[community Go binding](https://docs.iroh.computer/languages/go.md) with a small Rust
+transport helper; keep authorization and durable state in the Go daemon either way.
+Then ship invite-only messaging between unfederated hosts, then Iroh fleet pairing
+and revocation. Revisit 4.10 only once durable host links have explicit permissions
+for event subscriptions, turn reads, and marking turns handled; agent invites should
+not authorize any of those.
