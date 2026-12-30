@@ -1137,6 +1137,7 @@ func (a *Adapter) handleRequest(req acp.Request) {
 		ToolCall  struct {
 			ToolCallID string `json:"toolCallId"`
 			Title      string `json:"title"`
+			RawInput   any    `json:"rawInput"`
 		} `json:"toolCall"`
 		Options []ApprovalOption `json:"options"`
 	}
@@ -1155,6 +1156,15 @@ func (a *Adapter) handleRequest(req acp.Request) {
 	title := p.ToolCall.Title
 	if title == "" {
 		title = "(command)"
+	}
+	// Codex turns an MCP server's form without fields into a permission request
+	// titled "Question from MCP server", with the question in the input only.
+	if input, ok := p.ToolCall.RawInput.(map[string]any); ok {
+		server, _ := input["serverName"].(string)
+		message, _ := input["description"].(string)
+		if server != "" && message != "" {
+			title += " (" + server + ")\n" + message
+		}
 	}
 	a.mu.Lock()
 	a.permissions[reqID] = pendingPermission{wireID: cloneRaw(req.ID), sessionID: p.SessionID, approval: Approval{ReqID: reqID, ToolCallID: p.ToolCall.ToolCallID, Title: title, Options: p.Options}}

@@ -131,3 +131,12 @@ func TestWithdrawalBeforeRequest(t *testing.T) {
 		t.Fatal("withdrawal was not matched exactly once")
 	}
 }
+
+func TestPermissionRequestShowsTheServersQuestion(t *testing.T) {
+	router := &fakeSubagentRouter{}
+	a := newSubagentAdapter(router)
+	a.handleRequest(acp.Request{ID: json.RawMessage(`7`), Method: "session/request_permission", Params: json.RawMessage(`{"sessionId":"root","toolCall":{"toolCallId":"q1","title":"Question from MCP server","rawInput":{"serverName":"deploy","description":"Ship it?"}},"options":[{"optionId":"accept","name":"Allow"}]}`)})
+	if got := waitEvent(t, a, "permission_request", nil)["title"]; got != "Question from MCP server (deploy)\nShip it?" {
+		t.Fatalf("title = %q", got)
+	}
+}
