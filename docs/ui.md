@@ -24,7 +24,7 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
 
 - **Left rail — Agents.** The orchestra; one row per agent with a status dot
   (`idle · working · ⚠ blocked · error`), name, and workspace. The order stays user-arranged,
-  even for blocked and error sessions. Click = focus; drag a row to reorder; the pencil edits the display name without renaming the
+  even for blocked and error sessions. Click = focus; drag a row to reorder (holding it near the top or bottom scrolls the rail); the pencil edits the display name without renaming the
   stable agent id, worktree, or branch. Always visible.
 - **Linked sessions.** Top-level sessions joined by direct session-to-session messaging links
   (either direction, transitively) form a group; subagents never count and stay under their
