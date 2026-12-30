@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/lineage"
@@ -90,6 +91,46 @@ func TestQuickSendIsDeliveredAsTheUsersMessage(t *testing.T) {
 	}
 	if state, err := h.db.QuickSendState("qs-1"); err != nil || state != "done" {
 		t.Fatalf("state = %q, %v", state, err)
+	}
+}
+
+func TestQuickSendRemovedFromTheQueueIsDiscarded(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	sess, adapter := h.session("primary", "visa")
+	h.svc.Watch(sess)
+	started, release := make(chan struct{}), make(chan struct{})
+	if _, err := sess.EnqueuePromptWithStart(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: "busy"}}, nil, func(string) error {
+		close(started)
+		<-release
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer close(release)
+	<-started
+	if _, err := h.svc.QuickSend("visa", "qs-1", "never mind", nil); err != nil {
+		t.Fatal(err)
+	}
+	claim := h.claim(store.QuickSendKind)
+	go func() {
+		for len(sess.QueuedPrompts()) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		sess.ClearPromptQueue()
+	}()
+	retry, err := h.svc.ConsumeInboxItem(context.Background(), claim.Item)
+	if retry || !errors.Is(err, store.ErrPaddlerInboxRemoved) {
+		t.Fatalf("consume: retry=%v err=%v", retry, err)
+	}
+	if outcome, err := h.db.FinishPaddlerInbox(context.Background(), claim, err, retry, time.Time{}); err != nil || outcome != "discarded" {
+		t.Fatalf("outcome = %q, %v", outcome, err)
+	}
+	if state, err := h.db.QuickSendState("qs-1"); err != nil || state != "discarded" {
+		t.Fatalf("state = %q, %v", state, err)
+	}
+	if prompts := adapter.promptTexts(); len(prompts) != 0 {
+		t.Fatalf("prompts = %q", prompts)
 	}
 }
 

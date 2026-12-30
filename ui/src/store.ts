@@ -4101,7 +4101,7 @@ function applyEventToView(v: SessionView, event: WireEvent): void {
     v.audioSeq = event.seq;
   }
   if (event.kind === 'prompt_queued' && !v.queuedPrompts.some((prompt) => prompt.id === event.promptId)) {
-    v.queuedPrompts = [...v.queuedPrompts, { id: event.promptId, blocks: event.blocks, queuedAt: event.queuedAt }];
+    v.queuedPrompts = [...v.queuedPrompts, { id: event.promptId, blocks: event.blocks, queuedAt: event.queuedAt, ...(event.event ? { event: event.event } : {}) }];
   }
   if (event.kind === 'prompt_started' || event.kind === 'prompt_removed') {
     v.queuedPrompts = v.queuedPrompts.filter((prompt) => prompt.id !== event.promptId);

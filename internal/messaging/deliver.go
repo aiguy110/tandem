@@ -3,6 +3,7 @@ package messaging
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -176,6 +177,11 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 		}
 		s.invalidateDirectory()
 	}
+	if plan.removed != nil {
+		// Our own words, not the other host's.
+		env.Body = removedNotice(plan.removed.Kind, plan.removed.ID)
+		s.noteOutboxResolved(*plan.removed, StatusRemoved, "")
+	}
 	var status, promptID string
 	if consumed {
 		status = StatusDelivered
@@ -238,6 +244,8 @@ type deliveryPlan struct {
 	mode, linkID string
 	closeAs      string
 	pendingLink  *store.AgentMsgLinkRequest
+	// removed is the message of ours a message_removed notice is about.
+	removed *store.AgentMsgOutbox
 }
 
 // planDelivery checks the endpoint's link or request without changing state.
@@ -315,6 +323,19 @@ func (s *Service) planDelivery(env Envelope, log *slog.Logger) (deliveryPlan, *R
 				return deny(ErrUnknownRequest, "no open request "+env.RequestID)
 			}
 			plan.closeAs = "gone"
+		case EventMessageRemoved:
+			sent, err := s.st.AgentMsgOutbox(env.System.MessageID)
+			if err != nil {
+				return deny(ErrHostUnreachable, "message lookup failed")
+			}
+			// The derived ID lets the envelope dedupe hold a peer to one
+			// notice per message it was actually sent.
+			var orig Envelope
+			if sent == nil || env.ID != removalNoticeID(sent.ID) || sent.Kind == KindSystem || sent.ToHost != env.From.Host || sent.ToAgent != env.From.Agent ||
+				json.Unmarshal([]byte(sent.Envelope), &orig) != nil || orig.From.Agent != to {
+				return deny(ErrAccessDenied, "no message "+env.System.MessageID+" was sent to "+env.From.String())
+			}
+			plan.removed = sent
 		default:
 			// Other system events are local bookkeeping, not messages
 			// that another agent or host may forge.
@@ -473,7 +494,68 @@ func (s *Service) present(ctx context.Context, sess *session.Session, env Envelo
 		return "", "", err
 	}
 	log.Info("agent message queued as prompt", "session_id", sess.ID, "prompt_id", receipt.ID, "disposition", receipt.Disposition)
+	if receipt.Disposition == StatusQueued && env.Kind != KindSystem {
+		s.bg.Add(1)
+		go func() {
+			defer s.bg.Done()
+			if _, err := receipt.Wait(s.ctx); errors.Is(err, session.ErrPromptRemoved) {
+				s.messageRemoved(env)
+			}
+		}()
+	}
 	return receipt.Disposition, receipt.ID, nil
+}
+
+func removalNoticeID(messageID string) string { return messageID + "_removed" }
+
+func removedNotice(kind, messageID string) string {
+	return fmt.Sprintf("A person removed your %s message %s from the recipient's prompt queue before the agent read it. It will not be delivered. Send it again only if it is still needed.", kind, messageID)
+}
+
+// messageRemoved closes the request env opened, if any, and tells its sender
+// that a person removed env from the recipient's prompt queue unread.
+func (s *Service) messageRemoved(env Envelope) {
+	log := slog.With("envelope_id", env.ID, "kind", env.Kind, "from", env.From.String(), "to", env.To.String(), "request_id", env.RequestID)
+	if env.Kind == KindAsk {
+		// Admission may still be recording the obligation under this lock.
+		lock := s.lockFor(env.To.Agent)
+		lock.Lock()
+		s.closeObligation(env.RequestID)
+		lock.Unlock()
+	}
+	if _, isUser := userHandle(env.From.Agent); isUser {
+		log.Info("person's message removed from the prompt queue unread")
+		return
+	}
+	log.Info("agent message removed from the prompt queue unread; notifying its sender")
+	body := removedNotice(env.Kind, env.ID)
+	event := EventMessageRemoved
+	if env.Kind == KindAsk {
+		event = EventRecipientGone
+	}
+	if env.From.Host == s.selfID() {
+		if sess := s.opts.Sessions.Get(env.FromSession); sess != nil {
+			sess.PushEvent(statusEvent(env.ID, StatusRemoved, ""))
+		}
+		if env.Kind == KindAsk && !s.closeRequest(env.RequestID, "gone") {
+			return // Already told that it timed out, or answered.
+		}
+		s.bg.Add(1)
+		go func() {
+			defer s.bg.Done()
+			s.deliverSystem(env.From.Agent, event, body, env.RequestID, env.ThreadID, env.To)
+		}()
+		return
+	}
+	notice := Envelope{
+		ID: removalNoticeID(env.ID), ThreadID: env.ThreadID, Kind: KindSystem,
+		From: env.To, To: env.From, Body: body, Hop: env.Hop + 1,
+		SentAt: s.now().UTC().Format(time.RFC3339), System: &SystemInfo{Event: event, MessageID: env.ID},
+	}
+	if env.Kind == KindAsk {
+		notice.RequestID = env.RequestID
+	}
+	s.dispatchAsync(notice, "")
 }
 
 func agentMessageEvent(direction string, env Envelope, status, errCode string) eventlog.Event {

@@ -4,7 +4,7 @@ import { LOCAL_HOST_ID, isLocalHost, subagentActive, subagentPeer, useStore } fr
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionAnswer, AttentionItem, AttentionQuestion, AuthMethod, ContextMarker, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionAnswer, AttentionItem, AttentionQuestion, AuthMethod, ContextMarker, FederationHost, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressHost, addressHostLabel, addressRef, agentHostLabel, sessionRef, sessionRoute, splitSessionId, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
@@ -1901,6 +1901,52 @@ function Row({
   }
 }
 
+function agentPeerRef(sessions: Record<string, SessionView>, hosts: FederationHost[], peer: AgentAddress): string {
+  const session = findAgentByAddress(sessions, hosts, peer);
+  return session ? sessionRef(session, hosts) : addressRef(hosts, peer);
+}
+
+function agentMessageKind(envelope: AgentEnvelope): string {
+  return envelope.kind === 'system' && envelope.system?.event ? `system · ${envelope.system.event}` : envelope.progress ? 'progress' : envelope.kind;
+}
+
+const INBOX_SOURCE_LABEL: Record<string, string> = {
+  timer_fired: 'timer', trigger_fired: 'trigger', intent_fired: 'standing intent', script_reported: 'script', quick_send: 'quick send',
+};
+
+function blocksText(blocks: PromptBlock[], separator: string): string {
+  return blocks.filter((block): block is Extract<PromptBlock, { type: 'text' }> => block.type === 'text').map((block) => block.text).join(separator).trim();
+}
+
+// The blocks the user wrote for a queued prompt, without the notes Tandem
+// appends for the agent; null when someone or something else wrote it.
+function queuedUserBlocks({ blocks, event }: QueuedPrompt): PromptBlock[] | null {
+  if (!event) return blocks;
+  if (event.kind === 'user_message' && event.orchestration?.source === 'quick_send') return event.blocks ?? [{ type: 'text', text: event.text ?? '' }];
+  return null;
+}
+
+function QueuedPromptPreview({ queued }: { queued: QueuedPrompt }) {
+  const { event } = queued;
+  const envelope = event?.kind === 'agent_message' ? event.envelope : null;
+  const peerRef = useStore((s) => (envelope ? agentPeerRef(s.sessions, s.hosts, envelope.from) : ''));
+  if (envelope) {
+    return <>
+      <span className="prompt-queue-peer" title={`Message from ${peerRef}`}>✉ {peerRef}</span>
+      <span className="agent-msg-kind">{agentMessageKind(envelope)}</span>
+      <span className="prompt-queue-preview" title={envelope.body}>{envelope.body || envelope.attachments?.map((file) => file.name).join(', ')}</span>
+    </>;
+  }
+  const blocks = queuedUserBlocks(queued) ?? queued.blocks;
+  const source = event?.kind === 'user_message' ? event.orchestration?.source : undefined;
+  const images = blocks.filter((block) => block.type === 'image').length;
+  const preview = blocksText(blocks, ' ') || `${images} image${images === 1 ? '' : 's'}`;
+  return <>
+    {source && <span className="agent-msg-kind">{INBOX_SOURCE_LABEL[source] ?? source.replace(/_/g, ' ')}</span>}
+    <span className="prompt-queue-preview" title={preview}>{preview}</span>
+  </>;
+}
+
 // A message to or from another agent (docs/agent-messaging.md). The peer name
 // opens that agent; data-envelope-id lets the peer's transcript be scrolled to
 // the card for the same envelope.
@@ -1909,9 +1955,8 @@ function AgentMessageCard({ item, enterClass, onOpenPeer }: { item: Extract<Item
   const sessions = useStore((s) => s.sessions);
   const { envelope, direction } = item;
   const peer = direction === 'in' ? envelope.from : envelope.to;
-  const peerSession = findAgentByAddress(sessions, hosts, peer);
-  const peerRef = peerSession ? sessionRef(peerSession, hosts) : addressRef(hosts, peer);
-  const kind = envelope.kind === 'system' && envelope.system?.event ? `system · ${envelope.system.event}` : envelope.progress ? 'progress' : envelope.kind;
+  const peerRef = agentPeerRef(sessions, hosts, peer);
+  const kind = agentMessageKind(envelope);
   return (
     <section
       className={`agent-msg ${direction} kind-${envelope.kind}${item.error ? ' failed' : ''}${enterClass}`}
@@ -4081,18 +4126,13 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
 
   const canSubmit = !!text.trim() || attachments.length > 0 || annotations.length > 0;
   const uploadsPending = attachments.some((item) => item.status === 'uploading');
-  const previewQueuedPrompt = (blocks: PromptBlock[]) => {
-    const message = blocks.filter((block): block is Extract<PromptBlock, { type: 'text' }> => block.type === 'text').map((block) => block.text).join(' ').trim();
-    const images = blocks.filter((block) => block.type === 'image').length;
-    return message || `${images} image${images === 1 ? '' : 's'}`;
-  };
 
-  const editQueuedPrompt = async (queued: QueuedPrompt) => {
+  const editQueuedPrompt = async (queued: QueuedPrompt, blocks: PromptBlock[]) => {
     if (text.trim() || attachments.length > 0) {
       setAttachmentError('Send or clear the current draft before editing a queued prompt.');
       return;
     }
-    if (queued.blocks.some((block) => block.type === 'image')) {
+    if (blocks.some((block) => block.type === 'image')) {
       setAttachmentError('Queued prompts with images cannot be edited yet.');
       return;
     }
@@ -4102,10 +4142,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
       setPromptRecoveryId(result.recoveryId);
       return;
     }
-    const draft = queued.blocks
-      .filter((block): block is Extract<PromptBlock, { type: 'text' }> => block.type === 'text')
-      .map((block) => block.text)
-      .join('\n\n');
+    const draft = blocksText(blocks, '\n\n');
     setDraft(sessionId, draft);
     setAttachmentError(null);
     requestAnimationFrame(() => {
@@ -4163,12 +4200,12 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
             </span>
           </div>
           {queuedPrompts.map((queued, index) => {
-            const preview = previewQueuedPrompt(queued.blocks);
+            const editable = queuedUserBlocks(queued);
             return (
-              <div className="prompt-queue-row" key={queued.id}>
+              <div className={`prompt-queue-row${queued.event?.kind === 'agent_message' ? ' agent' : ''}`} key={queued.id}>
                 <span className="prompt-queue-position">{queued.id === wakePromptId ? '◷' : `${index + 1}.`}</span>
-                <span className="prompt-queue-preview" title={preview}>{preview}</span>
-                <button type="button" onClick={() => void editQueuedPrompt(queued)} title="Edit queued prompt" aria-label={`Edit queued prompt ${index + 1}`}>Edit</button>
+                <QueuedPromptPreview queued={queued} />
+                {editable && <button type="button" onClick={() => void editQueuedPrompt(queued, editable)} title="Edit queued prompt" aria-label={`Edit queued prompt ${index + 1}`}>Edit</button>}
                 <button type="button" onClick={() => {
                   if (queued.id === wakePromptId && scheduledRateLimit) void setRateLimitAutoContinue(sessionId, scheduledRateLimit.enabled, '');
                   else void removeQueuedPrompt(sessionId, queued.id);

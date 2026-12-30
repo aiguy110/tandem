@@ -544,12 +544,14 @@ it('dismisses one failed inbox item or clears every failure on the paddler\'s ho
     inbox: [
       { id: 'sch-1', kind: 'timer_fired', state: 'failed', lane: 'default', summary: 'schedule morning', createdAt: '2026-12-02T00:00:00Z' },
       { id: 'msg-1', kind: 'message_received', state: 'failed', acknowledged: true, lane: 'default', summary: 'old message', createdAt: '2026-12-01T00:00:00Z' },
+      { id: 'msg-2', kind: 'message_received', state: 'discarded', lane: 'default', summary: 'unread message', createdAt: '2026-12-01T00:00:00Z' },
     ],
   }));
   const dialog = within(screen.getByRole('dialog'));
   openTab('Inbox');
   await dialog.findByText('schedule morning');
   expect(dialog.getByText('dismissed')).toBeTruthy();
+  expect(dialog.getByText('removed').title).toContain('before the agent read it');
   expect(dialog.getAllByRole('button', { name: 'Dismiss' })).toHaveLength(1);
 
   fireEvent.click(dialog.getByRole('button', { name: 'Dismiss' }));

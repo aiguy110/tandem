@@ -1003,7 +1003,9 @@ Prompts submitted during an active turn enter a daemon-owned FIFO rather than
 overlapping ACP `session/prompt` calls. The prompt acknowledgement includes a
 `promptId`, `disposition: 'started'|'queued'`, and a one-based queue `position`.
 Queue changes are durable `prompt_queued`, `prompt_started`, and `prompt_removed`
-events; snapshots include the authoritative `queuedPrompts` array, and queue-bearing
+events. A queued agent message or inbox item also carries `event`, the `agent_message` or
+`user_message` it will be recorded as, for clients to show instead of its `blocks`.
+Snapshots include the authoritative `queuedPrompts` array, and queue-bearing
 replays end with a `prompt_queue` state message. A normal `interrupt` cancels only
 the active turn and preserves the queue.
 

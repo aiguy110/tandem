@@ -26,6 +26,10 @@ const (
 	EventTimeout       = "timeout"
 	EventRecipientGone = "recipient_gone"
 	EventUndeliverable = "undeliverable"
+	// EventMessageRemoved tells a sender that its message was taken out of
+	// the recipient's prompt queue before the agent read it. An ask gets
+	// EventRecipientGone instead, which also closes the request.
+	EventMessageRemoved = "message_removed"
 	// EventMentionNotLinked tells an agent that agents its user mentioned
 	// could not be linked to it.
 	EventMentionNotLinked = "mention_not_linked"
@@ -91,6 +95,8 @@ const (
 	// StatusDelivered: a link outcome was handed to the tool call blocked on it.
 	StatusDelivered = "delivered"
 	StatusRejected  = "rejected"
+	// StatusRemoved: taken out of the prompt queue before the agent read it.
+	StatusRemoved = "removed"
 
 	ErrNoLink               = "no_link"
 	ErrLinkPaused           = "link_paused"
@@ -134,6 +140,8 @@ type SystemInfo struct {
 	Event string `json:"event"`
 	// Former lists the endpoint IDs an endpoint_renamed sender had before.
 	Former []string `json:"former,omitempty"`
+	// MessageID is the sender's message a message_removed is about.
+	MessageID string `json:"messageId,omitempty"`
 }
 
 // Envelope is the unit of agent messaging.

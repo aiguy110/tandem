@@ -157,7 +157,15 @@ type QueuedPrompt struct {
 	ID       string                     `json:"id"`
 	Blocks   []agentadapter.PromptBlock `json:"blocks"`
 	QueuedAt time.Time                  `json:"queuedAt"`
+	// Event is the payload of the transcript event the prompt will be recorded
+	// as, when that is not an ordinary user_message of Blocks: an agent message
+	// or an inbox item. Clients show the queued prompt from it.
+	Event json.RawMessage `json:"event,omitempty"`
 }
+
+// ErrPromptRemoved is what waiting on a queued prompt returns after someone
+// removed it from the queue, or cleared the queue. It never started.
+var ErrPromptRemoved = errors.New("prompt removed from queue")
 
 type queuedPrompt struct {
 	QueuedPrompt
@@ -822,6 +830,7 @@ func (s *Session) enqueuePrompt(ctx context.Context, blocks []agentadapter.Promp
 	if ev != nil {
 		event := ev(disposition)
 		prompt.event = &event
+		prompt.Event = event.Payload
 	}
 	if disposition == "queued" {
 		s.emitPromptQueueEvent("prompt_queued", prompt.QueuedPrompt, position)
@@ -1048,11 +1057,24 @@ func (s *Session) RemoveQueuedPrompt(id string) bool {
 			continue
 		}
 		s.promptQueue = append(s.promptQueue[:i], s.promptQueue[i+1:]...)
-		prompt.complete("", errors.New("prompt removed from queue"))
-		s.emitPromptQueueEvent("prompt_removed", prompt.QueuedPrompt, 0)
+		s.promptRemovedLocked(prompt, "removed")
 		return true
 	}
 	return false
+}
+
+// promptRemovedLocked settles a prompt someone took out of the queue. The
+// caller holds promptMu.
+func (s *Session) promptRemovedLocked(prompt *queuedPrompt, action string) {
+	kind := "user_message"
+	if prompt.aside {
+		kind = "aside"
+	} else if prompt.event != nil {
+		kind = prompt.event.Kind
+	}
+	slog.Info("queued prompt removed before it started", "session_id", s.ID, "prompt_id", prompt.ID, "action", action, "kind", kind, "waited_ms", time.Since(prompt.QueuedAt).Milliseconds())
+	prompt.complete("", ErrPromptRemoved)
+	s.emitPromptQueueEvent("prompt_removed", prompt.QueuedPrompt, 0)
 }
 
 // ClearPromptQueue removes every prompt that has not started yet.
@@ -1062,14 +1084,17 @@ func (s *Session) ClearPromptQueue() int {
 	prompts := s.promptQueue
 	s.promptQueue = nil
 	for _, prompt := range prompts {
-		prompt.complete("", errors.New("prompt queue cleared"))
-		s.emitPromptQueueEvent("prompt_removed", prompt.QueuedPrompt, 0)
+		s.promptRemovedLocked(prompt, "cleared")
 	}
 	return len(prompts)
 }
 
 func (s *Session) emitPromptQueueEvent(kind string, prompt QueuedPrompt, position int) {
-	payload, _ := json.Marshal(map[string]any{"kind": kind, "promptId": prompt.ID, "blocks": prompt.Blocks, "queuedAt": prompt.QueuedAt, "position": position})
+	fields := map[string]any{"kind": kind, "promptId": prompt.ID, "blocks": prompt.Blocks, "queuedAt": prompt.QueuedAt, "position": position}
+	if kind == "prompt_queued" && prompt.Event != nil {
+		fields["event"] = prompt.Event
+	}
+	payload, _ := json.Marshal(fields)
 	s.emit(eventlog.Event{Kind: kind, Payload: payload})
 }
 

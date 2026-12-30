@@ -218,7 +218,10 @@ export function PaddlerDetailsModal() {
             {firstItems(inbox, limit).map((item) => {
               const session = railSession(sessions, hostId, item.sessionId);
               return <li key={item.id}>
-                <span className={`paddler-inbox-state paddler-inbox-${item.acknowledged ? 'dismissed' : item.state}`}>{item.claimed ? 'delivering' : item.acknowledged ? 'dismissed' : item.state}</span>
+                <span
+                  className={`paddler-inbox-state paddler-inbox-${item.acknowledged ? 'dismissed' : item.state}`}
+                  title={item.state === 'discarded' ? 'Removed from the queue before the agent read it' : undefined}
+                >{item.claimed ? 'delivering' : item.acknowledged ? 'dismissed' : item.state === 'discarded' ? 'removed' : item.state}</span>
                 <span className="paddler-inbox-summary">
                   <span title={`${item.kind} · ${item.lane}`}>{item.summary}</span>
                   {item.sessionId && <span className="paddler-inbox-session">

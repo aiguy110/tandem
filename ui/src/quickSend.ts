@@ -27,7 +27,7 @@ export interface QuickSendPrefs {
 }
 
 // queued: waiting in the inbox; pending: a session is handling it.
-export type QuickSendStatus = 'sending' | 'queued' | 'pending' | 'delivered' | 'failed';
+export type QuickSendStatus = 'sending' | 'queued' | 'pending' | 'delivered' | 'failed' | 'removed';
 
 export interface QuickSendRecord {
   id: string;
@@ -96,8 +96,9 @@ export function quickSendStatus(state: string | undefined): QuickSendStatus {
     case 'done':
       return 'delivered';
     case 'failed':
-    case 'discarded':
       return 'failed';
+    case 'discarded':
+      return 'removed';
     default:
       return 'queued';
   }
