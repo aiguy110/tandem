@@ -11,6 +11,7 @@ Chat completion models are routed the same way, and the daemon serves both on
 an OpenAI-compatible `/v1` HTTP surface for agents, scripts and outside tools.
 Decision models are shared too, for [turn triage](turn-triage.md) and for scripts,
 which reach them at `/v1/systemone`.
+A page showing settings, calls and spend is [planned](#inference-dashboard-planned).
 Later phases: streaming chat replies across hosts, and moving the
 `languageModel`, auto-title and voice clients onto the same router.
 
@@ -226,3 +227,70 @@ has explicitly shared the model, over the authenticated federation tunnel; use
 TLS or a private network such as Tailscale between hosts. The endpoint itself
 may log requests (turnstile's console keeps prompt history), so check the
 endpoint's logging before pointing transcript embeddings at it.
+
+## Inference dashboard (planned)
+
+Not built. The work is [roadmap §6](roadmap.md#6-tandem-inference-dashboard), after the Iroh
+federation work.
+
+An **Inference** page in Tandem, opened from the command palette, answers three questions for a
+host: which model each feature uses and why, where its calls went, and what they cost. It is
+part of Tandem rather than a paddler's dashboard, because it reads daemon settings. Seeing
+another host's page needs `view` access there.
+
+**What it covers.** Calls Tandem makes itself or serves on `/v1`: search embeddings, session
+titles, voice preparation, speech, turn triage, and `/v1` requests from sessions, scripts,
+named keys and other hosts. It does not cover what an agent such as Claude or Codex spends
+on its own subscription or key.
+
+### Settings
+
+One row per feature, with its state (on, off or not configured), backend, model, endpoint host,
+fallback order, timeout, and the hosts a model is shared with. Each value shows its source:
+an environment variable, `config.yml`, inherited from another setting (triage can reuse the
+language model's key), or the built-in default. Next to the configured choice, show the
+provider and model that last answered, since they can differ.
+
+The daemon builds this from a list of allowed fields. API keys show only as set or not set.
+Header names are shown without values, and endpoint URLs without user info, path or query.
+
+The page is read-only. `config.yml` stays the only place these settings are changed, so a value
+stored in the database never overrides the file silently. Each row shows the setting's name so
+the user can find it. Editing would need its own design.
+
+### Recording calls
+
+The host that calls the endpoint records the call, so a request that crosses hosts counts once.
+The requesting host sends the feature's name with the request and links to the serving host
+instead of counting it. A retry or fallback to another provider is its own call, marked as part
+of the same request.
+
+Today only the router sees calls. Titles and voice preparation (`internal/languagemodel`), speech
+(`internal/voice`) and triage with its `endpoint` backend call their endpoints directly, so they
+need the same recorder. The built-in title and embedding models are recorded as local.
+
+Each record has the time, feature, caller (host, session, script or named key), requested and
+served model, provider, duration, outcome, tokens, and cost with its source. It never has
+request or response content, or raw error bodies. Recording must not delay or fail a call.
+Streamed replies pass through unbuffered while the recorder reads the final usage event; Tandem
+does not change the request to ask for one.
+
+Keep records for 30 days and hourly totals for a year.
+
+### Where a call went, and its cost
+
+| Shown as | When |
+|---|---|
+| Local | Tandem's built-in models |
+| Cluster | turnstile answered with `X-Turnstile-Served-By: cluster` |
+| A provider's name | turnstile named another upstream, or Tandem called a known provider directly |
+| Unknown | turnstile sent no route, or the endpoint is not recognized |
+
+Cost is one of these, and totals never mix them silently:
+
+- **Reported**: the provider returned it, as OpenRouter does.
+- **Estimated**: tokens times an optional `price` on the model's config entry. Tandem ships no
+  price list, because it would go stale.
+- **Unknown**: neither. The page shows how many calls have no known cost.
+
+Missing usage is not zero. Cluster and local calls show as **not priced**, not free.

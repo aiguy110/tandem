@@ -293,7 +293,7 @@ be searched or resumed until it reconnects.
 ## Proposed Iroh federation
 
 Agreed on 2026-12-30 and not built; the preceding sections describe what ships today. The
-work is [roadmap §6](roadmap.md#6-iroh-federation).
+work is [roadmap §5](roadmap.md#5-iroh-federation).
 
 **Separate transport from trust.** Each daemon has one durable [Iroh endpoint](https://docs.iroh.computer/connect-two-endpoints.md)
 for new host-to-host connections: direct where possible, through a relay otherwise.
