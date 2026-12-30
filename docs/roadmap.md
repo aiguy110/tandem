@@ -74,12 +74,9 @@ Design: [`session-overview.md`](session-overview.md).
 | 4.7 Notification cards with a fixed key and a link, posted by scripts and replaced in place. Opening one clears it. | 4.2 | attention | v0.97.0 |
 | 4.8 The summarizer script and the overview, merged into Heimdall's dashboard on bifrost, for that host's sessions. Show the user the layout and some sample summaries before any turn-ends are marked handled. | 4.3, 4.5, 4.6, 4.7 | overview | v0.98.0 |
 | 4.9 Dashboard actions: open a session, answer a `request_attention` form, and respond to a permission through Tandem's own confirmation. Then use them in the overview. | 4.8 | dashboards, attention, overview | v0.100.0 |
+| 4.10 Cross-host event subscriptions and catch-up, reading turns, and marking them handled, each under an explicit permission on the host link. Agent invites never grant these. | 4.8, 6.4 | events, attention, federation | |
 | 4.11 Mark a turn handled when the session that asked for the work has already told the user everything in it. Check the decision model on past turns first, and show the user the results before turning it on. | 4.8 | overview | |
 | 4.12 A tree view of lineage. | 4.3 | lineage | v0.94.0 |
-
-**4.10 — on hold, excluded from dispatch.** After 4.8 and agreement on the
-[Iroh federation design](federation.md#proposed-iroh-federation), revisit cross-host
-event subscriptions and catch-up, reading turns, and marking them handled.
 
 Done when the user can follow every session from one dashboard, turn-ends it covers no longer
 fill the rail, and nothing that needs them is lost.
@@ -109,6 +106,22 @@ The dashboard must not change routing or widen who can receive transcript text;
 telemetry contains no request or response content. Settings editing remains an
 open design question. Recommendation: one authoritative writer per setting,
 with no implicit database override of file configuration.
+
+## 6. Iroh federation
+
+Design: [`federation.md` § Proposed Iroh federation](federation.md#proposed-iroh-federation).
+
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 6.1 Transport spike: an embedded Rust Iroh helper driven by the Go daemon, compared briefly with the Go binding. Test direct and forced-relay connections on public and custom relays, the same endpoint ID after a restart, address changes, no relay traffic before a ticket is used, and linux amd64/arm64 release builds. Show the user the results and get their go-ahead before marking this done. | | federation | |
+| 6.2 Host identity, the grant store and the invite protocol: check, redeem, deliver, expire and revoke, including messages acting for the peer's owner. Tested between two unfederated daemons. | 6.1 | federation, messaging | |
+| 6.3 Invite UI: **Create invite**, `@ad-hoc-peer`, **Redeem invite**, the list of invites and links with revoke, and relay settings. | 6.2 | federation, messaging | |
+| 6.4 Host pairing in Fleet View with an access level for each direction, link status and revoke. Existing links keep working. | 6.2 | federation | |
+| 6.5 Introductions: a mention links agents on two paired hosts that have no link to each other. | 6.3, 6.4 | federation, messaging | |
+| 6.6 Move an existing link to Iroh from Fleet View, one at a time and with approval, without falling back to the old link. | 6.4, 6.5 | federation | |
+
+Done when agents on two unfederated hosts can hold a conversation from one pasted ticket, and
+the user's own hosts are paired, managed and revoked in Fleet View.
 
 ## Working through it
 

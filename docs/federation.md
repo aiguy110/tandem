@@ -292,50 +292,76 @@ be searched or resumed until it reconnects.
 
 ## Proposed Iroh federation
 
-Planning only; the preceding sections describe what ships today.
+Agreed on 2026-12-30 and not built; the preceding sections describe what ships today. The
+work is [roadmap §6](roadmap.md#6-iroh-federation).
 
-**Separate transport from trust.** Use one durable [Iroh endpoint](https://docs.iroh.computer/connect-two-endpoints.md)
-per daemon for new host-to-host connections: direct where possible, relay otherwise.
-Keep Tandem host/session IDs for existing references; bind a peer's host ID to its
+**Separate transport from trust.** Each daemon has one durable [Iroh endpoint](https://docs.iroh.computer/connect-two-endpoints.md)
+for new host-to-host connections: direct where possible, through a relay otherwise.
+Keep Tandem host and session IDs for existing references; bind a peer's host ID to its
 authenticated Iroh endpoint, not to a name or a claim in a message. Connecting over
-Iroh grants no Tandem access by itself. Keep the browser-to-daemon connection unchanged.
+Iroh grants no Tandem access by itself. Agent invites and host links use separate protocol
+handlers (ALPNs), and each checks its own grant. The browser-to-daemon connection is unchanged.
 
-**Agent invites.** In a session's Inspector or Paddler Details, choose **Create invite**,
-set expiration and messaging scope (proposed: send/ask with replies, or replies only
-for the invited endpoint), then copy the ticket. On another host, paste it, select
-one local session or paddler, preview the grant, and confirm. Neither host joins
-the other's fleet or exposes its directory. The UI lists outstanding invites and
-active links with their peer, scope, expiration, and revoke action.
+**Transport helper.** The default is a small Rust helper embedded in the Tandem binary,
+since releases build with `CGO_ENABLED=0` and the updater installs one file. The
+[community Go binding](https://docs.iroh.computer/languages/go.md) needs CGO and has no
+tagged release. Authorization and durable state stay in the Go daemon.
 
-The copied ticket combines Iroh connection details with a one-time Tandem redemption
-secret. The issuer stores the grant; redemption consumes the secret and binds the
-grant to the authenticated peer and selected endpoint. **The ticket and the resulting
-link expire at the same time.** Redemption does not reset the clock. Both hosts can
-end the link; each enforces its own revocation locally even if the peer is offline.
-Enforce scope and expiry at delivery, including replies to open asks and queued
-retries after reconnect. Treat the ticket as a bearer secret until
-redeemed: keep it out of logs and URLs. Session links follow the existing session ID
-on resume, not handoff; paddler links follow the paddler across primary rotation but
-must not revive after archive and recreation.
+**Relays.** Use Iroh's public relays by default. The user can add their own, to use
+alongside the public ones or instead of them. Public relays are rate-limited and have no
+uptime guarantee, so the UI shows whether a link is direct, relayed or unreachable. Relays
+see network metadata, not message text, and hold no offline messages. Creating or checking a
+ticket is the opt-in, and the dialog says so; a host that has never used a ticket contacts
+no relay. Do not publish endpoint addresses to public lookup. Peers exchange address and
+relay changes while connected.
 
-Use a messaging-only protocol entry point, separate from fleet control. Resolve only
-the linked peer and reuse Tandem's inbox, outbox, ask/reply, deduplication, and delivery
-limits. An invite does not grant transcript, terminal, prompt, event-feed, or other
-host access. Iroh relays carry live traffic; they are not offline mailboxes.
+### Agent invites
 
-**Persistent host links.** Fleet View should offer a separate **Add host** flow and
-show each host link's permissions and **Revoke** action. The controlled host explicitly
-approves its access policy; no admin by default for a new link. Revocation must cut
-off live access and prevent automatic reconnection from restoring it. Start with the
-existing tree semantics for fleets; do not make a new mesh policy a prerequisite for
-direct agent links. Keep existing HTTP/YAML connections working during migration and
-require explicit pairing to move one to Iroh; a matching hostname is not proof.
+In a session's Inspector or Paddler Details, choose **Create invite**, set the lifetime and
+scope, and copy the ticket. On another host, `@ad-hoc-peer` in the composer (or **Redeem
+invite**) opens a dialog that checks the ticket without consuming it, shows the peer, scope,
+deadline and network use, and lets the user set a local alias. Confirming consumes the ticket
+and replaces the placeholder with the named mention, without sending the draft. Neither host
+joins the other's fleet or exposes its directory.
 
-**Implementation order.** First verify direct and forced-relay connections, restart
-with the same endpoint ID, and packaging on release targets. Compare the
-[community Go binding](https://docs.iroh.computer/languages/go.md) with a small Rust
-transport helper; keep authorization and durable state in the Go daemon either way.
-Then ship invite-only messaging between unfederated hosts, then Iroh fleet pairing
-and revocation. Revisit 4.10 only once durable host links have explicit permissions
-for event subscriptions, turn reads, and marking turns handled; agent invites should
-not authorize any of those.
+- **Lifetime.** 1 hour, 1 day (default), 7 days, or a custom time up to 30 days. There is no
+  unlimited option. **The ticket and the resulting link expire at the same time**; redeeming
+  does not reset the clock. Allow for clock differences between the hosts.
+- **Scope.** Two-way by default until the deadline, and closing an ask does not close the
+  link. The issuer sets the maximum for each direction. The importer can narrow the scope or
+  shorten the deadline, never extend them.
+- **Who can use them.** Only people, in the UI. Agents cannot create or redeem invites.
+- **Acting for the owner.** An invite accepts messages acting for the peer host's own
+  `owner`, and the preview says so. Without this, a session its owner prompted through
+  Telegram would be refused, because an unfederated host has no `operate` access. Everyone
+  else stays refused unless `acceptPeople` lists them. This gives the owner no other access.
+- **Ticket secret.** It works once. The issuer stores only a verifier, and the ticket stays
+  out of logs, URLs, drafts and transcripts. Only the same daemon and endpoint can recover a
+  lost confirmation.
+- **Endpoint.** A session link follows the session on resume, not handoff. A paddler link
+  follows primary rotation and renames, and must not revive after archive and recreation.
+- **Enforcement.** Check expiry, revocation and scope at send, at receipt, and before queued
+  work reaches an agent, including replies to open asks. Never move that traffic to another
+  grant or a legacy link. Either host can revoke at once, even if the peer is offline.
+
+An invite carries messages only, through the existing inbox, outbox, deduplication and rate
+limits. It grants no transcript, terminal, prompt, event or other host access.
+
+### Host links
+
+Fleet View's **Add host** creates a one-time pairing ticket. The controlled host sees the
+requester and approves the same or lower access, using the existing `view`, `message`,
+`operate` and `admin` levels. One pairing can also grant the reverse direction, as a separate
+option that is off by default. Each host lists who has access and can **Revoke** it, which
+ends live subscriptions and survives reconnects and restarts.
+
+Host grants are direct and not transitive: if A can view B and B can operate C, A gets
+nothing on C. A dashboard host pairs with each worker it shows. Existing HTTP/YAML trees keep
+working until each link is explicitly moved to Iroh; a matching hostname is not proof, and a
+denied Iroh grant never falls back to the old link.
+
+**Introductions.** Without a tree, two workers that share only a dashboard host have no path
+to each other. When the user mentions an agent on one worker in a prompt to an agent on
+another, and the dashboard host has `operate` on both, it creates an invite on one and
+redeems it on the other. The messages then travel directly between the workers. The link
+lasts 30 days, a later mention renews it, and either host can revoke it.
