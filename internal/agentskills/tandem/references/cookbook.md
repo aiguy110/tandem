@@ -621,10 +621,15 @@ turn-end card until the user has reviewed the layout and real examples.
    `--install ARTIFACT_ID TANDEM_URL` and can seed a real finished-turn
    sample with `--sample SESSION_ID PROMPT_ID`. Check the pinned view with
    real rows before asking the user to enable card handling.
+   To keep taps inside the app, use the bridge's `open_session` on plain
+   clicks when `window.tandemDashboardCanOpenSession` is true. Keep the real
+   URL for modified clicks and other viewers.
 5. Only after approval, if the overview is to replace cards, write the
    summary first, post or replace the dashboard notification second, and
-   mark the exact covered turn last. If anything fails, leave its original
-   card visible.
+   mark only exact event turns still in the saved overview. Ask for approval
+   of `notification_post` and `turn_mark_handled` before activating this path.
+   If the post fails, leave the original cards visible; on redelivery, reuse
+   saved summaries. Manual sample runs should never mark turns handled.
 
 **Failure modes.**
 
