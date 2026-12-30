@@ -419,7 +419,7 @@ export interface DraftAttachment {
   error?: string;
 }
 
-export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'fleet' | 'host-metrics' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
+export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'fleet' | 'host-metrics' | 'lineage' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
   | 'paddler-new' | 'paddler-details' | 'paddler-rename' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal' | 'quick-send';
 
 // One host's triggers, timers, standing intents, and paddler.md schedules

@@ -3,6 +3,7 @@ import { addressHost, addressOf, readableHosts, sessionRoute } from '../messagin
 import { hostLabel, relativeTime } from '../paddlers';
 import { sessionHash } from '../sessionLinks';
 import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
+import type { SessionRef } from '../messaging';
 import type { SessionView } from '../store';
 import type { FederationHost, LineageSource, SessionLineage, StartedSession } from '../wire';
 
@@ -10,13 +11,13 @@ const PADDLER = 'paddler:';
 const USER = 'user:';
 
 /** A session's ID in this Tandem's rail, from its host's route ID. */
-function railId(hostId: string, sessionId: string): string {
+export function railId(hostId: string, sessionId: string): string {
   return isLocalHost(hostId) ? sessionId : `fed~${hostId}~${sessionId}`;
 }
 
 /** The route ID of the host a source is on, undefined for a host not known
  * here. A source names no host when it is on the one that recorded it. */
-function sourceHost(hosts: FederationHost[], source: LineageSource, recordedOn: string): string | undefined {
+export function sourceHost(hosts: FederationHost[], source: LineageSource, recordedOn: string): string | undefined {
   return source.host ? addressHost(hosts, { host: source.host, agent: '' })?.id : recordedOn;
 }
 
@@ -48,11 +49,23 @@ function sourceLabel(source: LineageSource, sessionName: string | undefined): st
 /** What the user did with the named session to start this one. */
 const STARTED_HOW: Record<string, string> = { fork: 'forked from', handoff: 'handed off from', mention: 'in a prompt to' };
 
-function SessionLink({ id, label }: { id?: string; label: string }) {
-  return id ? <a href={sessionHash(id)}>{label}</a> : <span>{label}</span>;
+export function SessionLink({ id, label, current, onClick }: { id?: string; label: string; current?: boolean; onClick?: () => void }) {
+  return id ? <a href={sessionHash(id)} aria-current={current || undefined} onClick={onClick}>{label}</a> : <span>{label}</span>;
 }
 
-function Asker({ source, sessionName, recordedOn }: { source: LineageSource; sessionName?: string; recordedOn: string }) {
+/** The sessions a session started on hosts other than its own, `home`. They
+ * are recorded there. A host that is unreachable or too old to answer has
+ * nothing to add. */
+export async function startedElsewhere(session: SessionRef, home: string, signal: AbortSignal): Promise<{ hostId: string; started: StartedSession[] }[]> {
+  const { hosts, requestStartedSessions } = useStore.getState();
+  const from = addressOf(session, hosts);
+  const found = await Promise.all(readableHosts(hosts).filter((host) => host.id !== home)
+    .map((host) => requestStartedSessions(from, host.id, signal)
+      .then((started) => ({ hostId: host.id, started }), () => ({ hostId: host.id, started: [] }))));
+  return found.filter((entry) => entry.started.length > 0);
+}
+
+export function Asker({ source, sessionName, recordedOn }: { source: LineageSource; sessionName?: string; recordedOn: string }) {
   const hosts = useStore((s) => s.hosts);
   const hostId = sourceHost(hosts, source, recordedOn);
   const id = source.session && hostId ? railId(hostId, source.session) : undefined;
@@ -65,8 +78,8 @@ function Asker({ source, sessionName, recordedOn }: { source: LineageSource; ses
   );
 }
 
-const exactTime = (at: number) => new Date(at).toLocaleString();
-const ago = (at: number) => relativeTime(new Date(at).toISOString());
+export const exactTime = (at: number) => new Date(at).toLocaleString();
+export const ago = (at: number) => relativeTime(new Date(at).toISOString());
 
 interface AskerRow { key: string; latest: SessionLineage['requests'][number]; count: number }
 
@@ -87,7 +100,7 @@ function byAsker(requests: SessionLineage['requests']): AskerRow[] {
 export function InspectorLineage({ agent }: { agent: SessionView }) {
   const conn = useStore((s) => s.conn);
   const requestLineage = useStore((s) => s.requestSessionLineage);
-  const requestStartedOn = useStore((s) => s.requestStartedSessions);
+  const setModal = useStore((s) => s.setModal);
   const home = agent.hostId ?? sessionRoute(agent).hostId ?? LOCAL_HOST_ID;
   const parentName = useStore((s) => (agent.parentId ? s.sessions[agent.parentId]?.name : undefined));
   const [lineage, setLineage] = useState<SessionLineage>();
@@ -109,17 +122,10 @@ export function InspectorLineage({ agent }: { agent: SessionView }) {
       current((found) => { setLineage(found); setError(''); }),
       current((failure: Error) => setError(failure.message)),
     );
-    // Sessions it started on other hosts are recorded there.
-    const { hosts } = useStore.getState();
-    const from = addressOf(agent, hosts);
-    const others = readableHosts(hosts).filter((host) => host.id !== home);
-    // A host that is unreachable or too old to answer has nothing to add.
-    void Promise.all(others.map((host) => requestStartedOn(from, host.id, abort.signal)
-      .then((started) => ({ hostId: host.id, started }), () => ({ hostId: host.id, started: [] }))))
-      .then(current((found) => setElsewhere(found.filter((entry) => entry.started.length > 0))));
+    void startedElsewhere(agent, home, abort.signal).then(current(setElsewhere));
     return () => abort.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent.id, agent.status, conn, home, requestLineage, requestStartedOn]);
+  }, [agent.id, agent.status, conn, home, requestLineage]);
 
   const hosts = useStore((s) => s.hosts);
   const origin = lineage?.origin;
@@ -142,6 +148,7 @@ export function InspectorLineage({ agent }: { agent: SessionView }) {
         ) : (
           <span className="insp-hint">{error || (lineage ? 'Not recorded' : 'Loading…')}</span>
         )}
+        <button type="button" className="btn ghost insp-lineage-tree" onClick={() => setModal('lineage')}>Show tree</button>
       </div>
       {started.length > 0 && (
         <div className="insp-lineage-row">

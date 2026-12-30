@@ -167,6 +167,13 @@ export function buildCommands(): Command[] {
       },
     },
     {
+      id: 'agent.lineage',
+      title: 'Show lineage tree',
+      subtitle: 'Which session started the focused one, and what they all led to',
+      enabled: () => !!s().focusedId,
+      run: () => s().setModal('lineage'),
+    },
+    {
       id: 'browser.toggleWheel',
       title: 'Take / release the wheel',
       subtitle: 'Grab or hand back control of the focused session’s shared browser',

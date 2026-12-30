@@ -69,7 +69,7 @@ with a fresh count.
 
 ## Lineage
 
-Built, except the tree view. Protocol: [`ws-protocol.md`](ws-protocol.md#session-lineage).
+Built. Protocol: [`ws-protocol.md`](ws-protocol.md#session-lineage).
 Each session records:
 
 - **Who started it:** the session, paddler, script or user, and the message if there was one.
@@ -89,8 +89,9 @@ script, trigger, intent, timer or quick send. Two things are not recorded:
 A message steered into a running turn is recorded with that turn. Sessions started before
 v0.90.0 have no origin, and requests are recorded from then on.
 
-The inspector shows "Started by", "Started" and "Requests from" as links. A tree view comes
-later.
+The inspector shows "Started by", "Started" and "Requests from" as links. **Show tree** opens
+which session started which, across hosts, from the first session in the chain. The tree
+leaves out later requests, because they can come from anywhere.
 
 ## Turns another session already reported
 

@@ -75,7 +75,7 @@ Design: [`session-overview.md`](session-overview.md).
 | 4.9 Dashboard actions: open a session, answer a `request_attention` form, and respond to a permission through Tandem's own confirmation. Then use them in the overview. | 4.8 | dashboards, attention, overview | |
 | 4.10 Subscriptions to other hosts' events, with a short event log to catch up from. Reading turns and marking them handled work across hosts too. Then the overview covers every host. | 4.8 | events, attention, overview | |
 | 4.11 Mark a turn handled when the session that asked for the work has already told the user everything in it. Check the decision model on past turns first, and show the user the results before turning it on. | 4.8 | overview | |
-| 4.12 A tree view of lineage. | 4.3 | lineage | |
+| 4.12 A tree view of lineage. | 4.3 | lineage | v0.94.0 |
 
 Done when the user can follow every session from one dashboard, turn-ends it covers no longer
 fill the rail, and nothing that needs them is lost.

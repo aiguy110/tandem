@@ -1417,10 +1417,28 @@ body.dock-resizing .app { transition: none; }
 .insp-lineage { max-height: 200px; overflow: auto; padding: 8px 14px 10px; border-top: 1px solid var(--border); font-size: var(--fs-sm); color: var(--text-dim); }
 .insp-lineage-row { display: flex; align-items: baseline; gap: 12px; padding: 2px 0; }
 .insp-lineage-row > .insp-links-title { flex: none; width: 8rem; }
-.insp-lineage-row > :last-child { min-width: 0; overflow-wrap: anywhere; }
+.insp-lineage-row > :not(.insp-links-title, .btn) { min-width: 0; overflow-wrap: anywhere; }
+.insp-lineage-tree { flex: none; margin-left: auto; }
 .insp-lineage ul { list-style: none; margin: 0; padding: 0; }
 .insp-lineage a { color: var(--text); }
 .insp-lineage small { color: var(--text-faint); }
+
+/* Lineage tree modal. */
+.lineage-tree { max-height: 60vh; overflow: auto; padding: 12px 16px; font-size: var(--fs-sm); color: var(--text-dim); }
+.lineage-tree ul { list-style: none; margin: 0; padding: 0; }
+.lineage-tree ul ul { margin-left: 5px; padding-left: 16px; border-left: 1px solid var(--border); }
+.lineage-tree summary { display: flex; align-items: center; cursor: pointer; }
+.lineage-tree summary::-webkit-details-marker { display: none; }
+.lineage-tree summary::after { content: '▾'; margin-left: 8px; color: var(--text-faint); }
+.lineage-tree details:not([open]) > summary::after { content: '▸'; }
+.lineage-tree-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; padding: 4px 0; overflow-wrap: anywhere; }
+.lineage-tree-row .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; }
+.lineage-tree-row .dot.closed { border: 1px solid var(--text-faint); }
+.lineage-tree a { color: var(--text); }
+.lineage-tree-row.current a { font-weight: 600; color: var(--agent); }
+.lineage-tree small { color: var(--text-faint); }
+.lineage-tree-origin { padding-bottom: 6px; }
+.lineage-tree .lineage-tree-error { color: var(--err); }
 
 /* Inspector > Links (agent messaging). */
 .insp-links { max-height: 240px; overflow: auto; padding: 8px 14px 14px; border-top: 1px solid var(--border); font-size: var(--fs-sm); }

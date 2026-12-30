@@ -89,7 +89,9 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   [`spawn-and-workspaces.md`](spawn-and-workspaces.md).
 - **Bottom — Inspector.** Contextual to focus: workspace and git state, lineage (who started the
   session, what it started, who asked it for work, each a link), and messaging links.
-  Collapsible.
+  Collapsible. **Show tree**, or **Show lineage tree** in the command palette, opens the whole
+  lineage: up to the first session in the chain, and down to every session that led to
+  (`src/components/LineageTreeModal.tsx`).
 
 ## Front-end state model
 
