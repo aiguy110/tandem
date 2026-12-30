@@ -17,11 +17,11 @@ import (
 	"path/filepath"
 )
 
-//go:embed all:tandem
+//go:embed all:tandem all:make-proposal
 var files embed.FS
 
 // Names lists the bundled skills.
-var Names = []string{"tandem"}
+var Names = []string{"tandem", "make-proposal"}
 
 // Install writes every bundled skill under tandemHome/skills and links it
 // into skillsDir. An empty skillsDir skips linking. Errors are per skill and

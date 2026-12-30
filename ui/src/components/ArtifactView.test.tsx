@@ -108,6 +108,69 @@ describe('ArtifactPage', () => {
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/api/agents/sess-3/artifacts/art-1/r2')).toBe(true));
   });
 
+  it('sends a quoted review to the displayed revision’s publisher, not the route session', async () => {
+    const prompt = vi.fn().mockResolvedValueOnce({ error: 'Temporarily unavailable' }).mockResolvedValueOnce({ disposition: 'queued' });
+    const revision = { artifactId: 'art-review', revision: 'review-r2', revisionNumber: 2, title: 'Proposal', filename: 'proposal.html', size: 10, contentSha256: 'sha', sessionId: 'new-author', createdAt: 1 };
+    const publisherId = 'fed~workbench~new-author';
+    useStore.setState({
+      conn: 'connected',
+      hosts: [{ id: 'workbench', name: 'Workbench', status: 'connected', access: 'operate' }],
+      sessions: { [publisherId]: { id: publisherId, name: 'New author' } as SessionView },
+      prompt,
+      listArtifactRevisions: async () => [revision],
+    });
+    render(<ArtifactPage route={{ sessionId: 'fed~workbench~old-author', artifactId: revision.artifactId, revision: revision.revision }} />);
+    await screen.findByTitle('Proposal');
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+    expect(screen.getByText('To New author')).toBeTruthy();
+    const comment = screen.getByLabelText('Comment 1') as HTMLTextAreaElement;
+    fireEvent.change(comment, { target: { value: 'Show the reconnect path.' } });
+    fireEvent.change(screen.getByLabelText('Quote or section (optional)'), { target: { value: 'Relay fallback' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add comment' }));
+    fireEvent.change(screen.getByLabelText('Comment 2'), { target: { value: 'Approve the rest.' } });
+    const send = screen.getByRole('button', { name: 'Send feedback' });
+    fireEvent.click(send);
+    await screen.findByRole('alert');
+    expect(comment.value).toBe('Show the reconnect path.');
+    fireEvent.click(send);
+    await screen.findByText('Feedback queued.');
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(prompt).toHaveBeenLastCalledWith(publisherId, [
+      { type: 'text', text: 'Review feedback for artifact art-review, revision review-r2 (rev 2).' },
+      { type: 'quote', refSeq: 0, role: 'artifact', quote: 'Relay fallback', comment: 'Show the reconnect path.' },
+      { type: 'text', text: 'Approve the rest.' },
+    ], { keepDraft: true });
+    expect(comment.value).toBe('');
+  });
+
+  it('only accepts a requested quote from the artifact frame and never sends on its behalf', async () => {
+    const prompt = vi.fn();
+    const revision = { artifactId: 'art-selection', revision: 's1', revisionNumber: 1, title: 'Selectable plan', filename: 'plan.html', size: 10, contentSha256: 'sha', sessionId: 'author', createdAt: 1 };
+    useStore.setState({
+      conn: 'connected', prompt, listArtifactRevisions: async () => [revision],
+      sessions: { author: { id: 'author', name: 'Author' } as SessionView },
+    });
+    render(<ArtifactPage route={{ sessionId: 'author', artifactId: revision.artifactId, revision: revision.revision }} />);
+    const iframe = await screen.findByTitle('Selectable plan') as HTMLIFrameElement;
+    const source = iframe.contentWindow!;
+    const post = vi.spyOn(source, 'postMessage').mockImplementation(() => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+    const quote = screen.getByLabelText('Quote or section (optional)') as HTMLTextAreaElement;
+    const receive = (source: Window, data: object) =>
+      act(() => { window.dispatchEvent(new MessageEvent('message', { source, origin: 'null', data })); });
+    receive(source, { type: 'tandem:artifact-selection', id: 1, quote: 'Unsolicited' });
+    expect(quote.value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Quote selection' }));
+    const request = post.mock.calls[0][0];
+    receive(window, { ...request, quote: 'Wrong frame' });
+    expect(quote.value).toBe('');
+    receive(source, { ...request, quote: 'Selected text' });
+    expect(quote.value).toBe('Selected text');
+    receive(source, { ...request, quote: 'Replay' });
+    expect(quote.value).toBe('Selected text');
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
   it('matches a pre-revision link to its revision by content hash', async () => {
     const sha = 'c'.repeat(64);
     useStore.setState({ listArtifactRevisions: vi.fn(async () => [

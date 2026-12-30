@@ -1636,7 +1636,7 @@ function QuoteChip({
   onJump: (seq: number, targetId: string) => boolean;
 }) {
   return (
-    <div id={targetId} className="citation-chip" onClick={() => onJump(block.refSeq, targetId)} title={`Jump to the referenced ${block.role} quote`}>
+    <div id={targetId} className={`citation-chip${block.refSeq > 0 ? ' citation-chip-linked' : ''}`} onClick={block.refSeq > 0 ? () => onJump(block.refSeq, targetId) : undefined} title={block.refSeq > 0 ? `Jump to the referenced ${block.role} quote` : `${block.role} quote`}>
       <div className="citation-chip-quote">&ldquo;{previewText(block.quote, 160)}&rdquo;</div>
       {block.comment && <div className="citation-chip-comment">{block.comment}</div>}
     </div>

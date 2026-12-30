@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { useStore } from '../store';
 import type { ArtifactRevisionInfo } from '../wire';
 import { ARTIFACT_SANDBOX, artifactDocument } from '../artifactDocument';
+import { controllableHosts, sessionRoute } from '../messaging';
+import { ArtifactReview } from './ArtifactReview';
 import {
   ARTIFACT_PREVIEW_SANDBOX,
   closeArtifact,
@@ -162,6 +164,7 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
     return known?.artifact;
   }, [events, route.artifactId, route.revision, known]);
   const [revisions, setRevisions] = useState<ArtifactRevisionInfo[] | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
   // A session not being viewed holds only state events, not its artifacts.
   const loadHistory = useStore((s) => s.loadHistory);
   const partial = useStore((s) => !!s.sessions[route.sessionId]?.historyPartial);
@@ -189,6 +192,12 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
   const size = selected?.size ?? event?.size;
   const createdAt = selected?.createdAt ?? event?.createdAt;
   const by = selected ? selected.sessionName : liveName ?? known?.sessionName;
+  // The route's session only identifies the artifact's host. A later revision
+  // may have been published by a different session on that host.
+  const { hostId } = sessionRoute({ id: route.sessionId });
+  const publisherId = selected && (hostId ? `fed~${hostId}~${selected.sessionId}` : selected.sessionId);
+  const publisher = useStore((s) => publisherId ? s.sessions[publisherId] : undefined);
+  const canReviewHost = useStore((s) => !hostId || controllableHosts(s.hosts).some((host) => host.id === hostId));
 
   return (
     <ArtifactPageSurface
@@ -196,8 +205,8 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
       filename={filename}
       content={content}
       meta={[by, size !== undefined && formatBytes(size), createdAt !== undefined && new Date(createdAt).toLocaleString()].filter(Boolean).join(' · ')}
-      header={revisions && revisions.length > 0 && (
-        <select
+      header={<>
+        {revisions && revisions.length > 0 && <select
           className="artifact-page-revision"
           aria-label="Revision"
           title="Show another revision"
@@ -210,8 +219,19 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
               {`rev ${rev.revisionNumber}${i === 0 ? ' (latest)' : ''} · ${new Date(rev.createdAt).toLocaleString()}${rev.sessionName ? ` · ${rev.sessionName}` : ''}`}
             </option>
           ))}
-        </select>
-      )}
+        </select>}
+        {selected && <button type="button" className="artifact-page-back" aria-pressed={reviewOpen} disabled={content.state !== 'ready'} onClick={() => setReviewOpen((open) => !open)}>Review</button>}
+      </>}
+      frame={selected && publisherId && content.state === 'ready' ? <ArtifactReview
+        key={selected.revision}
+        html={content.html}
+        title={title}
+        revision={selected}
+        sessionId={publisherId}
+        sessionName={publisher?.name ?? selected.sessionName ?? selected.sessionId}
+        open={reviewOpen}
+        canSend={!!publisher && canReviewHost}
+      /> : undefined}
     />
   );
 }

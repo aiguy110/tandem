@@ -38,6 +38,10 @@ func TestInstallRefreshesFilesAndLinksOnlyFreePaths(t *testing.T) {
 	if target, err := os.Readlink(filepath.Join(skills, "tandem")); err != nil || target != dst {
 		t.Fatalf("link = %q, %v; want %q", target, err, dst)
 	}
+	proposal, err := os.ReadFile(filepath.Join(skills, "make-proposal", "SKILL.md"))
+	if err != nil || !strings.HasPrefix(string(proposal), "---\nname: make-proposal\n") {
+		t.Fatalf("make-proposal skill not discoverable through installed link: %v", err)
+	}
 	want, err := files.ReadFile("tandem/SKILL.md")
 	if err != nil {
 		t.Fatal(err)

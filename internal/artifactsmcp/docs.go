@@ -28,8 +28,10 @@ The only type today is free-form HTML.
 - In the chat: a card with the title and a live, scaled-down preview of the page
   (rendered at a 1280px-wide desktop viewport, shrunk to fit the card, and
   non-interactive). Clicking it opens the artifact.
-- Full page: the artifact fills the window with a Back button and a Download
-  button that saves it as an .html file.
+- Full page: Back returns to Tandem, Download saves an .html file, and Review
+  collects comments (including selected quotes) on the displayed revision.
+  Send feedback delivers them as one prompt to the session that published that
+  revision. Do not put a feedback form or sending code in the artifact.
 - Artifacts are part of the session transcript, so they survive reloads and
   reconnects and are visible from every device.
 

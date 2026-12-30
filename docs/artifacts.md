@@ -85,6 +85,26 @@ other.
   navigating the frame to Tandem. Documents with their own `<base href>` or
   protocol-relative (`//host/…`) URLs are left as authored.
 
+## Review and proposals
+
+Use **Review** in the full-page artifact header to comment on the displayed
+revision. Select document text and use **Quote selection**, or type a section
+or figure label. Quotes are optional. Add multiple comments and use **Send
+feedback** to deliver them as one prompt to the session that published that
+revision, even if another session published an earlier revision. If the agent
+is busy, the normal prompt queue applies. A closed or read-only session cannot
+receive feedback. Unsent comments stay in the open view until you leave it
+or switch revisions; they are not synced across devices.
+
+Review lives in Tandem's UI, not in the artifact. The sandboxed frame can only
+supply selected text on request; it cannot submit feedback or choose a session.
+Previews, downloads, and pinned dashboards do not get a review panel.
+
+The bundled [`make-proposal` skill](../internal/agentskills/make-proposal/SKILL.md)
+teaches agents to publish proposals as reviewable HTML artifacts, with diagrams,
+interactive examples where useful, and a static alternative to motion. Invoke it
+using your agent's skill syntax, or ask it to make a proposal.
+
 ## Gallery
 
 "Artifacts Gallery" in the command palette (`artifacts.gallery`) opens

@@ -791,6 +791,29 @@ body.dock-resizing .app { transition: none; }
 .artifact-page-meta { color: var(--text-faint); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-page-body { position: relative; flex: 1; min-height: 0; background: #fff; }
 .artifact-page-body iframe { display: block; width: 100%; height: 100%; border: 0; }
+.artifact-page-back:disabled { opacity: .5; cursor: default; }
+.artifact-page-back[aria-pressed="true"] { border-color: var(--agent); }
+.artifact-review-layout { display: flex; height: 100%; }
+.artifact-review-layout iframe { flex: 1; min-width: 0; min-height: 0; }
+.artifact-review { flex: 0 0 min(24rem, 42%); overflow: auto; padding: 12px; background: var(--surface); color: var(--text); border-left: 1px solid var(--border); font-size: var(--fs-sm); }
+.artifact-review-heading { display: flex; flex-direction: column; margin-bottom: 12px; overflow-wrap: anywhere; }
+.artifact-review-heading span, .artifact-review [role="status"] { color: var(--text-dim); }
+.artifact-review fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.artifact-review-comment { display: grid; gap: 8px; padding-bottom: 12px; }
+.artifact-review label { display: grid; gap: 3px; }
+.artifact-review textarea { box-sizing: border-box; width: 100%; resize: vertical; padding: 6px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--bg); color: var(--text); font: inherit; }
+.artifact-review-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.artifact-review-actions button { padding: 4px 8px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface-3); color: var(--text); font: inherit; cursor: pointer; }
+.artifact-review-actions button:disabled { opacity: .5; cursor: default; }
+.artifact-review-actions button:hover:not(:disabled) { border-color: var(--agent); }
+.artifact-review-error { color: var(--err); }
+.artifact-review [role="status"], .artifact-review-error { margin-top: 6px; }
+@media (max-width: 600px) {
+  .artifact-page-bar { flex-wrap: wrap; gap: 6px; }
+  .artifact-page-revision { max-width: 40%; }
+  .artifact-review-layout { flex-direction: column; }
+  .artifact-review { flex-basis: 45%; border-left: 0; border-top: 1px solid var(--border); }
+}
 .artifact-page-status { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); color: var(--text-dim); }
 .artifact-page-status.error { color: var(--err); }
 .agent-msg-body { margin-top: 7px; color: var(--text); overflow-wrap: anywhere; }
@@ -1209,10 +1232,11 @@ body.dock-resizing .app { transition: none; }
 .annotation-edit button:hover { color: var(--text); }
 
 /* Citation chip: a sent `quote` prompt block, rendered inside a user row. */
-.citation-chip { margin-top: 6px; padding: 6px 9px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--human) 14%, transparent); border: 1px solid var(--human); cursor: pointer; }
+.citation-chip { margin-top: 6px; padding: 6px 9px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--human) 14%, transparent); border: 1px solid var(--human); }
+.citation-chip-linked { cursor: pointer; }
 .citation-chip-quote { font-size: var(--fs-xs); font-style: italic; color: var(--text-dim); overflow-wrap: anywhere; }
 .citation-chip-comment { margin-top: 3px; font-size: var(--fs-sm); color: var(--text); overflow-wrap: anywhere; }
-.citation-chip:hover { border-color: var(--border-strong); }
+.citation-chip-linked:hover { border-color: var(--border-strong); }
 
 /* Exact source ranges remain visibly linked to their annotation or citation.
    They are spans rather than a selection so the relationship survives after

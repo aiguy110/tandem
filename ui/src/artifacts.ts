@@ -188,17 +188,17 @@ export function fetchArtifact(sessionId: string, artifactId: string, revision?: 
 export type ArtifactContent = { state: 'loading' } | { state: 'ready'; html: string } | { state: 'error'; message: string };
 
 export function useArtifactContent(sessionId: string | undefined, artifactId: string, revision?: string, enabled = true): ArtifactContent {
-  const [content, setContent] = useState<ArtifactContent>({ state: 'loading' });
+  const key = sessionId && `${sessionId}\u0000${artifactId}\u0000${revision ?? ''}`;
+  const [loaded, setLoaded] = useState<{ key: string; content: ArtifactContent }>();
   useEffect(() => {
-    if (!sessionId || !enabled) return;
+    if (!sessionId || !enabled || !key) return;
     let live = true;
-    setContent({ state: 'loading' });
     fetchArtifact(sessionId, artifactId, revision)
-      .then((html) => { if (live) setContent({ state: 'ready', html }); })
-      .catch((error: unknown) => { if (live) setContent({ state: 'error', message: error instanceof Error ? error.message : String(error) }); });
+      .then((html) => { if (live) setLoaded({ key, content: { state: 'ready', html } }); })
+      .catch((error: unknown) => { if (live) setLoaded({ key, content: { state: 'error', message: error instanceof Error ? error.message : String(error) } }); });
     return () => { live = false; };
-  }, [sessionId, artifactId, revision, enabled]);
-  return content;
+  }, [sessionId, artifactId, revision, enabled, key]);
+  return loaded && loaded.key === key ? loaded.content : { state: 'loading' };
 }
 
 export function downloadArtifact(html: string, filename: string): void {
