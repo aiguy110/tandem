@@ -40,6 +40,7 @@ pnpm-debug.log*
 # Repository automation and its dashboard are source.
 !.tandem/scripts/
 !.tandem/roadmap-dashboard.html
+!.tandem/session-overview.html
 /runtime/agents/
 /runtime/agents.lock.json
 
