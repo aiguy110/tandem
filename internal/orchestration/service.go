@@ -57,8 +57,12 @@ type Options struct {
 	Paddlers      Paddlers
 	Notifications *notifications.Center
 	// RunScript runs a repository script through automation, with its own
-	// approval checks (the run_script trigger action).
-	RunScript func(ctx context.Context, repo, script string, args []string) error
+	// approval checks (the run_script trigger action). chain is the run's
+	// causation chain.
+	RunScript func(ctx context.Context, repo, script string, args, chain []string) error
+	// ScriptEventsQueued is called after events are queued for subscribed
+	// script jobs.
+	ScriptEventsQueued func()
 	// InboxWake is called after paddler inbox items are admitted.
 	InboxWake func()
 	// OnChange is called after triggers, timers or intents change.
@@ -69,6 +73,8 @@ type Options struct {
 	// RunPaddler returns the paddler a running automation script acts for
 	// (its wake.agentProfile paddler:<slug>), "" for none or an unknown run.
 	RunPaddler func(runID string) string
+	// RunChain returns a running automation script's causation chain.
+	RunChain func(runID string) []string
 	// Artifacts validates dashboard ownership and current revisions.
 	Artifacts DashboardArtifacts
 	// DashboardChanged invalidates open dashboards after collection or pin changes.
@@ -106,6 +112,8 @@ type Service struct {
 	// sessionChains holds the chain of each session's current such turn.
 	chains        map[string][]string
 	sessionChains map[string]sessionChain
+	// messageChains holds the chains of messages scripts are sending.
+	messageChains map[string][]string
 	notifySeq     int
 	// endedTurns holds each session's latest turn_ended events, oldest first,
 	// for verdicts still to come. Only the service goroutine uses it.
@@ -113,7 +121,7 @@ type Service struct {
 }
 
 type sessionChain struct {
-	promptID string
+	promptID string // "" for the first turn of a session a script started
 	chain    []string
 	until    time.Time // zero while the turn runs
 }
@@ -132,7 +140,7 @@ func New(opts Options) *Service {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &Service{opts: opts, kick: make(chan struct{}, 1), done: make(chan struct{}), chains: map[string][]string{}, sessionChains: map[string]sessionChain{}, endedTurns: map[string][]Event{}}
+	return &Service{opts: opts, kick: make(chan struct{}, 1), done: make(chan struct{}), chains: map[string][]string{}, sessionChains: map[string]sessionChain{}, messageChains: map[string][]string{}, endedTurns: map[string][]Event{}}
 }
 
 // Start re-raises escalation cards and starts the service goroutine, which
@@ -312,10 +320,10 @@ func (s *Service) tick() time.Time {
 	return time.UnixMilli(max(next, ms+retryDelay.Milliseconds()))
 }
 
-// publish matches ev against active triggers and live intents and journals
-// it with its deliveries. direct paddlers receive the event itself as an
-// inbox item, continuing thread when set; fireTimer marks the timer that
-// produced it (its thread wins).
+// publish matches ev against active triggers, live intents and script
+// subscriptions, and journals it with its deliveries. direct paddlers receive
+// the event itself as an inbox item, continuing thread when set; fireTimer
+// marks the timer that produced it (its thread wins).
 func (s *Service) publish(ev Event, direct []string, fireTimer, thread string) (store.OrchJournalResult, error) {
 	var result store.OrchJournalResult
 	log := slog.With("event_kind", ev.Kind, "event_id", ev.ID, "chain", ev.Chain)
@@ -378,7 +386,11 @@ func (s *Service) publish(ev Event, direct []string, fireTimer, thread string) (
 		}
 		journal.Intents = append(journal.Intents, m)
 	}
-	if len(journal.Triggers) == 0 && len(journal.Intents) == 0 && len(direct) == 0 {
+	if journal.Jobs, err = s.subscribers(log, subj, chainJSON); err != nil {
+		log.Error("script subscription matching failed", "error", err)
+		return result, err
+	}
+	if len(journal.Triggers) == 0 && len(journal.Intents) == 0 && len(journal.Jobs) == 0 && len(direct) == 0 {
 		return result, nil
 	}
 	payload, err := json.Marshal(ev)
@@ -395,7 +407,10 @@ func (s *Service) publish(ev Event, direct []string, fireTimer, thread string) (
 		log.Debug("orchestration event already journaled")
 		return result, nil
 	}
-	log.Info("orchestration event journaled", "triggers", len(journal.Triggers), "intents_fired", result.FiredIntents, "inbox_items", result.Admitted)
+	log.Info("orchestration event journaled", "triggers", len(journal.Triggers), "intents_fired", result.FiredIntents, "script_jobs", len(journal.Jobs), "inbox_items", result.Admitted)
+	if len(journal.Jobs) > 0 && s.opts.ScriptEventsQueued != nil {
+		s.opts.ScriptEventsQueued()
+	}
 	if result.Admitted > 0 && s.opts.InboxWake != nil {
 		s.opts.InboxWake()
 	}
@@ -485,7 +500,7 @@ func (s *Service) fireTrigger(id string) {
 		a := spec.Action
 		ctx := s.context()
 		go func() {
-			if err := s.opts.RunScript(ctx, a.Repo, a.Script, a.Args); err != nil {
+			if err := s.opts.RunScript(ctx, a.Repo, a.Script, a.Args, chain); err != nil {
 				log.Warn("trigger script run failed", "repo", a.Repo, "script", a.Script, "error", err)
 				return
 			}
@@ -591,6 +606,9 @@ func (s *Service) turnChain(sessionID, promptID string) []string {
 	chain, ok := s.chains[promptID]
 	delete(s.chains, promptID)
 	if c, exists := s.sessionChains[sessionID]; exists {
+		if c.promptID == "" {
+			c.promptID, chain, ok = promptID, c.chain, true
+		}
 		if c.promptID == promptID {
 			c.until = s.now().Add(sessionChainGrace)
 			s.sessionChains[sessionID] = c

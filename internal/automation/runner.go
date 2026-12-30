@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/aiguy110/tandem/internal/orchestration"
 )
 
 type Report struct {
@@ -105,6 +107,9 @@ type Runner struct {
 	ToolHandler ToolHandler
 	// RunEnv holds variables added for one run (its inference credentials).
 	RunEnv []string
+	// Events are the bus events this run was started for, exported by
+	// tandem:runtime as events.
+	Events []orchestration.ScriptEvent
 	// Prepare, when set, runs before each script so a managed runtime can be
 	// provisioned on first use.
 	Prepare func(context.Context) error
@@ -164,7 +169,11 @@ func (r Runner) runFile(ctx context.Context, repoRoot, script string, scriptArgs
 	defer closeTools()
 	runtimePath := filepath.Join(tempDir, "runtime.mjs")
 	preloadPath := filepath.Join(tempDir, "preload.mjs")
-	if err := os.WriteFile(runtimePath, []byte(runtimeModule(marker, toolURL, toolToken)), 0o600); err != nil {
+	runtimeSource, err := runtimeModule(marker, toolURL, toolToken, r.Events)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := os.WriteFile(runtimePath, []byte(runtimeSource), 0o600); err != nil {
 		return Result{}, fmt.Errorf("write automation runtime: %w", err)
 	}
 	if err := os.WriteFile(preloadPath, []byte(preloadModule(runtimePath)), 0o600); err != nil {
@@ -179,6 +188,8 @@ func (r Runner) runFile(ctx context.Context, repoRoot, script string, scriptArgs
 	argv = append(argv, scriptArgs...)
 	cmd := exec.CommandContext(ctx, command, argv...)
 	cmd.Dir = repoRoot
+	// A process the script left behind may keep its output open.
+	cmd.WaitDelay = 5 * time.Second
 	if r.Env != nil {
 		cmd.Env = r.Env
 	}
@@ -197,12 +208,15 @@ func (r Runner) runFile(ctx context.Context, repoRoot, script string, scriptArgs
 	if err == nil {
 		return result, nil
 	}
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return result, nil // the script itself exited with 0
+	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		result.ExitCode = exitErr.ExitCode()
-		if ctx.Err() != nil {
-			return result, ctx.Err()
-		}
 		return result, nil
 	}
 	return result, fmt.Errorf("start automation script: %w", err)
@@ -227,13 +241,21 @@ func parseReports(stdout, marker string) (string, *Report) {
 	return strings.Join(kept, ""), last
 }
 
-func runtimeModule(marker, toolURL, toolToken string) string {
+func runtimeModule(marker, toolURL, toolToken string, events []orchestration.ScriptEvent) (string, error) {
+	if events == nil {
+		events = []orchestration.ScriptEvent{}
+	}
+	eventsJSON, err := json.Marshal(events)
+	if err != nil {
+		return "", fmt.Errorf("encode script events: %w", err)
+	}
 	markerJSON, _ := json.Marshal(marker)
 	urlJSON, _ := json.Marshal(toolURL)
 	tokenJSON, _ := json.Marshal(toolToken)
 	return fmt.Sprintf(`const marker = %s;
 const toolURL = %s;
 const toolToken = %s;
+export const events = %s;
 export function report(value) {
   if (value === null || typeof value !== "object" || typeof value.wakeAgent !== "boolean") {
     throw new TypeError("report() requires an object with a boolean wakeAgent field");
@@ -271,7 +293,7 @@ function toolNamespace(parts = []) {
   });
 }
 export const tools = toolNamespace();
-`, markerJSON, urlJSON, tokenJSON)
+`, markerJSON, urlJSON, tokenJSON, eventsJSON), nil
 }
 
 func startToolBridge(ctx context.Context, handler ToolHandler) (url, token string, close func(), err error) {

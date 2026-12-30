@@ -106,6 +106,9 @@ func (s *Service) scriptSend(ctx context.Context, runID, slug, to, body, threadI
 	env := Envelope{ID: newID("msg_"), ThreadID: threadID, Kind: KindSend, From: from, To: dest, Body: body, Hop: hop, SentAt: s.now().UTC().Format(time.RFC3339)}
 	log = log.With("envelope_id", env.ID, "thread_id", threadID, "to", dest.String())
 	s.noteSentHop(env, log)
+	if s.opts.ScriptSending != nil {
+		defer s.opts.ScriptSending(runID, env.ID)()
+	}
 	res := s.dispatch(ctx, env, "")
 	if !res.OK() {
 		return fail(res.Error, firstNonEmpty(res.Message, res.Error))

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/aiguy110/tandem/internal/orchestration"
 )
 
 // Manifest is the Tandem integration metadata in a script's leading @tandem
@@ -20,6 +22,9 @@ type Manifest struct {
 	Browser     *BrowserSpec     `yaml:"browser,omitempty" json:"browser,omitempty"`
 	Schedule    *ScheduleSpec    `yaml:"schedule,omitempty" json:"schedule,omitempty"`
 	Wake        *WakeSpec        `yaml:"wake,omitempty" json:"wake,omitempty"`
+	// Events subscribes the script to bus events, with the match rules of
+	// orchestration triggers.
+	Events []orchestration.Match `yaml:"events,omitempty" json:"events,omitempty"`
 }
 
 type ToolPermission struct {
@@ -180,6 +185,9 @@ func (m Manifest) Validate() error {
 		default:
 			return fmt.Errorf("@tandem wake.suppression must be %q or %q, got %q", WakeSuppressionUntilClosed, WakeSuppressionWhileActive, m.Wake.Suppression)
 		}
+	}
+	if _, _, err := registeredEvents(m); err != nil {
+		return err
 	}
 	return nil
 }

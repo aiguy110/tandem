@@ -550,7 +550,7 @@ publishing the same event twice is a no-op.
 |---|---|---|---|
 | `session_idle` | `<session>:<log seq>` | `sessionId`, `sessionName`, `repo`, `paddler` | session name |
 | `session_requires_action` | `<session>:<reqId>` | same, plus `title` | session name, request title |
-| `turn_ended` | `<session>:<promptId>` | same, plus `stopReason`, and `needsUser` (`true` or `false`) when published again with the [turn's verdict](turn-triage.md#turns-that-need-the-user) as `<session>:<promptId>:judged` | session name, stop reason |
+| `turn_ended` | `<session>:<promptId>` | same, plus `promptId`, `stopReason`, and `needsUser` (`true` or `false`) when published again with the [turn's verdict](turn-triage.md#turns-that-need-the-user) as `<session>:<promptId>:judged` | session name, stop reason |
 | `message_received` | envelope ID | `to`, `from`, `messageKind`, `threadId` | message body (see scope) |
 | `script_reported` | run ID, plus `/<thread>` for a named wake | `repo`, `script`, `outcome`, `wake`, `thread` (named wakes only) | script name, report context (first 4 KiB) |
 | `timer_fired` | timer ID | `paddler`, `timerId` | timer note |
@@ -561,6 +561,7 @@ publishing the same event twice is a no-op.
 | `automation_job_drifted` | `<jobId>:<frontmatter hash>` | same | detail |
 | `automation_job_suppressed` | `<jobId>:<runId>` | same | detail (skip count, since when) |
 | `automation_job_wake_failed` | `<jobId>:<runId>` | same | detail (who could not be woken, and why); once per distinct error until a wake gets through |
+| `automation_job_events_failed` | `<jobId>:<seq>:<ms>` | same | detail (how many events its script gave up on, and the last error) |
 | `source_update_diverged` | `update:<repo>:<release>:<ns>` | `repo` (the source checkout), `release` | why it cannot fast-forward |
 | `attention_raised` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` | none |
 | `attention_resolved` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking`, `resolution` | none |
@@ -577,13 +578,14 @@ message, or source payload. Session items carry session scope, while proposals a
 a paddler can carry paddler scope. Federated attention does not replay remote events
 into the parent's local history.
 
-An event is journaled in `orchestration_events` only when some trigger or intent matches
-it, and its deliveries are written in the same transaction. An event nothing matches is
-not stored.
+An event is journaled in `orchestration_events` only when some trigger, intent or script
+subscription matches it, and its deliveries are written in the same transaction. An event
+nothing matches is not stored.
 
 ### Matching
 
-Triggers and intents share one matcher, and no model call is involved:
+Triggers, intents and [script subscriptions](#script-subscriptions) share one matcher, and
+no model call is involved:
 
 ```yaml
 kind: turn_ended                 # one kind, required
@@ -598,7 +600,10 @@ Message bodies count as keyword text only when the owner is the recipient or the
 **Causation guard.** When a trigger or intent starts a turn, the events that turn
 produces carry the chain of triggers and intents that led to it. A trigger never matches
 an event whose chain contains itself, and an event with a chain longer than 3 is dropped.
-Budgets are the backstop when the chain is lost, for example after a restart.
+Budgets are the backstop when the chain is lost, for example after a restart. A subscribed
+script job is a link in the chain like a trigger: its runs pass the chain on to their
+report, the collection documents they write, the messages they send, and the first turn of
+a session they start.
 
 ### Triggers
 
@@ -629,6 +634,36 @@ is a paddler slug or `user`.
   fires are durable.
 - **Budget.** 6 fires an hour by default. A fire past the budget is not sent: the trigger
   becomes `escalated`, and the user gets a card with *Review triggers* and *Resume*.
+
+### Script subscriptions
+
+A `run_script` trigger passes fixed arguments, waits out a debounce window and has an
+hourly budget, which suits occasional reactions. A script that handles every event of a
+kind subscribes instead: its frontmatter lists matches under `events`, and each run
+receives the events themselves. How to write one:
+[`scripting-framework.md`](scripting-framework.md#events).
+
+- **Approval.** The user approves the matches when the script is registered, and again
+  when they, or the paddler the script acts for, change.
+- **Owner.** A script whose `wake.agentProfile` is `paddler:<slug>` subscribes as that
+  paddler: `own` means events about it, and it receives only the message bodies that
+  paddler may read. Any other script subscribes as the user.
+- **Queue.** Publishing an event writes it to `automation_event_queue` for each subscribed
+  job, in the transaction that journals it. The scheduler starts a run about 2 seconds
+  after the first event, with up to 50 events. A job has one run at a time, so events that
+  arrive meanwhile go to the next one. Events with different causation chains go to
+  separate runs. The queue survives restarts.
+- **Retries.** A run that fails, cannot start, or takes longer than 10 minutes gets its
+  events again after 30 seconds, 2 minutes, 10 minutes and 1 hour. The fifth and last
+  attempt gives the script one event at a time, so one bad event does not take the others
+  with it. Earlier failures wake no one; the last one wakes the script's agent.
+- **Giving up.** Events that failed five times stay in the queue as failed, and the job
+  raises `automation_job_events_failed`. *Run now* and registering the script again
+  deliver them again. They are deleted after 30 days.
+- **At least once.** An event is removed when its run succeeds, so a script can see one
+  twice: after a failed run, or one cut off by a restart.
+- **Pausing** a job drops its waiting events, and events published while it is paused do
+  not reach it.
 
 ### Notification cards
 

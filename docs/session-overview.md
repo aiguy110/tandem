@@ -26,6 +26,9 @@ hiding something. No agent session starts. The collection write already publishe
 
 ## Script subscriptions
 
+Built, except turn access and models:
+[`orchestration.md`](orchestration.md#script-subscriptions).
+
 A trigger's `run_script` action passes fixed arguments, waits 30 seconds by default, and
 fires at most 60 times an hour. That suits occasional reactions, not a script that handles
 every turn. A subscribed script instead:

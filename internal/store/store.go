@@ -254,7 +254,8 @@ CREATE TABLE IF NOT EXISTS automation_jobs (
         updatedAt           INTEGER NOT NULL,
         pausedBy            TEXT NOT NULL DEFAULT '',
         pausedAt            INTEGER NOT NULL DEFAULT 0,
-        pausedReason        TEXT NOT NULL DEFAULT ''
+        pausedReason        TEXT NOT NULL DEFAULT '',
+        events              TEXT NOT NULL DEFAULT ''
       );
 CREATE TABLE IF NOT EXISTS automation_runs (
         id                TEXT PRIMARY KEY,
@@ -736,6 +737,7 @@ DROP TRIGGER IF EXISTS history_entries_au;`, "history_entries unconditional FTS 
 		{"ALTER TABLE automation_jobs ADD COLUMN pausedBy TEXT NOT NULL DEFAULT ''", "automation_jobs.pausedBy"},
 		{"ALTER TABLE automation_jobs ADD COLUMN pausedAt INTEGER NOT NULL DEFAULT 0", "automation_jobs.pausedAt"},
 		{"ALTER TABLE automation_jobs ADD COLUMN pausedReason TEXT NOT NULL DEFAULT ''", "automation_jobs.pausedReason"},
+		{"ALTER TABLE automation_jobs ADD COLUMN events TEXT NOT NULL DEFAULT ''", "automation_jobs.events"},
 		{"ALTER TABLE automation_runs ADD COLUMN repeatCount INTEGER NOT NULL DEFAULT 1", "automation_runs.repeatCount"},
 		// The identities-to-paddlers migration (paddler.go) missed scheduled
 		// jobs' wake targets, which then failed as unknown agent profiles.

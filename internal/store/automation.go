@@ -35,8 +35,11 @@ type AutomationJob struct {
 	WakePrompt          string `json:"wakePrompt"`
 	WakeSuppression     string `json:"wakeSuppression"`
 	Concurrency         string `json:"concurrency"`
-	ManifestHash        string `json:"manifestHash"`
-	Enabled             bool   `json:"enabled"`
+	// Events is the JSON array of event matches the script subscribes to, nil
+	// for none. Cron is "" for a job that runs only on events.
+	Events       json.RawMessage `json:"events,omitempty"`
+	ManifestHash string          `json:"manifestHash"`
+	Enabled      bool            `json:"enabled"`
 	// PausedBy is who disabled the job: "user", "scheduler" (it kept failing
 	// to load its script), or "" while enabled. PausedAt (unix ms) and
 	// PausedReason describe that pause.
@@ -182,15 +185,15 @@ func (s *Store) UpsertAutomationJob(job AutomationJob) error {
 		job.WakeSuppression = "until_closed"
 	}
 	_, err := s.db.Exec(`INSERT INTO automation_jobs
-(id, repositoryId, scriptPath, name, cron, timezone, browserSnapshotId, defaultAgentProfile, wakePrompt, wakeSuppression, concurrency, manifestHash, enabled, pausedBy, pausedAt, pausedReason, createdAt, updatedAt)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+(id, repositoryId, scriptPath, name, cron, timezone, browserSnapshotId, defaultAgentProfile, wakePrompt, wakeSuppression, concurrency, events, manifestHash, enabled, pausedBy, pausedAt, pausedReason, createdAt, updatedAt)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET repositoryId=excluded.repositoryId, scriptPath=excluded.scriptPath,
 name=excluded.name, cron=excluded.cron, timezone=excluded.timezone, browserSnapshotId=excluded.browserSnapshotId,
 defaultAgentProfile=excluded.defaultAgentProfile, wakePrompt=excluded.wakePrompt, wakeSuppression=excluded.wakeSuppression, concurrency=excluded.concurrency,
-manifestHash=excluded.manifestHash, enabled=excluded.enabled, pausedBy=excluded.pausedBy, pausedAt=excluded.pausedAt,
+events=excluded.events, manifestHash=excluded.manifestHash, enabled=excluded.enabled, pausedBy=excluded.pausedBy, pausedAt=excluded.pausedAt,
 pausedReason=excluded.pausedReason, updatedAt=excluded.updatedAt`,
 		job.ID, job.RepositoryID, job.ScriptPath, job.Name, job.Cron, job.Timezone, job.BrowserSnapshotID,
-		job.DefaultAgentProfile, job.WakePrompt, job.WakeSuppression, job.Concurrency, job.ManifestHash, boolToInt(job.Enabled),
+		job.DefaultAgentProfile, job.WakePrompt, job.WakeSuppression, job.Concurrency, string(job.Events), job.ManifestHash, boolToInt(job.Enabled),
 		job.PausedBy, job.PausedAt, job.PausedReason, job.CreatedAt, job.UpdatedAt)
 	return err
 }
@@ -200,14 +203,14 @@ func (s *Store) AutomationJob(id string) (*AutomationJob, error) {
 }
 
 func (s *Store) AutomationJobs(repositoryID string) ([]AutomationJob, error) {
-	query := automationJobSelect
-	var args []any
-	if repositoryID != "" {
-		query += " WHERE repositoryId=?"
-		args = append(args, repositoryID)
+	if repositoryID == "" {
+		return s.automationJobs("")
 	}
-	query += " ORDER BY createdAt, id"
-	rows, err := s.db.Query(query, args...)
+	return s.automationJobs(" WHERE repositoryId=?", repositoryID)
+}
+
+func (s *Store) automationJobs(where string, args ...any) ([]AutomationJob, error) {
+	rows, err := s.db.Query(automationJobSelect+where+" ORDER BY createdAt, id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +227,8 @@ func (s *Store) AutomationJobs(repositoryID string) ([]AutomationJob, error) {
 }
 
 // SetAutomationJobEnabled resumes a job or pauses it, recording who paused it
-// and why. Resuming clears the pause record.
+// and why. Resuming clears the pause record. Pausing drops the events still
+// queued for the job, except those already given up on.
 func (s *Store) SetAutomationJobEnabled(id string, enabled bool, pausedBy, reason string) error {
 	now := s.now().UnixMilli()
 	pausedAt := now
@@ -233,6 +237,10 @@ func (s *Store) SetAutomationJobEnabled(id string, enabled bool, pausedBy, reaso
 	}
 	_, err := s.db.Exec("UPDATE automation_jobs SET enabled=?, pausedBy=?, pausedAt=?, pausedReason=?, updatedAt=? WHERE id=?",
 		boolToInt(enabled), pausedBy, pausedAt, reason, now, id)
+	if err != nil || enabled {
+		return err
+	}
+	_, err = s.db.Exec("DELETE FROM automation_event_queue WHERE jobId=? AND failed=0", id)
 	return err
 }
 
@@ -242,13 +250,14 @@ func (s *Store) DeleteAutomationJob(id string) error {
 }
 
 const automationJobSelect = `SELECT id, repositoryId, scriptPath, name, cron, timezone, browserSnapshotId,
-defaultAgentProfile, wakePrompt, wakeSuppression, concurrency, manifestHash, enabled, pausedBy, pausedAt, pausedReason, createdAt, updatedAt FROM automation_jobs`
+defaultAgentProfile, wakePrompt, wakeSuppression, concurrency, events, manifestHash, enabled, pausedBy, pausedAt, pausedReason, createdAt, updatedAt FROM automation_jobs`
 
 func scanAutomationJob(row scanner) (*AutomationJob, error) {
 	var job AutomationJob
 	var enabled int
+	var events string
 	if err := row.Scan(&job.ID, &job.RepositoryID, &job.ScriptPath, &job.Name, &job.Cron, &job.Timezone,
-		&job.BrowserSnapshotID, &job.DefaultAgentProfile, &job.WakePrompt, &job.WakeSuppression, &job.Concurrency, &job.ManifestHash,
+		&job.BrowserSnapshotID, &job.DefaultAgentProfile, &job.WakePrompt, &job.WakeSuppression, &job.Concurrency, &events, &job.ManifestHash,
 		&enabled, &job.PausedBy, &job.PausedAt, &job.PausedReason, &job.CreatedAt, &job.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -256,6 +265,12 @@ func scanAutomationJob(row scanner) (*AutomationJob, error) {
 		return nil, err
 	}
 	job.Enabled = enabled != 0
+	if events != "" {
+		if !json.Valid([]byte(events)) {
+			return nil, fmt.Errorf("automation job %q has malformed events JSON", job.ID)
+		}
+		job.Events = json.RawMessage(events)
+	}
 	return &job, nil
 }
 

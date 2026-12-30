@@ -66,6 +66,9 @@ func (s *Service) collectionOwner(callerID string) (owner string, chain []string
 			return "", nil, fmt.Errorf("the script's paddler %q is not registered or is archived", slug)
 		}
 		owner = row.Slug
+		if s.opts.RunChain != nil {
+			chain = s.opts.RunChain(callerID)
+		}
 	} else {
 		return "", nil, errors.New("collections are available to a paddler's live sessions and to running scripts whose wake.agentProfile is paddler:<slug>")
 	}

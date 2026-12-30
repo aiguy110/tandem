@@ -231,6 +231,7 @@ type AutomationStore interface {
 	SyncJob(string) (store.AutomationJob, error)
 	JobHealth(store.AutomationJob) automation.JobHealth
 	WakeHold(store.AutomationJob) *automation.WakeHold
+	EventCounts(jobID string) (pending, failed int, err error)
 	AutomationWakeup(string) (*store.AutomationWakeup, error)
 	RunJobNow(string) error
 }
@@ -1618,9 +1619,13 @@ func withCorr(base map[string]any, raw json.RawMessage) map[string]any {
 // automationJobView is a registered job plus when the scheduler next runs it.
 type automationJobView struct {
 	store.AutomationJob
-	// NextAt (unix ms) is the next cron occurrence; 0 while paused or when the
-	// expression no longer parses.
+	// NextAt (unix ms) is the next cron occurrence; 0 while paused, without a
+	// schedule, or when the expression no longer parses.
 	NextAt int64 `json:"nextAt,omitempty"`
+	// PendingEvents and FailedEvents count the subscribed events waiting for
+	// a run and those the scheduler gave up on.
+	PendingEvents int `json:"pendingEvents,omitempty"`
+	FailedEvents  int `json:"failedEvents,omitempty"`
 	// Health says whether the job can run as registered.
 	Health automation.JobHealth `json:"health"`
 	// WakeHold is the open wake session holding back scheduled runs.
@@ -1683,11 +1688,19 @@ func (c *connection) sendAutomation(repositoryID string, corrID json.RawMessage)
 		view := automationJobView{AutomationJob: job, Health: c.server.opts.Automation.JobHealth(job)}
 		if job.Enabled {
 			view.WakeHold = c.server.opts.Automation.WakeHold(job)
+		}
+		if job.Enabled && job.Cron != "" {
 			next, err := cron.Next(job.Cron, job.Timezone, now)
 			if err != nil {
 				slog.Warn("automation job schedule does not parse", "job_id", job.ID, "cron", job.Cron, "timezone", job.Timezone, "error", err)
 			} else {
 				view.NextAt = next.UnixMilli()
+			}
+		}
+		if len(job.Events) > 0 {
+			var err error
+			if view.PendingEvents, view.FailedEvents, err = c.server.opts.Automation.EventCounts(job.ID); err != nil {
+				slog.Warn("automation event counts unavailable", "job_id", job.ID, "error", err)
 			}
 		}
 		views = append(views, view)

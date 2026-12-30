@@ -116,6 +116,8 @@ The fields are:
 - `tools`: MCP tool names plus script-authored reasons shown during approval.
 - `browser.snapshot`: a named immutable browser-state snapshot to clone per run.
 - `schedule`: an optional cron expression, timezone, and concurrency policy.
+- `events`: the bus events that run the script, as a list of at most 10 matches (see
+  [Events](#events)).
 - `wake.agentProfile`: the default profile for intentional wakeups and failure
   recovery.
 - `wake.prompt`: the base prompt supplied to a woken agent.
@@ -285,7 +287,8 @@ if ephemeral wakeups prove useful.
 
 `preapprove` parses and validates a saved script, creates or returns one user
 approval request for missing repository MCP grants, and optionally registers
-the declared schedule after approval. The calling agent can request approval
+the declared schedule and events after approval. New or changed events need
+approval even when every tool is granted. The calling agent can request approval
 but cannot grant it. The result distinguishes `approved`, `pending`, and
 `rejected` and includes an approval ID when applicable.
 
@@ -297,12 +300,12 @@ not run retroactively when approved.
 ## Scheduling
 
 Schedules are explicit durable database records. `registerSchedule: true`
-imports the frontmatter schedule after validation and approval. Merely creating,
+imports the frontmatter schedule and events after validation and approval. Merely creating,
 editing, or committing a script never starts a job.
 
 At each tick Tandem rereads the current script and frontmatter. Code changes
 take effect on the next run. Newly requested MCP tools require approval.
-Schedule, browser snapshot, or wake-configuration changes are shown as pending
+Schedule, event, browser snapshot, or wake-configuration changes are shown as pending
 and require an explicit synchronization operation before the durable job
 changes; the last registered job specification remains authoritative until
 then.
@@ -322,6 +325,43 @@ happened, so a forgotten session cannot stop a job for good. *Run now* (WS
 `run_automation_job`) starts a manual run that ignores pause, schedule, and
 suppression. The scheduler does not replay missed
 occurrences after daemon downtime; it computes the next future cron occurrence.
+
+## Events
+
+A script can run on bus events, with or without a schedule:
+
+```ts
+/**
+ * @tandem
+ * name: turn-log
+ * events:
+ *   - kind: turn_ended
+ *     scope: any
+ *   - kind: collection_changed
+ *     fields: { collection: queue, op: created }
+ * wake:
+ *   agentProfile: paddler:heimdall
+ */
+import { events } from "tandem:runtime";
+
+for (const event of events) {
+  console.log(event.kind, event.fields.sessionId, event.attempt);
+}
+```
+
+Kinds, fields and match rules are those of triggers
+([`orchestration.md`](orchestration.md#events)). Each element of `events` is
+`{kind, id, at, fields, scope, text, attempt}`; `events` is empty in a run
+started any other way. Batching, retries, the causation guard and pausing:
+[`orchestration.md`](orchestration.md#script-subscriptions).
+
+- Exit 0 means every event of the run was handled. Any other exit gets all of
+  them delivered again, so handling an event twice must be harmless. `id` is the
+  same each time.
+- Runs that handle events do not wait for an open wake session
+  (`wake.suppression` applies to scheduled runs), and end after 10 minutes.
+- For a script with both, `concurrency` decides what a tick does while an event
+  run is active, and events wait for a scheduled run to finish.
 
 ## Immutable browser snapshots
 
@@ -343,7 +383,9 @@ Add these SQLite tables or equivalent store records:
 
 - `repository_tool_grants`: repository, MCP tool capability, approval actor and
   timestamps, source approval request, and revocation state.
-- `automation_jobs`: repository, script path, registered schedule, timezone,
+- `automation_event_queue`: events a subscribed job has yet to handle or was
+  given up on, with the causation chain and failed attempts of each.
+- `automation_jobs`: repository, script path, registered schedule, events, timezone,
   concurrency, browser snapshot, wake specification and suppression policy,
   enabled state, and parsed source metadata used to detect pending
   synchronization.

@@ -22,6 +22,7 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/cron"
 	"github.com/aiguy110/tandem/internal/lineage"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/registry"
 	storepkg "github.com/aiguy110/tandem/internal/store"
 )
@@ -54,13 +55,52 @@ type Service struct {
 	// alert kinds no longer apply to a job.
 	Alerted       func(JobAlert)
 	AlertsCleared func(jobID string, kinds []string)
+	// WokeSession is told of a session a run with a causation chain started.
+	WokeSession func(sessionID string, chain []string)
 
-	// activeRuns maps a run ID to the paddler its manifest wakes, if any.
+	// activeRuns maps a run ID to its activeRun.
 	activeRuns sync.Map
 	// failedWakes maps a job ID to the wake error last alerted; see noteWake.
 	failedWakes sync.Map
 	// scheduler is set by Scheduler.Start; RunJobNow goes through it.
 	scheduler *Scheduler
+}
+
+type activeRun struct {
+	paddler string // the local paddler its manifest wakes, if any
+	chain   []string
+}
+
+// Triggers of a job's run.
+const (
+	triggerScheduled = "scheduled" // a cron tick
+	triggerManual    = "manual"    // RunNow
+	triggerEvent     = "event"     // events the script subscribes to
+)
+
+// invocation says how and why one script run starts.
+type invocation struct {
+	args        []string
+	trigger     string
+	jobID       *string
+	scheduledAt *int64
+	events      []orchestration.ScriptEvent
+	// chain lists the triggers, intents and jobs that led to the run (the
+	// causation guard), including the one that starts it.
+	chain []string
+	// retrying means a failure will be retried, so it wakes no one yet.
+	retrying bool
+	// timeout ends the script after this long; 0 is no limit.
+	timeout time.Duration
+}
+
+// RunChain returns a running script's causation chain.
+func (s *Service) RunChain(runID string) []string {
+	value, ok := s.activeRuns.Load(runID)
+	if !ok {
+		return nil
+	}
+	return value.(activeRun).chain
 }
 
 // RunPaddler returns the paddler a running script acts for: the slug of its
@@ -76,7 +116,7 @@ func (s *Service) ActiveRun(runID string) (paddler string, active bool) {
 	if !ok {
 		return "", false
 	}
-	return value.(string), true
+	return value.(activeRun).paddler, true
 }
 
 // ScriptReport describes a finished run for the orchestration bus.
@@ -93,6 +133,8 @@ type ScriptReport struct {
 	Handoff string
 	// Thread is the named wake this is (Report.Wakes), "" for a plain one.
 	Thread string
+	// Chain is the run's causation chain.
+	Chain []string
 }
 
 type RunRequest struct {
@@ -162,11 +204,11 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (InvocationResult, er
 	if err != nil {
 		return InvocationResult{}, err
 	}
-	approvalID, err := s.ensureGrants(ctx, sess, repo, script.Path, script.Manifest.Tools)
+	approvalID, err := s.ensureGrants(ctx, sess, repo, script, nil)
 	if err != nil {
 		return InvocationResult{Status: "rejected", ApprovalID: approvalID}, err
 	}
-	return s.execute(ctx, repo, script.Path, script.Source, script.Manifest, req.Args, "direct", nil, nil)
+	return s.execute(ctx, repo, script.Path, script.Source, script.Manifest, invocation{args: req.Args, trigger: "direct"})
 }
 
 // ServeHTTP implements the authenticated contract consumed by tandem's
@@ -242,10 +284,10 @@ func (s *Service) Evaluate(ctx context.Context, req EvaluateRequest) (Invocation
 	if err := manifest.Validate(); err != nil {
 		return InvocationResult{}, err
 	}
-	if _, err := s.ensureGrants(ctx, sess, repo, "<evaluate>", req.Tools); err != nil {
+	if _, err := s.ensureGrants(ctx, sess, repo, Script{Path: "<evaluate>", Manifest: manifest}, nil); err != nil {
 		return InvocationResult{Status: "rejected"}, err
 	}
-	return s.execute(ctx, repo, "<evaluate>", []byte(req.Source), manifest, req.Args, "evaluate", nil, nil)
+	return s.execute(ctx, repo, "<evaluate>", []byte(req.Source), manifest, invocation{args: req.Args, trigger: "evaluate"})
 }
 
 func (s *Service) Preapprove(ctx context.Context, req PreapproveRequest) (InvocationResult, error) {
@@ -257,7 +299,13 @@ func (s *Service) Preapprove(ctx context.Context, req PreapproveRequest) (Invoca
 	if err != nil {
 		return InvocationResult{}, err
 	}
-	approvalID, err := s.ensureGrants(ctx, sess, repo, script.Path, script.Manifest.Tools)
+	var subscribe []orchestration.Match
+	if req.RegisterSchedule {
+		if subscribe, err = s.unapprovedEvents(repo, script); err != nil {
+			return InvocationResult{}, err
+		}
+	}
+	approvalID, err := s.ensureGrants(ctx, sess, repo, script, subscribe)
 	if err != nil {
 		return InvocationResult{Status: "rejected", ApprovalID: approvalID}, err
 	}
@@ -272,8 +320,9 @@ func (s *Service) Preapprove(ctx context.Context, req PreapproveRequest) (Invoca
 	return result, nil
 }
 
-// Unregister removes the schedule registered for a script in the calling
-// session's repository. The script file may already be gone.
+// Unregister removes the schedule and event subscriptions registered for a
+// script in the calling session's repository. The script file may already be
+// gone.
 func (s *Service) Unregister(ctx context.Context, req UnregisterRequest) (InvocationResult, error) {
 	repo, _, err := s.repositoryAndSession(ctx, req.SessionID, req.WorkspaceCWD)
 	if err != nil {
@@ -284,19 +333,17 @@ func (s *Service) Unregister(ctx context.Context, req UnregisterRequest) (Invoca
 		return InvocationResult{}, err
 	}
 	relative = filepath.ToSlash(relative)
-	jobs, err := s.Store.AutomationJobs(repo.ID)
+	job, err := s.jobForScript(repo.ID, relative)
 	if err != nil {
 		return InvocationResult{}, err
 	}
-	for _, job := range jobs {
-		if job.ScriptPath == relative {
-			if err := s.UnregisterJob(job.ID); err != nil {
-				return InvocationResult{}, err
-			}
-			return InvocationResult{Status: "unregistered", JobID: job.ID}, nil
-		}
+	if job == nil {
+		return InvocationResult{}, fmt.Errorf("%s has no registered schedule or event subscription in this repository", relative)
 	}
-	return InvocationResult{}, fmt.Errorf("%s has no registered schedule in this repository", relative)
+	if err := s.UnregisterJob(job.ID); err != nil {
+		return InvocationResult{}, err
+	}
+	return InvocationResult{Status: "unregistered", JobID: job.ID}, nil
 }
 
 func (s *Service) repositoryAndSession(ctx context.Context, sessionID, cwd string) (repository, interface {
@@ -356,11 +403,13 @@ func gitOutput(ctx context.Context, cwd string, args ...string) (string, error) 
 	return strings.TrimSpace(string(out)), nil
 }
 
+// ensureGrants asks the user, in one approval, for the tools the script
+// requests without a grant and for the events in subscribe.
 func (s *Service) ensureGrants(ctx context.Context, sess interface {
 	RequestPermission(context.Context, string, string, []agentadapter.ApprovalOption) (string, error)
-}, repo repository, scriptPath string, requested []ToolPermission) (string, error) {
+}, repo repository, script Script, subscribe []orchestration.Match) (string, error) {
 	missing := make([]ToolPermission, 0)
-	for _, tool := range requested {
+	for _, tool := range script.Manifest.Tools {
 		granted, err := s.Store.RepositoryHasToolGrant(repo.ID, tool.Name)
 		if err != nil {
 			return "", err
@@ -369,21 +418,34 @@ func (s *Service) ensureGrants(ctx context.Context, sess interface {
 			missing = append(missing, tool)
 		}
 	}
-	if len(missing) == 0 {
+	if len(missing) == 0 && len(subscribe) == 0 {
 		return "", nil
 	}
 	sort.Slice(missing, func(i, j int) bool { return missing[i].Name < missing[j].Name })
 	approvalID := "automation-grant-" + randomID()
 	var details strings.Builder
 	name := repo.Name()
-	fmt.Fprintf(&details, "Allow %s to use Tandem MCP tools for repository %s?", scriptPath, name)
+	if len(subscribe) > 0 {
+		owner := orchestration.SubscriptionOwner(script.Manifest.wakeProfile())
+		fmt.Fprintf(&details, "Run %s in repository %s whenever one of these events happens, and give it the event?", script.Path, name)
+		for _, match := range subscribe {
+			fmt.Fprintf(&details, "\n• %s", match.Describe(owner))
+		}
+		if len(missing) > 0 {
+			details.WriteString("\nIt also needs these Tandem MCP tools:")
+		}
+	} else {
+		fmt.Fprintf(&details, "Allow %s to use Tandem MCP tools for repository %s?", script.Path, name)
+	}
 	for _, tool := range missing {
 		fmt.Fprintf(&details, "\n• %s — %s", tool.Name, tool.Reason)
 	}
-	// Grants are keyed by the Git common directory, so they cover every
-	// worktree of the repository, not only the one the request came from.
-	fmt.Fprintf(&details, "\nThe grant covers every script in %s, in all of its checkouts and worktrees, including scheduled runs.", name)
-	details.WriteString("\nScripts are trusted programs with the Tandem process's normal host access; this grant controls only brokered MCP calls.")
+	if len(missing) > 0 {
+		// Grants are keyed by the Git common directory, so they cover every
+		// worktree of the repository, not only the one the request came from.
+		fmt.Fprintf(&details, "\nThe tool grant covers every script in %s, in all of its checkouts and worktrees, including scheduled runs.", name)
+	}
+	details.WriteString("\nScripts are trusted programs with the Tandem process's normal host access; a tool grant controls only brokered MCP calls.")
 	choice, err := sess.RequestPermission(ctx, approvalID, details.String(), []agentadapter.ApprovalOption{
 		{OptionID: "allow", Name: "Allow all"}, {OptionID: "deny", Name: "Deny"},
 	})
@@ -391,7 +453,7 @@ func (s *Service) ensureGrants(ctx context.Context, sess interface {
 		return approvalID, err
 	}
 	if choice != "allow" {
-		return approvalID, errors.New("repository MCP tool grant denied")
+		return approvalID, errors.New("the user denied the script's tools or event subscription")
 	}
 	for _, tool := range missing {
 		if err := s.Store.GrantRepositoryTool(storepkg.RepositoryToolGrant{RepositoryID: repo.ID, ToolName: tool.Name, ApprovalID: approvalID, GrantedBy: "user"}); err != nil {
@@ -401,12 +463,12 @@ func (s *Service) ensureGrants(ctx context.Context, sess interface {
 	return approvalID, nil
 }
 
-func (s *Service) execute(ctx context.Context, repo repository, scriptPath string, source []byte, manifest Manifest, args []string, trigger string, jobID *string, scheduledAt *int64) (InvocationResult, error) {
+func (s *Service) execute(ctx context.Context, repo repository, scriptPath string, source []byte, manifest Manifest, inv invocation) (InvocationResult, error) {
 	now := s.now()
 	runID := "run-" + randomID()
 	sourceSum := sha256.Sum256(source)
-	run := storepkg.AutomationRun{ID: runID, JobID: jobID, RepositoryID: repo.ID, ScriptPath: scriptPath,
-		Trigger: trigger, SourceHash: hex.EncodeToString(sourceSum[:]), ScheduledAt: scheduledAt, StartedAt: now.UnixMilli(), Outcome: "running"}
+	run := storepkg.AutomationRun{ID: runID, JobID: inv.jobID, RepositoryID: repo.ID, ScriptPath: scriptPath,
+		Trigger: inv.trigger, SourceHash: hex.EncodeToString(sourceSum[:]), ScheduledAt: inv.scheduledAt, StartedAt: now.UnixMilli(), Outcome: "running"}
 	if manifest.Browser != nil {
 		run.BrowserSnapshotID = manifest.Browser.Snapshot
 		run.BrowserCloneID = runID
@@ -422,7 +484,7 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 			paddler = slug
 		}
 	}
-	s.activeRuns.Store(runID, paddler)
+	s.activeRuns.Store(runID, activeRun{paddler: paddler, chain: inv.chain})
 	defer s.activeRuns.Delete(runID)
 
 	names := make([]string, len(manifest.Tools))
@@ -444,16 +506,26 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	}
 	runner := s.Runner
 	runner.ToolHandler = s.auditToolHandler(runID, names, tools)
+	runner.Events = inv.events
 	if s.RunEnv != nil {
 		runner.RunEnv = s.RunEnv(runID)
 	}
 	var process Result
+	runCtx := ctx
+	if inv.timeout > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, inv.timeout)
+		defer cancel()
+	}
 	if scriptPath == "<evaluate>" {
-		process, err = runner.Evaluate(ctx, repo.Root, source, args)
+		process, err = runner.Evaluate(runCtx, repo.Root, source, inv.args)
 	} else {
-		process, err = runner.Run(ctx, repo.Root, scriptPath, args)
+		process, err = runner.Run(runCtx, repo.Root, scriptPath, inv.args)
 	}
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("the script was stopped after running for %s", inv.timeout)
+		}
 		return s.failRun(ctx, repo, run, "runner_failed", err)
 	}
 	completed := s.now().UnixMilli()
@@ -470,8 +542,10 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	if process.ExitCode != 0 {
 		run.Outcome = "failed"
 		reason = reasonScriptFailed
-		if manifest.Wake != nil {
-			profile = manifest.Wake.AgentProfile
+		if inv.retrying {
+			reason = reasonScriptFailedRetrying
+		} else {
+			profile = manifest.wakeProfile()
 		}
 		if profile != "" && s.repeatsWokenFailure(run) {
 			slog.Info("automation run failed as before; not waking again", "run_id", run.ID, "script", run.ScriptPath,
@@ -562,6 +636,9 @@ const (
 	// reasonScriptFailedRepeat: the run failed exactly as an earlier run
 	// that already woke an agent, so it woke no one.
 	reasonScriptFailedRepeat = "script_failed_repeat"
+	// reasonScriptFailedRetrying: the run's events will be delivered again,
+	// so it woke no one yet.
+	reasonScriptFailedRetrying = "script_failed_retrying"
 )
 
 // failureRewake is how long an unchanged failure of a scheduled job stays
@@ -635,7 +712,7 @@ func (s *Service) report(ctx context.Context, repo repository, run storepkg.Auto
 	if s.Reported == nil {
 		return
 	}
-	r := ScriptReport{RunID: run.ID, Repo: repo.mainRoot(), Script: run.ScriptPath, Outcome: run.Outcome, Wake: wake, Handoff: task}
+	r := ScriptReport{RunID: run.ID, Repo: repo.mainRoot(), Script: run.ScriptPath, Outcome: run.Outcome, Wake: wake, Handoff: task, Chain: s.RunChain(run.ID)}
 	if report != nil {
 		r.Context = string(report.Context)
 	}
@@ -682,6 +759,7 @@ func (s *Service) wakePaddler(ctx context.Context, repo repository, run storepkg
 	if s.Reported != nil {
 		err = nil
 		for _, r := range paddlerReports(repo, run, manifest, profile, reason, report, task) {
+			r.Chain = s.RunChain(run.ID)
 			// One wake that cannot be queued does not hold back the others.
 			if wakeErr := s.Reported(ctx, r); wakeErr != nil {
 				slog.Warn("automation paddler wake not queued", "run_id", run.ID, "script", run.ScriptPath, "profile", profile, "thread", r.Thread, "error", wakeErr)
@@ -717,6 +795,9 @@ func (s *Service) wake(ctx context.Context, repo repository, run storepkg.Automa
 		_ = s.Store.SaveAutomationWakeup(wakeup)
 		return "", err
 	}
+	if chain := s.RunChain(run.ID); len(chain) > 0 && s.WokeSession != nil {
+		s.WokeSession(agent.ID, chain)
+	}
 	wakeup.SessionID, wakeup.Status = &agent.ID, "working"
 	if err := s.Store.SaveAutomationWakeup(wakeup); err != nil {
 		return agent.ID, err
@@ -733,10 +814,11 @@ func (s *Service) failRun(ctx context.Context, repo repository, run storepkg.Aut
 	return InvocationResult{RunID: run.ID, Status: outcome}, cause
 }
 
-// RunTriggered runs a repository script for an orchestration trigger. No
-// session is present to approve missing repository tool grants, so a script
-// that needs one is refused until it has been approved from a session.
-func (s *Service) RunTriggered(ctx context.Context, repoPath, scriptPath string, args []string) (InvocationResult, error) {
+// RunTriggered runs a repository script for an orchestration trigger, whose
+// causation chain is chain. No session is present to approve missing
+// repository tool grants, so a script that needs one is refused until it has
+// been approved from a session.
+func (s *Service) RunTriggered(ctx context.Context, repoPath, scriptPath string, args, chain []string) (InvocationResult, error) {
 	if s.Store == nil {
 		return InvocationResult{}, errors.New("automation service is unavailable")
 	}
@@ -758,29 +840,30 @@ func (s *Service) RunTriggered(ctx context.Context, repoPath, scriptPath string,
 		}
 	}
 	slog.Info("automation run started by trigger", "repo", repo.Root, "script", script.Path)
-	return s.execute(ctx, repo, script.Path, script.Source, script.Manifest, args, "trigger", nil, nil)
+	return s.execute(ctx, repo, script.Path, script.Source, script.Manifest, invocation{args: args, trigger: "trigger", chain: chain})
 }
 
 func (s *Service) registerJob(repo repository, script Script) (storepkg.AutomationJob, error) {
-	if script.Manifest.Schedule == nil {
-		return storepkg.AutomationJob{}, errors.New("script has no schedule to register")
-	}
-	if _, err := cron.Next(script.Manifest.Schedule.Cron, script.Manifest.Schedule.Timezone, s.now()); err != nil {
+	events, _, err := registeredEvents(script.Manifest)
+	if err != nil {
 		return storepkg.AutomationJob{}, err
 	}
-	jobID := "job-" + randomID()
-	createdAt := int64(0)
-	if jobs, err := s.Store.AutomationJobs(repo.ID); err == nil {
-		for _, existing := range jobs {
-			if existing.ScriptPath == script.Path {
-				jobID, createdAt = existing.ID, existing.CreatedAt
-				break
-			}
-		}
+	if script.Manifest.Schedule == nil && events == nil {
+		return storepkg.AutomationJob{}, errors.New("script has no schedule or events to register")
 	}
-	job := storepkg.AutomationJob{ID: jobID, RepositoryID: repo.ID, ScriptPath: script.Path,
-		Name: script.Manifest.Name, Cron: script.Manifest.Schedule.Cron, Timezone: script.Manifest.Schedule.Timezone,
-		Concurrency: script.Manifest.Schedule.Concurrency, ManifestHash: registeredSpecHash(script.Manifest), Enabled: true, CreatedAt: createdAt}
+	job := storepkg.AutomationJob{ID: "job-" + randomID(), RepositoryID: repo.ID, ScriptPath: script.Path,
+		Name: script.Manifest.Name, Events: events, ManifestHash: registeredSpecHash(script.Manifest), Enabled: true}
+	if schedule := script.Manifest.Schedule; schedule != nil {
+		if _, err := cron.Next(schedule.Cron, schedule.Timezone, s.now()); err != nil {
+			return storepkg.AutomationJob{}, err
+		}
+		job.Cron, job.Timezone, job.Concurrency = schedule.Cron, schedule.Timezone, schedule.Concurrency
+	}
+	if existing, err := s.jobForScript(repo.ID, script.Path); err != nil {
+		return storepkg.AutomationJob{}, err
+	} else if existing != nil {
+		job.ID, job.CreatedAt = existing.ID, existing.CreatedAt
+	}
 	if job.Concurrency == "" {
 		job.Concurrency = "skip"
 	}
@@ -797,8 +880,31 @@ func (s *Service) registerJob(repo repository, script Script) (storepkg.Automati
 	if err := s.Store.UpsertAutomationJob(job); err != nil {
 		return storepkg.AutomationJob{}, err
 	}
-	s.clearAlerts(job.ID, JobAlertBroken, JobAlertDrifted, JobAlertWakeFailed)
+	if events == nil {
+		if err := s.Store.ClearAutomationEvents(job.ID); err != nil {
+			return storepkg.AutomationJob{}, err
+		}
+	} else if _, err := s.requeueEvents(job); err != nil {
+		return storepkg.AutomationJob{}, err
+	}
+	slog.Info("automation job registered", "job_id", job.ID, "script", job.ScriptPath, "repository", job.RepositoryID, "cron", job.Cron, "subscriptions", len(script.Manifest.Events))
+	s.clearAlerts(job.ID, JobAlertBroken, JobAlertDrifted, JobAlertWakeFailed, JobAlertEventsFailed)
 	return job, nil
+}
+
+// requeueEvents makes the events a job's script was given up on due again and
+// reports whether there were any.
+func (s *Service) requeueEvents(job storepkg.AutomationJob) (bool, error) {
+	n, err := s.Store.RequeueAutomationEvents(job.ID)
+	if err != nil || n == 0 {
+		return false, err
+	}
+	slog.Info("given-up automation events queued again", "job_id", job.ID, "script", job.ScriptPath, "events", n)
+	s.clearAlerts(job.ID, JobAlertEventsFailed)
+	if s.scheduler != nil {
+		s.scheduler.EventsQueued()
+	}
+	return true, nil
 }
 
 func (s *Service) now() time.Time {

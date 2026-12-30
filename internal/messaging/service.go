@@ -96,6 +96,9 @@ type Options struct {
 	// ScriptRun reports whether id is a running automation script and the
 	// local paddler it acts for ("" for none); see script.go.
 	ScriptRun func(id string) (paddler string, active bool)
+	// ScriptSending is told which run is about to send a message; the func it
+	// returns is called once the message is dispatched.
+	ScriptSending func(runID, messageID string) (done func())
 	// AcceptPeople lists the people of other hosts (path.Match patterns on
 	// "<hostId>/<handle>") whose messages this host accepts; see people.go.
 	AcceptPeople []string

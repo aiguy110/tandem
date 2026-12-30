@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { hostSession, LOCAL_HOST_ID, useStore } from '../store';
 import type { HostAutomation } from '../store';
 import type { AutomationJob, AutomationRun } from '../wire';
+import { matchSummary } from '../orchestration';
 
 const RECENT_RUNS = 5;
 
@@ -80,6 +81,16 @@ function wakeSummary(job: AutomationJob): { text: string; title: string } {
   return { text: `wakes ${job.defaultAgentProfile}`, title: `Spawns a ${job.defaultAgentProfile} session; scheduled runs are skipped ${held}` };
 }
 
+// The events that run a job, one summary each. "Own" events are those of the
+// paddler it wakes on this host.
+function subscriptionSummaries(job: AutomationJob): string[] {
+  const target = wakePaddlerTarget(job);
+  const owner = target && !target.host ? target.slug : 'user';
+  return (job.events ?? []).map((match) => matchSummary(match, owner));
+}
+
+const eventCount = (n: number): string => `${n} event${n === 1 ? '' : 's'}`;
+
 const NO_RUNS: AutomationRun[] = [];
 
 // The most recent runs of each of a host's jobs, newest first.
@@ -139,7 +150,7 @@ const OUTCOME_LABEL: Record<string, string> = {
 
 const outcomeLabel = (outcome: string): string => OUTCOME_LABEL[outcome] ?? outcome.replaceAll('_', ' ');
 
-const TRIGGER_LABEL: Record<string, string> = { scheduled: 'scheduled', manual: 'run now' };
+const TRIGGER_LABEL: Record<string, string> = { scheduled: 'scheduled', manual: 'run now', event: 'events' };
 
 // The rail session for a session ID the job's host named, if it is on the rail.
 function useHostSession(hostId: string, sessionId?: string) {
@@ -214,6 +225,7 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
   const [error, setError] = useState('');
   const last = runs[0];
   const wake = wakeSummary(job);
+  const subscriptions = subscriptionSummaries(job);
   const state = job.health?.state;
   // Re-registering helps only when the script loads but its registration is stale.
   const canSync = state === 'drifted' || state === 'broken';
@@ -250,7 +262,12 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
         </div>}
         {job.wakeHold && <WakeHoldLine hostId={hostId} job={job} hold={job.wakeHold} act={act} changing={changing} />}
         <div className="automation-details">
-          <span title="@tandem schedule">{job.cron}{job.timezone ? ` (${job.timezone})` : ''}</span>
+          {job.cron && <span title="@tandem schedule">{job.cron}{job.timezone ? ` (${job.timezone})` : ''}</span>}
+          {subscriptions.length > 0 && <span title={`@tandem events: runs when\n${subscriptions.join('\n')}`}>
+            {subscriptions.length === 1 ? `when ${subscriptions[0]}` : `on ${subscriptions.length} kinds of event`}
+          </span>}
+          {job.pendingEvents ? <span title="Waiting to be delivered to the script, or to be tried again">{eventCount(job.pendingEvents)} waiting</span> : null}
+          {job.failedEvents ? <span className="automation-outcome outcome-failed" title="The script failed on these repeatedly. Fix it, then choose Run now to deliver them again.">{eventCount(job.failedEvents)} failed</span> : null}
           {job.nextAt ? <span title={formatTime(job.nextAt)}>next {relativeMs(job.nextAt)}</span> : null}
           <span title={wake.title}>{wake.text}</span>
           {last
@@ -278,7 +295,9 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
       <div className="orch-acts">
         <button type="button" className="automation-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? 'Hide runs' : 'Runs'}</button>
         <button type="button" className="automation-toggle" disabled={changing}
-          title="Run the script once now, outside its schedule. Runs even while paused or held."
+          title={job.failedEvents && job.enabled
+            ? 'Deliver the events it failed on again'
+            : 'Run the script once now, outside its schedule. Runs even while paused or held.'}
           onClick={() => void act(async () => {
             await jobCommand(hostId, 'run_automation_job', job.id);
             setExpanded(true);
@@ -296,7 +315,7 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
             <button type="button" className="automation-toggle" disabled={changing} onClick={() => setConfirmUnregister(false)}>Cancel</button>
           </>
           : <button type="button" className="automation-toggle" disabled={changing}
-            title="Remove this schedule. The script file is left alone; past runs stay in history."
+            title="Remove its schedule and event subscriptions. The script file is left alone; past runs stay in history."
             onClick={() => setConfirmUnregister(true)}>Unregister</button>}
       </div>
     </div>

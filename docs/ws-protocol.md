@@ -525,7 +525,9 @@ type IntentView = {
 
 Scheduled scripts are not part of this snapshot. `list_automation` returns them as
 `{t:'automation', corrId, jobs, runs}`. Each job carries `nextAt` (unix ms of the next
-cron occurrence, absent while paused), its wake target `defaultAgentProfile` (an
+cron occurrence, absent while paused or without a `cron`), `events` (the `OrchMatch[]` it
+subscribes to, if any) with `pendingEvents` and `failedEvents` (how many wait for a run, and
+how many it was given up on; absent when 0), its wake target `defaultAgentProfile` (an
 agent profile, `paddler:<slug>`, or `paddler:<host>/<slug>`), `pausedBy`/`pausedAt`/
 `pausedReason` (`user` or `scheduler`), and `health: {state, detail?}` with state `ok`,
 `paused`, `broken` (paused by the scheduler), `missing`, `invalid`,
@@ -535,18 +537,21 @@ which scheduled runs resume even if the session stays open). `runs` holds each j
 most recent runs; a run with `repeatCount` > 1 stands for that many identical
 consecutive skips (`startedAt` first, `completedAt` latest). A run that woke a target
 or failed carries `wakeup: {agentProfile, sessionId?, status}` (`sessionId` is
-host-local and absent for paddler wakes). A run's `trigger` is `scheduled` or `manual`.
+host-local and absent for paddler wakes). A run's `trigger` is `scheduled`, `event` or
+`manual`.
 The orchestration modal's Schedules tab lists both kinds.
 
 `set_automation_enabled {id, enabled}` pauses or resumes a job (a resume clears its
-broken alert). `delete_automation_job {id}` unregisters it; its runs stay with a
+broken alert; a pause drops its pending events). `delete_automation_job {id}` unregisters it; its runs stay with a
 cleared job reference and its alerts resolve. `sync_automation_job {id}` registers it
-again from the script's current frontmatter (clearing broken and drifted); it fails
+again from the script's current frontmatter (clearing broken and drifted), which approves
+the events it declares; it fails
 if the script needs a repository MCP grant that only a session can approve, and a job
 the user paused stays paused. `run_automation_job {id}` starts one manual run now,
 regardless of pause, schedule, or wake hold; it fails without recording a run if the
 script cannot load, needs an unapproved grant, or is already running, and the reply
-snapshot shows the run as `running`. Each replies with the `automation` snapshot or
+snapshot shows the run as `running`. For an enabled job with failed events it queues those
+again instead. Each replies with the `automation` snapshot or
 `{t:'automation', error}`.
 
 All five take an optional `hostId` and route to that federated host, whose reply is

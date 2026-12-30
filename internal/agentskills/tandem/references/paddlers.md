@@ -120,14 +120,14 @@ inside Tandem". For changes outside Tandem (Jira, GitHub, CI), see
 |---|---|
 | `session_idle` | `sessionId`, `sessionName`, `repo`, `paddler` |
 | `session_requires_action` | `sessionId`, `sessionName`, `repo`, `paddler`, `title` |
-| `turn_ended` | `sessionId`, `sessionName`, `repo`, `paddler`, `stopReason`, `needsUser` (`true`, `false`; only with turn triage) |
+| `turn_ended` | `sessionId`, `sessionName`, `repo`, `paddler`, `promptId`, `stopReason`, `needsUser` (`true`, `false`; only with turn triage) |
 | `message_received` | `to`, `from`, `messageKind`, `threadId` |
 | `script_reported` | `repo`, `script`, `outcome`, `wake`, `thread` (named wakes only) |
 | `timer_fired` | `paddler`, `timerId` |
 | `collection_changed` | `paddler`, `collection`, `docId`, `op` (`created`, `updated`, `deleted`) |
 | `proposal_decided` | `proposal` (`paddler`, `trigger`), `proposalId`, `name`, `outcome` (`approved`, `denied`), `proposerSession`, `proposerPaddler` |
 | `rate_limited` | `sessionId`, `sessionName`, `repo`, `paddler`, `harness`, `resetAt` (RFC 3339 UTC or empty), `autoContinue` (`true`, `false`) |
-| `automation_job_broken`, `automation_job_drifted`, `automation_job_suppressed`, `automation_job_wake_failed` | `repo`, `script`, `jobId` |
+| `automation_job_broken`, `automation_job_drifted`, `automation_job_suppressed`, `automation_job_wake_failed`, `automation_job_events_failed` | `repo`, `script`, `jobId` |
 | `source_update_diverged` | `repo` (Tandem's source checkout), `release` |
 | `attention_raised` | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` (`true`, `false`) |
 | `attention_resolved` | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` (`true`, `false`), `resolution` |

@@ -46,7 +46,7 @@ func TestServiceExecutePersistsQuietAndFailedOutcomes(t *testing.T) {
 import { report } from "tandem:runtime";
 console.log("checked");
 report({wakeAgent: false, context: {count: 0}});
-	`), Manifest{Name: "quiet"}, nil, "evaluate", nil, nil)
+	`), Manifest{Name: "quiet"}, invocation{trigger: "evaluate"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ report({wakeAgent: false, context: {count: 0}});
 	failed, err := service.execute(context.Background(), repo, "<evaluate>", []byte(`
 console.error("boom");
 process.exit(7);
-	`), Manifest{Name: "failed"}, nil, "evaluate", nil, nil)
+	`), Manifest{Name: "failed"}, invocation{trigger: "evaluate"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestPaddlerWakeQueuesReportInsteadOfSpawning(t *testing.T) {
 		return service.execute(context.Background(), repo, "<evaluate>", []byte(`
 import { report } from "tandem:runtime";
 report({wakeAgent: true, agentProfile: "`+profile+`", context: {slots: 2}});
-	`), Manifest{Name: "wake", Wake: &WakeSpec{AgentProfile: "triage", Prompt: "Book a slot."}}, nil, "evaluate", nil, nil)
+	`), Manifest{Name: "wake", Wake: &WakeSpec{AgentProfile: "triage", Prompt: "Book a slot."}}, invocation{trigger: "evaluate"})
 	}
 	result, err := wake("paddler:visa")
 	if err != nil {
@@ -175,7 +175,7 @@ report({wakeAgent: true, agentProfile: "`+profile+`", context: {slots: 2}});
 	}
 
 	reports = nil
-	quiet, err := service.execute(context.Background(), repo, "<evaluate>", []byte(`console.log("nothing");`), Manifest{Name: "quiet"}, nil, "evaluate", nil, nil)
+	quiet, err := service.execute(context.Background(), repo, "<evaluate>", []byte(`console.log("nothing");`), Manifest{Name: "quiet"}, invocation{trigger: "evaluate"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestReportNamedWakes(t *testing.T) {
 		return service.execute(context.Background(), repo, "<evaluate>", []byte(`
 import { report } from "tandem:runtime";
 report({wakeAgent: true, context: {shared: true}, wakes: `+wakes+`});
-`+after), Manifest{Name: "wake", Wake: &WakeSpec{AgentProfile: profile, Prompt: "Work."}}, nil, "evaluate", nil, nil)
+`+after), Manifest{Name: "wake", Wake: &WakeSpec{AgentProfile: profile, Prompt: "Work."}}, invocation{trigger: "evaluate"})
 	}
 	result, err := run("paddler:visa", `[{thread: "bad"}, {thread: "2.3", context: {item: "button"}}]`, "")
 	if err == nil || !strings.Contains(err.Error(), "inbox full") {
@@ -271,7 +271,7 @@ func TestRepeatedScheduledFailureWakesOnce(t *testing.T) {
 		result, err := service.execute(context.Background(), repo, "<evaluate>", []byte(`
 console.error("`+message+` run-" + crypto.randomUUID().replaceAll("-", "").slice(0, 20));
 process.exit(1);
-	`), manifest, nil, "scheduled", &job.ID, nil)
+	`), manifest, invocation{trigger: "scheduled", jobID: &job.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -344,7 +344,7 @@ func TestSyncJobReregistersAndKeepsUserPause(t *testing.T) {
 	if got := service.JobHealth(*stored).State; got != JobStatePaused {
 		t.Fatalf("health=%q, want paused", got)
 	}
-	if strings.Join(cleared, ",") != JobAlertBroken+","+JobAlertDrifted+","+JobAlertWakeFailed {
+	if strings.Join(cleared, ",") != JobAlertBroken+","+JobAlertDrifted+","+JobAlertWakeFailed+","+JobAlertEventsFailed {
 		t.Fatalf("cleared=%v", cleared)
 	}
 
@@ -360,7 +360,7 @@ func TestSyncJobReregistersAndKeepsUserPause(t *testing.T) {
 	if stored, err := service.Store.AutomationJob(job.ID); err != nil || stored != nil {
 		t.Fatalf("after unregister job=%+v err=%v", stored, err)
 	}
-	if len(cleared) != 4 {
+	if len(cleared) != 5 {
 		t.Fatalf("cleared=%v, want every alert kind", cleared)
 	}
 	if err := service.UnregisterJob(job.ID); err == nil {
@@ -378,7 +378,7 @@ func TestRunTriggeredRefusesUngrantedTools(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "check.ts"), []byte(script), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.RunTriggered(context.Background(), repo.Root, ".tandem/scripts/check.ts", nil); err == nil || !strings.Contains(err.Error(), "run it once from a session") {
+	if _, err := service.RunTriggered(context.Background(), repo.Root, ".tandem/scripts/check.ts", nil, nil); err == nil || !strings.Contains(err.Error(), "run it once from a session") {
 		t.Fatalf("err = %v", err)
 	}
 }

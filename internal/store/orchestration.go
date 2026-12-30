@@ -90,6 +90,19 @@ CREATE TABLE IF NOT EXISTS orchestration_schedules (
         lastAt   INTEGER,
         PRIMARY KEY (slug, name)
       );
+CREATE TABLE IF NOT EXISTS automation_event_queue (
+        seq       INTEGER PRIMARY KEY,
+        jobId     TEXT NOT NULL REFERENCES automation_jobs(id) ON DELETE CASCADE,
+        eventKind TEXT NOT NULL,
+        eventId   TEXT NOT NULL,
+        payload   TEXT NOT NULL,
+        chain     TEXT NOT NULL DEFAULT '',
+        attempts  INTEGER NOT NULL DEFAULT 0,
+        nextAt    INTEGER NOT NULL,
+        createdAt INTEGER NOT NULL,
+        failed    INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (jobId, eventKind, eventId)
+      );
 `
 
 // ErrOrchestrationLimit reports that a paddler already has the maximum
@@ -477,11 +490,20 @@ type OrchIntentMatch struct {
 	Inbox    *PaddlerInboxItem
 }
 
+// OrchJobMatch queues an event for a subscribed script job. Payload is the
+// event as the script receives it.
+type OrchJobMatch struct {
+	JobID   string
+	Payload string
+	Chain   string
+}
+
 // OrchJournal is one published event and everything it is delivered to.
 type OrchJournal struct {
 	Kind, ID, Payload string
 	Triggers          []OrchTriggerMatch
 	Intents           []OrchIntentMatch
+	Jobs              []OrchJobMatch
 	// Inbox lists paddlers that receive the event itself as an inbox item.
 	Inbox []string
 	// Thread is the conversation those inbox items continue; "" gives each
@@ -551,6 +573,13 @@ func (s *Store) JournalOrchestrationEvent(j OrchJournal) (OrchJournalResult, err
 		if _, err := tx.Exec(`INSERT INTO orchestration_trigger_pending (triggerId, eventKind, eventId, summary, chain, sessionId, at)
 SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM orchestration_triggers WHERE id = ? AND status = 'active')
 ON CONFLICT DO NOTHING`, m.TriggerID, j.Kind, j.ID, m.Summary, m.Chain, m.SessionID, at, m.TriggerID); err != nil {
+			return result, err
+		}
+	}
+	for _, m := range j.Jobs {
+		if _, err := tx.Exec(`INSERT INTO automation_event_queue (jobId, eventKind, eventId, payload, chain, nextAt, createdAt)
+SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM automation_jobs WHERE id = ? AND enabled = 1)
+ON CONFLICT DO NOTHING`, m.JobID, j.Kind, j.ID, m.Payload, m.Chain, now+AutomationEventGather.Milliseconds(), now, m.JobID); err != nil {
 			return result, err
 		}
 	}

@@ -32,9 +32,27 @@
     },
     {
       "type": "index",
+      "name": "agent_msg_user_messages_handle",
+      "tableName": "agent_msg_user_messages",
+      "sql": "CREATE INDEX agent_msg_user_messages_handle ON agent_msg_user_messages(handle, seq)"
+    },
+    {
+      "type": "index",
       "name": "annotations_session",
       "tableName": "annotations",
       "sql": "CREATE INDEX annotations_session ON annotations(sessionId)"
+    },
+    {
+      "type": "index",
+      "name": "attention_items_open",
+      "tableName": "attention_items",
+      "sql": "CREATE UNIQUE INDEX attention_items_open ON attention_items(id) WHERE resolvedAt = 0"
+    },
+    {
+      "type": "index",
+      "name": "attention_items_resolved",
+      "tableName": "attention_items",
+      "sql": "CREATE INDEX attention_items_resolved ON attention_items(resolvedAt) WHERE resolvedAt != 0"
     },
     {
       "type": "index",
@@ -50,9 +68,135 @@
     },
     {
       "type": "index",
+      "name": "history_entry_chunks_hash",
+      "tableName": "history_entry_chunks",
+      "sql": "CREATE INDEX history_entry_chunks_hash ON history_entry_chunks(model, hash)"
+    },
+    {
+      "type": "index",
       "name": "host_metrics_ts",
       "tableName": "host_metrics",
       "sql": "CREATE INDEX host_metrics_ts ON host_metrics(ts)"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_events_age",
+      "tableName": "orchestration_events",
+      "sql": "CREATE INDEX orchestration_events_age ON orchestration_events(createdAt)"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_inbox_claims",
+      "tableName": "orchestration_paddler_inbox",
+      "sql": "CREATE INDEX orchestration_inbox_claims ON orchestration_paddler_inbox(slug, lane) WHERE claimed = 1"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_inbox_failed",
+      "tableName": "orchestration_paddler_inbox",
+      "sql": "CREATE INDEX orchestration_inbox_failed ON orchestration_paddler_inbox(slug) WHERE state = 'failed' AND acknowledgedAt IS NULL"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_inbox_finished",
+      "tableName": "orchestration_paddler_inbox",
+      "sql": "CREATE INDEX orchestration_inbox_finished ON orchestration_paddler_inbox(finishedAt) WHERE claimed = 0 AND finishedAt IS NOT NULL"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_inbox_pending",
+      "tableName": "orchestration_paddler_inbox",
+      "sql": "CREATE INDEX orchestration_inbox_pending ON orchestration_paddler_inbox(slug, seq) WHERE state = 'pending'"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_intent_notes_slug",
+      "tableName": "orchestration_intent_notes",
+      "sql": "CREATE INDEX orchestration_intent_notes_slug ON orchestration_intent_notes(slug, seq)"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_intents_live",
+      "tableName": "orchestration_intents",
+      "sql": "CREATE INDEX orchestration_intents_live ON orchestration_intents(slug) WHERE status IN ('armed', 'fired')"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_pending_ask",
+      "tableName": "agent_msg_obligations",
+      "sql": "CREATE INDEX orchestration_pending_ask ON agent_msg_obligations(messageId) WHERE status = 'pending'"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_timers_armed",
+      "tableName": "orchestration_timers",
+      "sql": "CREATE INDEX orchestration_timers_armed ON orchestration_timers(fireAt) WHERE status = 'armed'"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_timers_slug",
+      "tableName": "orchestration_timers",
+      "sql": "CREATE INDEX orchestration_timers_slug ON orchestration_timers(slug, status)"
+    },
+    {
+      "type": "index",
+      "name": "orchestration_trigger_fires_at",
+      "tableName": "orchestration_trigger_fires",
+      "sql": "CREATE INDEX orchestration_trigger_fires_at ON orchestration_trigger_fires(triggerId, at)"
+    },
+    {
+      "type": "index",
+      "name": "paddler_audit_slug",
+      "tableName": "paddler_audit",
+      "sql": "CREATE INDEX paddler_audit_slug ON paddler_audit(slug, at)"
+    },
+    {
+      "type": "index",
+      "name": "paddler_former_slugs_slug",
+      "tableName": "paddler_former_slugs",
+      "sql": "CREATE INDEX paddler_former_slugs_slug ON paddler_former_slugs(slug)"
+    },
+    {
+      "type": "index",
+      "name": "paddler_proposals_status",
+      "tableName": "paddler_proposals",
+      "sql": "CREATE INDEX paddler_proposals_status ON paddler_proposals(status, createdAt)"
+    },
+    {
+      "type": "index",
+      "name": "paddler_threads_session",
+      "tableName": "paddler_threads",
+      "sql": "CREATE INDEX paddler_threads_session ON paddler_threads(session, createdAt)"
+    },
+    {
+      "type": "index",
+      "name": "paddlers_primary",
+      "tableName": "paddlers",
+      "sql": "CREATE UNIQUE INDEX paddlers_primary ON paddlers(primarySession) WHERE primarySession != ''"
+    },
+    {
+      "type": "index",
+      "name": "quick_send_one_default",
+      "tableName": "quick_send_targets",
+      "sql": "CREATE UNIQUE INDEX quick_send_one_default ON quick_send_targets(isDefault) WHERE isDefault = 1"
+    },
+    {
+      "type": "index",
+      "name": "session_origins_from",
+      "tableName": "session_origins",
+      "sql": "CREATE INDEX session_origins_from ON session_origins(host, fromSession) WHERE fromSession != ''"
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_agent_msg_channels_1",
+      "tableName": "agent_msg_channels",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_agent_msg_channels_2",
+      "tableName": "agent_msg_channels",
+      "sql": null
     },
     {
       "type": "index",
@@ -104,8 +248,26 @@
     },
     {
       "type": "index",
+      "name": "sqlite_autoindex_agent_msg_people_1",
+      "tableName": "agent_msg_people",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_agent_msg_person_grants_1",
+      "tableName": "agent_msg_person_grants",
+      "sql": null
+    },
+    {
+      "type": "index",
       "name": "sqlite_autoindex_agent_msg_requests_1",
       "tableName": "agent_msg_requests",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_agent_msg_session_people_1",
+      "tableName": "agent_msg_session_people",
       "sql": null
     },
     {
@@ -116,8 +278,26 @@
     },
     {
       "type": "index",
+      "name": "sqlite_autoindex_agent_msg_thread_people_1",
+      "tableName": "agent_msg_thread_people",
+      "sql": null
+    },
+    {
+      "type": "index",
       "name": "sqlite_autoindex_agent_msg_threads_1",
       "tableName": "agent_msg_threads",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_agent_msg_user_cursors_1",
+      "tableName": "agent_msg_user_cursors",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_agent_msg_user_messages_1",
+      "tableName": "agent_msg_user_messages",
       "sql": null
     },
     {
@@ -134,8 +314,20 @@
     },
     {
       "type": "index",
+      "name": "sqlite_autoindex_attention_cards_1",
+      "tableName": "attention_cards",
+      "sql": null
+    },
+    {
+      "type": "index",
       "name": "sqlite_autoindex_audio_position_1",
       "tableName": "audio_position",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_automation_event_queue_1",
+      "tableName": "automation_event_queue",
       "sql": null
     },
     {
@@ -172,6 +364,30 @@
       "type": "index",
       "name": "sqlite_autoindex_browser_snapshots_1",
       "tableName": "browser_snapshots",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_collection_docs_1",
+      "tableName": "collection_docs",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_collection_settings_1",
+      "tableName": "collection_settings",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_dashboard_collections_1",
+      "tableName": "dashboard_collections",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_dashboard_people_1",
+      "tableName": "dashboard_people",
       "sql": null
     },
     {
@@ -218,8 +434,92 @@
     },
     {
       "type": "index",
+      "name": "sqlite_autoindex_inference_keys_1",
+      "tableName": "inference_keys",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_inference_keys_2",
+      "tableName": "inference_keys",
+      "sql": null
+    },
+    {
+      "type": "index",
       "name": "sqlite_autoindex_message_audio_1",
       "tableName": "message_audio",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_orchestration_events_1",
+      "tableName": "orchestration_events",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_orchestration_intents_1",
+      "tableName": "orchestration_intents",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_orchestration_paddler_inbox_1",
+      "tableName": "orchestration_paddler_inbox",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_orchestration_schedules_1",
+      "tableName": "orchestration_schedules",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_orchestration_timers_1",
+      "tableName": "orchestration_timers",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_orchestration_trigger_pending_1",
+      "tableName": "orchestration_trigger_pending",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_orchestration_triggers_1",
+      "tableName": "orchestration_triggers",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_paddler_file_grants_1",
+      "tableName": "paddler_file_grants",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_paddler_former_slugs_1",
+      "tableName": "paddler_former_slugs",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_paddler_proposals_1",
+      "tableName": "paddler_proposals",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_paddler_threads_1",
+      "tableName": "paddler_threads",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_paddlers_1",
+      "tableName": "paddlers",
       "sql": null
     },
     {
@@ -242,6 +542,12 @@
     },
     {
       "type": "index",
+      "name": "sqlite_autoindex_quick_send_targets_1",
+      "tableName": "quick_send_targets",
+      "sql": null
+    },
+    {
+      "type": "index",
       "name": "sqlite_autoindex_repository_tool_grants_1",
       "tableName": "repository_tool_grants",
       "sql": null
@@ -260,9 +566,117 @@
     },
     {
       "type": "index",
+      "name": "sqlite_autoindex_session_former_names_1",
+      "tableName": "session_former_names",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_session_origins_1",
+      "tableName": "session_origins",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_session_requests_1",
+      "tableName": "session_requests",
+      "sql": null
+    },
+    {
+      "type": "index",
       "name": "sqlite_autoindex_sessions_1",
       "tableName": "sessions",
       "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_telegram_bots_1",
+      "tableName": "telegram_bots",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_telegram_bots_2",
+      "tableName": "telegram_bots",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_telegram_card_messages_1",
+      "tableName": "telegram_card_messages",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_telegram_cards_1",
+      "tableName": "telegram_cards",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_telegram_groups_1",
+      "tableName": "telegram_groups",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_telegram_invites_1",
+      "tableName": "telegram_invites",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_telegram_links_1",
+      "tableName": "telegram_links",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_telegram_links_2",
+      "tableName": "telegram_links",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_telegram_menu_buttons_1",
+      "tableName": "telegram_menu_buttons",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_telegram_topics_1",
+      "tableName": "telegram_topics",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_turn_verdicts_1",
+      "tableName": "turn_verdicts",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "telegram_card_messages_id",
+      "tableName": "telegram_card_messages",
+      "sql": "CREATE INDEX telegram_card_messages_id ON telegram_card_messages (messageId)"
+    },
+    {
+      "type": "index",
+      "name": "telegram_groups_default",
+      "tableName": "telegram_groups",
+      "sql": "CREATE UNIQUE INDEX telegram_groups_default ON telegram_groups (chatId) WHERE isDefault = 1"
+    },
+    {
+      "type": "index",
+      "name": "telegram_topics_thread",
+      "tableName": "telegram_topics",
+      "sql": "CREATE INDEX telegram_topics_thread ON telegram_topics (paddler, chatId, threadId)"
+    },
+    {
+      "type": "table",
+      "name": "agent_msg_channels",
+      "tableName": "agent_msg_channels",
+      "sql": "CREATE TABLE agent_msg_channels (\n        name       TEXT PRIMARY KEY,\n        handle     TEXT NOT NULL,\n        tokenHash  TEXT NOT NULL UNIQUE,\n        allowedTo  TEXT NOT NULL,\n        createdAt  INTEGER NOT NULL,\n        lastUsedAt INTEGER NOT NULL DEFAULT 0\n      )"
     },
     {
       "type": "table",
@@ -302,9 +716,27 @@
     },
     {
       "type": "table",
+      "name": "agent_msg_people",
+      "tableName": "agent_msg_people",
+      "sql": "CREATE TABLE agent_msg_people (\n        handle    TEXT PRIMARY KEY,\n        name      TEXT NOT NULL DEFAULT '',\n        createdAt INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "table",
+      "name": "agent_msg_person_grants",
+      "tableName": "agent_msg_person_grants",
+      "sql": "CREATE TABLE agent_msg_person_grants (\n        handle    TEXT NOT NULL,\n        slug      TEXT NOT NULL,\n        createdAt INTEGER NOT NULL,\n        PRIMARY KEY (handle, slug)\n      )"
+    },
+    {
+      "type": "table",
       "name": "agent_msg_requests",
       "tableName": "agent_msg_requests",
       "sql": "CREATE TABLE agent_msg_requests (\n        requestId  TEXT PRIMARY KEY,\n        session    TEXT NOT NULL,\n        toHost     TEXT NOT NULL,\n        toAgent    TEXT NOT NULL,\n        toName     TEXT NOT NULL DEFAULT '',\n        threadId   TEXT NOT NULL DEFAULT '',\n        messageId  TEXT NOT NULL DEFAULT '',\n        status     TEXT NOT NULL,\n        timeoutSec INTEGER NOT NULL DEFAULT 0,\n        createdAt  INTEGER NOT NULL,\n        deadline   INTEGER NOT NULL,\n        closedAt   INTEGER\n      )"
+    },
+    {
+      "type": "table",
+      "name": "agent_msg_session_people",
+      "tableName": "agent_msg_session_people",
+      "sql": "CREATE TABLE agent_msg_session_people (\n        sessionId TEXT NOT NULL,\n        person    TEXT NOT NULL,\n        updatedAt INTEGER NOT NULL,\n        PRIMARY KEY (sessionId, person)\n      )"
     },
     {
       "type": "table",
@@ -314,9 +746,27 @@
     },
     {
       "type": "table",
+      "name": "agent_msg_thread_people",
+      "tableName": "agent_msg_thread_people",
+      "sql": "CREATE TABLE agent_msg_thread_people (\n        threadId  TEXT NOT NULL,\n        person    TEXT NOT NULL,\n        updatedAt INTEGER NOT NULL,\n        PRIMARY KEY (threadId, person)\n      )"
+    },
+    {
+      "type": "table",
       "name": "agent_msg_threads",
       "tableName": "agent_msg_threads",
-      "sql": "CREATE TABLE agent_msg_threads (\n        sessionId TEXT NOT NULL,\n        threadId  TEXT NOT NULL,\n        hop       INTEGER NOT NULL,\n        updatedAt INTEGER NOT NULL,\n        PRIMARY KEY (sessionId, threadId)\n      )"
+      "sql": "CREATE TABLE agent_msg_threads (\n        sessionId TEXT NOT NULL,\n        threadId  TEXT NOT NULL,\n        hop       INTEGER NOT NULL,\n        updatedAt INTEGER NOT NULL, opened INTEGER NOT NULL DEFAULT 0,\n        PRIMARY KEY (sessionId, threadId)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "agent_msg_user_cursors",
+      "tableName": "agent_msg_user_cursors",
+      "sql": "CREATE TABLE agent_msg_user_cursors (\n        handle    TEXT NOT NULL,\n        channel   TEXT NOT NULL,\n        seq       INTEGER NOT NULL,\n        updatedAt INTEGER NOT NULL,\n        PRIMARY KEY (handle, channel)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "agent_msg_user_messages",
+      "tableName": "agent_msg_user_messages",
+      "sql": "CREATE TABLE agent_msg_user_messages (\n        seq       INTEGER PRIMARY KEY AUTOINCREMENT,\n        id        TEXT NOT NULL UNIQUE,\n        handle    TEXT NOT NULL,\n        direction TEXT NOT NULL,\n        threadId  TEXT NOT NULL DEFAULT '',\n        peerHost  TEXT NOT NULL,\n        peerAgent TEXT NOT NULL,\n        peerName  TEXT NOT NULL DEFAULT '',\n        kind      TEXT NOT NULL,\n        requestId TEXT NOT NULL DEFAULT '',\n        body      TEXT NOT NULL,\n        channel   TEXT NOT NULL DEFAULT '',\n        at        INTEGER NOT NULL,\n        sessionId TEXT NOT NULL DEFAULT ''\n      )"
     },
     {
       "type": "table",
@@ -332,15 +782,33 @@
     },
     {
       "type": "table",
+      "name": "attention_cards",
+      "tableName": "attention_cards",
+      "sql": "CREATE TABLE attention_cards (\n        sessionId TEXT NOT NULL,\n        cardKey   TEXT NOT NULL DEFAULT '',\n        title     TEXT NOT NULL,\n        message   TEXT NOT NULL DEFAULT '',\n        raisedAt  INTEGER NOT NULL,\n        PRIMARY KEY (sessionId, cardKey)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "attention_items",
+      "tableName": "attention_items",
+      "sql": "CREATE TABLE attention_items (\n        lifetime   INTEGER PRIMARY KEY,\n        id         TEXT NOT NULL,\n        kind       TEXT NOT NULL,\n        subject    TEXT NOT NULL,\n        sourceRef  TEXT NOT NULL,\n        title      TEXT NOT NULL,\n        message    TEXT NOT NULL,\n        severity   TEXT NOT NULL,\n        hostId     TEXT NOT NULL,\n        hostName   TEXT NOT NULL,\n        blocking   INTEGER NOT NULL,\n        transient  INTEGER NOT NULL,\n        raisedAt   INTEGER NOT NULL,\n        resolvedAt INTEGER NOT NULL DEFAULT 0,\n        expiresAt  INTEGER NOT NULL,\n        resolution TEXT NOT NULL DEFAULT '',\n        details    BLOB,\n        hiddenUntil INTEGER NOT NULL DEFAULT 0\n      )"
+    },
+    {
+      "type": "table",
       "name": "audio_position",
       "tableName": "audio_position",
       "sql": "CREATE TABLE audio_position (\n        sessionId    TEXT PRIMARY KEY,\n        seq        INTEGER NOT NULL,\n        positionMs INTEGER NOT NULL,\n        updatedAt  INTEGER NOT NULL\n      )"
     },
     {
       "type": "table",
+      "name": "automation_event_queue",
+      "tableName": "automation_event_queue",
+      "sql": "CREATE TABLE automation_event_queue (\n        seq       INTEGER PRIMARY KEY,\n        jobId     TEXT NOT NULL REFERENCES automation_jobs(id) ON DELETE CASCADE,\n        eventKind TEXT NOT NULL,\n        eventId   TEXT NOT NULL,\n        payload   TEXT NOT NULL,\n        chain     TEXT NOT NULL DEFAULT '',\n        attempts  INTEGER NOT NULL DEFAULT 0,\n        nextAt    INTEGER NOT NULL,\n        createdAt INTEGER NOT NULL,\n        failed    INTEGER NOT NULL DEFAULT 0,\n        UNIQUE (jobId, eventKind, eventId)\n      )"
+    },
+    {
+      "type": "table",
       "name": "automation_jobs",
       "tableName": "automation_jobs",
-      "sql": "CREATE TABLE automation_jobs (\n        id                  TEXT PRIMARY KEY,\n        repositoryId        TEXT NOT NULL,\n        scriptPath          TEXT NOT NULL,\n        name                TEXT NOT NULL DEFAULT '',\n        cron                TEXT NOT NULL,\n        timezone            TEXT NOT NULL DEFAULT '',\n        browserSnapshotId   TEXT NOT NULL DEFAULT '',\n        defaultAgentProfile TEXT NOT NULL DEFAULT '',\n        wakePrompt          TEXT NOT NULL DEFAULT '',\n        wakeSuppression     TEXT NOT NULL DEFAULT 'until_closed',\n        concurrency         TEXT NOT NULL DEFAULT 'skip',\n        manifestHash        TEXT NOT NULL DEFAULT '',\n        enabled             INTEGER NOT NULL DEFAULT 1,\n        createdAt           INTEGER NOT NULL,\n        updatedAt           INTEGER NOT NULL,\n        pausedBy            TEXT NOT NULL DEFAULT '',\n        pausedAt            INTEGER NOT NULL DEFAULT 0,\n        pausedReason        TEXT NOT NULL DEFAULT ''\n      )"
+      "sql": "CREATE TABLE automation_jobs (\n        id                  TEXT PRIMARY KEY,\n        repositoryId        TEXT NOT NULL,\n        scriptPath          TEXT NOT NULL,\n        name                TEXT NOT NULL DEFAULT '',\n        cron                TEXT NOT NULL,\n        timezone            TEXT NOT NULL DEFAULT '',\n        browserSnapshotId   TEXT NOT NULL DEFAULT '',\n        defaultAgentProfile TEXT NOT NULL DEFAULT '',\n        wakePrompt          TEXT NOT NULL DEFAULT '',\n        wakeSuppression     TEXT NOT NULL DEFAULT 'until_closed',\n        concurrency         TEXT NOT NULL DEFAULT 'skip',\n        manifestHash        TEXT NOT NULL DEFAULT '',\n        enabled             INTEGER NOT NULL DEFAULT 1,\n        createdAt           INTEGER NOT NULL,\n        updatedAt           INTEGER NOT NULL,\n        pausedBy            TEXT NOT NULL DEFAULT '',\n        pausedAt            INTEGER NOT NULL DEFAULT 0,\n        pausedReason        TEXT NOT NULL DEFAULT '',\n        events              TEXT NOT NULL DEFAULT ''\n      )"
     },
     {
       "type": "table",
@@ -371,6 +839,36 @@
       "name": "browser_snapshots",
       "tableName": "browser_snapshots",
       "sql": "CREATE TABLE browser_snapshots (\n        id        TEXT PRIMARY KEY,\n        name      TEXT NOT NULL,\n        kind      TEXT NOT NULL,\n        ref       TEXT NOT NULL DEFAULT '',\n        createdAt INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "table",
+      "name": "collection_docs",
+      "tableName": "collection_docs",
+      "sql": "CREATE TABLE collection_docs (\n        owner      TEXT NOT NULL,\n        collection TEXT NOT NULL,\n        id         TEXT NOT NULL,\n        data       TEXT NOT NULL,\n        revision   INTEGER NOT NULL,\n        createdAt  INTEGER NOT NULL,\n        updatedAt  INTEGER NOT NULL,\n        PRIMARY KEY (owner, collection, id)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "collection_settings",
+      "tableName": "collection_settings",
+      "sql": "CREATE TABLE collection_settings (\n        owner      TEXT NOT NULL,\n        collection TEXT NOT NULL,\n        private    INTEGER NOT NULL DEFAULT 0,\n        updatedAt  INTEGER NOT NULL,\n        PRIMARY KEY (owner, collection)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "dashboard_collections",
+      "tableName": "dashboard_collections",
+      "sql": "CREATE TABLE dashboard_collections (\n        slug       TEXT NOT NULL,\n        owner      TEXT NOT NULL,\n        collection TEXT NOT NULL,\n        createdAt  INTEGER NOT NULL,\n        PRIMARY KEY (slug, owner, collection)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "dashboard_people",
+      "tableName": "dashboard_people",
+      "sql": "CREATE TABLE dashboard_people (\n        slug      TEXT NOT NULL,\n        handle    TEXT NOT NULL,\n        level     TEXT NOT NULL,\n        updatedAt INTEGER NOT NULL,\n        PRIMARY KEY (slug, handle)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "embedding_vectors",
+      "tableName": "embedding_vectors",
+      "sql": "CREATE TABLE embedding_vectors (\n        model     TEXT NOT NULL,\n        hash      TEXT NOT NULL,\n        provider  TEXT NOT NULL DEFAULT '',\n        vec       BLOB NOT NULL,\n        createdAt INTEGER NOT NULL,\n        PRIMARY KEY (model, hash)\n      ) WITHOUT ROWID"
     },
     {
       "type": "table",
@@ -422,6 +920,12 @@
     },
     {
       "type": "table",
+      "name": "history_entry_chunks",
+      "tableName": "history_entry_chunks",
+      "sql": "CREATE TABLE history_entry_chunks (\n        entryId INTEGER NOT NULL REFERENCES history_entries(id) ON DELETE CASCADE,\n        model   TEXT NOT NULL,\n        chunk   INTEGER NOT NULL,\n        hash    TEXT NOT NULL,\n        PRIMARY KEY (entryId, model, chunk)\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
       "name": "history_import_runs",
       "tableName": "history_import_runs",
       "sql": "CREATE TABLE history_import_runs (\n        id            INTEGER PRIMARY KEY,\n        agent         TEXT NOT NULL,\n        startedAt     INTEGER NOT NULL,\n        completedAt   INTEGER,\n        sessionsSeen  INTEGER NOT NULL DEFAULT 0,\n        entriesSeen   INTEGER NOT NULL DEFAULT 0,\n        error         TEXT\n      )"
@@ -446,9 +950,105 @@
     },
     {
       "type": "table",
+      "name": "inference_keys",
+      "tableName": "inference_keys",
+      "sql": "CREATE TABLE inference_keys (\n        name       TEXT PRIMARY KEY,\n        tokenHash  TEXT NOT NULL UNIQUE,\n        createdAt  INTEGER NOT NULL,\n        lastUsedAt INTEGER NOT NULL DEFAULT 0\n      )"
+    },
+    {
+      "type": "table",
       "name": "message_audio",
       "tableName": "message_audio",
       "sql": "CREATE TABLE message_audio (\n        sessionId    TEXT NOT NULL,\n        seq        INTEGER NOT NULL,\n        mimeType   TEXT NOT NULL,\n        data       BLOB NOT NULL,\n        durationMs INTEGER NOT NULL DEFAULT 0,\n        sourceText TEXT NOT NULL DEFAULT '',\n        preparationInstructions TEXT NOT NULL DEFAULT '',\n        preparedText TEXT NOT NULL DEFAULT '',\n        createdAt  INTEGER NOT NULL,\n        PRIMARY KEY (sessionId, seq)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "orchestration_events",
+      "tableName": "orchestration_events",
+      "sql": "CREATE TABLE orchestration_events (\n        kind      TEXT NOT NULL,\n        id        TEXT NOT NULL,\n        payload   TEXT NOT NULL,\n        createdAt INTEGER NOT NULL,\n        PRIMARY KEY (kind, id)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "orchestration_intent_notes",
+      "tableName": "orchestration_intent_notes",
+      "sql": "CREATE TABLE orchestration_intent_notes (\n        seq       INTEGER PRIMARY KEY,\n        slug      TEXT NOT NULL,\n        intentId  TEXT NOT NULL,\n        text      TEXT NOT NULL,\n        createdAt INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "table",
+      "name": "orchestration_intents",
+      "tableName": "orchestration_intents",
+      "sql": "CREATE TABLE orchestration_intents (\n        id          TEXT PRIMARY KEY,\n        slug        TEXT NOT NULL,\n        description TEXT NOT NULL,\n        match       TEXT NOT NULL,\n        action      TEXT NOT NULL CHECK (action IN ('inject', 'wake')),\n        status      TEXT NOT NULL CHECK (status IN ('armed', 'fired', 'done', 'expired', 'cancelled')),\n        fires       INTEGER NOT NULL DEFAULT 0,\n        maxFires    INTEGER NOT NULL,\n        cooldownSec INTEGER NOT NULL,\n        lastFiredAt INTEGER,\n        expiresAt   INTEGER NOT NULL,\n        createdAt   INTEGER NOT NULL,\n        finishedAt  INTEGER,\n        thread      TEXT NOT NULL DEFAULT ''\n      )"
+    },
+    {
+      "type": "table",
+      "name": "orchestration_paddler_inbox",
+      "tableName": "orchestration_paddler_inbox",
+      "sql": "CREATE TABLE orchestration_paddler_inbox (\n        seq        INTEGER PRIMARY KEY,\n        kind       TEXT NOT NULL,\n        eventId    TEXT NOT NULL,\n        slug       TEXT NOT NULL,\n        state      TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'done', 'failed', 'discarded')),\n        claimed    INTEGER NOT NULL DEFAULT 0,\n        attempts   INTEGER NOT NULL DEFAULT 0,\n        readyAt    INTEGER NOT NULL,\n        finishedAt INTEGER,\n        lane       TEXT NOT NULL DEFAULT '',\n        acknowledgedAt INTEGER,\n        session    TEXT NOT NULL DEFAULT '',\n        UNIQUE (kind, eventId, slug),\n        FOREIGN KEY (kind, eventId) REFERENCES orchestration_events(kind, id)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "orchestration_schedules",
+      "tableName": "orchestration_schedules",
+      "sql": "CREATE TABLE orchestration_schedules (\n        slug     TEXT NOT NULL,\n        name     TEXT NOT NULL,\n        cron     TEXT NOT NULL,\n        timezone TEXT NOT NULL DEFAULT '',\n        note     TEXT NOT NULL,\n        nextAt   INTEGER NOT NULL,\n        lastAt   INTEGER,\n        PRIMARY KEY (slug, name)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "orchestration_timers",
+      "tableName": "orchestration_timers",
+      "sql": "CREATE TABLE orchestration_timers (\n        id         TEXT PRIMARY KEY,\n        slug       TEXT NOT NULL,\n        note       TEXT NOT NULL,\n        fireAt     INTEGER NOT NULL,\n        status     TEXT NOT NULL CHECK (status IN ('armed', 'fired', 'cancelled')),\n        createdAt  INTEGER NOT NULL,\n        finishedAt INTEGER,\n        thread     TEXT NOT NULL DEFAULT '',\n        setBy      TEXT NOT NULL DEFAULT ''\n      )"
+    },
+    {
+      "type": "table",
+      "name": "orchestration_trigger_fires",
+      "tableName": "orchestration_trigger_fires",
+      "sql": "CREATE TABLE orchestration_trigger_fires (\n        triggerId TEXT NOT NULL REFERENCES orchestration_triggers(id) ON DELETE CASCADE,\n        at        INTEGER NOT NULL,\n        events    INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "table",
+      "name": "orchestration_trigger_pending",
+      "tableName": "orchestration_trigger_pending",
+      "sql": "CREATE TABLE orchestration_trigger_pending (\n        triggerId TEXT NOT NULL REFERENCES orchestration_triggers(id) ON DELETE CASCADE,\n        eventKind TEXT NOT NULL,\n        eventId   TEXT NOT NULL,\n        summary   TEXT NOT NULL,\n        chain     TEXT NOT NULL DEFAULT '',\n        sessionId TEXT NOT NULL DEFAULT '',\n        at        INTEGER NOT NULL,\n        PRIMARY KEY (triggerId, eventKind, eventId)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "orchestration_triggers",
+      "tableName": "orchestration_triggers",
+      "sql": "CREATE TABLE orchestration_triggers (\n        id              TEXT PRIMARY KEY,\n        owner           TEXT NOT NULL,\n        name            TEXT NOT NULL,\n        spec            TEXT NOT NULL,\n        debounceSec     INTEGER NOT NULL,\n        maxPerHour      INTEGER NOT NULL,\n        status          TEXT NOT NULL CHECK (status IN ('proposed', 'active', 'paused', 'escalated')),\n        reason          TEXT NOT NULL DEFAULT '',\n        proposerSession TEXT NOT NULL DEFAULT '',\n        createdAt       INTEGER NOT NULL,\n        lastFiredAt     INTEGER,\n        fires           INTEGER NOT NULL DEFAULT 0\n      , declared INTEGER NOT NULL DEFAULT 0, replaces TEXT NOT NULL DEFAULT '')"
+    },
+    {
+      "type": "table",
+      "name": "paddler_audit",
+      "tableName": "paddler_audit",
+      "sql": "CREATE TABLE paddler_audit (\n        id     INTEGER PRIMARY KEY AUTOINCREMENT,\n        slug   TEXT NOT NULL,\n        at     INTEGER NOT NULL,\n        actor  TEXT NOT NULL,\n        action TEXT NOT NULL,\n        detail TEXT NOT NULL DEFAULT ''\n      )"
+    },
+    {
+      "type": "table",
+      "name": "paddler_file_grants",
+      "tableName": "paddler_file_grants",
+      "sql": "CREATE TABLE paddler_file_grants (\n        slug      TEXT NOT NULL,\n        path      TEXT NOT NULL,\n        createdAt INTEGER NOT NULL,\n        PRIMARY KEY (slug, path)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "paddler_former_slugs",
+      "tableName": "paddler_former_slugs",
+      "sql": "CREATE TABLE paddler_former_slugs (\n        formerSlug TEXT NOT NULL,\n        slug       TEXT NOT NULL,\n        createdAt  INTEGER NOT NULL,\n        renamedAt  INTEGER NOT NULL,\n        PRIMARY KEY (formerSlug, createdAt)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "paddler_proposals",
+      "tableName": "paddler_proposals",
+      "sql": "CREATE TABLE paddler_proposals (\n        id              TEXT PRIMARY KEY,\n        proposerSession TEXT NOT NULL DEFAULT '',\n        promote         INTEGER NOT NULL DEFAULT 0,\n        slug            TEXT NOT NULL,\n        home            TEXT NOT NULL DEFAULT '',\n        paddlerMd       TEXT NOT NULL,\n        memoryMd        TEXT NOT NULL DEFAULT '',\n        status          TEXT NOT NULL,\n        createdAt       INTEGER NOT NULL,\n        resolvedAt      INTEGER NOT NULL DEFAULT 0\n      , basePaddlerMd TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "paddler_threads",
+      "tableName": "paddler_threads",
+      "sql": "CREATE TABLE paddler_threads (\n        slug         TEXT NOT NULL,\n        thread       TEXT NOT NULL,\n        session      TEXT NOT NULL,\n        createdAt    INTEGER NOT NULL,\n        lastActiveAt INTEGER NOT NULL,\n        PRIMARY KEY (slug, thread)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "paddlers",
+      "tableName": "paddlers",
+      "sql": "CREATE TABLE paddlers (\n        slug           TEXT PRIMARY KEY,\n        home           TEXT NOT NULL,\n        status         TEXT NOT NULL,\n        primarySession TEXT NOT NULL DEFAULT '',\n        createdAt      INTEGER NOT NULL,\n        updatedAt      INTEGER NOT NULL,\n        lanes          INTEGER NOT NULL DEFAULT 1,\n        dashboard_artifact_id TEXT NOT NULL DEFAULT '',\n        position       INTEGER NOT NULL DEFAULT 0\n      )"
     },
     {
       "type": "table",
@@ -470,6 +1070,12 @@
     },
     {
       "type": "table",
+      "name": "quick_send_targets",
+      "tableName": "quick_send_targets",
+      "sql": "CREATE TABLE quick_send_targets (\n        target     TEXT PRIMARY KEY,\n        lastUsedAt INTEGER NOT NULL DEFAULT 0,\n        isDefault  INTEGER NOT NULL DEFAULT 0\n      )"
+    },
+    {
+      "type": "table",
       "name": "repository_tool_grants",
       "tableName": "repository_tool_grants",
       "sql": "CREATE TABLE repository_tool_grants (\n        repositoryId TEXT NOT NULL,\n        toolName     TEXT NOT NULL,\n        approvalId   TEXT NOT NULL DEFAULT '',\n        grantedBy    TEXT NOT NULL DEFAULT '',\n        grantedAt    INTEGER NOT NULL,\n        revokedAt    INTEGER,\n        PRIMARY KEY (repositoryId, toolName)\n      )"
@@ -488,9 +1094,81 @@
     },
     {
       "type": "table",
+      "name": "session_former_names",
+      "tableName": "session_former_names",
+      "sql": "CREATE TABLE session_former_names (\n        sessionId  TEXT NOT NULL,\n        name       TEXT NOT NULL,\n        replacedAt INTEGER NOT NULL,\n        PRIMARY KEY (sessionId, name)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "session_origins",
+      "tableName": "session_origins",
+      "sql": "CREATE TABLE session_origins (\n        sessionId   TEXT PRIMARY KEY,\n        kind        TEXT NOT NULL,\n        host        TEXT NOT NULL,\n        agent       TEXT NOT NULL,\n        fromSession TEXT NOT NULL,\n        name        TEXT NOT NULL,\n        threadId    TEXT NOT NULL,\n        messageId   TEXT NOT NULL,\n        at          INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "table",
+      "name": "session_requests",
+      "tableName": "session_requests",
+      "sql": "CREATE TABLE session_requests (\n        sessionId   TEXT NOT NULL,\n        seq         INTEGER NOT NULL,\n        promptId    TEXT NOT NULL,\n        kind        TEXT NOT NULL,\n        host        TEXT NOT NULL,\n        agent       TEXT NOT NULL,\n        fromSession TEXT NOT NULL,\n        name        TEXT NOT NULL,\n        threadId    TEXT NOT NULL,\n        messageId   TEXT NOT NULL,\n        at          INTEGER NOT NULL,\n        PRIMARY KEY (sessionId, seq)\n      )"
+    },
+    {
+      "type": "table",
       "name": "sessions",
       "tableName": "sessions",
       "sql": "CREATE TABLE sessions (\n        id           TEXT PRIMARY KEY,\n        name         TEXT NOT NULL,\n        spec         TEXT NOT NULL,\n        cwd          TEXT NOT NULL DEFAULT '',\n        externalSessionId TEXT,\n        status       TEXT NOT NULL,\n        createdAt    INTEGER NOT NULL,\n        closedAt     INTEGER\n      , railRank INTEGER, nameSource TEXT NOT NULL DEFAULT '')"
+    },
+    {
+      "type": "table",
+      "name": "telegram_bots",
+      "tableName": "telegram_bots",
+      "sql": "CREATE TABLE telegram_bots (\n        paddler         TEXT PRIMARY KEY,\n        token           TEXT NOT NULL,\n        botId           INTEGER NOT NULL UNIQUE,\n        username        TEXT NOT NULL,\n        topics          INTEGER NOT NULL DEFAULT 0,\n        strangerNoticed INTEGER NOT NULL DEFAULT 0,\n        updateOffset    INTEGER NOT NULL DEFAULT 0,\n        createdAt       INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "table",
+      "name": "telegram_card_messages",
+      "tableName": "telegram_card_messages",
+      "sql": "CREATE TABLE telegram_card_messages (\n        card      INTEGER NOT NULL,\n        messageId INTEGER NOT NULL,\n        PRIMARY KEY (card, messageId)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "telegram_cards",
+      "tableName": "telegram_cards",
+      "sql": "CREATE TABLE telegram_cards (\n        id        INTEGER PRIMARY KEY AUTOINCREMENT,\n        cardId    TEXT NOT NULL,\n        raisedAt  INTEGER NOT NULL,\n        revision  TEXT NOT NULL,\n        paddler   TEXT NOT NULL,\n        chatId    INTEGER NOT NULL,\n        topicId   INTEGER NOT NULL,\n        messageId INTEGER NOT NULL DEFAULT 0,\n        step      INTEGER NOT NULL DEFAULT 0,\n        answers   TEXT NOT NULL DEFAULT '[]',\n        picked    TEXT NOT NULL DEFAULT '[]',\n        closed    INTEGER NOT NULL DEFAULT 0, sessionId TEXT NOT NULL DEFAULT '', threadId TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',\n        UNIQUE (cardId, raisedAt, revision, paddler)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "telegram_groups",
+      "tableName": "telegram_groups",
+      "sql": "CREATE TABLE telegram_groups (\n        paddler   TEXT NOT NULL,\n        chatId    INTEGER NOT NULL,\n        title     TEXT NOT NULL DEFAULT '',\n        isDefault INTEGER NOT NULL DEFAULT 0,\n        linkedAt  INTEGER NOT NULL,\n        PRIMARY KEY (paddler, chatId)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "telegram_invites",
+      "tableName": "telegram_invites",
+      "sql": "CREATE TABLE telegram_invites (\n        codeHash  TEXT PRIMARY KEY,\n        paddler   TEXT NOT NULL,\n        handle    TEXT NOT NULL,\n        expiresAt INTEGER NOT NULL,\n        usedAt    INTEGER NOT NULL DEFAULT 0\n      )"
+    },
+    {
+      "type": "table",
+      "name": "telegram_links",
+      "tableName": "telegram_links",
+      "sql": "CREATE TABLE telegram_links (\n        paddler  TEXT NOT NULL,\n        tgUserId INTEGER NOT NULL,\n        handle   TEXT NOT NULL,\n        chatId   INTEGER NOT NULL,\n        tgName   TEXT NOT NULL DEFAULT '',\n        linkedAt INTEGER NOT NULL,\n        PRIMARY KEY (paddler, tgUserId),\n        UNIQUE (paddler, handle)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "telegram_menu_buttons",
+      "tableName": "telegram_menu_buttons",
+      "sql": "CREATE TABLE telegram_menu_buttons (\n        botId  INTEGER NOT NULL,\n        chatId INTEGER NOT NULL,\n        url    TEXT NOT NULL,\n        PRIMARY KEY (botId, chatId)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "telegram_topics",
+      "tableName": "telegram_topics",
+      "sql": "CREATE TABLE telegram_topics (\n        paddler   TEXT NOT NULL,\n        chatId    INTEGER NOT NULL,\n        topicId   INTEGER NOT NULL,\n        threadId  TEXT NOT NULL DEFAULT '',\n        createdAt INTEGER NOT NULL,\n        PRIMARY KEY (paddler, chatId, topicId)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "turn_verdicts",
+      "tableName": "turn_verdicts",
+      "sql": "CREATE TABLE turn_verdicts (\n        sessionId     TEXT NOT NULL,\n        seq           INTEGER NOT NULL,\n        judgedAt      INTEGER NOT NULL,\n        bin           TEXT NOT NULL,\n        probabilities TEXT NOT NULL,\n        needs         REAL NOT NULL,\n        awaited       REAL NOT NULL,\n        score         REAL NOT NULL,\n        folded        INTEGER NOT NULL,\n        model         TEXT NOT NULL,\n        backend       TEXT NOT NULL,\n        questions     TEXT NOT NULL,\n        correctedBin  TEXT NOT NULL DEFAULT '',\n        correctedRank TEXT NOT NULL DEFAULT '',\n        correctedAt   INTEGER NOT NULL DEFAULT 0,\n        repliedAt     INTEGER NOT NULL DEFAULT 0,\n        PRIMARY KEY (sessionId, seq)\n      )"
     }
   ]
 }

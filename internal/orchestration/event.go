@@ -25,14 +25,15 @@ const (
 	KindRateLimited           = "rate_limited"
 	KindAttentionRaised       = "attention_raised"
 	KindAttentionResolved     = "attention_resolved"
-	// Scheduled-script job alerts: the job was paused because its script
-	// kept failing to load, its frontmatter drifted from the registered
-	// schedule, a wake agent kept suppressing its runs, or a run could not
-	// reach the agent it wakes.
-	KindAutomationJobBroken     = "automation_job_broken"
-	KindAutomationJobDrifted    = "automation_job_drifted"
-	KindAutomationJobSuppressed = "automation_job_suppressed"
-	KindAutomationJobWakeFailed = "automation_job_wake_failed"
+	// Script job alerts: the job was paused because its script kept failing
+	// to load, its frontmatter drifted from the registered one, a wake agent
+	// kept suppressing its runs, a run could not reach the agent it wakes, or
+	// the script kept failing on an event it subscribes to.
+	KindAutomationJobBroken       = "automation_job_broken"
+	KindAutomationJobDrifted      = "automation_job_drifted"
+	KindAutomationJobSuppressed   = "automation_job_suppressed"
+	KindAutomationJobWakeFailed   = "automation_job_wake_failed"
+	KindAutomationJobEventsFailed = "automation_job_events_failed"
 	// The user chose to update Tandem, but its source checkout has local
 	// commits the upstream branch lacks, so it needs a merge.
 	KindSourceUpdateDiverged = "source_update_diverged"
@@ -51,22 +52,23 @@ const fieldNeedsUser = "needsUser"
 
 // kindFields lists the predicate fields each event kind carries.
 var kindFields = map[string][]string{
-	KindSessionIdle:             {"sessionId", "sessionName", "repo", "paddler"},
-	KindSessionRequiresAction:   {"sessionId", "sessionName", "repo", "paddler", "title"},
-	KindTurnEnded:               {"sessionId", "sessionName", "repo", "paddler", "stopReason", fieldNeedsUser},
-	KindMessageReceived:         {"to", "from", "messageKind", "threadId"},
-	KindScriptReported:          {"repo", "script", "outcome", "wake", "thread"},
-	KindTimerFired:              {"paddler", "timerId"},
-	KindCollectionChanged:       {"paddler", "collection", "docId", "op"},
-	KindProposalDecided:         {"proposal", "proposalId", "name", "outcome", "proposerSession", "proposerPaddler", "replaces"},
-	KindRateLimited:             {"sessionId", "sessionName", "repo", "paddler", "harness", "resetAt", "autoContinue"},
-	KindAttentionRaised:         {"kind", "subject", "itemId", "sourceRef", "blocking"},
-	KindAttentionResolved:       {"kind", "subject", "itemId", "sourceRef", "blocking", "resolution"},
-	KindAutomationJobBroken:     {"repo", "script", "jobId"},
-	KindAutomationJobDrifted:    {"repo", "script", "jobId"},
-	KindAutomationJobSuppressed: {"repo", "script", "jobId"},
-	KindAutomationJobWakeFailed: {"repo", "script", "jobId"},
-	KindSourceUpdateDiverged:    {"repo", "release"},
+	KindSessionIdle:               {"sessionId", "sessionName", "repo", "paddler"},
+	KindSessionRequiresAction:     {"sessionId", "sessionName", "repo", "paddler", "title"},
+	KindTurnEnded:                 {"sessionId", "sessionName", "repo", "paddler", "promptId", "stopReason", fieldNeedsUser},
+	KindMessageReceived:           {"to", "from", "messageKind", "threadId"},
+	KindScriptReported:            {"repo", "script", "outcome", "wake", "thread"},
+	KindTimerFired:                {"paddler", "timerId"},
+	KindCollectionChanged:         {"paddler", "collection", "docId", "op"},
+	KindProposalDecided:           {"proposal", "proposalId", "name", "outcome", "proposerSession", "proposerPaddler", "replaces"},
+	KindRateLimited:               {"sessionId", "sessionName", "repo", "paddler", "harness", "resetAt", "autoContinue"},
+	KindAttentionRaised:           {"kind", "subject", "itemId", "sourceRef", "blocking"},
+	KindAttentionResolved:         {"kind", "subject", "itemId", "sourceRef", "blocking", "resolution"},
+	KindAutomationJobBroken:       {"repo", "script", "jobId"},
+	KindAutomationJobDrifted:      {"repo", "script", "jobId"},
+	KindAutomationJobSuppressed:   {"repo", "script", "jobId"},
+	KindAutomationJobWakeFailed:   {"repo", "script", "jobId"},
+	KindAutomationJobEventsFailed: {"repo", "script", "jobId"},
+	KindSourceUpdateDiverged:      {"repo", "release"},
 }
 
 // Event is one bus event. Fields are matched exactly by predicates, Text by
@@ -84,8 +86,8 @@ type Event struct {
 	// Added names the field an event published again now has. Only a match
 	// on that field selects it: the others had their chance the first time.
 	Added string `json:"added,omitempty"`
-	// Chain lists the triggers and intents whose turns led to this event
-	// (the causation guard).
+	// Chain lists the triggers, intents and subscribed script jobs that led
+	// to this event (the causation guard).
 	Chain []string `json:"chain,omitempty"`
 	// Detail is context for a prompt about the event; it is never matched.
 	Detail string `json:"detail,omitempty"`
@@ -149,7 +151,7 @@ func (e Event) summary(owner string) string {
 		if at := f["resetAt"]; at != "" {
 			out += ", resets " + at
 		}
-	case KindAutomationJobBroken, KindAutomationJobDrifted, KindAutomationJobSuppressed, KindAutomationJobWakeFailed:
+	case KindAutomationJobBroken, KindAutomationJobDrifted, KindAutomationJobSuppressed, KindAutomationJobWakeFailed, KindAutomationJobEventsFailed:
 		out = "scheduled script " + f["script"]
 		if repo := f["repo"]; repo != "" {
 			out += " in " + filepath.Base(repo)

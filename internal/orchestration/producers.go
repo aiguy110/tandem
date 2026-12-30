@@ -99,7 +99,7 @@ func (s *Service) Watch(sess *session.Session) {
 		}
 		chain := s.turnChain(sess.ID, end.PromptID)
 		s.enqueue(publication{build: func() (Event, bool) {
-			ev := s.sessionEvent(sess, KindTurnEnded, sess.ID+":"+end.PromptID, map[string]string{"stopReason": stopReason}, chain)
+			ev := s.sessionEvent(sess, KindTurnEnded, sess.ID+":"+end.PromptID, map[string]string{"promptId": end.PromptID, "stopReason": stopReason}, chain)
 			ev.Text += " " + stopReason
 			turns := append(s.endedTurns[sess.ID], ev)
 			s.endedTurns[sess.ID] = turns[max(0, len(turns)-maxEndedTurns):]
@@ -224,6 +224,9 @@ type Message struct {
 
 // PublishMessage publishes message_received for an accepted message.
 func (s *Service) PublishMessage(m Message) {
+	s.mu.Lock()
+	scriptChain := s.messageChains[m.ID]
+	s.mu.Unlock()
 	s.enqueue(publication{build: func() (Event, bool) {
 		ev := Event{Kind: KindMessageReceived, ID: m.ID, At: s.now(),
 			Fields: map[string]string{"to": m.To, "from": m.From, "messageKind": m.Kind, "threadId": m.ThreadID},
@@ -241,6 +244,8 @@ func (s *Service) PublishMessage(m Message) {
 		}
 		if m.FromSession != "" {
 			ev.Chain = s.currentChain(m.FromSession)
+		} else {
+			ev.Chain = scriptChain
 		}
 		return ev, true
 	}})
@@ -264,6 +269,8 @@ type ScriptReport struct {
 	// Thread names one of several wakes of the run; "" is the script's own
 	// thread.
 	Thread string `json:"thread,omitempty"`
+	// Chain is the run's causation chain, which means nothing on another host.
+	Chain []string `json:"-"`
 }
 
 // EventID identifies the report on the bus: a run with named wakes reports
@@ -299,7 +306,7 @@ func (s *Service) PublishScriptReport(ctx context.Context, r ScriptReport) error
 	slug, wakePaddler := strings.CutPrefix(r.Wake, "paddler:")
 	ev := Event{Kind: KindScriptReported, ID: r.EventID(), At: s.now(),
 		Fields: map[string]string{"repo": r.Repo, "script": r.Script, "outcome": r.Outcome, "wake": r.Wake},
-		Text:   r.Script + " " + truncateBytes(r.Context, scriptContextLimit), Scope: Scope{Repo: r.Repo}}
+		Text:   r.Script + " " + truncateBytes(r.Context, scriptContextLimit), Scope: Scope{Repo: r.Repo}, Chain: r.Chain}
 	if r.Thread != "" {
 		ev.Fields["thread"] = r.Thread
 	}
@@ -343,11 +350,12 @@ type AutomationAlert struct {
 	Detail string
 }
 
-// PublishAutomationAlert publishes an automation_job_* event.
+// PublishAutomationAlert publishes an automation_job_* event. The job is in
+// its chain, so a script never receives an alert about itself.
 func (s *Service) PublishAutomationAlert(a AutomationAlert) {
 	ev := Event{Kind: a.Kind, ID: a.JobID + ":" + a.Key, At: s.now(),
 		Fields: map[string]string{"repo": a.Repo, "script": a.Script, "jobId": a.JobID},
-		Text:   a.Detail, Scope: Scope{Repo: a.Repo}}
+		Text:   a.Detail, Scope: Scope{Repo: a.Repo}, Chain: []string{a.JobID}}
 	s.enqueue(publication{build: func() (Event, bool) { return ev, true }})
 }
 

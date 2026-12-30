@@ -114,7 +114,7 @@ func TestSchedulerPausesJobWhoseScriptKeepsFailingToLoad(t *testing.T) {
 	scheduler := &Scheduler{Service: service}
 	start := time.Date(2026, time.August, 2, 12, 0, 0, 0, time.UTC)
 	for i := 0; i < brokenAfter; i++ {
-		if err := scheduler.runJob(context.Background(), job, start.Add(time.Duration(i)*5*time.Minute), "scheduled"); err == nil {
+		if _, err := scheduler.runJob(context.Background(), job, start.Add(time.Duration(i)*5*time.Minute), invocation{trigger: "scheduled"}); err == nil {
 			t.Fatal("runJob of a missing script succeeded")
 		}
 		if i < brokenAfter-1 && len(alerts) != 0 {
@@ -191,7 +191,7 @@ func TestSchedulerAlertsWhenWakeReachesNoOne(t *testing.T) {
 	cleared = nil
 	scheduler := &Scheduler{Service: service}
 	for range 2 {
-		if err := scheduler.runJob(context.Background(), job, time.Now(), "scheduled"); err == nil {
+		if _, err := scheduler.runJob(context.Background(), job, time.Now(), invocation{trigger: "scheduled"}); err == nil {
 			t.Fatal("a wake to a missing paddler succeeded")
 		}
 	}
@@ -199,7 +199,7 @@ func TestSchedulerAlertsWhenWakeReachesNoOne(t *testing.T) {
 		t.Fatalf("attempts=%d alerts=%+v, want two attempts and one wake_failed alert", attempts, alerts)
 	}
 	missing = false
-	if err := scheduler.runJob(context.Background(), job, time.Now(), "scheduled"); err != nil {
+	if _, err := scheduler.runJob(context.Background(), job, time.Now(), invocation{trigger: "scheduled"}); err != nil {
 		t.Fatal(err)
 	}
 	if attempts != 3 || len(alerts) != 1 || len(cleared) != 1 || cleared[0] != JobAlertWakeFailed {

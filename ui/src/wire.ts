@@ -708,8 +708,14 @@ export interface AutomationJob {
   repositoryId: string;
   scriptPath: string;
   name: string;
+  // Empty for a script that only subscribes to events.
   cron: string;
   timezone: string;
+  // The events that run the script, and how many of them it has yet to handle
+  // or was given up on.
+  events?: OrchMatch[];
+  pendingEvents?: number;
+  failedEvents?: number;
   browserSnapshotId: string;
   defaultAgentProfile: string;
   wakePrompt: string;
@@ -1224,7 +1230,7 @@ export interface PaddlerCreateInput {
 
 // Proactive orchestration (docs/orchestration.md, "Step 3 design").
 export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired' | 'collection_changed' | 'proposal_decided' | 'rate_limited'
-  | 'automation_job_broken' | 'automation_job_drifted' | 'automation_job_suppressed' | 'automation_job_wake_failed' | 'source_update_diverged';
+  | 'automation_job_broken' | 'automation_job_drifted' | 'automation_job_suppressed' | 'automation_job_wake_failed' | 'automation_job_events_failed' | 'source_update_diverged';
 
 export interface OrchMatch {
   kind: OrchEventKind;

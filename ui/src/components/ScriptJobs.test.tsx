@@ -66,6 +66,18 @@ it('runs a job now on its host and shows a run\'s output and woken session', asy
   expect(focus).toHaveBeenCalledWith(wakeSessionId);
 });
 
+it('shows the events a script subscribes to and how many wait or failed', () => {
+  render(<ScriptJobRows hostId={LOCAL_HOST_ID} jobs={[{
+    ...job, cron: '', wakeHold: undefined, defaultAgentProfile: 'paddler:heimdall',
+    events: [{ kind: 'turn_ended', scope: 'own' }], pendingEvents: 1, failedEvents: 3,
+  }]} />);
+  expect(screen.getByText('when a turn ends (own: heimdall)')).toBeTruthy();
+  expect(screen.getByText('1 event waiting')).toBeTruthy();
+  expect(screen.getByText('3 events failed')).toBeTruthy();
+  expect(screen.queryByTitle('@tandem schedule')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Run now' }).title).toBe('Deliver the events it failed on again');
+});
+
 it('closes the wake session holding a job and refreshes its host', async () => {
   const { sent, closeAgent } = setup();
   expect(screen.getByText('Ad triage')).toBeTruthy();

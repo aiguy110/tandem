@@ -545,7 +545,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// Orchestration is built after messaging and paddlers; runs that finish
 	// before then are reported once it exists.
 	automationService.Reported = func(reportCtx context.Context, r automation.ScriptReport) error {
-		report := orchestration.ScriptReport{RunID: r.RunID, Repo: r.Repo, Script: r.Script, Outcome: r.Outcome, Wake: r.Wake, Context: r.Context, Handoff: r.Handoff, Thread: r.Thread}
+		report := orchestration.ScriptReport{RunID: r.RunID, Repo: r.Repo, Script: r.Script, Outcome: r.Outcome, Wake: r.Wake, Context: r.Context, Handoff: r.Handoff, Thread: r.Thread, Chain: r.Chain}
 		if host, slug, ok := automation.ParsePaddlerWake(r.Wake); ok && host != "" {
 			msgr := msgRef.Load()
 			if msgr == nil {
@@ -575,6 +575,11 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		attentionSources.automationAlert(a, repo)
 	}
 	automationService.AlertsCleared = attentionSources.automationAlertsCleared
+	automationService.WokeSession = func(sessionID string, chain []string) {
+		if orch := orchRef.Load(); orch != nil {
+			orch.ChainSession(sessionID, chain)
+		}
+	}
 	automationScheduler := &automation.Scheduler{Service: automationService}
 	automationScheduler.Start(ctx)
 	var historyLifecycle *historyimport.Lifecycle
@@ -676,6 +681,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		FilesDir: filepath.Join(cfg.Home, "message-files"), Files: promptFiles,
 		Store: db, Sessions: agents, Federation: federationService, LocalName: federationName, Token: token, Notifications: notificationCenter,
 		ScriptRun: automationService.ActiveRun, AcceptPeople: cfg.FederationAcceptPeople,
+		ScriptSending: func(runID, messageID string) func() {
+			chain, orch := automationService.RunChain(runID), orchRef.Load()
+			if len(chain) == 0 || orch == nil {
+				return func() {}
+			}
+			return orch.ChainMessage(messageID, chain)
+		},
 		OnSummaryChange: func() {
 			if h := wsHandler.Load(); h != nil {
 				h.BroadcastAgents()
@@ -795,16 +807,18 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	orchestrationChanged := make(chan struct{}, 1)
 	orchService = orchestration.New(orchestration.Options{
 		Store: db, Sessions: agents, Paddlers: paddlerService, Notifications: notificationCenter, Token: token,
-		RunScript: func(runCtx context.Context, repo, script string, args []string) error {
-			_, runErr := automationService.RunTriggered(runCtx, repo, script, args)
+		RunScript: func(runCtx context.Context, repo, script string, args, chain []string) error {
+			_, runErr := automationService.RunTriggered(runCtx, repo, script, args, chain)
 			return runErr
 		},
-		OnTriggerProposed: attentionSources.triggerProposal,
-		OnProposalDecided: attentionSources.proposalDecided,
+		ScriptEventsQueued: automationScheduler.EventsQueued,
+		OnTriggerProposed:  attentionSources.triggerProposal,
+		OnProposalDecided:  attentionSources.proposalDecided,
 		OnTriggerDeleted: func(id string) {
 			attentionSources.resolve("trigger_proposal:"+id, "superseded")
 		},
 		RunPaddler:          automationService.RunPaddler,
+		RunChain:            automationService.RunChain,
 		Artifacts:           artifactService,
 		DashboardChanged:    scheduleDashboardBroadcast,
 		DashboardPinChanged: schedulePaddlerBroadcast,
@@ -1323,6 +1337,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
+	automationScheduler.StartEvents(ctx)
 	// Scan project roots now, not when the spawn palette first asks, so it
 	// opens populated; the result is pushed to browsers that are connected.
 	handler.WarmDirs()

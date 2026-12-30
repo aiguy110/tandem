@@ -307,10 +307,11 @@ func automationAttentionID(kind, jobID string) string {
 }
 
 var automationAlertTitles = map[string]string{
-	automation.JobAlertBroken:     "Scheduled script paused",
-	automation.JobAlertDrifted:    "Scheduled script out of date",
-	automation.JobAlertSuppressed: "Scheduled script held by its wake session",
-	automation.JobAlertWakeFailed: "Scheduled script could not wake its agent",
+	automation.JobAlertBroken:       "Scheduled script paused",
+	automation.JobAlertDrifted:      "Scheduled script out of date",
+	automation.JobAlertSuppressed:   "Scheduled script held by its wake session",
+	automation.JobAlertWakeFailed:   "Scheduled script could not wake its agent",
+	automation.JobAlertEventsFailed: "Script keeps failing on its events",
 }
 
 func (a *attentionProducers) automationAlert(alert automation.JobAlert, repo string) {

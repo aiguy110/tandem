@@ -9,9 +9,9 @@ Tandem's MCP tools (browser and so on) only through grants the user approved.
 - `scripts_run {path, args?}`: run a saved script now.
 - `scripts_evaluate {source, args?, requestedTools?}`: run throwaway source.
 - `scripts_preapprove {path, registerSchedule?}`: ask the user to approve the
-  script's requested tools and, with `registerSchedule: true`, its schedule.
-  Adding a file never activates anything.
-- `scripts_unregister {path}`: remove a script's registered schedule (the file
+  script's requested tools and, with `registerSchedule: true`, its schedule
+  and events. Adding a file never activates anything.
+- `scripts_unregister {path}`: remove a script's registered schedule and events (the file
   may already be deleted; past runs stay in history). Unregister before
   deleting or renaming a scheduled script.
 
@@ -52,7 +52,7 @@ sends plain messages from it, over the paddler's own links, to paddlers only
 request links or ask; replies go to the paddler. A script with no paddler can
 only read the directory.
 
-The schedule and wake target are copied when the job is registered. After
+The schedule, events and wake target are copied when the job is registered. After
 editing them in the frontmatter, register again with `scripts_preapprove
 {path, registerSchedule: true}`; until then the old values apply, and the
 job shows as *out of date* and raises an `automation_job_drifted` alert.
@@ -65,12 +65,68 @@ stays open and keeps suppressing runs for 6 hours, it raises
 scheduled runs resume even if the session is still open. If a run cannot reach
 the agent it wakes (its paddler was deleted, its host is offline), the job
 raises `automation_job_wake_failed` and later failing runs try again; the alert
-clears once a wake gets through. The user can also
+clears once a wake gets through. `automation_job_events_failed` is covered under
+[Running on events](#running-on-events). The user can also
 *Run now* from the Schedules tab, which ignores pause and suppression. Each
 alert is a bus event (fields `repo`,
 `script`, `jobId`) and an attention card. Repeated identical skips are kept as
 one run row with a count, and runs older than 30 days that woke nobody are
 pruned.
+
+## Running on events
+
+A script can run when something happens in Tandem, instead of or as well as on
+a schedule:
+
+```ts
+/**
+ * @tandem
+ * name: turn-log
+ * tools:
+ *   - name: tandem-paddlers.collection_put
+ *     reason: Records each finished turn.
+ * events:
+ *   - kind: turn_ended
+ *     scope: any
+ * wake:
+ *   agentProfile: paddler:heimdall
+ */
+import { events, tools } from "tandem:runtime";
+
+for (const e of events) {
+  await tools["tandem-paddlers"].collection_put({
+    collection: "turns", id: `${e.fields.sessionId}.${e.fields.promptId}`,
+    data: { session: e.fields.sessionName, at: e.at },
+  });
+}
+```
+
+- `events` lists at most 10 matches, each `{kind, fields?, scope?, keywords?}`
+  as for a trigger ([paddlers](paddlers.md)). With `wake.agentProfile:
+  paddler:<slug>` the script subscribes as that paddler: `own` (the default
+  scope) is that paddler's events, and other paddlers' message bodies arrive
+  as an empty `text`. Otherwise it subscribes as the user.
+- Register with `scripts_preapprove {path, registerSchedule: true}`. The user
+  approves the events, and again whenever they or the paddler change.
+- Each run gets an array of `{kind, id, at, fields, scope, text, attempt}`: up
+  to 50 events, gathered for about 2 seconds. One run at a time. In a run
+  started another way `events` is empty.
+- Exit 0 means all of them were handled. If the run fails, they are delivered
+  again after 30 s, 2 min, 10 min and 1 h. So make handling an event twice
+  harmless, for example by keying what you write on `id`. Catch what is
+  pointless to retry.
+- After five attempts Tandem gives up on the event, wakes the script's agent
+  and raises `automation_job_events_failed`. *Run now*, or registering the
+  script again, delivers the given-up events again.
+- A run ends after 10 minutes. An open wake session does not hold event runs
+  back.
+- Events the script itself caused do not come back to it: its report, the
+  documents it writes, the messages it sends, and the first turn of a session
+  it wakes.
+- A paused job loses its waiting events and those published meanwhile.
+
+Use a trigger with `run_script` for an occasional reaction that needs no event
+data; subscribe when the script must see every event.
 
 ## Reporting
 

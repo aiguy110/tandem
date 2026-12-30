@@ -31,6 +31,9 @@ const (
 	JobAlertDrifted    = "drifted"
 	JobAlertSuppressed = "suppressed"
 	JobAlertWakeFailed = "wake_failed"
+	// JobAlertEventsFailed: the script kept failing on events it subscribes
+	// to, and they were given up on.
+	JobAlertEventsFailed = "events_failed"
 )
 
 // PausedByUser and PausedByScheduler are the AutomationJob.PausedBy values.
@@ -158,7 +161,7 @@ func (s *Service) JobHealth(job storepkg.AutomationJob) JobHealth {
 		}
 	}
 	if registeredSpecHash(script.Manifest) != job.ManifestHash {
-		return JobHealth{State: JobStateDrifted, Detail: "the script's schedule, browser or wake frontmatter changed since it was registered; register it again to apply"}
+		return JobHealth{State: JobStateDrifted, Detail: "the script's schedule, events, browser or wake frontmatter changed since it was registered; register it again to apply"}
 	}
 	return JobHealth{State: JobStateOK}
 }
@@ -200,12 +203,13 @@ func (s *Service) UnregisterJob(id string) error {
 		return err
 	}
 	slog.Info("automation job unregistered", "job_id", id, "script", job.ScriptPath, "repository", job.RepositoryID)
-	s.clearAlerts(id, JobAlertBroken, JobAlertDrifted, JobAlertSuppressed, JobAlertWakeFailed)
+	s.clearAlerts(id, JobAlertBroken, JobAlertDrifted, JobAlertSuppressed, JobAlertWakeFailed, JobAlertEventsFailed)
 	return nil
 }
 
 // SyncJob registers a job again from its script's current frontmatter, as
-// scripts_preapprove {registerSchedule: true} would. No session is present to
+// scripts_preapprove {registerSchedule: true} would. Only the user calls it,
+// which approves the events the script subscribes to. No session is present to
 // approve repository MCP grants, so a script that needs a missing grant is
 // refused. A job the user paused stays paused; a job the scheduler paused is
 // resumed, since its script loads again.
