@@ -53,9 +53,9 @@ export function sameDashboard(route: DashboardRoute | null | undefined, hostId: 
   return !!route && route.slug === slug && (route.hostId ?? LOCAL_HOST_ID) === (hostId ?? LOCAL_HOST_ID);
 }
 
-export function openDashboard(slug: string, hostId?: string): void {
+export function openDashboard(slug: string, hostId?: string, params?: string): void {
   const host = hostId && hostId !== LOCAL_HOST_ID ? `${encodeURIComponent(hostId)}/` : '';
-  openArtifactSurface(`${DASHBOARD_PREFIX}${host}${encodeURIComponent(slug)}`);
+  openArtifactSurface(`${DASHBOARD_PREFIX}${host}${encodeURIComponent(slug)}${params ? `?${params}` : ''}`);
 }
 
 export function dashboardSessionOrigin(hash: string): (DashboardRoute & { sessionId: string }) | undefined {

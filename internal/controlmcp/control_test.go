@@ -443,6 +443,39 @@ func TestTurnReadIsOnlyForScriptRuns(t *testing.T) {
 	}
 }
 
+func TestNotificationPostUsesActiveScriptIdentity(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req attention.ScriptNotificationRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+			r.URL.Path != attention.ScriptNotificationPath || req.RunID != "real-run" || req.Link.Dashboard != "ops" {
+			http.Error(w, "wrong script or notification", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"card"}`)
+	}))
+	defer daemon.Close()
+	call := func(script bool, payload string) string {
+		t.Helper()
+		var out strings.Builder
+		if err := Run(context.Background(), strings.NewReader(payload+"\n"), &out,
+			Config{ControlURL: daemon.URL, Token: "token", SessionID: "real-run", ScriptRun: script}); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	list := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	if strings.Contains(call(false, list), `"notification_post"`) || !strings.Contains(call(true, list), `"notification_post"`) {
+		t.Fatal("notification_post must be listed for scripts only")
+	}
+	post := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"notification_post","arguments":{"runId":"forged","key":"digest","title":"Updates","link":{"dashboard":"ops"}}}}`
+	if got := call(false, post); !strings.Contains(got, `"error"`) {
+		t.Fatalf("agent could post a script notification: %s", got)
+	}
+	if got := call(true, post); !strings.Contains(got, `"structuredContent":{"id":"card"}`) {
+		t.Fatalf("script could not post: %s", got)
+	}
+}
+
 func TestTurnMarkHandledTool(t *testing.T) {
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req attention.HandleRequest

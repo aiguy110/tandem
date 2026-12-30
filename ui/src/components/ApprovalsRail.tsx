@@ -332,6 +332,36 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
       </div>
     );
   }
+  if (kind === 'script_notification' && details) {
+    const { script, version, link } = details as {
+      script: string; version: string; link: { dashboard: string; params?: string } | { sessionId: string };
+    };
+    const dashboard = 'dashboard' in link;
+    const open = () => runAction('open', async () => {
+      const state = useStore.getState();
+      if (dashboard) {
+        openDashboard(link.dashboard, hostId, link.params);
+      } else {
+        const result = state.runNotificationUiAction(`${FOCUS_SESSION_PREFIX}${link.sessionId}`, hostId);
+        if (result.error) throw new Error(result.error);
+      }
+      const result = await state.updateAttention(id, { action: 'open', attentionVersion: version });
+      if (result.error) throw new Error(result.error);
+    });
+    return (
+      <div className={`appr notification ${SEVERITY_CLASS[severity]}`}>
+        <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {script}{hostBadge}</div>
+        <div className="what">{title}</div>
+        {message && <div className="notification-message" title={message}>{message}</div>}
+        <div className="acts">
+          <button className="btn-focus" disabled={pendingAction === 'open'} onClick={open}>
+            {dashboard ? 'Open dashboard' : 'Open session'}
+          </button>
+        </div>
+        {errorMessage}
+      </div>
+    );
+  }
   if (kind === 'automation_job') {
     return (
       <div className={`appr notification automation-alert ${SEVERITY_CLASS[severity]}`}>

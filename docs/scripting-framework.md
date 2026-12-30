@@ -417,6 +417,27 @@ for (const { fields } of events) {
 
 [Models](inference.md#http-api) need no grant: every run has a key for `/v1`.
 
+### Posting a notification
+
+Request `tandem-control.notification_post` to raise a non-blocking card with a link:
+
+```ts
+const { structuredContent: { id } } = await tools["tandem-control"].notification_post({
+  key: "overview", title: "Session overview", message: "6 updates, 2 need you",
+  link: { dashboard: "heimdall", params: new URLSearchParams({ view: "needs-you" }).toString() },
+});
+```
+
+Reuse the key to replace this script's card in place, including across runs and daemon
+restarts. Different scripts can use the same key without overwriting each other. Opening or
+dismissing the card clears it; the next post raises it again. If it was replaced after the
+user saw it, opening the old version leaves the new one in the rail.
+
+The link must name a pinned dashboard (`dashboard` with optional query-string `params`) or
+an open session (`sessionId`) on this host. External URLs aren't accepted. The key is a
+lowercase slug of at most 40 characters; the title is at most 80 characters and the optional
+message at most 200.
+
 ### Marking a turn handled
 
 `tandem-control.turn_mark_handled` takes a turn's card out of the user's

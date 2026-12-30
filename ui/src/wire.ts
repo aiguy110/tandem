@@ -345,7 +345,8 @@ export type AttentionUpdate =
   | { action: 'remind'; until: number }
   | { action: 'correct'; bin: TurnBin }
   | { action: 'correct'; rank: 'higher' | 'lower' }
-  | { action: 'unhandle' };
+  | { action: 'unhandle' }
+  | { action: 'open'; attentionVersion: string };
 
 // A request_attention card's form, saved in its details.questions.
 export interface AttentionQuestion {

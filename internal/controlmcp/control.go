@@ -37,6 +37,7 @@ const (
 	VaultFileTool         = "vault_file_request"
 	TurnReadTool          = "turn_read"
 	TurnHandledTool       = "turn_mark_handled"
+	NotificationPostTool  = "notification_post"
 )
 
 // QuotaPath is the daemon route quota_status reads.
@@ -142,7 +143,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 			tools = append(tools, vaultListDeclaration(), vaultRequestDeclaration(), vaultCreateDeclaration(), vaultCaptureDeclaration(), vaultFileDeclaration())
 		}
 		if s.cfg.ScriptRun {
-			tools = append(tools, turnReadDeclaration())
+			tools = append(tools, turnReadDeclaration(), notificationPostDeclaration())
 		}
 		s.result(req.ID, map[string]any{"tools": tools})
 	case "tools/call":
@@ -279,6 +280,25 @@ func (s *server) handle(ctx context.Context, line []byte) {
 			}
 			result := toolText(fmt.Sprintf("%d entries; the turn is in structuredContent.", len(turn.Entries)))
 			result["structuredContent"] = turn
+			s.result(req.ID, result)
+		case NotificationPostTool:
+			if !s.cfg.ScriptRun {
+				s.rpcError(req.ID, -32602, "notification_post is only available to automation scripts")
+				return
+			}
+			var args attention.ScriptNotificationRequest
+			if json.Unmarshal(p.Arguments, &args) != nil {
+				s.rpcError(req.ID, -32602, "invalid notification_post arguments")
+				return
+			}
+			args.RunID = s.cfg.SessionID
+			var outcome attention.ScriptNotificationResult
+			if err := s.daemonJSON(ctx, http.MethodPost, attention.ScriptNotificationPath, "", args, &outcome); err != nil {
+				s.rpcError(req.ID, -32603, err.Error())
+				return
+			}
+			result := toolText("Notification posted.")
+			result["structuredContent"] = outcome
 			s.result(req.ID, result)
 		case TurnHandledTool:
 			var args attention.HandleRequest
@@ -519,6 +539,26 @@ func turnReadDeclaration() map[string]any {
 			"promptId":  map[string]string{"type": "string", "description": "The prompt that started the turn."},
 			"toolChars": map[string]any{"type": "integer", "minimum": 0, "maximum": turnread.MaxToolChars, "description": "Size limit in bytes for each tool input and output, 2000 by default. Longer text loses its middle; 0 leaves them out."},
 		}, "required": []string{"sessionId", "promptId"}},
+	}
+}
+
+func notificationPostDeclaration() map[string]any {
+	return map[string]any{
+		"name":        NotificationPostTool,
+		"description": "Post a non-blocking notification for the user. Reusing this script's key replaces its open card. Opening the link clears the card; the next post raises it again. Links are to a Tandem dashboard or session on this host only. Returns {id}.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"key":     map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"},
+			"title":   map[string]any{"type": "string", "maxLength": 80},
+			"message": map[string]any{"type": "string", "maxLength": 200},
+			"link": map[string]any{"type": "object", "properties": map[string]any{
+				"dashboard": map[string]string{"type": "string", "description": "Slug of the paddler whose pinned dashboard to open."},
+				"params":    map[string]any{"type": "string", "maxLength": 2048, "description": "Optional URL query string, without the leading ?. Only allowed with dashboard."},
+				"sessionId": map[string]string{"type": "string", "description": "ID of the session to open, instead of a dashboard."},
+			}, "additionalProperties": false, "oneOf": []any{
+				map[string]any{"required": []string{"dashboard"}},
+				map[string]any{"required": []string{"sessionId"}},
+			}},
+		}, "required": []string{"key", "title", "link"}, "additionalProperties": false},
 	}
 }
 

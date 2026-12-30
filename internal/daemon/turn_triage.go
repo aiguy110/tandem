@@ -318,6 +318,9 @@ func (a *attentionProducers) userPrompted(sessionID string) {
 // updateCard carries out a rail card's menu command. act runs a card's own
 // notification action.
 func (a *attentionProducers) updateCard(ctx context.Context, u wsserver.AttentionUpdate, act func(ctx context.Context, id, action string) (string, error)) error {
+	if u.Action == "open" {
+		return a.OpenScriptNotification(u.ID, u.Version)
+	}
 	item, ok := a.Get(u.ID)
 	if !ok || item.ResolvedAt != 0 {
 		return errors.New("this notification is no longer open")
@@ -341,7 +344,7 @@ func (a *attentionProducers) updateCard(ctx context.Context, u wsserver.Attentio
 	case "unhandle":
 		return a.unhandle(item.ID)
 	case "dismiss":
-		if item.Kind == attention.TurnKind || item.Kind == telegram.StrangerKind {
+		if item.Kind == attention.TurnKind || item.Kind == telegram.StrangerKind || item.Kind == attention.ScriptNotificationKind {
 			return a.Resolve(item.ID, "dismissed")
 		}
 		if attention.IsNotification(item.ID) {
