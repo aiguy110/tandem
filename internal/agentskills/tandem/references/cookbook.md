@@ -549,6 +549,7 @@ it. `stalled` means that kept happening: tell the user and stop.
 1. Write the roadmap, get the user's agreement on items and order, and land it
    with the script on the main branch.
 2. `scripts_preapprove {path: ".tandem/scripts/roadmap.ts", registerSchedule: true}`.
+   If it returns `pending`, end the turn; the decision arrives as a prompt.
 3. `scripts_run {path: ".tandem/scripts/roadmap.ts"}` starts the first item, or
    prints why it doesn't.
 4. Optional: publish and pin [the roadmap dashboard](#6-dashboards-over-collections).
@@ -560,7 +561,8 @@ it. `stalled` means that kept happening: tell the user and stop.
    an explicit `session: "<host>/<agent>"` claim takes precedence over the
    dispatcher’s named wake. Without a claim, the dispatcher publishes a link
    only when it finds a unique session for the item’s thread, even if quota
-   prevents a retry. In the app, opening the link keeps a way back to the
+   prevents a retry. A blocked card also says when its session has an open
+   approval; that is as of the dispatcher's last run. In the app, opening the link keeps a way back to the
    dashboard. **Cleared, resume** sets an item to `ready`; the next eligible
    run still applies the quota checks.
 5. Every item done: `scripts_unregister {path: ".tandem/scripts/roadmap.ts"}`,

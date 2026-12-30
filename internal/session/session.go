@@ -399,7 +399,7 @@ func (s *Session) adapterExited(adapter agentadapter.Adapter, epoch uint64) {
 	}
 	payload, _ := json.Marshal(map[string]any{"kind": "error", "message": "The agent process exited unexpectedly. Your next prompt restarts it."})
 	s.emit(eventlog.Event{Kind: "error", Payload: payload})
-	s.emitStatus(Idle)
+	s.emitStatusAfterApproval()
 }
 
 // adapterExitNoticeDelay is how long adapterExited waits before reporting a
@@ -1161,11 +1161,18 @@ func (s *Session) permissionResolved(reqID, resolution string) {
 	s.emit(eventlog.Event{Kind: "permission_resolved", Payload: payload})
 }
 
+// resetApprovalsLocked drops the approvals of the agent's process and returns
+// them. Daemon-owned ones stay: their requester still waits, and gives up
+// through its own context when the process it serves is gone.
 func (s *Session) resetApprovalsLocked() map[string]agentadapter.Approval {
-	approvals := s.approvals
-	clear(s.approvalHandlers)
-	s.approvals = make(map[string]agentadapter.Approval)
-	return approvals
+	dropped := make(map[string]agentadapter.Approval)
+	for id, approval := range s.approvals {
+		if s.approvalHandlers[id] == nil {
+			dropped[id] = approval
+			delete(s.approvals, id)
+		}
+	}
+	return dropped
 }
 
 func (s *Session) expireApprovals(approvals map[string]agentadapter.Approval) {
@@ -1427,8 +1434,7 @@ func (s *Session) SwapAdapter(ctx context.Context, start func() (agentadapter.Ad
 	}
 	go s.pump(a, epoch, onExit)
 	s.SetControlMode(mode)
-	payload, _ := json.Marshal(map[string]any{"kind": "status", "status": "idle"})
-	s.emit(eventlog.Event{Kind: "status", Payload: payload})
+	s.emitStatusAfterApproval()
 	return nil
 }
 func (s *Session) OnEvent(cb func(eventlog.LoggedEvent)) func() {

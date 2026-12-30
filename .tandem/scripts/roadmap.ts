@@ -116,6 +116,7 @@ interface RoadmapRow {
   completedAt?: string;
   releasedAt?: string;
   sessionId?: string;
+  approval?: boolean;
 }
 
 export interface Decision {
@@ -313,7 +314,9 @@ export function decide(
       };
     }
     const [state, why] = states.get(id)!;
-    return { id, title, needs, touches, state, why };
+    // The session has an open card, whatever the item says it is blocked on.
+    const approval = sessions.get(id) === "blocked";
+    return { id, title, needs, touches, state, why, ...(approval && { approval }) };
   });
   return out;
 }
