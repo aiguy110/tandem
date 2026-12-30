@@ -96,7 +96,8 @@ but are not documented to agents or produced in any output.
 
 `system` events: `link_approved`, `link_denied`, `reply_reminder` and
 `mention_not_linked` (local only),
-`no_reply`, `timeout`, `recipient_gone`, `undeliverable`.
+`no_reply`, `timeout`, `recipient_gone`, `undeliverable`, `message_removed` (with the
+message's ID in `system.messageId`).
 
 **Link.** A directed grant `from → to`, stored and enforced on the **recipient's**
 host (the host that executes a command enforces its own policy):
@@ -206,8 +207,9 @@ with that `requestId` addressed to the replying agent. A reply to a request that
 since closed (for example because a later message from the same agent arrived first)
 is accepted under the ordinary link rules, and rejected `unknown_request` without a link.
 `system` envelopes from another host are accepted only for a link request the
-receiving host has pending (`link_approved`/`link_denied`) or an open request
-(`no_reply`, `recipient_gone`).
+receiving host has pending (`link_approved`/`link_denied`), an open request
+(`no_reply`, `recipient_gone`), or a message it sent to that agent (`message_removed`, once
+per message).
 
 ## Delivery to an agent
 
@@ -228,6 +230,11 @@ before presenting the next. Paddlers run independently. A `queued` result
 means durable acceptance, not that the agent has seen the message. After a
 daemon interruption an unfinished turn may be replayed. Entries that cannot
 be delivered after retries are shown as failed in the paddler roster.
+
+A person can remove a message that waits in a session's prompt queue. The agent never
+sees it, an inbox entry settles as `discarded` rather than failed, and the sender is
+told: `recipient_gone` for an ask, which closes the request, `message_removed` for
+anything else. A person who sent the message is not told.
 
 Direct session delivery and system notices (including link outcomes) do not use
 the inbox. Link outcomes can still go straight to a tool waiting on an approval.

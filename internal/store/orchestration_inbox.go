@@ -45,6 +45,10 @@ const orchestrationInboxFailuresIndex = `CREATE INDEX IF NOT EXISTS orchestratio
 
 var ErrPaddlerInboxGone = errors.New("paddler inbox missing or archived")
 
+// ErrPaddlerInboxRemoved is the delivery error of an item someone removed from
+// the session's prompt queue: it is settled as discarded, not failed.
+var ErrPaddlerInboxRemoved = errors.New("paddler inbox item removed from the prompt queue")
+
 type PaddlerInboxItem struct {
 	ID       string
 	Slug     string
@@ -356,6 +360,9 @@ WHERE q.seq = ? AND q.claimed = 1 AND q.attempts = ?`, claim.seq, item.Attempts)
 					return "", err
 				}
 			}
+		case errors.Is(deliveryErr, ErrPaddlerInboxRemoved):
+			state, outcome = "discarded", "discarded"
+			finishedAt = sql.NullInt64{Int64: now, Valid: true}
 		case retry && status == "paused":
 			outcome = "paused"
 			attempts--

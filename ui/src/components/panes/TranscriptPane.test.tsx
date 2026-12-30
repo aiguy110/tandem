@@ -2234,6 +2234,42 @@ describe('TranscriptPane steering', () => {
     await waitFor(() => expect(steer).toHaveBeenCalledWith('session-1', [], { includeQueue: true }));
   });
 
+  it('shows queued agent messages and wake-ups as such, without Edit', async () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
+    const working = agent();
+    working.status = 'working';
+    const at = '2026-10-24T00:00:00Z';
+    working.queuedPrompts = [
+      { id: 'q1', blocks: [{ type: 'text', text: 'typed' }], queuedAt: at },
+      {
+        id: 'q2', queuedAt: at, blocks: [{ type: 'text', text: '<tandem-message from="x">\nplease review\n</tandem-message>' }],
+        event: { kind: 'agent_message', direction: 'in', status: 'queued', envelope: { id: 'msg_1', threadId: 'thr_1', kind: 'ask', from: { host: 'node-b', agent: 'janus', name: 'janus' }, to: { host: 'node-a', agent: 'session-1' }, body: 'please review', hop: 0, sentAt: at } },
+      },
+      { id: 'q3', queuedAt: at, blocks: [{ type: 'text', text: 'timer went off' }], event: { kind: 'user_message', text: 'timer went off', orchestration: { source: 'timer_fired' } } },
+      { id: 'q4', queuedAt: at, blocks: [{ type: 'text', text: 'my note' }, { type: 'text', text: 'agent-only note' }], event: { kind: 'user_message', text: 'my note', blocks: [{ type: 'text', text: 'my note' }], orchestration: { source: 'quick_send' } } },
+    ];
+    const removeQueuedPrompt = vi.fn().mockResolvedValue({});
+    useStore.setState({
+      ...initialState, removeQueuedPrompt,
+      sessions: { 'session-1': working }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
+    }, true);
+    const view = render(<TranscriptPane />);
+    const rows = Array.from(view.container.querySelectorAll('.prompt-queue-row'));
+    expect(rows.map((row) => row.classList.contains('agent'))).toEqual([false, true, false, false]);
+    expect(rows[1].textContent).toContain('janus');
+    expect(rows[1].textContent).toContain('ask');
+    expect(rows[1].textContent).toContain('please review');
+    expect(rows[1].textContent).not.toContain('tandem-message');
+    expect(rows[2].textContent).toContain('timer');
+    expect(rows[3].textContent).not.toContain('agent-only note');
+    expect(rows.map((row) => row.querySelector('[title="Edit queued prompt"]') !== null)).toEqual([true, false, false, true]);
+
+    fireEvent.click(view.getByRole('button', { name: 'Remove queued prompt 2' }));
+    expect(removeQueuedPrompt).toHaveBeenLastCalledWith('session-1', 'q2');
+    fireEvent.click(view.getByRole('button', { name: 'Edit queued prompt 4' }));
+    await waitFor(() => expect((view.container.querySelector('[data-prompt-agent]') as HTMLTextAreaElement).value).toBe('my note'));
+  });
+
   it('keeps steering disabled with nothing typed, queued, or annotated', () => {
     vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
     const working = agent();

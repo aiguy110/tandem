@@ -760,6 +760,7 @@ body.dock-resizing .app { transition: none; }
 .agent-msg-kind { margin-left: auto; text-transform: uppercase; letter-spacing: .04em; }
 .agent-msg-status.steered, .agent-msg-status.started, .agent-msg-status.queued { color: var(--ok); }
 .agent-msg-status.pending { color: var(--warn); }
+.agent-msg-status.removed { color: var(--text-faint); }
 .agent-msg-status.rejected { background: var(--err-soft); color: var(--err); }
 .agent-msg.failed .agent-msg-status { background: var(--err-soft); color: var(--err); }
 
@@ -1094,6 +1095,9 @@ body.dock-resizing .app { transition: none; }
 .prompt-queue-row { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-dim); font-size: var(--fs-xs); }
 .prompt-queue-position { color: var(--text-faint); font-family: var(--font-mono); }
 .prompt-queue-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prompt-queue-row.agent { margin-left: -9px; padding-left: 6px; border-left: 3px solid var(--human); background: color-mix(in srgb, var(--human) 5%, transparent); }
+.prompt-queue-row .agent-msg-kind { flex: none; margin-left: 0; }
+.prompt-queue-peer { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }
 .prompt-queue-row > button { padding: 0 3px; }
 .prompt-queue-row > button:last-child { font-size: calc(15px * var(--ui-scale)); }
 .stop-btn { width: 30px; padding: 0; justify-content: center; color: var(--err); }

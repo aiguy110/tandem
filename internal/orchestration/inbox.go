@@ -184,6 +184,9 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 		if errors.Is(err, errBeforeTurn) || ctx.Err() != nil {
 			return true, errBeforeTurn
 		}
+		if errors.Is(err, session.ErrPromptRemoved) {
+			return false, store.ErrPaddlerInboxRemoved
+		}
 		return false, errors.New("paddler inbox prompt did not complete")
 	}
 	return false, nil

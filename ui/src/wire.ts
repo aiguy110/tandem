@@ -135,10 +135,18 @@ export type PromptBlock =
   | ({ type: 'image' } & ImageAssetRef)
   | { type: 'quote'; refSeq: number; role: string; quote: string; comment: string };
 
+// What a queued prompt will be recorded as, when it is not a message typed in
+// this session: an agent message, or a paddler inbox item (orchestration).
+export type QueuedPromptEvent =
+  | { kind: 'agent_message'; direction: 'in' | 'out'; envelope: AgentEnvelope; status: string; error?: string }
+  | { kind: 'user_message'; text?: string; blocks?: PromptBlock[]; orchestration?: { source: string } };
+
 export interface QueuedPrompt {
   id: string;
   blocks: PromptBlock[];
   queuedAt: string;
+  // Omitted for typed prompts and by older hosts.
+  event?: QueuedPromptEvent;
 }
 
 // A durable, mutable draft comment anchored to one transcript row (the
@@ -231,7 +239,7 @@ export type SessionEvent =
   | { kind: 'aside_completed'; asideId: string; stopReason?: string; error?: string }
   | { kind: 'usage'; used: number; size: number; cost?: { amount: number; currency: string } | null; subscription?: boolean; markers?: ContextMarker[]; updatedAt?: number }
   | { kind: 'control_state'; mode: ControlMode }
-  | { kind: 'prompt_queued'; promptId: string; blocks: PromptBlock[]; queuedAt: string; position: number }
+  | { kind: 'prompt_queued'; promptId: string; blocks: PromptBlock[]; queuedAt: string; position: number; event?: QueuedPromptEvent }
   | { kind: 'prompt_started'; promptId: string; blocks: PromptBlock[]; queuedAt: string }
   | { kind: 'prompt_removed'; promptId: string; blocks: PromptBlock[]; queuedAt: string }
   | { kind: 'audio_preference'; enabled: boolean }

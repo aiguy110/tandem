@@ -159,6 +159,10 @@ func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerI
 		if errors.Is(err, errInboxBeforeTurn) || ctx.Err() != nil {
 			return true, errInboxBeforeTurn
 		}
+		if errors.Is(err, session.ErrPromptRemoved) {
+			s.messageRemoved(env)
+			return false, store.ErrPaddlerInboxRemoved
+		}
 		return false, errors.New("paddler inbox prompt did not complete")
 	}
 	return false, nil
