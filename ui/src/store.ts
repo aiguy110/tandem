@@ -738,7 +738,7 @@ export interface StoreState {
   // From a subagent child: wakes its parent with `text`, or without it the
   // child's latest reply (docs/subagents.md).
   subagentSendToParent: (sessionId: string, text?: string) => Promise<AckResult>;
-  respond: (sessionId: string, reqId: string, optionId: string) => void;
+  respond: (sessionId: string, reqId: string, optionId: string) => Promise<AckResult>;
   setMode: (sessionId: string, modeId: string) => void;
   setConfigOption: (sessionId: string, configId: string, value: string | boolean) => void;
   getClosePreview: (sessionId: string) => Promise<ClosePreview>;
@@ -3373,7 +3373,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (!a) return st;
         return { sessions: { ...st.sessions, [sessionId]: { ...a, pendingApprovals: a.pendingApprovals.filter((p) => p.reqId !== reqId) } } };
       });
-      client.send({ t: 'permission_response', sessionId, reqId, optionId });
+      return new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, resolve);
+        client.send({ t: 'permission_response', sessionId, reqId, optionId, corrId });
+      });
     },
     setMode: (sessionId, modeId) => client.send({ t: 'set_mode', sessionId, modeId }),
     setConfigOption: (sessionId, configId, value) => client.send({ t: 'set_config_option', sessionId, configId, value }),

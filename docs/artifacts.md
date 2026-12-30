@@ -147,8 +147,15 @@ the dashboard stays open with **Open session**, unless its `spawn` request sets
 `open_session` follows a session link in the same Tandem tab. For an open
 session, chat includes **Back to dashboard**. Pass the dashboard host's session
 ID. Keep a normal session URL on links for modified clicks and non-Tandem viewers.
+`asks` lists the open `request_attention` cards and permissions of the
+dashboard host's sessions, leaving out those the user hid with a reminder.
+`answer_attention` submits a form directly; it names the version of the form
+the user saw, so a replaced form is refused. `respond_permission` only opens
+Tandem's own dialog with the request's text and options, and that dialog ignores
+its buttons for the first half second. A page can therefore neither approve a
+permission nor change what the user reads. Any pinned dashboard can use these.
 Pin trusted, preferably self-contained HTML: scripts run in
-the dashboard can read and transmit any collection data made available to it.
+the dashboard can read and transmit any collection data and requests made available to it.
 Artifacts, including the HTML of pinned dashboards, are readable independently
 of the bridge, so don't bake private collection values into published HTML.
 Downloads and historical revisions cannot use the bridge.
@@ -163,8 +170,8 @@ what to highlight. The page gets them when it loads, and over the bridge when th
 follows another link while it is open. They stay in the address, so a reload passes them again.
 
 The parent side of the bridge is `ui/src/dashboardBridge.ts`. The Telegram dashboard page
-([channels.md § Dashboards](channels.md#dashboards)) uses it too, without `spawn`
-or `open_session`.
+([channels.md § Dashboards](channels.md#dashboards)) uses it too, without `spawn`,
+`open_session` or the request actions.
 
 ## Revision picker
 

@@ -171,6 +171,26 @@ ID) to open chat in the app without a reload. Leave the regular session URL
 as the anchor href for modified clicks, Telegram and older app versions.
 Do not open a session automatically just because a parameter names it.
 
+To show what waits on the user, use asks. It returns {asks}: the open
+request_attention cards and tool permissions of all sessions on the
+dashboard's host, each {id, kind: "attention" or "permission", version,
+sessionId, sessionName, title, message, raisedAt, questions}. questions, if
+any, are [{id, type: "choice" or "text", prompt, options, multiple}]. After
+the first asks, the watch port also receives {type: "asks"} when the list
+changes; keep half-filled forms whose id and version are unchanged.
+
+- answer_attention {id, version, answers: [{id, choices} or {id, text}]} sends
+  the user's answers to the session. It is refused if the form changed since
+  that version. Send only what the user entered, when they press a button.
+  A card without questions can't be answered here: link to its session.
+- respond_permission {id} opens Tandem's own dialog, where the user reads the
+  request and decides. The page can't choose the answer.
+
+Both return {} once the session has the answer, or an error ("cancelled" if
+the user closed the dialog). Don't time them out or resend them. Only one
+Tandem dialog can be open at a time. They work only in the Tandem app; the
+Telegram page and older versions reply with an error, so hide the list then.
+
 To change the owning paddler's own collections (never another paddler's), use
 put (collection, data, optional id), patch (collection, id, merge) or delete
 (collection, id). Each takes an optional ifRevision and returns the same result

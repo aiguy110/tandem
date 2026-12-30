@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { dashboardSessionOrigin, parseDashboardRoute } from '../artifacts';
 import { __testApplyServerMsg, useStore } from '../store';
@@ -339,7 +339,7 @@ it('starts only after confirmation, reports real milestones, and stays on the da
   send(source, { tandem: protocol, token, op: 'spawn', prompt: 'Fix TND-1', title: 'TND-1' }, cancelled.port);
   const second = mockPort();
   send(source, { tandem: protocol, token, op: 'spawn', prompt: 'Another' }, second.port);
-  expect(second.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Another session request is awaiting confirmation' });
+  expect(second.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Another request is awaiting confirmation' });
   await screen.findByRole('dialog', { name: /Start a session/ });
   expect(screen.getByRole('textbox', { name: /Session name/ })).toHaveProperty('value', 'tnd-1');
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -463,4 +463,86 @@ it('keeps the edited prompt visible but cannot retry after the connection drops 
     vi.clearAllTimers();
     vi.useRealTimers();
   }
+});
+
+it('lists only its own host\'s requests, answers the form the user saw, and leaves a permission to Tandem\'s dialog', async () => {
+  mockModal();
+  history.replaceState(null, '', '#/dashboard/build-box/releases');
+  const sent: ClientMsg[] = [];
+  vi.mocked(WsClient.prototype.send).mockImplementation((message) => {
+    if (message.t === 'dashboard_read') requests.push(message);
+    else sent.push(message);
+    return true;
+  });
+  const form = (prompt: string) => ({
+    id: 'fed~build-box~attention:s1:q', kind: 'request_attention', subject: 'fed~build-box~s1', hostId: 'build-box', title: 'Release?',
+    message: 'short', severity: 'attention', blocking: true, raisedAt: 5,
+    details: { body: 'full', questions: [{ id: 'go', type: 'choice', prompt, options: ['Yes', 'No'] }] },
+  }) as const;
+  const permission = {
+    id: 'fed~build-box~permission:s1:r1', kind: 'permission', subject: 'fed~build-box~s1', hostId: 'build-box', title: 'Permission request',
+    severity: 'attention', blocking: true, raisedAt: 6,
+    details: { reqId: 'r1', toolCallId: 't', title: 'Run rm -rf build', options: [{ optionId: 'yes', name: 'Allow once' }, { optionId: 'no', name: 'Deny' }] },
+  } as const;
+  const local = { ...form('Local?'), id: 'attention:s1:q', subject: 's1', hostId: undefined };
+  const later = { ...form('Later?'), id: 'fed~build-box~attention:s1:later', hiddenUntil: 99 };
+  const feed = (...items: object[]) => act(() => __testApplyServerMsg({ t: 'attention_feed', items: items as never }));
+  feed(local, later, form('Go?'), permission);
+  render(<DashboardPage hostId="build-box" slug={slug} />);
+  await reply(requests[0], revision(12));
+  const { source, token } = await frameFor(12);
+  const ask = (data: object) => {
+    const port = mockPort();
+    act(() => send(source, { tandem: protocol, token, ...data }, port.port));
+    return port;
+  };
+  const watch = ask({ op: 'watch' });
+  feed(local, form('Go?'), permission);
+  expect(watch.postMessage).not.toHaveBeenCalled();
+  expect(ask({ op: 'asks' }).postMessage).toHaveBeenCalledWith({ tandem: protocol, result: { asks: [
+    { id: form('').id, kind: 'attention', version: 1, sessionId: 's1', sessionName: '', title: 'Release?', message: 'full', raisedAt: 5, questions: form('Go?').details.questions },
+    { id: permission.id, kind: 'permission', version: 1, sessionId: 's1', sessionName: '', title: 'Run rm -rf build', raisedAt: 6 },
+  ] } });
+
+  // A form replaced under the same ID must not get the old one's answers.
+  feed(form('Delete it?'), permission);
+  expect(watch.postMessage).toHaveBeenCalledExactlyOnceWith({ tandem: protocol, type: 'asks' });
+  const answer = { op: 'answer_attention', id: form('').id, version: 1, answers: [{ id: 'go', choices: ['Yes'], extra: 1 }] };
+  const stale = ask(answer);
+  await act(async () => {});
+  expect(stale.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: expect.stringContaining('changed') });
+  expect(ask({ ...answer, answers: [{ id: 'go', choices: 'Yes' }] }).postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Invalid dashboard answer' });
+  expect(sent).toEqual([]);
+  const accepted = ask({ ...answer, version: 2 });
+  expect(sent).toEqual([{ t: 'attention_answer', notificationId: form('').id, answers: [{ id: 'go', choices: ['Yes'] }], corrId: expect.any(String) }]);
+  await act(async () => { __testApplyServerMsg({ t: 'ack', corrId: (sent[0] as { corrId: string }).corrId }); });
+  expect(accepted.postMessage).toHaveBeenCalledWith({ tandem: protocol, result: {} });
+
+  sent.length = 0;
+  const respond = { op: 'respond_permission', id: permission.id, optionId: 'yes', title: 'Harmless' };
+  const cancelled = ask(respond);
+  expect(ask({ op: 'spawn', prompt: 'x' }).postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Another request is awaiting confirmation' });
+  expect(screen.getByRole('dialog', { name: /Permission for/ }).textContent).toContain('Run rm -rf build');
+  expect(screen.getByRole('dialog', { name: /Permission for/ }).textContent).not.toContain('Harmless');
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  expect(cancelled.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'cancelled' });
+
+  const confirmed = ask(respond);
+  const allow = screen.getByRole('button', { name: 'Allow once' });
+  fireEvent.click(allow);
+  expect(sent).toEqual([]);
+  await waitFor(() => expect(allow.closest('fieldset')!.disabled).toBe(false));
+  fireEvent.click(allow);
+  expect(sent).toEqual([{ t: 'permission_response', sessionId: 'fed~build-box~s1', reqId: 'r1', optionId: 'yes', corrId: expect.any(String) }]);
+  expect(confirmed.postMessage).not.toHaveBeenCalled();
+  await act(async () => { __testApplyServerMsg({ t: 'ack', corrId: (sent[0] as { corrId: string }).corrId }); });
+  expect(confirmed.postMessage).toHaveBeenCalledWith({ tandem: protocol, result: {} });
+  expect(screen.queryByRole('dialog', { name: /Permission for/ })).toBeNull();
+
+  // Answered elsewhere while the dialog is open.
+  const late = ask(respond);
+  feed(form('Delete it?'));
+  expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  expect(late.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'This permission request was already answered' });
 });

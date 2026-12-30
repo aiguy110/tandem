@@ -138,7 +138,7 @@ it('uses feed session and request IDs for permission and browser decisions witho
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Keep control' })));
   fireEvent.click(screen.getByText('Turn complete'));
 
-  expect(send).toHaveBeenCalledWith({ t: 'permission_response', sessionId: session, reqId: 'req-1', optionId: 'yes' });
+  expect(send).toHaveBeenCalledWith({ t: 'permission_response', sessionId: session, reqId: 'req-1', optionId: 'yes', corrId: expect.any(String) });
   expect(send).toHaveBeenCalledWith({ t: 'browser_control', sessionId: session, browserId: 'browser-2', action: 'release' });
   expect(systemAction).toHaveBeenCalledWith('wait-1', 'keep-control');
   expect(useStore.getState().focusedId).toBe(session);

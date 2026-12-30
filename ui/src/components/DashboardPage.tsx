@@ -1,18 +1,41 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ARTIFACT_SANDBOX } from '../artifactDocument';
 import { openDashboardSessionRoute, parseDashboardRoute, sameDashboard, useArtifactContent, type DashboardRoute } from '../artifacts';
-import { attachDashboardBridge, dashboardDocument, MAX_SESSION_NAME, MAX_SPAWN_PROMPT_BYTES, type DashboardBridge, type DashboardSpawnInput, type DashboardSpawnReply } from '../dashboardBridge';
+import { isHidden } from '../attentionLayout';
+import { attachDashboardBridge, CONFIRMING, dashboardDocument, MAX_SESSION_NAME, MAX_SPAWN_PROMPT_BYTES, type DashboardAsk, type DashboardBridge, type DashboardReply, type DashboardSpawnInput, type DashboardSpawnReply } from '../dashboardBridge';
+import { splitSessionId } from '../messaging';
 import { hostLabel } from '../paddlers';
 import { sessionHash } from '../sessionLinks';
 import { hostSession, isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
-import type { ArtifactRevisionInfo, DashboardSpawnPhase } from '../wire';
+import type { Approval, ArtifactRevisionInfo, AttentionItem, AttentionQuestion, DashboardSpawnPhase } from '../wire';
 import { ArtifactPageSurface } from './ArtifactView';
+import { PermissionActions, PermissionRequestDetails } from './PermissionRequest';
 
 // A dashboard's request to start a session, awaiting the user's confirmation.
 interface SpawnRequest extends DashboardSpawnInput {
   reply: DashboardSpawnReply;
   signal: AbortSignal;
   revision: ArtifactRevisionInfo;
+}
+
+// A dashboard's request to answer a tool permission.
+interface PermissionReview {
+  item: AttentionItem;
+  reply: DashboardReply<object>;
+}
+
+type Confirmation = { spawn: SpawnRequest } | { permission: PermissionReview };
+type Offer = (request: Confirmation) => boolean;
+
+// How long the permission dialog ignores its buttons after it opens, so a
+// click meant for the page can't answer it.
+const PERMISSION_ARM_MS = 500;
+
+// The requests a dashboard may show: request_attention cards and permissions
+// of its own host's sessions that the notifications rail shows too.
+function dashboardAskItems(items: AttentionItem[], hostId: string | undefined): AttentionItem[] {
+  return items.filter((item) => (item.kind === 'request_attention' || item.kind === 'permission') && item.subject && item.details
+    && !isHidden(item) && (hostId ? item.hostId === hostId : isLocalHost(item.hostId)));
 }
 
 function focusDashboardSession(route: DashboardRoute, sessionId: string) {
@@ -30,9 +53,9 @@ export function DashboardPage({ hostId: requestedHost, slug, params = '', active
   const version = useStore((s) => s.dashboardVersions[hostId ?? LOCAL_HOST_ID] ?? 0);
   const getDashboard = useStore((s) => s.getPaddlerDashboard);
   const [view, setView] = useState<{ revision: ArtifactRevisionInfo; version: number } | { error: string } | null>(null);
-  const [confirm, setConfirm] = useState<SpawnRequest | null>(null);
-  const pending = useRef<SpawnRequest | null>(null);
-  const offer = useCallback((request: SpawnRequest) => {
+  const [confirm, setConfirm] = useState<Confirmation | null>(null);
+  const pending = useRef<Confirmation | null>(null);
+  const offer = useCallback<Offer>((request) => {
     if (pending.current) return false;
     pending.current = request;
     setConfirm(request);
@@ -72,12 +95,14 @@ export function DashboardPage({ hostId: requestedHost, slug, params = '', active
           hostId={hostId} slug={slug} params={params} revision={view.revision} version={view.version} offer={offer} active={active} />
       : <ArtifactPageSurface active={active} title="Dashboard" meta={slug}
           content={conn === 'connected' && view && 'error' in view ? { state: 'error', message: view.error } : { state: 'loading' }} />}
-    {active && confirm && <DashboardSpawnDialog hostId={hostId} slug={slug} request={confirm} onDismiss={dismiss} onOpen={openSession} />}
+    {active && confirm && ('spawn' in confirm
+      ? <DashboardSpawnDialog hostId={hostId} slug={slug} request={confirm.spawn} onDismiss={dismiss} onOpen={openSession} />
+      : <DashboardPermissionDialog {...confirm.permission} onDismiss={dismiss} />)}
   </div>;
 }
 
 function DashboardRevision({ hostId, slug, params, revision, version, offer, active }: {
-  hostId: string | undefined; slug: string; params: string; revision: ArtifactRevisionInfo; version: number; offer: (request: SpawnRequest) => boolean; active: boolean;
+  hostId: string | undefined; slug: string; params: string; revision: ArtifactRevisionInfo; version: number; offer: Offer; active: boolean;
 }) {
   // The publishing session is named by its own host; fetch through the
   // namespaced ID so the daemon routes the document there.
@@ -94,7 +119,7 @@ function DashboardRevision({ hostId, slug, params, revision, version, offer, act
 }
 
 function DashboardFrame({ hostId, slug, params, revision, version, html, offer }: {
-  hostId: string | undefined; slug: string; params: string; revision: ArtifactRevisionInfo; version: number; html: string; offer: (request: SpawnRequest) => boolean;
+  hostId: string | undefined; slug: string; params: string; revision: ArtifactRevisionInfo; version: number; html: string; offer: Offer;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const attached = useRef<DashboardBridge | null>(null);
@@ -107,7 +132,20 @@ function DashboardFrame({ hostId, slug, params, revision, version, html, offer }
   const { current: pinned } = useRef(revision);
   const { artifactId, revision: revisionId } = pinned;
 
+  const items = useStore((s) => s.attentionItems);
+  const askContent = useMemo(() => JSON.stringify(dashboardAskItems(items, hostId)), [items, hostId]);
+  const askVersions = useRef(new Map<string, { content: string; version: number }>());
+
   useLayoutEffect(() => {
+    const askItems = () => dashboardAskItems(useStore.getState().attentionItems, hostId);
+    const askVersion = (item: AttentionItem) => {
+      const content = JSON.stringify(item);
+      const known = askVersions.current.get(item.id);
+      if (known?.content === content) return known.version;
+      const version = (known?.version ?? 0) + 1;
+      askVersions.current.set(item.id, { content, version });
+      return version;
+    };
     const target = { slug, ...(hostId ? { hostId } : {}), artifactId, revision: revisionId };
     const bridge = attachDashboardBridge(frame.current!, token, {
       current: () => sameDashboard(parseDashboardRoute(location.hash), hostId, slug),
@@ -122,7 +160,32 @@ function DashboardFrame({ hostId, slug, params, revision, version, html, offer }
         else location.hash = sessionHash(hostId ? `fed~${hostId}~${sessionId}` : sessionId);
         return true;
       },
-      spawn: (request, reply, signal) => offer({ ...request, reply, signal, revision: pinned }),
+      spawn: (request, reply, signal) => offer({ spawn: { ...request, reply, signal, revision: pinned } }),
+      asks: {
+        list: () => askItems().map((item): DashboardAsk => {
+          const subject = item.subject!;
+          const { body, questions } = item.details as { body?: string; questions?: AttentionQuestion[] };
+          const permission = item.kind === 'permission';
+          const message = body || item.message;
+          return {
+            id: item.id, kind: permission ? 'permission' : 'attention', version: askVersion(item),
+            sessionId: splitSessionId(subject).sessionId, sessionName: useStore.getState().sessions[subject]?.name ?? '',
+            title: permission ? (item.details as Approval).title : item.title, raisedAt: item.raisedAt,
+            ...(message && !permission ? { message } : {}), ...(questions?.length ? { questions } : {}),
+          };
+        }),
+        answer: async (id, version, answers) => {
+          const item = askItems().find((ask) => ask.id === id && ask.kind === 'request_attention');
+          if (!item || askVersion(item) !== version) throw new Error('This request changed or was already answered');
+          const { error } = await useStore.getState().answerAttention(id, answers);
+          if (error) throw new Error(error);
+        },
+        confirmPermission: (id, reply) => {
+          const item = askItems().find((ask) => ask.id === id && ask.kind === 'permission');
+          if (!item) return 'This permission request was already answered';
+          return offer({ permission: { item, reply } }) ? undefined : CONFIRMING;
+        },
+      },
     }, initialParams);
     attached.current = bridge;
     return () => {
@@ -132,9 +195,71 @@ function DashboardFrame({ hostId, slug, params, revision, version, html, offer }
   }, [hostId, slug, pinned, artifactId, revisionId, token, offer, initialParams]);
 
   useLayoutEffect(() => { attached.current?.changed(); }, [version]);
+  useLayoutEffect(() => { attached.current?.asksChanged(); }, [askContent]);
   useLayoutEffect(() => { attached.current?.setParams(params); }, [params]);
 
   return <iframe ref={frame} title={revision.title} sandbox={ARTIFACT_SANDBOX} srcDoc={doc} />;
+}
+
+// Tandem's own confirmation for a permission, outside the dashboard's HTML:
+// the page chooses which request to show, never what it says or the answer.
+function DashboardPermissionDialog({ item, reply, onDismiss }: PermissionReview & { onDismiss: () => void }) {
+  const sessionId = item.subject!;
+  const approval = item.details as Approval;
+  const sessionName = useStore((s) => s.sessions[sessionId]?.name ?? splitSessionId(sessionId).sessionId);
+  const open = useStore((s) => s.attentionItems.some((current) => current.id === item.id));
+  const respond = useStore((s) => s.respond);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    if (!element.open) element.showModal();
+    const timer = window.setTimeout(() => setArmed(true), PERMISSION_ARM_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const gone = !open && !busy;
+  const close = () => {
+    if (busy) return;
+    reply({ error: gone ? 'This permission request was already answered' : error || 'cancelled' });
+    onDismiss();
+  };
+  const answer = async (optionId: string) => {
+    if (!armed || busy) return;
+    setBusy(true);
+    setError('');
+    const result = await respond(sessionId, approval.reqId, optionId);
+    if (result.error) {
+      setError(result.error);
+      setBusy(false);
+      return;
+    }
+    reply({ result: {} });
+    onDismiss();
+  };
+
+  return <dialog ref={dialog} className="modal adapter-modal paddler-modal dashboard-dialog" aria-labelledby="dashboard-permission-title"
+    onCancel={(e) => { e.preventDefault(); close(); }}
+    onKeyDown={(e) => { e.stopPropagation(); }}>
+      <div className="automation-header">
+        <div>
+          <div className="primary" id="dashboard-permission-title">Permission for {sessionName}{item.hostName ? ` on ${item.hostName}` : ''}</div>
+          <div className="sub">Opened from the dashboard. The request below comes from the session.</div>
+        </div>
+        {/* First in the dialog, so it takes the initial focus and Enter can't allow. */}
+        <button type="button" className="automation-close" aria-label="Close" disabled={busy} onClick={close}>×</button>
+      </div>
+      <div className="paddler-form">
+        <PermissionRequestDetails title={approval.title} />
+        {error && <div className="paddlers-error" role="alert">{error}</div>}
+        {gone
+          ? <div role="status">This request was already answered.</div>
+          : <fieldset className="dashboard-permission-actions" disabled={!armed || busy}>
+              <PermissionActions options={approval.options} onRespond={(optionId) => void answer(optionId)} />
+            </fieldset>}
+      </div>
+  </dialog>;
 }
 
 const phaseLabel: Record<DashboardSpawnPhase, string> = {
@@ -196,7 +321,7 @@ function DashboardSpawnDialog({ hostId, slug, request, onDismiss, onOpen }: {
     if (request.autoOpen && !signal.aborted && sameDashboard(parseDashboardRoute(location.hash), hostId, slug)) onOpen(result.sessionId);
   };
 
-  return <dialog ref={dialog} className="modal adapter-modal paddler-modal dashboard-spawn-dialog" aria-labelledby="dashboard-spawn-title"
+  return <dialog ref={dialog} className="modal adapter-modal paddler-modal dashboard-dialog" aria-labelledby="dashboard-spawn-title"
     onCancel={(e) => { e.preventDefault(); cancel(); }}
     onKeyDown={(e) => { e.stopPropagation(); }}>
       <div className="automation-header">

@@ -124,6 +124,8 @@ is marked handled, covered by the second.
 
 ## Actions on the dashboard
 
+Built: [`artifacts.md`](artifacts.md#dashboards).
+
 A dashboard can open a session and answer a `request_attention` form directly. For a tool
 permission, Tandem shows its own confirmation outside the dashboard's HTML, so a bug in the
 page can't approve a tool call. Revisit this if it proves too slow to use.

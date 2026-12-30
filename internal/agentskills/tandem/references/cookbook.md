@@ -631,6 +631,8 @@ turn-end card until the user has reviewed the layout and real examples.
    To keep taps inside the app, use the bridge's `open_session` on plain
    clicks when `window.tandemDashboardCanOpenSession` is true. Keep the real
    URL for modified clicks and other viewers.
+   List open requests with `asks` above the summaries: the user can answer
+   `request_attention` forms there, and permissions open Tandem's own dialog.
 5. Only after approval, if the overview is to replace cards, write the
    summary first, post or replace the dashboard notification second, and
    mark only exact event turns still in the saved overview. Ask for approval

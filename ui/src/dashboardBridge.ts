@@ -3,16 +3,19 @@
 // Keep it free of UI imports: the Telegram page must stay small.
 
 import { artifactDocument } from './artifactDocument';
-import type { DashboardCollectionRead, DashboardCollectionWrite } from './wire';
+import type { AttentionAnswer, AttentionQuestion, DashboardCollectionRead, DashboardCollectionWrite } from './wire';
 
 const PROTOCOL = 'dashboard/v1';
 const MAX_IN_FLIGHT = 8;
+const BUSY = 'Too many dashboard requests in progress';
+export const CONFIRMING = 'Another request is awaiting confirmation';
 // Mirrors the daemon's 64 KB document limit (internal/orchestration); the
 // daemon enforces it on the stored document.
 const MAX_WRITE_JSON = 64 << 10;
 // Mirrors the daemon's dashboard_spawn limits (internal/wsserver/dashboard.go).
 export const MAX_SPAWN_PROMPT_BYTES = 32 << 10;
 const MAX_SPAWN_TITLE = 200;
+const MAX_ANSWERS = 100;
 export const MAX_SESSION_NAME = 80;
 
 export interface DashboardSpawnInput {
@@ -21,7 +24,30 @@ export interface DashboardSpawnInput {
   autoOpen: boolean;
 }
 
-export type DashboardSpawnReply = (message: { result: { sessionId: string; ref: string } } | { error: string }) => void;
+export type DashboardReply<T> = (message: { result: T } | { error: string }) => void;
+export type DashboardSpawnReply = DashboardReply<{ sessionId: string; ref: string }>;
+
+// An open request_attention card or tool permission on the dashboard's host.
+export interface DashboardAsk {
+  id: string;
+  kind: 'attention' | 'permission';
+  // Changes with the content, so answers can't go to a form that replaced the
+  // one the user saw.
+  version: number;
+  sessionId: string;
+  sessionName: string;
+  title: string;
+  message?: string;
+  raisedAt: number;
+  questions?: AttentionQuestion[];
+}
+
+export interface DashboardAsks {
+  list(): DashboardAsk[];
+  answer(id: string, version: number, answers: AttentionAnswer[]): Promise<void>;
+  // Shows Tandem's own confirmation for a permission. Returns why it can't.
+  confirmPermission(id: string, reply: DashboardReply<object>): string | undefined;
+}
 
 export interface DashboardBridgeHost {
   // Whether the dashboard is the one on screen; a hidden one gets no answers.
@@ -32,6 +58,8 @@ export interface DashboardBridgeHost {
   write(request: DashboardCollectionWrite, signal: AbortSignal): Promise<unknown>;
   // Opens a known session of the dashboard's host without leaving the app.
   openSession?(sessionId: string): boolean;
+  // What waits on the user. Absent where only the owner's data is served.
+  asks?: DashboardAsks;
   // Offers a session start to the user; false when another one is waiting.
   // Absent where dashboards may not start sessions.
   spawn?(request: DashboardSpawnInput, reply: DashboardSpawnReply, signal: AbortSignal): boolean;
@@ -40,6 +68,8 @@ export interface DashboardBridgeHost {
 export interface DashboardBridge {
   // Tells a watching dashboard to read its data again.
   changed(): void;
+  // Tells a watching dashboard that has listed asks to list them again.
+  asksChanged(): void;
   // Passes on the parameters of a link followed while the dashboard is open.
   setParams(params: string): void;
   dispose(): void;
@@ -116,6 +146,20 @@ function spawnRequest(message: Record<string, unknown>): DashboardSpawnInput | u
   return { prompt, name, autoOpen: autoOpen === true };
 }
 
+// The daemon checks answers against the form; this only bounds their shape.
+function attentionAnswers(value: unknown): AttentionAnswer[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_ANSWERS) return;
+  const answers: AttentionAnswer[] = [];
+  for (const answer of value as unknown[]) {
+    if (answer === null || typeof answer !== 'object') return;
+    const { id, choices, text } = answer as Record<string, unknown>;
+    if (!validString(id) || (text !== undefined && !validString(text))) return;
+    if (choices !== undefined && (!Array.isArray(choices) || choices.length > MAX_ANSWERS || !choices.every(validString))) return;
+    answers.push({ id, ...(choices === undefined ? {} : { choices }), ...(text === undefined ? {} : { text }) });
+  }
+  return answers;
+}
+
 // attachDashboardBridge answers the dashboard document in iframe, which was
 // built by dashboardDocument with the same token and params.
 export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, host: DashboardBridgeHost, params = ''): DashboardBridge {
@@ -123,7 +167,9 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
   const { signal } = controller;
   const ports = new Set<MessagePort>();
   let watch: MessagePort | undefined;
-  let spawnPort: MessagePort | undefined;
+  // The request waiting in one of Tandem's own dialogs, one at a time.
+  let confirmPort: MessagePort | undefined;
+  let listedAsks = false;
   let sentParams = params;
   const sendParams = () => {
     if (!watch || params === sentParams) return;
@@ -135,14 +181,25 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
     controller.abort();
     watch?.close();
     watch = undefined;
-    spawnPort?.close();
-    spawnPort = undefined;
+    confirmPort?.close();
+    confirmPort = undefined;
     for (const port of ports) port.close();
     ports.clear();
   };
   const refuse = (port: MessagePort, error: string) => {
     port.postMessage({ tandem: PROTOCOL, error });
     port.close();
+  };
+  const settle = (port: MessagePort, message: { result: unknown } | { error: string }) => {
+    if (signal.aborted) return;
+    port.postMessage({ tandem: PROTOCOL, ...message });
+    port.close();
+  };
+  // Replies once to the request a dialog was opened for.
+  const confirmReply = (port: MessagePort) => (message: { result: unknown } | { error: string }) => {
+    if (confirmPort !== port) return;
+    confirmPort = undefined;
+    settle(port, message);
   };
   const onMessage = (event: MessageEvent<unknown>) => {
     if (signal.aborted || !iframe.contentWindow || event.source !== iframe.contentWindow || event.origin !== 'null') return;
@@ -175,6 +232,45 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
       port.close();
       return;
     }
+    if (message.op === 'asks' || message.op === 'answer_attention' || message.op === 'respond_permission') {
+      const { asks } = host;
+      if (!asks) {
+        refuse(port, 'Open this dashboard in Tandem to answer requests');
+        return;
+      }
+      if (message.op === 'asks') {
+        listedAsks = true;
+        settle(port, { result: { asks: asks.list() } });
+        return;
+      }
+      const { id, version } = message;
+      if (!validString(id) || !id) {
+        refuse(port, 'Invalid dashboard answer');
+        return;
+      }
+      if (message.op === 'respond_permission') {
+        // The page only names the request; the user decides in Tandem's dialog.
+        const error = confirmPort ? CONFIRMING : asks.confirmPermission(id, confirmReply(port));
+        if (error) refuse(port, error);
+        else confirmPort = port;
+        return;
+      }
+      const answers = attentionAnswers(message.answers);
+      if (!answers || typeof version !== 'number') {
+        refuse(port, 'Invalid dashboard answer');
+        return;
+      }
+      if (ports.size >= MAX_IN_FLIGHT) {
+        refuse(port, BUSY);
+        return;
+      }
+      ports.add(port);
+      void asks.answer(id, version, answers).then(
+        () => settle(port, { result: {} }),
+        (error: Error) => settle(port, { error: error.message }),
+      ).finally(() => ports.delete(port));
+      return;
+    }
     if (message.op === 'spawn') {
       if (!host.spawn) {
         refuse(port, 'This dashboard cannot start sessions here; open it in Tandem');
@@ -182,24 +278,18 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
       }
       // Nothing starts without the user confirming in Tandem's own dialog.
       const request = spawnRequest(message);
-      const reply: DashboardSpawnReply = (message) => {
-        if (spawnPort !== port) return;
-        spawnPort = undefined;
-        port.postMessage({ tandem: PROTOCOL, ...message });
-        port.close();
-      };
-      if (request && host.spawn(request, reply, signal)) {
-        spawnPort = port;
+      if (request && !confirmPort && host.spawn(request, confirmReply(port), signal)) {
+        confirmPort = port;
         return;
       }
-      refuse(port, request ? 'Another session request is awaiting confirmation' : 'Invalid dashboard session request');
+      refuse(port, request ? CONFIRMING : 'Invalid dashboard session request');
       return;
     }
     const write = message.op === 'put' || message.op === 'patch' || message.op === 'delete';
     const busy = ports.size >= MAX_IN_FLIGHT;
     const request = busy ? undefined : write ? collectionWrite(message) : collectionRead(message);
     if (!request) {
-      refuse(port, busy ? 'Too many dashboard requests in progress' : write ? 'Invalid dashboard write' : 'Invalid dashboard read');
+      refuse(port, busy ? BUSY : write ? 'Invalid dashboard write' : 'Invalid dashboard read');
       return;
     }
     const version = host.version();
@@ -232,6 +322,7 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
   window.addEventListener('message', onMessage);
   return {
     changed: () => { if (host.current()) watch?.postMessage({ tandem: PROTOCOL, type: 'changed' }); },
+    asksChanged: () => { if (listedAsks && host.current()) watch?.postMessage({ tandem: PROTOCOL, type: 'asks' }); },
     setParams: (next) => {
       params = next;
       sendParams();
