@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mergeDashboard, replyForInference, updateRows } from "../.tandem/scripts/session-overview.ts";
+import { mergeDashboard, notifyAndHandle, replyForInference, updateRows } from "../.tandem/scripts/session-overview.ts";
 
 const row = (sessionId: string, promptId: string, endedAt: number) => ({
   sessionId, promptId, endedAt, name: sessionId, summary: "Build passed.", detail: "Two checks passed.", needsUser: false,
@@ -33,6 +33,37 @@ test("revises only the overview and refuses broken or ambiguous dashboard anchor
   expect(merged).toContain('<div id="board"></div></main>');
   expect(() => mergeDashboard(board + board, "section")).toThrow();
   expect(() => mergeDashboard(merged.replace("<!-- tandem:session-overview:end -->", ""), "section")).toThrow();
+});
+
+test("notifies before handling only event turns still covered by the saved dashboard", async () => {
+  const newest = row("work", "new", 2);
+  const pending = { ...row("needs user", "action", 1), needsUser: true };
+  const refs = new Map([newest, pending, row("work", "old", 0), row("evicted", "one", 0)]
+    .map(ref => [JSON.stringify([ref.sessionId, ref.promptId]), ref]));
+  const snapshot = [newest, pending, row("unrelated", "one", 0)];
+  const calls: Array<{ name: string; args: object }> = [];
+  const record = async (name: string, args: object) => { calls.push({ name, args }); };
+  await notifyAndHandle(record, [row("unrelated", "one", 0)], refs);
+  expect(calls).toEqual([]);
+
+  await expect(notifyAndHandle(async (name, args) => {
+    await record(name, args);
+    throw new Error("dashboard not pinned");
+  }, snapshot, refs)).rejects.toThrow("dashboard not pinned");
+  expect(calls.map(c => c.name)).toEqual(["tandem-control.notification_post"]);
+
+  calls.length = 0;
+  await notifyAndHandle(record, snapshot, refs);
+  expect(calls.map(c => c.name)).toEqual([
+    "tandem-control.notification_post", "tandem-control.turn_mark_handled", "tandem-control.turn_mark_handled",
+  ]);
+  expect(calls[0].args).toMatchObject({
+    message: "2 updates · 1 need your attention", link: { dashboard: "heimdall", params: "session=needs+user" },
+  });
+  expect(calls.slice(1).map(c => c.args)).toMatchObject([
+    { sessionId: "work", promptId: "new", coveredBy: { dashboard: "heimdall" } },
+    { sessionId: "needs user", promptId: "action", coveredBy: { dashboard: "heimdall" } },
+  ]);
 });
 
 test("strips common credentials before truncating the final reply", () => {

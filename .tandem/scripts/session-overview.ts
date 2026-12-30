@@ -1,7 +1,7 @@
 /**
  * @tandem
  * name: session-overview
- * description: Summarize finished local turns on Heimdall's dashboard without marking any turn handled.
+ * description: Summarize finished local turns on Heimdall's dashboard and mark covered turns handled after posting a notification.
  * tools:
  *   - name: tandem-control.turn_read
  *     reason: Read the final reply of the finished turn being summarized.
@@ -11,6 +11,10 @@
  *     reason: Skip turns already summarized and keep newer updates on retry.
  *   - name: tandem-paddlers.collection_put
  *     reason: Save short summaries and links in Heimdall's private collection.
+ *   - name: tandem-control.notification_post
+ *     reason: Notify the user where to find the saved summaries before moving any turn cards.
+ *   - name: tandem-control.turn_mark_handled
+ *     reason: Move only turn cards whose exact summaries are visible on Heimdall's dashboard.
  *   - name: tandem-artifacts.artifact_read
  *     reason: Read Heimdall's current dashboard before merging the overview into it.
  *   - name: tandem-artifacts.artifact_publish
@@ -94,6 +98,28 @@ export function mergeDashboard(html: string, section: string): string {
   if (at === -1 || at !== html.lastIndexOf(anchor)) throw new Error("Heimdall dashboard summary anchor changed; dashboard not revised");
   const after = at + anchor.length;
   return html.slice(0, after) + `\n${fragment}` + html.slice(after);
+}
+
+export async function notifyAndHandle(
+  call: (name: string, args: object) => Promise<unknown>,
+  rows: Row[],
+  refs: ReadonlyMap<string, Ref>,
+): Promise<void> {
+  const covered = rows.filter(row => refs.has(JSON.stringify([row.sessionId, row.promptId])));
+  if (!covered.length) return;
+  const needsUser = covered.filter(row => row.needsUser).length;
+  const first = covered.find(row => row.needsUser) ?? covered[0];
+  await call("tandem-control.notification_post", {
+    key: "session-overview",
+    title: "Session overview",
+    message: `${covered.length} ${covered.length === 1 ? "update" : "updates"} · ${needsUser} need your attention`,
+    link: { dashboard: "heimdall", params: new URLSearchParams({ session: first.sessionId }).toString() },
+  });
+  for (const { sessionId, promptId } of covered) {
+    await call("tandem-control.turn_mark_handled", {
+      sessionId, promptId, reason: "Summarized on Heimdall’s session overview", coveredBy: { dashboard: "heimdall" },
+    });
+  }
 }
 
 function outputText(value: unknown, limit: number): string {
@@ -220,6 +246,13 @@ async function main() {
     }
   }
   if (failed.length) throw new Error(`${failed.length} session overview updates failed`);
+  if (!command) {
+    // Use the committed snapshot: later events in the same batch may have
+    // replaced or evicted an earlier turn. A replay can finish a failed post
+    // or mark without generating the summary again.
+    const { doc } = await call("tandem-paddlers.collection_get", { collection, id: docId });
+    await notifyAndHandle(call, doc?.data.rows ?? [], refs);
+  }
 }
 
 if (import.meta.main) await main();
