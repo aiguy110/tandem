@@ -32,6 +32,18 @@
     if (text !== undefined) node.textContent = text;
     return node;
   }
+  async function request(op, args) {
+    const { port1, port2 } = new MessageChannel();
+    try {
+      return await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('Dashboard request timed out')), 15000);
+        port1.onmessage = ({ data }) => { clearTimeout(timeout); resolve(data); };
+        parent.postMessage({ ...args, tandem: 'dashboard/v1', token, op }, '*', [port2]);
+      });
+    } finally {
+      port1.close();
+    }
+  }
   function group(title, rows) {
     const section = element('section');
     const list = element('ul');
@@ -44,6 +56,18 @@
       link.href = new URL('#/session/' + encodeURIComponent(row.sessionId), base).href;
       link.target = '_blank';
       link.rel = 'noopener';
+      if (window.tandemDashboardCanOpenSession) {
+        link.addEventListener('click', async (event) => {
+          if (event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          event.preventDefault();
+          try {
+            const { error } = await request('open_session', { sessionId: row.sessionId });
+            if (error) status.textContent = error;
+          } catch {
+            status.textContent = 'Could not open this session in Tandem.';
+          }
+        });
+      }
       const date = new Date(row.endedAt);
       const time = element('time', date.toLocaleString());
       time.dateTime = date.toISOString();
@@ -68,13 +92,8 @@
   }
   async function refresh() {
     const version = ++generation;
-    const { port1, port2 } = new MessageChannel();
     try {
-      const { result, error } = await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('timeout')), 15000);
-        port1.onmessage = ({ data }) => { clearTimeout(timeout); resolve(data); };
-        parent.postMessage({ tandem: 'dashboard/v1', token, op: 'get', collection, id: 'recent' }, '*', [port2]);
-      });
+      const { result, error } = await request('get', { collection, id: 'recent' });
       if (version !== generation) return;
       if (error) {
         updates.replaceChildren();
@@ -83,13 +102,11 @@
       }
       const rows = result.doc?.data.rows ?? [];
       root.hidden = false;
-      status.textContent = 'Bifrost · latest summarized turn per session · preview (turn-ends stay in the rail)';
+      status.textContent = 'Bifrost · latest summarized turn per session';
       updates.replaceChildren(group('Needs you', rows.filter(row => row.needsUser)), group('Recent updates', rows.filter(row => !row.needsUser)));
       highlight();
     } catch {
       if (version === generation) status.textContent = 'Could not refresh session updates.';
-    } finally {
-      port1.close();
     }
   }
   const { port1, port2 } = new MessageChannel();
