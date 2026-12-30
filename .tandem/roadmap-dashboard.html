@@ -136,6 +136,10 @@ async function refresh() {
         const card = el("div", "item"); card.dataset.state = state;
         const title = el("div"); title.append(el("span", "id", i.id), i.title.replace(/[*`]/g, "")); card.append(title);
         if (i.why && !i.why.startsWith("needs ")) card.append(el("div", "why", i.why));
+        if (state === "blocked" && i.approval) {
+          const at = doc.data.usage?.readAt;
+          card.append(el("div", "why", `An approval is open in its session${at ? ` (as of ${dateTime.format(at)})` : ""}. Decide it there.`));
+        }
         if (state === "done") {
           card.append(completionDetails(i));
         } else {

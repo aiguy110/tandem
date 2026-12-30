@@ -290,7 +290,9 @@ approval request for missing repository MCP grants, and optionally registers
 the declared schedule and events after approval. New or changed events need
 approval even when every tool is granted. The calling agent can request approval
 but cannot grant it. The result distinguishes `approved`, `pending`, and
-`rejected` and includes an approval ID when applicable.
+`rejected` and includes an approval ID when applicable. A pending request is
+stored: its card outlives the call and a daemon restart, and the session gets
+the decision as a prompt when no call is waiting for it.
 
 If `run` needs approval, it creates or reuses a pending approval and returns
 without starting the script. A scheduled occurrence needing approval is

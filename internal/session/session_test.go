@@ -480,6 +480,13 @@ func TestDaemonOwnedPermissionUsesSharedApprovalQueue(t *testing.T) {
 	if got := s.PendingApprovals(); len(got) != 1 || got[0].ReqID != "automation-grant-1" {
 		t.Fatalf("pending=%+v", got)
 	}
+	// It is not the agent's, so stopping the agent leaves it open.
+	if err := s.Interrupt(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.PendingApprovals(); len(got) != 1 {
+		t.Fatalf("pending after interrupt=%+v", got)
+	}
 	if err := s.RespondPermission("automation-grant-1", "allow"); err != nil {
 		t.Fatal(err)
 	}

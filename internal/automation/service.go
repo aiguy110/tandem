@@ -59,6 +59,15 @@ type Service struct {
 	// WokeSession is told of a session a run with a causation chain started.
 	WokeSession func(sessionID string, chain []string)
 
+	// Notify hands a session the outcome of a preapproval no call waits for.
+	Notify func(sessionID, text string) error
+	// AnswerWait is how long Preapprove waits for the user before it returns
+	// "pending"; nil means defaultAnswerWait.
+	AnswerWait func(sessionID string) time.Duration
+
+	preapprovals preapprovals
+	// session replaces Agents.Get in tests.
+	session func(id string) permissionRequester
 	// activeRuns maps a run ID to its activeRun.
 	activeRuns sync.Map
 	// failedWakes maps a job ID to the wake error last alerted; see noteWake.
@@ -190,6 +199,7 @@ type InvocationResult struct {
 	Context      json.RawMessage `json:"context,omitempty"`
 	JobID        string          `json:"jobId,omitempty"`
 	ApprovalID   string          `json:"approvalId,omitempty"`
+	Message      string          `json:"message,omitempty"`
 }
 
 // repository identifies a Git repository by its common directory (ID), shared
@@ -301,36 +311,6 @@ func (s *Service) Evaluate(ctx context.Context, req EvaluateRequest) (Invocation
 	return s.execute(ctx, repo, "<evaluate>", []byte(req.Source), manifest, invocation{args: req.Args, trigger: "evaluate"})
 }
 
-func (s *Service) Preapprove(ctx context.Context, req PreapproveRequest) (InvocationResult, error) {
-	repo, sess, err := s.repositoryAndSession(ctx, req.SessionID, req.WorkspaceCWD)
-	if err != nil {
-		return InvocationResult{}, err
-	}
-	script, err := LoadScript(repo.Root, req.Path)
-	if err != nil {
-		return InvocationResult{}, err
-	}
-	var subscribe []orchestration.Match
-	if req.RegisterSchedule {
-		if subscribe, err = s.unapprovedEvents(repo, script); err != nil {
-			return InvocationResult{}, err
-		}
-	}
-	approvalID, err := s.ensureGrants(ctx, sess, repo, script, subscribe)
-	if err != nil {
-		return InvocationResult{Status: "rejected", ApprovalID: approvalID}, err
-	}
-	result := InvocationResult{Status: "approved", ApprovalID: approvalID}
-	if req.RegisterSchedule {
-		job, err := s.registerJob(repo, script)
-		if err != nil {
-			return result, err
-		}
-		result.JobID = job.ID
-	}
-	return result, nil
-}
-
 // Unregister removes the schedule and event subscriptions registered for a
 // script in the calling session's repository. The script file may already be
 // gone.
@@ -357,13 +337,16 @@ func (s *Service) Unregister(ctx context.Context, req UnregisterRequest) (Invoca
 	return InvocationResult{Status: "unregistered", JobID: job.ID}, nil
 }
 
-func (s *Service) repositoryAndSession(ctx context.Context, sessionID, cwd string) (repository, interface {
-	RequestPermission(context.Context, string, string, []agentadapter.ApprovalOption) (string, error)
-}, error) {
-	if s.Store == nil || s.Agents == nil {
+func (s *Service) repositoryAndSession(ctx context.Context, sessionID, cwd string) (repository, permissionRequester, error) {
+	if s.Store == nil || (s.Agents == nil && s.session == nil) {
 		return repository{}, nil, errors.New("automation service is unavailable")
 	}
-	sess := s.Agents.Get(sessionID)
+	var sess permissionRequester
+	if s.session != nil {
+		sess = s.session(sessionID)
+	} else if live := s.Agents.Get(sessionID); live != nil {
+		sess = live
+	}
 	if sess == nil {
 		return repository{}, nil, fmt.Errorf("no such agent: %s", sessionID)
 	}
@@ -416,24 +399,33 @@ func gitOutput(ctx context.Context, cwd string, args ...string) (string, error) 
 
 // ensureGrants asks the user, in one approval, for the tools the script
 // requests without a grant and for the events in subscribe.
-func (s *Service) ensureGrants(ctx context.Context, sess interface {
-	RequestPermission(context.Context, string, string, []agentadapter.ApprovalOption) (string, error)
-}, repo repository, script Script, subscribe []orchestration.Match) (string, error) {
+func (s *Service) ensureGrants(ctx context.Context, sess permissionRequester, repo repository, script Script, subscribe []orchestration.Match) (string, error) {
+	missing, err := s.missingGrants(repo, script)
+	if err != nil || (len(missing) == 0 && len(subscribe) == 0) {
+		return "", err
+	}
+	approvalID := "automation-grant-" + randomID()
+	return approvalID, s.askGrants(ctx, sess, approvalID, repo, script, missing, subscribe)
+}
+
+// missingGrants returns the tools the script requests without a grant, by name.
+func (s *Service) missingGrants(repo repository, script Script) ([]ToolPermission, error) {
 	missing := make([]ToolPermission, 0)
 	for _, tool := range script.Manifest.Tools {
 		granted, err := s.Store.RepositoryHasToolGrant(repo.ID, tool.Name)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if !granted {
 			missing = append(missing, tool)
 		}
 	}
-	if len(missing) == 0 && len(subscribe) == 0 {
-		return "", nil
-	}
 	sort.Slice(missing, func(i, j int) bool { return missing[i].Name < missing[j].Name })
-	approvalID := "automation-grant-" + randomID()
+	return missing, nil
+}
+
+// askGrants raises the approval and, if the user allows it, grants the tools.
+func (s *Service) askGrants(ctx context.Context, sess permissionRequester, approvalID string, repo repository, script Script, missing []ToolPermission, subscribe []orchestration.Match) error {
 	var details strings.Builder
 	name := repo.Name()
 	if len(subscribe) > 0 {
@@ -461,17 +453,17 @@ func (s *Service) ensureGrants(ctx context.Context, sess interface {
 		{OptionID: "allow", Name: "Allow all"}, {OptionID: "deny", Name: "Deny"},
 	})
 	if err != nil {
-		return approvalID, err
+		return err
 	}
 	if choice != "allow" {
-		return approvalID, errors.New("the user denied the script's tools or event subscription")
+		return errGrantDenied
 	}
 	for _, tool := range missing {
 		if err := s.Store.GrantRepositoryTool(storepkg.RepositoryToolGrant{RepositoryID: repo.ID, ToolName: tool.Name, ApprovalID: approvalID, GrantedBy: "user"}); err != nil {
-			return approvalID, err
+			return err
 		}
 	}
-	return approvalID, nil
+	return nil
 }
 
 func (s *Service) execute(ctx context.Context, repo repository, scriptPath string, source []byte, manifest Manifest, inv invocation) (InvocationResult, error) {

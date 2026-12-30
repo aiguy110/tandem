@@ -10,7 +10,10 @@ Tandem's MCP tools (browser and so on) only through grants the user approved.
 - `scripts_evaluate {source, args?, requestedTools?}`: run throwaway source.
 - `scripts_preapprove {path, registerSchedule?}`: ask the user to approve the
   script's requested tools and, with `registerSchedule: true`, its schedule
-  and events. Adding a file never activates anything.
+  and events. Adding a file never activates anything. If the user has not
+  decided after a few minutes it returns `status: "pending"`. The card stays
+  open, also across a Tandem restart, and the decision arrives as a prompt:
+  carry on or end your turn, and don't ask again.
 - `scripts_unregister {path}`: remove a script's registered schedule and events (the file
   may already be deleted; past runs stay in history). Unregister before
   deleting or renaming a scheduled script.

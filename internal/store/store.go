@@ -818,6 +818,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{telegramMenuSchema, "telegram dashboard buttons table"},
 		{dashboardAccessSchema, "dashboard access tables"},
 		{paddlerSchema, "paddler tables"},
+		{automationPreapprovalSchema, "pending script approvals table"},
 		{paddlerFileGrantSchema, "paddler file grants table"},
 		{"ALTER TABLE paddler_proposals ADD COLUMN basePaddlerMd TEXT", "paddler_proposals.basePaddlerMd"},
 		{orchestrationInboxSchema, "orchestration inbox tables"},

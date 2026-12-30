@@ -135,6 +135,13 @@ test("a stopped session is woken again after the grace period, then given up", (
   expect(run({ "1.2": { state: "doing", idleSince: 1 } }).woken).toContain("1.2 stopped");
 });
 
+test("an open approval in the session is shown on a blocked item", () => {
+  const row = (status?: string) => run({ "1.2": asks }, status ? { "1.2": status } : {}).view.find((v) => v.id === "1.2");
+  expect(row("blocked")).toMatchObject({ state: "blocked", approval: true });
+  expect(row("idle")).not.toHaveProperty("approval");
+  expect(row()).not.toHaveProperty("approval");
+});
+
 test("finished and removed items lose their live state", () => {
   expect(run({ "1.1": { state: "doing" }, "9.9": asks }).drops).toEqual(["1.1", "9.9"]);
 });

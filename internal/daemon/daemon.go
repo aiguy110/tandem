@@ -471,6 +471,16 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		Token: token, Broker: broker,
 		AgentExists: func(id string) bool { return agents.Get(id) != nil },
 	})
+	// promptSession queues a daemon-written prompt; it outlives the request
+	// that caused it.
+	promptSession := func(sessionID, text string) error {
+		s := agents.Get(sessionID)
+		if s == nil {
+			return errors.New("no such session")
+		}
+		_, err := s.EnqueuePrompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: text}})
+		return err
+	}
 	automationService := &automation.Service{
 		Store: db, Agents: agents, Token: token,
 		Runner: automation.Runner{BunCommand: cfg.Bun.Command, Prepare: func(prepCtx context.Context) error {
@@ -479,6 +489,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		RunEnv: func(runID string) []string {
 			return []string{"TANDEM_INFERENCE_URL=" + inferenceURL, "TANDEM_INFERENCE_KEY=" + inferenceKeys.RunKey(runID)}
 		},
+		AnswerWait: attentionAnswerWait(agents.Get),
+		Notify:     promptSession,
 	}
 	inferenceKeys.RunActive = func(runID string) bool {
 		_, active := automationService.ActiveRun(runID)
@@ -870,15 +882,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	attentionService, err := attention.New(attention.Options{Token: token, Center: notificationCenter, Store: db, Feed: attentionFeed,
 		SessionExists: func(id string) bool { return agents.Get(id) != nil },
 		AnswerWait:    attentionAnswerWait(agents.Get),
-		Deliver: func(_ context.Context, sessionID, text string) error {
-			s := agents.Get(sessionID)
-			if s == nil {
-				return errors.New("no such session")
-			}
-			// The prompt outlives the submit request that queued it.
-			_, err := s.EnqueuePrompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: text}})
-			return err
-		}})
+		Deliver:       func(_ context.Context, sessionID, text string) error { return promptSession(sessionID, text) }})
 	if err != nil {
 		return err
 	}
@@ -1303,6 +1307,17 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// restored sessions; timeouts and the outbox resume from the store.
 	messagingService.Start(ctx)
 	defer messagingService.Close()
+	// Script approvals open at the last shutdown are raised again too. They end
+	// before the sessions close, so a stop is not taken for a closed session.
+	preapproveCtx, cancelPreapprovals := context.WithCancel(ctx)
+	stopPreapprovals := func() {
+		cancelPreapprovals()
+		automationService.WaitPreapprovals()
+	}
+	defer stopPreapprovals()
+	if err := automationService.StartPreapprovals(preapproveCtx); err != nil {
+		return fmt.Errorf("resume script approvals: %w", err)
+	}
 	inboxCtx, stopInbox := context.WithCancel(ctx)
 	defer func() {
 		stopInbox()
@@ -1410,6 +1425,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	case <-ctx.Done():
 	case <-deferred.ready:
 	}
+	// Calls waiting for the user would hold the server's shutdown back.
+	stopPreapprovals()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
