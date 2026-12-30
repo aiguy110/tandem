@@ -114,9 +114,15 @@ test("finished and removed items lose their live state", () => {
   expect(run({ "1.1": { state: "doing" }, "9.9": asks }).drops).toEqual(["1.1", "9.9"]);
 });
 
-test("a finished roadmap wakes no one", () => {
-  const plan = run({}, {}, "", items.slice(0, 1));
-  expect([plan.wakes, plan.view]).toEqual([[], []]);
+test("a finished roadmap wakes no one and keeps completion evidence on the board", () => {
+  const completion = { at: "2026-12-27T11:54:00Z", sessionId: "tandem-dev-42" };
+  const plan = run({ "1.1": { state: "doing", completion } }, {}, "", items.slice(0, 1));
+  expect(plan.wakes).toEqual([]);
+  expect(plan.view).toEqual([{
+    id: "1.1", title: "Base", needs: [], touches: ["db"], state: "done", why: "",
+    done: "v1", completedAt: completion.at, sessionId: completion.sessionId,
+  }]);
+  expect(run().view[0]).toMatchObject({ id: "1.1", state: "done", done: "v1" });
 });
 
 test("a broken graph is refused", () => {

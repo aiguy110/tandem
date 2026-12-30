@@ -28,8 +28,8 @@
 import { $ } from "bun";
 
 // The roadmap's text, order and dependencies live in docs/roadmap.md. The
-// `roadmap` collection holds only the live state of items being worked on or
-// waiting, keyed by item ID; an item with no document is untouched.
+// `roadmap` holds active work, keyed by item ID. Once an item is done, its
+// completion details move to the persistent `roadmap-view` snapshot.
 
 export const ROADMAP = "docs/roadmap.md";
 export const MAX_DOING = 2;
@@ -69,6 +69,7 @@ export interface Live {
   nudges?: number;
   /** `<host>/<agent>` of a session that took the item on itself instead of being woken for it. */
   session?: string;
+  completion?: { at: string; sessionId: string };
   revision: number;
 }
 
@@ -89,14 +90,26 @@ export interface Pace {
 
 export type Reason = "ready" | "unblocked" | "check" | "stopped" | "stalled";
 
+interface RoadmapRow {
+  id: string;
+  title: string;
+  needs: string[];
+  touches: string[];
+  state: string;
+  why: string;
+  done?: string;
+  completedAt?: string;
+  releasedAt?: string;
+  sessionId?: string;
+}
+
 export interface Decision {
   wakes: { item: Item; reason: Reason }[];
   /** Live fields to change on items that are not woken; null removes one. */
   patches: { id: string; merge: Record<string, unknown> }[];
   /** Documents of finished or removed items. */
   drops: string[];
-  /** Every open item, with what it is doing or waiting for. */
-  view: { id: string; title: string; needs: string[]; touches: string[]; state: string; why: string }[];
+  view: RoadmapRow[];
 }
 
 const list = (cell: string) => cell.split(",").map((s) => s.trim()).filter((s) => s && s !== "-");
@@ -266,9 +279,17 @@ export function decide(
     doing.push(item);
     states.set(item.id, ["doing", ""]);
   }
-  out.view = open.map((i) => {
-    const [state, why] = states.get(i.id)!;
-    return { id: i.id, title: i.title, needs: i.needs, touches: i.touches, state, why };
+  out.view = items.map((i) => {
+    const { id, title, needs, touches, done } = i;
+    if (done) {
+      const completion = live.get(id)?.completion;
+      return {
+        id, title, needs, touches, state: "done", why: "", done,
+        ...(completion && { completedAt: completion.at, sessionId: completion.sessionId }),
+      };
+    }
+    const [state, why] = states.get(id)!;
+    return { id, title, needs, touches, state, why };
   });
   return out;
 }
@@ -299,6 +320,7 @@ async function main() {
 
   // A named wake's session holds the thread script:<repo>:<path>:<item ID>.
   const sessions = new Map<string, string>();
+  const threadSessions = new Map<string, string>();
   const claims = new Map([...live].flatMap(([id, l]) => (l.session ? [[l.session, id] as const] : [])));
   const { agents } = await call("tandem-messages.messages_directory", {});
   for (const agent of agents) {
@@ -306,7 +328,12 @@ async function main() {
     if (claimed) sessions.set(claimed, agent.status);
     for (const thread of agent.threads ?? []) {
       const match = /:\.tandem\/scripts\/roadmap\.ts:(.+)$/.exec(thread);
-      if (match && !live.get(match[1])?.session) sessions.set(match[1], agent.status);
+      if (!match || live.get(match[1])?.session) continue;
+      const id = match[1];
+      sessions.set(id, agent.status);
+      const sessionId = agent.address.agent;
+      // Don't attribute historical work when more than one session held its thread.
+      threadSessions.set(id, threadSessions.has(id) && threadSessions.get(id) !== sessionId ? "" : sessionId);
     }
   }
 
@@ -317,7 +344,8 @@ async function main() {
   }
 
   const now = Date.now();
-  const shown = (await call("tandem-paddlers.collection_query", { collection: "roadmap-view", limit: 1 })).docs[0]?.data;
+  const shown: { lastStart?: number; items?: RoadmapRow[] } | undefined =
+    (await call("tandem-paddlers.collection_query", { collection: "roadmap-view", limit: 1 })).docs[0]?.data;
   const pace: Pace = { usage: "", lastStart: shown?.lastStart ?? 0 };
   const choose = () => decide(items, live, sessions, (name) => closed.get(name)!, now, pace);
   let plan = choose();
@@ -342,7 +370,6 @@ async function main() {
       return false;
     }
   };
-  for (const id of plan.drops) await write(id, "collection_delete", {});
   for (const { id, merge } of plan.patches) await write(id, "collection_patch", { merge });
 
   const wakes = [];
@@ -365,12 +392,42 @@ async function main() {
     }
   }
 
-  // The dashboard's copy of the graph, with the start time that spacing counts
-  // from: generated here, never edited. If this write fails, nothing is woken.
+  // Keep completion evidence even after the live work document or session is gone.
+  const previous = new Map(shown?.items?.filter((row) => row.done).map((row) => [row.id, row]));
+  const releases = new Map<string, string>();
+  const unrecordedReleases = new Set<string>();
+  for (const row of plan.view) {
+    if (!row.done) continue;
+    const saved = previous.get(row.id);
+    if (saved?.done === row.done) {
+      if (!row.completedAt && saved.completedAt) row.completedAt = saved.completedAt;
+      if (!row.completedAt && saved.releasedAt) row.releasedAt = saved.releasedAt;
+      if (!row.sessionId && saved.sessionId) row.sessionId = saved.sessionId;
+    }
+    const sessionId = live.get(row.id)?.session?.split("/")[1] || threadSessions.get(row.id);
+    if (!row.sessionId && sessionId) row.sessionId = sessionId;
+    if (!row.completedAt && !row.releasedAt && /^v\d+\.\d+\.\d+$/.test(row.done)) unrecordedReleases.add(row.done);
+  }
+  if (unrecordedReleases.size) {
+    const refs = [...unrecordedReleases].map((tag) => `refs/tags/${tag}`);
+    const tags = await $`git for-each-ref --format='%(refname:short) %(creatordate:iso-strict)' ${refs}`.text();
+    for (const line of tags.trim().split("\n")) {
+      const [tag, at] = line.split(" ");
+      if (at) releases.set(tag, at);
+    }
+    for (const row of plan.view) {
+      const at = row.done && releases.get(row.done);
+      if (at && !row.completedAt) row.releasedAt = at;
+    }
+  }
+
+  // Publish before deleting live documents so a failed refresh can't lose their history.
+  // If this write fails, nothing is woken.
   const lastStart = wakes.some((w) => w.context.reason === "ready") ? now : pace.lastStart;
   if (!Bun.deepEquals(shown?.items, plan.view) || lastStart !== pace.lastStart) {
     await call("tandem-paddlers.collection_put", { collection: "roadmap-view", id: "current", data: { source: ROADMAP, commit, lastStart, items: plan.view } });
   }
+  for (const id of plan.drops) await write(id, "collection_delete", {});
 
   console.log(plan.view.map((i) => `${i.id} ${i.state}${i.why && `: ${i.why}`}`).join("\n"));
   report(wakes.length ? { wakeAgent: true, wakes } : { wakeAgent: false });

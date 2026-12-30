@@ -13,8 +13,9 @@ This file holds the content: items in order of priority, and three columns the s
 - **Touches**: areas the item changes. Two items that share one don't run at the same time.
 - **Done**: empty until it lands, then the version that shipped it.
 
-Whether an item is in progress or blocked is not written here. That lives in Tandem Dev's
-`roadmap` collection, keyed by item ID, and shows on its dashboard.
+Progress and completion details live in Tandem Dev's `roadmap` collection, keyed by item ID.
+The dashboard keeps completed items visible after the dispatcher archives their details.
+For older items without a recorded completion time, it shows the release timestamp where available.
 
 ## 1. Telegram group chat
 
@@ -100,8 +101,11 @@ In a session woken for an item (the wake's context has `item` and `reason`):
 
 1. Read the item here on current `master`, and its document in the `roadmap` collection.
    Work only on that item.
-2. Build, verify and land it, following `AGENTS.md` and the release policy. Fill in its
-   **Done** column, then `collection_delete` its document.
+2. Build, verify and land it, following `AGENTS.md` and the release policy. When you mark it
+   **Done**, first patch its `roadmap` document with
+   `{completion: {at: "<ISO 8601 timestamp>", sessionId: "<agent>"}}`, using your own
+   `address.agent` from `messages_directory`. Fill in its **Done** column in this file.
+   Leave the document for the dispatcher to archive; do not delete it yourself.
 3. Can't go on? Before ending the turn, replace the document with
    `{source, state: "blocked", blockedOn: {who: "user" | "external", what, checkAfter?}}`.
    Ask the user once with `request_attention`. Use `external` with a `checkAfter` time for
