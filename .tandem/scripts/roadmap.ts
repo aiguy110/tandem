@@ -416,18 +416,24 @@ async function main() {
   }
 
   // Keep completion evidence even after the live work document or session is gone.
-  const previous = new Map(shown?.items?.filter((row) => row.done).map((row) => [row.id, row]));
+  const previous = new Map(shown?.items?.map((row) => [row.id, row]));
   const releases = new Map<string, string>();
   const unrecordedReleases = new Set<string>();
   for (const row of plan.view) {
-    if (!row.done) continue;
+    const currentSession = live.get(row.id)?.session?.split("/")[1] || threadSessions.get(row.id);
+    if (!row.done) {
+      if (row.state === "doing" && currentSession) row.sessionId = currentSession;
+      continue;
+    }
     const saved = previous.get(row.id);
     if (saved?.done === row.done) {
       if (!row.completedAt && saved.completedAt) row.completedAt = saved.completedAt;
       if (!row.completedAt && saved.releasedAt) row.releasedAt = saved.releasedAt;
       if (!row.sessionId && saved.sessionId) row.sessionId = saved.sessionId;
     }
-    const sessionId = live.get(row.id)?.session?.split("/")[1] || threadSessions.get(row.id);
+    // Don't guess if multiple sessions match the named wake. Otherwise keep the
+    // last observed in-progress session if it closed before this refresh.
+    const sessionId = currentSession ?? (saved?.state === "doing" ? saved.sessionId : undefined);
     if (!row.sessionId && sessionId) row.sessionId = sessionId;
     if (!row.completedAt && !row.releasedAt && /^v\d+\.\d+\.\d+$/.test(row.done)) unrecordedReleases.add(row.done);
   }

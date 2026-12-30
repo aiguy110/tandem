@@ -10,7 +10,7 @@ main{max-width:860px;margin:0 auto;padding:20px 16px 48px}h1{font-size:20px;marg
 #meta,#error{color:var(--dim);font-size:13px;margin:4px 0 18px}#error{color:var(--blocked);white-space:pre-wrap}#error:empty{display:none}
 h2{font-size:13px;color:var(--dim);font-weight:600;margin:22px 0 8px}
 .item{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:8px;padding:10px 12px;margin:0 0 8px}
-.item[data-state=done] a{color:var(--doing)}
+.item a{color:var(--doing)}
 .item[data-state=doing]{--c:var(--doing)}.item[data-state=blocked]{--c:var(--blocked)}.item[data-state=waiting]{--c:var(--waiting)}.item[data-state=ready],.item[data-state=done]{--c:var(--ready)}
 .id{font-weight:650;margin-right:6px}.why{color:var(--c);font-size:13px;margin-top:4px}.sub{color:var(--dim);font-size:12.5px;margin-top:4px}
 button{font:inherit;font-size:13px;margin-top:8px;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
@@ -41,6 +41,17 @@ const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls)
 const fail = (e) => { document.getElementById("error").textContent = e ? e.message : ""; };
 const groups = [["blocked", "Blocked"], ["doing", "In progress"], ["ready", "Resuming"], ["waiting", "Up next"], ["done", "Completed"]];
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+function sessionLink(id, label) {
+  if (!id || !/^https?:\/\//.test(document.referrer)) return null;
+  const href = new URL(document.referrer);
+  href.search = "";
+  href.hash = `/session/${encodeURIComponent(id)}`;
+  const link = el("a", "", label);
+  link.href = href.href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
 function completionDetails(i) {
   const sub = el("div", "sub");
   const date = new Date(i.completedAt ?? i.releasedAt ?? NaN);
@@ -50,16 +61,9 @@ function completionDetails(i) {
     sub.append(i.completedAt ? "Completed " : "Released ", time, " · ");
   }
   sub.append(i.done);
-  if (i.sessionId && /^https?:\/\//.test(document.referrer)) {
-    const href = new URL(document.referrer);
-    href.search = "";
-    href.hash = `/session/${encodeURIComponent(i.sessionId)}`;
-    const link = el("a", "", "Completing session");
-    link.href = href.href;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    sub.append(" · ", link);
-  } else if (!i.sessionId) {
+  const link = sessionLink(i.sessionId, "Completing session");
+  if (link) sub.append(" · ", link);
+  else if (!i.sessionId) {
     sub.append(" · Session not recorded");
   }
   return sub;
@@ -128,8 +132,13 @@ async function refresh() {
         if (state === "done") {
           card.append(completionDetails(i));
         } else {
-          const sub = [i.needs.length && `Needs ${i.needs.join(", ")}`, i.touches.length && `Touches ${i.touches.join(", ")}`].filter(Boolean).join(" · ");
-          if (sub) card.append(el("div", "sub", sub));
+          const detail = [i.needs.length && `Needs ${i.needs.join(", ")}`, i.touches.length && `Touches ${i.touches.join(", ")}`].filter(Boolean).join(" · ");
+          const link = state === "doing" ? sessionLink(i.doc.data.session?.split("/")[1] || i.sessionId, "Working session") : null;
+          if (detail || link) {
+            const sub = el("div", "sub", detail);
+            if (link) sub.append(detail ? " · " : "", link);
+            card.append(sub);
+          }
         }
         if (state === "blocked") {
           const go = el("button", "", "Cleared, resume");
