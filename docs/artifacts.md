@@ -173,3 +173,16 @@ labelled `rev N · time · session`. Choosing one replaces the route's revision
 without a new history entry, so Back still returns to the chat or gallery the
 page was opened from. A pre-revision link (no revision in the route) is
 matched to its revision by `contentSha256`.
+
+Choose **Compare** to render two revisions side by side. It starts with the
+previous revision when available; the comparison picker can choose a different
+one. Review the selected revision after leaving Compare; Download still
+downloads the revision in the main picker.
+
+**Inline** highlights added and edited blocks in the newer rendering
+and shows removed blocks in the older rendering. Switch between Before and
+After to inspect a changed figure. Mark individual prose blocks and figures
+with unique, non-nested `data-tandem-diff` slugs, and keep each slug across
+revisions. The view tracks these blocks, not the output of arbitrary scripts
+or changes to the rest of the page. Use side-by-side for unmarked artifacts
+or changes outside marked blocks.

@@ -793,6 +793,15 @@ body.dock-resizing .app { transition: none; }
 .artifact-page-body iframe { display: block; width: 100%; height: 100%; border: 0; }
 .artifact-page-back:disabled { opacity: .5; cursor: default; }
 .artifact-page-back[aria-pressed="true"] { border-color: var(--agent); }
+.artifact-compare-mode, .artifact-inline-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.artifact-compare-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; height: 100%; background: var(--border); }
+.artifact-compare-pane, .artifact-inline-diff { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.artifact-compare-heading, .artifact-inline-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: var(--fs-sm); }
+.artifact-compare-heading span, .artifact-inline-notice { color: var(--text-dim); overflow-wrap: anywhere; }
+.artifact-compare-document, .artifact-inline-frame { position: relative; flex: 1; min-height: 0; background: #fff; }
+.artifact-inline-diff { height: 100%; background: var(--bg); }
+.artifact-inline-notice { margin: 0; padding: 6px 12px; background: var(--surface); font-size: var(--fs-sm); }
+.artifact-inline-toolbar .artifact-inline-notice { flex: 1 1 18rem; padding: 0; }
 .artifact-review-layout { display: flex; height: 100%; }
 .artifact-review-layout iframe { flex: 1; min-width: 0; min-height: 0; }
 .artifact-review { flex: 0 0 min(24rem, 42%); overflow: auto; padding: 12px; background: var(--surface); color: var(--text); border-left: 1px solid var(--border); font-size: var(--fs-sm); }
@@ -810,7 +819,9 @@ body.dock-resizing .app { transition: none; }
 .artifact-review [role="status"], .artifact-review-error { margin-top: 6px; }
 @media (max-width: 600px) {
   .artifact-page-bar { flex-wrap: wrap; gap: 6px; }
+  .artifact-page-bar:has(.artifact-compare-mode) .artifact-page-heading { flex-basis: calc(100% - 90px); }
   .artifact-page-revision { max-width: 40%; }
+  .artifact-compare-panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
   .artifact-review-layout { flex-direction: column; }
   .artifact-review { flex-basis: 45%; border-left: 0; border-top: 1px solid var(--border); }
 }

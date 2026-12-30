@@ -18,7 +18,7 @@ window.addEventListener('message', (event) => {
 type Comment = { id: number; quote: string; comment: string };
 const firstComment = (): Comment => ({ id: 0, quote: '', comment: '' });
 
-export function ArtifactReview({ html, title, revision, sessionId, sessionName, open, canSend }: {
+export function ArtifactReview({ html, title, revision, sessionId, sessionName, open, canSend, suspended }: {
   html: string;
   title: string;
   revision: ArtifactRevisionInfo;
@@ -26,6 +26,7 @@ export function ArtifactReview({ html, title, revision, sessionId, sessionName, 
   sessionName: string;
   open: boolean;
   canSend: boolean;
+  suspended: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const nextId = useRef(1);
@@ -42,7 +43,7 @@ export function ArtifactReview({ html, title, revision, sessionId, sessionName, 
   const srcDoc = useMemo(() => artifactDocument(html, selectionReader), [html]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || suspended) return;
     const receive = (event: MessageEvent) => {
       const request = pending.current;
       if (!request || event.source !== frame.current?.contentWindow || event.origin !== 'null' ||
@@ -59,7 +60,7 @@ export function ArtifactReview({ html, title, revision, sessionId, sessionName, 
       if (pending.current) window.clearTimeout(pending.current.timer);
       pending.current = null;
     };
-  }, [open]);
+  }, [open, suspended]);
 
   function quoteSelection(row: number) {
     const target = frame.current?.contentWindow;
@@ -113,6 +114,8 @@ export function ArtifactReview({ html, title, revision, sessionId, sessionName, 
     setRows((rows) => rows.map((row) => row.id === id ? { ...row, ...change } : row));
   }
 
+  // Keep the draft but not the ordinary (less restricted) iframe in Compare.
+  if (suspended) return null;
   return <div className="artifact-review-layout">
     <iframe ref={frame} title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={srcDoc} />
     {open && <aside className="artifact-review" aria-label="Review artifact">

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../store';
 import type { SessionView } from '../store';
@@ -8,6 +8,17 @@ import { ArtifactCard, ArtifactPage } from './ArtifactView';
 
 const initialState = useStore.getState();
 const artifact: ArtifactEvent = { kind: 'artifact', artifactId: 'a'.repeat(64), type: 'html', title: 'Latency report', filename: 'latency.html', mimeType: 'text/html', size: 2048, createdAt: 1 };
+
+function comparisonHistory(artifactId: string, count = 3) {
+  const sessionId = 'artifact-reader';
+  const revisions = Array.from({ length: count }, (_, i) => {
+    const n = count - i;
+    return { artifactId, revision: `r${n}`, revisionNumber: n, title: `Plan v${n}`, filename: `plan-v${n}.html`, size: 10, contentSha256: `sha${n}`, sessionId: `author${n}`, createdAt: n * 1000 };
+  });
+  useStore.setState({ listArtifactRevisions: async () => revisions });
+  vi.mocked(fetch).mockImplementation(async (url) => new Response(`<h1>Document ${String(url).split('/').at(-1)}</h1>`));
+  return (revision: string) => ({ sessionId, artifactId, revision });
+}
 
 beforeEach(() => {
   history.replaceState(null, '', '/');
@@ -106,6 +117,132 @@ describe('ArtifactPage', () => {
     rerender(<ArtifactPage route={route} />);
     await screen.findByText('Plan v2');
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/api/agents/sess-3/artifacts/art-1/r2')).toBe(true));
+  });
+
+  it('opens a side-by-side comparison to the previous revision without changing the route', async () => {
+    const route = comparisonHistory('compare-latest')('r3');
+    const hash = artifactHash(route.sessionId, route.artifactId, route.revision);
+    history.replaceState(null, '', hash);
+    const { container } = render(<ArtifactPage route={route} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Compare' }));
+    const picker = screen.getByRole('combobox', { name: 'Compare with revision' }) as HTMLSelectElement;
+    expect(picker.value).toBe('r2');
+    const older = await screen.findByTitle('Older · rev 2: Plan v2');
+    const newer = await screen.findByTitle('Newer · rev 3: Plan v3');
+    expect([...container.querySelectorAll('iframe')]).toEqual([older, newer]);
+    for (const [frame, revision] of [[older, 'r2'], [newer, 'r3']] as const) {
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+      expect(frame.getAttribute('srcdoc')).toBe(artifactDocument(`<h1>Document ${revision}</h1>`));
+    }
+    expect(window.location.hash).toBe(hash);
+  });
+
+  it('defaults a non-latest revision to its previous revision and the earliest to its next revision', async () => {
+    const route = comparisonHistory('compare-adjacent');
+    const { rerender } = render(<ArtifactPage route={route('r2')} />);
+    const compare = await screen.findByRole('button', { name: 'Compare' });
+    fireEvent.click(compare);
+    expect(await screen.findByTitle('Older · rev 1: Plan v1')).toBeTruthy();
+    expect(await screen.findByTitle('Newer · rev 2: Plan v2')).toBeTruthy();
+
+    fireEvent.click(compare);
+    expect(screen.queryByRole('combobox', { name: 'Compare with revision' })).toBeNull();
+    expect(await screen.findByTitle('Plan v2')).toBeTruthy();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Revision' }), { target: { value: 'r1' } });
+    rerender(<ArtifactPage route={parseArtifactRoute(window.location.hash)!} />);
+    fireEvent.click(compare);
+    expect((screen.getByRole('combobox', { name: 'Compare with revision' }) as HTMLSelectElement).value).toBe('r2');
+    expect(await screen.findByTitle('Older · rev 1: Plan v1')).toBeTruthy();
+    expect(await screen.findByTitle('Newer · rev 2: Plan v2')).toBeTruthy();
+  });
+
+  it('can change either revision independently without reversing their chronological order', async () => {
+    const route = comparisonHistory('compare-any')('r1');
+    const hash = artifactHash(route.sessionId, route.artifactId, route.revision);
+    history.replaceState(null, '', hash);
+    const { container, rerender } = render(<ArtifactPage route={route} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Compare' }));
+    const otherPicker = screen.getByRole('combobox', { name: 'Compare with revision' }) as HTMLSelectElement;
+    expect(within(otherPicker).queryByRole('option', { name: /rev 1/ })).toBeNull();
+    fireEvent.change(otherPicker, { target: { value: 'r3' } });
+    expect(window.location.hash).toBe(hash);
+    const newest = await screen.findByTitle('Newer · rev 3: Plan v3');
+    const oldest = await screen.findByTitle('Older · rev 1: Plan v1');
+    expect([...container.querySelectorAll('iframe')]).toEqual([oldest, newest]);
+
+    const primaryPicker = screen.getByRole('combobox', { name: 'Revision' });
+    fireEvent.change(primaryPicker, { target: { value: 'r2' } });
+    rerender(<ArtifactPage route={parseArtifactRoute(window.location.hash)!} />);
+    const older = await screen.findByTitle('Older · rev 2: Plan v2');
+    expect([...container.querySelectorAll('iframe')]).toEqual([older, newest]);
+
+    // The other picker follows the old primary when the primary changes to
+    // the other revision, so the two pickers still name different documents.
+    fireEvent.change(primaryPicker, { target: { value: 'r3' } });
+    rerender(<ArtifactPage route={parseArtifactRoute(window.location.hash)!} />);
+    expect(otherPicker.value).toBe('r2');
+    const newer = await screen.findByTitle('Newer · rev 3: Plan v3');
+    const swappedOlder = await screen.findByTitle('Older · rev 2: Plan v2');
+    expect([...container.querySelectorAll('iframe')]).toEqual([swappedOlder, newer]);
+  });
+
+  it('keeps the available revision visible while the other loads or fails', async () => {
+    const route = comparisonHistory('compare-missing')('r2');
+    let fail!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { fail = resolve; });
+    vi.mocked(fetch).mockImplementation(async (url) => String(url).endsWith('/r1') ? pending : new Response('<h1>Still available</h1>'));
+    render(<ArtifactPage route={route} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Compare' }));
+    const older = within(screen.getByRole('region', { name: 'Older · rev 1' }));
+    expect(older.getByRole('status').textContent).toBe('Loading…');
+    const newer = await screen.findByTitle('Newer · rev 2: Plan v2');
+    await act(async () => { fail(new Response(null, { status: 404 })); });
+    expect((await older.findByRole('alert')).textContent).toBe('Artifact not found');
+    expect(newer.getAttribute('srcdoc')).toBe(artifactDocument('<h1>Still available</h1>'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Inline' }));
+    expect(screen.queryByTitle('Newer · rev 2: Plan v2')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe('Older · rev 1: Artifact not found');
+    fireEvent.click(screen.getByRole('button', { name: 'Side by side' }));
+    expect(screen.getByTitle('Newer · rev 2: Plan v2')).toBeTruthy();
+  });
+
+  it('does not offer Compare for a single revision', async () => {
+    render(<ArtifactPage route={comparisonHistory('compare-single', 1)('r1')} />);
+    await screen.findByRole('combobox', { name: 'Revision' });
+    expect(screen.queryByRole('button', { name: 'Compare' })).toBeNull();
+  });
+
+  it('suspends review in Compare and restores the draft for the primary revision', async () => {
+    const route = comparisonHistory('compare-review')('r2');
+    const prompt = vi.fn().mockResolvedValue({ disposition: 'queued' });
+    useStore.setState({
+      conn: 'connected', prompt,
+      sessions: { author2: { id: 'author2', name: 'Primary author' } as SessionView },
+    });
+    render(<ArtifactPage route={route} />);
+    await screen.findByTitle('Plan v2');
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+    fireEvent.change(screen.getByLabelText('Comment 1'), { target: { value: 'Unsent comment' } });
+
+    const compare = screen.getByRole('button', { name: 'Compare' });
+    fireEvent.click(compare);
+    await screen.findByTitle('Older · rev 1: Plan v1');
+    expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Send feedback' })).toBeNull();
+    expect(screen.queryByTitle('Plan v2')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Download' }).getAttribute('title')).toBe('Download plan-v2.html');
+    expect(prompt).not.toHaveBeenCalled();
+
+    fireEvent.click(compare);
+    expect((screen.getByLabelText('Comment 1') as HTMLTextAreaElement).value).toBe('Unsent comment');
+    fireEvent.click(screen.getByRole('button', { name: 'Send feedback' }));
+    await screen.findByText('Feedback queued.');
+    expect(prompt).toHaveBeenCalledWith('author2', [
+      { type: 'text', text: 'Review feedback for artifact compare-review, revision r2 (rev 2).' },
+      { type: 'text', text: 'Unsent comment' },
+    ], { keepDraft: true });
   });
 
   it('sends a quoted review to the displayed revision’s publisher, not the route session', async () => {
