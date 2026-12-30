@@ -178,7 +178,8 @@ for the suite-by-suite breakdown and recorded deviations.
    durable WS client, quick-spawn + command palettes, rebindable keymap.
 3. **Approvals.** ✓ **Built + validated.** `session/request_permission` →
    `permission_request` events → the always-on right-rail queue → response over the WS.
-   *Human-as-conductor proven (`derisk`, `derisk:services` cancellation).*
+   *Human-as-conductor proven (`derisk`, `derisk:services` cancellation).* Forms from MCP
+   servers and agents (`elicitation/create`) use the same queue.
 4. **Second agent + workspace isolation.** ✓ **Built + validated.** Git worktree + branch
    per agent; two agents run without clobbering; rails show both statuses; teardown keeps the
    branch. (`derisk:multi`, `derisk:workspace`, `derisk:integration`.)

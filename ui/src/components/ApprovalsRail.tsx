@@ -5,6 +5,7 @@ import { attentionSeverity, DEFAULT_BROWSER_ID, FOCUS_SESSION_PREFIX, isLocalHos
 import type { BrowserInstanceRequest, NotifSeverity, SecretRequest, Takeover } from '../store';
 import type { Approval, AttentionItem, BrowserSnapshot, SystemNotification, TurnHandled } from '../wire';
 import { openDashboard } from '../artifacts';
+import { ElicitationCard } from './ElicitationCard';
 import { PermissionRequestDetails } from './PermissionRequest';
 import { SecretInput } from './SecretInput';
 import { usePresence } from '../transitions';
@@ -233,6 +234,15 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
             useStore.getState().respond(sessionId, approval.reqId, deny.optionId);
           }}>✗ {deny.name}</button>}
         </div>
+      </div>
+    );
+  }
+  if (kind === 'elicitation' && details) {
+    const { reqId, elicitation } = details as Approval;
+    return elicitation && (
+      <div className="appr" onClick={() => openSession(sessionId)}>
+        <div className="who"><span className={`dot ${agent?.status ?? 'blocked'}`} /> {agentName}{hostBadge}</div>
+        <ElicitationCard sessionId={sessionId} reqId={reqId} request={elicitation} />
       </div>
     );
   }

@@ -347,31 +347,15 @@ Changes:
 
 ### 3.1 Elicitation (`elicitation.form`)
 
-- **Problem:** Tandem doesn't advertise `elicitation.form`, so omp:
-  - creates sessions with `interactivePrompts: false`, which disables the `ask`
-    tool path;
-  - auto-approves plan proposals;
-  - returns empty for extension `select`/`confirm`/`input`;
-  - never installs the usage-fallback confirmer.
+Done, for every harness: see "Elicitation" in `docs/acp-notes.md` and
+`elicitation_request` in `docs/ws-protocol.md`.
 
-  Upstream #11686 describes the same failure from the omp side.
-- **Tandem:**
-  - Advertise `clientCapabilities.elicitation: {form: {}}`.
-  - Handle the agent→client request `elicitation/create`
-    `{sessionId, mode:"form", message, requestedSchema}`.
-  - Emit an approval-style event carrying the schema.
-  - Render a form in the approvals rail. The schema is flat: string, enum,
-    boolean and number fields.
-  - Reply `{action:"accept", content}`, `{action:"decline"}` or
-    `{action:"cancel"}`.
-  - `Interrupt` cancels pending elicitations the way it cancels permissions.
-  - Persist the prompt and its outcome in the event log, so it can be replayed
-    on reconnect.
-  - Document it in `docs/ws-protocol.md` and `docs/acp-notes.md`.
-- **Verify:**
-  - In omp plan mode, a plan proposal shows "Approve and execute / Refine plan"
-    in Tandem. Refine keeps plan mode.
-  - An `ask` tool call shows a form and the answer reaches the model.
+- Without `elicitation.form`, omp created sessions with
+  `interactivePrompts: false` (no `ask` tool), refused plan approvals, returned
+  empty for extension `select`/`confirm`/`input`, and never installed the
+  usage-fallback confirmer. Upstream #11686 describes this from the omp side.
+- Claude and Codex forward their MCP servers' forms and their own questions the
+  same way.
 
 ### 3.2 `session/list` paging and cwd scoping
 
@@ -503,7 +487,7 @@ Document the omp fork record and the monorepo fork fields in
 | 2.1 | Fork at message | Tandem gate, then omp | Discord, then PR |
 | 2.2 | Compaction updates | omp | PR, links #16969 |
 | 2.3 | Subagent sessions | omp (carry) + Tandem (interactive) | PR #15043 (theirs) |
-| 3.1 | Elicitation | Tandem | — |
+| 3.1 | Elicitation | Tandem | done |
 | 3.2 | `session/list` paging | Tandem | — |
 | 3.3 | `session/resume` | Tandem | — |
 | 3.4 | Session titles | Tandem | — |

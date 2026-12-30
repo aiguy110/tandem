@@ -207,6 +207,11 @@ export type SessionEvent =
   | { kind: 'terminal_output'; termId: string; chunk: string; truncated: boolean }
   | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: ApprovalOption[] }
   | { kind: 'permission_resolved'; reqId: string; resolution: string }
+  // A form from an MCP server or the agent. It shares the pending list with
+  // permission requests; `options` is always empty.
+  | { kind: 'elicitation_request'; reqId: string; toolCallId: string; title: string; options: ApprovalOption[]; elicitation: Elicitation }
+  // via: 'telegram' or the host the answer came from; absent for this daemon.
+  | { kind: 'elicitation_resolved'; reqId: string; resolution: ElicitationResolution; content?: ElicitationContent; via?: string }
   // quiet: an inbox-driven turn that replied exactly NO_REPLY; it raises no
   // completed-turn notification or unread marker (docs/orchestration.md).
   | { kind: 'status'; status: SessionStatus; quiet?: boolean }
@@ -279,6 +284,42 @@ export interface Approval {
   toolCallId: string;
   title: string;
   options: ApprovalOption[];
+  // Set when this is a form rather than a permission request.
+  elicitation?: Elicitation;
+}
+
+export type ElicitationAction = 'accept' | 'decline' | 'cancel';
+export type ElicitationResolution = 'answered' | 'declined' | 'dismissed' | 'expired';
+export type ElicitationContent = Record<string, string | number | boolean | string[]>;
+
+export interface ElicitationField {
+  name: string;
+  title?: string;
+  description?: string;
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'choice' | 'choices';
+  required?: boolean;
+  format?: 'email' | 'uri' | 'date' | 'date-time';
+  minLength?: number;
+  maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+  minItems?: number;
+  maxItems?: number;
+  choices?: { value: string; label: string; description?: string }[];
+  default?: unknown;
+  // Text field whose value answers this choice instead of an offered one.
+  other?: string;
+}
+
+export interface Elicitation {
+  // Empty when the asker is unknown or, with `agent`, the agent itself.
+  server?: string;
+  // The server was guessed from the running tool call.
+  inferred?: boolean;
+  agent?: boolean;
+  message: string;
+  fields: ElicitationField[];
+  raisedAt?: number;
 }
 
 export interface SystemNotificationAction {
@@ -1387,6 +1428,7 @@ export type ClientMsg =
   | { t: 'input'; sessionId: string; bytesB64: string; corrId?: string }
   | { t: 'resize'; sessionId: string; cols: number; rows: number; corrId?: string }
   | { t: 'permission_response'; sessionId: string; reqId: string; optionId: string; corrId?: string }
+  | { t: 'elicitation_response'; sessionId: string; reqId: string; action: ElicitationAction; content?: ElicitationContent; corrId?: string }
   | { t: 'interrupt'; sessionId: string; corrId?: string }
   // Delivers text (or, without it, the child's latest reply) from a subagent
   // child session to its parent and wakes the parent.

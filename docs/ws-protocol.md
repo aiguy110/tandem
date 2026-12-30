@@ -158,7 +158,7 @@ with durable transcript/session history; there is currently no eager GC.
 ### Implementation status (Phase 2)
 
 Implemented and de-risked: `subscribe`/`unsubscribe` (per-agent `channels` + `sinceSeq`),
-`prompt`, `input`, `resize`, `permission_response`, `interrupt`, `set_mode`,
+`prompt`, `input`, `resize`, `permission_response`, `elicitation_response`, `interrupt`, `set_mode`,
 `set_config_option`, `spawn_agent`, `rename_agent`, `reorder_session`,
 `close_agent` (now backed by the real WorkspaceManager — see below), `list_dirs` (Phase 2,
 repo discovery for the quick-spawn palette), and — Phase 5 — the browser channel:
@@ -649,6 +649,8 @@ use `sourceRef` as `notificationId`; `keep-control` and `ack-takeover` use
 the feed `id`. `mark_session_read` resolves the completed turn only when its
 sequence has been seen. Permission resolution also emits
 `{kind:'permission_resolved', reqId, resolution}` to clear per-session approvals.
+An open form is an item of kind `elicitation` whose `details` is the pending
+entry including `elicitation`; `elicitation_resolved` clears it.
 
 Relayed items carry `hostId` and `hostName`. Session subjects, feed IDs, and
 system-notification action IDs are routed; browser, permission and proposal
@@ -797,6 +799,7 @@ type ClientMsg =
   | { t: 'input';       sessionId: string; bytesB64: string }            // → adapter.sendInput
   | { t: 'resize';      sessionId: string; cols: number; rows: number }  // → adapter.resize (pty)
   | { t: 'permission_response'; sessionId: string; reqId: string; optionId: string }
+  | { t: 'elicitation_response'; sessionId: string; reqId: string; action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }
   | { t: 'interrupt';   sessionId: string }                              // → session/cancel; pending perms → cancelled
   | { t: 'set_mode'; sessionId: string; modeId: string }                 // ACP session/set_mode
   | { t: 'set_config_option'; sessionId: string; configId: string; value: string | boolean }
@@ -1133,6 +1136,20 @@ it against the sending host's own names.
   the daemon calls `adapter.respondPermission`. Options may carry `group`: consecutive
   options with the same `group` are alternatives of one choice (the UI shows a picker of
   their `name`s and one button) and are never one-click allow/deny shortcuts.
+- **`elicitation/create`** (a form from an MCP server or the agent) → an `elicitation_request`
+  event `{reqId, toolCallId, title, options: [], elicitation}`, recorded in
+  `pendingApprovals` with the same fields. `elicitation` is `{server?, inferred?, agent?,
+  message, fields, raisedAt}`: `server` names the asking MCP server, `inferred` marks a guess
+  from the running tool call, `agent` a question of the agent's own; with neither, the asker is
+  unknown. Each field has `name`, `type` (`string`, `number`, `integer`, `boolean`, `choice`,
+  `choices`), `required`, limits, `format`, `choices: [{value, label, description?}]`, `default`,
+  and `other`, the name of a text field that may answer a choice instead. Clients show a
+  choice's default as a hint and never preselect it.
+  The browser answers with `elicitation_response`. The daemon checks `content` against the form
+  and replies with an `ack`, or with an `error` that leaves the form open.
+  `elicitation_resolved {reqId, resolution, content?, via?}` closes it: `answered`, `declined`,
+  `dismissed` or `expired` (withdrawn, interrupted, or the agent exited). `via` is the host the
+  answer came from, or `telegram`.
 - **`terminal/*`** output → `terminal_output` events on the `terminals` channel, buffered by
   the daemon's `TerminalHost`.
 

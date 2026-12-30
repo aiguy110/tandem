@@ -106,6 +106,8 @@ import type {
   ClientDiag,
   ContextMarker,
   SessionEvent,
+  ElicitationAction,
+  ElicitationContent,
 } from './wire';
 import { MAX_CLIENT_MESSAGE_BYTES } from './wire';
 import { isHidden, turnTriage, type NotificationsOrder } from './attentionLayout';
@@ -738,6 +740,8 @@ export interface StoreState {
   // From a subagent child: wakes its parent with `text`, or without it the
   // child's latest reply (docs/subagents.md).
   subagentSendToParent: (sessionId: string, text?: string) => Promise<AckResult>;
+  // The form stays open until the daemon accepts the answer.
+  respondElicitation: (sessionId: string, reqId: string, action: ElicitationAction, content?: ElicitationContent) => Promise<AckResult>;
   respond: (sessionId: string, reqId: string, optionId: string) => Promise<AckResult>;
   setMode: (sessionId: string, modeId: string) => void;
   setConfigOption: (sessionId: string, configId: string, value: string | boolean) => void;
@@ -3365,6 +3369,12 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAcks.set(corrId, resolve);
         client.send(text ? { t: 'subagent_send_to_parent', sessionId, text, corrId } : { t: 'subagent_send_to_parent', sessionId, corrId });
       }),
+    respondElicitation: (sessionId, reqId, action, content) =>
+      new Promise<AckResult>((resolve) => {
+        const corrId = nextCorr();
+        pendingAcks.set(corrId, resolve);
+        client.send({ t: 'elicitation_response', sessionId, reqId, action, content, corrId });
+      }),
     respond: (sessionId, reqId, optionId) => {
       // Optimistically drop the approval so the rail feels instant; the daemon
       // confirms via a status/event stream.
@@ -4055,13 +4065,15 @@ function usageView(event: Extract<WireEvent, { kind: 'usage' }>): NonNullable<Se
 // that raised one from a background job stays idle.
 function applyEventToView(v: SessionView, event: WireEvent): void {
   if (event.kind === 'status') v.status = event.status;
-  if (event.kind === 'permission_request') {
+  if (event.kind === 'permission_request' || event.kind === 'elicitation_request') {
     v.status = 'blocked';
     if (!v.pendingApprovals.some((p) => p.reqId === event.reqId)) {
-      v.pendingApprovals = [...v.pendingApprovals, { reqId: event.reqId, toolCallId: event.toolCallId, title: event.title, options: event.options }];
+      const { reqId, toolCallId, title, options } = event;
+      const elicitation = event.kind === 'elicitation_request' ? event.elicitation : undefined;
+      v.pendingApprovals = [...v.pendingApprovals, { reqId, toolCallId, title, options, elicitation }];
     }
   }
-  if (event.kind === 'permission_resolved' && v.pendingApprovals.some((p) => p.reqId === event.reqId)) {
+  if ((event.kind === 'permission_resolved' || event.kind === 'elicitation_resolved') && v.pendingApprovals.some((p) => p.reqId === event.reqId)) {
     v.pendingApprovals = v.pendingApprovals.filter((p) => p.reqId !== event.reqId);
   }
   if (event.kind === 'error') v.status = 'error';

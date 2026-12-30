@@ -4,7 +4,7 @@ import { LOCAL_HOST_ID, isLocalHost, subagentActive, subagentPeer, useStore } fr
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionAnswer, AttentionItem, AttentionQuestion, AuthMethod, ContextMarker, FederationHost, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionAnswer, AttentionItem, AttentionQuestion, AuthMethod, ContextMarker, Elicitation, ElicitationContent, ElicitationResolution, FederationHost, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressHost, addressHostLabel, addressRef, agentHostLabel, sessionRef, sessionRoute, splitSessionId, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
@@ -16,6 +16,7 @@ import type { QuickSendTarget } from '../../quickSend';
 import type { QuickSendAttachment } from '../../wire';
 import { usesSoftKeyboard } from '../../mobile';
 import { PermissionActions, PermissionRequestDetails } from '../PermissionRequest';
+import { ElicitationCard, ElicitationRecord } from '../ElicitationCard';
 import { usePresence, useUpdateFlash } from '../../transitions';
 import { AttachmentMenu } from '../AttachmentMenu';
 import { getRenderedSeqs, getState, play, prefetchClip, reconcileDaemonPosition, renderClip, restoreLocalPosition, seedDurations, setPlaylist, useEngineState } from '../../audio/engine';
@@ -48,6 +49,7 @@ type Item =
   | (PlanEvent & { key: string })
   | { kind: 'terminal'; key: string; termId: string; text: string; truncated: boolean }
   | { kind: 'permission'; key: string; reqId: string; title: string; options: ApprovalOption[] }
+  | { kind: 'elicitation'; key: string; reqId: string; request: Elicitation; open: boolean; resolution?: ElicitationResolution; content?: ElicitationContent; via?: string }
   | { kind: 'error'; key: string; message: string; authMethods?: AuthMethod[] }
   | { kind: 'mcp-auth'; key: string; server: string; serverKey: string }
   | { kind: 'workspace-rebuilt'; key: string; branch: string; from: 'saved-tip' | 'integration' | 'source'; ref: string; commit: string }
@@ -327,6 +329,14 @@ function build(events: { seq: number; ts?: number; event: WireEvent }[], pending
       case 'permission_request':
         items.push({ kind: 'permission', key: `perm${ev.reqId}`, reqId: ev.reqId, title: ev.title, options: ev.options });
         break;
+      case 'elicitation_request':
+        items.push({ kind: 'elicitation', key: `elicit${ev.reqId}`, reqId: ev.reqId, request: ev.elicitation, open: pendingIds.has(ev.reqId) });
+        break;
+      case 'elicitation_resolved': {
+        const item = items.find((it): it is Extract<Item, { kind: 'elicitation' }> => it.kind === 'elicitation' && it.reqId === ev.reqId);
+        if (item) Object.assign(item, { open: false, resolution: ev.resolution, content: ev.content, via: ev.via });
+        break;
+      }
       case 'error':
         items.push({ kind: 'error', key: `err${seq}`, message: ev.message, authMethods: ev.authRequired ? ev.authMethods ?? [] : undefined });
         break;
@@ -1855,6 +1865,10 @@ function Row({
           <PermissionActions options={item.options} onRespond={onRespond} />
         </div>
       );
+    case 'elicitation':
+      return item.open
+        ? <div className="inline-approval"><ElicitationCard sessionId={sessionId} reqId={item.reqId} request={item.request} /></div>
+        : <ElicitationRecord request={item.request} resolution={item.resolution} content={item.content} via={item.via} />;
     case 'error':
       if (item.authMethods) return <AgentSignInNotice sessionId={sessionId} message={item.message} methods={item.authMethods} />;
       return <div className="err-banner">⛔ {item.message}</div>;

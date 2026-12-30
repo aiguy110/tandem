@@ -85,6 +85,8 @@ is the ACP client.
   `tool_call`, `tool_call_update`, `plan`).
 - **`session/request_permission`** → emit `permission_request`; resolve via
   `respondPermission()` → send the ACP response.
+- **`elicitation/create`** → emit `elicitation_request`; resolve via `RespondElicitation()`.
+  `$/cancel_request` closes it (and a permission request) as `expired`.
 - **`terminal/*`** → serviced by `ClientServices.terminals`; the daemon owns and buffers
   output. Output persists past `terminal/release`.
 - **`fs/read_text_file` / `fs/write_text_file`** → serviced by `ClientServices.fs`; the
