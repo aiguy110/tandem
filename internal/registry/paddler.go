@@ -121,42 +121,30 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 		if spec.Profile != nil {
 			profileRef = spec.Profile.ID
 		}
-	} else if profileRef == "" {
-		recent, err := r.store.ProfileRecency(req.Repo)
+	} else {
+		profile, err := r.paddlerLaunchProfile(req.Repo, profileRef)
 		if err != nil {
 			return nil, err
 		}
-		if len(recent) > 0 {
-			profileRef = recent[0]
+		if profile != nil {
+			profileRef = profile.ID
+			spec.Agent, spec.Harness = profile.Agent, profile.Harness
+			spec.Profile = &agentadapter.ProfileSpec{
+				ID: profile.ID, Model: profile.Model, Effort: profile.Effort,
+				Permission: profile.Permission, Snapshot: profile.SnapshotID,
+			}
+		} else if req.PermissionMode != "" {
+			profile = &store.Profile{Name: "default harness"}
 		}
-	}
-	if req.Launch != nil {
-		// Already carries its harness and settings.
-	} else if profileRef != "" {
-		profile, err := r.resolveProfileRef(profileRef)
-		if err != nil {
-			return nil, err
+		if profile != nil {
+			if req.PermissionMode != "" {
+				profile.Permission = req.PermissionMode
+			}
+			spec.SessionConfig, err = r.profileSessionConfig(ctx, *profile, req.Repo)
+			if err != nil {
+				return nil, err
+			}
 		}
-		launch := *profile
-		if req.PermissionMode != "" {
-			// Validated against the harness's modes like a profile's own.
-			launch.Permission = req.PermissionMode
-		}
-		config, err := r.profileSessionConfig(ctx, launch, req.Repo)
-		if err != nil {
-			return nil, err
-		}
-		spec.Agent, spec.Harness, spec.SessionConfig = profile.Agent, profile.Harness, config
-		spec.Profile = &agentadapter.ProfileSpec{
-			ID: profile.ID, Model: profile.Model, Effort: profile.Effort,
-			Permission: profile.Permission, Snapshot: profile.SnapshotID,
-		}
-	} else if req.PermissionMode != "" {
-		config, err := r.profileSessionConfig(ctx, store.Profile{Name: "default harness", Permission: req.PermissionMode}, req.Repo)
-		if err != nil {
-			return nil, err
-		}
-		spec.SessionConfig = config
 	}
 	if req.Sandbox != "" {
 		spec.Workspace = workspace.Workspace{Kind: workspace.KindSandbox, Sandbox: req.Sandbox}
@@ -172,6 +160,18 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 		go s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: req.Task}})
 	}
 	return s, nil
+}
+
+// paddlerLaunchProfile is shared by fresh paddler spawns and quota lookups.
+func (r *Registry) paddlerLaunchProfile(repo, ref string) (*store.Profile, error) {
+	if ref == "" {
+		recent, err := r.store.ProfileRecency(repo)
+		if err != nil || len(recent) == 0 {
+			return nil, err
+		}
+		ref = recent[0]
+	}
+	return r.resolveProfileRef(ref)
 }
 
 // SessionPaddler returns the paddler recorded on a session's stored spec,

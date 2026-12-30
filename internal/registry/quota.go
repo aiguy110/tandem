@@ -12,8 +12,9 @@ import (
 
 	"github.com/aiguy110/tandem/internal/acp"
 	"github.com/aiguy110/tandem/internal/acpadapter"
-	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
+	"github.com/aiguy110/tandem/internal/workspace"
 )
 
 const (
@@ -28,18 +29,16 @@ var errUnknownAgent = errors.New("unknown agent")
 
 // AgentQuota is one agent's account usage limits, from ACP's quota/status.
 type AgentQuota struct {
-	Agent string `json:"agent"`
+	Agent   string `json:"agent"`
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
 	// ReadAt is when the agent answered, in Unix ms.
 	ReadAt int64             `json:"readAt"`
 	Pools  []json.RawMessage `json:"pools"`
 }
 
-func (r *Registry) agentLaunch(agent string) (config.Launch, bool) {
-	if r.config.ACP.Override != nil {
-		return *r.config.ACP.Override, true
-	}
-	launch, ok := r.config.ACP.Agents[agent]
-	return launch, ok
+type quotaTarget struct {
+	agent, harness, repo string
 }
 
 // managedLaunchArgs points a managed launch, which names the legacy shared
@@ -61,42 +60,100 @@ func (r *Registry) Quota(ctx context.Context, agent string) (AgentQuota, error) 
 	if agent == "" {
 		agent = r.config.ACP.Default
 	}
-	launch, ok := r.agentLaunch(agent)
+	launch, ok := r.config.ACP.Agents[agent]
+	if r.config.ACP.Override != nil {
+		launch, ok = *r.config.ACP.Override, true
+	}
 	if !ok {
 		return AgentQuota{}, fmt.Errorf("%w %q", errUnknownAgent, agent)
 	}
+	return r.readQuota(ctx, quotaTarget{agent: agent}, acp.Config{Command: launch.Cmd, Args: launch.Args, Env: envList(launch.Env)})
+}
+
+// PaddlerQuota resolves the fresh session launch, including a harness default
+// model when no model is saved. ReadAt and the quota cache are account scoped,
+// not model scoped: the model is resolved on every call.
+func (r *Registry) PaddlerQuota(ctx context.Context, repo, ref string) (AgentQuota, error) {
+	profile, err := r.paddlerLaunchProfile(repo, ref)
+	if err != nil {
+		return AgentQuota{}, err
+	}
+	var spec agentadapter.Spec
+	var model string
+	if profile != nil {
+		spec.Agent, spec.Harness, model = profile.Agent, profile.Harness, profile.Model
+	}
+	spec, err = r.resolve(spec)
+	if err != nil {
+		return AgentQuota{}, err
+	}
+	if model == "" {
+		options, err := r.SpawnOptions(ctx, spec.Agent, spec.Harness, nil, repo)
+		if err != nil {
+			return AgentQuota{}, err
+		}
+		for _, raw := range options.ConfigOptions {
+			var option struct {
+				Category string `json:"category"`
+				Current  string `json:"currentValue"`
+			}
+			if json.Unmarshal(raw, &option) == nil && option.Category == "model" {
+				model = option.Current
+				break
+			}
+		}
+	}
+	launch := spec.ResolvedLaunch.ACP
+	target := quotaTarget{agent: spec.Agent, harness: spec.Harness, repo: repo}
+	quota, err := r.readQuota(ctx, target, acp.Config{
+		Command: launch.Cmd, Args: expand(launch.Args, "quota", "quota", repo, ""),
+		Dir: repo, Env: envList(launch.Env),
+	})
+	quota.Model = model
+	return quota, err
+}
+
+func (r *Registry) readQuota(ctx context.Context, target quotaTarget, launch acp.Config) (AgentQuota, error) {
+	agent := target.agent
 	// Serializing reads lets concurrent callers share the one that ran.
 	r.quotaMu.Lock()
 	defer r.quotaMu.Unlock()
-	if cached, ok := r.quota[agent]; ok && time.Since(time.UnixMilli(cached.ReadAt)) < quotaTTL {
+	if cached, ok := r.quota[target]; ok && time.Since(time.UnixMilli(cached.ReadAt)) < quotaTTL {
 		return cached, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, quotaReadTimeout)
 	defer cancel()
 	started := time.Now()
-	status, source := r.liveQuota(ctx, agent)
+	status, source := r.liveQuota(ctx, target)
 	if len(status.Pools) == 0 {
 		source = "process"
 		var err error
-		status, err = acpadapter.ProbeQuota(ctx, acp.Config{Command: launch.Cmd, Args: r.managedLaunchArgs(agent, launch.Args), Env: envList(launch.Env)})
+		launch.Args = r.managedLaunchArgs(agent, launch.Args)
+		status, err = acpadapter.ProbeQuota(ctx, launch)
 		if err != nil {
-			slog.Warn("agent quota read failed", "agent", agent, "elapsed_ms", time.Since(started).Milliseconds(), "error", err)
+			slog.Warn("agent quota read failed", "agent", agent, "harness", target.harness, "elapsed_ms", time.Since(started).Milliseconds(), "error", err)
 			return AgentQuota{}, err
 		}
 	}
-	quota := AgentQuota{Agent: agent, ReadAt: time.Now().UnixMilli(), Pools: status.Pools}
+	quota := AgentQuota{Agent: agent, Harness: target.harness, ReadAt: time.Now().UnixMilli(), Pools: status.Pools}
 	if quota.Pools == nil {
 		quota.Pools = []json.RawMessage{}
 	}
 	if r.quota == nil {
-		r.quota = map[string]AgentQuota{}
+		r.quota = map[quotaTarget]AgentQuota{}
 	}
-	r.quota[agent] = quota
-	slog.Info("agent quota read", "agent", agent, "source", source, "pools", len(quota.Pools), "elapsed_ms", time.Since(started).Milliseconds())
+	for key, cached := range r.quota {
+		if quota.ReadAt-cached.ReadAt >= quotaTTL.Milliseconds() {
+			delete(r.quota, key)
+		}
+	}
+	r.quota[target] = quota
+	slog.Info("agent quota read", "agent", agent, "harness", target.harness, "source", source, "pools", len(quota.Pools), "elapsed_ms", time.Since(started).Milliseconds())
 	return quota, nil
 }
 
-func (r *Registry) liveQuota(ctx context.Context, agent string) (acpadapter.QuotaStatus, string) {
+func (r *Registry) liveQuota(ctx context.Context, target quotaTarget) (acpadapter.QuotaStatus, string) {
+	agent := target.agent
 	asked := 0
 	for _, s := range r.List() {
 		sessionAgent := s.Spec.Agent
@@ -104,6 +161,10 @@ func (r *Registry) liveQuota(ctx context.Context, agent string) (acpadapter.Quot
 			sessionAgent = r.config.ACP.Default
 		}
 		if sessionAgent != agent || s.Spec.Subagent != nil || asked >= maxLiveQuotaReads {
+			continue
+		}
+		if target.repo != "" && (s.Spec.Harness != target.harness || s.Spec.Workspace.Repo != target.repo ||
+			s.Spec.Workspace.Kind == workspace.KindSandbox || len(s.Spec.ACPArgs) != 0) {
 			continue
 		}
 		status, ok, err := s.QuotaStatus(ctx)
@@ -123,7 +184,7 @@ func (r *Registry) liveQuota(ctx context.Context, agent string) (acpadapter.Quot
 }
 
 // QuotaHandler serves Quota to holders of the daemon token.
-func (r *Registry) QuotaHandler(token string) http.Handler {
+func (r *Registry) QuotaHandler(token string, paddlerQuota func(context.Context, string) (AgentQuota, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		want := "Bearer " + token
 		if token == "" || subtle.ConstantTimeCompare([]byte(req.Header.Get("Authorization")), []byte(want)) != 1 {
@@ -137,7 +198,19 @@ func (r *Registry) QuotaHandler(token string) http.Handler {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
-		quota, err := r.Quota(req.Context(), req.URL.Query().Get("agent"))
+		query := req.URL.Query()
+		agent, paddler := query.Get("agent"), query.Get("paddler")
+		if agent != "" && paddler != "" {
+			http.Error(w, "agent and paddler are mutually exclusive", http.StatusBadRequest)
+			return
+		}
+		var quota AgentQuota
+		var err error
+		if paddler != "" {
+			quota, err = paddlerQuota(req.Context(), paddler)
+		} else {
+			quota, err = r.Quota(req.Context(), agent)
+		}
 		if err != nil {
 			status := http.StatusBadGateway
 			if errors.Is(err, errUnknownAgent) || errors.Is(err, acpadapter.ErrNoQuota) {

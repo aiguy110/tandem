@@ -120,9 +120,9 @@ type Registry struct {
 	// externalProbe serializes agent probing, so concurrent catalog requests
 	// share one probe's result instead of each launching every agent.
 	externalProbe sync.Mutex
-	// quotaMu serializes quota reads and guards the last answer per agent.
+	// quotaMu serializes quota reads and guards the last answer per launch target.
 	quotaMu sync.Mutex
-	quota   map[string]AgentQuota
+	quota   map[quotaTarget]AgentQuota
 	// catalog is the last built resume catalog, indexed for SearchSessions.
 	catalog           *catalogIndex
 	catalogRefreshing atomic.Bool

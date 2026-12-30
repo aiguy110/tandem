@@ -1,6 +1,6 @@
 // Run with: bun test scripts/roadmap.test.ts
 import { expect, test } from "bun:test";
-import { decide, IDLE_GRACE_MS, type Live, type Pool, parseRoadmap, SPACING_MS, usageHold } from "../.tandem/scripts/roadmap.ts";
+import { decide, IDLE_GRACE_MS, type Live, type Pool, parseRoadmap, quotaUsage, SPACING_MS } from "../.tandem/scripts/roadmap.ts";
 
 const now = Date.parse("2026-12-27T12:00:00Z");
 const table = (...rows: string[]) => parseRoadmap(["| Item | Needs | Touches | Done |", "|---|---|---|---|", ...rows].join("\n"));
@@ -47,23 +47,48 @@ const pool = (short: number | undefined, weekly: number | undefined, daysLeft = 
   ...extra,
 });
 
+const usage = (pools: Pool[], model = "anthropic/opus") => quotaUsage({ agent: "omp", model, pools, readAt: now }, now);
+
+test("usage switches pools with the selected model and ignores the old provider's exhaustion", () => {
+  const pools = [pool(100, 100, 3.5, { state: "exhausted" }), pool(20, 35, 3.5, { poolId: "openai-codex:1" })];
+  expect(usage(pools).hold).toContain("50%");
+  expect(usage(pools, "openai-codex/gpt-6.2-sol")).toMatchObject({
+    hold: "",
+    meters: [{ hours: 5, used: 20, limit: 50, paused: false }, { hours: 168, used: 35, limit: 60, paused: false }],
+  });
+  expect(usage(pools, "unqualified").hold).toContain("Cannot determine");
+  expect(quotaUsage({ agent: "claude", pools: [pool(50, 0, 3.5, { poolId: "plan" })], readAt: now }, now).hold)
+    .toContain("below 50%");
+  expect(quotaUsage({ agent: "codex", pools: [pool(0, 61, 3.5, { poolId: "codex" })], readAt: now }, now).hold)
+    .toContain("at most 60%");
+});
+
 test("usage holds at half the 5-hour limit and 10 points ahead of an even week", () => {
-  expect(usageHold([pool(49, 60)], now)).toBe("");
-  expect(usageHold([pool(50, 0)], now)).toBe("5-hour is 50% used; work waits until it is below 50%");
-  expect(usageHold([pool(0, 61)], now)).toBe("Weekly is 61% used; work waits until it is at most 60%");
-  expect(usageHold([pool(0, 11, 7)], now)).toContain("at most 10%");
-  expect(usageHold([pool(0, 99, 0.1)], now)).toBe("");
+  expect(usage([pool(49, 60)]).hold).toBe("");
+  expect(usage([pool(50, 0)])).toMatchObject({
+    hold: "5-hour is 50% used; work waits until it is below 50%",
+    meters: [{ used: 50, limit: 50, paused: true }, { used: 0, limit: 60, paused: false }],
+  });
+  expect(usage([pool(0, 61)])).toMatchObject({
+    hold: "Weekly is 61% used; work waits until it is at most 60%",
+    meters: [{ paused: false }, { used: 61, limit: 60, paused: true }],
+  });
+  expect(usage([pool(0, 11, 7)]).hold).toContain("at most 10%");
+  expect(usage([pool(0, 99, 0.1)]).hold).toBe("");
 });
 
 test("unknown usage holds, and a window that has reset does not", () => {
-  expect(usageHold([], now)).toBe("omp reported no anthropic usage limits");
-  expect(usageHold([{ ...pool(0, 0), poolId: "openai-codex:1" }], now)).toContain("no anthropic");
-  expect(usageHold([pool(undefined, 0)], now)).toBe("5-hour: usage is unknown");
-  expect(usageHold([{ poolId: "anthropic", meters: [{ meterId: "balance" }] }], now)).toContain("no anthropic");
+  expect(usage([]).hold).toContain("no anthropic usage limits");
+  expect(usage([{ ...pool(0, 0), poolId: "openai-codex:1" }]).hold).toContain("no anthropic");
+  expect(usage([pool(undefined, 0)])).toMatchObject({
+    hold: "5-hour: usage is unknown",
+    meters: [{ used: undefined, paused: true }, { used: 0, paused: false }],
+  });
+  expect(usage([{ poolId: "anthropic", meters: [{ meterId: "balance" }] }]).hold).toContain("no anthropic");
   const reset = pool(100, 0, 3.5, { state: "exhausted" });
   reset.meters[0].resetsAt = new Date(now - 1).toISOString();
-  expect(usageHold([reset], now)).toBe("");
-  expect(usageHold([pool(0, 0, 3.5, { state: "exhausted", label: "Claude" })], now)).toBe("Claude is used up");
+  expect(usage([reset])).toMatchObject({ hold: "", meters: [{ used: undefined, paused: false }, { used: 0 }] });
+  expect(usage([pool(0, 0, 3.5, { state: "exhausted", label: "Claude" })]).hold).toBe("Claude is used up");
 });
 
 test("a shared area and a closed gate hold only their own items", () => {

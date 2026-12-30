@@ -748,6 +748,27 @@ func flush(ctx context.Context, agent *session.Session) error {
 	return err
 }
 
+// QuotaLaunch returns the repository and saved profile reference a fresh
+// session uses. Host usage is not representative of a sandbox's credentials.
+func (s *Service) QuotaLaunch(ctx context.Context, slug string) (repo, profile string, err error) {
+	row, err := s.lookup(slug)
+	if err != nil {
+		return "", "", err
+	}
+	h, err := s.existingHome(ctx, row.Home)
+	if err != nil {
+		return "", "", err
+	}
+	m, err := s.manifest(h)
+	if err != nil {
+		return "", "", err
+	}
+	if m.Sandbox != "" {
+		return "", "", fmt.Errorf("host quota cannot be used for sandbox %q", m.Sandbox)
+	}
+	return s.workspaceFor(m, h), m.Profile, nil
+}
+
 func (s *Service) manifest(h home) (Manifest, error) {
 	defer h.lock()()
 	f, err := h.files()

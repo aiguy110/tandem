@@ -498,10 +498,11 @@ item without a document has not been started.
 **Script.** Copy
 <https://github.com/aiguy110/tandem/blob/master/.tandem/scripts/roadmap.ts> to
 the same path in your repo. On a host that builds Tandem from source it is also
-in that checkout. Change `wake.agentProfile`, the path in the thread pattern if
-you move it, `ROADMAP`, the branch name, the gates, and the limits: `QUOTA` names
-the agent and the pool your paddler's model runs on (call `quota_status` to see
-the pool IDs, such as `anthropic:…` for omp, `plan` for claude, `codex` for codex).
+in that checkout. Change `wake.agentProfile` and `PADDLER` to the same local
+paddler, the path in the thread pattern if you move it, `ROADMAP`, the branch
+name, the gates, and the limits. `quota_status {paddler}` resolves the harness
+and model for new sessions. For multi-provider harnesses such as omp, the
+script uses only pools matching the model's provider (e.g. `openai-codex:…`).
 
 Each run reads the file from the main branch and starts an item only when its
 needs are done, its gates are open, no `doing` item shares an area, fewer than
@@ -545,8 +546,9 @@ it. `stalled` means that kept happening: tell the user and stop.
 2. `scripts_preapprove {path: ".tandem/scripts/roadmap.ts", registerSchedule: true}`.
 3. `scripts_run {path: ".tandem/scripts/roadmap.ts"}` starts the first item, or
    prints why it doesn't.
-4. Optional: pin a dashboard (recipe 6) over the `roadmap-view` document the
-   script writes, with a button that sets a blocked item to `ready`.
+4. Optional: pin a dashboard (recipe 6) over `roadmap-view`. The example shows
+   5-hour and weekly usage with pause markers, and can set a blocked item to
+   `ready`.
 5. Every item done: `scripts_unregister {path: ".tandem/scripts/roadmap.ts"}`,
    then tell the user.
 
@@ -566,5 +568,5 @@ it. `stalled` means that kept happening: tell the user and stop.
 - Usage never readable: nothing starts, and the dashboard says so. `quota_status`
   works for agents that support ACP's draft `quota/status`. Claude reports its
   limits only while one of its sessions is running.
-- Wrong pool: after moving the paddler to another model or subscription, change
-  `QUOTA` too, or the script paces against the old one.
+- Changing the launch profile changes which subscription the script checks on
+  its next run. Existing sessions retain their previous launch settings.

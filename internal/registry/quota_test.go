@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/store"
 )
 
 func TestQuotaHandler(t *testing.T) {
@@ -22,7 +23,14 @@ func TestQuotaHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 	launch := config.Launch{Cmd: node, Args: []string{mock}, Env: map[string]string{"TANDEM_MOCK_QUOTA": `[{"poolId":"plan","meters":[]}]`}}
-	r, _, _ := phaseSetup(t, &phaseFactory{}, launch)
+	r, db, cfg := phaseSetup(t, &phaseFactory{}, launch)
+	r.factory = DefaultFactory{Config: cfg}
+	repo := t.TempDir()
+	r.config.Harnesses["named"] = config.Harness{Agent: "fake"}
+	r.config.DefaultHarness = "named"
+	handler := r.QuotaHandler("tok", func(ctx context.Context, slug string) (AgentQuota, error) {
+		return r.PaddlerQuota(ctx, repo, slug)
+	})
 	r.config.ACP.Agents["silent"] = config.Launch{Cmd: node, Args: []string{mock}}
 	r.config.ACP.Agents["broken"] = config.Launch{Cmd: filepath.Join(t.TempDir(), "missing")}
 
@@ -30,7 +38,7 @@ func TestQuotaHandler(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/internal/quota"+query, nil)
 		req.Header.Set("Authorization", auth)
 		rec := httptest.NewRecorder()
-		r.QuotaHandler("tok").ServeHTTP(rec, req)
+		handler.ServeHTTP(rec, req)
 		return rec
 	}
 	for query, want := range map[string]int{"?agent=nope": 404, "?agent=silent": 404, "?agent=broken": 502} {
@@ -40,6 +48,26 @@ func TestQuotaHandler(t *testing.T) {
 	}
 	if rec := get("Bearer wrong", ""); rec.Code != http.StatusUnauthorized {
 		t.Errorf("wrong token: status %d", rec.Code)
+	}
+	if rec := get("Bearer tok", "?agent=fake&paddler=roadmap"); rec.Code != http.StatusBadRequest {
+		t.Errorf("both targets: status %d", rec.Code)
+	}
+	launchQuota, err := r.PaddlerQuota(context.Background(), repo, "")
+	if err != nil || launchQuota.Model != "mock-large" || launchQuota.Harness != "named" {
+		t.Fatalf("default harness quota = %+v (%v)", launchQuota, err)
+	}
+	profile := store.Profile{ID: "roadmap", Name: "Roadmap", Agent: "fake", Harness: "named"}
+	for _, model := range []string{"anthropic/opus", "openai-codex/gpt-6.2-sol"} {
+		profile.Model = model
+		if err := db.UpsertProfile(profile); err != nil {
+			t.Fatal(err)
+		}
+		rec := get("Bearer tok", "?paddler=roadmap")
+		var picked AgentQuota
+		if err := json.Unmarshal(rec.Body.Bytes(), &picked); rec.Code != 200 || err != nil ||
+			picked.Model != model || picked.Harness != "named" || picked.ReadAt != launchQuota.ReadAt || len(picked.Pools) != 1 {
+			t.Fatalf("paddler quota for %s = %s (%v)", model, rec.Body, err)
+		}
 	}
 	var quota AgentQuota
 	rec := get("Bearer tok", "")

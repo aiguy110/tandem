@@ -44,8 +44,8 @@ export const MAX_NUDGES = 2;
  * last start doesn't wait for the one after it.
  */
 export const SPACING_MS = 25 * 60_000;
-/** The subscription the items' sessions run on: every pool of `agent` named `pool` or `pool:…`. */
-export const QUOTA = { agent: "omp", pool: "anthropic" };
+/** The local paddler in wake.agentProfile above. */
+const PADDLER = "tandem-dev";
 /** Limits of a day or less (the 5-hour one) must be used less than this. */
 export const MAX_SHORT_PERCENT = 50;
 /** Longer limits (the weekly one) may run this many points ahead of an even pace. */
@@ -79,6 +79,21 @@ export interface Pool {
   label?: string;
   state?: string;
   meters: { meterId: string; label?: string; usedPercent?: number; window?: string; resetsAt?: string; status?: string }[];
+}
+
+interface Quota {
+  agent: string;
+  harness?: string;
+  model?: string;
+  readAt: number;
+  pools: Pool[];
+}
+
+interface Usage {
+  launch?: string;
+  readAt?: number;
+  hold: string;
+  meters: { name: string; pool?: string; hours: number; used?: number; limit: number; short: boolean; paused: boolean; resetsAt?: string }[];
 }
 
 export interface Pace {
@@ -168,36 +183,45 @@ function durationMs(iso = ""): number {
   return ((((w * 7 + d) * 24 + h) * 60 + m) * 60 + s) * 1000;
 }
 
-/** Why the subscription's usage holds work back, or "". Usage that cannot be read holds it back too. */
-export function usageHold(pools: Pool[], now: number): string {
-  const own = pools.filter((p) => p.poolId === QUOTA.pool || p.poolId.startsWith(`${QUOTA.pool}:`));
-  let measured = 0;
-  for (const pool of own) {
+/** The same meters and cutoffs drive dispatch and the dashboard. */
+export function quotaUsage({ agent, harness, model, readAt, pools }: Quota, now: number): Usage {
+  const usage: Usage = { launch: [harness || agent, model].filter(Boolean).join(" · "), readAt, hold: "", meters: [] };
+  // Native Claude and Codex report their own account pools with harness-specific
+  // IDs. Multi-provider harnesses like omp prefix each model and pool by provider.
+  const singleProvider = agent === "claude" || agent === "codex";
+  const slash = model?.indexOf("/") ?? -1;
+  const provider = model && slash > 0 ? model.slice(0, slash) : "";
+  if (!singleProvider && !provider) {
+    usage.hold = `Cannot determine the quota provider for ${usage.launch}`;
+    return usage;
+  }
+  for (const pool of pools) {
+    if (!singleProvider && pool.poolId !== provider && !pool.poolId.startsWith(`${provider}:`)) continue;
     for (const meter of pool.meters) {
       const window = durationMs(meter.window);
       if (!window) continue; // a balance or spend cap, not a rate
-      const name = meter.label ?? `${pool.label ?? pool.poolId} ${meter.meterId}`;
+      const name = meter.label ?? (window === 5 * 3_600_000 ? "5-hour" : window === 7 * 86_400_000 ? "Weekly" : meter.meterId);
       const left = Date.parse(meter.resetsAt ?? "") - now;
-      if (left <= 0) {
-        measured++;
-        continue; // read before the window reset
-      }
-      const used = meter.usedPercent;
-      if (used == null) return `${name}: usage is unknown`;
-      measured++;
+      const reset = left <= 0; // the read was from a previous window
+      const used = reset ? undefined : meter.usedPercent;
       // Without a reset time, assume the window has only begun.
-      const elapsed = Number.isNaN(left) ? 0 : Math.max(0, 1 - left / window);
+      const elapsed = reset || Number.isNaN(left) ? 0 : Math.max(0, 1 - left / window);
       const short = window <= 24 * 3_600_000;
       const limit = short ? MAX_SHORT_PERCENT : Math.min(100, elapsed * 100 + PACE_MARGIN);
-      if (short ? used >= limit : used > limit) {
-        return `${name} is ${Math.round(used)}% used; work waits until it is ${short ? "below" : "at most"} ${Math.floor(limit)}%`;
+      const paused = !reset && (used == null || (short ? used >= limit : used > limit));
+      usage.meters.push({ name, pool: pool.label, hours: window / 3_600_000, used, limit, short, paused, resetsAt: meter.resetsAt });
+      if (paused && !usage.hold) {
+        usage.hold = used == null
+          ? `${name}: usage is unknown`
+          : `${name} is ${Math.round(used)}% used; work waits until it is ${short ? "below" : "at most"} ${Math.floor(limit)}%`;
       }
     }
-    if (pool.state === "exhausted" && !pool.meters.some((m) => Date.parse(m.resetsAt ?? "") <= now)) {
-      return `${pool.label ?? pool.poolId} is used up`;
+    if (!usage.hold && pool.state === "exhausted" && !pool.meters.some((m) => Date.parse(m.resetsAt ?? "") <= now)) {
+      usage.hold = `${pool.label ?? pool.poolId} is used up`;
     }
   }
-  return measured ? "" : `${QUOTA.agent} reported no ${QUOTA.pool} usage limits`;
+  if (!usage.hold && !usage.meters.length) usage.hold = `${usage.launch} reported no ${singleProvider ? "" : `${provider} `}usage limits`;
+  return usage;
 }
 
 /**
@@ -343,21 +367,20 @@ async function main() {
     closed.set(name, await gates[name]());
   }
 
-  const now = Date.now();
-  const shown: { lastStart?: number; items?: RoadmapRow[] } | undefined =
+  const shown: { lastStart?: number; items?: RoadmapRow[]; usage?: Usage; commit?: string } | undefined =
     (await call("tandem-paddlers.collection_query", { collection: "roadmap-view", limit: 1 })).docs[0]?.data;
-  const pace: Pace = { usage: "", lastStart: shown?.lastStart ?? 0 };
-  const choose = () => decide(items, live, sessions, (name) => closed.get(name)!, now, pace);
-  let plan = choose();
-  // Reading usage can start an agent process, so only when it would matter.
-  if (plan.wakes.length) {
-    try {
-      pace.usage = usageHold((await call("tandem-control.quota_status", { agent: QUOTA.agent })).pools, now);
-    } catch (error) {
-      pace.usage = `usage limits are unknown (${error instanceof Error ? error.message : error})`;
-    }
-    if (pace.usage) plan = choose();
+  // Refresh the dashboard even when there is no work to wake.
+  let quota: Quota | undefined;
+  let quotaError = "";
+  try {
+    quota = await call("tandem-control.quota_status", { paddler: PADDLER });
+  } catch (error) {
+    quotaError = error instanceof Error ? error.message : String(error);
   }
+  const now = Date.now();
+  const usage: Usage = quota ? quotaUsage(quota, now) : { hold: `Usage limits are unknown (${quotaError})`, meters: [] };
+  const pace: Pace = { usage: usage.hold, lastStart: shown?.lastStart ?? 0 };
+  const plan = decide(items, live, sessions, (name) => closed.get(name)!, now, pace);
 
   // Another run or a session may have changed a document since it was read;
   // the write then fails and the next run decides again.
@@ -424,8 +447,9 @@ async function main() {
   // Publish before deleting live documents so a failed refresh can't lose their history.
   // If this write fails, nothing is woken.
   const lastStart = wakes.some((w) => w.context.reason === "ready") ? now : pace.lastStart;
-  if (!Bun.deepEquals(shown?.items, plan.view) || lastStart !== pace.lastStart) {
-    await call("tandem-paddlers.collection_put", { collection: "roadmap-view", id: "current", data: { source: ROADMAP, commit, lastStart, items: plan.view } });
+  if (shown?.commit !== commit || !Bun.deepEquals(shown?.items, plan.view) ||
+      !Bun.deepEquals(shown?.usage, usage) || lastStart !== pace.lastStart) {
+    await call("tandem-paddlers.collection_put", { collection: "roadmap-view", id: "current", data: { source: ROADMAP, commit, lastStart, items: plan.view, usage } });
   }
   for (const id of plan.drops) await write(id, "collection_delete", {});
 

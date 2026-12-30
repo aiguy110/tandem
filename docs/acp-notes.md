@@ -240,9 +240,12 @@ ACP's [Quotas and Limits RFD](https://agentclientprotocol.com/rfds/quotas-and-li
 unstable draft. An agent advertises `agentCapabilities.quota: {}`, answers `quota/status`
 without a session, and may push `quota/status_update` (Tandem ignores the push).
 
-- `Registry.Quota` is the only reader, for every agent. It asks up to three running sessions,
-  then starts an agent process for the read, and reuses an answer for a minute. Scripts and
-  sessions get it from `quota_status` on `tandem-control`.
+- Tandem asks up to three running sessions, then starts an agent process for the read,
+  and reuses an answer for a minute. Scripts and sessions get it from `quota_status`
+  on `tandem-control`.
+  Use `quota_status {paddler: "<slug>"}` for the harness and effective model of a
+  paddler's fresh session launch; the returned pools still describe the agent's
+  accounts, not a model-specific limit.
 - Pools and meters are passed on as sent. A missing value is unknown, never zero, and pool IDs
   are each agent's own.
 - claude-agent-acp 0.120.1 returns no pools until a session is live. codex-acp 2.18.0 and

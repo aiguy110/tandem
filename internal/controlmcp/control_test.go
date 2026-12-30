@@ -483,6 +483,10 @@ func TestQuotaStatusTool(t *testing.T) {
 		if r.URL.Path != QuotaPath || r.Header.Get("Authorization") != "Bearer tok" {
 			t.Errorf("unexpected request %s", r.URL)
 		}
+		if r.URL.Query().Get("paddler") == "roadmap" {
+			_, _ = io.WriteString(w, `{"agent":"omp","model":"openai-codex/gpt-6.2-sol","readAt":1,"pools":[]}`)
+			return
+		}
 		if r.URL.Query().Get("agent") != "omp" {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"error":"agent does not report account quota"}`)
@@ -501,6 +505,12 @@ func TestQuotaStatusTool(t *testing.T) {
 	}
 	if got := call(`{"agent":"omp"}`); !strings.Contains(got, `\"pools\":[]`) {
 		t.Errorf("omp quota = %s", got)
+	}
+	if got := call(`{"paddler":"roadmap"}`); !strings.Contains(got, `\"model\":\"openai-codex/gpt-6.2-sol\"`) {
+		t.Errorf("paddler quota = %s", got)
+	}
+	if got := call(`{"agent":"omp","paddler":"roadmap"}`); !strings.Contains(got, "mutually exclusive") {
+		t.Errorf("ambiguous quota = %s", got)
 	}
 	if got := call(`{}`); !strings.Contains(got, "does not report account quota") || !strings.Contains(got, `"error"`) {
 		t.Errorf("unsupported agent = %s", got)

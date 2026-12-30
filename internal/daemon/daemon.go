@@ -1005,7 +1005,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			return err == nil && rec != nil && rec.ClosedAt == nil
 		}})
 	attentionList := attentionFeed.ListHandler(token)
-	quotaHandler := agents.QuotaHandler(token)
+	quotaHandler := agents.QuotaHandler(token, func(ctx context.Context, slug string) (registry.AgentQuota, error) {
+		repo, profile, err := paddlerService.QuotaLaunch(ctx, slug)
+		if err != nil {
+			return registry.AgentQuota{}, err
+		}
+		return agents.PaddlerQuota(ctx, repo, profile)
+	})
 	turnReader := turnread.Handler(token, db, func(runID string) bool {
 		_, active := automationService.ActiveRun(runID)
 		return active

@@ -15,8 +15,15 @@ h2{font-size:13px;color:var(--dim);font-weight:600;margin:22px 0 8px}
 .id{font-weight:650;margin-right:6px}.why{color:var(--c);font-size:13px;margin-top:4px}.sub{color:var(--dim);font-size:12.5px;margin-top:4px}
 button{font:inherit;font-size:13px;margin-top:8px;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
+#usage{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:18px}
+#usage h2{margin:0 0 8px;color:var(--fg)}.quota-state{font-size:13px;margin-top:8px}.quota-state[data-paused=true]{color:var(--blocked)}
+.quota-bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px 20px}
+.quota-caption{display:flex;justify-content:space-between;gap:8px;font-size:13px}
+.quota-track{position:relative;height:8px;margin:6px 1px;background:var(--line);border-radius:4px}
+.quota-fill{height:100%;background:var(--doing);border-radius:4px}.quota-fill[data-paused=true]{background:var(--blocked)}
+.quota-mark{position:absolute;inset-block:-3px;width:2px;transform:translateX(-50%);background:var(--fg);border-radius:1px}
 </style></head><body><main>
-<h1>Roadmap</h1><div id="meta">Loading…</div><div id="error" role="alert"></div><div id="list"></div>
+<h1>Roadmap</h1><div id="meta">Loading…</div><section id="usage" aria-labelledby="usage-heading" hidden></section><div id="error" role="alert"></div><div id="list"></div>
 </main><script>
 async function request(op, args = {}) {
   const token = window.tandemDashboardToken;
@@ -57,12 +64,47 @@ function completionDetails(i) {
   }
   return sub;
 }
+const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+function renderUsage(usage) {
+  const panel = document.getElementById("usage");
+  const heading = el("h2", "", usage?.launch ? `Subscription usage · ${usage.launch}` : "Subscription usage");
+  heading.id = "usage-heading";
+  const bars = el("div", "quota-bars");
+  for (const meter of usage?.meters ?? []) {
+    if (meter.hours !== 5 && meter.hours !== 168) continue;
+    const period = meter.hours === 5 ? "5-hour" : "Weekly";
+    const name = [meter.pool, meter.name === period ? period : `${period} · ${meter.name}`].filter(Boolean).join(" · ");
+    const value = meter.used == null ? "Unknown" : `${percent.format(meter.used)}% used`;
+    const cutoff = percent.format(meter.limit);
+    const caption = el("div", "quota-caption");
+    caption.append(el("span", "", name), el("span", "", value));
+    const track = el("div", "quota-track");
+    track.setAttribute("aria-hidden", "true");
+    const fill = el("div", "quota-fill");
+    fill.style.width = `${Math.max(0, Math.min(100, meter.used ?? 0))}%`;
+    fill.dataset.paused = meter.paused;
+    const marker = el("span", "quota-mark");
+    marker.style.left = `${meter.limit}%`;
+    marker.title = `Pause ${meter.short ? "at" : "above"} ${cutoff}%`;
+    track.append(fill, marker);
+    const reset = Date.parse(meter.resetsAt ?? "");
+    const detail = el("div", "sub", `${marker.title}${Number.isFinite(reset) && reset > usage.readAt ? ` · resets ${dateTime.format(reset)}` : ""}`);
+    const bar = el("div"); bar.append(caption, track, detail); bars.append(bar);
+  }
+  const state = el("div", "quota-state", !usage ? "Waiting for the first quota check."
+    : usage.hold ? `Automatic work paused: ${usage.hold}` : "Automatic work is within quota.");
+  state.dataset.paused = Boolean(usage?.hold);
+  const at = usage?.readAt ? el("div", "sub", `Last checked ${dateTime.format(usage.readAt)}`) : "";
+  panel.replaceChildren(heading, bars, state, at);
+  panel.hidden = false;
+}
 async function refresh() {
   try {
     const [view, live] = await Promise.all([request("query", { collection: "roadmap-view", limit: 1 }), request("query", { collection: "roadmap", limit: 200 })]);
     const doc = view.docs[0];
     const list = document.getElementById("list");
     const meta = document.getElementById("meta");
+    renderUsage(doc?.data.usage);
     if (!doc) { meta.textContent = "The dispatcher has not run yet."; list.replaceChildren(); return; }
     meta.textContent = `Items come from ${doc.data.source} at ${doc.data.commit}. To add, reorder or change one, edit that file.`;
     const docs = new Map(live.docs.map((d) => [d.id, d]));

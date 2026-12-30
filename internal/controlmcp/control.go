@@ -242,14 +242,21 @@ func (s *server) handle(ctx context.Context, line []byte) {
 			s.result(req.ID, toolText(string(result)))
 		case QuotaStatusTool:
 			var args struct {
-				Agent string `json:"agent"`
+				Agent   string `json:"agent"`
+				Paddler string `json:"paddler"`
 			}
 			if len(p.Arguments) != 0 && json.Unmarshal(p.Arguments, &args) != nil {
-				s.rpcError(req.ID, -32602, "agent must be a string")
+				s.rpcError(req.ID, -32602, "agent and paddler must be strings")
 				return
 			}
 			suffix := ""
-			if args.Agent != "" {
+			switch {
+			case args.Agent != "" && args.Paddler != "":
+				s.rpcError(req.ID, -32602, "agent and paddler are mutually exclusive")
+				return
+			case args.Paddler != "":
+				suffix = "?" + url.Values{"paddler": {args.Paddler}}.Encode()
+			case args.Agent != "":
 				suffix = "?" + url.Values{"agent": {args.Agent}}.Encode()
 			}
 			var result json.RawMessage
@@ -495,9 +502,10 @@ func attentionListDeclaration() map[string]any {
 func quotaStatusDeclaration() map[string]any {
 	return map[string]any{
 		"name":        QuotaStatusTool,
-		"description": "Read how much of the account usage limits (5-hour, weekly, credits) one agent's subscriptions have used, so scheduled work can hold back. Returns {agent, readAt, pools: [{poolId, label, state, meters: [{meterId, usedPercent, window, resetsAt, status}]}]} as the agent reports it; every value except the IDs is optional, and a missing one is unknown, not zero. Fails when the agent does not report limits.",
+		"description": "Read how much of the account usage limits (5-hour, weekly, credits) an agent's subscriptions have used. Returns {agent, readAt, pools: [{poolId, label, state, meters: [{meterId, usedPercent, window, resetsAt, status}]}]}; missing meter values are unknown, not zero. With paddler, also returns the harness and model for fresh sessions if known. Pools are not filtered by model.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
-			"agent": map[string]string{"type": "string", "description": "Agent ID, such as omp, claude or codex. Defaults to this host's default agent."},
+			"agent":   map[string]string{"type": "string", "description": "Agent ID, such as omp, claude or codex. Defaults to this host's default agent if neither field is given."},
+			"paddler": map[string]string{"type": "string", "description": "Local paddler slug. Read quota for its fresh session launch instead of specifying an agent."},
 		}},
 	}
 }
