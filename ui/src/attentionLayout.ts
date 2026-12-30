@@ -1,4 +1,4 @@
-import type { AttentionItem, TurnBin, TurnCardTriage } from './wire';
+import type { AttentionItem, TurnBin, TurnCardTriage, TurnHandled } from './wire';
 
 export type NotificationsOrder = 'need' | 'time';
 
@@ -28,7 +28,18 @@ export function turnTriage(item: AttentionItem): TurnCardTriage | undefined {
   return item.kind === 'turn_complete' ? (item.details as { triage?: TurnCardTriage } | undefined)?.triage : undefined;
 }
 
-export const isHidden = (item: AttentionItem): boolean => !!item.hiddenUntil;
+// The mark that keeps a turn's card in the Handled list, unless it was undone.
+export function turnHandled(item: AttentionItem): TurnHandled | undefined {
+  const handled = item.kind === 'turn_complete' ? (item.details as { handled?: TurnHandled } | undefined)?.handled : undefined;
+  return handled?.undoneAt ? undefined : handled;
+}
+
+export const isHidden = (item: AttentionItem): boolean => !!item.hiddenUntil || !!turnHandled(item);
+
+// The Handled list, latest mark first.
+export function handledItems(items: AttentionItem[]): AttentionItem[] {
+  return items.filter((item) => !item.hiddenUntil && turnHandled(item)).sort((a, b) => turnHandled(b)!.at - turnHandled(a)!.at);
+}
 
 function turnScore(item: AttentionItem): number {
   return turnTriage(item)?.score ?? (item.severity === 'failure' ? FAILED_SCORE : UNSORTED_SCORE);

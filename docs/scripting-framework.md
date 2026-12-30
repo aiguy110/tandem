@@ -417,6 +417,16 @@ for (const { fields } of events) {
 
 [Models](inference.md#http-api) need no grant: every run has a key for `/v1`.
 
+### Marking a turn handled
+
+`tandem-control.turn_mark_handled` takes a turn's card out of the user's
+notifications ([what that means](session-overview.md#handled-turn-ends)). It takes the
+`sessionId` and `promptId` of a `turn_ended` event, a one-line `reason` of up to 200
+characters, and optionally `coveredBy`: `{dashboard: <paddler slug>}`, or `{sessionId,
+promptId}` of a turn in another session. The daemon records the script's name. It
+returns `{handled, why}`; `handled` is false, without an error, when there is no card to
+mark, so a redelivered event does not fail the run.
+
 ## Immutable browser snapshots
 
 `browser.snapshot` names a copied, immutable browser state. For each run:

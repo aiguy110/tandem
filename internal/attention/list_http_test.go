@@ -93,8 +93,8 @@ func TestAttentionListShowsTurnVerdicts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, item := range []Item{
-		{ID: "judged", Kind: TurnKind, Details: json.RawMessage(`{"seq":7,"triage":{"bin":"task_done","score":0.1,"folded":true,"needsUser":false}}`)},
-		{ID: "unjudged", Kind: TurnKind, Details: json.RawMessage(`{"seq":8}`)},
+		{ID: "judged", Kind: TurnKind, Details: json.RawMessage(`{"seq":7,"triage":{"bin":"task_done","score":0.1,"folded":true,"needsUser":false},"handled":{"by":{"kind":"script","id":"r","name":"digest"},"reason":"Seen","at":5}}`)},
+		{ID: "unjudged", Kind: TurnKind, Details: json.RawMessage(`{"seq":8,"handled":{"by":{"kind":"script","id":"r","name":"digest"},"reason":"Seen","at":5,"undoneAt":6}}`)},
 		{ID: "other", Kind: "request_attention", Details: json.RawMessage(`{"triage":{"bin":"blocked"}}`)},
 	} {
 		if err := feed.Raise(item); err != nil {
@@ -110,9 +110,13 @@ func TestAttentionListShowsTurnVerdicts(t *testing.T) {
 		t.Fatalf("list %s: %v", rec.Body, err)
 	}
 	for _, item := range got.Items {
-		want := ""
+		want, handled := "", ""
 		if string(item["id"]) == `"judged"` {
 			want = `{"bin":"task_done","score":0.1,"folded":true,"needsUser":false}`
+			handled = `{"by":{"kind":"script","id":"r","name":"digest"},"reason":"Seen","at":5}`
+		}
+		if string(item["handled"]) != handled { // an undone mark no longer counts
+			t.Errorf("%s has mark %s, want %s", item["id"], item["handled"], handled)
 		}
 		if string(item["triage"]) != want {
 			t.Errorf("%s has triage %s, want %s", item["id"], item["triage"], want)

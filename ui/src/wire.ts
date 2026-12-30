@@ -330,11 +330,22 @@ export interface TurnCardTriage {
   corrected?: boolean;
 }
 
+// A script's or paddler's mark on a turn_complete card, in its details.handled.
+// It names sessions and paddlers of the card's own host.
+export interface TurnHandled {
+  by: { kind: 'script' | 'paddler'; id: string; name: string };
+  reason: string;
+  coveredBy?: { dashboard?: string; sessionId?: string; promptId?: string; name?: string };
+  at: number;
+  undoneAt?: number;
+}
+
 export type AttentionUpdate =
   | { action: 'dismiss' }
   | { action: 'remind'; until: number }
   | { action: 'correct'; bin: TurnBin }
-  | { action: 'correct'; rank: 'higher' | 'lower' };
+  | { action: 'correct'; rank: 'higher' | 'lower' }
+  | { action: 'unhandle' };
 
 // A request_attention card's form, saved in its details.questions.
 export interface AttentionQuestion {

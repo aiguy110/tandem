@@ -145,6 +145,26 @@ Entries are in order, with `type` `prompt` (`text`, `from`, `threadId`), `reply`
 (`text`). `toolChars` limits each tool input and output (default 2000, 0 to leave
 them out, at most 20000); `truncated` marks what was cut.
 
+### Marking a turn handled
+
+`tandem-control.turn_mark_handled` moves a finished turn's card from the user's
+notifications to a **Handled** list, which shows your script's name and the
+reason, with an undo. Use it only once the user can find what the turn said
+elsewhere, or does not need it. Do it last, so a run that fails partway leaves a
+duplicate instead of hiding something:
+
+```ts
+const { structuredContent: mark } = await tools["tandem-control"].turn_mark_handled({
+  sessionId: e.fields.sessionId, promptId: e.fields.promptId,
+  reason: "Summarized on the dashboard", coveredBy: { dashboard: "my-paddler" },
+});
+```
+
+`coveredBy` is optional: a paddler's pinned dashboard, or `{sessionId, promptId}`
+of a turn in another session. `mark` is `{handled, why}`. `handled` is false,
+with no error, when there is nothing to mark: the user read the turn or undid an
+earlier mark, or a newer turn replaced it. A paddler's sessions have the tool too.
+
 ### Calling models
 
 Every run has `TANDEM_INFERENCE_URL` and `TANDEM_INFERENCE_KEY`, with no grant

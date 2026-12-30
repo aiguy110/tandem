@@ -182,6 +182,35 @@ it('waits for the user to stop moving in the rail before re-sorting', () => {
   }
 });
 
+it('keeps handled turns in their own list, with who, why, what covers them and an undo', async () => {
+  const update = vi.fn(async () => ({ error: 'this turn is not marked handled' }));
+  const open = vi.fn(() => ({ error: 'That session is no longer open.' }));
+  useStore.setState({ approvalsRailCollapsed: false, updateAttention: update, runNotificationUiAction: open });
+  const mark = (coveredBy: object) => ({ by: { kind: 'script', id: 'run-1', name: 'digest' }, reason: 'Summarized', at: 5, coveredBy });
+  __testApplyServerMsg({ t: 'attention_feed', items: [
+    { ...judged('a', 'blocked', 1), hostId: 'remote-1', details: { seq: 1, handled: mark({ sessionId: 's2', promptId: 'p', name: 'Lead' }) } },
+  ] as never });
+  render(<ApprovalsRail />);
+  expect(screen.getByText('0')).toBeTruthy();
+  expect(screen.getByText(/No notifications/)).toBeTruthy();
+  expect(screen.queryByText('a')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Handled (1)' }));
+  expect(screen.getByText('digest').parentElement?.textContent).toBe('digest: Summarized');
+  fireEvent.click(screen.getByRole('button', { name: 'Lead' }));
+  expect(open).toHaveBeenCalledWith('ui:focus-session:s2', 'remote-1');
+  expect(screen.getByText('That session is no longer open.')).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Undo' })));
+  expect(update).toHaveBeenCalledWith('a', { action: 'unhandle' });
+  expect(screen.getByText('this turn is not marked handled')).toBeTruthy();
+
+  act(() => __testApplyServerMsg({ t: 'attention_feed', items: [
+    { ...judged('a', 'blocked', 1), hostId: 'remote-1', details: { seq: 1, handled: mark({ dashboard: 'ops', name: 'Ops' }) } },
+  ] as never }));
+  fireEvent.click(screen.getByRole('button', { name: 'Ops dashboard' }));
+  expect(decodeURIComponent(location.hash)).toContain('remote-1/ops');
+  location.hash = '';
+});
+
 it('sends reminders and corrections from the right-click menu', async () => {
   const update = vi.fn(async () => ({}));
   useStore.setState({ approvalsRailCollapsed: false, updateAttention: update });

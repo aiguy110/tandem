@@ -119,6 +119,31 @@ func ReadTurn(events EventSource, sessionID string, seq int64) (Turn, error) {
 	return turn, nil
 }
 
+// EndedPrompt returns the ID of the prompt whose turn ended at seq, silent or
+// not, or "" when no prompt started it.
+func EndedPrompt(events EventSource, sessionID string, seq int64) (string, error) {
+	var promptID string
+	var decodeErr error
+	err := events.EventsBefore(sessionID, seq, []string{"prompt_started", "status"}, func(ev store.StoredEvent) bool {
+		var p struct {
+			PromptID string
+			Status   session.Status
+		}
+		if decodeErr = json.Unmarshal([]byte(ev.Payload), &p); decodeErr != nil {
+			return false
+		}
+		promptID = p.PromptID
+		return ev.Kind == "status" && p.Status != session.Idle && p.Status != session.Error
+	})
+	if err == nil {
+		err = decodeErr
+	}
+	if err != nil {
+		return "", fmt.Errorf("read turn start: %w", err)
+	}
+	return promptID, nil
+}
+
 // messageText returns a message's text, and false for one the agent sent.
 func messageText(ev store.StoredEvent) (string, bool) {
 	if ev.Kind == "agent_message" {

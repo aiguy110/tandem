@@ -3919,7 +3919,7 @@ export const NOTIFICATION_UI_PREFIX = 'ui:';
 const OPEN_ADAPTERS_ACTION = 'ui:open-adapters';
 const OPEN_TRIGGERS_ACTION = 'ui:open-triggers';
 const OPEN_PADDLER_PREFIX = 'ui:open-paddler:';
-const FOCUS_SESSION_PREFIX = 'ui:focus-session:';
+export const FOCUS_SESSION_PREFIX = 'ui:focus-session:';
 
 // The rail session for a host-local session ID that host named (in a
 // notification, an automation run, …).

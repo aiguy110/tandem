@@ -626,7 +626,11 @@ and optionally a kind-specific `details` payload. `raisedAt`, `expiresAt` and
 resolved history. The rail groups open items by `blocking`. `hiddenUntil`, when set,
 keeps an open item's card out of the rail: until that time, or while the item is open if
 negative. A judged `turn_complete` item carries `details.triage {bin, score, folded?,
-needsUser?, corrected?}` ([turn triage](turn-triage.md)).
+needsUser?, corrected?}` ([turn triage](turn-triage.md)). One that a script or paddler marked
+handled carries `details.handled {by {kind, id, name}, reason, at, coveredBy? {dashboard} |
+{sessionId, promptId}, undoneAt?}`, where `coveredBy` also has a `name` and its IDs belong to
+the item's host. Without `undoneAt`, its card belongs in the Handled list and does not count
+([handled turn-ends](session-overview.md#handled-turn-ends)).
 
 `attention_update {notificationId, action, …}` (operate level) is the card menu's command and
 takes the feed `id`. It replies with an ack.
@@ -635,6 +639,7 @@ takes the feed `id`. It replies with an ack.
   for an answer.
 - `remind` with `until` (Unix milliseconds, within a year) hides the card until then.
 - `correct` with either `bin` or `rank: 'higher' | 'lower'` moves a judged turn's card.
+- `unhandle` puts a handled turn's card back in the rail.
 
 Use the existing kind-specific commands to act. Server-side system actions
 use `sourceRef` as `notificationId`; `keep-control` and `ack-takeover` use
@@ -820,7 +825,7 @@ type ClientMsg =
   | { t: 'resolve_secret'; sessionId: string; reqId: string; action: 'approve'|'deny'; secret?: string } // answer a secret_request; never logged, stored, or queued while offline
   | { t: 'browser_dialog'; sessionId: string; browserId?: string; action: 'accept'|'dismiss'; // answer a JavaScript dialog from browser_state.dialogs;
       event: { targetId: string; text?: string } }                    // text = prompt reply. Needs no control; not queued behind browser_input
-  | { t: 'attention_update'; notificationId: string; action: 'dismiss' | 'remind' | 'correct';
+  | { t: 'attention_update'; notificationId: string; action: 'dismiss' | 'remind' | 'correct' | 'unhandle';
       until?: number; bin?: string; rank?: 'higher' | 'lower' }
   | { t: 'list_attention' }     // open feed for this host and connected downstream hosts
   | { t: 'list_system_notifications' }   // legacy clients
