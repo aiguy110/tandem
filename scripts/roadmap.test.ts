@@ -22,7 +22,7 @@ const asks = { state: "blocked", blockedOn: { who: "user", what: "a choice" } } 
 test("starts one item at a time, spaced apart and up to the limit", () => {
   const plan = run();
   expect(plan.woken).toEqual(["1.2 ready"]);
-  expect(plan.why).toMatchObject({ "1.4": "needs 1.2", "1.6": "new items start 3 hours apart; next after 2026-12-27T15:00Z" });
+  expect(plan.why).toMatchObject({ "1.4": "needs 1.2", "1.6": "a new item started recently; next after 2026-12-27T12:25Z" });
   const after = (ago: number, live = {}) => run(live, { "1.2": "working", "1.5": "working" }, "", items, { usage: "", lastStart: now - ago }).woken;
   expect(after(SPACING_MS - 1, { "1.2": { state: "doing" } })).toEqual([]);
   expect(after(SPACING_MS, { "1.2": { state: "doing" } })).toEqual(["1.5 ready"]);

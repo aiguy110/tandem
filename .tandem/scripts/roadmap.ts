@@ -38,8 +38,12 @@ export const MAX_ASKING = 3;
 /** How long a session may sit idle on a `doing` item before it is woken again. */
 export const IDLE_GRACE_MS = 30 * 60_000;
 export const MAX_NUDGES = 2;
-/** New items start at least this far apart, however low usage is. */
-export const SPACING_MS = 3 * 3_600_000;
+/**
+ * New items start at least this far apart, however low usage is. A few minutes
+ * short of the 30-minute schedule, so a run that comes slightly early after the
+ * last start doesn't wait for the one after it.
+ */
+export const SPACING_MS = 25 * 60_000;
 /** The subscription the items' sessions run on: every pool of `agent` named `pool` or `pool:…`. */
 export const QUOTA = { agent: "omp", pool: "anthropic" };
 /** Limits of a day or less (the 5-hour one) must be used less than this. */
@@ -63,6 +67,8 @@ export interface Live {
   /** When its session was first seen stopped, in Unix ms. */
   idleSince?: number;
   nudges?: number;
+  /** `<host>/<agent>` of a session that took the item on itself instead of being woken for it. */
+  session?: string;
   revision: number;
 }
 
@@ -250,7 +256,7 @@ export function decide(
     if (!l && asking >= MAX_ASKING) why ||= `${asking} items are waiting for the user`;
     why ||= held(item);
     why ||= pace.usage;
-    if (!l && now < nextStart) why ||= `new items start ${SPACING_MS / 3_600_000} hours apart; next after ${new Date(nextStart).toISOString().slice(0, 16)}Z`;
+    if (!l && now < nextStart) why ||= `a new item started recently; next after ${new Date(nextStart).toISOString().slice(0, 16)}Z`;
     if (why) {
       states.set(item.id, ["waiting", why]);
       continue;
@@ -293,11 +299,14 @@ async function main() {
 
   // A named wake's session holds the thread script:<repo>:<path>:<item ID>.
   const sessions = new Map<string, string>();
+  const claims = new Map([...live].flatMap(([id, l]) => (l.session ? [[l.session, id] as const] : [])));
   const { agents } = await call("tandem-messages.messages_directory", {});
   for (const agent of agents) {
+    const claimed = claims.get(`${agent.address?.host}/${agent.address?.agent}`);
+    if (claimed) sessions.set(claimed, agent.status);
     for (const thread of agent.threads ?? []) {
       const match = /:\.tandem\/scripts\/roadmap\.ts:(.+)$/.exec(thread);
-      if (match) sessions.set(match[1], agent.status);
+      if (match && !live.get(match[1])?.session) sessions.set(match[1], agent.status);
     }
   }
 

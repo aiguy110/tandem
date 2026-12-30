@@ -87,10 +87,14 @@ worked on as `doing` and wakes Tandem Dev once per item, each in its own session
 do means no session. At most two items run at once, and new ones wait while three are blocked
 on the user.
 
-Finishing an item doesn't start the next one. New items start at least three hours apart, and
-no session is woken while the Claude 5-hour limit is at 50% or more, the weekly limit is more
-than 10 points ahead of an even pace, or usage can't be read. Items already begun skip the
-spacing, not the usage limits.
+Each run starts at most one new item, so new items start about 30 minutes apart at the
+soonest. No session is woken while the Claude 5-hour limit is at 50% or more, the weekly
+limit is more than 10 points ahead of an even pace, or usage can't be read. Items already
+begun skip the spacing, not the usage limits.
+
+A session that takes an item without being woken for it, because the user asked, first creates
+the document as `{source, state: "doing", session: "<host>/<agent>"}`, with the values from its
+`address` in `messages_directory`. The script then watches that session instead of starting one.
 
 In a session woken for an item (the wake's context has `item` and `reason`):
 

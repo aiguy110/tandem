@@ -463,8 +463,8 @@ one thread per item; `quota_status`, which reports how much of a subscription's
 limits is used; `request_attention`. The paddler must be `session: per-thread`.
 
 **Don't start the next item because the last one finished.** Dependencies say what
-*may* start, not that it should: back-to-back items can use up a subscription in
-an evening. Leave starts to the schedule and the pacing below. Don't add a
+*may* start, not that it should: unchecked, back-to-back items can use up a
+subscription in an evening. Leave starts to the schedule and the pacing below. Don't add a
 `collection_changed` trigger that runs the script.
 
 **Roadmap file.** It owns the content, so the user can review and reorder it in
@@ -513,7 +513,8 @@ item `doing` first, then wakes the thread named after it.
 - 5-hour limit: less than 50% used.
 - Weekly limit: at most 10 points ahead of an even pace, so up to 60% halfway
   through the week.
-- New items start at least three hours apart, however low usage is.
+- One new item per run, so about 30 minutes apart, however low usage is. Raise
+  `SPACING_MS` for a slower pace.
 - Usage it can't read holds everything back.
 
 An item that was already begun resumes without the spacing, but not past the usage
