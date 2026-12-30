@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { holdLayout, layoutAttention } from './attentionLayout';
+import { handledItems, holdLayout, layoutAttention } from './attentionLayout';
 import type { AttentionItem, TurnBin } from './wire';
 
 const item = (id: string, extra: Partial<AttentionItem> = {}): AttentionItem =>
@@ -24,6 +24,14 @@ it('orders bins by their most urgent card and cards by score', () => {
     ['FYI', ['update'], []],
   ]);
   expect(layoutAttention(items, 'time').map((s) => s.label)).toEqual(['Blocking', 'FYI']);
+});
+
+it('lists handled turns apart from the rail until the mark is undone', () => {
+  const handled = (id: string, at: number, extra: object = {}): AttentionItem => item(id, { kind: 'turn_complete', severity: 'success',
+    details: { seq: 1, triage: { bin: 'blocked', score: 1 }, handled: { by: { kind: 'script', id: 'run', name: 'digest' }, reason: 'r', at, ...extra } } });
+  const items = [handled('old', 1), handled('new', 2), handled('undone', 3, { undoneAt: 4 }), turn('open', 'task_done', 0.5)];
+  expect(summary(layoutAttention(items, 'need'))).toEqual([['Blocked', ['undone'], []], ['Task done', ['open'], []]]);
+  expect(handledItems(items).map((i) => i.id)).toEqual(['new', 'old']);
 });
 
 it('keeps the plain order when no host judges turns', () => {

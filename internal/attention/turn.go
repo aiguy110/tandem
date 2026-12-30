@@ -11,6 +11,8 @@ type TurnDetails struct {
 	// Seq is the event at which the turn ended.
 	Seq    int64       `json:"seq"`
 	Triage *TurnTriage `json:"triage,omitempty"`
+	// Handled is the latest mark on the turn, including one the user undid.
+	Handled *TurnHandled `json:"handled,omitempty"`
 }
 
 // TurnTriage is a decision model's verdict on the turn, with any correction

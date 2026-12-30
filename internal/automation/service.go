@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -67,6 +68,7 @@ type Service struct {
 }
 
 type activeRun struct {
+	name    string // its manifest's name
 	paddler string // the local paddler its manifest wakes, if any
 	chain   []string
 }
@@ -117,6 +119,15 @@ func (s *Service) ActiveRun(runID string) (paddler string, active bool) {
 		return "", false
 	}
 	return value.(activeRun).paddler, true
+}
+
+// RunName returns a running script's name, "" for a finished run.
+func (s *Service) RunName(runID string) string {
+	value, ok := s.activeRuns.Load(runID)
+	if !ok {
+		return ""
+	}
+	return value.(activeRun).name
 }
 
 // ScriptReport describes a finished run for the orchestration bus.
@@ -484,7 +495,7 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 			paddler = slug
 		}
 	}
-	s.activeRuns.Store(runID, activeRun{paddler: paddler, chain: inv.chain})
+	s.activeRuns.Store(runID, activeRun{name: cmp.Or(manifest.Name, filepath.Base(scriptPath)), paddler: paddler, chain: inv.chain})
 	defer s.activeRuns.Delete(runID)
 
 	names := make([]string, len(manifest.Tools))

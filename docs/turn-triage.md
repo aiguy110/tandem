@@ -137,7 +137,8 @@ turns. The verdict is used in three places besides the rail:
   sent to the owner's private chat, in the topic the session already has or a new one. What
   they write back goes to that session. A turn is not sent if the agent messaged a person
   during it, if the session has an open `request_attention` card, if its card was already
-  read, or if the verdict came more than an hour late.
+  read, if it was marked handled by a turn in another session, or if the verdict came more
+  than an hour late.
 - **`attention_list`.** A judged turn carries `triage {bin, score, needsUser}`, so a briefing
   can rank turns and skip the rest. A correction by the user changes these values.
 - **Triggers and intents.** `turn_ended` has a `needsUser` field, `true` or `false`. The event
@@ -157,6 +158,10 @@ Right-click a card, or long-press it on touch.
   session, but replying to the session or a newer turn-end cancels it.
 - **Wrong call…** (judged cards only) moves the card to another bin, or to the top or bottom.
   It stays there until it is read or replaced.
+
+A turn that a script or paddler [marked handled](session-overview.md#handled-turn-ends) is in
+the **Handled** list at the bottom of the rail and does not count in the badge. **Undo** there
+puts it back, and so does setting a reminder.
 
 ## Tuning
 

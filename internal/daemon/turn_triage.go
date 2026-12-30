@@ -123,10 +123,14 @@ func (a *attentionProducers) push(sessionID string, end int64, turn turntriage.T
 		return
 	}
 	item, ok := a.Get(attention.TurnKind + ":" + sessionID)
+	var detail attention.TurnDetails
+	_ = json.Unmarshal(item.Details, &detail)
 	skip := ""
 	switch {
 	case !ok || item.ResolvedAt != 0:
 		skip = "card closed"
+	case detail.Handled.Active() && detail.Handled.CoveredBy != nil && detail.Handled.CoveredBy.SessionID != "":
+		skip = "covered by another session's turn"
 	case time.Since(time.UnixMilli(item.RaisedAt)) > turnPushWindow:
 		skip = "too old"
 	case turn.MessagedPerson:
@@ -327,7 +331,15 @@ func (a *attentionProducers) updateCard(ctx context.Context, u wsserver.Attentio
 		if u.Until <= now.UnixMilli() || u.Until > now.Add(maxReminderDelay).UnixMilli() {
 			return errors.New("the reminder time must be within the next year")
 		}
+		// The reminder must come back to the rail, not to the Handled list.
+		if attention.IsHandled(item) {
+			if err := a.unhandle(item.ID); err != nil {
+				return err
+			}
+		}
 		return a.Hide(item.ID, u.Until)
+	case "unhandle":
+		return a.unhandle(item.ID)
 	case "dismiss":
 		if item.Kind == attention.TurnKind || item.Kind == telegram.StrangerKind {
 			return a.Resolve(item.ID, "dismissed")

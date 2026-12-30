@@ -1375,7 +1375,10 @@ body.dock-resizing .app { transition: none; }
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
 }
 .appr.trigger-proposal .notification-message { margin: 0 0 8px; color: var(--text-dim); font-size: var(--fs-xs); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.appr.system-notification .notification-error { color: var(--err); }
+.appr.system-notification .notification-error, .handled-note .notification-error { color: var(--err); }
+.handled-note { color: var(--text-dim); font-size: var(--fs-xs); overflow-wrap: anywhere; cursor: default; }
+.handled-note .acts { margin-top: 8px; }
+.handled-note .acts button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .appr.system-notification .acts { margin-top: 9px; }
 .appr .who { font-weight: 600; font-size: var(--fs-sm); display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
 .appr .what { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-dim); margin-bottom: 8px; word-break: break-word; }

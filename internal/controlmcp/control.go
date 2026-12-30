@@ -36,6 +36,7 @@ const (
 	VaultCaptureTool      = "vault_capture"
 	VaultFileTool         = "vault_file_request"
 	TurnReadTool          = "turn_read"
+	TurnHandledTool       = "turn_mark_handled"
 )
 
 // QuotaPath is the daemon route quota_status reads.
@@ -135,7 +136,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 	case "ping":
 		s.result(req.ID, map[string]any{})
 	case "tools/list":
-		tools := []any{attentionDeclaration(), attentionListDeclaration(), quotaStatusDeclaration(), secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
+		tools := []any{attentionDeclaration(), attentionListDeclaration(), quotaStatusDeclaration(), turnHandledDeclaration(), secretRequestDeclaration(), secretHTTPDeclaration(), secretFileRequestDeclaration(), secretFileReadDeclaration(), secretFileWriteDeclaration()}
 		if s.cfg.BrowserEnabled {
 			tools = append([]any{toolDeclaration()}, tools...)
 			tools = append(tools, vaultListDeclaration(), vaultRequestDeclaration(), vaultCreateDeclaration(), vaultCaptureDeclaration(), vaultFileDeclaration())
@@ -271,6 +272,25 @@ func (s *server) handle(ctx context.Context, line []byte) {
 			}
 			result := toolText(fmt.Sprintf("%d entries; the turn is in structuredContent.", len(turn.Entries)))
 			result["structuredContent"] = turn
+			s.result(req.ID, result)
+		case TurnHandledTool:
+			var args attention.HandleRequest
+			if json.Unmarshal(p.Arguments, &args) != nil {
+				s.rpcError(req.ID, -32602, "turn_mark_handled needs sessionId, promptId and reason strings; coveredBy is an object")
+				return
+			}
+			args.CallerID = s.cfg.SessionID
+			var outcome attention.HandleResult
+			if err := s.daemonJSON(ctx, http.MethodPost, attention.HandledPath, "", args, &outcome); err != nil {
+				s.rpcError(req.ID, -32603, err.Error())
+				return
+			}
+			text := "The turn's card is now in the Handled list."
+			if !outcome.Handled {
+				text = "Nothing was marked: " + outcome.Why + "."
+			}
+			result := toolText(text)
+			result["structuredContent"] = outcome
 			s.result(req.ID, result)
 		case SecretRequestTool:
 			var args secretRequestArgs
@@ -463,7 +483,7 @@ func attentionDeclaration() map[string]any {
 func attentionListDeclaration() map[string]any {
 	return map[string]any{
 		"name":        AttentionListTool,
-		"description": "Read local attention items for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything. A finished turn (kind turn_complete) that turn triage has judged carries triage {bin, score, needsUser}: rank by score, and treat needsUser true as waiting on the user.",
+		"description": "Read local attention items for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything. A finished turn (kind turn_complete) that turn triage has judged carries triage {bin, score, needsUser}: rank by score, and treat needsUser true as waiting on the user. handled {by, reason, coveredBy} means a script or paddler already dealt with the turn, so leave it out of a briefing.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"state":    map[string]any{"type": "string", "enum": []string{"open", "resolved", "all"}, "default": "open"},
 			"since":    map[string]string{"type": "integer", "description": "Optional cutoff as a Unix timestamp in milliseconds."},
@@ -491,6 +511,23 @@ func turnReadDeclaration() map[string]any {
 			"promptId":  map[string]string{"type": "string", "description": "The prompt that started the turn."},
 			"toolChars": map[string]any{"type": "integer", "minimum": 0, "maximum": turnread.MaxToolChars, "description": "Size limit in bytes for each tool input and output, 2000 by default. Longer text loses its middle; 0 leaves them out."},
 		}, "required": []string{"sessionId", "promptId"}},
+	}
+}
+
+func turnHandledDeclaration() map[string]any {
+	return map[string]any{
+		"name":        TurnHandledTool,
+		"description": "Mark one finished turn of a session on this host handled: its card moves from the user's notifications to a Handled list that shows your name and the reason, and where they can undo it. The session stays unread. Use it only when the user will find what the turn said elsewhere, or does not need it. For automation scripts and paddlers only. Returns in structuredContent {handled, why}: handled is false, without an error, when there is no card to mark, such as when the user already read the turn, a newer one replaced it, or they undid an earlier mark.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"sessionId": map[string]string{"type": "string", "description": "The session the turn belongs to, as in a turn_ended event."},
+			"promptId":  map[string]string{"type": "string", "description": "The prompt that started the turn, as in a turn_ended event."},
+			"reason":    map[string]any{"type": "string", "maxLength": attention.HandledReasonLimit, "description": "Why the user need not see the card, in one line."},
+			"coveredBy": map[string]any{"type": "object", "description": "Where the user finds what the turn said: either dashboard, or sessionId and promptId of a turn in another session.", "properties": map[string]any{
+				"dashboard": map[string]string{"type": "string", "description": "Slug of the paddler whose dashboard shows it."},
+				"sessionId": map[string]string{"type": "string", "description": "The other session."},
+				"promptId":  map[string]string{"type": "string", "description": "The prompt that started the covering turn."},
+			}},
+		}, "required": []string{"sessionId", "promptId", "reason"}},
 	}
 }
 

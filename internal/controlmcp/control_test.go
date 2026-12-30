@@ -443,6 +443,41 @@ func TestTurnReadIsOnlyForScriptRuns(t *testing.T) {
 	}
 }
 
+func TestTurnMarkHandledTool(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req attention.HandleRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if r.URL.Path != attention.HandledPath || req.CallerID != "run-1" || req.CoveredBy == nil || req.CoveredBy.Dashboard != "ops" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":"refused"}`)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(attention.HandleResult{Handled: req.PromptID == "p", Why: "gone"})
+	}))
+	defer daemon.Close()
+	call := func(args string) string {
+		var out strings.Builder
+		in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"turn_mark_handled","arguments":` + args + `}}` + "\n")
+		if err := Run(context.Background(), in, &out, Config{ControlURL: daemon.URL, Token: "tok", SessionID: "run-1"}); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	// A caller cannot pose as another run.
+	if got := call(`{"callerId":"run-2","sessionId":"s","promptId":"p","reason":"r","coveredBy":{"dashboard":"ops"}}`); !strings.Contains(got, `"handled":true`) {
+		t.Errorf("mark = %s", got)
+	}
+	if got := call(`{"sessionId":"s","promptId":"old","reason":"r","coveredBy":{"dashboard":"ops"}}`); !strings.Contains(got, `"handled":false`) || strings.Contains(got, `"error"`) {
+		t.Errorf("nothing to mark = %s", got)
+	}
+	if got := call(`{"sessionId":"s","promptId":"p","reason":"r"}`); !strings.Contains(got, `"error"`) || !strings.Contains(got, "refused") {
+		t.Errorf("refused mark = %s", got)
+	}
+	if got := call(`{"sessionId":1}`); !strings.Contains(got, "-32602") {
+		t.Errorf("bad arguments = %s", got)
+	}
+}
+
 func TestQuotaStatusTool(t *testing.T) {
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != QuotaPath || r.Header.Get("Authorization") != "Bearer tok" {

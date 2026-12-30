@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -1005,17 +1006,37 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}})
 	attentionList := attentionFeed.ListHandler(token)
 	quotaHandler := agents.QuotaHandler(token)
-	turnHandler := turnread.Handler(token, db, func(runID string) bool {
+	turnReader := turnread.Handler(token, db, func(runID string) bool {
 		_, active := automationService.ActiveRun(runID)
 		return active
 	})
+	paddlerName := func(slug string) string {
+		for _, p := range paddlerService.ListPaddlers() {
+			if p.Slug == slug {
+				return cmp.Or(p.Name, slug)
+			}
+		}
+		return slug
+	}
+	handledTurns := turnHandler{attentionProducers: attentionSources, token: token, readSeq: agents.ReadSeq, paddlerName: paddlerName,
+		caller: func(id string) (attention.HandledBy, bool) {
+			if name := automationService.RunName(id); name != "" {
+				return attention.HandledBy{Kind: "script", ID: id, Name: name}, true
+			}
+			slug, ok := paddlerService.PaddlerOfSession(id)
+			return attention.HandledBy{Kind: "paddler", ID: slug, Name: paddlerName(slug)}, ok
+		}}
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == attention.ListPath {
 			attentionList.ServeHTTP(w, r)
 			return
 		}
 		if r.URL.Path == turnread.Path {
-			turnHandler.ServeHTTP(w, r)
+			turnReader.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == attention.HandledPath {
+			handledTurns.ServeHTTP(w, r)
 			return
 		}
 		if r.URL.Path == controlmcp.QuotaPath {

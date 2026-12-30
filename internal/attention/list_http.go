@@ -30,6 +30,8 @@ type listItem struct {
 	Resolution string `json:"resolution"`
 	// Triage is the verdict on a finished turn, when there is one.
 	Triage *TurnTriage `json:"triage,omitempty"`
+	// Handled is set while a mark keeps a finished turn out of the rail.
+	Handled *TurnHandled `json:"handled,omitempty"`
 }
 
 func attentionSummary(item Item) listItem {
@@ -47,7 +49,7 @@ func attentionSummary(item Item) listItem {
 		Title: title, Message: message, Severity: item.Severity, Blocking: item.Blocking,
 		HostID: item.HostID, HostName: item.HostName, RaisedAt: item.RaisedAt,
 		ResolvedAt: item.ResolvedAt, ExpiresAt: item.ExpiresAt, Resolution: item.Resolution,
-		Triage: turnTriage(item),
+		Triage: turnTriage(item), Handled: turnHandled(item),
 	}
 }
 

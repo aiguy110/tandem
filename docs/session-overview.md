@@ -49,16 +49,23 @@ contain transcript text.
 
 ## Handled turn-ends
 
+Built: `turn_mark_handled` on the `tandem-control` MCP server
+([`scripting-framework.md`](scripting-framework.md#marking-a-turn-handled)).
+
 An approved script or paddler marks one turn handled, giving a reason and optionally what
-covers it: a dashboard, or a turn in another session.
+covers it: a dashboard, or a turn in another session. A script needs the user's approval of
+the tool. Any standing paddler may use it, since the user approved the paddler. Other
+sessions are refused.
 
 - The card leaves the rail and its count. A **Handled** list shows who handled it and why,
-  with an undo.
+  with an undo. Marking the turn again does not override the undo, and neither does it
+  override a reminder the user set.
 - It is not a dismissal. The session stays unread and triage still finishes.
 - Turns that need the user can be handled too. The dashboard and its card must show them.
 - Telegram pushes still go out, except for a turn already covered by another session's turn.
   A push usually goes out within seconds, so it can beat that decision.
-- The mark names one turn. The session's next turn raises a new card.
+- The mark names one turn. The session's next turn raises a new card. A turn that says
+  nothing, such as a memory flush, keeps the mark of the one before it.
 - Only turn-ends can be handled. Permissions and `request_attention` cards stay in the rail
   as well as appearing on the dashboard.
 

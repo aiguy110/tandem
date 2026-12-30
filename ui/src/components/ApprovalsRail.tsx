@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { holdLayout, isHidden, layoutAttention, turnTriage, type AttentionSection, type NotificationsOrder } from '../attentionLayout';
+import { handledItems, holdLayout, isHidden, layoutAttention, turnHandled, turnTriage, type AttentionSection, type NotificationsOrder } from '../attentionLayout';
 import { AttentionMenu, AttentionMenuTrigger, type MenuTarget } from './AttentionMenu';
-import { attentionSeverity, DEFAULT_BROWSER_ID, isLocalHost, LOCAL_HOST_ID, notificationsSummary, NOTIFICATION_UI_PREFIX, useStore } from '../store';
+import { attentionSeverity, DEFAULT_BROWSER_ID, FOCUS_SESSION_PREFIX, isLocalHost, LOCAL_HOST_ID, notificationsSummary, NOTIFICATION_UI_PREFIX, useStore } from '../store';
 import type { BrowserInstanceRequest, NotifSeverity, SecretRequest, Takeover } from '../store';
-import type { Approval, AttentionItem, BrowserSnapshot, SystemNotification } from '../wire';
+import type { Approval, AttentionItem, BrowserSnapshot, SystemNotification, TurnHandled } from '../wire';
+import { openDashboard } from '../artifacts';
 import { PermissionRequestDetails } from './PermissionRequest';
 import { SecretInput } from './SecretInput';
 import { usePresence } from '../transitions';
@@ -36,6 +37,8 @@ const ORDERS: { value: NotificationsOrder; label: string; title: string }[] = [
   { value: 'need', label: 'By need', title: 'Group finished turns by how much they need you' },
   { value: 'time', label: 'By time', title: 'Newest first' },
 ];
+// The Handled list's key among the open folds.
+const HANDLED_FOLD = 'handled';
 const ORDER_STORAGE_KEY = 'tandem.notificationsOrder';
 // How long the rail holds still after the user's last movement in it.
 const HOLD_MS = 5000;
@@ -81,10 +84,12 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
   const [order, setOrder] = useState(savedOrder);
   const [menu, setMenu] = useState<MenuTarget | null>(null);
   const [openFolds, setOpenFolds] = useState<Record<string, boolean>>({});
+  const toggleFold = (key: string) => setOpenFolds((folds) => ({ ...folds, [key]: !folds[key] }));
   const { total, severity } = notificationsSummary({ attentionItems: items }, order);
   const badgeClass = severity ? SEVERITY_CLASS[severity] : '';
   const live = useMemo(() => layoutAttention(items, order), [items, order]);
   const byId = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
+  const handled = useMemo(() => handledItems(items), [items]);
   const sortable = useMemo(() => items.some((item) => !isHidden(item) && turnTriage(item)), [items]);
   const { layout, touch, release } = useHeldLayout(live, menu !== null);
   const closeMenu = useCallback(() => setMenu(null), []);
@@ -146,13 +151,22 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
               {shown.map(card)}
               {folded.length > 0 && (
                 <button type="button" className="attention-fold" aria-expanded={!!openFolds[key]}
-                  onClick={() => setOpenFolds((folds) => ({ ...folds, [key]: !folds[key] }))}>
+                  onClick={() => toggleFold(key)}>
                   {openFolds[key] ? 'Show fewer' : `${folded.length}${shown.length ? ' more' : folded.length === 1 ? ' card' : ' cards'}`}
                 </button>
               )}
               {openFolds[key] && folded.map(card)}
             </section>
           ))}
+          {handled.length > 0 && (
+            <section aria-label="Handled">
+              <button type="button" className="attention-fold" aria-expanded={!!openFolds[HANDLED_FOLD]}
+                title="Finished turns that a script or paddler dealt with" onClick={() => toggleFold(HANDLED_FOLD)}>
+                Handled ({handled.length})
+              </button>
+              {openFolds[HANDLED_FOLD] && handled.map((item) => card(item.id))}
+            </section>
+          )}
         </div>
       )}
       {menu && <AttentionMenu key={`${menu.item.id}:${menu.x}:${menu.y}`} target={menu} onClose={closeMenu} onMoved={release} />}
@@ -296,10 +310,25 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
   }
   if (kind === 'turn_complete') {
     const seq = (details as { seq: number } | undefined)?.seq;
+    const handled = turnHandled(item);
     return (
       <div className={`appr notification ${SEVERITY_CLASS[severity]}`} onClick={() => openSession(sessionId, seq)}>
         <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {agentName}{hostBadge}</div>
         <div className="what">{SEVERITY_LABEL[item.severity]}</div>
+        {handled && (
+          <div className="handled-note" onClick={(event) => event.stopPropagation()}>
+            <div><b>{handled.by.name}</b>: {handled.reason}</div>
+            <div className="acts">
+              <button className="btn-deny" disabled={pendingAction === 'unhandle'} title="Put this card back in the notifications"
+                onClick={() => runAction('unhandle', async () => {
+                  const result = await useStore.getState().updateAttention(id, { action: 'unhandle' });
+                  if (result.error) throw new Error(result.error);
+                })}>Undo</button>
+              {handled.coveredBy && <CoverButton cover={handled.coveredBy} hostId={hostId} onError={setError} />}
+            </div>
+            {errorMessage}
+          </div>
+        )}
       </div>
     );
   }
@@ -374,6 +403,19 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
       )}
       {errorMessage}
     </div>
+  );
+}
+
+// Opens what covers a handled turn, on the host whose card this is.
+function CoverButton({ cover, hostId, onError }: { cover: NonNullable<TurnHandled['coveredBy']>; hostId?: string; onError: (error: string) => void }) {
+  const { dashboard, sessionId, name } = cover;
+  if (dashboard) {
+    return <button className="btn-focus" onClick={() => openDashboard(dashboard, hostId)}>{name ?? dashboard} dashboard</button>;
+  }
+  return (
+    <button className="btn-focus" title="Open the session that covers this turn" onClick={() => {
+      onError(useStore.getState().runNotificationUiAction(`${FOCUS_SESSION_PREFIX}${sessionId}`, hostId).error ?? '');
+    }}>{name ?? sessionId}</button>
   );
 }
 

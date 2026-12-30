@@ -226,8 +226,9 @@ func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, se
 		return
 	}
 	id := attention.TurnKind + ":" + sessionID
+	mark := a.carriedMark(sessionID, seq, severity)
 	a.resolve(id, "superseded")
-	details, _ := json.Marshal(attention.TurnDetails{Seq: seq})
+	details, _ := json.Marshal(attention.TurnDetails{Seq: seq, Handled: mark})
 	a.raise(attention.Item{ID: id, Kind: attention.TurnKind, Subject: sessionID, SourceRef: sessionID, Title: title, Severity: severity, Details: details})
 	if a.judge != nil && severity == "success" {
 		go a.triageTurn(sessionID, seq, readSeq)
