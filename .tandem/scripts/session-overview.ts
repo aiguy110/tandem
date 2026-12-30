@@ -107,12 +107,14 @@ export async function notifyAndHandle(
 ): Promise<void> {
   const covered = rows.filter(row => refs.has(JSON.stringify([row.sessionId, row.promptId])));
   if (!covered.length) return;
-  const needsUser = covered.filter(row => row.needsUser).length;
+  // The card is replaced in place, so count every waiting row on the dashboard:
+  // a later batch must not hide an earlier turn that still needs the user.
+  const needsUser = rows.filter(row => row.needsUser).length;
   const first = covered.find(row => row.needsUser) ?? covered[0];
   await call("tandem-control.notification_post", {
     key: "session-overview",
     title: "Session overview",
-    message: `${covered.length} ${covered.length === 1 ? "update" : "updates"} · ${needsUser} need your attention`,
+    message: `${covered.length} ${covered.length === 1 ? "update" : "updates"} · ${needsUser} waiting on you`,
     link: { dashboard: "heimdall", params: new URLSearchParams({ session: first.sessionId }).toString() },
   });
   for (const { sessionId, promptId } of covered) {

@@ -40,7 +40,7 @@ test("notifies before handling only event turns still covered by the saved dashb
   const pending = { ...row("needs user", "action", 1), needsUser: true };
   const refs = new Map([newest, pending, row("work", "old", 0), row("evicted", "one", 0)]
     .map(ref => [JSON.stringify([ref.sessionId, ref.promptId]), ref]));
-  const snapshot = [newest, pending, row("unrelated", "one", 0)];
+  const snapshot = [newest, pending, { ...row("unrelated", "one", 0), needsUser: true }];
   const calls: Array<{ name: string; args: object }> = [];
   const record = async (name: string, args: object) => { calls.push({ name, args }); };
   await notifyAndHandle(record, [row("unrelated", "one", 0)], refs);
@@ -58,7 +58,7 @@ test("notifies before handling only event turns still covered by the saved dashb
     "tandem-control.notification_post", "tandem-control.turn_mark_handled", "tandem-control.turn_mark_handled",
   ]);
   expect(calls[0].args).toMatchObject({
-    message: "2 updates · 1 need your attention", link: { dashboard: "heimdall", params: "session=needs+user" },
+    message: "2 updates · 2 waiting on you", link: { dashboard: "heimdall", params: "session=needs+user" },
   });
   expect(calls.slice(1).map(c => c.args)).toMatchObject([
     { sessionId: "work", promptId: "new", coveredBy: { dashboard: "heimdall" } },
