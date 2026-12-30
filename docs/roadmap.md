@@ -81,6 +81,32 @@ Design: [`session-overview.md`](session-overview.md).
 Done when the user can follow every session from one dashboard, turn-ends it covers no longer
 fill the rail, and nothing that needs them is lost.
 
+## 5. Tandem inference dashboard
+
+Planning only; keep this out of the dispatcher tables until implementation is approved.
+See [Shared inference](inference.md) for the current routing and access rules.
+
+1. **Read-only effective settings.** For each Tandem inference consumer, show the
+   effective provider and model, routing and fallback policy, and the source of each
+   setting (config file, environment, or built-in default as applicable). Distinguish
+   configured policy from the provider that actually answered. Expose only allowlisted
+   fields; omit credentials, raw headers, and secret-bearing URL components.
+2. **Call counts and spend over time.** Instrument Tandem's serving boundary so a
+   federated request is not counted again on the calling host. For Turnstile,
+   classify by `X-Turnstile-Served-By` (`cluster` or named upstream) and record
+   `X-Turnstile-Served-Model` when present. Missing route metadata is **unknown**,
+   not cluster; show known direct providers separately from Turnstile upstreams.
+   Cover buffered and streamed replies without buffering streams for telemetry.
+   Capture provider-reported spend when present, show estimates separately, and
+   count calls with unknown cost. Missing usage is not zero, and cluster compute
+   is not assumed free. Show which consumers and time ranges are covered.
+
+Turnstile owns the response metadata; Tandem owns collection and display.
+The dashboard must not change routing or widen who can receive transcript text;
+telemetry contains no request or response content. Settings editing remains an
+open design question. Recommendation: one authoritative writer per setting,
+with no implicit database override of file configuration.
+
 ## Working through it
 
 [`.tandem/scripts/roadmap.ts`](../.tandem/scripts/roadmap.ts) runs every 30 minutes. It uses no model. It marks each item that can be
