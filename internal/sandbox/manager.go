@@ -21,6 +21,7 @@ import (
 	"github.com/aiguy110/tandem/internal/acp"
 	"github.com/aiguy110/tandem/internal/acpadapter"
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/elicitation"
 )
 
 const (
@@ -58,6 +59,9 @@ type Options struct {
 	InferenceKey func(sessionID string) string
 	// Ask puts an access request to the user (see Access.Ask).
 	Ask func(ctx context.Context, req AccessRequest) (bool, error)
+	// Elicit puts an MCP server's question to the session's user and waits for
+	// the answer. Without it, servers are told that nobody can be asked.
+	Elicit func(ctx context.Context, sessionID, reqID string, request elicitation.Request) (elicitation.Answer, error)
 	// Decided reports an answer that arrived after the agent stopped waiting.
 	Decided func(sessionID, message string)
 	// SignIn asks the user to sign the sandbox's Tailscale client in at url,
@@ -97,8 +101,11 @@ type instance struct {
 	server  *http.Server
 	gateway atomic.Pointer[Gateway]
 	access  *Access
-	ctx     context.Context
-	stop    context.CancelFunc
+	// questions outlives a gateway, so calls started on an earlier one can
+	// still be cancelled.
+	questions *questions
+	ctx       context.Context
+	stop      context.CancelFunc
 }
 
 func New(opts Options) *Manager {
@@ -407,10 +414,6 @@ func (m *Manager) open(name, id, cwd string, def config.Sandbox) (*instance, err
 	if filepath.Dir(dir) != filepath.Join(m.root(name), "sessions") {
 		return nil, fmt.Errorf("session %s does not have a work directory of sandbox %q", id, name)
 	}
-	mcp := make(map[string]*MCPProxy, len(def.MCP))
-	for server, spec := range def.MCP {
-		mcp[server] = &MCPProxy{Name: server, Server: spec}
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.ctx.Err() != nil {
@@ -433,6 +436,10 @@ func (m *Manager) open(name, id, cwd string, def config.Sandbox) (*instance, err
 	}
 	if err := m.writeCLIs(in.run); err != nil {
 		return nil, fmt.Errorf("open sandbox: %w", err)
+	}
+	mcp := make(map[string]*MCPProxy, len(def.MCP))
+	for server, spec := range def.MCP {
+		mcp[server] = &MCPProxy{Name: server, Server: spec, questions: in.questions}
 	}
 	gateway := &Gateway{SessionID: id, Token: m.opts.Token, Allow: def.Network.Allow, MCP: mcp, Target: in.access.Connect, Artifacts: def.Artifacts}
 	if api := m.api.Load(); api != nil {
@@ -473,6 +480,11 @@ func (m *Manager) listen(name, id, dir string) (*instance, error) {
 	}
 	ctx, stop := context.WithCancel(m.ctx)
 	in := &instance{sandbox: name, dir: dir, run: run, access: access, ctx: ctx, stop: stop}
+	if m.opts.Elicit != nil {
+		in.questions = &questions{keepAlive: mcpKeepAlive, ask: func(ctx context.Context, reqID string, request elicitation.Request) (elicitation.Answer, error) {
+			return m.opts.Elicit(ctx, id, reqID, request)
+		}}
+	}
 	in.server = &http.Server{ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { in.gateway.Load().ServeHTTP(w, r) })}
 	go func() {

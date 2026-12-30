@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/notifications"
 )
 
@@ -219,6 +220,54 @@ func TestSessionSocketServesItsGateway(t *testing.T) {
 	m.Close("s1")
 	if _, err := net.Dial("unix", socket); err == nil {
 		t.Error("the gateway outlived its session")
+	}
+}
+
+// A question goes to the session's own user, and closing the session cancels
+// it at the server.
+func TestMCPQuestionReachesTheSession(t *testing.T) {
+	m, l := testManager(t)
+	replies := make(chan string, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(raw), "tools/call") {
+			w.WriteHeader(http.StatusAccepted)
+			replies <- string(raw)
+			return
+		}
+		stream(w)
+		event(w, `{"jsonrpc":"2.0","id":9,"method":"elicitation/create","params":`+askForm+`}`)
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+	extra := "    mcp: {desk: {url: \"" + upstream.URL + "\", tools: [read]}}\n"
+	if err := os.WriteFile(filepath.Join(m.opts.Home, "config.yml"), []byte(testConfig+extra), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asked := make(chan string, 1)
+	m.opts.Elicit = func(ctx context.Context, sessionID, _ string, request elicitation.Request) (elicitation.Answer, error) {
+		asked <- sessionID + " " + request.Server
+		<-ctx.Done()
+		return elicitation.Answer{}, ctx.Err()
+	}
+	if _, err := m.Command(l); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(m.sessions["s1"].run, socketName)
+	client := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}}
+	resp, err := client.Post("http://x"+MCPPath+"desk", "application/json", strings.NewReader(callOne))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := next(t, asked, "the question"); got != "s1 desk" {
+		t.Errorf("asked %s", got)
+	}
+	m.Close("s1")
+	if got := next(t, replies, "the cancellation"); !strings.Contains(got, `"action":"cancel"`) {
+		t.Errorf("upstream got %s", got)
 	}
 }
 
