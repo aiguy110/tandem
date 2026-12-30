@@ -50,6 +50,13 @@ function sessionLink(id, label) {
   link.href = href.href;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
+  link.onclick = async (event) => {
+    if (!window.tandemDashboardCanOpenSession || event.button !== 0 ||
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    try { await request("open_session", { sessionId: id }); }
+    catch (e) { fail(e); }
+  };
   return link;
 }
 function completionDetails(i) {
@@ -133,7 +140,9 @@ async function refresh() {
           card.append(completionDetails(i));
         } else {
           const detail = [i.needs.length && `Needs ${i.needs.join(", ")}`, i.touches.length && `Touches ${i.touches.join(", ")}`].filter(Boolean).join(" · ");
-          const link = state === "doing" ? sessionLink(i.doc.data.session?.split("/")[1] || i.sessionId, "Working session") : null;
+          const link = state === "doing" || state === "blocked"
+            ? sessionLink(i.doc.data.session?.split("/")[1] || i.sessionId, "Working session")
+            : null;
           if (detail || link) {
             const sub = el("div", "sub", detail);
             if (link) sub.append(detail ? " · " : "", link);

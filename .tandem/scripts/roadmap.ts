@@ -422,7 +422,9 @@ async function main() {
   for (const row of plan.view) {
     const currentSession = live.get(row.id)?.session?.split("/")[1] || threadSessions.get(row.id);
     if (!row.done) {
-      if (row.state === "doing" && currentSession) row.sessionId = currentSession;
+      // The dashboard overlays live state: a blocked item can be projected as
+      // waiting here when a retry is due but dispatch is still held by quota.
+      if (currentSession) row.sessionId = currentSession;
       continue;
     }
     const saved = previous.get(row.id);
@@ -433,7 +435,7 @@ async function main() {
     }
     // Don't guess if multiple sessions match the named wake. Otherwise keep the
     // last observed in-progress session if it closed before this refresh.
-    const sessionId = currentSession ?? (saved?.state === "doing" ? saved.sessionId : undefined);
+    const sessionId = currentSession ?? (!saved?.done ? saved?.sessionId : undefined);
     if (!row.sessionId && sessionId) row.sessionId = sessionId;
     if (!row.completedAt && !row.releasedAt && /^v\d+\.\d+\.\d+$/.test(row.done)) unrecordedReleases.add(row.done);
   }

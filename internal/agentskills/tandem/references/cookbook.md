@@ -556,8 +556,13 @@ it. `stalled` means that kept happening: tell the user and stop.
    `roadmap` for live item state. The dispatcher refreshes quota each run, even
    if nothing can start. The bars show percent used; the markers show where
    dispatch pauses: at 50% on the 5-hour bar, or above the moving threshold on
-   the weekly bar. **Cleared, resume** sets an item to `ready`; the next
-   eligible run still applies the quota checks.
+   the weekly bar. In-progress and blocked cards link to their working session:
+   an explicit `session: "<host>/<agent>"` claim takes precedence over the
+   dispatcher’s named wake. Without a claim, the dispatcher publishes a link
+   only when it finds a unique session for the item’s thread, even if quota
+   prevents a retry. In the app, opening the link keeps a way back to the
+   dashboard. **Cleared, resume** sets an item to `ready`; the next eligible
+   run still applies the quota checks.
 5. Every item done: `scripts_unregister {path: ".tandem/scripts/roadmap.ts"}`,
    then tell the user.
 
