@@ -319,7 +319,7 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
           <div className="handled-note" onClick={(event) => event.stopPropagation()}>
             <div><b>{handled.by.name}</b>: {handled.reason}</div>
             <div className="acts">
-              <button className="btn-deny" disabled={pendingAction === 'unhandle'} title="Put this card back in the notifications"
+              <button className="btn-focus" disabled={pendingAction === 'unhandle'} title="Put this card back in the notifications"
                 onClick={() => runAction('unhandle', async () => {
                   const result = await useStore.getState().updateAttention(id, { action: 'unhandle' });
                   if (result.error) throw new Error(result.error);
