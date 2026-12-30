@@ -558,13 +558,21 @@ other hosts.
 
 ## Asking the human for attention (`request_attention`)
 
-An agent blocked on something only the user can do or decide (an expired AWS SSO
-token, a decision that is theirs, a physical action) calls `request_attention(title,
-message?, key?)` on the `tandem-control` MCP server, which every ACP agent gets whether
-or not browser tools are enabled. It posts `{sessionId, key, title, message}` to the daemon's
-`POST /internal/attention` (bearer-token authed) and returns at once; the agent should
-carry on with independent work or end its turn rather than wait. It is not for routine
-progress, end-of-turn summaries, or questions the agent can answer itself.
+An agent calls `request_attention(title, message?, key?)` on the `tandem-control` MCP
+server in two cases:
+
+- Its work continues, but the user should know or do something now, such as renew an
+  expired AWS SSO token.
+- It ends its turn blocked, not finished, on something only the user can do or decide.
+
+It is not for routine progress, finished work, or repeating the final reply. To ask a
+question and wait for the answer, an agent uses its harness's own question tool: Tandem
+shows those questions as cards too.
+
+Every ACP agent gets the tool, whether or not browser tools are enabled. It posts
+`{sessionId, key, title, message}` to the daemon's `POST /internal/attention`
+(bearer-token authed) and returns at once. The agent should carry on with independent
+work or end its turn rather than wait.
 
 The daemon raises a notification card with severity `attention`, *Open session*
 (`ui:focus-session:<sessionId>`) and *Dismiss*. Titles are cut to 80 characters. The
@@ -589,6 +597,35 @@ not clear them, except that a reply to a card on Telegram clears that card
 ([channels](channels.md#answering-a-card)). Open cards are saved in the daemon's database, so they come back after a
 daemon restart for sessions that were restored; cards of sessions that did not come back
 are deleted.
+
+### Withdrawing a request
+
+`request_attention(withdraw: true, key?)` closes the session's own card with that key, or
+its card without a key. The item resolves as `withdrawn`. If no such card is open, the call
+fails and names the ones that are.
+
+When a turn starts while requests are open, the agent gets a note with their titles and
+keys, so it can withdraw what is no longer needed. The note is not in the transcript.
+With a slash command, which has to come first in the prompt, the note waits for the next
+prompt.
+
+### One card at the end of a turn
+
+A turn that raised a request also ends with a final reply, and both would ask for the user.
+Tandem shows only one card:
+
+- The request is shown, and the finished turn's card is hidden while the request is open
+  (`details.coveredByRequest`).
+- With [turn triage](turn-triage.md#turns-that-raised-a-request) on, a decision model checks
+  whether the final reply already says what the request does. If it surely does, and the turn
+  needs the user, the request resolves as `redundant` and the turn's card is shown instead.
+- Dismissing or withdrawing the request brings the turn's card back, unless the user has read
+  the turn. Answering the request clears both.
+- A failed turn's card is always shown, and so is a request with questions.
+
+Once a later turn ends with the request still open, the request is `stale`: the panel in the
+session shrinks it to one line, *Still waiting: …*, which opens on click. The rail does not
+change.
 
 ### Questions
 

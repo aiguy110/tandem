@@ -32,6 +32,8 @@ type listItem struct {
 	Triage *TurnTriage `json:"triage,omitempty"`
 	// Handled is set while a mark keeps a finished turn out of the rail.
 	Handled *TurnHandled `json:"handled,omitempty"`
+	// CoveredByRequest is set while an open request hides a finished turn.
+	CoveredByRequest string `json:"coveredByRequest,omitempty"`
 }
 
 func attentionSummary(item Item) listItem {
@@ -49,7 +51,7 @@ func attentionSummary(item Item) listItem {
 		Title: title, Message: message, Severity: item.Severity, Blocking: item.Blocking,
 		HostID: item.HostID, HostName: item.HostName, RaisedAt: item.RaisedAt,
 		ResolvedAt: item.ResolvedAt, ExpiresAt: item.ExpiresAt, Resolution: item.Resolution,
-		Triage: turnTriage(item), Handled: turnHandled(item),
+		Triage: turnTriage(item), Handled: turnHandled(item), CoveredByRequest: turnCoveredBy(item),
 	}
 }
 

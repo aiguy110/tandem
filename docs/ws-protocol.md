@@ -632,6 +632,13 @@ handled carries `details.handled {by {kind, id, name}, reason, at, coveredBy? {d
 the item's host. Without `undoneAt`, its card belongs in the Handled list and does not count
 ([handled turn-ends](session-overview.md#handled-turn-ends)).
 
+While `details.coveredByRequest` is set on a `turn_complete` item, do not show or count its
+card: the open `request_attention` item it names already tells the user about that turn. A
+`request_attention` item gets `details.turnSeq`, the event at which the turn that raised it
+ended, and `details.stale: true` once a later turn has ended. It can also resolve as
+`withdrawn` (by the agent) or `redundant` (the turn's card is shown instead). See
+[one card at the end of a turn](agent-messaging.md#one-card-at-the-end-of-a-turn).
+
 `attention_update {notificationId, action, …}` (operate level) is the card menu's command and
 takes the feed `id`. It replies with an ack.
 

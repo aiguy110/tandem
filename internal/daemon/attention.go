@@ -49,8 +49,11 @@ func attentionAnswerWait(get func(string) *session.Session) func(string) time.Du
 
 type attentionProducers struct {
 	*attention.Feed
-	db    *store.Store
-	judge turnJudge // nil when turn triage is off
+	db *store.Store
+	// requests holds the sessions' own requests. Its lock may be taken while
+	// holding turnMu, never the other way round.
+	requests *attention.Service
+	judge    turnJudge // nil when turn triage is off
 	// turnJudged publishes the verdict on a finished turn; nil in tests.
 	turnJudged func(sessionID, promptID string, needsUser bool)
 	// pushTurn shows a turn that needs the user on their phone; nil in tests.
@@ -207,6 +210,9 @@ func (a *attentionProducers) watchSession(s *session.Session, readSeq func(strin
 			}
 			prev := last
 			last = p.Status
+			if (last == session.Idle || last == session.Error) && (prev == session.Working || prev == session.Blocked) {
+				a.requests.TurnEnded(s.ID, le.Seq)
+			}
 			if p.Quiet || s.Spec.Subagent != nil || le.Seq <= readSeq(s.ID) {
 				return
 			}
@@ -235,13 +241,49 @@ func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, se
 		return
 	}
 	id := attention.TurnKind + ":" + sessionID
-	mark := a.carriedMark(sessionID, seq, severity)
+	detail := a.carried(sessionID, seq, severity)
+	detail.Seq = seq
+	// A failure is always shown: the request does not tell the user about it.
+	if severity == "success" {
+		if raised := a.requests.RaisedIn(sessionID, seq); len(raised) > 0 {
+			detail.CoveredByRequest = raised[0].ID
+			slog.Info("finished turn covered by request", "session_id", sessionID, "seq", seq, "request", raised[0].ID, "requests", len(raised))
+		}
+	}
 	a.resolve(id, "superseded")
-	details, _ := json.Marshal(attention.TurnDetails{Seq: seq, Handled: mark})
+	details, _ := json.Marshal(detail)
 	a.raise(attention.Item{ID: id, Kind: attention.TurnKind, Subject: sessionID, SourceRef: sessionID, Title: title, Severity: severity, Details: details})
 	if a.judge != nil && severity == "success" {
 		go a.triageTurn(sessionID, seq, readSeq)
 	}
+}
+
+// requestCleared shows the card of the turn that a request covered, unless
+// another request from the same turn still covers it. A request the user
+// answered takes the turn's card with it.
+func (a *attentionProducers) requestCleared(request attention.Item) {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	item, ok := a.Get(attention.TurnKind + ":" + request.Subject)
+	var detail attention.TurnDetails
+	if !ok || item.ResolvedAt != 0 || json.Unmarshal(item.Details, &detail) != nil || detail.CoveredByRequest != request.ID {
+		return
+	}
+	if request.Resolution == "answered" {
+		a.resolve(item.ID, "answered")
+		return
+	}
+	detail.CoveredByRequest = ""
+	var raised attention.RequestDetails
+	if json.Unmarshal(request.Details, &raised) == nil && raised.TurnSeq != 0 {
+		if others := a.requests.RaisedIn(request.Subject, raised.TurnSeq); len(others) > 0 {
+			detail.CoveredByRequest = others[0].ID
+		}
+	}
+	item.Details, _ = json.Marshal(detail)
+	a.raise(item)
+	slog.Info("covered turn updated", "session_id", request.Subject, "seq", detail.Seq, "cleared", request.ID,
+		"resolution", request.Resolution, "covered_by", detail.CoveredByRequest)
 }
 
 func (a *attentionProducers) readTurn(sessionID string, seq int64) {
@@ -381,6 +423,19 @@ func (a *attentionProducers) restore(center *notifications.Center) error {
 			}
 			if rec == nil || rec.ClosedAt != nil {
 				a.resolve(item.ID, "expired")
+				continue
+			}
+			// The daemon may have stopped between clearing the request and
+			// updating the turn it covered.
+			var detail attention.TurnDetails
+			if json.Unmarshal(item.Details, &detail) != nil || detail.CoveredByRequest == "" {
+				continue
+			}
+			if request, ok := a.Get(detail.CoveredByRequest); !ok || request.ResolvedAt != 0 {
+				slog.Info("covered turn updated", "session_id", item.Subject, "seq", detail.Seq, "cleared", detail.CoveredByRequest)
+				detail.CoveredByRequest = ""
+				item.Details, _ = json.Marshal(detail)
+				a.raise(item)
 			}
 		case "orchestration":
 			var detail struct{ Actions []notifications.Action }

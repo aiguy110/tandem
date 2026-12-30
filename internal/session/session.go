@@ -75,7 +75,7 @@ type Session struct {
 	// quiet follows the running turn's final reply; promptNotes supplies
 	// agent-only notes for each prompt (see quiet.go). Guarded by mu.
 	quiet       quietTurn
-	promptNotes PromptNoteSource
+	promptNotes []PromptNoteSource
 
 	// waker relaunches the agent after it has been left dormant (see
 	// dormant.go); nil for sessions that cannot hibernate. wakeMu serializes

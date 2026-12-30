@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"time"
@@ -34,7 +35,7 @@ const (
 // QuestionsVersion identifies the questions below in stored verdicts. Change
 // it whenever their wording changes: scores are only comparable within one
 // version, model and backend.
-const QuestionsVersion = "2026-12-26"
+const QuestionsVersion = "2026-12-30"
 
 const (
 	// awaitedWeight lifts an answer the user is waiting to read above routine
@@ -45,6 +46,9 @@ const (
 	// needsUserFrom is the needs probability from which a turn may interrupt
 	// the user or wake an agent. It favors missing a turn over a false alarm.
 	needsUserFrom = 0.7
+	// redundantFrom is the probability from which a request counts as saying
+	// nothing the final reply does not. It favors keeping the request.
+	redundantFrom = 0.8
 
 	attempts         = 3
 	defaultTimeout   = 20 * time.Second
@@ -61,6 +65,9 @@ type limit struct{ runes, tokens int }
 var (
 	userHead, userTail   = limit{1000, 750}, limit{1000, 750}
 	replyHead, replyTail = limit{3000, 2000}, limit{9000, 5500}
+	// A request takes its room from the head of the reply.
+	requestHead, requestTail = limit{750, 500}, limit{750, 500}
+	replyHeadWithRequest     = limit{1500, 1000}
 )
 
 type question struct {
@@ -90,6 +97,14 @@ var questions = map[string]question{
 		}},
 }
 
+// redundantQuestion is asked only about a turn with a request.
+var redundantQuestion = question{Type: "noul",
+	Instructions: "During its turn the agent sent the user attention_request, and then ended the turn with final_reply. Does final_reply already say everything the user needs from attention_request?",
+	Criteria: map[string]string{
+		"true":  "final_reply asks for or reports the same thing as attention_request, so a user who reads only final_reply misses nothing.",
+		"false": "attention_request asks for something, or tells the user something they should know, that final_reply leaves out or only hints at.",
+	}}
+
 // ValidBin reports whether bin names one of the bins.
 func ValidBin(bin string) bool { return binCriteria[bin] != "" }
 
@@ -104,6 +119,9 @@ type Turn struct {
 	// MessagedPerson reports that the agent sent someone a message during
 	// the turn, which reached them without its final reply.
 	MessagedPerson bool
+	// Request is the attention request the agent raised during the turn, if
+	// the verdict should say whether the final reply repeats it.
+	Request string
 }
 
 // Verdict is the model's judgement of one turn.
@@ -112,6 +130,7 @@ type Verdict struct {
 	Probabilities map[string]float64
 	Needs         float64 // probability that the user has to respond or act
 	Awaited       float64 // probability that the user is waiting to read it
+	Redundant     float64 // probability that Turn.Request only repeats the reply; 0 if not asked
 	Model         string
 	Backend       string // the provider that served the model, or where it was reached
 }
@@ -121,6 +140,10 @@ func (v Verdict) Score() float64 { return v.Needs + (1-v.Needs)*awaitedWeight*v.
 
 // NeedsUser reports whether the turn surely enough needs the user to act.
 func (v Verdict) NeedsUser() bool { return v.Needs >= needsUserFrom }
+
+// RestatesRequest reports whether the final reply surely enough says all that
+// the turn's request does.
+func (v Verdict) RestatesRequest() bool { return v.Redundant >= redundantFrom }
 
 // Folded reports whether the turn's card starts folded.
 func (v Verdict) Folded() bool { return v.Score() < foldBelow }
@@ -163,14 +186,15 @@ func New(cfg config.TurnTriageConfig, router Router) (*Client, error) {
 // rate limits, server errors and network failures; the inference router does
 // its own failover.
 func (c *Client) Judge(ctx context.Context, turn Turn) (Verdict, error) {
-	body, err := json.Marshal(map[string]any{
-		"model": c.config.Model,
-		"state": map[string]string{
-			"user_message": clip(turn.UserMessage, userHead, userTail),
-			"final_reply":  clip(turn.FinalReply, replyHead, replyTail),
-		},
-		"questions": questions,
-	})
+	state := map[string]string{"user_message": clip(turn.UserMessage, userHead, userTail)}
+	asked, head := questions, replyHead
+	if turn.Request != "" {
+		state["attention_request"] = clip(turn.Request, requestHead, requestTail)
+		asked, head = maps.Clone(questions), replyHeadWithRequest
+		asked["redundant"] = redundantQuestion
+	}
+	state["final_reply"] = clip(turn.FinalReply, head, replyTail)
+	body, err := json.Marshal(map[string]any{"model": c.config.Model, "state": state, "questions": asked})
 	if err != nil {
 		return Verdict{}, err
 	}
@@ -247,7 +271,7 @@ func (c *Client) ask(ctx context.Context, body []byte) (verdict Verdict, retry b
 				Choice        string             `json:"choice"`
 				Probabilities map[string]float64 `json:"probabilities"`
 			} `json:"bin"`
-			Needs, Awaited struct {
+			Needs, Awaited, Redundant struct {
 				Noul *float64 `json:"noul"`
 			}
 		} `json:"answers"`
@@ -259,8 +283,12 @@ func (c *Client) ask(ctx context.Context, body []byte) (verdict Verdict, retry b
 	if !ValidBin(a.Bin.Choice) || a.Needs.Noul == nil || a.Awaited.Noul == nil {
 		return Verdict{}, false, errors.New("turn verdict response is missing an answer")
 	}
+	redundant := 0.0
+	if a.Redundant.Noul != nil {
+		redundant = *a.Redundant.Noul
+	}
 	// Local servers such as llama.cpp name neither the model nor a provider.
-	return Verdict{Bin: a.Bin.Choice, Probabilities: a.Bin.Probabilities, Needs: *a.Needs.Noul, Awaited: *a.Awaited.Noul,
+	return Verdict{Bin: a.Bin.Choice, Probabilities: a.Bin.Probabilities, Needs: *a.Needs.Noul, Awaited: *a.Awaited.Noul, Redundant: redundant,
 		Model: cmp.Or(out.Model, c.config.Model), Backend: cmp.Or(out.Provider, served)}, false, nil
 }
 

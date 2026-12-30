@@ -483,6 +483,13 @@ func (s *Store) UpdateTelegramCard(c TelegramCard) error {
 	return err
 }
 
+// RepointTelegramCard makes a card stand for another raise of an attention
+// item, so replies to its messages answer that one.
+func (s *Store) RepointTelegramCard(id int64, cardID string, raisedAt int64, revision string) error {
+	_, err := s.db.Exec(`UPDATE telegram_cards SET cardId = ?, raisedAt = ?, revision = ? WHERE id = ?`, cardID, raisedAt, revision, id)
+	return err
+}
+
 // TelegramCard returns a card by its row ID, or nil.
 func (s *Store) TelegramCard(id int64) (*TelegramCard, error) {
 	cards, err := scanTelegramCards(s.db.Query(`SELECT `+telegramCardColumns+` FROM telegram_cards WHERE id = ?`, id))

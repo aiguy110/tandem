@@ -1745,6 +1745,33 @@ describe('TranscriptPane annotations', () => {
     expect(view.queryByText('OK to add Kit actions?')).toBeNull();
   });
 
+  it('shrinks a stale attention request to one line that opens on click', () => {
+    const actOnSystemNotification = vi.fn().mockResolvedValue({});
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': agent() },
+      order: ['session-1'],
+      focusedId: 'session-1',
+      actOnSystemNotification,
+      attentionItems: [
+        { id: 'attention:session-1', kind: 'request_attention', subject: 'session-1', title: 'Log in', severity: 'attention', blocking: true, raisedAt: 1, details: { body: 'Run aws sso login.', turnSeq: 4, stale: true } },
+      ],
+    }, true);
+
+    const view = render(<TranscriptPane />);
+    const line = view.getByRole('button', { name: 'Still waiting: Log in' });
+    expect(view.queryByRole('button', { name: /^Attention requested/ })).toBeNull();
+    expect(view.container.querySelector('.attention-panel-note')).toBeNull();
+    expect(view.getByText('Run aws sso login.').closest('[hidden]')).toBeTruthy();
+    fireEvent.click(line);
+    expect(view.getByText('Run aws sso login.').closest('[hidden]')).toBeNull();
+    expect(line.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(line);
+    expect(view.getByText('Run aws sso login.').closest('[hidden]')).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Dismiss: Log in' }));
+    expect(actOnSystemNotification.mock.calls).toEqual([['attention:session-1', 'dismiss']]);
+  });
+
   it('dismisses one attention request, with or without questions, and reports a failure', async () => {
     const actOnSystemNotification = vi.fn().mockResolvedValue({ error: 'host offline' });
     useStore.setState({

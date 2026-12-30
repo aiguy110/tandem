@@ -65,6 +65,9 @@ type Options struct {
 	// Deliver sends text to the session as a user message: the answers to
 	// questions submitted after their call stopped waiting.
 	Deliver func(ctx context.Context, sessionID, text string) error
+	// OnCleared hears about a request the user or the agent cleared while its
+	// session lives on. It runs without the service's lock held.
+	OnCleared func(request Item)
 }
 
 type Service struct {
@@ -78,6 +81,9 @@ type Service struct {
 	sessions map[string]map[string]struct{}
 	// forms holds the questions of open cards that ask any.
 	forms map[string]*cardForm
+	// replying counts the replies to a card that are on their way to its
+	// session, so that turn's reminder does not list it.
+	replying map[string]int
 }
 
 // New imports pre-feed cards and indexes saved requests. Restore reconciles
@@ -101,7 +107,10 @@ func New(opts Options) (*Service, error) {
 			return nil, fmt.Errorf("delete imported legacy attention card %q: %w", id, err)
 		}
 	}
-	s := &Service{opts: opts, cards: make(map[string]string), sessions: make(map[string]map[string]struct{}), forms: make(map[string]*cardForm)}
+	s := &Service{
+		opts: opts, cards: make(map[string]string), sessions: make(map[string]map[string]struct{}),
+		forms: make(map[string]*cardForm), replying: make(map[string]int),
+	}
 	for _, item := range opts.Feed.List("open", 0, nil) {
 		if item.Kind == requestKind {
 			s.track(item.ID, item.Subject)
@@ -125,6 +134,8 @@ type Request struct {
 	// Questions, when present, make the card a form and the request block
 	// until the user submits it or the answer wait passes.
 	Questions []Question `json:"questions,omitempty"`
+	// Withdraw closes the card with Key instead of raising one.
+	Withdraw bool `json:"withdraw,omitempty"`
 }
 
 // IsNotification reports whether id names an attention card.
@@ -155,13 +166,20 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = respond.Encode(map[string]string{"error": "invalid attention request: " + err.Error()})
 		return
 	}
-	id, waiter, err := s.raise(req, true)
+	var id string
+	var waiter chan Outcome
+	var err error
+	if req.Withdraw {
+		id, err = s.Withdraw(req.SessionID, req.Key)
+	} else {
+		id, waiter, err = s.raise(req, true)
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
 		switch {
 		case errors.Is(err, errInvalid):
 			status = http.StatusBadRequest
-		case errors.Is(err, errUnknownSession):
+		case errors.Is(err, errUnknownSession), errors.Is(err, errNoRequest):
 			status = http.StatusNotFound
 		case errors.Is(err, errTooManyCards):
 			status = http.StatusConflict
@@ -187,7 +205,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 var (
 	errInvalid        = errors.New("invalid attention request")
 	errUnknownSession = errors.New("no such session")
-	errTooManyCards   = fmt.Errorf("this session already has %d attention cards up; raise one of their keys again to replace that card, or wait for the user to clear them", MaxCardsPerSession)
+	errTooManyCards   = fmt.Errorf("this session already has %d attention cards up; raise one of their keys again to replace that card, or withdraw one that is no longer needed", MaxCardsPerSession)
 )
 
 // Raise shows (or replaces) the session's card with req.Key and returns its
@@ -296,25 +314,41 @@ func (s *Service) HandleAction(_ context.Context, id, action string) (string, er
 		return "", errors.New("unknown attention notification action " + action)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	sessionID, ok := s.cards[id]
 	if !ok {
+		s.mu.Unlock()
 		return "", nil
 	}
 	if err := s.resolveLocked(id, sessionID, "dismissed"); err != nil {
+		s.mu.Unlock()
 		return "", err
 	}
+	cleared, _ := s.opts.Feed.Get(id)
+	s.mu.Unlock()
 	slog.Info("attention dismissed", "session_id", sessionID, "id", id)
+	s.cleared(cleared)
 	return "", nil
+}
+
+// cleared reports requests that were resolved. Call it without mu held.
+func (s *Service) cleared(requests ...Item) {
+	if s.opts.OnCleared == nil {
+		return
+	}
+	for _, request := range requests {
+		s.opts.OnCleared(request)
+	}
 }
 
 // UserPrompted clears the session's cards: the user is back in the session.
 // Cards with questions stay until the user submits or dismisses them.
 func (s *Service) UserPrompted(sessionID string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if n := s.clearLocked(sessionID, "answered", true); n > 0 {
-		slog.Info("attention cleared", "session_id", sessionID, "count", n, "reason", "user_prompt")
+	cleared := s.clearLocked(sessionID, "answered", true)
+	s.mu.Unlock()
+	if len(cleared) > 0 {
+		slog.Info("attention cleared", "session_id", sessionID, "count", len(cleared), "reason", "user_prompt")
+		s.cleared(cleared...)
 	}
 }
 
@@ -322,15 +356,15 @@ func (s *Service) UserPrompted(sessionID string) {
 func (s *Service) SessionClosed(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if n := s.clearLocked(sessionID, "expired", false); n > 0 {
-		slog.Info("attention cleared", "session_id", sessionID, "count", n, "reason", "session_closed")
+	if cleared := s.clearLocked(sessionID, "expired", false); len(cleared) > 0 {
+		slog.Info("attention cleared", "session_id", sessionID, "count", len(cleared), "reason", "session_closed")
 	}
 }
 
 // clearLocked resolves a session's open cards, except those with questions
-// when keepForms, and counts successful writes.
-func (s *Service) clearLocked(sessionID, resolution string, keepForms bool) int {
-	n := 0
+// when keepForms, and returns the ones it resolved.
+func (s *Service) clearLocked(sessionID, resolution string, keepForms bool) []Item {
+	var cleared []Item
 	for id := range s.sessions[sessionID] {
 		if keepForms && s.forms[id] != nil {
 			continue
@@ -339,9 +373,11 @@ func (s *Service) clearLocked(sessionID, resolution string, keepForms bool) int 
 			slog.Warn("attention card resolution failed", "session_id", sessionID, "id", id, "error", err)
 			continue
 		}
-		n++
+		if item, ok := s.opts.Feed.Get(id); ok {
+			cleared = append(cleared, item)
+		}
 	}
-	return n
+	return cleared
 }
 
 func (s *Service) resolveLocked(id, sessionID, resolution string) error {
@@ -378,11 +414,7 @@ func (s *Service) track(id, sessionID string) {
 }
 
 func requestItem(id, sessionID, title, message, body string, questions []Question, raisedAt int64, actions []notifications.Action) Item {
-	details, _ := json.Marshal(struct {
-		Actions   []notifications.Action `json:"actions"`
-		Body      string                 `json:"body,omitempty"`
-		Questions []Question             `json:"questions,omitempty"`
-	}{Actions: actions, Body: body, Questions: questions})
+	details, _ := json.Marshal(RequestDetails{Actions: actions, Body: body, Questions: questions})
 	return Item{
 		ID: id, Kind: requestKind, Subject: sessionID, SourceRef: id,
 		Title: title, Message: message, Severity: "attention", Blocking: true,

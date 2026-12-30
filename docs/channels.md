@@ -288,7 +288,8 @@ If topics prove insufficient in use, the alternatives, in order of preference:
   its card leaves Tandem's notifications. The card stays if the message asks for a reply
   (until the owner writes to the paddler) or Telegram refused it.
 - `request_attention` cards: title and body. A card's questions become inline buttons
-  where they are a choice, and otherwise are answered by writing in the topic.
+  where they are a choice, and otherwise are answered by writing in the topic. If turn triage
+  clears a request because the final reply repeats it, the card stays open for a reply.
 - The final reply of a turn that [needs the user](turn-triage.md#turns-that-need-the-user), if
   turn triage is on and the agent didn't already message someone or raise a request. It goes
   to the owner's private chat, in the session's own topic, and closes without a note when it

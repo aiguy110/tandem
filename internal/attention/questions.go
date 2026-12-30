@@ -302,16 +302,20 @@ func (s *Service) SubmitCurrent(ctx context.Context, shown Item, in []Answer) er
 // questions stays open until they are submitted.
 func (s *Service) Replied(shown Item) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	current, ok := s.opts.Feed.Get(shown.ID)
 	sessionID, open := s.cards[shown.ID]
-	if !ok || !open || s.forms[shown.ID] != nil || current.RaisedAt != shown.RaisedAt || !sameSourceData(current, shown) {
+	if !ok || !open || s.forms[shown.ID] != nil || !sameRequest(current, shown) {
+		s.mu.Unlock()
 		return nil
 	}
 	if err := s.resolveLocked(shown.ID, sessionID, "answered"); err != nil {
+		s.mu.Unlock()
 		return err
 	}
+	cleared, _ := s.opts.Feed.Get(shown.ID)
+	s.mu.Unlock()
 	slog.Info("attention cleared", "session_id", sessionID, "id", shown.ID, "reason", "channel_reply")
+	s.cleared(cleared)
 	return nil
 }
 
@@ -319,7 +323,7 @@ func (s *Service) submit(ctx context.Context, id string, shown *Item, in []Answe
 	s.mu.Lock()
 	if shown != nil {
 		current, ok := s.opts.Feed.Get(id)
-		if !ok || current.ResolvedAt != 0 || current.RaisedAt != shown.RaisedAt || !sameSourceData(current, *shown) {
+		if !ok || current.ResolvedAt != 0 || !sameRequest(current, *shown) {
 			s.mu.Unlock()
 			return errNoForm
 		}

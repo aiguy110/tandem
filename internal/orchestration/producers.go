@@ -23,7 +23,7 @@ func (s *Service) Watch(sess *session.Session) {
 	if sess.Spec.Subagent != nil {
 		return
 	}
-	sess.SetPromptNoteSource(s.promptNotes)
+	sess.AddPromptNoteSource(s.promptNotes)
 	var mu sync.Mutex
 	last := sess.Status()
 	// limitID is the rate-limit incident already seen. Seeding it with the

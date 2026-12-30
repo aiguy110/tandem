@@ -1,11 +1,26 @@
 # Asking the user for attention
 
-`request_attention {title, message?, key?, questions?}` (server `tandem-control`)
-raises a notification card with an **Open session** button. Without `questions`
-it returns at once and does not wait for the user.
+`request_attention {title, message?, key?}` (server `tandem-control`) raises a
+notification card with an **Open session** button. It returns at once and does not
+wait for the user.
 
-- Use it when you are blocked on the human and they may not be watching: an
-  expired SSO token, a login only they can do, a decision you cannot make.
+Use it when:
+
+- your work continues, but the user should know or do something now: an expired SSO
+  token, a login only they can do;
+- you end your turn blocked, not finished, on something only they can do or decide.
+  Without a request, the end of a turn reads as "done".
+
+Do not use it:
+
+- to ask a question you need answered before you go on. Use your own question tool
+  (such as `AskUserQuestion` or `ask`) if you have one: Tandem shows its questions to
+  the user as a card and returns the answers;
+- for progress or finished work. Tandem already notifies on completed turns;
+- to repeat your final reply. The user gets one card for a turn, not both.
+
+Details:
+
 - `title`: at most 80 characters, what you need ("AWS SSO token expired").
   `message`: optional markdown, at most 4000 characters. Put the actual
   question in it, with what the user needs to answer it (who asked, the
@@ -20,10 +35,14 @@ it returns at once and does not wait for the user.
   this session a prompt, or the session closing, clears all of its cards. Cards
   survive a daemon restart.
 - After calling it, end your turn or keep working on what you can. Do not poll.
+- Withdraw a request as soon as it is no longer needed:
+  `request_attention {withdraw: true, key: "aws-sso"}`, without `key` for the card
+  that has none. When a turn starts with requests still open, a note at the top of
+  the prompt lists them.
 
-## Asking questions
+## Questions without a question tool
 
-Add `questions` to get structured answers through a form with a Submit button:
+If your harness has no question tool, add `questions` to show a form with a Submit button:
 up to 10 of `{id?, type?, prompt, options?, multiple?}`, where `type` is
 `choice` (2-20 `options`; `multiple: true` allows several picks) or `text`.
 
@@ -41,9 +60,8 @@ up to 10 of `{id?, type?, prompt, options?, multiple?}`, where `type` is
 - Dismissing the card, replacing it with the same key, or the session closing
   also ends the wait. The user's other prompts do not clear a question card.
 
-Not for routine progress or "done" messages: Tandem already notifies on
-completed turns. A paddler whose run found nothing to do should reply exactly
-`NO_REPLY` so the turn stays quiet.
+A paddler whose run found nothing to do should reply exactly `NO_REPLY` so the
+turn stays quiet.
 
 For a step in the shared browser, use `browser_request_takeover` instead (it
 blocks until the user hands control back). For credentials, use
@@ -80,7 +98,8 @@ If the host has turn triage on, a finished turn (`kind: "turn_complete"`) carrie
 reply. Rank turns by `score` (0 to 1), and treat `needsUser: true` as waiting on the
 user. `bin` is `blocked`, `needs_decision`, `next_steps`, `question_answered`,
 `task_done` or `waiting`. A turn without `triage` was not judged; don't read that
-as "nothing needed".
+as "nothing needed". `coveredByRequest` on a finished turn is the ID of an open request
+from the same turn: report the request, not both.
 
 To react without polling, match `attention_raised` or `attention_resolved`
 in a [trigger or standing intent](paddlers.md#event-kinds-for-match).

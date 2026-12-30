@@ -42,6 +42,9 @@ type Options struct {
 	// Replied resolves a card without questions whose reply was sent to its
 	// session, if the card shown is still current.
 	Replied func(shown attention.Item) error
+	// Replying hears that a reply to an open card is on its way to the card's
+	// session. The returned function says that Replied ran or the reply failed.
+	Replying func(shown attention.Item) (done func())
 	// Raise puts an item in the attention feed.
 	Raise func(attention.Item)
 	// SaveUpload saves a file for a session, returning its path.
@@ -439,6 +442,9 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 		threadID = card.ThreadID
 		answers = &messaging.RequestRef{Session: card.Session, Title: card.Title, Body: card.Body, Turn: isTurnCard(card), Closed: !at.card.open}
 		log = log.With("attention_id", card.CardID, "raised_by", card.Session)
+		if at.card.open && m.opts.Replying != nil {
+			defer m.opts.Replying(at.card.item)()
+		}
 	}
 	if threadID == "" && topic == 0 && at.topics {
 		// A message in the main chat starts a conversation in a new topic.

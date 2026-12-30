@@ -13,6 +13,9 @@ type TurnDetails struct {
 	Triage *TurnTriage `json:"triage,omitempty"`
 	// Handled is the latest mark on the turn, including one the user undid.
 	Handled *TurnHandled `json:"handled,omitempty"`
+	// CoveredByRequest is the open request_attention item that already tells
+	// the user about this turn. While it is set, clients hide the turn's card.
+	CoveredByRequest string `json:"coveredByRequest,omitempty"`
 }
 
 // TurnTriage is a decision model's verdict on the turn, with any correction
@@ -24,6 +27,15 @@ type TurnTriage struct {
 	// NeedsUser is nil on cards judged before it was recorded.
 	NeedsUser *bool `json:"needsUser,omitempty"`
 	Corrected bool  `json:"corrected,omitempty"`
+}
+
+// turnCoveredBy returns the request that hides a finished turn's card, or "".
+func turnCoveredBy(item Item) string {
+	var details TurnDetails
+	if item.Kind != TurnKind || len(item.Details) == 0 || json.Unmarshal(item.Details, &details) != nil {
+		return ""
+	}
+	return details.CoveredByRequest
 }
 
 // turnTriage returns the verdict on a finished turn's card, or nil.

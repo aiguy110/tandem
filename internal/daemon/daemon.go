@@ -41,6 +41,7 @@ import (
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/controlmcp"
 	"github.com/aiguy110/tandem/internal/dashboardhost"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/historyimport"
@@ -399,6 +400,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}}
 	sandboxes := sandbox.New(SandboxOptions(cfg, exe, token, sandbox.Options{
 		InferenceKey: inferenceKeys.SessionKey, Ask: sandboxCards.Ask, SignIn: sandboxCards.SignIn,
+		Elicit: func(ctx context.Context, id, reqID string, request elicitation.Request) (elicitation.Answer, error) {
+			s := agents.Get(id)
+			if s == nil {
+				return elicitation.Answer{}, errors.New("the session is not open")
+			}
+			return s.RequestElicitation(ctx, reqID, request)
+		},
 		Decided: func(id, message string) {
 			s := agents.Get(id)
 			if s == nil {
@@ -878,15 +886,20 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// Every session, restored ones included, feeds the bus.
 	agents.OnSessionStarted(orchService.Watch)
 	agents.OnSessionStarted(func(s *session.Session) { watchRequests(db, messagingService, s) })
-	agents.OnSessionStarted(func(s *session.Session) { attentionSources.watchSession(s, agents.ReadSeq) })
-	agents.OnSessionClosed(attentionSources.sessionClosed)
 	attentionService, err := attention.New(attention.Options{Token: token, Center: notificationCenter, Store: db, Feed: attentionFeed,
+		OnCleared:     attentionSources.requestCleared,
 		SessionExists: func(id string) bool { return agents.Get(id) != nil },
 		AnswerWait:    attentionAnswerWait(agents.Get),
 		Deliver:       func(_ context.Context, sessionID, text string) error { return promptSession(sessionID, text) }})
 	if err != nil {
 		return err
 	}
+	attentionSources.requests = attentionService
+	agents.OnSessionStarted(func(s *session.Session) {
+		s.AddPromptNoteSource(func(s *session.Session) string { return attentionService.OpenNote(s.ID) })
+		attentionSources.watchSession(s, agents.ReadSeq)
+	})
+	agents.OnSessionClosed(attentionSources.sessionClosed)
 	agents.OnSessionClosed(attentionService.SessionClosed)
 	dashboardURL := cfg.DashboardURL
 	if dashboardURL != "" && cfg.DashboardPort == 0 {
@@ -903,7 +916,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				return nil
 			}
 			return attentionService.Replied(shown)
-		}, Raise: attentionSources.raise, SaveUpload: agents.Save, Token: token,
+		}, Replying: attentionService.Replying, Raise: attentionSources.raise, SaveUpload: agents.Save, Token: token,
 	})
 	telegramRef.Store(telegramManager)
 	defer attentionFeed.Subscribe(telegramManager.AttentionChanged)()

@@ -188,12 +188,21 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				Title     string               `json:"title"`
 				Message   string               `json:"message"`
 				Questions []attention.Question `json:"questions"`
+				Withdraw  bool                 `json:"withdraw"`
 			}
-			if json.Unmarshal(p.Arguments, &args) != nil || strings.TrimSpace(args.Title) == "" {
-				s.rpcError(req.ID, -32602, "request_attention needs a title, and questions must be a list of {id, type, prompt, options, multiple}")
+			if json.Unmarshal(p.Arguments, &args) != nil || (strings.TrimSpace(args.Title) == "" && !args.Withdraw) {
+				s.rpcError(req.ID, -32602, "request_attention needs a title (or withdraw: true to close a card), and questions must be a list of {id, type, prompt, options, multiple}")
 				return
 			}
 			var result attention.Outcome
+			if args.Withdraw {
+				if err := s.daemonJSON(ctx, http.MethodPost, attention.Path, "", attention.Request{SessionID: s.cfg.SessionID, Key: args.Key, Withdraw: true}, &result); err != nil {
+					s.rpcError(req.ID, -32603, err.Error())
+					return
+				}
+				s.result(req.ID, toolText("The request was withdrawn. The user no longer sees its card."))
+				return
+			}
 			if err := s.daemonJSON(ctx, http.MethodPost, attention.Path, "", attention.Request{SessionID: s.cfg.SessionID, Key: args.Key, Title: args.Title, Message: args.Message, Questions: args.Questions}, &result); err != nil {
 				if len(args.Questions) > 0 && ctx.Err() == nil {
 					err = fmt.Errorf("%w (lost contact with Tandem while waiting for the answers; if the card is still up, the answers will arrive as a user message)", err)
@@ -205,7 +214,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				s.result(req.ID, toolText(result.Text))
 				return
 			}
-			s.result(req.ID, toolText("The user was notified with a card linking to this session, and your message is shown in full at the bottom of this session. Do not wait for a reply here: continue any work that does not depend on them, or end your turn. Their next prompt to this session clears all of its cards; calling request_attention again with the same key replaces this card."))
+			s.result(req.ID, toolText("The user was notified with a card linking to this session, and your message is shown in full at the bottom of this session. Do not wait for a reply here: continue any work that does not depend on them, or end your turn. Their next prompt to this session clears all of its cards; calling request_attention again with the same key replaces this card. If you no longer need them, close the card with withdraw: true and the same key."))
 		case AttentionListTool:
 			var args struct {
 				State    string `json:"state"`
@@ -479,22 +488,24 @@ func toolDeclaration() map[string]any {
 func attentionDeclaration() map[string]any {
 	return map[string]any{
 		"name": AttentionTool,
-		"description": "Raise a notification card asking the user to come to this session. " +
-			"Use it only when you are blocked on something only the human can do or decide: expired credentials or an SSO login (e.g. `aws sso login`), " +
-			"a decision or approval that is theirs to make, or a physical action. Do not use it for routine progress, end-of-turn summaries, " +
-			"or questions you can answer yourself. A call with the same key (or no key) replaces that card; different keys show separate cards, at most 5 per session. " +
-			"Cards survive a Tandem daemon restart. " +
-			"Without `questions` the call returns immediately, and the user's next prompt to this session clears the card. " +
-			"With `questions` the card shows a form (multiple choice or free text) with a Submit button, and the call blocks until the user submits it " +
-			"and returns their answers. If they have not answered within a few minutes it returns \"" + attention.UnansweredText + "\"; " +
-			"their later answers then arrive as a user message quoting the questions. A dismissed or replaced card also ends the wait.",
+		"description": "Raise a notification card asking the user to come to this session. Use it in two cases: " +
+			"your work continues, but the user should know or do something now (e.g. renew an expired SSO login while you work on the rest); " +
+			"or you are ending your turn blocked and not finished, on something only they can do or decide. " +
+			"Do not use it for progress, for a finished task, or to repeat your final reply, which the user sees anyway. " +
+			"To ask a question and wait for the answer, use your own question tool if you have one: Tandem shows its questions to the user as a card. " +
+			"Withdraw a card with `withdraw: true` and its `key` as soon as it is no longer needed. " +
+			"A call with the same key (or no key) replaces that card; different keys show separate cards, at most 5 per session. " +
+			"The call returns immediately, and the user's next prompt to this session clears the card. Cards survive a Tandem daemon restart. " +
+			"With `questions` the card is a form instead, and the call blocks until the user submits it. If they have not answered within a few minutes it returns \"" +
+			attention.UnansweredText + "\"; their later answers then arrive as a user message.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
-			"key":     map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$", "description": "Optional short slug naming this card, e.g. \"aws-sso\", so separate needs get separate cards. Omit it for a single card per session."},
-			"title":   map[string]any{"type": "string", "maxLength": 80, "description": "What you need, at most 80 characters, e.g. \"AWS SSO token expired\"."},
-			"message": map[string]any{"type": "string", "maxLength": 4000, "description": "Optional detail in markdown, at most 4000 characters: the question or the step you need, with enough context to answer it (e.g. who asked, the options). It is shown in full in a panel at the bottom of this session; the card itself shows only its first two sentences (200 characters)."},
+			"key":      map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$", "description": "Optional short slug naming this card, e.g. \"aws-sso\", so separate needs get separate cards. Omit it for a single card per session."},
+			"withdraw": map[string]any{"type": "boolean", "description": "Close your open card with this key (or your card without a key) instead of raising one. The other fields are ignored."},
+			"title":    map[string]any{"type": "string", "maxLength": 80, "description": "Required unless withdrawing. What you need, at most 80 characters, e.g. \"AWS SSO token expired\"."},
+			"message":  map[string]any{"type": "string", "maxLength": 4000, "description": "Optional detail in markdown, at most 4000 characters: the question or the step you need, with enough context to answer it (e.g. who asked, the options). It is shown in full in a panel at the bottom of this session; the card itself shows only its first two sentences (200 characters)."},
 			"questions": map[string]any{
 				"type": "array", "maxItems": attention.MaxQuestions,
-				"description": "Optional inputs for the user to fill in. Providing any makes the call block until they submit (see above).",
+				"description": "Optional inputs for the user to fill in, for when you have no question tool of your own. Providing any makes the call block until they submit (see above).",
 				"items": map[string]any{"type": "object", "properties": map[string]any{
 					"id":       map[string]any{"type": "string", "description": "Optional stable id for the answer; defaults to q1, q2, …"},
 					"type":     map[string]any{"type": "string", "enum": []string{attention.QuestionChoice, attention.QuestionText}, "description": "\"choice\" (pick from options) or \"text\" (free text). Defaults to choice when options are given, else text."},
@@ -503,14 +514,14 @@ func attentionDeclaration() map[string]any {
 					"multiple": map[string]any{"type": "boolean", "description": "Let the user pick several options (choice questions only)."},
 				}, "required": []string{"prompt"}},
 			},
-		}, "required": []string{"title"}},
+		}},
 	}
 }
 
 func attentionListDeclaration() map[string]any {
 	return map[string]any{
 		"name":        AttentionListTool,
-		"description": "Read local attention items for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything. A finished turn (kind turn_complete) that turn triage has judged carries triage {bin, score, needsUser}: rank by score, and treat needsUser true as waiting on the user. handled {by, reason, coveredBy} means a script or paddler already dealt with the turn, so leave it out of a briefing.",
+		"description": "Read local attention items for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything. A finished turn (kind turn_complete) that turn triage has judged carries triage {bin, score, needsUser}: rank by score, and treat needsUser true as waiting on the user. handled {by, reason, coveredBy} means a script or paddler already dealt with the turn, so leave it out of a briefing. coveredByRequest names an open request_attention item from the same turn: report that item, not both.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"state":    map[string]any{"type": "string", "enum": []string{"open", "resolved", "all"}, "default": "open"},
 			"since":    map[string]string{"type": "integer", "description": "Optional cutoff as a Unix timestamp in milliseconds."},

@@ -549,3 +549,32 @@ func TestQuotaStatusTool(t *testing.T) {
 		t.Errorf("unsupported agent = %s", got)
 	}
 }
+
+func TestRequestAttentionWithdraws(t *testing.T) {
+	var got attention.Request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		if got.Key != "sso" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"no such open attention request"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"notificationId":"attention:api-58:sso"}`)
+	}))
+	defer server.Close()
+	call := func(args string) string {
+		t.Helper()
+		in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_attention","arguments":` + args + `}}` + "\n")
+		var out strings.Builder
+		if err := Run(context.Background(), in, &out, Config{ControlURL: server.URL, Token: "secret", SessionID: "api-58"}); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if out := call(`{"withdraw":true,"key":"sso"}`); !strings.Contains(out, "withdrawn") || !got.Withdraw || got.SessionID != "api-58" {
+		t.Fatalf("daemon got %+v, tool returned %s", got, out)
+	}
+	if out := call(`{"withdraw":true,"key":"gone"}`); !strings.Contains(out, `"error"`) || !strings.Contains(out, "no such open attention request") {
+		t.Fatalf("unknown key returned %s", out)
+	}
+}

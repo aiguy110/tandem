@@ -34,7 +34,11 @@ export function turnHandled(item: AttentionItem): TurnHandled | undefined {
   return handled?.undoneAt ? undefined : handled;
 }
 
-export const isHidden = (item: AttentionItem): boolean => !!item.hiddenUntil || !!turnHandled(item);
+// A turn whose open request already tells the user about it.
+const isCovered = (item: AttentionItem): boolean =>
+  item.kind === 'turn_complete' && !!(item.details as { coveredByRequest?: string } | undefined)?.coveredByRequest;
+
+export const isHidden = (item: AttentionItem): boolean => !!item.hiddenUntil || !!turnHandled(item) || isCovered(item);
 
 // The Handled list, latest mark first.
 export function handledItems(items: AttentionItem[]): AttentionItem[] {

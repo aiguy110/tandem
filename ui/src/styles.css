@@ -1242,6 +1242,8 @@ body.dock-resizing .app { transition: none; }
 .attention-request-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .attention-request-head .btn { flex-shrink: 0; padding: 2px 8px; font-size: var(--fs-xs); }
 .attention-request-title { min-width: 0; font-weight: 600; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.attention-request-stale { flex: 1; min-width: 0; appearance: none; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attention-request-stale[aria-expanded='true'] { font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
 .attention-request-body { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .attention-request-body > :first-child { margin-top: 2px; }
 .attention-request-body > :last-child { margin-bottom: 0; }

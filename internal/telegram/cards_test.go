@@ -294,3 +294,45 @@ func TestTelegramCardChoiceAndText(t *testing.T) {
 		t.Fatalf("closed card intercepted a follow-up: submissions %+v, forwarded %+v", submissions, forwarded)
 	}
 }
+
+func TestTelegramRedundantRequestStaysAnswerable(t *testing.T) {
+	for _, topics := range []bool{true, false} {
+		t.Run(map[bool]string{true: "topics", false: "main chat"}[topics], func(t *testing.T) {
+			item := request("attention:s1", "s1", "Deploy?", "Shall I deploy?")
+			turn := &attention.Item{ID: attention.TurnKind + ":s1", Kind: attention.TurnKind, Subject: "s1", Title: "Turn complete", RaisedAt: 20,
+				Details: json.RawMessage(`{"seq":1}`)}
+			f, sent, _ := cardFixture(t, topics, map[string]*attention.Item{item.ID: item, turn.ID: turn})
+			f.manager.opts.OpenCards = func() []attention.Item { return nil }
+			f.manager.handleCard(f.ctx, *item)
+			shown := f.api.lastSent(t)
+
+			// The end of a turn does not change what the owner was shown.
+			item.Details, _ = json.Marshal(attention.RequestDetails{Body: "Shall I deploy?", TurnSeq: 1})
+			unmarked := *item
+			unmarked.Details, _ = json.Marshal(attention.RequestDetails{Body: "Shall I deploy?"})
+			if cardRevision(*item) != cardRevision(unmarked) {
+				t.Fatal("a turn's end changed the card's revision")
+			}
+
+			item.ResolvedAt, item.Resolution = 30, "redundant"
+			messages := len(f.api.calls)
+			f.manager.syncCards(f.ctx)
+			f.manager.PushTurn(f.ctx, *turn, "Ship it", "Shall I deploy?")
+			if len(f.api.calls) != messages {
+				t.Fatalf("clearing a redundant request sent %+v", f.api.calls[messages:])
+			}
+			if topics {
+				f.message(cardOwner, "private", shown.Topic, "yes")
+			} else {
+				f.replyTo(shown.messageID, "yes")
+			}
+			if len(*sent) != 1 {
+				t.Fatalf("forwarded %+v", *sent)
+			}
+			f.wantCardReply(t, (*sent)[0], "yes", item, false)
+			if turn.ResolvedAt == 0 {
+				t.Fatal("the reply left the turn's card open")
+			}
+		})
+	}
+}

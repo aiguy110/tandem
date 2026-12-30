@@ -50,7 +50,7 @@ func cardRevision(item attention.Item) string {
 	h.Write([]byte(item.Message))
 	h.Write([]byte{0})
 	if item.Kind != attention.TurnKind { // a correction does not change what was shown
-		h.Write(item.Details)
+		h.Write(attention.RequestContent(item.Details)) // nor does the end of a turn
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -80,6 +80,9 @@ func (m *Manager) syncCards(ctx context.Context) {
 			continue
 		}
 		if item.ResolvedAt != 0 {
+			if item.Resolution == "redundant" && item.RaisedAt == card.RaisedAt && m.showsTurn(card, item) {
+				continue
+			}
 			m.handleCard(ctx, item)
 		}
 	}
@@ -91,6 +94,28 @@ func (m *Manager) syncCards(ctx context.Context) {
 			m.handleCard(ctx, item)
 		}
 	}
+}
+
+// showsTurn keeps the card of a request that its turn's final reply repeats:
+// from now on it stands for that turn's card, so the owner can still answer it.
+// When the turn is dealt with, the card closes without a note. It returns false
+// if the request has to be closed the ordinary way.
+func (m *Manager) showsTurn(card store.TelegramCard, request attention.Item) bool {
+	log := slog.With("attention_id", request.ID, "card", card.ID, "session_id", request.Subject)
+	turn, ok := m.opts.Card(attention.TurnKind + ":" + request.Subject)
+	if !ok || turn.ResolvedAt != 0 || turn.RaisedAt > request.ResolvedAt {
+		log.Info("telegram request card closed with its turn")
+		m.closeTurn(card)
+		return true
+	}
+	m.cardMu.Lock()
+	defer m.cardMu.Unlock()
+	if err := m.opts.Store.RepointTelegramCard(card.ID, turn.ID, turn.RaisedAt, cardRevision(turn)); err != nil {
+		log.Error("telegram request card not moved to its turn", "error", err)
+		return false
+	}
+	log.Info("telegram request card now stands for its turn")
+	return true
 }
 
 // closeTurn marks a pushed turn as dealt with, or replaced by a newer one.

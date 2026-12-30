@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { handledItems, holdLayout, layoutAttention } from './attentionLayout';
+import { handledItems, holdLayout, isHidden, layoutAttention } from './attentionLayout';
 import type { AttentionItem, TurnBin } from './wire';
 
 const item = (id: string, extra: Partial<AttentionItem> = {}): AttentionItem =>
@@ -32,6 +32,14 @@ it('lists handled turns apart from the rail until the mark is undone', () => {
   const items = [handled('old', 1), handled('new', 2), handled('undone', 3, { undoneAt: 4 }), turn('open', 'task_done', 0.5)];
   expect(summary(layoutAttention(items, 'need'))).toEqual([['Blocked', ['undone'], []], ['Task done', ['open'], []]]);
   expect(handledItems(items).map((i) => i.id)).toEqual(['new', 'old']);
+});
+
+it('leaves out a turn while a request covers it', () => {
+  const covered = item('turn', { kind: 'turn_complete', severity: 'success', details: { seq: 1, coveredByRequest: 'attention:s' } });
+  const request = item('attention:s', { kind: 'request_attention', blocking: true });
+  expect(summary(layoutAttention([covered, request], 'need'))).toEqual([['Blocking', ['attention:s'], []]]);
+  expect(isHidden(covered)).toBe(true);
+  expect(isHidden({ ...covered, details: { seq: 1 } })).toBe(false);
 });
 
 it('keeps the plain order when no host judges turns', () => {
