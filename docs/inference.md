@@ -238,10 +238,11 @@ host: which model each feature uses and why, where its calls went, and what they
 part of Tandem rather than a paddler's dashboard, because it reads daemon settings. Seeing
 another host's page needs `view` access there.
 
-**What it covers.** Calls Tandem makes itself or serves on `/v1`: search embeddings, session
-titles, voice preparation, speech, turn triage, and `/v1` requests from sessions, scripts,
-named keys and other hosts. It does not cover what an agent such as Claude or Codex spends
-on its own subscription or key.
+**What it covers.** All inference on the host:
+
+- **Tandem's own calls**: search embeddings, session titles, voice preparation, speech, turn
+  triage, and `/v1` requests from sessions, scripts, named keys and other hosts.
+- **Agent sessions**: every model call a harness makes, including subagents and compaction.
 
 ### Settings
 
@@ -258,7 +259,7 @@ The page is read-only. `config.yml` stays the only place these settings are chan
 stored in the database never overrides the file silently. Each row shows the setting's name so
 the user can find it. Editing would need its own design.
 
-### Recording calls
+### Recording Tandem's calls
 
 The host that calls the endpoint records the call, so a request that crosses hosts counts once.
 The requesting host sends the feature's name with the request and links to the serving host
@@ -270,27 +271,64 @@ Today only the router sees calls. Titles and voice preparation (`internal/langua
 need the same recorder. The built-in title and embedding models are recorded as local.
 
 Each record has the time, feature, caller (host, session, script or named key), requested and
-served model, provider, duration, outcome, tokens, and cost with its source. It never has
-request or response content, or raw error bodies. Recording must not delay or fail a call.
-Streamed replies pass through unbuffered while the recorder reads the final usage event; Tandem
-does not change the request to ask for one.
+served model, provider, billing, duration, outcome, tokens by type, and cost with its source. It
+never has request or response content, or raw error bodies. Recording must not delay or fail a
+call. Streamed replies pass through unbuffered while the recorder reads the final usage event;
+Tandem does not change the request to ask for one.
 
 Keep records for 30 days and hourly totals for a year.
 
-### Where a call went, and its cost
+### Recording agent sessions
 
-| Shown as | When |
-|---|---|
-| Local | Tandem's built-in models |
-| Cluster | turnstile answered with `X-Turnstile-Served-By: cluster` |
-| A provider's name | turnstile named another upstream, or Tandem called a known provider directly |
-| Unknown | turnstile sent no route, or the endpoint is not recognized |
+Harnesses call their providers directly, so Tandem reads the calls from each harness's
+transcript files. The host that ran the session records them. The running total in ACP's
+`usage_update` is not enough: it has no per-call model or tokens, and it mixes billing kinds
+when a session changes account or model.
 
-Cost is one of these, and totals never mix them silently:
+| Harness | Tokens and model | Cost | Billing |
+|---|---|---|---|
+| omp | per call | per call, at list price | `usingSubscription` covers only the current model. The fork must store billing on each call, including Anthropic's extra-usage response header. |
+| Claude Code | per call | session total over ACP; per call needs a price | `rate_limit_event` has `isUsingOverage`; the account kind says subscription or API key |
+| Codex | per call | needs a price | account kind, plus the credits in its rate-limit data. Whether one call can be tied to credits is unverified. |
 
-- **Reported**: the provider returned it, as OpenRouter does.
-- **Estimated**: tokens times an optional `price` on the model's config entry. Tandem ships no
-  price list, because it would go stale.
-- **Unknown**: neither. The page shows how many calls have no known cost.
+Other harnesses appear with whatever they report. Rules for counting:
 
-Missing usage is not zero. Cluster and local calls show as **not priced**, not free.
+- Count a response once, by its provider response ID. Resumed, forked and re-imported
+  transcripts repeat earlier calls.
+- A harness pointed at Tandem's `/v1` is already recorded there. Attribute that record to the
+  session and skip the transcript's copy.
+- Store billing at the time of the call. A later login or plan change must not rewrite history.
+- Import past transcripts once. Calls whose billing can't be determined stay **unclassified**.
+
+### Three sections
+
+Every call belongs to one section, by how it was billed, not by which harness or feature made it:
+
+| Section | Holds | Money shown |
+|---|---|---|
+| **Local** | Tandem's built-in models, turnstile answers with `X-Turnstile-Served-By: cluster`, and endpoints marked `billing: local` in config | None. Calls, tokens and time only. |
+| **Subscription** | Calls covered by a plan's included allowance | **Would have cost**: tokens at the provider's pay-per-use list price |
+| **Pay-per-use** | API keys charged by the token, and extra usage or credits past a plan's allowance | **Cost**: reported or estimated |
+
+Each section has its own total, and no figure adds hypothetical money to real money. Extra usage
+is its own line under Pay-per-use, so the cost of running past a plan is visible. Subscription
+fees are not shown, since Tandem doesn't know them. One session can appear in several
+sections, for example when it passes its limit partway through.
+
+Calls whose billing is unknown go in an **Unclassified** row, shown only when there are any, and
+in no section's total. An unrecognized endpoint or a turnstile reply without a route
+is unclassified, never assumed local.
+
+### Prices
+
+A cost is one of these, and the page says which:
+
+- **Reported**: the provider returned the charge, as OpenRouter does.
+- **Estimated**: tokens times a list price, with cache reads and writes priced separately. All
+  subscription figures are estimates.
+- **Unknown**: neither. The section shows how many of its calls have no known cost.
+
+omp already ships a price list and prices its own calls, so use its figure for those. For other
+calls, use the `price` on the model's config entry if set, then prices exported from omp's list
+with their date. Store the price used with each call, so a later price change doesn't alter past
+costs. Missing usage is not zero.
