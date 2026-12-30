@@ -11,6 +11,7 @@ import { addressLabel, addressOf, findAgentByAddress, formatElapsed } from '../m
 import { usesSoftKeyboard } from '../mobile';
 import { dockOrder, dockedBlock, linkGroups, railHost } from '../linkGroups';
 import type { LinkPeer } from '../linkGroups';
+import { startRailDragScroll } from '../railDragScroll';
 import { PaddlersSection } from './PaddlersSection';
 
 // How long after a message is delivered its link still shows the pulse; a row
@@ -289,6 +290,9 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
   // measured heights for their CSS `top`/`bottom` offsets to key off.
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
+  // Ends the edge scrolling of the row drag in progress, if any.
+  const stopDragScroll = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopDragScroll.current?.(), []);
   useEffect(() => {
     const scroller = scrollerRef.current;
     const head = headRef.current;
@@ -579,6 +583,10 @@ export function SessionsRail({ onResizeStart }: { onResizeStart?: (clientX: numb
         ref={scrollerRef}
         className={`rail-expanded${railClosing ? ' closing' : ' entering'}`}
         aria-hidden={railClosing}
+        onDragStart={(event) => {
+          stopDragScroll.current?.();
+          stopDragScroll.current = startRailDragScroll(event.currentTarget, headRef.current);
+        }}
         onClickCapture={(event) => animateFold(event.target)}
         onKeyDownCapture={(event) => {
           if (event.key === 'Enter' || event.key === ' ') animateFold(event.target);
