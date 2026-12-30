@@ -309,11 +309,11 @@ active links with their peer, scope, expiration, and revoke action.
 
 The copied ticket combines Iroh connection details with a one-time Tandem redemption
 secret. The issuer stores the grant; redemption consumes the secret and binds the
-grant to the authenticated peer and selected endpoint. Proposed default: expiration
-bounds both redemption and subsequent messaging, so redeeming a short-lived invite
-cannot create permanent access. Both hosts can end the link; each enforces its own
-revocation locally even if the peer is offline. Enforce scope and expiry at delivery,
-including queued retries after reconnect. Treat the ticket as a bearer secret until
+grant to the authenticated peer and selected endpoint. **The ticket and the resulting
+link expire at the same time.** Redemption does not reset the clock. Both hosts can
+end the link; each enforces its own revocation locally even if the peer is offline.
+Enforce scope and expiry at delivery, including replies to open asks and queued
+retries after reconnect. Treat the ticket as a bearer secret until
 redeemed: keep it out of logs and URLs. Session links follow the existing session ID
 on resume, not handoff; paddler links follow the paddler across primary rotation but
 must not revive after archive and recreation.
