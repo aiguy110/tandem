@@ -85,12 +85,23 @@ WHERE sessionId = ? AND repliedAt = 0 AND seq = (SELECT MAX(seq) FROM turn_verdi
 // EventsBefore visits a session's events of the given kinds older than seq,
 // newest first, until visit returns false. visit must not use the store.
 func (s *Store) EventsBefore(sessionID string, seq int64, kinds []string, visit func(StoredEvent) bool) error {
+	return s.visitEvents(`SELECT seq, kind, payload, ts FROM events WHERE sessionId = ? AND seq < ?
+AND kind IN (SELECT value FROM json_each(?)) ORDER BY seq DESC`, sessionID, seq, kinds, visit)
+}
+
+// EventsAfter visits a session's events of the given kinds newer than seq,
+// oldest first, until visit returns false. visit must not use the store.
+func (s *Store) EventsAfter(sessionID string, seq int64, kinds []string, visit func(StoredEvent) bool) error {
+	return s.visitEvents(`SELECT seq, kind, payload, ts FROM events WHERE sessionId = ? AND seq > ?
+AND kind IN (SELECT value FROM json_each(?)) ORDER BY seq`, sessionID, seq, kinds, visit)
+}
+
+func (s *Store) visitEvents(query, sessionID string, seq int64, kinds []string, visit func(StoredEvent) bool) error {
 	encoded, err := json.Marshal(kinds)
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.Query(`SELECT seq, kind, payload, ts FROM events WHERE sessionId = ? AND seq < ?
-AND kind IN (SELECT value FROM json_each(?)) ORDER BY seq DESC`, sessionID, seq, string(encoded))
+	rows, err := s.db.Query(query, sessionID, seq, string(encoded))
 	if err != nil {
 		return err
 	}

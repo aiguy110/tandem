@@ -23,7 +23,12 @@ func TestBuildMCPServersUsesConfiguredNodeAndPerAgentBrokerURL(t *testing.T) {
 	if len(routed) != 6 || routed[0].Name != BrowserMCPName || routed[0].Command != "/bin/tandem" || !reflect.DeepEqual(routed[0].Args, []string{"mcp-browser"}) || !reflect.DeepEqual(routed[0].Env, wantRouterEnv) {
 		t.Fatalf("router declaration = %#v", routed)
 	}
-	w.DirectPlaywright = true
+	for _, env := range routed[1].Env {
+		if env.Name == "TANDEM_SCRIPT_RUN" {
+			t.Fatal("an agent session is wired as a script run")
+		}
+	}
+	w.ScriptRun = true
 	got := BuildMCPServers(w, "api/58", "/worktrees/api-58")
 	if len(got) != 6 {
 		t.Fatalf("servers = %#v", got)
@@ -35,7 +40,7 @@ func TestBuildMCPServersUsesConfiguredNodeAndPerAgentBrokerURL(t *testing.T) {
 	if info, err := os.Stat(wantOutputDir); err != nil || !info.IsDir() {
 		t.Fatalf("expected output dir %s to be created: %v", wantOutputDir, err)
 	}
-	wantEnv := []MCPEnvVariable{{Name: "TANDEM_CONTROL_URL", Value: "http://127.0.0.1:7717"}, {Name: "TANDEM_TOKEN", Value: "secret"}, {Name: "TANDEM_AGENT_ID", Value: "api/58"}, {Name: "TANDEM_BROWSER_ENABLED", Value: "true"}}
+	wantEnv := []MCPEnvVariable{{Name: "TANDEM_CONTROL_URL", Value: "http://127.0.0.1:7717"}, {Name: "TANDEM_TOKEN", Value: "secret"}, {Name: "TANDEM_AGENT_ID", Value: "api/58"}, {Name: "TANDEM_BROWSER_ENABLED", Value: "true"}, {Name: "TANDEM_SCRIPT_RUN", Value: "true"}}
 	if got[1].Name != "tandem-control" || got[1].Command != "/bin/tandem" || !reflect.DeepEqual(got[1].Args, []string{"mcp-control"}) || !reflect.DeepEqual(got[1].Env, wantEnv) {
 		t.Fatalf("control declaration = %#v", got[1])
 	}

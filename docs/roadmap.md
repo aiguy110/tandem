@@ -68,7 +68,7 @@ Design: [`session-overview.md`](session-overview.md).
 | 4.2 URL parameters on dashboard links, passed to the dashboard so it can highlight what changed. | 4.1 | links, dashboards | v0.89.0 |
 | 4.3 Record lineage: who started each session, and every later request it took, with its thread and turn. Show both as links in the session's details. | | lineage | v0.90.0 |
 | 4.4 Script subscriptions: approved scripts receive matching events themselves, with retries. | | events | v0.92.0 |
-| 4.5 Scripts can read the turn an event refers to, and call decision models through `/v1`. | 4.4 | events, inference | |
+| 4.5 Scripts can read the turn an event refers to, and call decision models through `/v1`. | 4.4 | events, inference | v0.93.0 |
 | 4.6 Mark a turn-end handled, with a reason and what covers it. Includes the **Handled** list and undo. | | attention | |
 | 4.7 Notification cards with a fixed key and a link, posted by scripts and replaced in place. Opening one clears it. | 4.2 | attention | |
 | 4.8 The summarizer script and the overview, merged into Heimdall's dashboard on bifrost, for that host's sessions. Show the user the layout and some sample summaries before any turn-ends are marked handled. | 4.3, 4.5, 4.6, 4.7 | overview | |

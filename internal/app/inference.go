@@ -15,7 +15,7 @@ const inferenceUsage = `usage: tandem inference key list
        tandem inference key revoke NAME
 
 A key lets a tool outside Tandem call this daemon's OpenAI-compatible routes
-(/v1/models, /v1/embeddings, /v1/chat/completions). create prints the key
+(/v1/models, /v1/embeddings, /v1/chat/completions, /v1/systemone). create prints the key
 once; Tandem keeps only its hash.`
 
 // runInference manages named inference keys on the running daemon.

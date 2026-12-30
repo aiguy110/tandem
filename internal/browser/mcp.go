@@ -50,10 +50,10 @@ type MCPWiring struct {
 	ControlURL       string
 	Token            string
 	BrowserEnabled   bool
-	// DirectPlaywright wires a plain single-browser Playwright MCP instead of
-	// the multi-instance router. Automation runs use it: their scripts call
-	// tandem-playwright tools and own exactly one browser.
-	DirectPlaywright bool
+	// ScriptRun wires the servers for an automation run, whose ID stands in
+	// for the session ID. It gets a plain single-browser Playwright MCP
+	// instead of the multi-instance router, and the tools only scripts have.
+	ScriptRun bool
 }
 
 // BuildMCPServers returns the external Playwright MCP and Tandem's internal
@@ -61,7 +61,7 @@ type MCPWiring struct {
 // agent. A missing Playwright installation is tolerated.
 func BuildMCPServers(w MCPWiring, sessionID, workspaceCWD string) []MCPServer {
 	servers := make([]MCPServer, 0, 6)
-	if w.BrowserEnabled && w.Broker != nil && w.JSRuntime != "" && regularFile(w.PlaywrightCLI) && !w.DirectPlaywright && w.TandemExecutable != "" {
+	if w.BrowserEnabled && w.Broker != nil && w.JSRuntime != "" && regularFile(w.PlaywrightCLI) && !w.ScriptRun && w.TandemExecutable != "" {
 		servers = append(servers, MCPServer{
 			Name: BrowserMCPName, Command: w.TandemExecutable, Args: []string{"mcp-browser"},
 			Env: []MCPEnvVariable{
@@ -84,15 +84,16 @@ func BuildMCPServers(w MCPWiring, sessionID, workspaceCWD string) []MCPServer {
 		})
 	}
 	if w.TandemExecutable != "" {
-		servers = append(servers, MCPServer{
-			Name: "tandem-control", Command: w.TandemExecutable, Args: []string{"mcp-control"},
-			Env: []MCPEnvVariable{
-				{Name: "TANDEM_CONTROL_URL", Value: w.ControlURL},
-				{Name: "TANDEM_TOKEN", Value: w.Token},
-				{Name: "TANDEM_AGENT_ID", Value: sessionID},
-				{Name: "TANDEM_BROWSER_ENABLED", Value: fmt.Sprintf("%t", w.BrowserEnabled)},
-			},
-		})
+		env := []MCPEnvVariable{
+			{Name: "TANDEM_CONTROL_URL", Value: w.ControlURL},
+			{Name: "TANDEM_TOKEN", Value: w.Token},
+			{Name: "TANDEM_AGENT_ID", Value: sessionID},
+			{Name: "TANDEM_BROWSER_ENABLED", Value: fmt.Sprintf("%t", w.BrowserEnabled)},
+		}
+		if w.ScriptRun {
+			env = append(env, MCPEnvVariable{Name: "TANDEM_SCRIPT_RUN", Value: "true"})
+		}
+		servers = append(servers, MCPServer{Name: "tandem-control", Command: w.TandemExecutable, Args: []string{"mcp-control"}, Env: env})
 	}
 	if w.TandemExecutable != "" {
 		servers = append(servers, MCPServer{

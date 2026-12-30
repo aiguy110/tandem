@@ -26,8 +26,7 @@ hiding something. No agent session starts. The collection write already publishe
 
 ## Script subscriptions
 
-Built, except turn access and models:
-[`orchestration.md`](orchestration.md#script-subscriptions).
+Built: [`orchestration.md`](orchestration.md#script-subscriptions).
 
 A trigger's `run_script` action passes fixed arguments, waits 30 seconds by default, and
 fires at most 60 times an hour. That suits occasional reactions, not a script that handles
@@ -41,11 +40,12 @@ every turn. A subscribed script instead:
 - is covered by the causation guard, so it can't trigger itself in a loop.
 
 **Turn access.** `turn_ended` carries a turn reference. With an approved tool, a script can
-read that turn: the prompt, the replies and the tool calls. Events still never contain
-transcript text.
+read that turn: the prompt, the replies and the tool calls
+([`scripting-framework.md`](scripting-framework.md#reading-a-turn)). Events still never
+contain transcript text.
 
-**Models.** Scripts can already use chat models through `/v1`. Decision models need a route
-there too ([`inference.md`](inference.md)).
+**Models.** Scripts can use chat and decision models through `/v1`
+([`inference.md`](inference.md#http-api)).
 
 ## Handled turn-ends
 

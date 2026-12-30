@@ -218,6 +218,45 @@ func TestHTTPStreamsARemoteCompletion(t *testing.T) {
 	}
 }
 
+func TestHTTPDecisions(t *testing.T) {
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			State map[string]string `json:"state"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.State["reply"] == "" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":"no state"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"model":"elephant","answers":{"done":{"noul":0.9}}}`))
+	}))
+	t.Cleanup(endpoint.Close)
+	h := daemonHTTP(New(config.InferenceConfig{Decisions: []config.ModelProvider{provider("elephant", endpoint.URL)}}, nil))
+	for _, c := range []struct {
+		method, body string
+		status       int
+		want         string
+	}{
+		{http.MethodPost, `{"model":"elephant","state":{"reply":"ok"},"questions":{"done":{"type":"noul"}}}`, 200, `"noul":0.9`},
+		{http.MethodPost, `{"model":"elephant","state":{},"questions":{}}`, 422, "no state"},
+		{http.MethodPost, `{"model":"elephant"}`, 400, "invalid_request_error"},
+		{http.MethodPost, `{"model":"other","questions":{}}`, 404, "model_not_found"},
+		{http.MethodGet, "", 405, "method_not_allowed"},
+	} {
+		rec := serveV1(t, h, c.method, "/v1/systemone", "tok", c.body)
+		if rec.Code != c.status || !strings.Contains(rec.Body.String(), c.want) {
+			t.Errorf("%s %s: %d %s, want %d %s", c.method, c.body, rec.Code, rec.Body, c.status, c.want)
+		}
+	}
+	if rec := serveV1(t, h, http.MethodPost, "/v1/systemone", "", `{}`); rec.Code != http.StatusUnauthorized {
+		t.Errorf("without a key: %d", rec.Code)
+	}
+	if rec := serveV1(t, h, http.MethodGet, "/v1/models", "tok", ""); !strings.Contains(rec.Body.String(), `"id":"elephant"`) || !strings.Contains(rec.Body.String(), `"kind":"decision"`) {
+		t.Errorf("models = %s", rec.Body)
+	}
+}
+
 func TestHTTPEmbeddings(t *testing.T) {
 	calls := 0
 	p := provider("gemma", fakeEndpoint(t, "gemma", &calls).URL)

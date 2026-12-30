@@ -363,6 +363,60 @@ started any other way. Batching, retries, the causation guard and pausing:
 - For a script with both, `concurrency` decides what a tick does while an event
   run is active, and events wait for a scheduled run to finish.
 
+### Reading a turn
+
+Events never contain transcript text. A script that needs it requests
+`tandem-control.turn_read` and passes the `sessionId` and `promptId` of a
+`turn_ended` event:
+
+```ts
+/**
+ * @tandem
+ * name: turn-check
+ * tools:
+ *   - name: tandem-control.turn_read
+ *     reason: Reads each finished turn to judge it.
+ * events:
+ *   - kind: turn_ended
+ *     scope: any
+ */
+import { events, tools } from "tandem:runtime";
+
+for (const { fields } of events) {
+  const { structuredContent: turn } = await tools["tandem-control"].turn_read({
+    sessionId: fields.sessionId, promptId: fields.promptId,
+  });
+  const res = await fetch(`${process.env.TANDEM_INFERENCE_URL}/systemone`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.TANDEM_INFERENCE_KEY}` },
+    body: JSON.stringify({
+      model: "elephant-1",
+      state: { reply: turn.finalReply },
+      questions: { failed: { type: "noul", instructions: "Does reply say that something failed?" } },
+    }),
+  });
+  if (!res.ok) throw new Error(`decision: ${res.status} ${await res.text()}`);
+  console.log(turn.sessionName, (await res.json()).answers.failed.noul);
+}
+```
+
+- `structuredContent` is `{sessionId, sessionName, promptId, startedAt, endedAt,
+  ended, finalReply, entries}`. `finalReply` is the agent's text after its last
+  tool call. `ended` is false while the turn runs.
+- `entries` lists the turn's steps, oldest first, each with a `type` and the
+  time `at`: `prompt` (`text`, plus `from` and `threadId` for a message from
+  someone else), `reply` (`text`), `tool_call` (`id`, `title`, `kind`, `status`,
+  `input` as JSON text, `output`) and `error` (`text`). A message that arrived
+  during the turn is another `prompt`.
+- Thoughts, images and the steps of subagents are left out. Each tool input and
+  output is at most `toolChars` bytes (2,000 by default, up to 20,000), and all of
+  them together 1 MiB, spent from the end of the turn. What was cut is marked
+  `truncated`.
+- The tool reads any session on this host, closed ones included, whichever
+  paddler the script acts for. Only scripts have it, not agent sessions.
+
+[Models](inference.md#http-api) need no grant: every run has a key for `/v1`.
+
 ## Immutable browser snapshots
 
 `browser.snapshot` names a copied, immutable browser state. For each run:

@@ -9,8 +9,8 @@ URL or credentials.
 The first consumer is semantic session search (embedding history entries).
 Chat completion models are routed the same way, and the daemon serves both on
 an OpenAI-compatible `/v1` HTTP surface for agents, scripts and outside tools.
-Decision models are shared too, for [turn triage](turn-triage.md); they have no
-route on the `/v1` surface.
+Decision models are shared too, for [turn triage](turn-triage.md) and for scripts,
+which reach them at `/v1/systemone`.
 Later phases: streaming chat replies across hosts, and moving the
 `languageModel`, auto-title and voice clients onto the same router.
 
@@ -118,10 +118,9 @@ own ID to keep requests away from another host's model.
 
 The daemon's own listener (`http://<host>:7717/v1`) serves:
 
-- `GET /v1/models`: every embedding and chat model this host can route to,
-  local or shared by another host. Entries carry two nonstandard fields:
-  `kind` (`embedding` or `chat`) and `hosts` (`local` and/or the sharing
-  hosts' names).
+- `GET /v1/models`: every model this host can route to, local or shared by
+  another host. Entries carry two nonstandard fields: `kind` (`embedding`,
+  `chat` or `decision`) and `hosts` (`local` and/or the sharing hosts' names).
 - `POST /v1/embeddings`: `input` is a string or an array of strings;
   `encoding_format` is `float` (default) or `base64`.
 - `POST /v1/chat/completions`: the request body is passed to the routed
@@ -131,6 +130,23 @@ The daemon's own listener (`http://<host>:7717/v1`) serves:
   `chat.completion.chunk` events (content and tool calls in one delta, then
   the finish reason, then usage when `stream_options.include_usage` is set),
   each one JSON line, so model text can never end the stream early.
+- `POST /v1/systemone`: asks a decision model questions about some text. This is
+  the format of llama.cpp and turnstile, not OpenAI's; the body is passed on
+  unchanged apart from `model`:
+
+  ```json
+  {"model": "elephant-1",
+   "state": {"reply": "The build is green. Shall I deploy?"},
+   "questions": {
+     "needs_user": {"type": "noul", "instructions": "Does reply ask the user something?"},
+     "topic": {"type": "choice", "instructions": "What is reply about?",
+               "criteria": {"build": "Building or testing.", "other": "Anything else."}}}}
+  ```
+
+  The answer has the probability of yes for a `noul` question
+  (`answers.needs_user.noul`), and the pick plus every option's probability for a
+  `choice` (`answers.topic.choice`, `.probabilities`). `model` names the model that
+  answered.
 
 Errors use the OpenAI shape. An endpoint's own error status and body are
 relayed; an unknown model is `404 model_not_found`; a malformed request is

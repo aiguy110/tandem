@@ -408,6 +408,41 @@ func TestVaultCaptureAndFileTools(t *testing.T) {
 	}
 }
 
+func TestTurnReadIsOnlyForScriptRuns(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if r.URL.Path != "/internal/turns/read" || req["runId"] != "run-1" || req["sessionId"] != "s" || req["toolChars"] != float64(0) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"turn not found"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"sessionId":"s","promptId":"p","finalReply":"Done.","entries":[{"type":"reply","text":"Done."}]}`)
+	}))
+	defer daemon.Close()
+	call := func(script bool, method, params string) string {
+		var out strings.Builder
+		in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}` + "\n")
+		if err := Run(context.Background(), in, &out, Config{ControlURL: daemon.URL, Token: "tok", SessionID: "run-1", ScriptRun: script}); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if strings.Contains(call(false, "tools/list", `{}`), `"turn_read"`) || !strings.Contains(call(true, "tools/list", `{}`), `"turn_read"`) {
+		t.Error("turn_read must be listed for script runs only")
+	}
+	// A caller cannot pose as another run.
+	if got := call(true, "tools/call", `{"name":"turn_read","arguments":{"runId":"run-2","sessionId":"s","promptId":"p","toolChars":0}}`); !strings.Contains(got, `"structuredContent":{`) || !strings.Contains(got, `"finalReply":"Done."`) {
+		t.Errorf("turn_read = %s", got)
+	}
+	if got := call(true, "tools/call", `{"name":"turn_read","arguments":{"sessionId":"x","promptId":"p"}}`); !strings.Contains(got, "turn not found") || !strings.Contains(got, `"error"`) {
+		t.Errorf("unknown turn = %s", got)
+	}
+	if got := call(true, "tools/call", `{"name":"turn_read","arguments":{"sessionId":1}}`); !strings.Contains(got, "-32602") {
+		t.Errorf("bad arguments = %s", got)
+	}
+}
+
 func TestQuotaStatusTool(t *testing.T) {
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != QuotaPath || r.Header.Get("Authorization") != "Bearer tok" {

@@ -65,6 +65,7 @@ import (
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/telegram"
+	"github.com/aiguy110/tandem/internal/turnread"
 	"github.com/aiguy110/tandem/internal/ui"
 	"github.com/aiguy110/tandem/internal/updater"
 	"github.com/aiguy110/tandem/internal/uploads"
@@ -522,7 +523,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		// Automation scripts drive exactly one browser through the plain
 		// tandem-playwright tools.
 		automationWiring := wiring
-		automationWiring.DirectPlaywright = true
+		automationWiring.ScriptRun = true
 		servers, serversErr := configuredMCPServers(automationWiring, mcpAuth, cfg.Home, runID, repoRoot)
 		if serversErr != nil {
 			return nil, serversErr
@@ -1004,9 +1005,17 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}})
 	attentionList := attentionFeed.ListHandler(token)
 	quotaHandler := agents.QuotaHandler(token)
+	turnHandler := turnread.Handler(token, db, func(runID string) bool {
+		_, active := automationService.ActiveRun(runID)
+		return active
+	})
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == attention.ListPath {
 			attentionList.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == turnread.Path {
+			turnHandler.ServeHTTP(w, r)
 			return
 		}
 		if r.URL.Path == controlmcp.QuotaPath {

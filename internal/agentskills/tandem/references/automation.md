@@ -128,6 +128,50 @@ for (const e of events) {
 Use a trigger with `run_script` for an occasional reaction that needs no event
 data; subscribe when the script must see every event.
 
+### Reading the turn behind an event
+
+Events carry no transcript text. Request `tandem-control.turn_read` in `tools`
+to read a turn on this host. Only scripts have this tool:
+
+```ts
+const { structuredContent: turn } = await tools["tandem-control"].turn_read({
+  sessionId: e.fields.sessionId, promptId: e.fields.promptId,
+});
+```
+
+`turn` is `{sessionName, startedAt, endedAt, ended, finalReply, entries}`.
+Entries are in order, with `type` `prompt` (`text`, `from`, `threadId`), `reply`
+(`text`), `tool_call` (`title`, `kind`, `status`, `input`, `output`) or `error`
+(`text`). `toolChars` limits each tool input and output (default 2000, 0 to leave
+them out, at most 20000); `truncated` marks what was cut.
+
+### Calling models
+
+Every run has `TANDEM_INFERENCE_URL` and `TANDEM_INFERENCE_KEY`, with no grant
+needed. `GET /models` lists what is available, with its `kind`. Chat models are at
+`/chat/completions`. A decision model answers questions about a text with
+probabilities, which is cheaper and steadier than asking a chat model to
+classify:
+
+```ts
+const res = await fetch(`${process.env.TANDEM_INFERENCE_URL}/systemone`, {
+  method: "POST",
+  headers: { Authorization: `Bearer ${process.env.TANDEM_INFERENCE_KEY}` },
+  body: JSON.stringify({
+    model: "elephant-1", // an ID of kind "decision"
+    state: { reply: turn.finalReply },
+    questions: {
+      failed: { type: "noul", instructions: "Does reply say that something failed?" },
+      topic: { type: "choice", instructions: "What is reply about?",
+        criteria: { build: "Building or testing.", other: "Anything else." } },
+    },
+  }),
+});
+if (!res.ok) throw new Error(`decision: ${res.status} ${await res.text()}`);
+const { answers } = await res.json();
+// answers.failed.noul: probability of yes. answers.topic.choice, .probabilities
+```
+
 ## Reporting
 
 ```ts

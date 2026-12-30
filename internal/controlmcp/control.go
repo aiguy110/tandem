@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/attention"
+	"github.com/aiguy110/tandem/internal/turnread"
 )
 
 const (
@@ -34,6 +35,7 @@ const (
 	VaultCreateTool       = "vault_create"
 	VaultCaptureTool      = "vault_capture"
 	VaultFileTool         = "vault_file_request"
+	TurnReadTool          = "turn_read"
 )
 
 // QuotaPath is the daemon route quota_status reads.
@@ -42,8 +44,11 @@ const QuotaPath = "/internal/quota"
 type Config struct {
 	ControlURL, Token, SessionID string
 	BrowserEnabled               bool
-	HTTPClient                   *http.Client
-	PollInterval                 time.Duration
+	// ScriptRun offers the tools only automation scripts have; SessionID is
+	// then the run's ID.
+	ScriptRun    bool
+	HTTPClient   *http.Client
+	PollInterval time.Duration
 }
 
 type server struct {
@@ -134,6 +139,9 @@ func (s *server) handle(ctx context.Context, line []byte) {
 		if s.cfg.BrowserEnabled {
 			tools = append([]any{toolDeclaration()}, tools...)
 			tools = append(tools, vaultListDeclaration(), vaultRequestDeclaration(), vaultCreateDeclaration(), vaultCaptureDeclaration(), vaultFileDeclaration())
+		}
+		if s.cfg.ScriptRun {
+			tools = append(tools, turnReadDeclaration())
 		}
 		s.result(req.ID, map[string]any{"tools": tools})
 	case "tools/call":
@@ -249,6 +257,21 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				return
 			}
 			s.result(req.ID, toolText(string(result)))
+		case TurnReadTool:
+			var args turnread.Request
+			if json.Unmarshal(p.Arguments, &args) != nil {
+				s.rpcError(req.ID, -32602, "turn_read needs sessionId and promptId strings, and toolChars must be an integer")
+				return
+			}
+			args.RunID = s.cfg.SessionID
+			var turn turnread.Turn
+			if err := s.daemonJSON(ctx, http.MethodPost, turnread.Path, "", args, &turn); err != nil {
+				s.rpcError(req.ID, -32603, err.Error())
+				return
+			}
+			result := toolText(fmt.Sprintf("%d entries; the turn is in structuredContent.", len(turn.Entries)))
+			result["structuredContent"] = turn
+			s.result(req.ID, result)
 		case SecretRequestTool:
 			var args secretRequestArgs
 			if json.Unmarshal(p.Arguments, &args) != nil {
@@ -456,6 +479,18 @@ func quotaStatusDeclaration() map[string]any {
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"agent": map[string]string{"type": "string", "description": "Agent ID, such as omp, claude or codex. Defaults to this host's default agent."},
 		}},
+	}
+}
+
+func turnReadDeclaration() map[string]any {
+	return map[string]any{
+		"name":        TurnReadTool,
+		"description": "Read one turn of any session on this host: the prompt, the agent's replies and its tool calls. sessionId and promptId are the fields of a turn_ended event. Returns in structuredContent {sessionId, sessionName, promptId, startedAt, endedAt, ended, finalReply, entries: [{type: prompt|reply|tool_call|error, at, text, from, threadId, id, title, kind, status, input, output, truncated}]}, oldest first. Thoughts and subagents' own steps are left out.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"sessionId": map[string]string{"type": "string", "description": "The session the turn belongs to."},
+			"promptId":  map[string]string{"type": "string", "description": "The prompt that started the turn."},
+			"toolChars": map[string]any{"type": "integer", "minimum": 0, "maximum": turnread.MaxToolChars, "description": "Size limit in bytes for each tool input and output, 2000 by default. Longer text loses its middle; 0 leaves them out."},
+		}, "required": []string{"sessionId", "promptId"}},
 	}
 }
 

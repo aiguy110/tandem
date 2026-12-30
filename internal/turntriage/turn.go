@@ -141,8 +141,16 @@ func messageText(ev store.StoredEvent) (string, bool) {
 	if json.Unmarshal([]byte(ev.Payload), &p) != nil {
 		return "", false
 	}
+	if text := PromptText(p.Blocks); text != "" {
+		return text, true
+	}
+	return p.Text, true
+}
+
+// PromptText returns a prompt's blocks as text, naming images.
+func PromptText(blocks []agentadapter.PromptBlock) string {
 	var parts []string
-	for _, block := range p.Blocks {
+	for _, block := range blocks {
 		switch block.Type {
 		case "text":
 			parts = append(parts, block.Text)
@@ -152,8 +160,5 @@ func messageText(ev store.StoredEvent) (string, bool) {
 			parts = append(parts, "[image]")
 		}
 	}
-	if text := strings.TrimSpace(strings.Join(parts, "\n")); text != "" {
-		return text, true
-	}
-	return p.Text, true
+	return strings.TrimSpace(strings.Join(parts, "\n"))
 }

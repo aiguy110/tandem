@@ -19,7 +19,8 @@ import (
 const KeysAdminPath = "/internal/inference/keys"
 
 // HTTP serves the OpenAI-compatible /v1 routes on the daemon listener:
-// GET /v1/models, POST /v1/embeddings and POST /v1/chat/completions.
+// GET /v1/models, POST /v1/embeddings and POST /v1/chat/completions. It also
+// serves decision models at POST /v1/systemone, which OpenAI has no format for.
 type HTTP struct {
 	Router *Router
 	Keys   *Keys
@@ -101,6 +102,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"/v1/models":           {http.MethodGet, h.models},
 		"/v1/embeddings":       {http.MethodPost, h.embeddings},
 		"/v1/chat/completions": {http.MethodPost, h.chat},
+		"/v1/systemone":        {http.MethodPost, h.decide},
 	}[r.URL.Path]
 	switch {
 	case route.serve == nil:
@@ -128,9 +130,6 @@ func (h *HTTP) models(w http.ResponseWriter, r *http.Request, log *requestLog) {
 	index := map[[2]string]int{}
 	data := []modelEntry{}
 	for _, m := range h.Router.Models(r.Context()) {
-		if m.Kind == KindDecision {
-			continue // no route here serves it
-		}
 		host := m.HostID
 		if host == "" {
 			host = "local"
@@ -288,6 +287,28 @@ func (h *HTTP) chat(w http.ResponseWriter, r *http.Request, log *requestLog) {
 	}
 	writeEventStreamHeaders(w)
 	_, _ = w.Write(stream.Bytes())
+}
+
+func (h *HTTP) decide(w http.ResponseWriter, r *http.Request, log *requestLog) {
+	body, err := readBody(w, r)
+	if err != nil {
+		writeRouterError(w, err, log)
+		return
+	}
+	var req struct {
+		Model string `json:"model"`
+	}
+	_ = json.Unmarshal(body, &req) // Router.Decide validates the request
+	log.model = req.Model
+	reply, err := h.Router.Decide(r.Context(), body)
+	if err != nil {
+		writeRouterError(w, err, log)
+		return
+	}
+	log.provider, log.status = reply.Provider, http.StatusOK
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(reply.Body)
 }
 
 func writeEventStreamHeaders(w http.ResponseWriter) {
