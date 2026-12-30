@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/aiguy110/tandem/internal/automation"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -703,6 +704,7 @@ func (a *testAdapter) Resize(cols, rows uint16) error {
 	a.mu.Unlock()
 	return nil
 }
+func (*testAdapter) RespondElicitation(string, elicitation.Answer) error { return nil }
 func (a *testAdapter) RespondPermission(req, option string) error {
 	a.mu.Lock()
 	a.permissions = append(a.permissions, [2]string{req, option})

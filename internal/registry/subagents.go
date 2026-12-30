@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
@@ -830,6 +831,17 @@ func (a *subagentAdapter) RespondPermission(reqID, optionID string) error {
 		return fmt.Errorf("subagent parent session %s is not live", a.parentID)
 	}
 	return parent.RespondPermission(reqID, optionID)
+}
+
+// RespondElicitation forwards to the parent session, as RespondPermission does.
+func (a *subagentAdapter) RespondElicitation(reqID string, answer elicitation.Answer) error {
+	a.r.mu.RLock()
+	parent := a.r.sessions[a.parentID]
+	a.r.mu.RUnlock()
+	if parent == nil {
+		return fmt.Errorf("subagent parent session %s is not live", a.parentID)
+	}
+	return parent.RespondElicitation(reqID, answer, "")
 }
 
 func (a *subagentAdapter) Close(context.Context) error {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -126,10 +127,11 @@ func (f *fakeAdapter) Prompt(ctx context.Context, blocks []agentadapter.PromptBl
 	}
 	return "end_turn", nil
 }
-func (f *fakeAdapter) SendInput([]byte) error                 { return nil }
-func (f *fakeAdapter) Resize(uint16, uint16) error            { return nil }
-func (f *fakeAdapter) RespondPermission(string, string) error { return nil }
-func (f *fakeAdapter) Interrupt() error                       { return nil }
+func (f *fakeAdapter) SendInput([]byte) error                            { return nil }
+func (f *fakeAdapter) Resize(uint16, uint16) error                       { return nil }
+func (*fakeAdapter) RespondElicitation(string, elicitation.Answer) error { return nil }
+func (f *fakeAdapter) RespondPermission(string, string) error            { return nil }
+func (f *fakeAdapter) Interrupt() error                                  { return nil }
 func (f *fakeAdapter) Close(context.Context) error {
 	f.close.Do(func() { close(f.events); close(f.done) })
 	return nil
@@ -905,5 +907,47 @@ func TestPaddlerContextGoesWithFirstPromptAndAfterCompaction(t *testing.T) {
 	claude.append(eventlog.Event{Kind: "compaction", Payload: payload})
 	if carried(claude, ca, "system prompt agent") {
 		t.Fatal("an agent that takes a system prompt append also got the preamble")
+	}
+}
+
+func TestDaemonOwnedElicitation(t *testing.T) {
+	s, _, _ := testSession(t)
+	request := elicitation.Request{Server: "Mail", Message: "Send it?", Fields: []elicitation.Field{{Name: "to", Type: elicitation.TypeString, Required: true}}}
+	ask := func(ctx context.Context) chan error {
+		done := make(chan error, 1)
+		go func() {
+			answer, err := s.RequestElicitation(ctx, "e1", request)
+			if err == nil && answer.Content["to"] != "me" {
+				err = fmt.Errorf("answer = %+v", answer)
+			}
+			done <- err
+		}()
+		for len(s.PendingApprovals()) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		return done
+	}
+	done := ask(context.Background())
+	if err := s.RespondElicitation("e1", elicitation.Answer{Action: "accept"}, ""); err == nil {
+		t.Fatal("accepted a form without its required field")
+	}
+	if err := s.RespondElicitation("e1", elicitation.Answer{Action: "accept", Content: map[string]any{"to": "me"}}, "parent"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	logged, ok, err := s.Log.LatestOfKind("elicitation_resolved")
+	if err != nil || !ok || !strings.Contains(string(logged.Event.Payload), `"via":"parent"`) || !strings.Contains(string(logged.Event.Payload), `"to":"me"`) {
+		t.Fatalf("resolved = %s, %v", logged.Event.Payload, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done = ask(ctx)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(s.PendingApprovals()) != 0 || s.Status() != Idle {
+		t.Fatalf("pending=%+v status=%s", s.PendingApprovals(), s.Status())
 	}
 }

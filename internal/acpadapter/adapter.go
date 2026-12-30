@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"github.com/aiguy110/tandem/internal/acp"
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/assets"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/terminalhost"
 	"github.com/aiguy110/tandem/internal/workspacefs"
@@ -171,6 +173,8 @@ type Approval struct {
 	ToolCallID string           `json:"toolCallId"`
 	Title      string           `json:"title"`
 	Options    []ApprovalOption `json:"options"`
+	// Elicitation is set when the request is a form instead of options.
+	Elicitation *elicitation.Request `json:"elicitation,omitempty"`
 }
 
 type ApprovalOption struct {
@@ -227,8 +231,14 @@ type Adapter struct {
 	replaying        bool
 	// loading is set for the whole session/load replay, even when the replay
 	// is captured (replaying false), so replayed output never looks live.
-	loading       bool
-	permissions   map[string]pendingPermission
+	loading     bool
+	permissions map[string]pendingPermission
+	// cancelledRequests holds withdrawals that arrived before their request.
+	cancelledRequests []string
+	// mcpTools holds the running tool calls that go to an MCP server.
+	mcpTools map[string]mcpToolCall
+	// agentName is agentInfo.name from initialize.
+	agentName     string
 	liveTools     map[string]struct{}
 	toolFiles     map[string]string
 	toolTerminals map[string]string
@@ -301,7 +311,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 		cfg.MCPServers = []MCPServer{}
 	}
 	serviceCtx, serviceStop := context.WithCancel(childCtx)
-	a := &Adapter{cfg: cfg, ctx: childCtx, cancel: cancel, tr: tr, events: make(chan eventlog.Event, 256), errs: make(chan error, 32), done: make(chan struct{}), permissions: make(map[string]pendingPermission), liveTools: make(map[string]struct{}), toolFiles: make(map[string]string), toolTerminals: make(map[string]string), lastToolUpdate: make(map[string]string), serviceCtx: serviceCtx, serviceStop: serviceStop, auto: newAutonomousTracker()}
+	a := &Adapter{cfg: cfg, ctx: childCtx, cancel: cancel, tr: tr, events: make(chan eventlog.Event, 256), errs: make(chan error, 32), done: make(chan struct{}), permissions: make(map[string]pendingPermission), mcpTools: make(map[string]mcpToolCall), liveTools: make(map[string]struct{}), toolFiles: make(map[string]string), toolTerminals: make(map[string]string), lastToolUpdate: make(map[string]string), serviceCtx: serviceCtx, serviceStop: serviceStop, auto: newAutonomousTracker()}
 	if cfg.ParentToolCallIDPath != "" {
 		a.parentPath = strings.Split(cfg.ParentToolCallIDPath, ".")
 	}
@@ -342,6 +352,9 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 			} `json:"omp"`
 		} `json:"_meta"`
 		AuthMethods []json.RawMessage `json:"authMethods"`
+		AgentInfo   struct {
+			Name string `json:"name"`
+		} `json:"agentInfo"`
 	}
 	progress.Report(ctx, "Waiting for ACP adapter to initialize…")
 	if err := tr.Call(ctx, "initialize", map[string]any{
@@ -360,6 +373,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	a.caps = Capabilities{Structured: true, LoadSession: init.AgentCapabilities.LoadSession, ForkSession: init.AgentCapabilities.SessionCapabilities.Fork != nil, Image: init.AgentCapabilities.PromptCapabilities.Image, Steering: init.Meta.Steering.Supported}
 	a.subagentSendToParent = cfg.Subagents != nil && init.Meta.Omp.SubagentSendToParent
 	a.quota = quotaAdvertised(init.AgentCapabilities.Quota)
+	a.agentName = init.AgentInfo.Name
 	a.authMethods = a.terminalAuthMethods(init.AuthMethods)
 	a.mu.Unlock()
 	if cfg.UploadDir != "" && init.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {
@@ -419,6 +433,9 @@ func (a *Adapter) clientCapabilities() map[string]any {
 	// Opt in to terminal auth methods: on auth_required Tandem runs the
 	// method's command in the session's Terminal tab.
 	caps["auth"] = map[string]any{"terminal": true}
+	// Forms from MCP servers and the agent itself are shown as cards. The url
+	// mode is not offered: nothing here opens links on an agent's behalf.
+	caps["elicitation"] = map[string]any{"form": map[string]any{}}
 	// Opt in to the (unstable) Subagent Sessions RFD only when this adapter
 	// can host the child sessions; omp checks `subagents != null`.
 	if a.cfg.Subagents != nil {
@@ -840,6 +857,10 @@ func (a *Adapter) ValidatePrompt(blocks []PromptBlock) error {
 func (a *Adapter) RespondPermission(reqID, optionID string) error {
 	a.mu.Lock()
 	pending, ok := a.permissions[reqID]
+	if ok && pending.approval.Elicitation != nil {
+		a.mu.Unlock()
+		return fmt.Errorf("%s asks for a form, not a permission", reqID)
+	}
 	if ok && pending.local != nil && !slices.ContainsFunc(pending.approval.Options, func(o ApprovalOption) bool { return o.OptionID == optionID }) {
 		a.mu.Unlock()
 		return fmt.Errorf("unknown permission option: %s", optionID)
@@ -856,11 +877,7 @@ func (a *Adapter) RespondPermission(reqID, optionID string) error {
 	} else if err := a.tr.Respond(pending.wireID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": optionID}}); err != nil {
 		return err
 	}
-	if a.routeOf(pending.sessionID) == routeChild {
-		a.pushChild(pending.sessionID, map[string]any{"kind": "status", "status": "working"})
-		return nil
-	}
-	a.emit(map[string]any{"kind": "status", "status": "working"})
+	a.emitStatusAfter(pending.sessionID)
 	return nil
 }
 
@@ -894,6 +911,7 @@ func (a *Adapter) Interrupt() error {
 		tools = append(tools, id)
 	}
 	a.liveTools = make(map[string]struct{})
+	maps.DeleteFunc(a.mcpTools, func(_ string, call mcpToolCall) bool { return call.sessionID == a.sessionID })
 	// An aside runs its prompt against the fork returned by session/fork, not
 	// the durable parent session. Cancel whichever session currently owns the
 	// turn so interrupting /btw reaches the in-flight prompt.
@@ -908,11 +926,7 @@ func (a *Adapter) Interrupt() error {
 	a.serviceStop()
 	a.mu.Unlock()
 	for _, pending := range permissions {
-		if pending.local != nil {
-			// Its service request observes serviceStop and gives up.
-			continue
-		}
-		if err := a.tr.Respond(pending.wireID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}); err != nil {
+		if err := a.cancelPending(pending); err != nil {
 			return err
 		}
 	}
@@ -1082,6 +1096,10 @@ func (a *Adapter) readLoop() {
 }
 
 func (a *Adapter) dispatchNote(note acp.Notification) error {
+	if note.Method == cancelRequestMethod {
+		a.handleCancelRequest(note.Params)
+		return nil
+	}
 	if note.Method != "session/update" {
 		a.diagnostic(&OptionalUpdateError{Variant: note.Method})
 		return nil
@@ -1090,6 +1108,15 @@ func (a *Adapter) dispatchNote(note acp.Notification) error {
 }
 
 func (a *Adapter) handleRequest(req acp.Request) {
+	if a.withdrawn(req.ID) {
+		slog.Info("acp request already withdrawn by the agent", "session", a.cfg.SessionID, "method", req.Method)
+		_ = a.tr.RespondError(req.ID, requestCancelled, "request cancelled", nil)
+		return
+	}
+	if req.Method == elicitationMethod {
+		a.handleElicitation(req)
+		return
+	}
 	if req.Method != "session/request_permission" {
 		a.mu.Lock()
 		if a.serviceDone {
@@ -1522,11 +1549,15 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			if route != routeChild {
 				a.liveTools[id] = struct{}{}
 			}
+			if server := a.mcpServerOf(title, u["rawInput"], u["_meta"]); server != "" {
+				a.mcpTools[id] = mcpToolCall{sessionID: note.SessionID, server: server}
+			}
 			if terminalID != "" {
 				a.toolTerminals[id] = terminalID
 			}
 		} else {
 			delete(a.liveTools, id)
+			delete(a.mcpTools, id)
 			delete(a.toolFiles, id)
 			delete(a.toolTerminals, id)
 		}
@@ -1582,6 +1613,7 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		}
 		if status != "" && status != "pending" && status != "running" {
 			delete(a.liveTools, id)
+			delete(a.mcpTools, id)
 			delete(a.toolFiles, id)
 			delete(a.toolTerminals, id)
 		} else if terminalID != "" {

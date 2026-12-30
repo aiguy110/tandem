@@ -22,11 +22,12 @@ import (
 )
 
 const (
-	attentionPermission = "permission"
-	attentionTakeover   = "browser_takeover"
-	attentionWait       = "browser_blocked"
-	attentionSecret     = "secret_request"
-	attentionInstance   = "browser_instance_request"
+	attentionPermission  = "permission"
+	attentionElicitation = "elicitation"
+	attentionTakeover    = "browser_takeover"
+	attentionWait        = "browser_blocked"
+	attentionSecret      = "secret_request"
+	attentionInstance    = "browser_instance_request"
 )
 
 // codexAttentionWait stays under Codex's default 60s MCP tool timeout
@@ -164,27 +165,35 @@ func (a *attentionProducers) watchSession(s *session.Session, readSeq func(strin
 	mu.Lock()
 	last := s.Status()
 	permission := func(p agentadapter.Approval) {
+		if p.Elicitation != nil {
+			a.request(attentionElicitation, s.ID, p.ReqID, p.Title, "", p)
+			return
+		}
 		a.request(attentionPermission, s.ID, p.ReqID, "Permission requested", "", p)
 	}
 	unsub := s.OnEvent(func(le eventlog.LoggedEvent) {
 		switch le.Event.Kind {
-		case "permission_request", "permission_resolved", "status", "error":
+		case "permission_request", "permission_resolved", "elicitation_request", "elicitation_resolved", "status", "error":
 		default:
 			return
 		}
 		mu.Lock()
 		defer mu.Unlock()
 		switch le.Event.Kind {
-		case "permission_request":
+		case "permission_request", "elicitation_request":
 			var p agentadapter.Approval
 			if json.Unmarshal(le.Event.Payload, &p) == nil && p.ReqID != "" {
 				permission(p)
 				last = session.Blocked
 			}
-		case "permission_resolved":
+		case "permission_resolved", "elicitation_resolved":
 			var p struct{ ReqID, Resolution string }
 			if json.Unmarshal(le.Event.Payload, &p) == nil && p.ReqID != "" {
-				a.resolve(sessionAttentionID(attentionPermission, s.ID, p.ReqID), p.Resolution)
+				kind := attentionPermission
+				if le.Event.Kind == "elicitation_resolved" {
+					kind = attentionElicitation
+				}
+				a.resolve(sessionAttentionID(kind, s.ID, p.ReqID), p.Resolution)
 			}
 		case "status", "error":
 			var p struct {

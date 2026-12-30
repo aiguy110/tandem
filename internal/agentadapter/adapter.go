@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/workspace"
 )
@@ -56,6 +57,8 @@ type Approval struct {
 	ToolCallID string           `json:"toolCallId"`
 	Title      string           `json:"title"`
 	Options    []ApprovalOption `json:"options"`
+	// Elicitation is set when the request is a form instead of options.
+	Elicitation *elicitation.Request `json:"elicitation,omitempty"`
 }
 
 // Adapter is already started when returned by Factory. Implementations retain
@@ -68,6 +71,8 @@ type Adapter interface {
 	SendInput([]byte) error
 	Resize(cols, rows uint16) error
 	RespondPermission(reqID, optionID string) error
+	// RespondElicitation answers a form, checking the answer against it.
+	RespondElicitation(reqID string, answer elicitation.Answer) error
 	Interrupt() error
 	Close(context.Context) error
 	ExternalSessionID() string

@@ -29,6 +29,7 @@ import (
 	"github.com/aiguy110/tandem/internal/automation"
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/cron"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/historyimport"
@@ -601,6 +602,8 @@ type clientMessage struct {
 	IdleHours  float64 `json:"idleHours,omitempty"`
 	AcceptLoss string  `json:"acceptLoss,omitempty"`
 	OptionID   string  `json:"optionId"`
+	// Content holds the answers of an accepted form (elicitation_response).
+	Content map[string]any `json:"content,omitempty"`
 	// MethodID names an ACP terminal sign-in method (auth_terminal).
 	MethodID          string                    `json:"methodId,omitempty"`
 	ModeID            string                    `json:"modeId"`
@@ -2228,6 +2231,17 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		if err := sess.RespondPermission(m.ReqID, m.OptionID); err != nil {
+			c.commandError(m, err)
+			return
+		}
+		c.commandAck(m, sess.ID)
+	case "elicitation_response":
+		sess, ok := c.requireSession(m)
+		if !ok {
+			return
+		}
+		if err := sess.RespondElicitation(m.ReqID, elicitation.Answer{Action: m.Action, Content: m.Content}, m.FederationOrigin); err != nil {
+			slog.Warn("elicitation answer refused", "session_id", sess.ID, "req_id", m.ReqID, "action", m.Action, "origin_host", m.FederationOrigin, "error", err)
 			c.commandError(m, err)
 			return
 		}
@@ -4055,7 +4069,7 @@ func (c *connection) subscribe(m clientMessage) {
 // lightRequestKinds pair up into open/resolved requests that the client folds
 // from the whole transcript, so a light snapshot keeps every one of them.
 var lightRequestKinds = map[string]bool{
-	"permission_request": true, "takeover_request": true, "takeover_resolved": true,
+	"permission_request": true, "elicitation_request": true, "elicitation_resolved": true, "takeover_request": true, "takeover_resolved": true,
 	"secret_request": true, "secret_resolved": true,
 	"browser_instance_request": true, "browser_instance_resolved": true,
 }

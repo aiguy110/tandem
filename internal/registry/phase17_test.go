@@ -14,6 +14,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/session"
@@ -79,8 +80,9 @@ func (a *phaseAdapter) SendInput(b []byte) error {
 	}
 	return nil
 }
-func (a *phaseAdapter) Resize(uint16, uint16) error            { return nil }
-func (a *phaseAdapter) RespondPermission(string, string) error { return nil }
+func (a *phaseAdapter) Resize(uint16, uint16) error                       { return nil }
+func (*phaseAdapter) RespondElicitation(string, elicitation.Answer) error { return nil }
+func (a *phaseAdapter) RespondPermission(string, string) error            { return nil }
 func (a *phaseAdapter) Interrupt() error {
 	select {
 	case <-a.prompt:

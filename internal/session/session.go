@@ -15,6 +15,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/assets"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	proc "github.com/aiguy110/tandem/internal/process"
 )
@@ -42,10 +43,12 @@ type Session struct {
 	// repository grants). Adapter-owned ACP approvals are absent from this map
 	// and continue through Adapter.RespondPermission.
 	approvalHandlers map[string]func(string) error
-	listeners        map[uint64]func(eventlog.LoggedEvent)
-	nextListener     uint64
-	turnEndListeners map[uint64]func(TurnEnd)
-	mentionListeners map[uint64]func([]string)
+	// elicitationAnswers waits for answers to daemon-owned forms, the same way.
+	elicitationAnswers map[string]chan elicitation.Answer
+	listeners          map[uint64]func(eventlog.LoggedEvent)
+	nextListener       uint64
+	turnEndListeners   map[uint64]func(TurnEnd)
+	mentionListeners   map[uint64]func([]string)
 	// spawnedMentions holds, by lowercased `@session:` reference, the agent-only
 	// note for an agent an `@new-repo-session:` reference just spawned; the prompt
 	// that mentions it consumes the note.
@@ -245,7 +248,7 @@ func NewWithStatus(id, name string, spec agentadapter.Spec, adapter agentadapter
 	if adapter == nil || log == nil {
 		return nil, errors.New("session: adapter and event log are required")
 	}
-	s := &Session{ID: id, Name: name, Spec: spec, Log: log, adapter: adapter, status: status, controlMode: "transcript", lastActivity: time.Now(), approvals: map[string]agentadapter.Approval{}, approvalHandlers: map[string]func(string) error{}, listeners: map[uint64]func(eventlog.LoggedEvent){}, done: make(chan struct{})}
+	s := &Session{ID: id, Name: name, Spec: spec, Log: log, adapter: adapter, status: status, controlMode: "transcript", lastActivity: time.Now(), approvals: map[string]agentadapter.Approval{}, approvalHandlers: map[string]func(string) error{}, elicitationAnswers: map[string]chan elicitation.Answer{}, listeners: map[uint64]func(eventlog.LoggedEvent){}, done: make(chan struct{})}
 	if spec.ResolvedLaunch != nil {
 		s.distribution = spec.ResolvedLaunch.Distribution
 	}
@@ -512,15 +515,19 @@ func (s *Session) append(ev eventlog.Event) (eventlog.LoggedEvent, error) {
 		var wire struct {
 			Kind, Status, ReqID, ToolCallID, Title, Text, ParentID string
 			Options                                                []agentadapter.ApprovalOption
+			Elicitation                                            *elicitation.Request
 		}
 		if json.Unmarshal(ev.Payload, &wire) == nil {
 			s.mu.Lock()
 			switch wire.Kind {
 			case "status":
 				s.status = Status(wire.Status)
-			case "permission_request":
+			case "permission_request", "elicitation_request":
 				s.status = Blocked
-				s.approvals[wire.ReqID] = agentadapter.Approval{ReqID: wire.ReqID, ToolCallID: wire.ToolCallID, Title: wire.Title, Options: wire.Options}
+				s.approvals[wire.ReqID] = agentadapter.Approval{ReqID: wire.ReqID, ToolCallID: wire.ToolCallID, Title: wire.Title, Options: wire.Options, Elicitation: wire.Elicitation}
+			case "permission_resolved", "elicitation_resolved":
+				// The agent can withdraw a request on its own.
+				delete(s.approvals, wire.ReqID)
 			case "compaction":
 				if completedCompaction(wire.Status) && agentadapter.PaddlerPreamble(s.Spec) != "" && !s.paddlerNoteArmed {
 					s.paddlerNoteArmed = true
@@ -1134,6 +1141,110 @@ func (s *Session) RespondPermission(reqID, optionID string) error {
 	return nil
 }
 
+// RespondElicitation answers a form raised by the agent, one of its MCP
+// servers or the daemon. via names where the user answered when that was not
+// this host's own UI: a federated host's ID or "telegram".
+func (s *Session) RespondElicitation(reqID string, answer elicitation.Answer, via string) error {
+	s.mu.Lock()
+	approval, known := s.approvals[reqID]
+	if known {
+		if approval.Elicitation == nil {
+			s.mu.Unlock()
+			return fmt.Errorf("%s asks for a permission, not a form", reqID)
+		}
+		checked, err := approval.Elicitation.Check(answer)
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		answer = checked
+	}
+	owned := s.elicitationAnswers[reqID]
+	if owned != nil {
+		delete(s.elicitationAnswers, reqID)
+		delete(s.approvals, reqID)
+		owned <- answer
+	}
+	adapter := s.adapter
+	s.mu.Unlock()
+	if owned == nil {
+		if err := adapter.RespondElicitation(reqID, answer); err != nil {
+			return err
+		}
+	}
+	if !known {
+		// A subagent's form, answered through its parent: the child records it.
+		return nil
+	}
+	s.elicitationResolved(reqID, approval.Elicitation, answer, via)
+	if owned != nil {
+		s.emitStatusAfterApproval()
+	}
+	return nil
+}
+
+func (s *Session) elicitationResolved(reqID string, request *elicitation.Request, answer elicitation.Answer, via string) {
+	resolution := map[string]string{elicitation.ActionAccept: "answered", elicitation.ActionDecline: "declined", elicitation.ActionCancel: "dismissed"}[answer.Action]
+	slog.Info("elicitation answered", "session_id", s.ID, "req_id", reqID, "server", request.Server, "action", answer.Action, "via", via, "waited_ms", time.Now().UnixMilli()-request.RaisedAt)
+	event := map[string]any{"kind": "elicitation_resolved", "reqId": reqID, "resolution": resolution}
+	if len(answer.Content) > 0 {
+		event["content"] = answer.Content
+	}
+	if via != "" {
+		event["via"] = via
+	}
+	payload, err := json.Marshal(event)
+	if err != nil {
+		slog.Error("elicitation answer cannot be recorded", "session_id", s.ID, "req_id", reqID, "error", err)
+		return
+	}
+	s.emit(eventlog.Event{Kind: "elicitation_resolved", Payload: payload})
+}
+
+// RequestElicitation shows a form the daemon itself holds, such as one from an
+// MCP server behind the sandbox gateway, and blocks until the user answers,
+// the context ends or the session closes.
+func (s *Session) RequestElicitation(ctx context.Context, reqID string, request elicitation.Request) (elicitation.Answer, error) {
+	answers := make(chan elicitation.Answer, 1)
+	if request.RaisedAt == 0 {
+		request.RaisedAt = time.Now().UnixMilli()
+	}
+	s.mu.Lock()
+	if _, exists := s.approvals[reqID]; exists {
+		s.mu.Unlock()
+		return elicitation.Answer{}, fmt.Errorf("request already pending: %s", reqID)
+	}
+	s.elicitationAnswers[reqID] = answers
+	s.mu.Unlock()
+	payload, err := json.Marshal(map[string]any{
+		"kind": "elicitation_request", "reqId": reqID, "toolCallId": reqID,
+		"title": request.Title(), "options": []agentadapter.ApprovalOption{}, "elicitation": request,
+	})
+	if err != nil {
+		return elicitation.Answer{}, err
+	}
+	slog.Info("elicitation raised", "session_id", s.ID, "req_id", reqID, "server", request.Server, "fields", len(request.Fields))
+	s.emit(eventlog.Event{Kind: "elicitation_request", Payload: payload})
+	select {
+	case answer := <-answers:
+		return answer, nil
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-s.done:
+		err = errors.New("session closed while awaiting an answer")
+	}
+	s.mu.Lock()
+	_, pending := s.elicitationAnswers[reqID]
+	delete(s.elicitationAnswers, reqID)
+	delete(s.approvals, reqID)
+	s.mu.Unlock()
+	if pending {
+		s.expireApprovals(map[string]agentadapter.Approval{reqID: {ReqID: reqID, Elicitation: &request}})
+		s.emitStatusAfterApproval()
+	}
+	return elicitation.Answer{}, err
+}
+
 func permissionOutcome(approval agentadapter.Approval, optionID string) string {
 	for _, option := range approval.Options {
 		if option.OptionID != optionID {
@@ -1162,8 +1273,9 @@ func (s *Session) permissionResolved(reqID, resolution string) {
 }
 
 // resetApprovalsLocked drops the approvals of the agent's process and returns
-// them. Daemon-owned ones stay: their requester still waits, and gives up
-// through its own context when the process it serves is gone.
+// them. Daemon-owned permissions stay: their requester still waits, and gives up
+// through its own context when the process it serves is gone. Daemon-owned forms
+// are cancelled, because they belong to a tool call of the agent.
 func (s *Session) resetApprovalsLocked() map[string]agentadapter.Approval {
 	dropped := make(map[string]agentadapter.Approval)
 	for id, approval := range s.approvals {
@@ -1172,11 +1284,21 @@ func (s *Session) resetApprovalsLocked() map[string]agentadapter.Approval {
 			delete(s.approvals, id)
 		}
 	}
+	for _, answers := range s.elicitationAnswers {
+		answers <- elicitation.Answer{Action: elicitation.ActionCancel}
+	}
+	clear(s.elicitationAnswers)
 	return dropped
 }
 
 func (s *Session) expireApprovals(approvals map[string]agentadapter.Approval) {
-	for id := range approvals {
+	for id, approval := range approvals {
+		if request := approval.Elicitation; request != nil {
+			slog.Info("elicitation expired", "session_id", s.ID, "req_id", id, "server", request.Server, "waited_ms", time.Now().UnixMilli()-request.RaisedAt)
+			payload, _ := json.Marshal(map[string]string{"kind": "elicitation_resolved", "reqId": id, "resolution": "expired"})
+			s.emit(eventlog.Event{Kind: "elicitation_resolved", Payload: payload})
+			continue
+		}
 		s.permissionResolved(id, "expired")
 	}
 }

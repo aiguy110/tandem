@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	processx "github.com/aiguy110/tandem/internal/process"
 )
@@ -226,6 +227,10 @@ func (a *Adapter) Interrupt() error { return a.SendInput([]byte{3}) }
 
 func (a *Adapter) Prompt(string) error {
 	return errors.New("pty adapter: structured prompts are unsupported")
+}
+
+func (a *Adapter) RespondElicitation(string, elicitation.Answer) error {
+	return errors.New("PTY adapter does not support forms")
 }
 
 func (a *Adapter) RespondPermission(string, string) error {

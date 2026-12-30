@@ -223,7 +223,7 @@ func (a *Adapter) CancelSubagent(externalID string) error {
 	a.mu.Unlock()
 	slog.Info("acp subagent cancel requested", "session", a.cfg.SessionID, "child_session", externalID, "client_turns", active, "permissions", len(permissions))
 	for _, pending := range permissions {
-		if err := a.tr.Respond(pending.wireID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}); err != nil {
+		if err := a.cancelPending(pending); err != nil {
 			return err
 		}
 	}

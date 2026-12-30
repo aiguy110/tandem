@@ -287,6 +287,7 @@ function handle(msg) {
     if (text.includes('DERISK_BIGTERM')) return void runBigTerm();
     if (text.includes('DERISK_SERVICE_CANCEL')) return void runServiceCancel();
     if (text.includes('DERISK_CANCEL')) return void runCancel();
+    if (text.includes('DERISK_ELICIT')) return void runElicit(text.includes('WITHDRAW'));
     return runDefault();
   }
   // the client's response to our permission request (default + cancel turns)
@@ -457,6 +458,29 @@ async function runServiceCancel() {
   } catch (e) {
     note({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `SERVICE_CANCEL_ERROR ${e.message}` } });
   }
+}
+
+// ---- DERISK_ELICIT: a form asked during an MCP tool call; with WITHDRAW the
+// agent takes the question back itself. ----
+async function runElicit(withdraw) {
+  note({
+    sessionUpdate: 'tool_call', toolCallId: 'tc_mcp', title: 'send', status: 'in_progress',
+    _meta: { claudeCode: { toolName: 'mcp__Mail__send' } },
+  });
+  const answered = call('elicitation/create', {
+    mode: 'form', message: 'Send it?',
+    requestedSchema: { type: 'object', properties: { ok: { type: 'string', enum: ['yes', 'no'] } }, required: ['ok'] },
+  });
+  if (withdraw) send({ jsonrpc: '2.0', method: '$/cancel_request', params: { requestId: nextCallId } });
+  let text;
+  try {
+    text = `ELICITED ${JSON.stringify(await answered)}`;
+  } catch (e) {
+    text = `ELICIT_ERROR ${e.rpcError?.code}`;
+  }
+  note({ sessionUpdate: 'tool_call_update', toolCallId: 'tc_mcp', status: 'completed' });
+  note({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+  finish('end_turn');
 }
 
 // ---- DERISK_CANCEL: a turn that only ends via session/cancel ----

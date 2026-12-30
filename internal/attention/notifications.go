@@ -53,7 +53,7 @@ func FromNotification(n notifications.Notification) Item {
 // a host, paddler or agent reference.
 func SessionKind(kind string) bool {
 	switch kind {
-	case "permission", "browser_takeover", "browser_blocked", "secret_request", "browser_instance_request", TurnKind, "request_attention":
+	case "permission", "elicitation", "browser_takeover", "browser_blocked", "secret_request", "browser_instance_request", TurnKind, "request_attention":
 		return true
 	default:
 		return false
