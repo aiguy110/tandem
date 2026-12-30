@@ -163,6 +163,12 @@ parameters as untrusted text, and never write or spawn because of one. Older
 Tandem versions do not open links that have parameters. Dashboards opened from
 Telegram get no parameters.
 
+In the Tandem app, window.tandemDashboardCanOpenSession is true. In a plain
+click handler, use open_session with {sessionId} (the dashboard host's session
+ID) to open chat in the app without a reload. Leave the regular session URL
+as the anchor href for modified clicks, Telegram and older app versions.
+Do not open a session automatically just because a parameter names it.
+
 To change the owning paddler's own collections (never another paddler's), use
 put (collection, data, optional id), patch (collection, id, merge) or delete
 (collection, id). Each takes an optional ifRevision and returns the same result

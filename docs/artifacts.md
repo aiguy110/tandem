@@ -124,6 +124,9 @@ confirm the outcome, check the session list before starting another.
 The daemon starts sessions only for the current pin and revision. After success,
 the dashboard stays open with **Open session**, unless its `spawn` request sets
 `autoOpen: true`. Both paths open normal chat with **Back to dashboard**.
+`open_session` follows a session link in the same Tandem tab. For an open
+session, chat includes **Back to dashboard**. Pass the dashboard host's session
+ID. Keep a normal session URL on links for modified clicks and non-Tandem viewers.
 Pin trusted, preferably self-contained HTML: scripts run in
 the dashboard can read and transmit any collection data made available to it.
 Artifacts, including the HTML of pinned dashboards, are readable independently
@@ -140,7 +143,8 @@ what to highlight. The page gets them when it loads, and over the bridge when th
 follows another link while it is open. They stay in the address, so a reload passes them again.
 
 The parent side of the bridge is `ui/src/dashboardBridge.ts`. The Telegram dashboard page
-([channels.md § Dashboards](channels.md#dashboards)) uses it too, without `spawn`.
+([channels.md § Dashboards](channels.md#dashboards)) uses it too, without `spawn`
+or `open_session`.
 
 ## Revision picker
 

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { dashboardSessionOrigin, parseDashboardRoute } from '../artifacts';
 import { __testApplyServerMsg, useStore } from '../store';
-import type { ArtifactRevisionInfo, ClientMsg } from '../wire';
+import type { ArtifactRevisionInfo, ClientMsg, SessionSummary } from '../wire';
 import { clearToken, WsClient } from '../ws/client';
 import { DashboardPage } from './DashboardPage';
 
@@ -94,6 +94,43 @@ it('opens a direct link and authenticates the exact opaque dashboard frame and t
 
   fireEvent.click(screen.getByRole('button', { name: /Back/ }));
   expect(location.hash).toBe('');
+});
+
+it('opens a known dashboard-host session in the current app and preserves dashboard history', async () => {
+  const route = { hostId: 'build-box', slug, params: 'session=s1' };
+  const hash = '#/dashboard/build-box/releases?session=s1';
+  history.replaceState(null, '', hash);
+  const session = (id: string): SessionSummary => ({
+    id, name: id, agent: 'pi', adapter: 'acp', status: 'idle',
+    workspace: { kind: 'existing', repo: 'test', repoPath: '/w', cwd: '/w', branch: 'main' },
+    pendingApprovals: 0, controlMode: 'transcript', canHandoff: false,
+  });
+  act(() => __testApplyServerMsg({ t: 'agents', agents: [session('s1'), session('fed~build-box~s1')] }));
+  render(<DashboardPage {...route} />);
+  await reply(requests[0], revision(11));
+  const { source, token } = await frameFor(11);
+  const open = { tandem: protocol, token, op: 'open_session' };
+  const missing = mockPort();
+  send(source, { ...open, sessionId: 'not/a/session' }, missing.port);
+  expect(missing.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: expect.any(String) });
+  expect(location.hash).toBe(hash);
+
+  const denied = mockPort();
+  send(source, { ...open, token: 'wrong', sessionId: 's1' }, denied.port);
+  expect(denied.postMessage).not.toHaveBeenCalled();
+  expect(location.hash).toBe(hash);
+
+  const accepted = mockPort();
+  act(() => send(source, { ...open, sessionId: 's1' }, accepted.port));
+  expect(useStore.getState()).toMatchObject({ focusedId: 'fed~build-box~s1', pane: 'chat' });
+  expect(dashboardSessionOrigin(location.hash)).toEqual({ ...route, sessionId: 'fed~build-box~s1' });
+  expect(accepted.postMessage).toHaveBeenCalledWith({ tandem: protocol, result: {} });
+
+  history.replaceState(null, '', hash);
+  const closed = mockPort();
+  act(() => send(source, { ...open, sessionId: 'closed' }, closed.port));
+  expect(location.hash).toBe('#/session/fed~build-box~closed');
+  expect(closed.postMessage).toHaveBeenCalledWith({ tandem: protocol, result: {} });
 });
 
 it('routes a remote paddler dashboard to its host and refreshes only on that host\'s changes', async () => {

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ARTIFACT_SANDBOX } from '../artifactDocument';
-import { openDashboardSessionRoute, parseDashboardRoute, sameDashboard, useArtifactContent } from '../artifacts';
+import { openDashboardSessionRoute, parseDashboardRoute, sameDashboard, useArtifactContent, type DashboardRoute } from '../artifacts';
 import { attachDashboardBridge, dashboardDocument, MAX_SESSION_NAME, MAX_SPAWN_PROMPT_BYTES, type DashboardBridge, type DashboardSpawnInput, type DashboardSpawnReply } from '../dashboardBridge';
 import { hostLabel } from '../paddlers';
-import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
+import { sessionHash } from '../sessionLinks';
+import { hostSession, isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
 import type { ArtifactRevisionInfo, DashboardSpawnPhase } from '../wire';
 import { ArtifactPageSurface } from './ArtifactView';
 
@@ -12,6 +13,14 @@ interface SpawnRequest extends DashboardSpawnInput {
   reply: DashboardSpawnReply;
   signal: AbortSignal;
   revision: ArtifactRevisionInfo;
+}
+
+function focusDashboardSession(route: DashboardRoute, sessionId: string) {
+  const store = useStore.getState();
+  store.focus(sessionId);
+  store.setPane('chat');
+  store.revealInRail(sessionId);
+  openDashboardSessionRoute(route, sessionId);
 }
 
 export function DashboardPage({ hostId: requestedHost, slug, params = '', active = true }: { hostId?: string; slug: string; params?: string; active?: boolean }) {
@@ -35,11 +44,7 @@ export function DashboardPage({ hostId: requestedHost, slug, params = '', active
   };
   const openSession = (sessionId: string) => {
     dismiss();
-    const store = useStore.getState();
-    store.focus(sessionId);
-    store.setPane('chat');
-    store.revealInRail(sessionId);
-    openDashboardSessionRoute({ ...(hostId ? { hostId } : {}), slug, ...(params ? { params } : {}) }, sessionId);
+    focusDashboardSession({ ...(hostId ? { hostId } : {}), slug, ...(params ? { params } : {}) }, sessionId);
   };
 
   useEffect(() => {
@@ -96,7 +101,7 @@ function DashboardFrame({ hostId, slug, params, revision, version, html, offer }
   const [token] = useState(() => crypto.randomUUID());
   // Later parameters go over the bridge: a new document would lose page state.
   const [initialParams] = useState(params);
-  const doc = useMemo(() => dashboardDocument(html, token, initialParams), [html, token, initialParams]);
+  const doc = useMemo(() => dashboardDocument(html, token, initialParams, true), [html, token, initialParams]);
   // This frame is keyed by artifact/revision; the snapshot does not change
   // on collection invalidations.
   const { current: pinned } = useRef(revision);
@@ -109,6 +114,14 @@ function DashboardFrame({ hostId, slug, params, revision, version, html, offer }
       version: () => useStore.getState().dashboardVersions[hostId ?? LOCAL_HOST_ID] ?? 0,
       read: (request, signal) => useStore.getState().readDashboardCollections({ ...request, ...target }, signal),
       write: (request, signal) => useStore.getState().writeDashboardCollection({ ...request, ...target }, signal),
+      openSession: (sessionId) => {
+        const route = parseDashboardRoute(location.hash);
+        const session = hostSession(useStore.getState().sessions, hostId, sessionId);
+        if (!route || sessionId.includes('/')) return false;
+        if (session) focusDashboardSession(route, session.id);
+        else location.hash = sessionHash(hostId ? `fed~${hostId}~${sessionId}` : sessionId);
+        return true;
+      },
       spawn: (request, reply, signal) => offer({ ...request, reply, signal, revision: pinned }),
     }, initialParams);
     attached.current = bridge;

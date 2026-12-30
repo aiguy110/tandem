@@ -30,6 +30,8 @@ export interface DashboardBridgeHost {
   version(): number;
   read(request: DashboardCollectionRead, signal: AbortSignal): Promise<unknown>;
   write(request: DashboardCollectionWrite, signal: AbortSignal): Promise<unknown>;
+  // Opens a known session of the dashboard's host without leaving the app.
+  openSession?(sessionId: string): boolean;
   // Offers a session start to the user; false when another one is waiting.
   // Absent where dashboards may not start sessions.
   spawn?(request: DashboardSpawnInput, reply: DashboardSpawnReply, signal: AbortSignal): boolean;
@@ -45,8 +47,8 @@ export interface DashboardBridge {
 
 // params is the query string of the dashboard's link. Anyone can write a link,
 // so it must not be able to end the script it is embedded in.
-export function dashboardDocument(html: string, token: string, params = ''): string {
-  const bootstrap = `<script>{const token=${JSON.stringify(token)};Object.defineProperty(window,'tandemDashboardToken',{value:token});Object.defineProperty(window,'tandemDashboardParams',{value:${JSON.stringify(params).replace(/</g, '\\u003c')}});addEventListener('pagehide',()=>parent.postMessage({tandem:'${PROTOCOL}',token,type:'unloaded'},'*'),{once:true});}</script>`;
+export function dashboardDocument(html: string, token: string, params = '', canOpenSession = false): string {
+  const bootstrap = `<script>{const token=${JSON.stringify(token)};Object.defineProperty(window,'tandemDashboardToken',{value:token});Object.defineProperty(window,'tandemDashboardParams',{value:${JSON.stringify(params).replace(/</g, '\\u003c')}});Object.defineProperty(window,'tandemDashboardCanOpenSession',{value:${canOpenSession}});addEventListener('pagehide',()=>parent.postMessage({tandem:'${PROTOCOL}',token,type:'unloaded'},'*'),{once:true});}</script>`;
   return artifactDocument(html, bootstrap);
 }
 
@@ -157,6 +159,20 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
       watch?.close();
       watch = port;
       sendParams();
+      return;
+    }
+    if (message.op === 'open_session') {
+      if (!host.openSession) {
+        refuse(port, 'Open this dashboard in Tandem to use in-app session links');
+        return;
+      }
+      const { sessionId } = message;
+      if (!validString(sessionId) || !sessionId || !host.openSession(sessionId)) {
+        refuse(port, 'Invalid dashboard session link');
+        return;
+      }
+      port.postMessage({ tandem: PROTOCOL, result: {} });
+      port.close();
       return;
     }
     if (message.op === 'spawn') {
