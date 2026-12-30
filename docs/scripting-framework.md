@@ -414,6 +414,7 @@ for (const { fields } of events) {
   `truncated`.
 - The tool reads any session on this host, closed ones included, whichever
   paddler the script acts for. Only scripts have it, not agent sessions.
+  Automation history records the call and turn reference, not the returned transcript.
 
 [Models](inference.md#http-api) need no grant: every run has a key for `/v1`.
 

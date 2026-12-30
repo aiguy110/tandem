@@ -143,7 +143,8 @@ const { structuredContent: turn } = await tools["tandem-control"].turn_read({
 Entries are in order, with `type` `prompt` (`text`, `from`, `threadId`), `reply`
 (`text`), `tool_call` (`title`, `kind`, `status`, `input`, `output`) or `error`
 (`text`). `toolChars` limits each tool input and output (default 2000, 0 to leave
-them out, at most 20000); `truncated` marks what was cut.
+them out, at most 20000); `truncated` marks what was cut. The automation audit
+keeps the call and turn reference, not the returned transcript.
 
 ### Posting a notification
 

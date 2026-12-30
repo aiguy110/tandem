@@ -2,6 +2,7 @@ package automation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -71,6 +72,40 @@ process.exit(7);
 	storedFailed, err := service.Store.AutomationRun(failed.RunID)
 	if err != nil || storedFailed == nil || storedFailed.Reason != "script_failed" {
 		t.Fatalf("stored failed=%+v err=%v", storedFailed, err)
+	}
+}
+
+type transcriptTool struct{}
+
+func (transcriptTool) Invoke(context.Context, string, json.RawMessage) (any, error) {
+	return json.RawMessage(`{"structuredContent":{"finalReply":"Private final reply","entries":[{"text":"Private prompt"}]}}`), nil
+}
+
+func (transcriptTool) Close() error { return nil }
+
+func TestTurnReadLeavesTranscriptOutOfAutomationAudit(t *testing.T) {
+	s, repo := testAutomationService(t)
+	const tool = "tandem-control.turn_read"
+	s.Tools = func(context.Context, string, string, []string, string) (ToolSession, error) {
+		return transcriptTool{}, nil
+	}
+	result, err := s.execute(context.Background(), repo, "<evaluate>", []byte(`
+import { tools } from "tandem:runtime";
+const turn = await tools.call("tandem-control.turn_read", {sessionId:"example", promptId:"first"});
+if (turn.structuredContent.finalReply !== "Private final reply") throw new Error("Script did not get the transcript");
+`), Manifest{Name: "audit", Tools: []ToolPermission{{Name: tool, Reason: "Read a turn"}}}, invocation{trigger: "evaluate"})
+	if err != nil || result.Status != "succeeded_quiet" {
+		t.Fatalf("run=%+v err=%v", result, err)
+	}
+	calls, err := s.Store.AutomationToolCalls(result.RunID)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("calls=%+v err=%v", calls, err)
+	}
+	got := calls[0]
+	if got.ToolName != tool || got.CompletedAt == nil ||
+		!strings.Contains(string(got.Arguments), `"promptId":"first"`) ||
+		string(got.Result) != `{"redacted":"turn transcript"}` {
+		t.Fatalf("unexpected audit record: %+v", got)
 	}
 }
 

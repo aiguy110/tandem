@@ -633,6 +633,10 @@ func (s *Service) auditToolHandler(runID string, allowed []string, tools ToolSes
 		if err != nil {
 			message := err.Error()
 			call.Error = &message
+		} else if name == "tandem-control.turn_read" {
+			// The script gets the full response; the audit must not create
+			// another persisted copy of the session transcript.
+			call.Result = json.RawMessage(`{"redacted":"turn transcript"}`)
 		} else {
 			call.Result, _ = json.Marshal(value)
 		}
