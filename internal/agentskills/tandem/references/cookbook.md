@@ -443,6 +443,12 @@ second schema just for the page.
    In a script, check `isError` on each tool result; the published ID is
    `structuredContent.artifactId`, not a top-level property.
 
+For a live example, see the [roadmap dashboard](https://github.com/aiguy110/tandem/blob/master/.tandem/roadmap-dashboard.html).
+Its dispatcher publishes the latest quota reading, pause thresholds, and pause
+reason as collection data. The dashboard doesn't probe the harness itself;
+the numbers are from the last check, not a live meter. Unknown usage is shown
+as unknown, never as 0%.
+
 A pinned dashboard and every script it loads can read its paddler's private
 collections and change its own collections. Pin only trusted code, preferably self-contained, and don't
 embed private collection data in the published HTML: other host-local agents
@@ -519,8 +525,7 @@ item `doing` first, then wakes the thread named after it.
 - Usage it can't read holds everything back.
 
 An item that was already begun resumes without the spacing, but not past the usage
-limits. The dashboard shows what each item waits for. The checks only decide when
-a session starts; a long item can still use a lot once it runs.
+limits. These checks govern new wakes; they don't interrupt a running turn.
 
 **Charter** (or put it in the roadmap file itself, so it goes away with the
 work):
@@ -546,9 +551,13 @@ it. `stalled` means that kept happening: tell the user and stop.
 2. `scripts_preapprove {path: ".tandem/scripts/roadmap.ts", registerSchedule: true}`.
 3. `scripts_run {path: ".tandem/scripts/roadmap.ts"}` starts the first item, or
    prints why it doesn't.
-4. Optional: pin a dashboard (recipe 6) over `roadmap-view`. The example shows
-   5-hour and weekly usage with pause markers, and can set a blocked item to
-   `ready`.
+4. Optional: publish and pin [the roadmap dashboard](#6-dashboards-over-collections).
+   It reads `roadmap-view/current` for the roadmap snapshot and quota, and
+   `roadmap` for live item state. The dispatcher refreshes quota each run, even
+   if nothing can start. The bars show percent used; the markers show where
+   dispatch pauses: at 50% on the 5-hour bar, or above the moving threshold on
+   the weekly bar. **Cleared, resume** sets an item to `ready`; the next
+   eligible run still applies the quota checks.
 5. Every item done: `scripts_unregister {path: ".tandem/scripts/roadmap.ts"}`,
    then tell the user.
 

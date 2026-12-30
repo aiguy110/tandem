@@ -130,6 +130,10 @@ Artifacts, including the HTML of pinned dashboards, are readable independently
 of the bridge, so don't bake private collection values into published HTML.
 Downloads and historical revisions cannot use the bridge.
 
+See the [dashboard cookbook](../internal/agentskills/tandem/references/cookbook.md#6-dashboards-over-collections)
+for publishing and pinning, and the [roadmap recipe](../internal/agentskills/tandem/references/cookbook.md#7-working-through-a-roadmap)
+for a dashboard with subscription usage and dispatch pause markers.
+
 A dashboard's URL is `#/dashboard/<slug>`, or `#/dashboard/<hostId>/<slug>` for another host's
 paddler. It can end in `?<params>`, which Tandem passes to the page unread, so a link can say
 what to highlight. The page gets them when it loads, and over the bridge when the user
