@@ -127,18 +127,6 @@ Done when the rail alone shows everything waiting on the user until they deal wi
 agent asked to change how notifications behave can find the policy in the Tandem skill and
 propose the edit.
 
-## 8. Release notes and upgrade review
-
-Design: [`upgrade-review.md`](upgrade-review.md).
-
-| Item | Needs | Touches | Done |
-|---|---|---|---|
-| 8.1 Written notes for each release, shipped in the binary and used for the GitHub release, with a flag for whether to suggest a review and what the release affects. Add writing them to the release procedure in `AGENTS.md`. | | release, updater | |
-| 8.2 One upgrade review in place of the configuration-only one. Its card lists the reasons: a configuration change, a shipped script that conflicts with the user's changes, or release notes since the host's last version that affect something it uses. One agent handles them all, started only by the user. | 7.4, 8.1 | updater, attention | |
-
-Done when an upgrade that affects the user's setup offers one review covering everything since
-their last version, and any other upgrade asks nothing.
-
 ## 9. Invite phrases
 
 Design: [`federation.md` § Invite phrases](federation.md#invite-phrases-planned).
@@ -151,6 +139,18 @@ Design: [`federation.md` § Invite phrases](federation.md#invite-phrases-planned
 
 Done when the user can link two agents, or pair two hosts, by typing five words on the second
 host, also on a network that blocks the DHT.
+
+## 8. Release notes and upgrade review
+
+Design: [`upgrade-review.md`](upgrade-review.md).
+
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 8.1 Written notes for each release, shipped in the binary and used for the GitHub release, with a flag for whether to suggest a review and what the release affects. Add writing them to the release procedure in `AGENTS.md`. | | release, updater | |
+| 8.2 One upgrade review in place of the configuration-only one. Its card lists the reasons: a configuration change, a shipped script that conflicts with the user's changes, or release notes since the host's last version that affect something it uses. One agent handles them all, started only by the user. | 7.4, 8.1 | updater, attention | |
+
+Done when an upgrade that affects the user's setup offers one review covering everything since
+their last version, and any other upgrade asks nothing.
 
 ## Working through it
 
