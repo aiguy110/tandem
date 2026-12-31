@@ -1144,9 +1144,16 @@ carries it, and it cannot be shown again.
 | `invite_redeem` | `ticket`, `sessionId` or `slug`, optional `alias`, `budgetIn`, `budgetOut`, `lifetimeSec` | `invite`. Budgets and lifetime can only lower the issuer's |
 | `invite_list` | optional `sessionId` or `slug` | `invites`, including those that ended in the last 31 days |
 | `invite_revoke` | `inviteId` | `invite`. Takes effect at once on this host; `peerUnaware` stays set until the peer has been told |
+| `relay_settings` | optional `relays`: `{public, custom[]}` to save and apply | `relays`: `{public, custom[], available, running, connected[], error?, endpointId}` |
+
+The daemon broadcasts `{t:'invites_changed'}` when an invite, a peer's connection or the relay
+settings change. It carries no details, because clients without admin access receive it too;
+send `invite_list` again. Expiry is not broadcast, so compare `expiresAt`.
 
 An `invite` is `{id, role, state, endReason?, agent, peer?, peerHostName?, peerEndpoint?,
-budgetIn, budgetOut, createdAt, redeemedAt?, expiresAt, endedAt?, peerUnaware?}`. `role` is
+budgetIn, budgetOut, createdAt, redeemedAt?, expiresAt, endedAt?, peerUnaware?, path?}`. `path` is
+`direct`, `relayed` or `unreachable`, and absent until the first connection; `invite_list` also
+dials idle peers in the background to refresh it. `role` is
 `issuer` or `importer`; `state` is `issued`, `active` or `ended`; `endReason` is `expired`,
 `revoked`, `revoked_by_peer` or `agent_gone`. `peer` is absent until redeemed. Budgets are messages
 per hour as seen from this host: 0–10000, 60 by default. The lifetime is one minute to 30

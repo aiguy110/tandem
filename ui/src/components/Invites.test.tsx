@@ -27,7 +27,7 @@ const link = (over: Partial<InviteInfo> = {}): InviteInfo => ({
   id: 'inv-1', role: 'importer', state: 'active',
   agent: { host: 'here', agent: 'sess-1', name: 'planner' },
   peer: { host: 'far', agent: 'sess-9', name: 'worker', ref: '@session:farhost/worker' },
-  budgetIn: 60, budgetOut: 60, createdAt: Date.now(), expiresAt: Date.now() + 23.5 * HOUR, path: 'relayed', ...over,
+  budgetIn: 60, budgetOut: 60, createdAt: Date.now(), expiresAt: Date.now() + 24 * HOUR - 1000, path: 'relayed', ...over,
 });
 const preview = (): InvitePreview => ({
   id: 'inv-1', peer: { host: 'far', agent: 'sess-9', name: 'worker' }, peerHostName: 'farhost', peerEndpoint: 'endpoint-key',
@@ -70,7 +70,7 @@ it('lists links with their connection, revokes one, and refreshes on invites_cha
     link({ id: 'inv-2', peer: { host: 'far', agent: 'old', name: 'old', ref: '@session:farhost/old' }, expiresAt: Date.now() - 1000 }),
   ] });
   expect(screen.getByText('relayed')).toBeTruthy();
-  expect(screen.getByText(/ends/).textContent).toBe('ends in 23 h');
+  expect(screen.getByText(/ends/).textContent).toBe('ends in 24 h');
   // Past its deadline: ended, whatever the daemon last said.
   expect(screen.queryByText('@session:farhost/old')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Show 1 ended' }));

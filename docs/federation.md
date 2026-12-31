@@ -292,9 +292,9 @@ be searched or resumed until it reconnects.
 
 ## Proposed Iroh federation
 
-Agreed on 2026-12-30. The daemon side of [agent invites](#agent-invites) is built; the UI for
-them, host links and introductions are not. The preceding sections describe the federation
-that ships today. The work is [roadmap §5](roadmap.md#5-iroh-federation).
+Agreed on 2026-12-30. [Agent invites](#agent-invites) are built; host links and introductions
+are not. The preceding sections describe the federation that ships today. The work is
+[roadmap §5](roadmap.md#5-iroh-federation).
 
 **Separate transport from trust.** Each daemon has one durable [Iroh endpoint](https://docs.iroh.computer/connect-two-endpoints.md)
 for new host-to-host connections: direct where possible, through a relay otherwise.
@@ -346,6 +346,10 @@ settings:
       custom: [https://relay.example.net]   # yours, alongside or instead
 ```
 
+**Agent invites…** in the command palette edits the same settings and shows which relay the
+host is connected to. A change there applies at once and links keep working. Tickets already
+issued still name the old relays.
+
 The endpoint runs only while the host has a live invite or link, or while the user creates or
 checks a ticket. The daemon log records each peer's path as `direct` or `relayed`.
 
@@ -363,8 +367,12 @@ scope, and copy the ticket. On another host, `@ad-hoc-peer` in the composer (or 
 invite**) opens a dialog that checks the ticket without consuming it, shows the peer, scope,
 deadline and network use, and lets the user set a local alias. Confirming consumes the ticket
 and replaces the placeholder with the named mention, without sending the draft. Neither host
-joins the other's fleet or exposes its directory. Until that UI exists, only the
-[browser protocol](ws-protocol.md#agent-invites) offers these actions.
+joins the other's fleet or exposes its directory.
+
+The same places list the agent's invites and links, each with its deadline, its connection
+(direct, relayed or unreachable) and **Revoke**. **Agent invites…** in the command palette
+lists those of a whole host. All of this needs admin access to the host; the commands are in
+the [browser protocol](ws-protocol.md#agent-invites).
 
 - **Lifetime.** 1 hour, 1 day (default), 7 days, or a custom time up to 30 days. There is no
   unlimited option. **The ticket and the resulting link expire at the same time**; redeeming

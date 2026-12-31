@@ -42,11 +42,12 @@ const END_REASONS: Record<string, string> = {
 };
 
 function remaining(ms: number): string {
-  const minutes = Math.floor(ms / 60_000);
+  // Rounded, so a link made for a day does not at once end in 23 h.
+  const minutes = Math.round(ms / 60_000);
   if (minutes < 1) return 'in under a minute';
   if (minutes < 120) return `in ${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 48 ? `in ${hours} h` : `in ${Math.floor(hours / 24)} days`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `in ${hours} h` : `in ${Math.round(hours / 24)} days`;
 }
 
 // What a link allows, as seen from the agent on this side.
@@ -117,7 +118,7 @@ function LifetimeField({ limit, onChange }: { limit?: { sec: number; label: stri
   };
   return <div className="paddler-form-pair">
     <label>{limit ? 'Ends' : 'Lasts for'}
-      <select value={choice} onChange={(e) => {
+      <select autoFocus={!limit} value={choice} onChange={(e) => {
         const next = e.target.value;
         setChoice(next);
         if (next === 'keep') onChange(undefined);
@@ -220,7 +221,7 @@ export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; 
       <div className="paddler-form">
         <LifetimeField onChange={setLifetime} />
         <label>Who may send messages
-          <select autoFocus value={direction} onChange={(e) => setDirection(e.target.value as Direction)}>
+          <select value={direction} onChange={(e) => setDirection(e.target.value as Direction)}>
             <option value="both">Both agents</option>
             <option value="in">Only the other agent, to {name}</option>
             <option value="out">Only {name}, to the other agent</option>

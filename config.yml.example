@@ -284,7 +284,8 @@ harnesses: {}
 #         joinToken: <the child's join token>
 #     joinToken: <secret>    # parents presenting this may adopt THIS host
 #                            # (TANDEM_JOIN_TOKEN overrides)
-#     relays:                # Iroh relays for agent invites
+#     relays:                # Iroh relays for agent invites; also under
+#                            # "Agent invites…" in the command palette
 #       public: true           # Iroh's public relays (the default)
 #       custom: []             # your own, e.g. https://relay.example.net
 #     access:                # who may control THIS host; first match wins
