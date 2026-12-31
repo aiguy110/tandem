@@ -48,7 +48,19 @@ type Sessions interface {
 // Paddlers resolves the paddler session that works an inbox item.
 type Paddlers interface {
 	SessionFor(ctx context.Context, slug, lane string) (*session.Session, error)
+	// SessionWith is SessionFor for work the user gave its own session
+	// settings: lane gets a session of its own under any session policy.
+	SessionWith(ctx context.Context, slug, lane string, o SessionOverrides) (*session.Session, error)
 	PaddlerOfSession(sessionID string) (string, bool)
+}
+
+// SessionOverrides are settings the user chose for one session, in place of
+// the paddler's own. A nil field keeps the paddler's.
+type SessionOverrides struct {
+	// Profile is a launch profile ID; "" is the repository's most recent one.
+	Profile *string `json:"profile,omitempty"`
+	// Browser is a saved browser profile; "" is the launch profile's own.
+	Browser *string `json:"browser,omitempty"`
 }
 
 type Options struct {

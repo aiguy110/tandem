@@ -6,9 +6,16 @@ import { paddlerRepo } from '../paddlers';
 import { EMPTY_HARNESS_DEFAULTS, findProfile, harnessChoices, harnessForProfile, HarnessSettingsFields, offeredSettings, useSpawnOptions } from './launchSettings';
 import type { HarnessDefaults } from './launchSettings';
 
+// Settings for one session, in place of the paddler's own.
+interface OneSession {
+  settings?: PaddlerSettings;
+  // Called with null when nothing differs from the paddler's defaults.
+  onApply: (settings: PaddlerSettings | null) => void;
+}
+
 // What new sessions of a paddler start with: repo, harness and settings, and
-// browser. Stored in paddler.md.
-export function PaddlerSettingsForm({ hostId, paddler }: { hostId: string; paddler: PaddlerView }) {
+// browser. Stored in paddler.md, or with oneSession handed to its onApply.
+export function PaddlerSettingsForm({ hostId, paddler, oneSession }: { hostId: string; paddler: PaddlerView; oneSession?: OneSession }) {
   const catalog = useStore((s) => (isLocalHost(hostId) ? s.agentCatalog : s.agentCatalogByHost[hostId] ?? null));
   const profiles = useStore((s) => s.profilesByHost[hostId]?.profiles);
   const refreshAgentCatalog = useStore((s) => s.refreshAgentCatalog);
@@ -25,15 +32,16 @@ export function PaddlerSettingsForm({ hostId, paddler }: { hostId: string; paddl
   const profile = findProfile(profiles, paddler.profile);
   // Start over from the saved values whenever they change.
   return <Form key={JSON.stringify([profile?.id, paddler.profile, paddler.permissionMode, paddler.browser, paddler.defaultRepo])}
-    hostId={hostId} paddler={paddler} catalog={catalog} profiles={profiles} profile={profile} />;
+    hostId={hostId} paddler={paddler} catalog={catalog} profiles={profiles} profile={profile} oneSession={oneSession} />;
 }
 
-function Form({ hostId, paddler, catalog, profiles, profile }: {
+function Form({ hostId, paddler, catalog, profiles, profile, oneSession }: {
   hostId: string;
   paddler: PaddlerView;
   catalog: AgentCatalog;
   profiles: Profile[];
   profile?: Profile;
+  oneSession?: OneSession;
 }) {
   const dirs = useStore((s) => (isLocalHost(hostId) ? s.dirs : s.dirsByHost[hostId])) ?? [];
   const listSnapshots = useStore((s) => s.listSnapshots);
@@ -48,12 +56,18 @@ function Form({ hostId, paddler, catalog, profiles, profile }: {
   const unusable = !!paddler.profile && !savedHarness;
 
   const [defaultRepo, setDefaultRepo] = useState(paddler.defaultRepo ?? '');
-  const [harnessId, setHarnessId] = useState(savedHarness?.id ?? '');
-  const [settings, setSettings] = useState(savedSettings);
+  // One session's settings chosen earlier, reopened.
+  const chosen = oneSession?.settings;
+  const chosenHarness = chosen?.launch?.agent
+    ? harnessForProfile(harnesses, { agent: chosen.launch.agent, harness: chosen.launch.harness }) : undefined;
+  const [harnessId, setHarnessId] = useState((chosen?.launch ? chosenHarness : savedHarness)?.id ?? '');
+  const [settings, setSettings] = useState<HarnessDefaults>(chosen?.launch
+    ? { model: chosen.launch.profile.model ?? '', effort: chosen.launch.profile.effort ?? '', permission: chosen.launch.profile.permission ?? '' }
+    : savedSettings);
   // The profile the settings came from: kept while they still match it, and
   // the source of the browser state it carries.
-  const [base, setBase] = useState(profile);
-  const [browser, setBrowser] = useState(paddler.browser ?? '');
+  const [base, setBase] = useState(chosen?.launch ? profiles.find((p) => p.id === chosen.launch?.profile.id) : profile);
+  const [browser, setBrowser] = useState(chosen?.browser ?? paddler.browser ?? '');
   const [snapshots, setSnapshots] = useState<BrowserSnapshot[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -103,6 +117,10 @@ function Form({ hostId, paddler, catalog, profiles, profile }: {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (oneSession) {
+      oneSession.onApply(dirty ? change : null);
+      return;
+    }
     if (!dirty || busy) return;
     setBusy(true);
     setError('');
@@ -122,13 +140,13 @@ function Form({ hostId, paddler, catalog, profiles, profile }: {
   const savedBrowser = snapshots.find((s) => s.id === paddler.browser || s.name.toLowerCase() === paddler.browser?.toLowerCase());
   const profileBrowser = harness && base?.snapshotId ? snapshots.find((s) => s.id === base.snapshotId)?.name ?? base.snapshotId : undefined;
   return <form className="paddler-form paddler-settings" onSubmit={(event) => void submit(event)}>
-    <label>Default repo
+    {!oneSession && <label>Default repo
       <select value={defaultRepo} disabled={busy} onChange={(e) => setDefaultRepo(e.target.value)}>
         <option value="">{paddler.workspaces.length ? 'First workspace' : 'Home'} — {fallbackRepo}</option>
         {paddler.defaultRepo && !dirs.some((d) => d.path === paddler.defaultRepo) && <option value={paddler.defaultRepo}>{paddler.defaultRepo}</option>}
         {dirs.map((d) => <option key={d.path} value={d.path}>{d.name} — {d.path}</option>)}
       </select>
-    </label>
+    </label>}
     {unusable && <div className="paddlers-error" role="alert">The saved launch profile “{profile?.name ?? paddler.profile}” is not available on this host, so new sessions can't start. Choose a harness and save.</div>}
     <div className="paddler-form-pair">
       <label>Harness
@@ -157,8 +175,14 @@ function Form({ hostId, paddler, catalog, profiles, profile }: {
     {!harness && paddler.permissionMode && <p className="paddler-details-card">Permission mode <code>{paddler.permissionMode}</code> from the charter file applies whichever harness is used.</p>}
     {error && <div className="paddlers-error" role="alert">{error}</div>}
     <div className="paddler-details-acts">
-      <button type="submit" className="btn primary" disabled={!dirty || busy || (launchChanged && optionsState.busy)}>{busy ? 'Saving…' : 'Save'}</button>
-      <span className="paddler-faint">Used by sessions started from now on. Running sessions keep theirs.</span>
+      {oneSession ? <>
+        <button type="submit" className="btn primary" disabled={launchChanged && optionsState.busy}>Use for this message</button>
+        {chosen && <button type="button" className="btn ghost" onClick={() => oneSession.onApply(null)}>Paddler's defaults</button>}
+        <span className="paddler-faint">The message starts a session of its own. {paddler.name}'s defaults stay as they are.</span>
+      </> : <>
+        <button type="submit" className="btn primary" disabled={!dirty || busy || (launchChanged && optionsState.busy)}>{busy ? 'Saving…' : 'Save'}</button>
+        <span className="paddler-faint">Used by sessions started from now on. Running sessions keep theirs.</span>
+      </>}
     </div>
   </form>;
 }

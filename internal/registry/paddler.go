@@ -70,6 +70,9 @@ type PaddlerSpawn struct {
 	// Sandbox, when set, names the sandbox the session runs in, replacing any
 	// other workspace, a configured one included (docs/sandboxes.md).
 	Sandbox string
+	// OneOff means Profile was chosen for this session alone, so it does not
+	// become the repo's most recent profile.
+	OneOff bool
 	// Launch, when set, is the launch the user configured. Its workspace,
 	// harness, settings and name replace Repo, Profile, PermissionMode and
 	// Name, and a browser profile it names replaces Browser.
@@ -131,7 +134,7 @@ func (r *Registry) SpawnPaddler(ctx context.Context, req PaddlerSpawn) (*session
 			spec.Agent, spec.Harness = profile.Agent, profile.Harness
 			spec.Profile = &agentadapter.ProfileSpec{
 				ID: profile.ID, Model: profile.Model, Effort: profile.Effort,
-				Permission: profile.Permission, Snapshot: profile.SnapshotID,
+				Permission: profile.Permission, Snapshot: profile.SnapshotID, OneOff: req.OneOff,
 			}
 		} else if req.PermissionMode != "" {
 			profile = &store.Profile{Name: "default harness"}

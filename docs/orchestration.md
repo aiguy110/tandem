@@ -322,6 +322,15 @@ without changing the list order. The default and recent-use order are stored on
 the daemon the browser is connected to. Quick sends to another
 host require `operate` access.
 
+The `⋯` button in the composer's header sets the harness, model, effort,
+permissions and browser profile for one message, starting from the paddler's own
+settings. Such a message always starts a session of its own, whatever the paddler's
+`session` policy: a running session keeps the settings it started with. That session
+holds the message's thread, like one started by `@new-paddler-session:`. Neither
+`paddler.md` nor the repository's most recently used profile changes. The choice is kept
+with the unsent draft, for the paddler it was made for. On another host it needs `admin`
+access, since it includes the permission mode.
+
 Files can be attached (picker, paste, or drop; at most 10 files of up to 1000 MiB
 each, of which at most 4 PNG/JPEG/GIF/WebP images of 10 MiB each). The browser
 uploads each one to `POST /api/quick-send/uploads` (with `?hostId=` for a

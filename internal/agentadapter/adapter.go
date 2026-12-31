@@ -286,6 +286,9 @@ type ProfileSpec struct {
 	Effort     string `json:"effort,omitempty"`
 	Permission string `json:"permission,omitempty"`
 	Snapshot   string `json:"snapshot,omitempty"`
+	// OneOff keeps this spawn out of the project's recently used profiles,
+	// which later spawns without a profile of their own start from.
+	OneOff bool `json:"-"`
 }
 
 type StartRequest struct {

@@ -40,7 +40,9 @@ func (r *Registry) applyProfile(sessionID, project string, spec *agentadapter.Sp
 		return
 	}
 	p.ID = id
-	_ = r.store.TouchProfile(id, project)
+	if !p.OneOff {
+		_ = r.store.TouchProfile(id, project)
+	}
 }
 
 // resolveProfileID picks the profile a spawn records. An explicit id wins while

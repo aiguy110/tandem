@@ -170,3 +170,28 @@ func TestResolveBrowserProfile(t *testing.T) {
 		t.Fatal("unknown profile resolved")
 	}
 }
+
+func TestOneOffProfileIsNotTheRepoMostRecent(t *testing.T) {
+	r, _, _, _, _ := titled(t, 0, "unused")
+	r.config.Agents = map[string]config.Agent{"claude": {ACP: &config.Launch{Cmd: "true"}}, "codex": {ACP: &config.Launch{Cmd: "true"}}}
+	repo := gitRepo(t)
+	usual, err := r.EnsureProfile("claude", "", agentadapter.ProfileSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paddler := agentadapter.PaddlerSpec{Slug: "dev", Primary: true}
+	if _, err := r.SpawnPaddler(t.Context(), PaddlerSpawn{Repo: repo, Profile: usual, Paddler: paddler}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := r.EnsureProfile("codex", "", agentadapter.ProfileSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := r.SpawnPaddler(t.Context(), PaddlerSpawn{Repo: repo, Profile: other, OneOff: true, Paddler: paddler})
+	if err != nil || s.Spec.Agent != "codex" || s.Spec.Profile.ID != other {
+		t.Fatalf("one-off session = %+v, %v", s, err)
+	}
+	if recent, err := r.store.ProfileRecency(repo); err != nil || len(recent) != 1 || recent[0] != usual {
+		t.Fatalf("recent = %v, %v; want only %s", recent, err, usual)
+	}
+}

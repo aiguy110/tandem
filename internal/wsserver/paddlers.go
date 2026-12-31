@@ -8,6 +8,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/lineage"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/paddler"
 	"github.com/aiguy110/tandem/internal/session"
 )
@@ -22,6 +23,8 @@ type Paddlers interface {
 	Files(context.Context, string) (paddler.Files, error)
 	Update(context.Context, string, *string, *string) error
 	UpdateSettings(context.Context, string, paddler.Settings) error
+	// SessionOverrides resolves settings for one session, not the paddler.
+	SessionOverrides(paddler.Settings) (*orchestration.SessionOverrides, error)
 	// Launch replaces the paddler's primary with a session the user configured.
 	Launch(context.Context, string, agentadapter.Spec) (*session.Session, error)
 	History(context.Context, string) ([]paddler.Commit, error)

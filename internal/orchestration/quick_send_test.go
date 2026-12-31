@@ -20,17 +20,17 @@ func TestQuickSendQueuesOnceAndRefusesUnavailablePaddlers(t *testing.T) {
 	h := newHarness(t)
 	h.paddler("visa", "active")
 	h.paddler("gone", "archived")
-	if inserted, err := h.svc.QuickSend("visa", "qs-1", "hello", nil); err != nil || !inserted {
+	if inserted, err := h.svc.QuickSend("visa", "qs-1", "hello", nil, nil); err != nil || !inserted {
 		t.Fatalf("first send: %v %v", inserted, err)
 	}
-	if inserted, err := h.svc.QuickSend("visa", "qs-1", "hello", nil); err != nil || inserted {
+	if inserted, err := h.svc.QuickSend("visa", "qs-1", "hello", nil, nil); err != nil || inserted {
 		t.Fatalf("resend: %v %v", inserted, err)
 	}
 	if h.wakes != 1 {
 		t.Fatalf("inbox wakes = %d, want 1", h.wakes)
 	}
 	for _, slug := range []string{"gone", "missing", "../x"} {
-		if _, err := h.svc.QuickSend(slug, "qs-"+strings.Trim(slug, "./"), "hello", nil); !errors.Is(err, ErrPaddlerUnavailable) {
+		if _, err := h.svc.QuickSend(slug, "qs-"+strings.Trim(slug, "./"), "hello", nil, nil); !errors.Is(err, ErrPaddlerUnavailable) {
 			t.Fatalf("send to %q: err = %v", slug, err)
 		}
 	}
@@ -43,7 +43,7 @@ func TestQuickSendIsDeliveredAsTheUsersMessage(t *testing.T) {
 	h.svc.Watch(sess)
 	adapter.setReply("NO_REPLY")
 	const text = "renew my passport, see @session:local/primary"
-	if _, err := h.svc.QuickSend("visa", "qs-1", text, nil); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-1", text, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	claim := h.claim(store.QuickSendKind)
@@ -109,7 +109,7 @@ func TestQuickSendRemovedFromTheQueueIsDiscarded(t *testing.T) {
 	}
 	defer close(release)
 	<-started
-	if _, err := h.svc.QuickSend("visa", "qs-1", "never mind", nil); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-1", "never mind", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	claim := h.claim(store.QuickSendKind)
@@ -150,7 +150,7 @@ func TestQuickSendResolvesSpawnReferencesAtDelivery(t *testing.T) {
 		out[0].Text = strings.ReplaceAll(out[0].Text, "@new-repo-session:local/tandem", "@session:local/tandem-1")
 		return out, nil, nil
 	}
-	if _, err := h.svc.QuickSend("visa", "qs-1", "brief @new-repo-session:local/tandem please", nil); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-1", "brief @new-repo-session:local/tandem please", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	claim := h.claim(store.QuickSendKind)
@@ -166,7 +166,7 @@ func TestQuickSendResolvesSpawnReferencesAtDelivery(t *testing.T) {
 	}
 
 	// A reference that cannot spawn fails the send without a turn.
-	if _, err := h.svc.QuickSend("visa", "qs-2", "brief @new-repo-session:local/bad", nil); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-2", "brief @new-repo-session:local/bad", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	claim = h.claim(store.QuickSendKind)
@@ -189,11 +189,11 @@ func TestQuickSendAttachmentsBecomeImagesAndWorkspaceFiles(t *testing.T) {
 		{Name: "scan.png", MIMEType: "image/png", UploadID: h.upload(t, "png-bytes")},
 		{Name: "notes.txt", MIMEType: "text/plain", UploadID: h.upload(t, "notes")},
 	}
-	if _, err := h.svc.QuickSend("visa", "qs-1", "", files); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-1", "", files, nil); err != nil {
 		t.Fatal(err)
 	}
 	// A resend after a lost ack must not disturb the admitted item's files.
-	if inserted, err := h.svc.QuickSend("visa", "qs-1", "", files); err != nil || inserted {
+	if inserted, err := h.svc.QuickSend("visa", "qs-1", "", files, nil); err != nil || inserted {
 		t.Fatalf("resend: %v %v", inserted, err)
 	}
 	claim := h.claim(store.QuickSendKind)
@@ -224,7 +224,7 @@ func TestQuickSendImagesAreFilesForSessionsWithoutImageSupport(t *testing.T) {
 	sess, adapter := h.session("primary", "visa")
 	h.svc.Watch(sess)
 	adapter.setReply("ok")
-	if _, err := h.svc.QuickSend("visa", "qs-1", "look", []QuickSendAttachment{{Name: "scan.png", MIMEType: "image/png", UploadID: h.upload(t, "png")}}); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-1", "look", []QuickSendAttachment{{Name: "scan.png", MIMEType: "image/png", UploadID: h.upload(t, "png")}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	claim := h.claim(store.QuickSendKind)
@@ -273,14 +273,14 @@ func TestQuickSendUploadsAppendInOrder(t *testing.T) {
 	if _, err := h.svc.WriteQuickSendUpload(id, 0, strings.NewReader("again")); err == nil {
 		t.Fatal("upload id reused")
 	}
-	if _, err := h.svc.QuickSend("visa", "qs-1", "", []QuickSendAttachment{{Name: "a.txt", UploadID: id}}); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-1", "", []QuickSendAttachment{{Name: "a.txt", UploadID: id}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(h.stagingDir, "qs-1", "0")); err != nil || string(data) != "abcdef" {
 		t.Fatalf("staged = %q %v", data, err)
 	}
 	// The upload was consumed; a different send cannot claim it again.
-	if _, err := h.svc.QuickSend("visa", "qs-2", "", []QuickSendAttachment{{Name: "a.txt", UploadID: id}}); err == nil || !strings.Contains(err.Error(), "not uploaded") {
+	if _, err := h.svc.QuickSend("visa", "qs-2", "", []QuickSendAttachment{{Name: "a.txt", UploadID: id}}, nil); err == nil || !strings.Contains(err.Error(), "not uploaded") {
 		t.Fatalf("reused upload: %v", err)
 	}
 }
@@ -288,7 +288,7 @@ func TestQuickSendUploadsAppendInOrder(t *testing.T) {
 func TestQuickSendStagingSweptOnStart(t *testing.T) {
 	h := newHarness(t)
 	h.paddler("visa", "active")
-	if _, err := h.svc.QuickSend("visa", "qs-live", "", []QuickSendAttachment{{Name: "a.txt", UploadID: h.upload(t, "a")}}); err != nil {
+	if _, err := h.svc.QuickSend("visa", "qs-live", "", []QuickSendAttachment{{Name: "a.txt", UploadID: h.upload(t, "a")}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	// Staging whose item is unknown and old, as after a crash before admission.
@@ -306,5 +306,22 @@ func TestQuickSendStagingSweptOnStart(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.stagingDir, "qs-live", "0")); err != nil {
 		t.Fatalf("pending item's staging removed: %v", err)
+	}
+}
+
+func TestQuickSendWithSessionSettingsStartsItsOwnSession(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	h.session("primary", "visa")
+	profile, browser := "prof-1", ""
+	if _, err := h.svc.QuickSend("visa", "qs-1", "hi", nil, &SessionOverrides{Profile: &profile, Browser: &browser}); err != nil {
+		t.Fatal(err)
+	}
+	if retry, err := h.svc.ConsumeInboxItem(context.Background(), h.claim(store.QuickSendKind).Item); retry || err != nil {
+		t.Fatalf("consume: retry=%v err=%v", retry, err)
+	}
+	got := h.svc.opts.Paddlers.(*fakePaddlers).overrides
+	if len(got) != 1 || got[0].Profile == nil || *got[0].Profile != profile || got[0].Browser == nil || *got[0].Browser != "" {
+		t.Fatalf("overrides = %+v", got)
 	}
 }

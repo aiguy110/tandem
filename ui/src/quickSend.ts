@@ -1,6 +1,6 @@
 // Quick send (docs/orchestration.md, "Quick send"): a user message queued in
 // a standing paddler's inbox from anywhere in the UI.
-import type { FederationHost, PaddlerView, QuickSendAttachment } from './wire';
+import type { FederationHost, PaddlerSettings, PaddlerView, QuickSendAttachment } from './wire';
 import { LOCAL_HOST_ID, isLocalHost } from './store';
 import type { HostPaddlers } from './store';
 import { hostRefLabel, readableHosts } from './messaging';
@@ -162,7 +162,21 @@ export interface QuickSendDraft {
   text: string;
   // Target key chosen in the picker; null follows the default.
   target: string | null;
+  // Settings chosen for the session this message starts, for one target only.
+  launch: QuickSendLaunch | null;
   files: File[];
+}
+
+export interface QuickSendLaunch {
+  key: string;
+  settings: PaddlerSettings;
+}
+
+// What a launch differs in, short enough for the composer's header.
+export function launchSummary({ launch }: PaddlerSettings): string {
+  if (!launch) return 'browser';
+  const { model, effort } = launch.profile;
+  return [model?.split('/').pop() || launch.harness || launch.agent || 'automatic', effort].filter(Boolean).join(' · ');
 }
 
 interface EncodedFile {
@@ -183,13 +197,17 @@ function decodeFile(stored: StoredFile): File {
 }
 
 export function readQuickSendDraft(): QuickSendDraft {
-  const draft: QuickSendDraft = { text: '', target: null, files: [] };
+  const draft: QuickSendDraft = { text: '', target: null, launch: null, files: [] };
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
     if (saved && typeof saved === 'object') {
-      const { text, target } = saved as Record<string, unknown>;
+      const { text, target, launch } = saved as Record<string, unknown>;
       if (typeof text === 'string') draft.text = text;
       if (typeof target === 'string') draft.target = target;
+      if (launch && typeof launch === 'object') {
+        const { key, settings } = launch as Record<string, unknown>;
+        if (typeof key === 'string' && settings && typeof settings === 'object') draft.launch = { key, settings };
+      }
     }
     const files: unknown = JSON.parse(localStorage.getItem(DRAFT_FILES_KEY) ?? '[]');
     if (Array.isArray(files)) {
@@ -203,10 +221,11 @@ export function readQuickSendDraft(): QuickSendDraft {
   return draft;
 }
 
-export function writeQuickSendDraftText(text: string, target: string | null) {
+// Everything but the attachments.
+export function writeQuickSendDraft({ text, target, launch }: QuickSendDraft) {
   try {
-    if (text === '' && target === null) localStorage.removeItem(DRAFT_KEY);
-    else localStorage.setItem(DRAFT_KEY, JSON.stringify({ text, target }));
+    if (text === '' && target === null && launch === null) localStorage.removeItem(DRAFT_KEY);
+    else localStorage.setItem(DRAFT_KEY, JSON.stringify({ text, target, launch }));
   } catch (err) {
     console.warn('quick send: could not save draft', err);
   }

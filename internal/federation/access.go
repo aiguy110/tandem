@@ -306,6 +306,8 @@ var commandLevels = map[string]Level{
 	"clear_annotations":       LevelOperate,
 	// A user message to a paddler: like a prompt, it drives what exists.
 	"quick_send": LevelOperate,
+	// With settings of its own it starts a session, permission mode included.
+	"quick_send_launch": LevelAdmin,
 	// A chunk of a file attached to such a quick send.
 	"quick_send_upload": LevelOperate,
 	// A scheduled script on another host waking a paddler here: like a quick

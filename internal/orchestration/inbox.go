@@ -42,19 +42,21 @@ const quickSendNote = "[Tandem note — not shown to the user: the user sent thi
 
 // quickSendPayload is a quick-send inbox item's event payload.
 type quickSendPayload struct {
-	Text        string          `json:"text"`
-	Attachments []quickSendFile `json:"attachments,omitempty"`
+	Text        string            `json:"text"`
+	Attachments []quickSendFile   `json:"attachments,omitempty"`
+	Session     *SessionOverrides `json:"session,omitempty"`
 }
 
 // QuickSend queues text and attached files from the user in paddler slug's
 // inbox under the browser-chosen id. A repeated id is a no-op (inserted is
 // false). Files are staged on disk until the item settles. Quick sends are
-// not bus events: no trigger or intent matches them.
-func (s *Service) QuickSend(slug, id, text string, files []QuickSendAttachment) (inserted bool, err error) {
+// not bus events: no trigger or intent matches them. With overrides, the
+// message starts a session of its own with those settings.
+func (s *Service) QuickSend(slug, id, text string, files []QuickSendAttachment, overrides *SessionOverrides) (inserted bool, err error) {
 	if !slugPattern.MatchString(slug) {
 		return false, ErrPaddlerUnavailable
 	}
-	p := quickSendPayload{Text: text}
+	p := quickSendPayload{Text: text, Session: overrides}
 	staged := false
 	if len(files) > 0 {
 		// A resend after a lost ack finds its uploads already moved into the
@@ -82,7 +84,7 @@ func (s *Service) QuickSend(slug, id, text string, files []QuickSendAttachment) 
 	if err != nil {
 		return false, err
 	}
-	slog.Info("quick send queued", "event_id", id, "paddler", slug, "inserted", inserted, "bytes", len(text), "attachments", len(files))
+	slog.Info("quick send queued", "event_id", id, "paddler", slug, "inserted", inserted, "bytes", len(text), "attachments", len(files), "own_settings", overrides != nil)
 	if inserted && s.opts.InboxWake != nil {
 		s.opts.InboxWake()
 	}
@@ -104,12 +106,13 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 	var text string
 	var chain []string
 	var files []quickSendFile
+	var overrides *SessionOverrides
 	if quick {
 		var p quickSendPayload
 		if err = json.Unmarshal([]byte(item.Payload), &p); err == nil && strings.TrimSpace(p.Text) == "" && len(p.Attachments) == 0 {
 			err = errors.New("quick send is empty")
 		}
-		text, files = p.Text, p.Attachments
+		text, files, overrides = p.Text, p.Attachments, p.Session
 	} else {
 		text, chain, err = inboxPrompt(item)
 	}
@@ -121,8 +124,14 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 		return true, errBeforeTurn
 	}
 	source := inboxSource(item)
-	sess, err := s.opts.Paddlers.SessionFor(lineage.With(ctx, source), item.Slug, item.Lane)
+	var sess *session.Session
+	if overrides != nil {
+		sess, err = s.opts.Paddlers.SessionWith(lineage.With(ctx, source), item.Slug, item.Lane, *overrides)
+	} else {
+		sess, err = s.opts.Paddlers.SessionFor(lineage.With(ctx, source), item.Slug, item.Lane)
+	}
 	if err != nil || sess == nil {
+		slog.Warn("no paddler session for inbox item", "event_id", item.ID, "kind", item.Kind, "paddler", item.Slug, "own_settings", overrides != nil, "error", err)
 		return true, errBeforeTurn
 	}
 	if err := s.opts.Store.SetPaddlerInboxSession(item, sess.ID); err != nil {

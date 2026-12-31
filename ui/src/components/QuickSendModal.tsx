@@ -5,18 +5,21 @@ import type { QuickSendAttachment } from '../wire';
 import { prettyBinding, loadBindings } from '../commands/keymap';
 import { useMentionCompletion } from './panes/TranscriptPane';
 import { AttachmentMenu } from './AttachmentMenu';
+import { PaddlerSettingsForm } from './PaddlerSettings';
 import {
   expandCurrentSession,
   filterQuickSendTargets,
   isPromptImage,
+  launchSummary,
   orderQuickSendTargets,
   quickSendFilesError,
   quickSendTargets,
   readQuickSendDraft,
   uploadQuickSendFile,
+  writeQuickSendDraft,
   writeQuickSendDraftFiles,
-  writeQuickSendDraftText,
   type QuickSendDraft,
+  type QuickSendLaunch,
   type QuickSendStatus,
 } from '../quickSend';
 
@@ -85,6 +88,8 @@ export function QuickSendModal() {
   const [query, setQuery] = useState('');
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
   const [selectedKey, setSelectedKeyState] = useState<string | null>(() => loadDraft().target);
+  const [launch, setLaunchState] = useState<QuickSendLaunch | null>(() => loadDraft().launch);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   // Percent of the attachments uploaded while a send uploads them.
@@ -94,15 +99,22 @@ export function QuickSendModal() {
   const setText = (next: string) => {
     const saved = loadDraft();
     saved.text = next;
-    writeQuickSendDraftText(next, saved.target);
+    writeQuickSendDraft(saved);
     setTextState(next);
     setError(null);
   };
   const setSelectedKey = (next: string | null) => {
     const saved = loadDraft();
     saved.target = next;
-    writeQuickSendDraftText(saved.text, next);
+    writeQuickSendDraft(saved);
     setSelectedKeyState(next);
+  };
+  const setLaunch = (next: QuickSendLaunch | null) => {
+    const saved = loadDraft();
+    saved.launch = next;
+    writeQuickSendDraft(saved);
+    setLaunchState(next);
+    setError(null);
   };
   const setFiles = (next: File[]) => {
     loadDraft().files = next;
@@ -141,6 +153,12 @@ export function QuickSendModal() {
   const target = ordered.find((candidate) => candidate.key === selectedKey)
     ?? ordered.find((candidate) => candidate.key === prefs?.default)
     ?? ordered[0];
+  const targetPaddler = target && paddlersByHost[target.hostId]?.paddlers.find((paddler) => paddler.slug === target.slug);
+  // Choosing a session's settings needs admin access on another host.
+  const access = target && !isLocalHost(target.hostId) ? hosts.find((host) => host.id === target.hostId)?.access : undefined;
+  const canConfigure = !!targetPaddler && (!access || access === 'admin');
+  // Chosen settings belong to the paddler they were chosen for.
+  const launchSettings = canConfigure && launch?.key === target?.key ? launch?.settings : undefined;
   const highlighted = targets.find((candidate) => candidate.key === highlightKey) ?? targets[0];
   const canSend = !!target && (text.trim() !== '' || files.length > 0) && !sending;
   const currentSession = useMemo(() => (focused ? { ref: sessionRef(focused, hosts), name: focused.name || focused.id } : null), [focused, hosts]);
@@ -158,6 +176,7 @@ export function QuickSendModal() {
   const openPicker = () => {
     setQuery('');
     setHighlightKey(target?.key ?? null);
+    setSettingsOpen(false);
     setPickerOpen(true);
   };
   // Closes the picker, choosing key when given, and returns to the message.
@@ -165,6 +184,10 @@ export function QuickSendModal() {
     if (key) setSelectedKey(key);
     setPickerOpen(false);
     setQuery('');
+    inputRef.current?.focus();
+  };
+  const closeSettings = () => {
+    setSettingsOpen(false);
     inputRef.current?.focus();
   };
   const moveHighlight = (step: 1 | -1) => {
@@ -205,7 +228,7 @@ export function QuickSendModal() {
         setUploaded(null);
       }
     }
-    const result = await quickSend(target, body, attachments);
+    const result = await quickSend(target, body, attachments, launchSettings);
     if (result.error) {
       setSending(false);
       setError(result.error);
@@ -213,8 +236,8 @@ export function QuickSendModal() {
     }
     // `sending` stays set: the modal stays mounted, text and all, through its
     // exit animation, and an Enter there must not queue the message again.
-    draft = { text: '', target: null, files: [] };
-    writeQuickSendDraftText('', null);
+    draft = { text: '', target: null, launch: null, files: [] };
+    writeQuickSendDraft(draft);
     void writeQuickSendDraftFiles([]);
     showToast(`Queued for ${target.name}`);
     close();
@@ -282,6 +305,46 @@ export function QuickSendModal() {
             )}
             <span className="quick-send-caret" aria-hidden="true">▾</span>
           </button>
+          {canConfigure && (
+            <button
+              type="button"
+              className={`quick-send-settings-toggle${launchSettings ? ' on' : ''}`}
+              aria-label="Session settings for this message"
+              aria-haspopup="dialog"
+              aria-expanded={settingsOpen}
+              title={launchSettings ? 'This message starts a session with its own settings' : 'Harness, model and browser for this message'}
+              onClick={() => (settingsOpen ? closeSettings() : setSettingsOpen(true))}
+            >
+              {launchSettings && <span className="quick-send-settings-summary">{launchSummary(launchSettings)}</span>}
+              <span aria-hidden="true">⋯</span>
+            </button>
+          )}
+          {settingsOpen && canConfigure && (
+            <div
+              className="quick-send-settings"
+              role="dialog"
+              aria-label="Session settings for this message"
+              onKeyDown={(e) => {
+                if (e.key !== 'Escape') return;
+                // Leaves the settings (or their open model menu), not the modal.
+                e.stopPropagation();
+                if ((e.target as HTMLElement).getAttribute('aria-expanded') !== 'true') closeSettings();
+              }}
+            >
+              <PaddlerSettingsForm
+                key={target.key}
+                hostId={target.hostId}
+                paddler={targetPaddler}
+                oneSession={{
+                  settings: launchSettings,
+                  onApply: (settings) => {
+                    setLaunch(settings && { key: target.key, settings });
+                    closeSettings();
+                  },
+                }}
+              />
+            </div>
+          )}
           {pickerOpen && (
             <div className="quick-send-picker">
               <input

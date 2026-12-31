@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"gopkg.in/yaml.v3"
 )
 
@@ -54,8 +55,8 @@ func (s *Service) UpdateSettings(ctx context.Context, slug string, next Settings
 		id := ""
 		if l.Agent != "" || l.Harness != "" {
 			var err error
-			if id, err = s.opts.Sessions.EnsureProfile(l.Agent, l.Harness, l.Profile); err != nil {
-				return fmt.Errorf("launch settings: %w", err)
+			if id, err = s.ensureProfile(l); err != nil {
+				return err
 			}
 			// The profile carries the permission mode the user chose, which
 			// an older override would silently replace.
@@ -94,6 +95,55 @@ func (s *Service) UpdateSettings(ctx context.Context, slug string, next Settings
 	}
 	slog.Info("paddler settings changed", "paddler", slug, "fields", fields)
 	return nil
+}
+
+// SessionOverrides resolves settings the user chose for one session only,
+// creating the matching launch profile if missing. paddler.md is unchanged.
+func (s *Service) SessionOverrides(next Settings) (*orchestration.SessionOverrides, error) {
+	if next.DefaultRepo != nil {
+		return nil, errors.New("the default repo cannot be changed for a single session")
+	}
+	o := &orchestration.SessionOverrides{Browser: next.Browser}
+	if l := next.Launch; l != nil {
+		id := ""
+		if l.Agent != "" || l.Harness != "" {
+			var err error
+			if id, err = s.ensureProfile(l); err != nil {
+				return nil, err
+			}
+		}
+		o.Profile = &id
+	}
+	if o.Profile == nil && o.Browser == nil {
+		return nil, errors.New("no session settings to change")
+	}
+	return o, nil
+}
+
+func (s *Service) ensureProfile(l *LaunchSettings) (string, error) {
+	id, err := s.opts.Sessions.EnsureProfile(l.Agent, l.Harness, l.Profile)
+	if err != nil {
+		return "", fmt.Errorf("launch settings: %w", err)
+	}
+	return id, nil
+}
+
+// override applies one session's settings to the charter's defaults.
+func (m Manifest) override(o *orchestration.SessionOverrides) Manifest {
+	if o == nil {
+		return m
+	}
+	if o.Profile != nil {
+		m.Profile = *o.Profile
+		if m.Profile != "" {
+			// As in UpdateSettings, the profile carries the chosen mode.
+			m.PermissionMode = ""
+		}
+	}
+	if o.Browser != nil {
+		m.Browser = *o.Browser
+	}
+	return m
 }
 
 type frontmatterField struct{ Key, Value string }

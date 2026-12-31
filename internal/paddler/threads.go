@@ -13,6 +13,7 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
@@ -110,7 +111,18 @@ func (s *Service) SessionFor(ctx context.Context, slug, lane string) (*session.S
 	if row.Status == paused {
 		return nil, messaging.ErrPaddlerPaused
 	}
-	return s.threadSession(ctx, slug, lane, h, "")
+	return s.threadSession(ctx, slug, lane, h, "", nil)
+}
+
+// SessionWith returns the session holding lane, starting it with the user's
+// own settings instead of the charter's. Whatever the session policy, it is a
+// session of its own: a running one keeps the settings it started with.
+// Errors: messaging.ErrPaddlerPaused, messaging.ErrPaddlerUnknown.
+func (s *Service) SessionWith(ctx context.Context, slug, lane string, o orchestration.SessionOverrides) (*session.Session, error) {
+	if lane == "" {
+		return nil, errors.New("a session with its own settings needs a thread")
+	}
+	return s.spawnThread(ctx, slug, lane, "", &o)
 }
 
 // SpawnMentioned starts a fresh session of paddler slug for a prompt's
@@ -118,6 +130,11 @@ func (s *Service) SessionFor(ctx context.Context, slug, lane string) (*session.S
 // session holds a thread of its own, so it speaks for the paddler and
 // replies to it come back to it; name, when set, is its display name.
 func (s *Service) SpawnMentioned(ctx context.Context, slug, name string) (*session.Session, error) {
+	return s.spawnThread(ctx, slug, "mention:"+rand.Text(), name, nil)
+}
+
+// spawnThread finds or starts the session holding lane under any policy.
+func (s *Service) spawnThread(ctx context.Context, slug, lane, name string, o *orchestration.SessionOverrides) (*session.Session, error) {
 	if err := validateSlug(slug); err != nil {
 		return nil, messaging.ErrPaddlerUnknown
 	}
@@ -132,7 +149,7 @@ func (s *Service) SpawnMentioned(ctx context.Context, slug, name string) (*sessi
 	if err != nil {
 		return nil, err
 	}
-	return s.threadSession(ctx, slug, "mention:"+rand.Text(), h, name)
+	return s.threadSession(ctx, slug, lane, h, name, o)
 }
 
 // PaddlerOfSession reports the slug when id is a live session speaking for
@@ -205,8 +222,9 @@ func (s *Service) NoteThread(sessionID, thread string) {
 	}
 }
 
-// threadSession finds or starts the session holding one thread.
-func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, name string) (*session.Session, error) {
+// threadSession finds or starts the session holding one thread. o, when set,
+// replaces the charter's settings for a session it starts.
+func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, name string, o *orchestration.SessionOverrides) (*session.Session, error) {
 	defer s.gate(slug)()
 	row, err := s.lookup(slug)
 	if err != nil {
@@ -252,8 +270,9 @@ func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, 
 	if seed != "" {
 		snapshot += "\n\n" + seed
 	}
+	m = m.override(o)
 	started := time.Now()
-	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Sandbox: m.Sandbox, Name: name, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
+	fresh, err := s.opts.Sessions.SpawnPaddler(ctx, registry.PaddlerSpawn{Repo: s.workspaceFor(m, h), Profile: m.Profile, PermissionMode: m.PermissionMode, Browser: m.Browser, Sandbox: m.Sandbox, Name: name, OneOff: o != nil, Paddler: agentadapter.PaddlerSpec{Slug: slug, Primary: true, Context: snapshot}})
 	if err != nil {
 		return nil, err
 	}
@@ -275,7 +294,7 @@ func (s *Service) threadSession(ctx context.Context, slug, lane string, h home, 
 	if s.opts.Sessions.Get(fresh.ID) == nil {
 		return nil, errors.New("new paddler thread session closed during launch")
 	}
-	log.Info("paddler thread session ready", "session_id", fresh.ID, "action", action, "seeded", seed != "", "duration", time.Since(started))
+	log.Info("paddler thread session ready", "session_id", fresh.ID, "action", action, "seeded", seed != "", "own_settings", o != nil, "duration", time.Since(started))
 	return fresh, nil
 }
 

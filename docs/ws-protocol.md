@@ -428,6 +428,7 @@ Queues user text in a paddler's inbox ([`orchestration.md`](orchestration.md),
 | Request `t` | Fields | Result |
 |---|---|---|
 | `quick_send` | `id` (client-generated, idempotency key), `slug`, `text`, optional `attachments` (`[{name, mimeType, uploadId}]`, each uploaded first with `POST /api/quick-send/uploads`; text or an attachment is required; limits in `docs/orchestration.md`), optional `hostId` | `{t:'ack', corrId, ok:true, id, slug, state}` once committed; `state` is the item's inbox state (`pending`, `done`, `failed`, `discarded`) so a resend learns the outcome |
+| `quick_send_launch` | As `quick_send`, plus `settings` (`browser` and `launch` as in `paddler_settings`; `defaultRepo` is refused) | As `quick_send`. The message starts a session of its own with these settings; the paddler's stay as they are |
 | `paddler_script_report` | `slug`, `scriptReport` (`{runId, repo, script, outcome, context?, handoff?}`); sent host-to-host when a scheduled script's wake target is `paddler:<host>/<slug>` | Ack once queued in the paddler's inbox (`repo` is prefixed with the origin host); `ok:false` error when the paddler is missing or archived |
 | `quick_send_upload` | `uploadId`, `offset`, `bytesB64`: one chunk of an attachment a federated parent relays; offset 0 creates the upload | `{t:'quick_send_upload', corrId, uploadId, size}` or `{error}` |
 | `quick_send_states` | `ids` (at most 100), optional `hostId` | `{t:'quick_send_states', corrId, states}`: inbox state per id the host knows; a browser sends it on connect and when the quick-send modal opens, for sends whose `quick_send_status` it may have missed |
@@ -436,7 +437,7 @@ Queues user text in a paddler's inbox ([`orchestration.md`](orchestration.md),
 | `quick_send_used` | `target` | Ack; broadcasts `quick_send_prefs` |
 
 `quick_send` with a `hostId` is forwarded to that host and requires federation
-`operate` access; `quick_send_states` with a `hostId` needs `view`. Preferences belong to the browsed daemon: `get_quick_send`,
+`operate` access; `quick_send_launch` needs `admin`, and `quick_send_states` `view`. Preferences belong to the browsed daemon: `get_quick_send`,
 `set_quick_send_default`, and `quick_send_used` are refused when relayed from
 another host, and `recent` maps target keys to the last-use time in Unix
 milliseconds. When an inbox item settles the daemon broadcasts

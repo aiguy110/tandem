@@ -2,11 +2,13 @@ package paddler
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/registry"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/workspace"
@@ -123,5 +125,56 @@ func TestLaunchReplacesThePrimaryWithTheUsersSettings(t *testing.T) {
 	}
 	if _, err := svc.Launch(t.Context(), "release", agentadapter.Spec{Adapter: "pty"}); err == nil {
 		t.Fatal("a direct terminal was accepted")
+	}
+}
+
+func TestSessionWithOwnSettingsLeavesThePaddlerAlone(t *testing.T) {
+	svc, fs := testService(t)
+	createRelease(t, svc, persistent, "")
+	saved := Settings{Launch: &LaunchSettings{Agent: "claude", Profile: agentadapter.ProfileSpec{Model: "opus"}}}
+	if err := svc.UpdateSettings(t.Context(), "release", saved); err != nil {
+		t.Fatal(err)
+	}
+	var spawns []registry.PaddlerSpawn
+	fs.spawn = func(_ context.Context, req registry.PaddlerSpawn) error {
+		spawns = append(spawns, req)
+		return nil
+	}
+	primary, err := svc.SessionFor(t.Context(), "release", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := "work"
+	o, err := svc.SessionOverrides(Settings{Browser: &browser, Launch: &LaunchSettings{Agent: "codex", Profile: agentadapter.ProfileSpec{Model: "gpt"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := svc.SessionWith(t.Context(), "release", "event:qs-1", *o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A retried delivery finds the session the first attempt started.
+	again, err := svc.SessionWith(t.Context(), "release", "event:qs-1", *o)
+	if err != nil || again != own || own == primary {
+		t.Fatalf("own = %v, again = %v, primary = %v, err = %v", own, again, primary, err)
+	}
+	if got, err := svc.SessionFor(t.Context(), "release", "event:qs-2"); err != nil || got != primary {
+		t.Fatalf("next message went to %v, %v", got, err)
+	}
+	if len(spawns) != 2 || spawns[0].Profile != "prof-claude-opus" || spawns[0].OneOff ||
+		spawns[1].Profile != "prof-codex-gpt" || spawns[1].Browser != "work" || !spawns[1].OneOff {
+		t.Fatalf("spawns = %+v", spawns)
+	}
+	repo := "/elsewhere"
+	for _, bad := range []Settings{{}, {DefaultRepo: &repo}, {Launch: &LaunchSettings{Agent: "gone"}}} {
+		if _, err := svc.SessionOverrides(bad); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	if err := svc.Action(t.Context(), "release", "pause"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SessionWith(t.Context(), "release", "event:qs-3", *o); !errors.Is(err, messaging.ErrPaddlerPaused) {
+		t.Fatalf("paused: %v", err)
 	}
 }

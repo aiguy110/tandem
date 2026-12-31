@@ -742,7 +742,8 @@ type clientMessage struct {
 	// which side).
 	TargetSlug string  `json:"targetSlug,omitempty"`
 	PaddlerMd  *string `json:"paddlerMd,omitempty"`
-	// Settings are paddler_settings' changed session defaults.
+	// Settings are paddler_settings' changed session defaults, or the
+	// settings of the one session quick_send_launch starts.
 	Settings *paddler.Settings `json:"settings,omitempty"`
 	MemoryMd *string           `json:"memoryMd,omitempty"`
 	SHA      string            `json:"sha,omitempty"`
@@ -2639,7 +2640,7 @@ func (c *connection) handle(m clientMessage) {
 		go c.handleRemoteScriptReport(m)
 	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel", "list_collections":
 		c.handleOrchestration(m)
-	case "quick_send", "quick_send_states", "quick_send_upload", "get_quick_send", "set_quick_send_default", "quick_send_used":
+	case "quick_send", "quick_send_launch", "quick_send_states", "quick_send_upload", "get_quick_send", "set_quick_send_default", "quick_send_used":
 		c.handleQuickSend(m)
 	case "list_cleanup":
 		// Inspecting every worktree runs git many times; keep it off the read loop.

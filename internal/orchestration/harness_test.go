@@ -116,6 +116,13 @@ func (f *fakeSessions) SessionPaddler(id string) *agentadapter.PaddlerSpec {
 type fakePaddlers struct {
 	db       *store.Store
 	sessions *fakeSessions
+	// overrides records each SessionWith call.
+	overrides []SessionOverrides
+}
+
+func (f *fakePaddlers) SessionWith(ctx context.Context, slug, lane string, o SessionOverrides) (*session.Session, error) {
+	f.overrides = append(f.overrides, o)
+	return f.SessionFor(ctx, slug, lane)
 }
 
 func (f *fakePaddlers) SessionFor(_ context.Context, slug, _ string) (*session.Session, error) {

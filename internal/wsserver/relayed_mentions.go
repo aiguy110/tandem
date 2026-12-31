@@ -29,7 +29,7 @@ func (h *Handler) linkRelayedMentions(hostID string, m *clientMessage) []string 
 	agent := m.SessionID
 	switch m.T {
 	case "prompt", "steer":
-	case "quick_send":
+	case "quick_send", "quick_send_launch":
 		agent = messaging.PaddlerEndpointID(m.Slug)
 	default:
 		return nil

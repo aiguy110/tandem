@@ -1692,6 +1692,8 @@ export type ClientMsg =
   | { t: 'paddler_file_grant_revoke'; slug: string; path: string; hostId?: string; corrId?: string }
   | { t: 'list_orchestration'; hostId?: string; corrId?: string }
   | { t: 'quick_send'; id: string; slug: string; text: string; attachments?: QuickSendAttachment[]; hostId?: string; corrId?: string }
+  // A quick_send that starts a session of its own with these settings.
+  | { t: 'quick_send_launch'; id: string; slug: string; text: string; settings: PaddlerSettings; attachments?: QuickSendAttachment[]; hostId?: string; corrId?: string }
   | { t: 'quick_send_states'; ids: string[]; hostId?: string; corrId?: string }
   | { t: 'get_quick_send'; corrId?: string }
   | { t: 'set_quick_send_default'; target: string; corrId?: string }

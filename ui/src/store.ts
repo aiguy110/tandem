@@ -852,7 +852,9 @@ export interface StoreState {
   cancelTimer: (id: string, hostId?: string) => Promise<AckResult>;
   cancelIntent: (id: string, hostId?: string) => Promise<AckResult>;
   // Queues text in a paddler's inbox; resolves with the daemon's ack.
-  quickSend: (target: QuickSendTarget, text: string, attachments?: QuickSendAttachment[]) => Promise<AckResult>;
+  // settings start a session of its own for the message instead of using the
+  // paddler's defaults.
+  quickSend: (target: QuickSendTarget, text: string, attachments?: QuickSendAttachment[], settings?: PaddlerSettings) => Promise<AckResult>;
   // Asks each target host what became of unsettled sends, whose
   // quick_send_status broadcast this browser may have missed.
   reconcileQuickSends: () => void;
@@ -3708,11 +3710,11 @@ export const useStore = create<StoreState>((set, get, api) => {
         client.send({ t: 'quick_send_states', ids, ...(isLocalHost(hostId) ? {} : { hostId }), corrId: nextCorr() });
       }
     },
-    quickSend: (target, text, attachments = []) => new Promise<AckResult>((resolve) => {
+    quickSend: (target, text, attachments = [], settings) => new Promise<AckResult>((resolve) => {
       const id = crypto.randomUUID();
       const corrId = nextCorr();
       const command: ClientMsg = {
-        t: 'quick_send', id, slug: target.slug, text,
+        ...(settings ? { t: 'quick_send_launch' as const, settings } : { t: 'quick_send' as const }), id, slug: target.slug, text,
         ...(attachments.length ? { attachments } : {}),
         ...(isLocalHost(target.hostId) ? {} : { hostId: target.hostId }), corrId,
       };
@@ -3721,6 +3723,9 @@ export const useStore = create<StoreState>((set, get, api) => {
       const record: QuickSendRecord = { id, key: target.key, name: target.name, hostLabel: target.hostLabel, preview, at: Date.now(), status: 'sending' };
       set((st) => ({ quickSends: saveQuickSends([record, ...st.quickSends]) }));
       const finish = (result: AckResult) => {
+        if (settings && result.error?.endsWith('not implemented yet')) {
+          result = { ...result, error: `Tandem on ${target.hostLabel} is too old for per-message session settings. Update it, or send with the paddler's defaults.` };
+        }
         const status = result.error ? 'failed' as const : quickSendStatus(result.state);
         set((st) => ({ quickSends: saveQuickSends(st.quickSends.map((r) => (r.id === id ? { ...r, status, error: result.error } : r))) }));
         if (result.error) console.warn('Quick send failed', { id, target: target.key, error: result.error });

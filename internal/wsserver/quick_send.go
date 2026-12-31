@@ -20,7 +20,7 @@ import (
 // send"): queueing a user message in a local paddler's inbox, and this
 // daemon's record of the user's targets.
 type QuickSend interface {
-	QuickSend(slug, id, text string, files []orchestration.QuickSendAttachment) (inserted bool, err error)
+	QuickSend(slug, id, text string, files []orchestration.QuickSendAttachment, overrides *orchestration.SessionOverrides) (inserted bool, err error)
 	WriteQuickSendUpload(uploadID string, offset int64, r io.Reader) (size int64, err error)
 	QuickSendState(id string) (string, error)
 	QuickSendPrefs() (store.QuickSendPrefs, error)
@@ -78,14 +78,17 @@ func (c *connection) handleQuickSend(m clientMessage) {
 		c.commandError(m, errors.New("quick send is unavailable"))
 		return
 	}
-	if m.T != "quick_send" && m.T != "quick_send_states" && m.T != "quick_send_upload" && m.FederationOrigin != "" {
+	if m.T != "quick_send" && m.T != "quick_send_launch" && m.T != "quick_send_states" && m.T != "quick_send_upload" && m.FederationOrigin != "" {
 		// Target preferences belong to the user of the daemon they browse.
 		c.commandError(m, errors.New("quick-send preferences are only available on their own host"))
 		return
 	}
 	log := slog.With("connection_id", c.id, "type", m.T, "origin", m.FederationOrigin)
 	switch m.T {
-	case "quick_send":
+	case "quick_send", "quick_send_launch":
+		// quick_send_launch carries settings for the session. It is a command
+		// of its own so that federation asks admin access for it, and a host
+		// too old for the settings refuses it instead of ignoring them.
 		switch {
 		case !quickSendIDPattern.MatchString(m.ID):
 			c.commandError(m, errors.New("id must be 1-128 letters, digits, - or _"))
@@ -113,7 +116,23 @@ func (c *connection) handleQuickSend(m clientMessage) {
 			c.commandError(m, err)
 			return
 		}
-		inserted, err := svc.QuickSend(m.Slug, m.ID, m.Text, files)
+		var overrides *orchestration.SessionOverrides
+		if m.T == "quick_send_launch" {
+			if m.Settings == nil || c.server.opts.Paddlers == nil {
+				c.commandError(m, errors.New("settings are required"))
+				return
+			}
+			if overrides, err = c.server.opts.Paddlers.SessionOverrides(*m.Settings); err != nil {
+				log.Warn("quick-send session settings rejected", "error", err)
+				c.commandError(m, err)
+				return
+			}
+			if m.Settings.Launch != nil {
+				// The settings may have become a new launch profile.
+				c.server.broadcastProfiles(m.T)
+			}
+		}
+		inserted, err := svc.QuickSend(m.Slug, m.ID, m.Text, files, overrides)
 		if err != nil {
 			log.Warn("quick send rejected", "error", err)
 			c.commandError(m, err)

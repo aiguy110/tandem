@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import { __testApplyServerMsg, LOCAL_HOST_ID, useStore, type SessionView } from '../store';
 import { WsClient } from '../ws/client';
-import type { ClientMsg, PaddlerView } from '../wire';
+import type { ClientMsg, PaddlerView, SpawnOptions } from '../wire';
 import { sessionRef } from '../messaging';
 import { QuickSendModal, __testForgetQuickSendDraft } from './QuickSendModal';
 
@@ -264,4 +264,59 @@ it('refuses attachments over the image limit', () => {
   fireEvent.change(screen.getByLabelText('Attach files'), { target: { files: images } });
   expect(screen.getByRole('alert').textContent).toBe('Quick send takes at most 4 images.');
   expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true);
+});
+
+it('sends one message with its own session settings, kept across a reload and only for that paddler', async () => {
+  const option = (id: string, category: string, ...values: string[]) => ({ id, name: id, category, type: 'select' as const, currentValue: values[0], options: values.map((value) => ({ value, name: value })) });
+  const options = { modes: null, configOptions: [option('model', 'model', 'opus', 'sonnet'), option('effort', 'thought_level', 'low', 'high')] } as unknown as SpawnOptions;
+  const profile = { id: 'p-opus', name: 'Opus', autoNamed: true, agent: 'claude', harness: '', model: 'opus', effort: 'low', permission: '', snapshotId: '', createdAt: 0, lastUsedAt: 0 };
+  const open = () => {
+    const { messages } = setup();
+    act(() => useStore.setState({
+      agentCatalog: { defaultAgent: 'claude', agents: [{ id: 'claude', name: 'Claude', hasAcp: true, hasTerminal: true, canResume: true }], harnesses: [] },
+      profilesByHost: { [LOCAL_HOST_ID]: { profiles: [profile], recentByProject: {} } },
+      getSpawnOptions: async () => options, listSnapshots: async () => [],
+      paddlersByHost: {
+        [LOCAL_HOST_ID]: { paddlers: [{ ...paddler('visa', 'Visa'), profile: 'p-opus', workspaces: [], homeRepo: '/base' }], available: [], proposals: [] },
+        builder: { paddlers: [paddler('deploy', 'Deploy')], available: [], proposals: [] },
+      },
+    }));
+    return messages;
+  };
+  const toggle = () => screen.queryByRole('button', { name: 'Session settings for this message' });
+  open();
+  expect(toggle()!.textContent).toBe('⋯');
+  fireEvent.click(toggle()!);
+  const effort = await screen.findByLabelText('Effort') as HTMLSelectElement;
+  await vi.waitFor(() => { if (effort.disabled) throw new Error('options not loaded'); });
+  expect(effort.value).toBe('low');
+  // Escape leaves the settings, not the modal.
+  fireEvent.keyDown(effort, { key: 'Escape' });
+  expect(screen.queryByLabelText('Effort')).toBeNull();
+  expect(useStore.getState().modal).toBe('quick-send');
+
+  fireEvent.click(toggle()!);
+  const again = await screen.findByLabelText('Effort') as HTMLSelectElement;
+  await vi.waitFor(() => { if (again.disabled) throw new Error('options not loaded'); });
+  fireEvent.change(again, { target: { value: 'high' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Use for this message' }));
+  expect(toggle()!.textContent).toBe('opus · high⋯');
+  fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'think hard' } });
+
+  cleanup();
+  __testForgetQuickSendDraft();
+  const messages = open();
+  expect(toggle()!.textContent).toBe('opus · high⋯');
+  // Another paddler does not inherit them, nor offer any without admin access.
+  act(() => useStore.setState({ hosts: [{ id: LOCAL_HOST_ID, local: true }, { id: 'builder', name: 'Builder', status: 'connected', access: 'operate' }], quickSendPrefs: { default: 'builder/deploy', recent: {} } }));
+  expect(target()).toContain('Deploy');
+  expect(toggle()).toBeNull();
+  act(() => useStore.setState({ quickSendPrefs: { default: 'local/visa', recent: {} } }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
+  const send = messages().find((m) => m.t === 'quick_send_launch');
+  expect(send).toMatchObject({
+    slug: 'visa', text: 'think hard',
+    settings: { launch: { agent: 'claude', profile: { id: 'p-opus', model: 'opus', effort: 'high' } } },
+  });
+  expect(messages().some((m) => m.t === 'quick_send')).toBe(false);
 });

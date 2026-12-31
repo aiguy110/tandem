@@ -2,20 +2,24 @@ package wsserver
 
 import (
 	"encoding/base64"
+	"errors"
 	"io"
 	"strings"
 	"testing"
 
 	"github.com/aiguy110/tandem/internal/assets"
+	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/orchestration"
+	"github.com/aiguy110/tandem/internal/paddler"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
 type fakeQuickSend struct {
-	queued  map[string]string
-	files   map[string][]orchestration.QuickSendAttachment
-	uploads map[string]string
-	prefs   store.QuickSendPrefs
+	queued    map[string]string
+	files     map[string][]orchestration.QuickSendAttachment
+	uploads   map[string]string
+	prefs     store.QuickSendPrefs
+	overrides *orchestration.SessionOverrides
 }
 
 func (f *fakeQuickSend) WriteQuickSendUpload(id string, offset int64, r io.Reader) (int64, error) {
@@ -27,7 +31,8 @@ func (f *fakeQuickSend) WriteQuickSendUpload(id string, offset int64, r io.Reade
 	return int64(len(f.uploads[id])), nil
 }
 
-func (f *fakeQuickSend) QuickSend(slug, id, text string, files []orchestration.QuickSendAttachment) (bool, error) {
+func (f *fakeQuickSend) QuickSend(slug, id, text string, files []orchestration.QuickSendAttachment, overrides *orchestration.SessionOverrides) (bool, error) {
+	f.overrides = overrides
 	if _, ok := f.queued[id]; ok {
 		return false, nil
 	}
@@ -44,6 +49,44 @@ func (f *fakeQuickSend) SetQuickSendDefault(target string) error {
 func (f *fakeQuickSend) NoteQuickSendUsed(target string) error {
 	f.prefs.Recent[target] = 1
 	return nil
+}
+
+type overridePaddlers struct{ Paddlers }
+
+func (overridePaddlers) SessionOverrides(s paddler.Settings) (*orchestration.SessionOverrides, error) {
+	if s.Launch == nil {
+		return nil, errors.New("no session settings to change")
+	}
+	id := s.Launch.Agent + "-" + s.Launch.Profile.Model
+	return &orchestration.SessionOverrides{Profile: &id}, nil
+}
+
+func TestQuickSendLaunchCarriesSessionSettings(t *testing.T) {
+	qs := &fakeQuickSend{queued: map[string]string{}, files: map[string][]orchestration.QuickSendAttachment{}}
+	_, _, _, _, url := setupWSOptions(t, 0, nil, func(o *Options) { o.QuickSend, o.Paddlers = qs, overridePaddlers{} })
+	c := dial(t, url)
+	ack := func(m map[string]any) map[string]any {
+		t.Helper()
+		m["t"], m["slug"], m["text"], m["corrId"] = "quick_send_launch", "visa", "hi", m["id"]
+		send(t, c, m)
+		for {
+			if got := recv(t, c); got["corrId"] == m["id"] {
+				return got
+			}
+		}
+	}
+	for _, bad := range []map[string]any{{"id": "a"}, {"id": "b", "settings": map[string]any{}}} {
+		if got := ack(bad); got["error"] == nil || len(qs.queued) != 0 {
+			t.Fatalf("accepted without settings: %#v", got)
+		}
+	}
+	got := ack(map[string]any{"id": "c", "settings": map[string]any{"launch": map[string]any{"agent": "claude", "profile": map[string]any{"model": "opus"}}}})
+	if got["ok"] != true || qs.queued["c"] != "visa:hi" || qs.overrides == nil || *qs.overrides.Profile != "claude-opus" {
+		t.Fatalf("ack = %#v, overrides = %+v", got, qs.overrides)
+	}
+	if federation.CommandLevel("quick_send_launch") != federation.LevelAdmin {
+		t.Fatal("another host may choose session settings without admin access")
+	}
 }
 
 func TestQuickSendCommands(t *testing.T) {
