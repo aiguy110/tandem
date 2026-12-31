@@ -4,7 +4,7 @@
  * description: Summarize finished local turns on Heimdall's dashboard and mark covered turns handled after posting a notification.
  * tools:
  *   - name: tandem-control.turn_read
- *     reason: Read the final reply of the finished turn being summarized.
+ *     reason: Read the final reply of the finished turn being summarized, and of the turn that may already have reported it.
  *   - name: tandem-paddlers.collection_configure
  *     reason: Make the session overview collection private before storing any summary.
  *   - name: tandem-paddlers.collection_get
@@ -43,6 +43,7 @@ interface Turn {
   ended: boolean;
   endedAt: number;
   finalReply: string;
+  entries: { type: string; threadId?: string; request?: boolean }[];
 }
 interface Row extends Ref {
   name: string;
@@ -50,6 +51,12 @@ interface Row extends Ref {
   summary: string;
   detail: string;
   needsUser: boolean;
+  /** Message threads on which another agent asked for this turn's work. */
+  asked?: string[];
+  /** Message threads on which this turn got an answer. */
+  heard?: string[];
+  /** The turn that already told the user everything in this one. */
+  coveredBy?: Ref;
 }
 
 export function updateRows(rows: Row[], row: Row): Row[] {
@@ -57,8 +64,12 @@ export function updateRows(rows: Row[], row: Row): Row[] {
   if (previous && (previous.endedAt > row.endedAt || (
     previous.promptId === row.promptId && previous.needsUser === row.needsUser
   ))) return rows;
-  const ordered = [row, ...rows.filter(r => r.sessionId !== row.sessionId)]
-    .sort((a, b) => b.endedAt - a.endedAt);
+  const fitting = fitRows([row, ...rows.filter(r => r.sessionId !== row.sessionId)]);
+  return fitting.includes(row) ? fitting : rows;
+}
+
+function fitRows(rows: Row[]): Row[] {
+  const ordered = rows.sort((a, b) => b.endedAt - a.endedAt);
   let bytes = 11; // {"rows":[]} plus one comma per row (counted below).
   let limit = 0;
   for (const candidate of ordered) {
@@ -66,8 +77,46 @@ export function updateRows(rows: Row[], row: Row): Row[] {
     if (bytes > 64_000 || limit === maxRows) break;
     ++limit;
   }
-  if (!ordered.slice(0, limit).includes(row)) return rows;
   return ordered.slice(0, limit);
+}
+
+// The threads a turn worked for and got answers on. A failed turn neither
+// finished what was asked nor told the user about it.
+export function turnThreads(entries: Turn["entries"]): Pick<Row, "asked" | "heard"> {
+  if (entries.some(e => e.type === "error")) return {};
+  const threads = (request: boolean) =>
+    [...new Set(entries.flatMap(e => e.type === "prompt" && e.threadId && !!e.request === request ? [e.threadId] : []))].slice(-20);
+  const asked = threads(true);
+  const heard = threads(false).filter(id => !asked.includes(id));
+  return { ...asked.length && { asked }, ...heard.length && { heard } };
+}
+
+// The turn that got the answer to the request behind row. Either of the two can
+// end first. A turn that needs the user is never covered: the check misses
+// approvals too often.
+export function requesterOf(rows: Row[], row: Row): Row | undefined {
+  if (row.needsUser || row.coveredBy) return;
+  return rows.find(other => {
+    if (other.sessionId === row.sessionId || !other.heard?.some(id => row.asked?.includes(id))) return false;
+    // Two turns must not hide each other.
+    for (let at: Row | undefined = other; at; at = rows.find(r => r.sessionId === at!.coveredBy?.sessionId)) {
+      if (at.sessionId === row.sessionId) return false;
+    }
+    return true;
+  });
+}
+
+interface CoverAnswers {
+  covers?: { noul?: number };
+  missing?: { noul?: number };
+  relation?: { probabilities?: { covered?: number } };
+}
+
+// How sure the decision model is that the user can skip a turn, from 0 to 1.
+export function coverScore({ covers, missing, relation }: CoverAnswers): number {
+  const score = Math.min(covers?.noul ?? NaN, 1 - (missing?.noul ?? NaN), relation?.probabilities?.covered ?? NaN);
+  if (!(score >= 0 && score <= 1)) throw new Error("Decision model returned no valid coverage score");
+  return score;
 }
 
 // Remove known credential forms before sending the final reply to inference.
@@ -117,9 +166,40 @@ export async function notifyAndHandle(
     message: `${covered.length} ${covered.length === 1 ? "update" : "updates"} · ${needsUser} waiting on you`,
     link: { dashboard: "heimdall", params: new URLSearchParams({ session: first.sessionId }).toString() },
   });
-  for (const { sessionId, promptId } of covered) {
+  for (const { sessionId, promptId, coveredBy } of covered) {
+    if (coveredBy) continue; // a redelivered event; coverTurns marked it
     await call("tandem-control.turn_mark_handled", {
       sessionId, promptId, reason: "Summarized on Heimdall’s session overview", coveredBy: { dashboard: "heimdall" },
+    });
+  }
+}
+
+// Marks the turns whose requester already told the user everything in them. The
+// cutoff comes from 50 past pairs (docs/session-overview.md).
+export async function coverTurns(
+  call: (name: string, args: object) => Promise<any>,
+  decide: (workerReply: string, requesterReply: string) => Promise<number>,
+  refs: ReadonlyMap<string, Ref>,
+): Promise<void> {
+  const isNew = (row: Row) => refs.has(JSON.stringify([row.sessionId, row.promptId]));
+  const read = async ({ sessionId, promptId }: Ref) =>
+    replyForInference((await call("tandem-control.turn_read", { sessionId, promptId, toolChars: 0 }) as Turn).finalReply);
+  const load = async () => (await call("tandem-paddlers.collection_get", { collection, id: docId })).doc;
+  for (const { sessionId } of (await load())?.data.rows as Row[] ?? []) {
+    const doc = await load();
+    const rows: Row[] = doc?.data.rows ?? [];
+    const row = rows.find(r => r.sessionId === sessionId);
+    const requester = row && requesterOf(rows, row);
+    if (!requester || !(isNew(row) || isNew(requester))) continue;
+    const score = await decide(await read(row), await read(requester));
+    console.log(`Compared ${sessionId}/${row.promptId} with ${requester.sessionId}/${requester.promptId}: ${score.toFixed(2)}`);
+    if (score < 0.5) continue;
+    const coveredBy = { sessionId: requester.sessionId, promptId: requester.promptId };
+    await call("tandem-paddlers.collection_put", {
+      collection, id: docId, ifRevision: doc.revision, data: { rows: fitRows(rows.map(r => r === row ? { ...r, coveredBy } : r)) },
+    });
+    await call("tandem-control.turn_mark_handled", {
+      sessionId, promptId: row.promptId, reason: `Already reported by ${requester.name}`, coveredBy,
     });
   }
 }
@@ -139,6 +219,23 @@ async function inference(path: string, body: object): Promise<any> {
   });
   if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
   return response.json();
+}
+
+async function decideCovered(workerReply: string, requesterReply: string): Promise<number> {
+  const { answers } = await inference("systemone", {
+    model: decisionModel, state: { worker_reply: workerReply, requester_reply: requesterReply }, questions: {
+      covers: { type: "noul", instructions: "Two agents work for the same user. requester_reply is what the agent that asked for the work told the user. Does requester_reply already tell the user everything in worker_reply that the user must know, decide or do, so that the user can skip worker_reply? Technical detail the user need not act on may be missing." },
+      missing: { type: "noul", instructions: "Does worker_reply contain a question, decision, step for the user, blocker or risk that requester_reply does not tell the user about?" },
+      relation: {
+        type: "choice", instructions: "How does requester_reply relate to worker_reply?", criteria: {
+          covered: "It reports the same work, including every decision, step, blocker or risk for the user in worker_reply.",
+          partial: "It reports the same work but leaves out a decision, step, blocker or risk for the user.",
+          other: "It does not report the finished work in worker_reply.",
+        },
+      },
+    },
+  });
+  return coverScore(answers ?? {});
 }
 
 async function summarize(reply: string, knownNeedsUser?: boolean) {
@@ -227,13 +324,14 @@ async function main() {
       let row: Row;
       if (previous && needsUser !== undefined) {
         row = { ...previous, needsUser };
+        if (needsUser) delete row.coveredBy;
       } else {
         const turn: Turn = await call("tandem-control.turn_read", { sessionId, promptId, toolChars: 0 });
         if (!turn.ended) throw new Error("Finished turn not yet readable");
         if (rows.some(r => r.sessionId === sessionId && r.endedAt > turn.endedAt)) continue;
         const reply = replyForInference(turn.finalReply);
         if (!reply || reply === "NO_REPLY") continue;
-        row = { sessionId, promptId, name: turn.sessionName.slice(0, 160), endedAt: turn.endedAt, ...await summarize(reply, needsUser) };
+        row = { sessionId, promptId, name: turn.sessionName.slice(0, 160), endedAt: turn.endedAt, ...turnThreads(turn.entries), ...await summarize(reply, needsUser) };
       }
       const updated = updateRows(rows, row);
       if (updated === rows) continue;
@@ -254,6 +352,13 @@ async function main() {
     // or mark without generating the summary again.
     const { doc } = await call("tandem-paddlers.collection_get", { collection, id: docId });
     await notifyAndHandle(call, doc?.data.rows ?? [], refs);
+    try {
+      await coverTurns(call, decideCovered, refs);
+    } catch (error) {
+      // The turns stay on the dashboard as rows of their own, so a retry,
+      // which would notify the user again, is not worth it.
+      console.error(`Could not compare turns with their requesters': ${error instanceof Error ? error.message : error}`);
+    }
   }
 }
 

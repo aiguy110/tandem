@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -111,6 +112,20 @@ func TestReadReturnsOnlyTheNamedTurn(t *testing.T) {
 		`prompt:fix it | reply:Looking. | tool_call:Read/completed/{"path":"a.go"}/package a`+"\n[image]\n[changed a.go]"+
 			` | reply:Before steering. | prompt:also b.go<peer th | reply:Done. | reply:Bye.`)
 	f.check(f.read("p2"), 0, "", "prompt:next")
+}
+
+func TestReadTellsRequestsFromAnswers(t *testing.T) {
+	f := newFixture(t)
+	f.add("prompt_started", `{"promptId":"p"}`)
+	f.add("agent_message", `{"direction":"in","envelope":{"threadId":"asked","from":{"name":"peer"},"body":"do it"}}`)
+	if err := f.db.AddSessionRequest("one", 2, "p", lineage.Source{Kind: lineage.Message, ThreadID: "asked"}); err != nil {
+		t.Fatal(err)
+	}
+	f.add("agent_message", `{"direction":"in","envelope":{"threadId":"own","from":{"name":"helper"},"body":"done"}}`)
+	turn := f.read("p")
+	if len(turn.Entries) != 2 || !turn.Entries[0].Request || turn.Entries[1].Request {
+		t.Fatalf("entries = %+v, want a request and then an answer", turn.Entries)
+	}
 }
 
 func TestReadFailedAndCutOffTurns(t *testing.T) {

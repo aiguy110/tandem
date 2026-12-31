@@ -533,7 +533,7 @@ func quotaStatusDeclaration() map[string]any {
 func turnReadDeclaration() map[string]any {
 	return map[string]any{
 		"name":        TurnReadTool,
-		"description": "Read one turn of any session on this host: the prompt, the agent's replies and its tool calls. sessionId and promptId are the fields of a turn_ended event. Returns in structuredContent {sessionId, sessionName, promptId, startedAt, endedAt, ended, finalReply, entries: [{type: prompt|reply|tool_call|error, at, text, from, threadId, id, title, kind, status, input, output, truncated}]}, oldest first. Thoughts and subagents' own steps are left out.",
+		"description": "Read one turn of any session on this host: the prompt, the agent's replies and its tool calls. sessionId and promptId are the fields of a turn_ended event. Returns in structuredContent {sessionId, sessionName, promptId, startedAt, endedAt, ended, finalReply, entries: [{type: prompt|reply|tool_call|error, at, text, from, threadId, request, id, title, kind, status, input, output, truncated}]}, oldest first. A prompt has request: true if it asked this session for work; a message without it is an answer. Thoughts and subagents' own steps are left out.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"sessionId": map[string]string{"type": "string", "description": "The session the turn belongs to."},
 			"promptId":  map[string]string{"type": "string", "description": "The prompt that started the turn."},

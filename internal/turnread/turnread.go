@@ -45,6 +45,10 @@ type Entry struct {
 	// From and ThreadID describe a prompt another agent or a person sent.
 	From     string `json:"from,omitempty"`
 	ThreadID string `json:"threadId,omitempty"`
+	// Request reports that the prompt asked for work: a script, timer or the
+	// like sent it, or an agent or person did on a thread this session's side
+	// did not open. Other messages are answers.
+	Request bool `json:"request,omitempty"`
 
 	ID     string `json:"id,omitempty"`
 	Title  string `json:"title,omitempty"`
@@ -75,6 +79,7 @@ type Store interface {
 	Session(id string) (*store.Session, error)
 	EventsBefore(sessionID string, seq int64, kinds []string, visit func(store.StoredEvent) bool) error
 	EventsAfter(sessionID string, seq int64, kinds []string, visit func(store.StoredEvent) bool) error
+	TurnRequests(sessionID, promptID string) (map[int64]bool, error)
 }
 
 // Read collects the turn promptID started. Thoughts and what subagents did
@@ -87,7 +92,11 @@ func Read(db Store, sessionID, promptID string, toolChars int) (Turn, error) {
 	if rec == nil {
 		return Turn{}, fmt.Errorf("%w: this host has no session %q", ErrNotFound, sessionID)
 	}
-	r := reader{promptID: promptID, tools: map[string]int{}}
+	requests, err := db.TurnRequests(sessionID, promptID)
+	if err != nil {
+		return Turn{}, fmt.Errorf("read turn requests: %w", err)
+	}
+	r := reader{promptID: promptID, tools: map[string]int{}, requests: requests}
 	r.turn = Turn{SessionID: sessionID, SessionName: rec.Name, PromptID: promptID, Entries: []Entry{}}
 
 	var start int64
@@ -126,6 +135,7 @@ type reader struct {
 	prompted bool   // the message that starts the turn was seen
 	reply    string // message ID of the reply entry being collected
 	tools    map[string]int
+	requests map[int64]bool // by event seq
 	lastTS   int64
 	err      error
 }
@@ -189,13 +199,13 @@ func (r *reader) visit(ev store.StoredEvent) bool {
 			text = r.prompt
 		}
 		r.prompted = true
-		r.add(Entry{Type: TypePrompt, At: ev.TS, Text: text})
+		r.add(Entry{Type: TypePrompt, At: ev.TS, Text: text, Request: r.requests[ev.Seq]})
 	case "agent_message":
 		if p.Direction != "in" {
 			return true // the tool call that sent it is there
 		}
 		r.prompted = true
-		r.add(Entry{Type: TypePrompt, At: ev.TS, Text: p.Envelope.Body, From: p.Envelope.From.Name, ThreadID: p.Envelope.ThreadID})
+		r.add(Entry{Type: TypePrompt, At: ev.TS, Text: p.Envelope.Body, From: p.Envelope.From.Name, ThreadID: p.Envelope.ThreadID, Request: r.requests[ev.Seq]})
 	case "message_chunk":
 		if p.ParentID != "" || p.ParentToolCallID != "" {
 			return true

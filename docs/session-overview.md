@@ -103,15 +103,27 @@ leaves out later requests, because they can come from anywhere.
 
 ## Turns another session already reported
 
-When a session that took a request ends its turn, a script waits for the requester's next
-turn-end after the answer. A decision model then judges whether that turn told the user
-everything in the first one that they must know or act on. If it is confident, the first turn
-is marked handled, covered by the second.
+Built, in the overview script (`.tandem/scripts/session-overview.ts`).
 
-- The comparison follows the request's message thread, not who started the session.
-- If the requester never reports, or the model is unsure, the turn stays visible.
-- Until then the dashboard nests the session under its requester. This changes only
-  notifications and dashboard rows, never the sessions rail.
+When a session that took a request ends its turn, the script looks for the turn in which the
+requester got the answer. Either of the two can end first. A decision model then judges
+whether the requester's turn told the user everything in the first one that they must know or
+act on. If it is confident, the first turn is marked handled, covered by the second, and
+folds under the requester's row on the dashboard.
+
+- The comparison follows the request's message thread, not who started the session. `turn_read`
+  marks each prompt that is a request, so a message without the mark is an answer.
+- If the requester never reports, or the model is unsure, the turn keeps its own row.
+- A turn that needs the user is never covered. Neither is one that failed, and a failed or
+  silent requester covers nothing.
+- This changes only notifications and dashboard rows, never the sessions rail.
+
+**How good it is.** Tested on 50 real pairs from December 2026, before it was turned on. The
+model spotted 15 to 18 of the 39 turns the requester had fully reported. It was wrong about 1
+of the 11 with something missing: a request to approve a scope. That is why turns that need
+the user are left out (decided by the user, 2026-12-30). Only 6 of the 11 did not need the
+user, so watch for mistakes there. Its score for the same pair can move by up to 0.36 between
+runs.
 
 ## Links
 
