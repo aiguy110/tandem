@@ -191,6 +191,19 @@ Changes:
   `installFork` built the fork, `omp --version` ran from it, and an ACP
   handshake advertised `_meta.steering.supported` and created a session.
 
+### Status (2026-12-30)
+
+`tandem` is based on 19.9.0 and pinned at `2ca6bd4427e9`. Added so that MCP servers'
+own questions reach Tandem's approvals:
+
+- **Carried:** #25096 (cancel elicitation requests omp stopped waiting for) and #23331
+  (declare and answer elicitation on the 2025 handshake).
+- **Fork-only:** a tool call's deadline stops while the user is asked
+  (`fix(mcp): stop a call's deadline while the user is asked`).
+- **Limits:** when several calls that can ask run at once on one 2025 server, their
+  questions are declined, because the protocol does not say which call asked. A server's
+  own timeout cannot be paused. URL mode is not supported.
+
 ## Phase 1: correctness fixes
 
 ### 1.1 `usage_update` with `size: 0` kills the session
