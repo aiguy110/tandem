@@ -6,7 +6,7 @@ import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
 import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionItem, AuthMethod, ContextMarker, Elicitation, ElicitationContent, ElicitationResolution, FederationHost, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
-import { addressHost, addressHostLabel, addressRef, agentHostLabel, sessionRef, sessionRoute, splitSessionId, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
+import { addressHost, addressHostLabel, addressRef, adminHosts, agentHostLabel, canAdminHost, sessionRef, sessionRoute, splitSessionId, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
 import { parseNewPaddlerSessionQuery, NEW_PADDLER_SESSION_PREFIX } from '../../newPaddlerSession';
 import { renderMarkdown } from '../../markdown';
@@ -19,6 +19,7 @@ import { PermissionActions, PermissionRequestDetails } from '../PermissionReques
 import { ElicitationCard, ElicitationRecord } from '../ElicitationCard';
 import { usePresence, useUpdateFlash } from '../../transitions';
 import { AttachmentMenu } from '../AttachmentMenu';
+import { RedeemInviteDialog, type InviteTarget } from '../Invites';
 import { getRenderedSeqs, getState, play, prefetchClip, reconcileDaemonPosition, renderClip, restoreLocalPosition, seedDurations, setPlaylist, useEngineState } from '../../audio/engine';
 import { GlobalAudioPlayer } from '../audio/GlobalAudioPlayer';
 import { InlineAudioBar } from '../audio/InlineAudioBar';
@@ -3313,9 +3314,21 @@ function paddlerDetail(paddler: PaddlerView): string {
   return [paddler.name !== paddler.slug ? paddler.name : '', paddler.card ?? '', paddler.status === 'paused' ? 'paused' : ''].filter(Boolean).join(' · ');
 }
 
+// Stands for an agent outside the fleet until its invite is redeemed.
+const AD_HOC_PEER_TOKEN = '@ad-hoc-peer';
+
+export function findAdHocPeerToken(text: string): CompletionToken | null {
+  const match = /(?:^|\s)@ad-hoc-peer(?![\w/:-]|\.\w)/.exec(text);
+  if (!match) return null;
+  const end = match.index + match[0].length;
+  return { start: end - AD_HOC_PEER_TOKEN.length, end, query: '' };
+}
+
 // Completion for a text field's `/command`, `@file`, `@session:`, `@paddler:`,
-// `@new-repo-session:` and `@new-paddler-session:` tokens. The prompt composer
-// and annotation comments share it; comments omit `commands`, since a slash
+// `@new-repo-session:` and `@new-paddler-session:` tokens. Choosing
+// `@ad-hoc-peer` opens the redeem dialog instead, whose confirmation puts the
+// linked agent's mention in the text. The prompt composer and
+// annotation comments share it; comments omit `commands`, since a slash
 // command only runs from the prompt. The quick-send composer (`quickSend`) has
 // no session of its own: it completes `@file`s against the selected paddler's
 // workspace on that paddler's host, and adds an `@current-session` row naming
@@ -3361,6 +3374,22 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
   const newRepoSessionHint = !!file && NEW_REPO_SESSION_PREFIX.slice(1).startsWith(file.query);
   const paddlerHint = !!file && PADDLER_MENTION_PREFIX.slice(1).startsWith(file.query);
   const newPaddlerSessionHint = !!file && NEW_PADDLER_SESSION_PREFIX.slice(1).startsWith(file.query);
+  // Who an invite redeemed from here would link: the agent the text is for,
+  // on a host this browser may administer.
+  const [redeeming, setRedeeming] = useState<{ target: InviteTarget; token: CompletionToken } | null>(null);
+  const redeemTarget = (): InviteTarget | null => {
+    const { sessions, hosts } = useStore.getState();
+    if (quickSend) {
+      if (!quickSendTarget || !canAdminHost(hosts, quickSendTarget.hostId)) return null;
+      const { hostId, slug } = quickSendTarget;
+      return { ...(isLocalHost(hostId) ? {} : { hostId }), agent: { slug }, name: slug };
+    }
+    const session = sessions[sessionId];
+    if (!session) return null;
+    const route = sessionRoute(session);
+    return canAdminHost(hosts, route.hostId) ? { hostId: route.hostId, agent: { sessionId: route.sessionId }, name: session.name || route.sessionId } : null;
+  };
+  const adHocPeerHint = !!file && AD_HOC_PEER_TOKEN.slice(1).startsWith(file.query) && redeemTarget() !== null;
   const currentSession = quickSend?.currentSession;
   const currentSessionMatch = !!file && !!currentSession && CURRENT_SESSION_TOKEN.slice(1).startsWith(file.query)
     ? [{ kind: 'reference' as const, key: 'current-session', insertion: `${currentSession.ref} `, name: `${CURRENT_SESSION_TOKEN} — ${currentSession.name}`, hint: '', desc: 'the focused session' }]
@@ -3389,8 +3418,7 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
   const spawnHosts = useMemo(() => {
     if (!spawnToken) return [];
     const { hosts } = useStore.getState();
-    return hosts
-      .filter((host) => host.local || (host.status === 'connected' && (!host.access || host.access === 'admin')))
+    return adminHosts(hosts)
       .map((host) => ({ host, label: hostRefLabel(hosts, host) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spawnToken?.start]);
@@ -3504,6 +3532,7 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
     ...(paddlerHint ? [{ kind: 'agent-hint' as const, prefix: PADDLER_MENTION_PREFIX, desc: 'message a standing paddler' }] : []),
     ...(newRepoSessionHint ? [{ kind: 'agent-hint' as const, prefix: NEW_REPO_SESSION_PREFIX, desc: 'spawn a new agent in a repo and mention it' }] : []),
     ...(newPaddlerSessionHint ? [{ kind: 'agent-hint' as const, prefix: NEW_PADDLER_SESSION_PREFIX, desc: 'start a fresh session of a paddler and mention it' }] : []),
+    ...(adHocPeerHint ? [{ kind: 'redeem' as const, prefix: AD_HOC_PEER_TOKEN, desc: 'redeem an invite from an agent outside your fleet' }] : []),
   ];
   const completionMatches = slash
     ? commandMatches.map((command) => ({ kind: 'command' as const, command }))
@@ -3592,11 +3621,26 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
       replaceToken(file, `@${mentionPath}${entry.isDir ? '' : ' '}`);
       return;
     }
+    if (completion.kind === 'redeem') {
+      const target = redeemTarget();
+      if (file && target) setRedeeming({ target, token: file });
+      return;
+    }
     // An agent reference, or a bare mention prefix (keeping the popup open on
     // the next completion stage).
     const token = newRepoSessionToken ?? newPaddlerSessionToken ?? paddlerToken ?? agentToken ?? file;
     if (!token) return;
     replaceToken(token, completion.kind === 'agent' ? `${completion.candidate.ref} ` : completion.kind === 'agent-hint' ? completion.prefix : completion.insertion);
+  };
+
+  // Before sending: true when the text still names an `@ad-hoc-peer`, which
+  // means nothing to the agent. Opens the redeem dialog; the text stays unsent.
+  const redeemPending = (): boolean => {
+    const token = findAdHocPeerToken(text);
+    const target = token && redeemTarget();
+    if (!token || !target) return false;
+    setRedeeming({ target, token });
+    return true;
   };
 
   // Handles the popup's navigation keys; true when the key was consumed.
@@ -3626,7 +3670,7 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
     return false;
   };
 
-  const popup = showMatches || loadingHost ? (
+  const matches = showMatches || loadingHost ? (
     <div className={popupClassName}>
       {loadingHost && (
         <div className="slash-status" role="status">
@@ -3636,7 +3680,7 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
       )}
       {showMatches && completionMatches.map((completion, i) => (
         <div
-          key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' ? completion.prefix : completion.kind === 'reference' ? completion.key : completion.entry.path}
+          key={completion.kind === 'command' ? completion.command.name : completion.kind === 'agent' ? completion.candidate.session.id : completion.kind === 'agent-hint' || completion.kind === 'redeem' ? completion.prefix : completion.kind === 'reference' ? completion.key : completion.entry.path}
           className={`slash-row${i === sel ? ' sel' : ''}`}
           onMouseEnter={() => setSel(i)}
           onMouseDown={(e) => {
@@ -3652,7 +3696,7 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
             <span className="name">@{completion.candidate.session.name || completion.candidate.session.id}</span>
             <span className="hint">{completion.candidate.host}</span>
             <span className="desc">{[completion.candidate.session.workspace.repo, completion.candidate.session.status].filter(Boolean).join(' · ')}</span>
-          </> : completion.kind === 'agent-hint' ? <>
+          </> : completion.kind === 'agent-hint' || completion.kind === 'redeem' ? <>
             <span className="name">{completion.prefix.slice(1)}</span>
             <span className="desc">{completion.desc}</span>
           </> : completion.kind === 'reference' ? <>
@@ -3668,7 +3712,25 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
     </div>
   ) : null;
 
-  return { popup, handleKeyDown, updateCaret, setCaret, dismiss: () => setDismissed(true) };
+  const popup = <>
+    {matches}
+    {redeeming && <RedeemInviteDialog
+      target={redeeming.target}
+      onRedeemed={(invite) => {
+        // The dialog covers the field, so the text is as it was on opening.
+        // Takes in a following space, to leave the caret past the mention
+        // rather than completing it.
+        const { start, end, query } = redeeming.token;
+        if (invite.peer?.ref) replaceToken({ start, end: text[end] === ' ' ? end + 1 : end, query }, `${invite.peer.ref} `);
+      }}
+      onClose={() => {
+        setRedeeming(null);
+        setDismissed(true);
+      }}
+    />}
+  </>;
+
+  return { popup, handleKeyDown, updateCaret, setCaret, dismiss: () => setDismissed(true), redeemPending };
 }
 
 // A plain textarea with `@` file and agent completion, for annotation
@@ -3957,6 +4019,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
   const send = async (steering = false) => {
     if (sendingRef.current) return;
     const t = text.trim();
+    if (mention.redeemPending()) return;
     const hasAnnotations = annotations.length > 0;
     // Steering with nothing typed injects what is already waiting: the queued
     // prompts (moved out of the queue by the daemon) behind any annotations.

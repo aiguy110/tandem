@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../store';
 import type { SessionView } from '../store';
 import { fuzzyFilter } from '../fuzzy';
-import { addressHostLabel, addressLabel, addressOf } from '../messaging';
+import { addressHostLabel, addressLabel, addressOf, canAdminHost, sessionRoute } from '../messaging';
+import { InviteSection } from './Invites';
 import type { AgentLink, AgentLinkInput } from '../wire';
 
 // Defaults for a freshly granted link (docs/agent-messaging.md).
@@ -38,6 +39,7 @@ export function InspectorLinks({ agent }: { agent: SessionView }) {
     setError('');
   }, [agent.id]);
 
+  const { hostId, sessionId } = sessionRoute(agent);
   const links = info?.links ?? [];
   const listed = info?.listed ?? true;
   const report = (results: { error?: string }[]) => setError(results.find((r) => r.error)?.error ?? '');
@@ -110,6 +112,7 @@ export function InspectorLinks({ agent }: { agent: SessionView }) {
           </button>
         </div>
       ))}
+      {canAdminHost(hosts, hostId) && <InviteSection target={{ hostId, agent: { sessionId }, name: agent.name || sessionId }} />}
       <div className="insp-links-foot">
         <span className="insp-links-title">Discovery</span>
         <div className="seg" role="group" aria-label="Directory listing">

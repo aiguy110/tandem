@@ -1533,6 +1533,34 @@ body.dock-resizing .app { transition: none; }
 .modal .link-direction .sub { color: var(--text-faint); font-size: var(--fs-xs); }
 .insp-error { margin-top: 6px; color: var(--err); }
 
+/* ---- agent invites (Invites.tsx) ---- */
+.insp-links .invites { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.invites-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.invites-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.invite-list { display: grid; margin: 4px 0 0; padding: 0; list-style: none; font-size: var(--fs-sm); }
+.invite-list li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border); }
+.invite-list li.ended { color: var(--text-dim); }
+.invite-list li > button { flex: none; }
+.invite-main { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.invite-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.invite-path { color: var(--text-dim); font-size: var(--fs-xs); }
+.invite-path-direct { color: var(--ok); }
+.invite-path-unreachable { color: var(--warn); }
+.invite-ended-toggle { margin-top: 6px; font-size: var(--fs-xs); }
+.invite-form { display: flex; flex-direction: column; min-height: 0; }
+.invite-form > .foot, .invite-form > .modal-err { flex: none; }
+.invite-warning { margin: 0; color: var(--warn); font-size: var(--fs-sm); }
+.paddler-form textarea.invite-ticket { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.invite-custom-time { display: flex; gap: 6px; }
+.invite-preview { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 0; font-size: var(--fs-sm); }
+.invite-preview dt { color: var(--text-dim); }
+.invite-preview dd { margin: 0; overflow-wrap: anywhere; }
+.invite-relays { display: grid; gap: 8px; margin: 8px 0; }
+.invite-relays label, .invite-host { display: flex; flex-direction: column; gap: 4px; color: var(--text-dim); font-size: var(--fs-sm); }
+.invite-relays label.paddler-check { flex-direction: row; align-items: center; }
+.invite-relays textarea, .invite-host select { width: 100%; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font: var(--fs-sm) var(--font-ui); }
+.invite-relays textarea { resize: vertical; font-family: var(--font-mono); }
+
 /* ---- connection banner ---- */
 .conn-banner { position: fixed; top: 52px; left: 50%; transform: translateX(-50%); z-index: 50; padding: 6px 14px; border-radius: 999px; font-size: var(--fs-sm); box-shadow: var(--shadow); }
 .conn-banner.reconnecting { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn); }

@@ -6,6 +6,7 @@ import { addressHostLabel, addressLabel } from '../messaging';
 import { formatBytes, hostLabel, paddlerRepo, railSession, relativeTime } from '../paddlers';
 import { openDashboard } from '../artifacts';
 import { findProfile } from './launchSettings';
+import { InviteSection } from './Invites';
 import { PaddlerSettingsForm } from './PaddlerSettings';
 import { SecretInput } from './SecretInput';
 import { jobWakesPaddler, paddlerRefNode, ScriptJobRows, scriptsByHost } from './ScriptJobs';
@@ -283,6 +284,7 @@ export function PaddlerDetailsModal() {
             </li>)}
           </ul>}
       </DetailSection>
+      {(!hostAccess || hostAccess === 'admin') && <InviteSection target={{ hostId: remote, agent: { slug: paddler.slug }, name: paddler.slug }} />}
     </> },
     ...(!hostAccess || hostAccess === 'admin' ? [{ id: 'people' as const, label: 'People',
       panel: <AccessSections key={paddlerKey(hostId, slug)} slug={slug} paddlerName={paddler.name} hostId={remote} dashboard={!!paddler.dashboardArtifactId} /> }] : []),

@@ -13,6 +13,7 @@ import { SpawnPalette } from './components/SpawnPalette';
 import { CommandPalette } from './components/CommandPalette';
 import { AdapterManagerModal } from './components/AdapterManagerModal';
 import { McpServersModal } from './components/McpServersModal';
+import { InvitesModal } from './components/Invites';
 import { CleanupModal } from './components/CleanupModal';
 import { NewPaddlerModal } from './components/NewPaddlerModal';
 import { PaddlerFilesModal } from './components/PaddlerFilesModal';
@@ -160,6 +161,7 @@ function ModalHost({ modal }: { modal: string }) {
       {rendered === 'lineage' && <LineageTreeModal />}
       {rendered === 'adapters' && <AdapterManagerModal />}
       {rendered === 'mcp' && <McpServersModal />}
+      {rendered === 'invites' && <InvitesModal />}
       {rendered === 'cleanup' && <CleanupModal />}
       {rendered === 'paddler-new' && <NewPaddlerModal />}
       {rendered === 'paddler-files' && <PaddlerFilesModal />}

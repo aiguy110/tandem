@@ -55,6 +55,12 @@ import type {
   DashboardAccessAction,
   PeopleAdminAction,
   PersonInfo,
+  InviteAgent,
+  InviteInfo,
+  InvitePreview,
+  InviteTerms,
+  RelaySettings,
+  RelayStatus,
   SessionLineage,
   StartedSession,
   TelegramAdminAction,
@@ -420,7 +426,10 @@ export interface DraftAttachment {
   error?: string;
 }
 
-export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'fleet' | 'host-metrics' | 'lineage' | 'adapters' | 'mcp' | 'appearance' | 'artifacts' | 'cleanup'
+// A little over the daemon's own limit for reaching the other host.
+const INVITE_TIMEOUT_MS = 110_000;
+
+export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'fleet' | 'host-metrics' | 'lineage' | 'adapters' | 'mcp' | 'invites' | 'appearance' | 'artifacts' | 'cleanup'
   | 'paddler-new' | 'paddler-details' | 'paddler-rename' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal' | 'quick-send';
 
 // One host's triggers, timers, standing intents, and paddler.md schedules
@@ -603,6 +612,8 @@ export interface StoreState {
   paddlerTarget: PaddlerTarget | null;
   // Per host (LOCAL_HOST_ID for this one): bumped by its dashboard_changed.
   dashboardVersions: Record<string, number>;
+  // Likewise, bumped by its invites_changed.
+  inviteVersions: Record<string, number>;
   // Keyed by host (LOCAL_HOST_ID for this one).
   orchestrationByHost: Record<string, HostOrchestration>;
   orchestrationView: OrchestrationView | null;
@@ -790,6 +801,16 @@ export interface StoreState {
   // Lists or changes who else may message paddlers on the host; resolves to
   // everyone on it afterwards.
   requestPeopleAdmin: (slug: string, action: PeopleAdminAction, hostId?: string, signal?: AbortSignal) => Promise<PersonInfo[]>;
+  // Invites to agents outside the fleet. A ticket is a credential: callers
+  // keep it in component state only.
+  listInvites: (hostId?: string, agent?: InviteAgent, signal?: AbortSignal) => Promise<InviteInfo[]>;
+  createInvite: (agent: InviteAgent, terms: InviteTerms, hostId?: string) => Promise<{ ticket: string; invite: InviteInfo }>;
+  // Reads what a ticket offers without using it up.
+  checkInvite: (ticket: string, hostId?: string, signal?: AbortSignal) => Promise<InvitePreview>;
+  redeemInvite: (ticket: string, agent: InviteAgent, terms: InviteTerms & { alias?: string }, hostId?: string) => Promise<InviteInfo>;
+  revokeInvite: (inviteId: string, hostId?: string) => Promise<InviteInfo>;
+  // Reads the host's Iroh relays, or saves and applies new ones.
+  requestRelaySettings: (hostId?: string, relays?: RelaySettings, signal?: AbortSignal) => Promise<RelayStatus>;
   // Reads or changes who else may use the paddler's dashboard; resolves to
   // the access afterwards.
   requestDashboardAccess: (slug: string, action: DashboardAccessAction, hostId?: string, signal?: AbortSignal) => Promise<DashboardAccess>;
@@ -1837,6 +1858,28 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAdmin.get(msg.corrId)?.(msg.people ?? []);
         return;
       }
+      case 'invite_create':
+        pendingAdmin.get(msg.corrId)?.({ ticket: msg.ticket, invite: msg.invite });
+        return;
+      case 'invite_check':
+        pendingAdmin.get(msg.corrId)?.(msg.preview);
+        return;
+      case 'invite_redeem':
+      case 'invite_revoke':
+        pendingAdmin.get(msg.corrId)?.(msg.invite);
+        return;
+      case 'invite_list':
+        pendingAdmin.get(msg.corrId)?.(msg.invites ?? []);
+        return;
+      case 'relay_settings':
+        pendingAdmin.get(msg.corrId)?.(msg.relays);
+        return;
+      case 'invites_changed':
+        set((st) => {
+          const hostId = msg.hostId ?? LOCAL_HOST_ID;
+          return { inviteVersions: { ...st.inviteVersions, [hostId]: (st.inviteVersions[hostId] ?? 0) + 1 } };
+        });
+        return;
       case 'dashboard_access':
         pendingAdmin.get(msg.corrId)?.(msg.access);
         return;
@@ -2411,7 +2454,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     pendingDashboardReads.set(corrId, finish);
     if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
-  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' }>, signal?: AbortSignal) => new Promise<T>((resolve, reject) => {
+  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
     signal?.throwIfAborted();
     const corrId = nextCorr();
     const finish = (result?: unknown, error?: string) => {
@@ -2422,7 +2465,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       else reject(new Error(error ?? `${label} request failed`));
     };
     const abort = () => finish(undefined, `${label} request cancelled`);
-    const timeout = setTimeout(() => finish(undefined, `${label} request timed out`), 30_000);
+    const timeout = setTimeout(() => finish(undefined, `${label} request timed out`), timeoutMs);
     signal?.addEventListener('abort', abort, { once: true });
     pendingAdmin.set(corrId, finish);
     if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
@@ -2564,6 +2607,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     paddlersByHost: {},
     paddlerTarget: null,
     dashboardVersions: {},
+    inviteVersions: {},
     orchestrationByHost: {},
     quickSendPrefs: null,
     quickSends: loadQuickSends(),
@@ -3530,6 +3574,18 @@ export const useStore = create<StoreState>((set, get, api) => {
       requestAdmin<TelegramAdminResult>('Telegram', { t: 'telegram_admin', slug, ...action, ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
     requestPeopleAdmin: (slug, action, hostId, signal) =>
       requestAdmin<PersonInfo[]>('People', { t: 'people_admin', slug, ...action, ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
+    listInvites: (hostId, agent, signal) =>
+      requestAdmin<InviteInfo[]>('Invites', { t: 'invite_list', ...agent, ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
+    createInvite: (agent, terms, hostId) =>
+      requestAdmin('Invite', { t: 'invite_create', ...agent, ...terms, ...(isLocalHost(hostId) ? {} : { hostId }) }, undefined, INVITE_TIMEOUT_MS),
+    checkInvite: (ticket, hostId, signal) =>
+      requestAdmin<InvitePreview>('Invite', { t: 'invite_check', ticket, ...(isLocalHost(hostId) ? {} : { hostId }) }, signal, INVITE_TIMEOUT_MS),
+    redeemInvite: (ticket, agent, terms, hostId) =>
+      requestAdmin<InviteInfo>('Invite', { t: 'invite_redeem', ticket, ...agent, ...terms, ...(isLocalHost(hostId) ? {} : { hostId }) }, undefined, INVITE_TIMEOUT_MS),
+    revokeInvite: (inviteId, hostId) =>
+      requestAdmin<InviteInfo>('Invite', { t: 'invite_revoke', inviteId, ...(isLocalHost(hostId) ? {} : { hostId }) }),
+    requestRelaySettings: (hostId, relays, signal) =>
+      requestAdmin<RelayStatus>('Relay settings', { t: 'relay_settings', ...(relays ? { relays } : {}), ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
     requestDashboardAccess: (slug, action, hostId, signal) =>
       requestAdmin<DashboardAccess>('Dashboard access', { t: 'dashboard_access', slug, ...action, ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
     getPaddlerCollections: (slug, collection, cursor) => new Promise((resolve, reject) => {

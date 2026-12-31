@@ -102,6 +102,17 @@ function refSegment(name: string | undefined, fallback: string): string {
   return name && REF_SEGMENT.test(name) ? name : fallback;
 }
 
+// The hosts this browser may administer now: this one, and connected ones that
+// grant admin (absent access is a daemon predating access control: full).
+export function adminHosts(hosts: FederationHost[]): FederationHost[] {
+  return hosts.filter((host) => host.local || (host.status === 'connected' && (!host.access || host.access === 'admin')));
+}
+
+// Whether hostId (absent = this host) is among them.
+export function canAdminHost(hosts: FederationHost[], hostId: string | undefined): boolean {
+  return !hostId || hostId === LOCAL_HOST || adminHosts(hosts).some((host) => host.id === hostId);
+}
+
 // The host name the UI shows for a rail agent (its node ID when unnamed).
 export function agentHostLabel(agent: SessionRef, hosts: FederationHost[]): string {
   const route = sessionRoute(agent);

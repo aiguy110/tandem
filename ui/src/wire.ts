@@ -1243,6 +1243,74 @@ export interface PersonInfo {
   createdAt: string;
 }
 
+// Which agent an invite links: a session of the host, or a paddler (its
+// primary session, whichever that is).
+export type InviteAgent = { sessionId: string } | { slug: string };
+
+// Budgets are messages per hour as the host asked sees them: budgetIn from
+// the peer, budgetOut to it. Absent = the default, or the issuer's on redeem.
+export interface InviteTerms {
+  budgetIn?: number;
+  budgetOut?: number;
+  lifetimeSec?: number;
+}
+
+export interface InviteAddress extends AgentAddress {
+  // The mention that reaches it.
+  ref?: string;
+}
+
+// An invite to an agent on a host outside the fleet, and the link it became
+// once redeemed (docs/federation.md, "Agent invites"). Times are Unix ms.
+export interface InviteInfo {
+  id: string;
+  role: 'issuer' | 'importer';
+  state: 'issued' | 'active' | 'ended';
+  endReason?: string;
+  agent: InviteAddress;
+  peer?: InviteAddress;
+  // The name the peer's host gives itself; unverified.
+  peerHostName?: string;
+  peerEndpoint?: string;
+  budgetIn: number;
+  budgetOut: number;
+  createdAt: number;
+  redeemedAt?: number;
+  expiresAt: number;
+  endedAt?: number;
+  // How the peer is reached; absent before the first connection.
+  path?: 'direct' | 'relayed' | 'unreachable';
+  // The peer has not been told yet that the link ended.
+  peerUnaware?: boolean;
+}
+
+export interface InvitePreview {
+  id: string;
+  peer: AgentAddress;
+  peerHostName?: string;
+  peerEndpoint: string;
+  budgetIn: number;
+  budgetOut: number;
+  expiresAt: number;
+  actsForOwner: boolean;
+}
+
+export interface RelaySettings {
+  // Iroh's public relays.
+  public: boolean;
+  custom: string[];
+}
+
+export interface RelayStatus extends RelaySettings {
+  // This build can use invites at all.
+  available: boolean;
+  running: boolean;
+  // Relays the endpoint is connected to.
+  connected?: string[];
+  error?: string;
+  endpointId?: string;
+}
+
 export type PeopleAdminAction =
   | { action: 'list' }
   | { action: 'add'; person: string; name?: string }
@@ -1476,6 +1544,14 @@ export type ClientMsg =
   | { t: 'paddler_details'; slug: string; hostId?: string; corrId?: string }
   | ({ t: 'telegram_admin'; slug: string; hostId?: string; corrId?: string } & TelegramAdminAction)
   | ({ t: 'people_admin'; slug: string; hostId?: string; corrId?: string } & PeopleAdminAction)
+  | ({ t: 'invite_create'; hostId?: string; corrId?: string } & InviteAgent & InviteTerms)
+  | { t: 'invite_check'; ticket: string; hostId?: string; corrId?: string }
+  | ({ t: 'invite_redeem'; ticket: string; alias?: string; hostId?: string; corrId?: string } & InviteAgent & InviteTerms)
+  // Without an agent, every invite of the host.
+  | { t: 'invite_list'; sessionId?: string; slug?: string; hostId?: string; corrId?: string }
+  | { t: 'invite_revoke'; inviteId: string; hostId?: string; corrId?: string }
+  // Without relays, only reads them.
+  | { t: 'relay_settings'; relays?: RelaySettings; hostId?: string; corrId?: string }
   | ({ t: 'dashboard_access'; slug: string; hostId?: string; corrId?: string } & DashboardAccessAction)
   | { t: 'paddler_revert'; slug: string; sha: string; hostId?: string; corrId?: string }
   | { t: 'paddler_promote'; sessionId: string; hostId?: string; corrId?: string }
@@ -1662,6 +1738,14 @@ export type ServerMsg =
   | { t: 'dashboard_write_result'; corrId: string; result?: unknown; error?: string }
   | { t: 'dashboard_spawn_progress'; corrId: string; phase: DashboardSpawnPhase; elapsedMs: number; launch: 'cold' | 'warm' }
   | { t: 'dashboard_changed'; hostId?: string }
+  | { t: 'invite_create'; corrId: string; ticket: string; invite: InviteInfo }
+  | { t: 'invite_check'; corrId: string; preview: InvitePreview }
+  | { t: 'invite_redeem'; corrId: string; invite: InviteInfo }
+  | { t: 'invite_list'; corrId: string; invites?: InviteInfo[] }
+  | { t: 'invite_revoke'; corrId: string; invite: InviteInfo }
+  | { t: 'relay_settings'; corrId: string; relays: RelayStatus }
+  // A host's invites, links or their connections changed; an open view re-lists.
+  | { t: 'invites_changed'; hostId?: string }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
   // A host's history index changed (sessions imported or purged); an open
   // Resume palette re-lists. A parent relays a child host's with its hostId.

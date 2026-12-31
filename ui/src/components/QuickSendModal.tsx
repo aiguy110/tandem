@@ -174,7 +174,7 @@ export function QuickSendModal() {
   };
 
   const send = async () => {
-    if (!target || !canSend) return;
+    if (!target || !canSend || mention.redeemPending()) return;
     let body: string;
     try {
       // `@current-session` means the session focused now, not at opening.
