@@ -6,7 +6,7 @@
 import { create } from 'zustand';
 import { WsClient, resolveToken, type ConnState, type LinkHealth } from './ws/client';
 import type { AudioPosition } from './audio/engine';
-import { getListeningAgentId, getState as getEngineState, setPlaylist as setEnginePlaylist } from './audio/engine';
+import { getListeningAgentId, getState as getEngineState, setPlaylist as setEnginePlaylist, unlockPlayback } from './audio/engine';
 import { ptyHub } from './terminal/ptyHub';
 import { shellHub } from './terminal/shellHub';
 import { browserHub } from './terminal/browserHub';
@@ -2941,7 +2941,9 @@ export const useStore = create<StoreState>((set, get, api) => {
     toggleInspector: () => set((st) => ({ inspectorOpen: !st.inspectorOpen })),
     toggleThreadAudio: (sessionId) => {
       const agent = get().sessions[sessionId];
-      if (agent) client.send({ t: 'set_audio_enabled', sessionId, enabled: !agent.audioOnTurnEnd });
+      if (!agent) return;
+      if (!agent.audioOnTurnEnd) unlockPlayback();
+      client.send({ t: 'set_audio_enabled', sessionId, enabled: !agent.audioOnTurnEnd });
     },
     setAudioPosition: (sessionId, seq, positionMs) => client.send({ t: 'set_audio_position', sessionId, seq, positionMs }),
     refreshHostDirs: (hostId) => {

@@ -14,6 +14,7 @@ import {
   reconcileDaemonPosition,
   restoreLocalPosition,
   seedDurations,
+  unlockPlayback,
   setKeepaliveEnabled,
   setPlaylist,
   setPositionSender,
@@ -39,6 +40,35 @@ afterEach(() => {
 });
 
 describe('audio engine', () => {
+  it('keeps playing the current clip when a new one extends the playlist', async () => {
+    setPlaylist('session-1', [10]);
+    play('session-1', 10);
+    await vi.waitFor(() => expect(getState().status).toBe('playing'));
+    localStorage.setItem('tandem.audio.position.session-1', JSON.stringify({ seq: 10, positionMs: 5000, updatedAt: 1 }));
+
+    setPlaylist('session-1', [10, 20]);
+    restoreLocalPosition('session-1');
+
+    expect(getState().status).toBe('playing');
+    expect(__getElementForTests()!.src).toContain('10');
+  });
+
+  it('unlocks the element inside a gesture without appearing to play', async () => {
+    (URL as unknown as { createObjectURL: () => string }).createObjectURL = vi.fn(() => 'blob:silence');
+    setPlaylist('session-1', [10]);
+
+    unlockPlayback();
+
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    expect(getState().status).toBe('idle');
+
+    play('session-1', 10);
+    await vi.waitFor(() => expect(getState().status).toBe('playing'));
+    expect(__getElementForTests()!.src).toContain('10');
+    expect(__getElementForTests()!.loop).toBe(false);
+  });
+
   it('plays one section at a time: activating a later section supersedes the earlier one', async () => {
     setPlaylist('session-1', [10, 20]);
 

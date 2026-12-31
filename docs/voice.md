@@ -4,10 +4,12 @@ Tandem can render any completed assistant message as audio. Click **Listen** ben
 message; the browser asks the daemon to produce audio and then displays native playback
 controls. In-progress messages are disabled until their text is stable.
 
-The per-thread speaker button in the chat header is an opt-in background version of the
-same action: when an agent finishes, the daemon renders and retains the same clip. Opening
-the chat then loads the usual player without another provider request. It never starts
-playback automatically. The preference, render state, and generated clips survive browser
+The per-thread speaker button in the chat header turns on live audio: the daemon renders
+and retains each reply as it finishes. If the session is idle and its latest reply has no
+clip yet, turning live audio on renders that reply too. When a clip finishes rendering, a
+browser showing that chat plays it; if another clip is playing, the new one follows it. If
+no browser shows the chat, the clip waits in the usual player and does not start on its own.
+The preference, render state, and generated clips survive browser
 refreshes and daemon restarts, sync across clients, and every generated clip is retained
 until the agent is deleted. The header reports rendering, ready, or error status.
 

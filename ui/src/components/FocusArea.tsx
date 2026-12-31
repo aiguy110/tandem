@@ -218,7 +218,7 @@ export function FocusArea() {
                 aria-pressed={agent.audioOnTurnEnd}
                 aria-label={audioLabel}
                 onClick={() => toggleThreadAudio(agent.id)}
-                title={agent.audioOnTurnEnd ? 'Prepare this thread’s completed replies as audio — on' : 'Prepare this thread’s completed replies as audio — off'}
+                title={agent.audioOnTurnEnd ? 'Speak this thread’s replies as they finish — on' : 'Speak this thread’s latest reply and new ones as they finish — off'}
               >
                 <ThreadAudioIcon enabled={agent.audioOnTurnEnd} />
                 <span className="audio-toggle-label" aria-hidden="true">Reply audio {agent.audioOnTurnEnd ? 'on' : 'off'}</span>
