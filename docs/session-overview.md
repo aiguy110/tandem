@@ -1,6 +1,8 @@
 # Session overview
 
-**Status: agreed 2026-12-29, being built.** Order and progress: [`roadmap.md` § 4](roadmap.md#4-session-overview).
+**Status: built.** History: [`roadmap.md` § 4](roadmap.md#4-session-overview). The overview is
+to move from Heimdall's dashboard into the notifications rail:
+[`notification-policy.md`](notification-policy.md).
 
 When agents work for each other, one piece of work reaches the user several times: the
 session that did it ends its turn, and so does every session it reported to. Each turn-end

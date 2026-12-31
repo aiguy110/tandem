@@ -111,6 +111,22 @@ Design: [`inference.md` § Inference dashboard](inference.md#inference-dashboard
 Done when the user can see which model each feature uses and why, and what all inference,
 agent sessions included, cost or would have cost, with anything unknown shown as unknown.
 
+## 7. Notification policy scripts
+
+Design: [`notification-policy.md`](notification-policy.md).
+
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 7.1 A call that lets an approved script set a turn card's bin, summary, order, folding and clearing rule, enforced by the daemon. Use it so Blocked and Needs decision cards stay in the rail until the user replies or dismisses them. Settle what a newer turn does to such a card. | | attention, overview | |
+| 7.2 Events for when a card is read, replied to, dismissed or replaced. | 7.1 | attention, events | |
+| 7.3 Approval of a script's source: an agent proposes a change, the user sees the diff, and the approved version runs until then. | 7.1 | automation | |
+| 7.4 A default policy script shipped with Tandem, which the user can replace with a copy. It takes over the overview script's summaries and its check for work already reported. | 7.2, 7.3 | attention, overview | |
+| 7.5 The rail shows summaries, details and covered cards, with the bins folded as the policy says. The overview and its card leave Heimdall's dashboard. | 7.4 | attention, overview, ui | |
+
+Done when the rail alone shows everything waiting on the user until they deal with it, and an
+agent asked to change how notifications behave can find the policy in the Tandem skill and
+propose the edit.
+
 ## Working through it
 
 [`.tandem/scripts/roadmap.ts`](../.tandem/scripts/roadmap.ts) runs every 30 minutes. It uses no model. It marks each item that can be
