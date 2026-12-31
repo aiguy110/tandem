@@ -76,6 +76,9 @@ type Turn struct {
 	// Triage is the decision model's verdict, with the user's correction. It is
 	// nil until the turn is judged, a moment after it ends, if it ever is.
 	Triage *attention.TurnTriage `json:"triage,omitempty"`
+	// CardOpen reports whether the session has an open turn-end card: the user
+	// has not read, answered or dismissed this turn or a later one.
+	CardOpen bool `json:"cardOpen"`
 }
 
 // Store reads sessions and their events.
@@ -85,6 +88,7 @@ type Store interface {
 	EventsAfter(sessionID string, seq int64, kinds []string, visit func(store.StoredEvent) bool) error
 	TurnRequests(sessionID, promptID string) (map[int64]bool, error)
 	TurnVerdict(sessionID string, seq int64) (*store.TurnVerdict, error)
+	AttentionItemOpen(id string) (bool, error)
 }
 
 // Read collects the turn promptID started. Thoughts and what subagents did
@@ -138,6 +142,9 @@ func Read(db Store, sessionID, promptID string, toolChars int) (Turn, error) {
 			triage := turntriage.Placement(*verdict)
 			r.turn.Triage = &triage
 		}
+	}
+	if r.turn.CardOpen, err = db.AttentionItemOpen(attention.TurnKind + ":" + sessionID); err != nil {
+		return Turn{}, fmt.Errorf("read turn card: %w", err)
 	}
 	r.finish(toolChars)
 	return r.turn, nil

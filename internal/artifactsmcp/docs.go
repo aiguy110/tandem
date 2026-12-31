@@ -175,8 +175,10 @@ To show what waits on the user, use asks. It returns {asks}: the open
 request_attention cards, tool permissions, and forms from agents and MCP
 servers, of all sessions on the dashboard's host. Each is {id, kind:
 "attention", "permission" or "form", version, sessionId, sessionName, title,
-message, raisedAt}; version changes with the content. After the first asks,
-the watch port also receives {type: "asks"} when the list changes.
+message, raisedAt}; version changes with the content. It also returns
+openTurns: the IDs of sessions with a finished turn the user has not read,
+answered or dismissed (missing in older versions). After the first asks, the
+watch port also receives {type: "asks"} when either list changes.
 
 - respond_permission {id} and respond_form {id} open Tandem's own dialog, where
   the user reads the request and answers. The page can't choose the answer.

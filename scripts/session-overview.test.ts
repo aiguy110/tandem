@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { coverScore, coverTurns, mergeDashboard, notifyAndHandle, replyForInference, requesterOf, triageNeedsUser, turnThreads, updateRows } from "../.tandem/scripts/session-overview.ts";
+import { coverScore, coverTurns, markAddressed, mergeDashboard, notifyAndHandle, replyForInference, requesterOf, triageNeedsUser, turnThreads, updateRows } from "../.tandem/scripts/session-overview.ts";
 
 const row = (sessionId: string, promptId: string, endedAt: number) => ({
   sessionId, promptId, endedAt, name: sessionId, summary: "Build passed.", detail: "Two checks passed.", needsUser: false,
@@ -76,6 +76,25 @@ test("notifies before handling only event turns still covered by the saved dashb
   calls.length = 0;
   await notifyAndHandle(record, [newest], refs);
   expect(calls[0].args).toMatchObject({ message: "1 update · 0 waiting on you", score: 0.5 });
+});
+
+test("a turn the user dealt with stops waiting, except one this run just got", async () => {
+  const waiting = (id: string) => ({ ...row(id, id, 1), needsUser: true });
+  const rows = [waiting("read"), waiting("unread"), waiting("new"), waiting("gone"), row("fine", "fine", 1)];
+  const puts: object[] = [];
+  await markAddressed(async (name, args) => {
+    if (name.endsWith("collection_get")) return { doc: { revision: 3, data: { rows } } };
+    if (name.endsWith("collection_put")) return puts.push(args);
+    const { sessionId } = args as { sessionId: string };
+    if (sessionId === "gone") throw new Error("turn not found");
+    return { cardOpen: sessionId === "unread" };
+  }, new Map([[JSON.stringify(["new", "new"]), rows[2]]]));
+  const updated = [{ ...rows[0], addressed: true }, ...rows.slice(1)];
+  expect(puts).toEqual([{ collection: "session-overview", id: "recent", ifRevision: 3, data: { rows: updated } }]);
+
+  const calls: object[] = [];
+  await notifyAndHandle(async (_, args) => { calls.push(args); }, updated, new Map([[JSON.stringify(["fine", "fine"]), rows[4]]]));
+  expect(calls[0]).toMatchObject({ message: "1 update · 3 waiting on you" });
 });
 
 test("a turn's requests and answers are told apart, and a failed turn has neither", () => {

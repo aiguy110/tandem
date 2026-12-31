@@ -82,6 +82,11 @@ decision. The script asks a decision model itself only when there is no verdict 
 corrects the row if a later verdict differs. Rows are colored and labelled by the bin triage
 sorted the turn into; a turn that was not judged has no label.
 
+**When a row stops waiting.** Once the user reads, answers or dismisses a turn, its row moves
+from **Needs you** to **Recent updates**, like its card leaves the rail. The page does this at
+once; the card's count follows at the next turn-end. While a session has an open
+request, only the request is listed, with the session's latest update folded inside it.
+
 ## Lineage
 
 Built. Protocol: [`ws-protocol.md`](ws-protocol.md#session-lineage).

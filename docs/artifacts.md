@@ -148,7 +148,8 @@ the dashboard stays open with **Open session**, unless its `spawn` request sets
 session, chat includes **Back to dashboard**. Pass the dashboard host's session
 ID. Keep a normal session URL on links for modified clicks and non-Tandem viewers.
 `asks` lists the open `request_attention` cards, permissions and forms of the
-dashboard host's sessions, leaving out those the user hid with a reminder.
+dashboard host's sessions, leaving out those the user hid with a reminder. It also returns
+`openTurns`, the sessions with a finished turn the user has not read, answered or dismissed.
 `respond_permission` and `respond_form` only open Tandem's own dialog with the
 request as it was asked, and that dialog ignores its buttons for the first half
 second. A page can therefore neither answer a request nor change what the user
