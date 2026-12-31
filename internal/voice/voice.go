@@ -186,7 +186,7 @@ func (s *Service) speak(ctx context.Context, input string) (audio Audio, err err
 	if s.config.TTSAPIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+s.config.TTSAPIKey)
 	}
-	call := s.Calls.Begin(ctx, modelcall.Endpoint("speech", s.config.TTSModel, s.config.TTSEndpoint, s.config.TTSBilling))
+	call := s.Calls.Begin(ctx, modelcall.Endpoint("speech", s.config.TTSModel, s.config.TTSEndpoint, s.config.TTSBilling, s.config.TTSPrice))
 	call.Characters(utf8.RuneCountInString(input))
 	defer func() { call.Done(modelcall.Reply{}, err) }()
 	resp, err := s.client.Do(req)

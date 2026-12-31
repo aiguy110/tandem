@@ -4,6 +4,7 @@ import { absoluteTime, relativeFromNow } from '../orchestration';
 import { hostLabel } from '../paddlers';
 import { LOCAL_HOST_ID, useStore } from '../store';
 import type { InferenceFeature, InferenceModel, InferenceProvider, InferenceSetting, InferenceSettings } from '../wire';
+import { InferenceUsage } from './InferenceUsage';
 
 const STATE: Record<InferenceFeature['state'], { label: string; chip: string }> = {
   on: { label: 'on', chip: 'done' },
@@ -73,6 +74,7 @@ export function InferenceModal() {
   const hosts = useStore((s) => s.hosts);
   const fetchSettings = useStore((s) => s.fetchInferenceSettings);
   const setModal = useStore((s) => s.setModal);
+  const [tab, setTab] = useState<'settings' | 'usage'>('settings');
   const [hostId, setHostId] = useState(LOCAL_HOST_ID);
   const [request, setRequest] = useState(0);
   const [settings, setSettings] = useState<InferenceSettings | null>(null);
@@ -86,6 +88,7 @@ export function InferenceModal() {
   }, [hosts, hostId]);
 
   useEffect(() => {
+    if (tab !== 'settings') return;
     let active = true;
     setLoading(true);
     setError('');
@@ -94,7 +97,7 @@ export function InferenceModal() {
       .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [fetchSettings, hostId, request]);
+  }, [fetchSettings, hostId, request, tab]);
 
   const chooseHost = (id: string) => {
     setSettings(null);
@@ -104,26 +107,40 @@ export function InferenceModal() {
   return <div className="modal-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) setModal('none'); }}>
     <div className="modal inference-modal" role="dialog" aria-modal="true" aria-labelledby="inference-title" onKeyDown={(e) => { if (e.key === 'Escape') setModal('none'); }}>
       <div className="fleet-header">
-        <div><div className="primary" id="inference-title">Inference</div><div className="sub">Which model each feature uses on {hostLabel(hosts, hostId)}, and where each setting comes from</div></div>
-        <button type="button" className="fleet-close" onClick={() => setModal('none')} aria-label="Close inference settings" autoFocus>×</button>
+        <div><div className="primary" id="inference-title">Inference</div><div className="sub">{tab === 'settings'
+          ? `Which model each feature uses on ${hostLabel(hosts, hostId)}, and where each setting comes from`
+          : 'Model calls and costs by serving host'}</div></div>
+        <button type="button" className="fleet-close" onClick={() => setModal('none')} aria-label="Close inference" autoFocus>×</button>
       </div>
-      {choices.length > 1 && <label className="orch-host">Host
-        <select value={hostId} onChange={(e) => chooseHost(e.target.value)}>
-          {choices.map((choice) => <option key={choice.id} value={choice.id}>{choice.label}{choice.id === LOCAL_HOST_ID ? ' (local)' : ''}</option>)}
-        </select>
-      </label>}
-      {error && <div className="modal-err" role="alert">Could not read the settings: {error}{hostId !== LOCAL_HOST_ID && '. That host may be offline or run an older Tandem.'}</div>}
-      <div className="inference-body" aria-busy={loading}>
-        {settings && <>
-          {(settings.features ?? []).map((feature) => <Feature key={feature.id} feature={feature} />)}
-          <Models models={settings.models ?? []} />
-        </>}
-        {!settings && loading && <div className="host-metrics-empty">Reading settings and asking other hosts what they share…</div>}
+      <div className="paddler-tabs" role="tablist" aria-label="Inference">
+        {(['settings', 'usage'] as const).map((item) => <button key={item} id={`inference-${item}-tab`} type="button" role="tab"
+          aria-selected={tab === item} aria-controls={`inference-${item}-panel`}
+          className={tab === item ? 'sel' : undefined} onClick={() => setTab(item)}>
+          {item === 'settings' ? 'Settings' : 'Usage'}
+        </button>)}
       </div>
-      <div className="foot host-metrics-foot">
-        <span>Read-only. Change these in config.yml or the environment on that host, then restart Tandem.</span>
-        <button type="button" disabled={loading} onClick={() => setRequest((n) => n + 1)}>{loading ? 'Loading…' : 'Refresh'}</button>
-      </div>
+      {tab === 'settings' && <div role="tabpanel" id="inference-settings-panel" aria-labelledby="inference-settings-tab">
+        {choices.length > 1 && <label className="orch-host">Host
+          <select value={hostId} onChange={(e) => chooseHost(e.target.value)}>
+            {choices.map((choice) => <option key={choice.id} value={choice.id}>{choice.label}{choice.id === LOCAL_HOST_ID ? ' (local)' : ''}</option>)}
+          </select>
+        </label>}
+        {error && <div className="modal-err" role="alert">Could not read the settings: {error}{hostId !== LOCAL_HOST_ID && '. That host may be offline or run an older Tandem.'}</div>}
+        <div className="inference-body" aria-busy={loading}>
+          {settings && <>
+            {(settings.features ?? []).map((feature) => <Feature key={feature.id} feature={feature} />)}
+            <Models models={settings.models ?? []} />
+          </>}
+          {!settings && loading && <div className="host-metrics-empty">Reading settings and asking other hosts what they share…</div>}
+        </div>
+        <div className="foot host-metrics-foot">
+          <span>Read-only. Change these in config.yml or the environment on that host, then restart Tandem.</span>
+          <button type="button" disabled={loading} onClick={() => setRequest((n) => n + 1)}>{loading ? 'Loading…' : 'Refresh'}</button>
+        </div>
+      </div>}
+      {tab === 'usage' && <div role="tabpanel" id="inference-usage-panel" aria-labelledby="inference-usage-tab">
+        <InferenceUsage hostId={hostId} hosts={hosts} />
+      </div>}
     </div>
   </div>;
 }

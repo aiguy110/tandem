@@ -26,8 +26,8 @@ var RuntimeHistorySDK []byte
 //go:embed runtime/history/usage.ts
 var RuntimeHistoryUsage []byte
 
-// RuntimeHistoryPrices is the price list usage.ts estimates call costs from
-// (scripts/export-model-prices.ts).
+// RuntimeHistoryPrices is the price list Tandem and its runtime history
+// importers estimate call costs from (scripts/export-model-prices.ts).
 //
 //go:embed runtime/history/prices.json
 var RuntimeHistoryPrices []byte

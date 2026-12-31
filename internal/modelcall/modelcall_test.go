@@ -149,7 +149,7 @@ func TestBilling(t *testing.T) {
 		"lookalike of a hosted API": {"https://openrouter.ai.example.com/v1", "", "", "{}", ""},
 	} {
 		got := one(t, func(r *Recorder) {
-			call := r.Begin(context.Background(), Endpoint("chat", "m", c.endpoint, c.billing))
+			call := r.Begin(context.Background(), Endpoint("chat", "m", c.endpoint, c.billing, nil))
 			resp := &http.Response{StatusCode: 200, Header: http.Header{}}
 			if c.servedBy != "" {
 				resp.Header.Set(ServedByHeader, c.servedBy)

@@ -34,6 +34,7 @@ type upstream struct {
 	tag           string // names the provider in vectors' provenance
 	builtin       bool   // Tandem runs the model itself
 	billing       string
+	price         *config.ModelPrice
 	endpoint      string
 	endpointModel string
 	apiKey        string
@@ -58,7 +59,7 @@ func newUpstream(p config.ModelProvider, kind string) *upstream {
 	}
 	return &upstream{
 		model: p.Model, tag: "endpoint:" + tag, endpoint: p.Endpoint, endpointModel: p.EndpointModel,
-		billing: p.Billing, apiKey: p.APIKey, headers: p.Headers, shareWith: p.ShareWith, do: client.Do,
+		billing: p.Billing, price: p.Price, apiKey: p.APIKey, headers: p.Headers, shareWith: p.ShareWith, do: client.Do,
 	}
 }
 
@@ -90,7 +91,9 @@ func (e *upstream) target(kind string) modelcall.Target {
 	if e.builtin {
 		return modelcall.Builtin(kind, e.model)
 	}
-	return modelcall.Endpoint(kind, e.model, e.endpoint, e.billing)
+	t := modelcall.Endpoint(kind, e.model, e.endpoint, e.billing, e.price)
+	t.EndpointModel = e.endpointModel
+	return t
 }
 
 func (e *upstream) embed(ctx context.Context, calls *modelcall.Recorder, texts []string) (vectors [][]float32, err error) {

@@ -244,6 +244,12 @@ with its `kind` and `name`), `routes` (the `providers` tried, in order, for each
 header values, or URL paths. It needs `view` access, and can take several seconds while other
 hosts are asked what they share. See [`inference.md`](inference.md#inference-page).
 
+`inference_usage {hostId?, days, groupBy}` returns `{t:"inference_usage", usage}` for one
+host. `days` is 7, 30, 90 or 365 including today UTC; `groupBy` is `feature` or `session`.
+The response contains daily `series` totals and breakdown `rows`, with `truncated` when the
+row cap is reached. The series is not capped. Like `inference_settings`, it needs `view`
+access on the selected host. See [Inference usage](inference.md#inference-usage).
+
 `resume_session` focuses an already-live session, restores a closed Tandem session
 (reattaching its worktree when necessary), or imports an external session. `agent` and
 `cwd` are required only for an external session. Raw PTY agents have no resumable-session

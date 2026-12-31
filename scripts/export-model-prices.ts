@@ -1,5 +1,5 @@
-// Writes runtime/history/prices.json, the list prices history importers use to
-// estimate what a Claude Code or Codex call costs, from oh-my-pi's catalog:
+// Writes runtime/history/prices.json, the list prices Tandem and its history
+// importers use to estimate call costs, from oh-my-pi's catalog:
 //
 //   bun scripts/export-model-prices.ts <oh-my-pi checkout>
 //

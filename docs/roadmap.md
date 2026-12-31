@@ -99,7 +99,7 @@ the user's own hosts are paired, managed and revoked in Fleet View.
 
 ## 6. Tandem inference dashboard
 
-Design: [`inference.md` § Inference dashboard](inference.md#inference-dashboard-planned).
+Design: [`inference.md` § Inference usage](inference.md#inference-usage).
 
 | Item | Needs | Touches | Done |
 |---|---|---|---|

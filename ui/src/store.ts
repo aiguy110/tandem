@@ -89,6 +89,9 @@ HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview,
   HostMetric,
   EmbeddingStatus,
   InferenceSettings,
+  InferenceUsageDays,
+  InferenceUsageGrouping,
+  InferenceUsageReport,
   GalleryArtifact,
   ArtifactRevisionInfo,
   Profile,
@@ -659,6 +662,7 @@ export interface StoreState {
   fetchHostMetrics: (hostId: string, since?: number, maxPoints?: number) => Promise<HostMetric[]>;
   fetchEmbeddingStatus: (hostId: string) => Promise<EmbeddingStatus>;
   fetchInferenceSettings: (hostId: string) => Promise<InferenceSettings>;
+  fetchInferenceUsage: (hostId: string, days: InferenceUsageDays, groupBy: InferenceUsageGrouping, signal: AbortSignal) => Promise<InferenceUsageReport>;
   // One host's published artifacts, newest first (the artifacts gallery).
   listArtifacts: (hostId: string) => Promise<GalleryArtifact[]>;
   // One artifact's revisions, newest first, from the host owning the session.
@@ -1099,6 +1103,7 @@ const pendingMcpAuth = new Map<string, { resolve: (url: string) => void; reject:
 const pendingHostMetrics = new Map<string, { resolve: (metrics: HostMetric[]) => void; reject: (error: Error) => void }>();
 const pendingEmbeddingStatus = new Map<string, { resolve: (status: EmbeddingStatus) => void; reject: (error: Error) => void }>();
 const pendingInferenceSettings = new Map<string, { resolve: (settings: InferenceSettings) => void; reject: (error: Error) => void }>();
+const pendingInferenceUsage = new Map<string, { resolve: (usage: InferenceUsageReport) => void; reject: (error: Error) => void }>();
 const pendingArtifactRevisions = new Map<string, { resolve: (revisions: ArtifactRevisionInfo[]) => void; reject: (error: Error) => void }>();
 const pendingArtifacts = new Map<string, { resolve: (artifacts: GalleryArtifact[]) => void; reject: (error: Error) => void }>();
 // Requests answered by a typed reply and needing no ack handling of their own.
@@ -1108,7 +1113,7 @@ const pendingArtifacts = new Map<string, { resolve: (artifacts: GalleryArtifact[
 const pendingRequests: Map<string, { reject: (error: Error) => void }>[] = [
   pendingSpawnOptions, pendingGitRefs, pendingWorkspaceEntries, pendingClosePreviews, pendingDiffs,
   pendingSnapshots, pendingProfiles, pendingSessionSearches, pendingAgentDistributions, pendingMcpServers,
-  pendingMcpAuth,
+  pendingMcpAuth, pendingInferenceUsage,
 ];
 
 let client: WsClient;
@@ -1638,6 +1643,10 @@ export const useStore = create<StoreState>((set, get, api) => {
           pendingInferenceSettings.delete(msg.corrId);
           pending.resolve(msg.settings);
         }
+        return;
+      }
+      case 'inference_usage': {
+        if (msg.corrId) pendingInferenceUsage.get(msg.corrId)?.resolve(msg.usage);
         return;
       }
       case 'artifact_revisions': {
@@ -2532,6 +2541,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     onState: (conn) => {
       if (conn !== 'connected') {
         for (const finish of pendingDashboardReads.values()) finish(undefined, 'Disconnected from Tandem');
+        for (const pending of pendingInferenceUsage.values()) pending.reject(new Error('Disconnected from Tandem'));
         for (const finish of pendingAdmin.values()) finish(undefined, 'Disconnected from Tandem');
         for (const pending of pendingNewRepoSessionTargets.values()) pending.reject(new Error('Disconnected from Tandem'));
         pendingNewRepoSessionTargets.clear();
@@ -2921,6 +2931,23 @@ export const useStore = create<StoreState>((set, get, api) => {
       const corrId = nextCorr();
       pendingInferenceSettings.set(corrId, { resolve, reject });
       client.send(isLocalHost(hostId) ? { t: 'inference_settings', corrId } : { t: 'inference_settings', hostId, corrId });
+    }),
+    fetchInferenceUsage: (hostId, days, groupBy, signal) => new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const corrId = nextCorr();
+      const cleanup = () => {
+        pendingInferenceUsage.delete(corrId);
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', abort);
+      };
+      const fail = (error: Error) => { cleanup(); reject(error); };
+      const abort = () => fail(new Error('Inference usage request cancelled'));
+      const timeout = setTimeout(() => fail(new Error('Inference usage request timed out')), 30_000);
+      signal.addEventListener('abort', abort, { once: true });
+      pendingInferenceUsage.set(corrId, { resolve: (usage) => { cleanup(); resolve(usage); }, reject: fail });
+      if (!client.send({ t: 'inference_usage', days, groupBy, corrId, ...(isLocalHost(hostId) ? {} : { hostId }) })) {
+        fail(new Error('Not connected to Tandem'));
+      }
     }),
     listArtifactRevisions: (sessionId, artifactId) => new Promise((resolve, reject) => {
       const corrId = nextCorr();

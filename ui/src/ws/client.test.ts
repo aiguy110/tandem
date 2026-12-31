@@ -169,6 +169,18 @@ describe('WsClient.wake', () => {
     expect(second.sent.filter((msg) => JSON.parse(msg).t === 'dashboard_spawn')).toEqual([]);
   });
 
+  it('sends a fresh inference usage request without replaying one rejected while offline', () => {
+    const client = new WsClient(opts());
+    client.start('tok');
+    const usage = { t: 'inference_usage' as const, days: 30 as const, groupBy: 'feature' as const };
+    expect(client.send({ ...usage, corrId: 'offline' })).toBe(false);
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    expect(client.send({ ...usage, corrId: 'fresh' })).toBe(true);
+    expect(socket.sent.map((msg) => JSON.parse(msg)).filter((msg) => msg.t === 'inference_usage'))
+      .toMatchObject([{ ...usage, corrId: 'fresh' }]);
+  });
+
   it('does not replay offline mouse input into a replacement browser', () => {
     const client = new WsClient(opts());
     client.start('tok');

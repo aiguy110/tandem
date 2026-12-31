@@ -107,6 +107,8 @@ func (f *testFederation) Call(ctx context.Context, hostID string, payload json.R
 		return json.RawMessage(`{"t":"session_search","query":"work","results":[]}`), nil
 	case "list_host_metrics":
 		return json.RawMessage(`{"t":"host_metrics","metrics":[{"ts":123,"cpuPercent":42,"memoryUsed":10,"memoryTotal":20,"diskUsed":30,"diskTotal":40}]}`), nil
+	case "inference_usage":
+		return json.RawMessage(`{"t":"inference_usage","usage":{"series":[],"rows":[],"truncated":false}}`), nil
 	default:
 		return json.RawMessage(`{"t":"ack"}`), nil
 	}
@@ -1367,6 +1369,66 @@ func TestHistoryLifecycleProtocolTriggersNonblockingRefresh(t *testing.T) {
 	if history.triggers != 2 || history.refresh != 1 || !history.reindex {
 		t.Fatalf("history lifecycle calls=%+v", history)
 	}
+}
+
+func TestInferenceUsageWebSocket(t *testing.T) {
+	db, _, _, _, url := setupWS(t, 0)
+	if err := db.SaveInferenceCalls([]store.InferenceCall{{
+		StartedAt: time.Now().UnixMilli(), Feature: "titles", Kind: "chat",
+		RequestedModel: "m", Provider: "p", Outcome: store.InferenceOK,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, url)
+	send(t, c, map[string]any{"t": "inference_usage", "days": 7, "groupBy": "feature", "corrId": "usage"})
+	got := recv(t, c)
+	if got["t"] != "inference_usage" || got["corrId"] != "usage" {
+		t.Fatalf("usage response: %#v", got)
+	}
+	usage := got["usage"].(map[string]any)
+	series := usage["series"].([]any)
+	if len(series) != 1 || series[0].(map[string]any)["billing"] != "" || series[0].(map[string]any)["calls"] != float64(1) {
+		t.Fatalf("unclassified trend: %#v", series)
+	}
+	for _, invalid := range []struct {
+		days  int
+		group string
+		field string
+	}{{14, "feature", "days"}, {7, "", "groupBy"}, {7, "provider", "groupBy"}} {
+		send(t, c, map[string]any{"t": "inference_usage", "days": invalid.days, "groupBy": invalid.group, "corrId": "invalid"})
+		got := recv(t, c)
+		message, _ := got["error"].(string)
+		if got["t"] != "ack" || got["corrId"] != "invalid" || !strings.Contains(message, invalid.field) {
+			t.Errorf("invalid %v response: %#v", invalid, got)
+		}
+	}
+}
+
+func TestInferenceUsageWebSocketRoutesToNamedHost(t *testing.T) {
+	f := &testFederation{}
+	_, _, _, _, url := setupWSOptions(t, 0, nil, func(o *Options) { o.Federation = f })
+	c := dial(t, url)
+	send(t, c, map[string]any{"t": "inference_usage", "hostId": "remote", "days": 90, "groupBy": "session", "corrId": "remote-usage"})
+	got := recv(t, c)
+	if got["t"] != "inference_usage" || got["corrId"] != "remote-usage" {
+		t.Fatalf("remote usage response: %#v", got)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, call := range f.calls {
+		var payload clientMessage
+		if err := json.Unmarshal(call, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.T != "inference_usage" {
+			continue
+		}
+		if payload.HostID != "" || payload.Days != 90 || payload.GroupBy != "session" {
+			t.Fatalf("bad forwarded usage request: %s", call)
+		}
+		return
+	}
+	t.Fatal("usage request never reached federation")
 }
 
 func TestHistoryUpdateIsBroadcastToConnections(t *testing.T) {

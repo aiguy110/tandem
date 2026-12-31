@@ -516,8 +516,8 @@ func TestMessageLevelSitsBetweenViewAndOperate(t *testing.T) {
 	}
 }
 
-// Reading what sessions did needs view access and marking turns operate, so
-// the default for a child (directory) gives neither.
+// Reading what sessions did or what inference they used needs view access.
+// Marking turns needs operate; the default for a child gives neither.
 func TestFollowingSessionsNeedsAccess(t *testing.T) {
 	svc, err := New(Options{Store: openStore(t), Policy: Policy{{From: "viewer", Level: LevelView}, {From: "messenger", Level: LevelMessage}, {From: "operator", Level: LevelOperate}}})
 	if err != nil {
@@ -528,7 +528,10 @@ func TestFollowingSessionsNeedsAccess(t *testing.T) {
 		read, mark bool
 	}{{"child", false, false}, {"viewer", true, false}, {"messenger", true, false}, {"operator", true, true}} {
 		level := svc.policy.LevelForChild(tc.host)
-		for command, want := range map[string]bool{"read_events": tc.read, "read_turn": tc.read, "read_attention": tc.read, "mark_turn_handled": tc.mark} {
+		for command, want := range map[string]bool{
+			"read_events": tc.read, "read_turn": tc.read, "read_attention": tc.read,
+			"inference_settings": tc.read, "inference_usage": tc.read, "mark_turn_handled": tc.mark,
+		} {
 			if err := svc.authorize(tc.host, level, json.RawMessage(`{"t":"`+command+`"}`)); (err == nil) != want {
 				t.Errorf("%s by %s (%s): %v", command, tc.host, level, err)
 			}

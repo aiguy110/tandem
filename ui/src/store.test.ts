@@ -88,6 +88,28 @@ describe('session search', () => {
   });
 });
 
+it('settles federated inference usage requests independently on the typed reply and an older host error', async () => {
+  const send = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  const { fetchInferenceUsage } = useStore.getState();
+  const controller = new AbortController();
+  try {
+    const local = fetchInferenceUsage(LOCAL_HOST_ID, 90, 'session', controller.signal);
+    const remote = fetchInferenceUsage('laptop', 90, 'session', controller.signal);
+    const [localRequest, remoteRequest] = send.mock.calls.map(([msg]) => msg);
+    if (localRequest.t !== 'inference_usage' || remoteRequest.t !== 'inference_usage') throw new Error('Unexpected request');
+    expect(localRequest).not.toHaveProperty('hostId');
+    expect(remoteRequest).toMatchObject({ hostId: 'laptop', days: 90, groupBy: 'session' });
+    __testApplyServerMsg({ t: 'ack', corrId: remoteRequest.corrId, error: 'unknown command' });
+    await expect(remote).rejects.toThrow('unknown command');
+    const usage = { series: [], rows: [], truncated: true };
+    __testApplyServerMsg({ t: 'inference_usage', corrId: localRequest.corrId, usage });
+    await expect(local).resolves.toEqual(usage);
+  } finally {
+    controller.abort();
+    send.mockRestore();
+  }
+});
+
 describe('prompt acknowledgements', () => {
   it('times out without leaving the composer waiting forever', async () => {
     vi.useFakeTimers();

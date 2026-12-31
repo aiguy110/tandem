@@ -65,22 +65,10 @@ func (r Reply) fill(row *store.InferenceCall) {
 		} `json:"completion_tokens_details"`
 		Cost json.RawMessage `json:"cost"`
 	}
-	if !present(r.Usage) || json.Unmarshal(r.Usage, &u) != nil {
+	if !present(r.Usage) {
 		return
 	}
-	input, output := u.Prompt, u.Completion
-	if input == nil && output == nil {
-		input, output = u.Input, u.Output
-	}
-	// Endpoints that don't count tokens may still send zeros.
-	if value(input) != 0 || value(output) != 0 {
-		row.CacheReadTokens, row.CacheWriteTokens = u.PromptDetails.Cached, u.PromptDetails.CacheWrite
-		if input != nil {
-			uncached := max(*input-value(row.CacheReadTokens)-value(row.CacheWriteTokens), 0)
-			row.InputTokens = &uncached
-		}
-		row.OutputTokens, row.ReasoningTokens = output, u.CompletionDetails.Reasoning
-	}
+	err := json.Unmarshal(r.Usage, &u)
 	var cost *float64
 	if json.Unmarshal(u.Cost, &cost) == nil && cost != nil && *cost >= 0 {
 		row.CostUSD, row.CostSource = cost, "reported"
@@ -88,6 +76,27 @@ func (r Reply) fill(row *store.InferenceCall) {
 			row.Billing = config.BillingPayPerUse
 		}
 	}
+	if err != nil {
+		return // unrecognized token counts don't invalidate a reported charge
+	}
+
+	input, output := u.Prompt, u.Completion
+	if input == nil && output == nil {
+		input, output = u.Input, u.Output
+	}
+	in, out := value(input), value(output)
+	read, write := value(u.PromptDetails.Cached), value(u.PromptDetails.CacheWrite)
+	// Endpoints that don't count tokens may send zeros. Reject impossible
+	// partitions rather than using them to estimate a charge.
+	if (in == 0 && out == 0) || out < 0 || read < 0 || write < 0 || in < read || in-read < write {
+		return
+	}
+	row.CacheReadTokens, row.CacheWriteTokens = u.PromptDetails.Cached, u.PromptDetails.CacheWrite
+	if input != nil {
+		uncached := in - read - write
+		row.InputTokens = &uncached
+	}
+	row.OutputTokens, row.ReasoningTokens = output, u.CompletionDetails.Reasoning
 }
 
 func value(n *int64) int64 {

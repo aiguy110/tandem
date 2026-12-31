@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -136,17 +137,24 @@ type Target struct {
 	Provider string
 	Billing  string
 	Stream   bool
+	// EndpointModel is the provider's name for Model, when different.
+	EndpointModel string
 	// ServedOn is set when another host makes the call: its stable ID.
 	ServedOn string
+
+	price         *config.ModelPrice
+	priceProvider string
 }
 
-// Endpoint is a call to a model endpoint. billing is the endpoint's configured
-// billing, if any; otherwise only well-known hosted APIs are classified.
-func Endpoint(kind, model, endpoint, billing string) Target {
-	t := Target{Kind: kind, Model: model, Billing: billing}
+// Endpoint is a call to a model endpoint with its configured billing and price.
+// Without explicit billing, only well-known hosted APIs are classified.
+func Endpoint(kind, model, endpoint, billing string, price *config.ModelPrice) Target {
+	t := Target{Kind: kind, Model: model, Billing: billing, price: price}
 	if u, err := url.Parse(endpoint); err == nil {
 		t.Provider = u.Host
-		if billing == "" && chargesPerUse[u.Hostname()] {
+		host := strings.ToLower(u.Hostname())
+		t.priceProvider = catalogProviderForHost(host)
+		if billing == "" && chargesPerUse[host] {
 			t.Billing = config.BillingPayPerUse
 		}
 	}
@@ -161,11 +169,14 @@ func Builtin(kind, model string) Target {
 // Call is one call in progress. Exactly one of Done, or Stream's reader
 // reaching its end or closing, finishes it. A nil Call does nothing.
 type Call struct {
-	recorder *Recorder
-	ctx      context.Context
-	started  time.Time
-	row      store.InferenceCall
-	finished atomic.Bool
+	recorder      *Recorder
+	ctx           context.Context
+	started       time.Time
+	row           store.InferenceCall
+	price         *config.ModelPrice
+	priceProvider string
+	endpointModel string
+	finished      atomic.Bool
 }
 
 // Begin starts recording a call made on behalf of ctx's feature and caller.
@@ -178,7 +189,7 @@ func (r *Recorder) Begin(ctx context.Context, t Target) *Call {
 		by.request = newRequest()
 	}
 	started := time.Now()
-	return &Call{recorder: r, ctx: ctx, started: started, row: store.InferenceCall{
+	return &Call{recorder: r, ctx: ctx, started: started, price: t.price, priceProvider: t.priceProvider, endpointModel: t.EndpointModel, row: store.InferenceCall{
 		StartedAt: started.UnixMilli(), RequestID: by.request.id, Attempt: int(by.request.attempts.Add(1)),
 		Feature: by.feature, CallerHost: by.host, CallerKind: by.kind, CallerID: by.id,
 		Kind: t.Kind, RequestedModel: clip(t.Model), Provider: t.Provider, Billing: t.Billing, Stream: t.Stream, ServedOn: t.ServedOn,
@@ -193,7 +204,8 @@ func (c *Call) Response(resp *http.Response) {
 	c.row.HTTPStatus = resp.StatusCode
 	c.row.ServedModel = clip(resp.Header.Get(ServedModelHeader))
 	if served := resp.Header.Get(ServedByHeader); served != "" {
-		c.row.Provider += "/" + clip(served)
+		c.priceProvider = clip(served)
+		c.row.Provider += "/" + c.priceProvider
 		c.row.Billing = config.BillingPayPerUse
 		if served == servedByCluster {
 			c.row.Billing = config.BillingLocal
@@ -231,6 +243,7 @@ func (c *Call) Done(reply Reply, err error) {
 	c.row.DurationMs = time.Since(c.started).Milliseconds()
 	c.row.Outcome = c.outcome(err)
 	reply.fill(&c.row)
+	c.estimateCost()
 	if c.row.Outcome == store.InferenceOK && c.row.CallerHost == "" && c.recorder.onAnswer != nil {
 		c.recorder.onAnswer(c.row)
 	}

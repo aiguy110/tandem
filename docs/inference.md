@@ -11,9 +11,8 @@ Chat completion models are routed the same way, and the daemon serves both on
 an OpenAI-compatible `/v1` HTTP surface for agents, scripts and outside tools.
 Decision models are shared too, for [turn triage](turn-triage.md) and for scripts,
 which reach them at `/v1/systemone`.
-The [Inference page](#inference-page) shows which model each feature uses on a host.
-Tandem's own calls are [recorded](#call-records); showing them there is
-[planned](#inference-dashboard-planned).
+The [Inference page](#inference-page) shows which model each feature uses on a host,
+and [Usage](#inference-usage) shows what Tandem and its agents used over time.
 Later phases: streaming chat replies across hosts, and moving the
 `languageModel`, auto-title and voice clients onto the same router.
 
@@ -52,6 +51,7 @@ settings:
   If the reply has turnstile's `X-Turnstile-Served-By` header, its value is
   added to the provider name in logs and results.
 - `billing` (optional) says how the endpoint charges, for [call records](#billing).
+- `price` (optional) supplies [rates for usage estimates](#prices).
 - `shareWith` entries are host-ID globs (`path.Match` syntax), `*`, or
   `ancestors`, matched against the requesting host's stable ID. Sharing is
   opt-in per model.
@@ -257,8 +257,7 @@ its own design.
 Every model call Tandem makes is recorded on the host that calls the endpoint, by
 `internal/modelcall`: search embeddings, session titles, voice preparation, speech, turn triage,
 and `/v1` requests from sessions, scripts, named keys and other hosts. The calls agent sessions
-make themselves are [read from their transcripts](#agent-sessions). The page doesn't show any of
-them yet.
+make themselves are [read from their transcripts](#agent-sessions).
 
 Each call is a row in the `inference_calls` table: time, feature, caller (session, script run,
 named key or other host), requested and served model, provider, billing, duration, outcome, HTTP
@@ -271,8 +270,9 @@ request or response content or an error's text. Calls are kept for 30 days, and 
   unknown (`NULL`), not zero. Tandem doesn't change a request to ask for usage, so a streamed
   reply has it only if the caller asked (`stream_options.include_usage`) or the endpoint always
   sends it.
-- **Cost** is recorded only when the provider reports it in `usage.cost`, as OpenRouter does.
-  Agent calls also have costs estimated from list prices. `costSource` says which.
+- **Cost** comes from the provider's `usage.cost` (as OpenRouter reports it), or is estimated
+  from known usage and list prices. `costSource` says which. Subscription usage displays
+  only a list-price equivalent, never a provider-reported charge as subscription spend.
 - **Retries and fallbacks** are separate calls with the same `requestId` and a rising `attempt`.
 - **Requests served by another host** are counted there, under the feature name sent with the
   request. The requesting host keeps a link: a row with that host in `servedOn` and the same
@@ -338,18 +338,18 @@ List prices are in `runtime/history/prices.json`, exported with their date from 
 by `scripts/export-model-prices.ts <omp checkout>`. The cost is stored with the call, so a new list
 doesn't change past costs. A model that isn't listed has no cost.
 
-## Inference dashboard (planned)
+## Inference usage
 
-Partly built. The work is [roadmap §6](roadmap.md#6-tandem-inference-dashboard).
+Open **Inference… → Usage** for daily totals and a breakdown by feature or agent session,
+model and provider. Choose a host or **All visible hosts**, and a window of 7, 30, 90 or 365
+calendar days (UTC, including today). Calls are counted only on the serving host. Fleet totals
+include only hosts that answer; the page lists unavailable hosts rather than counting them
+as zero. A long breakdown shows the most active rows; the trend and section totals still
+include every recorded call in the window.
 
-The Inference page will also answer where a host's calls went and what they cost. It is part of
-Tandem rather than a paddler's dashboard, because it reads daemon settings.
-
-**What it covers.** All inference on the host:
-
-- **Tandem's own calls**, [recorded](#call-records) since roadmap item 6.2.
-- **Agent sessions**: every model call a harness makes, including subagents and compaction,
-  [recorded](#agent-sessions) since roadmap item 6.3.
+The page includes [Tandem's calls](#call-records) and [imported agent calls](#agent-sessions),
+including subagents and compaction where the harness records them. It does not read prompts
+or responses.
 
 ### Three sections
 
@@ -379,6 +379,12 @@ A cost is one of these, and the page says which:
   subscription figures are estimates.
 - **Unknown**: neither. The section shows how many of its calls have no known cost.
 
-Agent calls have estimates already. For Tandem's own calls without a reported cost, use the `price`
-on the model's config entry if set (a new setting), then the exported list. Store the cost with
-each call, so a later price change doesn't alter past costs. Missing usage is not zero.
+For Tandem's own calls, set `price` on a model under `settings.inference`, on
+`settings.languageModel`, or on `settings.turnTriage`; speech uses `settings.voice.ttsPrice`.
+Rates are USD per million units: `input`, `output`, `cacheRead`, `cacheWrite`, and
+`characters` (speech). For example, `price: {input: 1, output: 5, cacheRead: 0.1}`.
+Omitted rates are unknown; set a rate to `0` only when those units are free. Without an
+override, Tandem looks up the provider and model in the exported list.
+
+The cost is stored with each call, so price changes do not alter past totals. Older calls
+without a recorded cost remain unknown. Missing usage is not zero.

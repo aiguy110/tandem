@@ -272,7 +272,7 @@ func (c *Client) send(ctx context.Context, body []byte) (data []byte, served str
 	if c.config.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
 	}
-	call := c.calls.Begin(ctx, modelcall.Endpoint(inference.KindDecision, c.config.Model, c.config.Endpoint, c.config.Billing))
+	call := c.calls.Begin(ctx, modelcall.Endpoint(inference.KindDecision, c.config.Model, c.config.Endpoint, c.config.Billing, c.config.Price))
 	defer func() { call.Done(modelcall.ParseReply(data), err) }()
 	resp, err := c.client.Do(req)
 	if err != nil {

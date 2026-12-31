@@ -31,10 +31,13 @@ func recording(r *Router) func() []store.InferenceCall {
 }
 
 func TestFailoverIsRecordedAsAttemptsAtOneRequest(t *testing.T) {
-	r := New(config.InferenceConfig{Chat: []config.ModelProvider{
-		provider("m", fakeChat(t, http.StatusBadGateway, &chatSeen{}).URL),
-		provider("m", fakeChat(t, http.StatusOK, &chatSeen{}).URL),
-	}}, nil)
+	bad := provider("m", fakeChat(t, http.StatusBadGateway, &chatSeen{}).URL)
+	good := provider("m", fakeChat(t, http.StatusOK, &chatSeen{}).URL)
+	expensive, cheap := 1_000_000.0, 500_000.0
+	bad.Billing, good.Billing = config.BillingPayPerUse, config.BillingPayPerUse
+	bad.Price = &config.ModelPrice{Input: &expensive, Output: &expensive}
+	good.Price = &config.ModelPrice{Input: &cheap, Output: &cheap}
+	r := New(config.InferenceConfig{Chat: []config.ModelProvider{bad, good}}, nil)
 	calls := recording(r)
 	for range 2 { // the second request skips the endpoint that is down
 		if _, err := r.Chat(context.Background(), chatBody("m", false)); err != nil {
@@ -54,6 +57,9 @@ func TestFailoverIsRecordedAsAttemptsAtOneRequest(t *testing.T) {
 	}
 	if next.Attempt != 1 || next.RequestID == first.RequestID {
 		t.Errorf("next request = %+v", next)
+	}
+	if first.CostUSD != nil || second.CostUSD == nil || *second.CostUSD != 2 || second.CostSource != "estimated" {
+		t.Errorf("costs for failed and successful attempts: %+v, %+v", first, second)
 	}
 }
 

@@ -660,6 +660,43 @@ export interface InferenceSettings {
   models?: InferenceModel[];
 }
 
+export type InferenceUsageDays = 7 | 30 | 90 | 365;
+export type InferenceUsageGrouping = 'feature' | 'session';
+export type InferenceBilling = 'local' | 'subscription' | 'payPerUse' | 'extraUsage' | '';
+
+export interface InferenceUsageCounts {
+  calls: number;
+  failures: number;
+  withoutUsage: number;
+  durationMs: number;
+  tokens: number;
+  characters: number;
+  reportedUsd: number;
+  estimatedUsd: number;
+  unknownCost: number;
+}
+
+export interface InferenceUsagePoint extends InferenceUsageCounts {
+  day: string;
+  billing: InferenceBilling;
+}
+
+export interface InferenceUsageRow extends InferenceUsageCounts {
+  feature: string;
+  callerKind: string;
+  callerId: string;
+  sessionLabel?: string;
+  model: string;
+  provider: string;
+  billing: InferenceBilling;
+}
+
+export interface InferenceUsageReport {
+  series: InferenceUsagePoint[];
+  rows: InferenceUsageRow[];
+  truncated: boolean;
+}
+
 export interface InferenceFeature {
   id: string;
   name: string;
@@ -1753,6 +1790,7 @@ export type ClientMsg =
   | { t: 'history_status'; agent?: string; corrId?: string }
   | { t: 'embedding_status'; hostId?: string; corrId?: string }
   | { t: 'inference_settings'; hostId?: string; corrId?: string }
+  | { t: 'inference_usage'; hostId?: string; days: InferenceUsageDays; groupBy: InferenceUsageGrouping; corrId?: string }
   | { t: 'resume_session'; externalSessionId: string; source: ResumableSession['source']; agent: string; cwd?: string; hostId?: string; corrId?: string }
   | { t: 'enter_terminal'; sessionId: string; interrupt?: boolean; corrId?: string }
   | { t: 'leave_terminal'; sessionId: string; corrId?: string }
@@ -1832,6 +1870,7 @@ export type ServerMsg =
   | { t: 'host_metrics'; corrId?: string; hostId?: string; metrics: HostMetric[]; error?: string }
   | { t: 'embedding_status'; corrId?: string; status: EmbeddingStatus }
   | { t: 'inference_settings'; corrId?: string; settings: InferenceSettings }
+  | { t: 'inference_usage'; corrId?: string; usage: InferenceUsageReport }
   | { t: 'artifacts'; corrId?: string; hostId?: string; artifacts?: GalleryArtifact[]; error?: string }
   | { t: 'artifact_revisions'; corrId?: string; hostId?: string; artifactId?: string; revisions?: ArtifactRevisionInfo[]; error?: string }
   | { t: 'attention_feed'; corrId?: string; items: AttentionItem[] }

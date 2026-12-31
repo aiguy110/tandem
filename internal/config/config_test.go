@@ -491,6 +491,60 @@ func TestBillingIsValidatedWhereverItIsSet(t *testing.T) {
 	}
 }
 
+func TestConfiguredEndpointPrice(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml, setting string
+	}{
+		{"valid", `
+  inference: {chat: [{model: m, endpoint: "https://gpu/v1", price: {input: 2, output: 4, cacheRead: 0, cacheWrite: 3}}]}
+  languageModel: {price: {input: 1}}
+  turnTriage: {price: {output: 1}}
+  voice: {ttsPrice: {characters: 15}}
+`, ""},
+		{"negative price", "  inference: {chat: [{model: m, endpoint: 'https://gpu/v1', price: {input: -1}}]}\n", "inference.chat[0].price.input"},
+		{"unknown rates", "  languageModel: {price: {}}\n", "languageModel.price"},
+		{"not finite", "  voice: {ttsPrice: {characters: .inf}}\n", "voice.ttsPrice.characters"},
+		{"price belongs on inference-routed endpoint", "  turnTriage: {backend: inference, model: m, price: {input: 1}}\n", "turnTriage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := options(t, nil)
+			if err := os.WriteFile(ConfigFilePath(o.Env["TANDEM_HOME"]), []byte("settings:\n"+tc.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := LoadWithOptions(o)
+			if tc.setting != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.setting) {
+					t.Fatalf("want error for %s, got %v", tc.setting, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(c.Inference.Chat) != 1 || c.Inference.Chat[0].Price == nil {
+				t.Fatalf("resolved chat endpoints: %+v", c.Inference.Chat)
+			}
+			chat := c.Inference.Chat[0].Price
+			for field, want := range map[string]struct {
+				got *float64
+				n   float64
+			}{
+				"input": {chat.Input, 2}, "output": {chat.Output, 4},
+				"cacheRead": {chat.CacheRead, 0}, "cacheWrite": {chat.CacheWrite, 3},
+			} {
+				if want.got == nil || *want.got != want.n {
+					t.Errorf("expected chat price %s of %g", field, want.n)
+				}
+			}
+			if c.LanguageModel.Price == nil || c.LanguageModel.Price.Input == nil || *c.LanguageModel.Price.Input != 1 ||
+				c.TurnTriage.Price == nil || c.TurnTriage.Price.Output == nil || *c.TurnTriage.Price.Output != 1 ||
+				c.Voice.TTSPrice == nil || c.Voice.TTSPrice.Characters == nil || *c.Voice.TTSPrice.Characters != 15 {
+				t.Error("a direct endpoint price was not resolved")
+			}
+		})
+	}
+}
+
 func TestDebugJSONIsDeterministicAndRedacted(t *testing.T) {
 	o := options(t, map[string]string{"TANDEM_PARENT_PROXY": "socks5://operator:proxy-secret@127.0.0.1:1080", "STEEL_API_KEY": "steel-secret", "STEEL_SESSION_OPTIONS": `{"nested":{"apiKey":"option-secret"}}`, "TANDEM_ACP_CMD": `["mock"]`})
 	if err := os.WriteFile(filepath.Join(o.Env["TANDEM_HOME"], "config.yml"), []byte("agents:\n  custom:\n    acp:\n      command: custom\n      env: {PASSWORD: hidden}\n"), 0o600); err != nil {

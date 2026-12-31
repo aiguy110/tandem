@@ -69,7 +69,7 @@ func (c *Client) Complete(ctx context.Context, instructions, input string) (text
 	if c.config.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
 	}
-	call := c.Calls.Begin(ctx, modelcall.Endpoint("chat", c.config.Model, c.config.Endpoint, c.config.Billing))
+	call := c.Calls.Begin(ctx, modelcall.Endpoint("chat", c.config.Model, c.config.Endpoint, c.config.Billing, c.config.Price))
 	var response struct {
 		modelcall.Reply
 		Choices []struct {

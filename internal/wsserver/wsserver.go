@@ -632,6 +632,8 @@ type clientMessage struct {
 	Source            string                    `json:"source"`
 	Query             string                    `json:"query"`
 	Limit             int                       `json:"limit"`
+	Days              int                       `json:"days,omitempty"`
+	GroupBy           string                    `json:"groupBy,omitempty"`
 	MaxPoints         int                       `json:"maxPoints,omitempty"`
 	MaxHits           int                       `json:"maxHitsPerSession"`
 	TextOnly          bool                      `json:"textOnly"`
@@ -1364,6 +1366,23 @@ func (c *connection) inferenceSettings(m clientMessage) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c.send(withCorr(map[string]any{"t": "inference_settings", "settings": c.server.opts.InferenceSettings(ctx)}, m.CorrID))
+}
+
+func (c *connection) inferenceUsage(m clientMessage) {
+	db := c.server.opts.PromptRequests
+	if db == nil {
+		c.commandError(m, errors.New("inference usage is unavailable on this host"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 30*time.Second)
+	defer cancel()
+	usage, err := db.InferenceUsage(ctx, m.Days, m.GroupBy)
+	if err != nil {
+		slog.Warn("inference usage could not be read", "connection_id", c.id, "days", m.Days, "error", err)
+		c.commandError(m, err)
+		return
+	}
+	c.send(withCorr(map[string]any{"t": "inference_usage", "usage": usage}, m.CorrID))
 }
 
 // handleInference answers another host's (or the local user's) inference
@@ -2580,6 +2599,8 @@ func (c *connection) handle(m clientMessage) {
 	case "inference_settings":
 		// Listing fallback hosts may wait for one that does not answer.
 		go c.inferenceSettings(m)
+	case "inference_usage":
+		go c.inferenceUsage(m)
 	case "list_inference_models", "inference_embed", "inference_chat", "inference_decide":
 		// Inference waits on a model endpoint; keep it off the read loop for
 		// the same reason as audio rendering.
@@ -3049,7 +3070,8 @@ var asyncForwards = map[string]bool{
 	"host_pair_create": true, "host_pair_check": true, "host_pair_redeem": true, "host_links": true, "host_move": true,
 	"introduction_create": true, "introduction_accept": true,
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
-	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true, "inference_settings": true,
+	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
+	"inference_settings": true, "inference_usage": true,
 	"get_messaging_state": true, "find_message_session": true, "list_agent_links": true, "new_repo_session_targets": true,
 	"session_lineage": true, "sessions_started_by": true,
 	"read_events": true, "read_turn": true, "read_attention": true, "mark_turn_handled": true,
