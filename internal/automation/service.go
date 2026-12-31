@@ -56,6 +56,9 @@ type Service struct {
 	// alert kinds no longer apply to a job.
 	Alerted       func(JobAlert)
 	AlertsCleared func(jobID string, kinds []string)
+	// SubscriptionsChanged is called after a job was registered, removed,
+	// paused or resumed by the user.
+	SubscriptionsChanged func()
 	// WokeSession is told of a session a run with a causation chain started.
 	WokeSession func(sessionID string, chain []string)
 
@@ -894,6 +897,7 @@ func (s *Service) registerJob(repo repository, script Script) (storepkg.Automati
 	} else if _, err := s.requeueEvents(job); err != nil {
 		return storepkg.AutomationJob{}, err
 	}
+	s.subscriptionsChanged()
 	slog.Info("automation job registered", "job_id", job.ID, "script", job.ScriptPath, "repository", job.RepositoryID, "cron", job.Cron, "subscriptions", len(script.Manifest.Events))
 	s.clearAlerts(job.ID, JobAlertBroken, JobAlertDrifted, JobAlertWakeFailed, JobAlertEventsFailed)
 	return job, nil

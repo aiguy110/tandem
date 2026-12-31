@@ -27,7 +27,7 @@ func TestAttentionListHandler(t *testing.T) {
 	if err := feed.Resolve("secret", "denied"); err != nil {
 		t.Fatal(err)
 	}
-	handler := feed.ListHandler("tok")
+	handler := feed.ListHandler("tok", nil)
 	for _, tc := range []struct {
 		name, query string
 		wantIDs     []string
@@ -104,7 +104,7 @@ func TestAttentionListShowsTurnVerdicts(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, ListPath, nil)
 	req.Header.Set("Authorization", "Bearer tok")
 	rec := httptest.NewRecorder()
-	feed.ListHandler("tok").ServeHTTP(rec, req)
+	feed.ListHandler("tok", nil).ServeHTTP(rec, req)
 	var got struct{ Items []map[string]json.RawMessage }
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Items) != 3 {
 		t.Fatalf("list %s: %v", rec.Body, err)
@@ -145,7 +145,7 @@ func TestAttentionListHandlerRejectsUnauthorizedOrInvalidRequests(t *testing.T) 
 			req := httptest.NewRequest(tc.method, ListPath+tc.query, nil)
 			req.Header.Set("Authorization", tc.auth)
 			rec := httptest.NewRecorder()
-			feed.ListHandler(tc.token).ServeHTTP(rec, req)
+			feed.ListHandler(tc.token, nil).ServeHTTP(rec, req)
 			if rec.Code != tc.status {
 				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body)
 			}

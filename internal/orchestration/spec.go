@@ -63,6 +63,9 @@ type TriggerSpec struct {
 	MaxPerHour  *int          `json:"maxPerHour,omitempty"`
 }
 
+// errLocalMatch refuses a trigger or intent that names a host.
+var errLocalMatch = errors.New("only a script's events can name a host; triggers and intents watch this one")
+
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 
 // normalize validates spec for owner and fills its defaults. human marks a
@@ -72,6 +75,9 @@ func (spec TriggerSpec) normalize(owner string, human bool) (TriggerSpec, error)
 	spec.Name = strings.TrimSpace(spec.Name)
 	if spec.Name == "" || utf8.RuneCountInString(spec.Name) > maxNameLen {
 		return spec, fmt.Errorf("a trigger name is required, at most %d characters", maxNameLen)
+	}
+	if spec.Match.Host != "" {
+		return spec, errLocalMatch
 	}
 	match, err := spec.Match.normalize(owner)
 	if err != nil {

@@ -216,6 +216,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 			s.result(req.ID, toolText("The user was notified with a card linking to this session, and your message is shown in full at the bottom of this session. Do not wait for a reply here: continue any work that does not depend on them, or end your turn. Their next prompt to this session clears all of its cards; calling request_attention again with the same key replaces this card. If you no longer need them, close the card with withdraw: true and the same key."))
 		case AttentionListTool:
 			var args struct {
+				Host     string `json:"host"`
 				State    string `json:"state"`
 				Since    *int64 `json:"since"`
 				Blocking *bool  `json:"blocking"`
@@ -232,6 +233,9 @@ func (s *server) handle(ctx context.Context, line []byte) {
 			default:
 				s.rpcError(req.ID, -32602, "state must be open, resolved, or all")
 				return
+			}
+			if args.Host != "" {
+				query.Set("host", args.Host)
 			}
 			if args.Since != nil {
 				query.Set("since", strconv.FormatInt(*args.Since, 10))
@@ -507,8 +511,9 @@ func attentionDeclaration() map[string]any {
 func attentionListDeclaration() map[string]any {
 	return map[string]any{
 		"name":        AttentionListTool,
-		"description": "Read local attention items for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything. A finished turn (kind turn_complete) that turn triage has judged carries triage {bin, score, needsUser}: rank by score, and treat needsUser true as waiting on the user. handled {by, reason, coveredBy} means a script or paddler already dealt with the turn, so leave it out of a briefing. coveredByRequest names an open request_attention item from the same turn: report that item, not both.",
+		"description": "Read the attention items of this host, or of another with host, for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything. An open finished turn (kind turn_complete) has its session in subject and its promptId. One that turn triage has judged carries triage {bin, score, needsUser}: rank by score, and treat needsUser true as waiting on the user. handled {by, reason, coveredBy} means a script or paddler already dealt with the turn, so leave it out of a briefing. coveredByRequest names an open request_attention item from the same turn: report that item, not both.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"host":     map[string]string{"type": "string", "description": "Name of the host whose items to read; this one by default. That host must give this one view access."},
 			"state":    map[string]any{"type": "string", "enum": []string{"open", "resolved", "all"}, "default": "open"},
 			"since":    map[string]string{"type": "integer", "description": "Optional cutoff as a Unix timestamp in milliseconds."},
 			"blocking": map[string]string{"type": "boolean", "description": "If supplied, select blocking (true) or non-blocking (false) items."},
@@ -530,8 +535,9 @@ func quotaStatusDeclaration() map[string]any {
 func turnReadDeclaration() map[string]any {
 	return map[string]any{
 		"name":        TurnReadTool,
-		"description": "Read one turn of any session on this host: the prompt, the agent's replies and its tool calls. sessionId and promptId are the fields of a turn_ended event. Returns in structuredContent {sessionId, sessionName, promptId, startedAt, endedAt, ended, finalReply, entries: [{type: prompt|reply|tool_call|error, at, text, from, threadId, request, id, title, kind, status, input, output, truncated}], triage?: {bin: blocked|needs_decision|next_steps|question_answered|task_done|waiting, score, needsUser, folded, corrected}}, entries oldest first. triage is Tandem's own judgement of a finished turn, with the user's correction; it is missing when turns are not judged here, and for the first seconds after a turn ends. A prompt has request: true if it asked this session for work; a message without it is an answer. Thoughts and subagents' own steps are left out.",
+		"description": "Read one turn of any session on this host, or on another with host: the prompt, the agent's replies and its tool calls. sessionId and promptId are the fields of a turn_ended event, and host is the event's host. Returns in structuredContent {sessionId, sessionName, promptId, startedAt, endedAt, ended, finalReply, entries: [{type: prompt|reply|tool_call|error, at, text, from, threadId, request, id, title, kind, status, input, output, truncated}], triage?: {bin: blocked|needs_decision|next_steps|question_answered|task_done|waiting, score, needsUser, folded, corrected}}, entries oldest first. triage is Tandem's own judgement of a finished turn, with the user's correction; it is missing when turns are not judged here, and for the first seconds after a turn ends. A prompt has request: true if it asked this session for work; a message without it is an answer. Thoughts and subagents' own steps are left out.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"host":      map[string]string{"type": "string", "description": "Name or ID of the session's host; this one by default. That host must give this one view access."},
 			"sessionId": map[string]string{"type": "string", "description": "The session the turn belongs to."},
 			"promptId":  map[string]string{"type": "string", "description": "The prompt that started the turn."},
 			"toolChars": map[string]any{"type": "integer", "minimum": 0, "maximum": turnread.MaxToolChars, "description": "Size limit in bytes for each tool input and output, 2000 by default. Longer text loses its middle; 0 leaves them out."},
@@ -563,13 +569,15 @@ func notificationPostDeclaration() map[string]any {
 func turnHandledDeclaration() map[string]any {
 	return map[string]any{
 		"name":        TurnHandledTool,
-		"description": "Mark one finished turn of a session on this host handled: its card moves from the user's notifications to a Handled list that shows your name and the reason, and where they can undo it. The session stays unread. Use it only when the user will find what the turn said elsewhere, or does not need it. For automation scripts and paddlers only. Returns in structuredContent {handled, why}: handled is false, without an error, when there is no card to mark, such as when the user already read the turn, a newer one replaced it, or they undid an earlier mark.",
+		"description": "Mark one finished turn of a session on this host, or on another with host, handled: its card moves from the user's notifications to a Handled list that shows your name and the reason, and where they can undo it. The session stays unread. Use it only when the user will find what the turn said elsewhere, or does not need it. For automation scripts and paddlers only. Returns in structuredContent {handled, why}: handled is false, without an error, when there is no card to mark, such as when the user already read the turn, a newer one replaced it, or they undid an earlier mark.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"host":      map[string]string{"type": "string", "description": "Name or ID of the session's host, as in a turn_ended event; this one by default. That host must give this one operate access."},
 			"sessionId": map[string]string{"type": "string", "description": "The session the turn belongs to, as in a turn_ended event."},
 			"promptId":  map[string]string{"type": "string", "description": "The prompt that started the turn, as in a turn_ended event."},
 			"reason":    map[string]any{"type": "string", "maxLength": attention.HandledReasonLimit, "description": "Why the user need not see the card, in one line."},
 			"coveredBy": map[string]any{"type": "object", "description": "Where the user finds what the turn said: either dashboard, or sessionId and promptId of a turn in another session.", "properties": map[string]any{
 				"dashboard": map[string]string{"type": "string", "description": "Slug of the paddler whose dashboard shows it."},
+				"host":      map[string]string{"type": "string", "description": "The host that has it, if not this one, even when that is the turn's host. A dashboard can only be on this host or the turn's."},
 				"sessionId": map[string]string{"type": "string", "description": "The other session."},
 				"promptId":  map[string]string{"type": "string", "description": "The prompt that started the covering turn."},
 			}},

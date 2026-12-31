@@ -74,6 +74,12 @@
     },
     {
       "type": "index",
+      "name": "host_links_active",
+      "tableName": "host_links",
+      "sql": "CREATE UNIQUE INDEX host_links_active ON host_links(endpointId) WHERE state = 'active'"
+    },
+    {
+      "type": "index",
       "name": "host_metrics_ts",
       "tableName": "host_metrics",
       "sql": "CREATE INDEX host_metrics_ts ON host_metrics(ts)"
@@ -173,6 +179,12 @@
       "name": "paddlers_primary",
       "tableName": "paddlers",
       "sql": "CREATE UNIQUE INDEX paddlers_primary ON paddlers(primarySession) WHERE primarySession != ''"
+    },
+    {
+      "type": "index",
+      "name": "peer_links_local",
+      "tableName": "peer_links",
+      "sql": "CREATE INDEX peer_links_local ON peer_links(localAgent, state)"
     },
     {
       "type": "index",
@@ -398,6 +410,12 @@
     },
     {
       "type": "index",
+      "name": "sqlite_autoindex_event_log_1",
+      "tableName": "event_log",
+      "sql": null
+    },
+    {
+      "type": "index",
       "name": "sqlite_autoindex_events_1",
       "tableName": "events",
       "sql": null
@@ -440,6 +458,12 @@
     },
     {
       "type": "index",
+      "name": "sqlite_autoindex_host_links_1",
+      "tableName": "host_links",
+      "sql": null
+    },
+    {
+      "type": "index",
       "name": "sqlite_autoindex_inference_keys_1",
       "tableName": "inference_keys",
       "sql": null
@@ -448,6 +472,18 @@
       "type": "index",
       "name": "sqlite_autoindex_inference_keys_2",
       "tableName": "inference_keys",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_iroh_peers_1",
+      "tableName": "iroh_peers",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_iroh_peers_2",
+      "tableName": "iroh_peers",
       "sql": null
     },
     {
@@ -530,6 +566,12 @@
     },
     {
       "type": "index",
+      "name": "sqlite_autoindex_peer_links_1",
+      "tableName": "peer_links",
+      "sql": null
+    },
+    {
+      "type": "index",
       "name": "sqlite_autoindex_profile_recent_1",
       "tableName": "profile_recent",
       "sql": null
@@ -550,6 +592,12 @@
       "type": "index",
       "name": "sqlite_autoindex_quick_send_targets_1",
       "tableName": "quick_send_targets",
+      "sql": null
+    },
+    {
+      "type": "index",
+      "name": "sqlite_autoindex_remote_event_cursors_1",
+      "tableName": "remote_event_cursors",
       "sql": null
     },
     {
@@ -712,13 +760,13 @@
       "type": "table",
       "name": "agent_msg_obligations",
       "tableName": "agent_msg_obligations",
-      "sql": "CREATE TABLE agent_msg_obligations (\n        requestId      TEXT PRIMARY KEY,\n        session        TEXT NOT NULL,\n        askerHost      TEXT NOT NULL,\n        askerAgent     TEXT NOT NULL,\n        askerName      TEXT NOT NULL DEFAULT '',\n        threadId       TEXT NOT NULL DEFAULT '',\n        messageId      TEXT NOT NULL DEFAULT '',\n        hop            INTEGER NOT NULL DEFAULT 0,\n        armedPrompt    TEXT NOT NULL DEFAULT '',\n        reminded       INTEGER NOT NULL DEFAULT 0,\n        reminderPrompt TEXT NOT NULL DEFAULT '',\n        status         TEXT NOT NULL,\n        createdAt      INTEGER NOT NULL,\n        closedAt       INTEGER\n      )"
+      "sql": "CREATE TABLE agent_msg_obligations (\n        requestId      TEXT PRIMARY KEY,\n        session        TEXT NOT NULL,\n        askerHost      TEXT NOT NULL,\n        askerAgent     TEXT NOT NULL,\n        askerName      TEXT NOT NULL DEFAULT '',\n        threadId       TEXT NOT NULL DEFAULT '',\n        messageId      TEXT NOT NULL DEFAULT '',\n        hop            INTEGER NOT NULL DEFAULT 0,\n        armedPrompt    TEXT NOT NULL DEFAULT '',\n        reminded       INTEGER NOT NULL DEFAULT 0,\n        reminderPrompt TEXT NOT NULL DEFAULT '',\n        status         TEXT NOT NULL,\n        createdAt      INTEGER NOT NULL,\n        closedAt       INTEGER\n      , grantId TEXT NOT NULL DEFAULT '')"
     },
     {
       "type": "table",
       "name": "agent_msg_outbox",
       "tableName": "agent_msg_outbox",
-      "sql": "CREATE TABLE agent_msg_outbox (\n        id            TEXT PRIMARY KEY,\n        fromSession   TEXT NOT NULL DEFAULT '',\n        toHost        TEXT NOT NULL,\n        toAgent       TEXT NOT NULL,\n        kind          TEXT NOT NULL,\n        requestId     TEXT NOT NULL DEFAULT '',\n        envelope      TEXT NOT NULL,\n        status        TEXT NOT NULL,\n        result        TEXT NOT NULL DEFAULT '',\n        error         TEXT NOT NULL DEFAULT '',\n        attempts      INTEGER NOT NULL DEFAULT 0,\n        createdAt     INTEGER NOT NULL,\n        nextAttemptAt INTEGER NOT NULL,\n        updatedAt     INTEGER NOT NULL\n      )"
+      "sql": "CREATE TABLE agent_msg_outbox (\n        id            TEXT PRIMARY KEY,\n        fromSession   TEXT NOT NULL DEFAULT '',\n        toHost        TEXT NOT NULL,\n        toAgent       TEXT NOT NULL,\n        kind          TEXT NOT NULL,\n        requestId     TEXT NOT NULL DEFAULT '',\n        envelope      TEXT NOT NULL,\n        status        TEXT NOT NULL,\n        result        TEXT NOT NULL DEFAULT '',\n        error         TEXT NOT NULL DEFAULT '',\n        attempts      INTEGER NOT NULL DEFAULT 0,\n        createdAt     INTEGER NOT NULL,\n        nextAttemptAt INTEGER NOT NULL,\n        updatedAt     INTEGER NOT NULL\n      , grantId TEXT NOT NULL DEFAULT '')"
     },
     {
       "type": "table",
@@ -736,7 +784,7 @@
       "type": "table",
       "name": "agent_msg_requests",
       "tableName": "agent_msg_requests",
-      "sql": "CREATE TABLE agent_msg_requests (\n        requestId  TEXT PRIMARY KEY,\n        session    TEXT NOT NULL,\n        toHost     TEXT NOT NULL,\n        toAgent    TEXT NOT NULL,\n        toName     TEXT NOT NULL DEFAULT '',\n        threadId   TEXT NOT NULL DEFAULT '',\n        messageId  TEXT NOT NULL DEFAULT '',\n        status     TEXT NOT NULL,\n        timeoutSec INTEGER NOT NULL DEFAULT 0,\n        createdAt  INTEGER NOT NULL,\n        deadline   INTEGER NOT NULL,\n        closedAt   INTEGER\n      )"
+      "sql": "CREATE TABLE agent_msg_requests (\n        requestId  TEXT PRIMARY KEY,\n        session    TEXT NOT NULL,\n        toHost     TEXT NOT NULL,\n        toAgent    TEXT NOT NULL,\n        toName     TEXT NOT NULL DEFAULT '',\n        threadId   TEXT NOT NULL DEFAULT '',\n        messageId  TEXT NOT NULL DEFAULT '',\n        status     TEXT NOT NULL,\n        timeoutSec INTEGER NOT NULL DEFAULT 0,\n        createdAt  INTEGER NOT NULL,\n        deadline   INTEGER NOT NULL,\n        closedAt   INTEGER\n      , grantId TEXT NOT NULL DEFAULT '')"
     },
     {
       "type": "table",
@@ -884,6 +932,18 @@
     },
     {
       "type": "table",
+      "name": "event_log",
+      "tableName": "event_log",
+      "sql": "CREATE TABLE event_log (\n        seq       INTEGER PRIMARY KEY AUTOINCREMENT,\n        kind      TEXT NOT NULL,\n        eventId   TEXT NOT NULL,\n        payload   TEXT NOT NULL,\n        createdAt INTEGER NOT NULL,\n        UNIQUE (kind, eventId)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "event_log_state",
+      "tableName": "event_log_state",
+      "sql": "CREATE TABLE event_log_state (\n        id     INTEGER PRIMARY KEY CHECK (id = 1),\n        log    TEXT NOT NULL,\n        pruned INTEGER NOT NULL DEFAULT 0\n      )"
+    },
+    {
+      "type": "table",
       "name": "events",
       "tableName": "events",
       "sql": "CREATE TABLE events (\n        sessionId TEXT NOT NULL,\n        seq     INTEGER NOT NULL,\n        kind    TEXT NOT NULL,\n        payload TEXT NOT NULL,\n        ts      INTEGER NOT NULL,\n        PRIMARY KEY (sessionId, seq)\n      )"
@@ -956,6 +1016,12 @@
     },
     {
       "type": "table",
+      "name": "host_links",
+      "tableName": "host_links",
+      "sql": "CREATE TABLE host_links (\n        id         TEXT PRIMARY KEY,\n        role       TEXT NOT NULL,\n        state      TEXT NOT NULL,\n        endReason  TEXT NOT NULL DEFAULT '',\n        verifier   BLOB,\n        endpointId TEXT NOT NULL DEFAULT '',\n        peerHost   TEXT NOT NULL DEFAULT '',\n        access     TEXT NOT NULL,\n        granted    TEXT NOT NULL,\n        createdAt  INTEGER NOT NULL,\n        expiresAt  INTEGER NOT NULL DEFAULT 0,\n        pairedAt   INTEGER NOT NULL DEFAULT 0,\n        endedAt    INTEGER NOT NULL DEFAULT 0,\n        notify     INTEGER NOT NULL DEFAULT 0\n      )"
+    },
+    {
+      "type": "table",
       "name": "host_metrics",
       "tableName": "host_metrics",
       "sql": "CREATE TABLE host_metrics (\n        ts              INTEGER PRIMARY KEY,\n        cpuPercent      REAL NOT NULL,\n        memoryUsed      INTEGER NOT NULL,\n        memoryTotal     INTEGER NOT NULL,\n        diskUsed        INTEGER NOT NULL,\n        diskTotal       INTEGER NOT NULL,\n        vramUsed        INTEGER,\n        vramTotal       INTEGER\n      )"
@@ -965,6 +1031,18 @@
       "name": "inference_keys",
       "tableName": "inference_keys",
       "sql": "CREATE TABLE inference_keys (\n        name       TEXT PRIMARY KEY,\n        tokenHash  TEXT NOT NULL UNIQUE,\n        createdAt  INTEGER NOT NULL,\n        lastUsedAt INTEGER NOT NULL DEFAULT 0\n      )"
+    },
+    {
+      "type": "table",
+      "name": "iroh_identity",
+      "tableName": "iroh_identity",
+      "sql": "CREATE TABLE iroh_identity (\n        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),\n        secretKey BLOB NOT NULL\n      )"
+    },
+    {
+      "type": "table",
+      "name": "iroh_peers",
+      "tableName": "iroh_peers",
+      "sql": "CREATE TABLE iroh_peers (\n        endpointId TEXT PRIMARY KEY,\n        hostId     TEXT NOT NULL UNIQUE,\n        name       TEXT NOT NULL DEFAULT '',\n        alias      TEXT NOT NULL DEFAULT '',\n        address    TEXT NOT NULL DEFAULT '',\n        updatedAt  INTEGER NOT NULL\n      )"
     },
     {
       "type": "table",
@@ -1064,6 +1142,12 @@
     },
     {
       "type": "table",
+      "name": "peer_links",
+      "tableName": "peer_links",
+      "sql": "CREATE TABLE peer_links (\n        id         TEXT PRIMARY KEY,\n        role       TEXT NOT NULL,\n        state      TEXT NOT NULL,\n        endReason  TEXT NOT NULL DEFAULT '',\n        verifier   BLOB,\n        localAgent TEXT NOT NULL,\n        endpointId TEXT NOT NULL DEFAULT '',\n        peerHost   TEXT NOT NULL DEFAULT '',\n        peerAgent  TEXT NOT NULL DEFAULT '',\n        peerName   TEXT NOT NULL DEFAULT '',\n        budgetIn   INTEGER NOT NULL,\n        budgetOut  INTEGER NOT NULL,\n        createdAt  INTEGER NOT NULL,\n        redeemedAt INTEGER NOT NULL DEFAULT 0,\n        expiresAt  INTEGER NOT NULL,\n        endedAt    INTEGER NOT NULL DEFAULT 0,\n        notify     INTEGER NOT NULL DEFAULT 0\n      )"
+    },
+    {
+      "type": "table",
       "name": "profile_recent",
       "tableName": "profile_recent",
       "sql": "CREATE TABLE profile_recent (\n        project    TEXT NOT NULL,\n        profileId  TEXT NOT NULL,\n        lastUsedAt INTEGER NOT NULL,\n        PRIMARY KEY (project, profileId)\n      )"
@@ -1085,6 +1169,12 @@
       "name": "quick_send_targets",
       "tableName": "quick_send_targets",
       "sql": "CREATE TABLE quick_send_targets (\n        target     TEXT PRIMARY KEY,\n        lastUsedAt INTEGER NOT NULL DEFAULT 0,\n        isDefault  INTEGER NOT NULL DEFAULT 0\n      )"
+    },
+    {
+      "type": "table",
+      "name": "remote_event_cursors",
+      "tableName": "remote_event_cursors",
+      "sql": "CREATE TABLE remote_event_cursors (\n        hostId TEXT PRIMARY KEY,\n        log    TEXT NOT NULL,\n        seq    INTEGER NOT NULL\n      )"
     },
     {
       "type": "table",

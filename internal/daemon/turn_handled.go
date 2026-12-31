@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"cmp"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/attention"
+	"github.com/aiguy110/tandem/internal/turnread"
 	"github.com/aiguy110/tandem/internal/turntriage"
 )
 
@@ -115,6 +118,7 @@ type turnHandler struct {
 	// checked where the script calls it.
 	caller      func(id string) (attention.HandledBy, bool)
 	paddlerName func(slug string) string
+	hosts       hostClient
 }
 
 func (h turnHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -144,29 +148,76 @@ func (h turnHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "only a running automation script or a paddler can mark turns handled")
 		return
 	}
-	if err := req.Validate(); err != nil {
+	var err error
+	if req.Host, err = h.hosts.resolve(req.Host); err == nil && req.CoveredBy != nil {
+		req.CoveredBy.Name = ""
+		req.CoveredBy.Host, err = h.hosts.resolve(req.CoveredBy.Host)
+	}
+	if err == nil {
+		err = req.Validate()
+	}
+	if err == nil && req.CoveredBy != nil {
+		err = h.resolveCover(r.Context(), req)
+	}
+	if err != nil {
 		fail(http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.CoveredBy != nil {
-		if err := h.nameCover(req.CoveredBy); err != nil {
-			fail(http.StatusBadRequest, err.Error())
-			return
-		}
-	}
 	mark := attention.TurnHandled{By: by, Reason: req.Reason, CoveredBy: req.CoveredBy, At: time.Now().UnixMilli()}
-	result, err := h.markHandled(req.SessionID, req.PromptID, mark, h.readSeq)
+	var result attention.HandleResult
+	if req.Host == "" {
+		result, err = h.markHandled(req.SessionID, req.PromptID, mark, h.readSeq)
+	} else {
+		remote := attention.RemoteHandleRequest{HandleRequest: req, By: by}
+		remote.CallerID, remote.Host = "", ""
+		if remote.CoveredBy != nil && remote.CoveredBy.Host == "" {
+			cover := *remote.CoveredBy
+			cover.Host = h.hosts.SelfID()
+			remote.CoveredBy = &cover
+		}
+		err = h.hosts.request(r.Context(), req.Host, hostMarkTurn, remote, &result)
+	}
 	if err != nil {
-		fail(http.StatusInternalServerError, err.Error())
+		status := http.StatusInternalServerError
+		if req.Host != "" {
+			status = http.StatusBadGateway
+		}
+		fail(status, err.Error())
 		return
 	}
-	var cover attention.CoveredBy
-	if req.CoveredBy != nil {
-		cover = *req.CoveredBy
-	}
-	slog.Info("turn mark requested", "session_id", req.SessionID, "prompt_id", req.PromptID, "handled", result.Handled, "why", result.Why,
-		"by_kind", by.Kind, "by", by.ID, "caller", req.CallerID, "cover_dashboard", cover.Dashboard, "cover_session", cover.SessionID)
+	logMark(req, mark, result)
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+func logMark(req attention.HandleRequest, mark attention.TurnHandled, result attention.HandleResult) {
+	var cover attention.CoveredBy
+	if mark.CoveredBy != nil {
+		cover = *mark.CoveredBy
+	}
+	slog.Info("turn mark requested", "host", req.Host, "session_id", req.SessionID, "prompt_id", req.PromptID, "handled", result.Handled, "why", result.Why,
+		"by_host", mark.By.Host, "by_kind", mark.By.Kind, "by", mark.By.ID, "caller", req.CallerID,
+		"cover_host", cover.Host, "cover_dashboard", cover.Dashboard, "cover_session", cover.SessionID)
+}
+
+// resolveCover checks that what covers the turn exists, and names it. Hosts
+// in req are resolved. The turn's own host checks what it has itself.
+func (h turnHandler) resolveCover(ctx context.Context, req attention.HandleRequest) error {
+	c := req.CoveredBy
+	switch {
+	case c.Host == "":
+		return h.nameCover(c)
+	case c.Host == req.Host:
+		return nil
+	case c.Dashboard != "":
+		return errors.New("a covering dashboard must be on this host or on the turn's")
+	}
+	noTools := 0
+	var turn turnread.Turn
+	if err := h.hosts.request(ctx, c.Host, hostReadTurn, turnread.Request{SessionID: c.SessionID, PromptID: c.PromptID, ToolChars: &noTools}, &turn); err != nil {
+		return fmt.Errorf("covering turn: %w", err)
+	}
+	c.Name = boundName(cmp.Or(turn.SessionName, c.SessionID))
+	return nil
 }
 
 // nameCover checks that what covers a turn exists, and names it.

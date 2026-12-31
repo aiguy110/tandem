@@ -168,6 +168,9 @@ type Options struct {
 	// hosts (list_inference_models, inference_embed, inference_chat,
 	// inference_decide; docs/inference.md).
 	Inference Inference
+	// HostRequest answers a request that a script on the federated host
+	// origin made of this one (hostRequests); request is its body.
+	HostRequest func(command, origin string, request json.RawMessage) (any, error)
 	// Asset returns one stored prompt/tool image. It backs the get_asset
 	// command, which exists so a parent can fetch a federated agent's image
 	// over the tunnel; browsers fetch local assets from the HTTP asset route.
@@ -451,6 +454,11 @@ func (h *Handler) broadcastFederationEvent(hostID string, payload json.RawMessag
 		h.broadcastAgents()
 		return
 	}
+	// Only daemons act on it, so it goes on to the hosts beyond this one.
+	if envelope["t"] == EventsLogged {
+		h.sendEventsLogged(hostID)
+		return
+	}
 	// A reconnected host lost every subscription its previous tunnel carried.
 	// A relayed "resubscribe" is an intermediate reporting the same for one
 	// of its descendants, which this daemon reaches as hostID.
@@ -671,7 +679,8 @@ type clientMessage struct {
 	All          bool                        `json:"all"`
 	// inference_embed: the model and the texts to embed. inference_chat and
 	// inference_decide: the model, the request body, and how long the
-	// requester waits for the reply.
+	// requester waits for the reply. The hostRequests also have their body in
+	// request.
 	Model            string          `json:"model,omitempty"`
 	Texts            []string        `json:"texts,omitempty"`
 	InferenceRequest json.RawMessage `json:"request,omitempty"`
@@ -2597,6 +2606,8 @@ func (c *connection) handle(m clientMessage) {
 		go c.handleHostLink(m)
 	case "dashboard_access":
 		c.handleDashboardAccess(m)
+	case "read_events", "read_turn", "read_attention", "mark_turn_handled":
+		go c.handleHostRequest(m)
 	case "paddler_script_report":
 		go c.handleRemoteScriptReport(m)
 	case "list_orchestration", "trigger_resolve", "trigger_action", "timer_cancel", "intent_cancel", "list_collections":
@@ -3012,6 +3023,7 @@ var asyncForwards = map[string]bool{
 	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
 	"get_messaging_state": true, "find_message_session": true, "list_agent_links": true, "new_repo_session_targets": true,
 	"session_lineage": true, "sessions_started_by": true,
+	"read_events": true, "read_turn": true, "read_attention": true, "mark_turn_handled": true,
 	"list_system_notifications": true,
 	"list_attention":            true,
 	"list_host_metrics":         true,

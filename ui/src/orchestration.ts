@@ -40,7 +40,8 @@ function keywordsLabel(keywords: string[][] | undefined): string {
 
 export function matchSummary(match: OrchMatch, owner: string): string {
   const kind = KIND_LABEL[match.kind] ?? match.kind;
-  return `${kind} (${scopeLabel(match.scope, owner)})${keywordsLabel(match.keywords)}`;
+  const host = match.host ? ` on ${match.host === 'any' ? 'any host' : match.host}` : '';
+  return `${kind}${host} (${scopeLabel(match.scope, owner)})${keywordsLabel(match.keywords)}`;
 }
 
 export function actionSummary(action: TriggerAction): string {

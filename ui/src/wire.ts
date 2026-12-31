@@ -372,11 +372,12 @@ export interface TurnCardTriage {
 }
 
 // A script's or paddler's mark on a turn_complete card, in its details.handled.
-// It names sessions and paddlers of the card's own host.
+// It names sessions and paddlers of the card's own host unless `host` holds
+// the node ID of another one.
 export interface TurnHandled {
-  by: { kind: 'script' | 'paddler'; id: string; name: string };
+  by: { kind: 'script' | 'paddler'; id: string; name: string; host?: string };
   reason: string;
-  coveredBy?: { dashboard?: string; sessionId?: string; promptId?: string; name?: string };
+  coveredBy?: { dashboard?: string; sessionId?: string; promptId?: string; name?: string; host?: string };
   at: number;
   undoneAt?: number;
 }
@@ -1407,6 +1408,9 @@ export interface OrchMatch {
   fields?: Record<string, string>;
   // 'own' | 'any' | 'session:<id>' | 'paddler:<slug>' | 'repo:<abs>'.
   scope?: string;
+  // Script subscriptions only: another host's name or node ID, or 'any'.
+  // Unset means this host.
+  host?: string;
   // OR of AND-groups of whole tokens, case-insensitive.
   keywords?: string[][];
 }

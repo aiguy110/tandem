@@ -241,9 +241,9 @@ below them:
 |---|---|
 | `none` | nothing; the host is left out of the requester's host list |
 | `directory` | the agent-messaging commands only: agents on the child can list this host's agents (name, card, repository, working directory, status), request links, and message over links granted here. No sessions, transcripts or history, and the host does not appear in the child's UI |
-| `view` | agent lists, transcript/terminal/screencast subscriptions, history search, diffs, listings |
+| `view` | agent lists, transcript/terminal/screencast subscriptions, history search, diffs, listings; the other host's scripts can [follow this host's events](orchestration.md#subscribing-to-other-hosts) and read its turns and notification summaries |
 | `message` | everything in `view`, plus agent messaging: `agent_directory`, `agent_message_deliver`, `agent_link_request` (see [agent-messaging.md](agent-messaging.md)) |
-| `operate` | everything in `message`, plus prompts, interrupts, approvals, terminal, workspace-shell and browser input, renames, annotations |
+| `operate` | everything in `message`, plus prompts, interrupts, approvals, terminal, workspace-shell and browser input, renames, annotations, and marking turns handled |
 | `admin` | spawn, resume, close, settings, installs, notification actions, and any command not classified above |
 
 `directory` is built in and cannot be written in a rule. To turn it off for one child, add

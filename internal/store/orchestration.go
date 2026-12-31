@@ -577,9 +577,7 @@ ON CONFLICT DO NOTHING`, m.TriggerID, j.Kind, j.ID, m.Summary, m.Chain, m.Sessio
 		}
 	}
 	for _, m := range j.Jobs {
-		if _, err := tx.Exec(`INSERT INTO automation_event_queue (jobId, eventKind, eventId, payload, chain, nextAt, createdAt)
-SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM automation_jobs WHERE id = ? AND enabled = 1)
-ON CONFLICT DO NOTHING`, m.JobID, j.Kind, j.ID, m.Payload, m.Chain, now+AutomationEventGather.Milliseconds(), now, m.JobID); err != nil {
+		if _, err := queueAutomationEvent(tx, j.Kind, j.ID, m, now); err != nil {
 			return result, err
 		}
 	}

@@ -353,8 +353,8 @@ for (const event of events) {
 
 Kinds, fields and match rules are those of triggers
 ([`orchestration.md`](orchestration.md#events)). Each element of `events` is
-`{kind, id, at, fields, scope, text, attempt}`; `events` is empty in a run
-started any other way. Batching, retries, the causation guard and pausing:
+`{kind, id, at, fields, scope, text, attempt, host?, hostName?}`; `events` is empty
+in a run started any other way. Batching, retries, the causation guard and pausing:
 [`orchestration.md`](orchestration.md#script-subscriptions).
 
 - Exit 0 means every event of the run was handled. Any other exit gets all of
@@ -364,6 +364,26 @@ started any other way. Batching, retries, the causation guard and pausing:
   (`wake.suppression` applies to scheduled runs), and end after 10 minutes.
 - For a script with both, `concurrency` decides what a tick does while an event
   run is active, and events wait for a scheduled run to finish.
+
+### Events of other hosts
+
+A match can also have a `host`:
+
+```ts
+ * events:
+ *   - kind: turn_ended
+ *     host: any        # this host and all others it can read; or one host's name
+```
+
+- That host must give this one `view` access. Which kinds it shares and how delivery works:
+  [`orchestration.md`](orchestration.md#subscribing-to-other-hosts).
+- An event of another host has its ID in `host` and its name in `hostName`; a local one has
+  neither. Pass `host` on to the tools below. Session IDs are only unique within a host, so
+  key what you store on both.
+- `events_missed` says that some of a host's events are gone, because the two were apart for
+  longer than the host keeps them (7 days). It has no fields, and comes without subscribing to
+  it. Catch up with `tandem-control.attention_list {host}`, whose open finished turns carry the
+  session in `subject` and a `promptId`.
 
 ### Reading a turn
 
@@ -420,7 +440,9 @@ for (const { fields } of events) {
   output is at most `toolChars` bytes (2,000 by default, up to 20,000), and all of
   them together 1 MiB, spent from the end of the turn. What was cut is marked
   `truncated`.
-- The tool reads any session on this host, closed ones included, whichever
+- `host` reads a turn on another host that gives this one `view` access. The call fails if
+  that host is not connected, so the events are delivered again.
+- The tool reads any session on the host, closed ones included, whichever
   paddler the script acts for. Only scripts have it, not agent sessions.
   Automation history records the call and turn reference, not the returned transcript.
 
@@ -461,6 +483,11 @@ characters, and optionally `coveredBy`: `{dashboard: <paddler slug>}`, or `{sess
 promptId}` of a turn in another session. The daemon records the script's name. It
 returns `{handled, why}`; `handled` is false, without an error, when there is no card to
 mark, so a redelivered event does not fail the run.
+
+`host` marks a turn on another host, which must give this one `operate` access. `coveredBy`
+always means something on this host unless it has a `host` of its own, even when the turn is
+on another host. A dashboard must be on this host or the turn's; a session can be on any host
+this one can read.
 
 ## Immutable browser snapshots
 

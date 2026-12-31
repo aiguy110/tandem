@@ -104,8 +104,8 @@ for (const e of events) {
 }
 ```
 
-- `events` lists at most 10 matches, each `{kind, fields?, scope?, keywords?}`
-  as for a trigger ([paddlers](paddlers.md)). With `wake.agentProfile:
+- `events` lists at most 10 matches, each `{kind, fields?, scope?, keywords?, host?}`,
+  all but `host` as for a trigger ([paddlers](paddlers.md)). With `wake.agentProfile:
   paddler:<slug>` the script subscribes as that paddler: `own` (the default
   scope) is that paddler's events, and other paddlers' message bodies arrive
   as an empty `text`. Otherwise it subscribes as the user.
@@ -128,13 +128,28 @@ for (const e of events) {
   it wakes.
 - A paused job loses its waiting events and those published meanwhile.
 
+**Other hosts.** `host` in a match is another host's name, or `any` for this
+host and every other one it can read. That host must give this one `view`
+access. It shares what sessions, cards, scripts and jobs do, not messages,
+timers, collections or proposals. Scope defaults to `any` there, and `own` is
+refused.
+
+- An event of another host has `host` (its ID) and `hostName`; a local one has
+  neither. Pass `host` on to `turn_read`, `turn_mark_handled` and
+  `attention_list`, and key stored rows on host and session ID together.
+- Events wait on their host while it is disconnected and arrive afterwards, for
+  up to 7 days. Beyond that you get an `events_missed` event, with no fields and
+  without asking for it: read `attention_list {host}`, where an open finished
+  turn has its session in `subject` and a `promptId`.
+- A new subscription starts now; it does not receive earlier events.
+
 Use a trigger with `run_script` for an occasional reaction that needs no event
 data; subscribe when the script must see every event.
 
 ### Reading the turn behind an event
 
 Events carry no transcript text. Request `tandem-control.turn_read` in `tools`
-to read a turn on this host. Only scripts have this tool:
+to read a turn on this host, or on another with `host`. Only scripts have this tool:
 
 ```ts
 const { structuredContent: turn } = await tools["tandem-control"].turn_read({
@@ -192,6 +207,9 @@ const { structuredContent: mark } = await tools["tandem-control"].turn_mark_hand
 of a turn in another session. `mark` is `{handled, why}`. `handled` is false,
 with no error, when there is nothing to mark: the user read the turn or undid an
 earlier mark, or a newer turn replaced it. A paddler's sessions have the tool too.
+
+For a turn on another host add `host`; that host must give this one `operate`
+access. `coveredBy` still means something here unless it has its own `host`.
 
 ### Calling models
 

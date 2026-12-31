@@ -70,6 +70,7 @@ import (
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/telegram"
 	"github.com/aiguy110/tandem/internal/turnread"
+	"github.com/aiguy110/tandem/internal/turntriage"
 	"github.com/aiguy110/tandem/internal/ui"
 	"github.com/aiguy110/tandem/internal/updater"
 	"github.com/aiguy110/tandem/internal/uploads"
@@ -604,6 +605,11 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			orch.ChainSession(sessionID, chain)
 		}
 	}
+	automationService.SubscriptionsChanged = func() {
+		if orch := orchRef.Load(); orch != nil {
+			orch.SubscriptionsChanged()
+		}
+	}
 	automationScheduler := &automation.Scheduler{Service: automationService}
 	automationScheduler.Start(ctx)
 	var historyLifecycle *historyimport.Lifecycle
@@ -857,8 +863,17 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	go importLegacyArtifacts(ctx, db, assetStore, artifactService)
 	orchestrationChanged := make(chan struct{}, 1)
+	hosts := hostClient{messagingService}
 	orchService = orchestration.New(orchestration.Options{
-		Store: db, Sessions: agents, Paddlers: paddlerService, Notifications: notificationCenter, Token: token,
+		EventLogged: func() {
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastEventsLogged()
+			}
+		},
+		MatchHost:        hosts.MatchHost,
+		RemoteHosts:      func() []orchestration.RemoteHost { return readableHosts(federationService) },
+		ReadRemoteEvents: hosts.readEvents,
+		Store:            db, Sessions: agents, Paddlers: paddlerService, Notifications: notificationCenter, Token: token,
 		RunScript: func(runCtx context.Context, repo, script string, args, chain []string) error {
 			_, runErr := automationService.RunTriggered(runCtx, repo, script, args, chain)
 			return runErr
@@ -896,6 +911,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	attentionEventMu.Lock()
 	orchRef.Store(orchService)
+	defer followHosts(federationService, &orchRef)()
 	for _, item := range bootAttentionEvents {
 		orchService.PublishAttention(item)
 	}
@@ -1063,7 +1079,12 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			rec, err := db.Session(id)
 			return err == nil && rec != nil && rec.ClosedAt == nil
 		}})
-	attentionList := attentionFeed.ListHandler(token)
+	attentionFeed.EndedPrompt = func(sessionID string, seq int64) (string, error) {
+		return turntriage.EndedPrompt(db, sessionID, seq)
+	}
+	attentionList := attentionFeed.ListHandler(token, func(ctx context.Context, host string, q attention.ListQuery) (json.RawMessage, bool, error) {
+		return hosts.forward(ctx, host, hostReadAttention, q)
+	})
 	quotaHandler := agents.QuotaHandler(token, func(ctx context.Context, slug string) (registry.AgentQuota, error) {
 		repo, profile, err := paddlerService.QuotaLaunch(ctx, slug)
 		if err != nil {
@@ -1074,6 +1095,10 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	turnReader := turnread.Handler(token, db, func(runID string) bool {
 		_, active := automationService.ActiveRun(runID)
 		return active
+	}, func(ctx context.Context, req turnread.Request) (json.RawMessage, bool, error) {
+		host := req.Host
+		req.Host, req.RunID = "", ""
+		return hosts.forward(ctx, host, hostReadTurn, req)
 	})
 	paddlerName := func(slug string) string {
 		for _, p := range paddlerService.ListPaddlers() {
@@ -1085,7 +1110,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}
 	scriptNotifications := scriptNotificationHandler{feed: attentionFeed, db: db, token: token,
 		runName: automationService.RunName, runChain: automationService.RunChain}
-	handledTurns := turnHandler{attentionProducers: attentionSources, token: token, readSeq: agents.ReadSeq, paddlerName: paddlerName,
+	handledTurns := turnHandler{attentionProducers: attentionSources, token: token, readSeq: agents.ReadSeq, paddlerName: paddlerName, hosts: hosts,
 		caller: func(id string) (attention.HandledBy, bool) {
 			if name := automationService.RunName(id); name != "" {
 				return attention.HandledBy{Kind: "script", ID: id, Name: name}, true
@@ -1283,7 +1308,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		return updateService.HandleAction(actionCtx, id, action)
 	}
-	handler := wsserver.New(wsserver.Options{PromptRequests: db, Token: token, Registry: agents, Fallback: fallback, Browser: broker, DismissTakeover: func(sessionID, reqID string) error {
+	hostRequests := hostServer{events: orchService.ReadEvents, turns: db, cards: attentionFeed, marks: handledTurns, selfID: messagingService.SelfID}
+	handler := wsserver.New(wsserver.Options{HostRequest: hostRequests.serve, PromptRequests: db, Token: token, Registry: agents, Fallback: fallback, Browser: broker, DismissTakeover: func(sessionID, reqID string) error {
 		if agents.Get(sessionID) == nil {
 			return errors.New("no such agent")
 		}

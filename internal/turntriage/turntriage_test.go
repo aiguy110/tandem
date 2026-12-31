@@ -215,6 +215,43 @@ func TestReadTurnFindsTheFinalReplyAndItsMessage(t *testing.T) {
 	}
 }
 
+func TestEndedPromptLooksPastAnAgentStartingUp(t *testing.T) {
+	const working, idle = `{"status":"working"}`, `{"status":"idle"}`
+	prompt, reply := [2]string{"prompt_started", `{"promptId":"p"}`}, [2]string{"message_chunk", `{"text":"Done."}`}
+	status := func(payload string) [2]string { return [2]string{"status", payload} }
+	for name, tc := range map[string]struct {
+		events [][2]string
+		want   string
+	}{
+		"running agent":            {[][2]string{prompt, status(working), reply, status(idle)}, "p"},
+		"relaunched, working":      {[][2]string{prompt, status(working), status(idle), status(working), reply, status(idle)}, "p"},
+		"relaunched, idle":         {[][2]string{prompt, status(idle), status(idle), status(working), reply, status(idle)}, "p"},
+		"no prompt":                {[][2]string{status(working), reply, status(idle)}, ""},
+		"later turn of its own":    {[][2]string{prompt, status(working), reply, status(idle), status(working), reply, status(idle)}, ""},
+		"after a prompt that died": {[][2]string{prompt, status(`{"status":"error"}`), status(working), reply, status(idle)}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := store.Open(filepath.Join(t.TempDir(), "tandem.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			if err := db.UpsertSession(store.Session{ID: "one", Name: "api", Spec: json.RawMessage(`{}`), CWD: "/", Status: "idle"}); err != nil {
+				t.Fatal(err)
+			}
+			var end int64
+			for i, ev := range tc.events {
+				if end, err = db.AppendEvent("one", ev[0], ev[1], int64(i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := EndedPrompt(db, "one", end); err != nil || got != tc.want {
+				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestJudgeAsksAboutARequestOnlyWhenThereIsOne(t *testing.T) {
 	var asked struct {
 		State     map[string]string

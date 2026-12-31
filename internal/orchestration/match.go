@@ -34,6 +34,9 @@ type Match struct {
 	// Keywords is an OR of groups; a group is an AND of whole-token terms,
 	// case-insensitive.
 	Keywords [][]string `json:"keywords,omitempty"`
+	// Host names the host whose events to match, or is HostAny; "" is this
+	// host. Only script subscriptions set it (see normalizeHost).
+	Host string `json:"host,omitempty"`
 }
 
 // normalize validates m and fills its default scope for owner.

@@ -516,6 +516,26 @@ func TestMessageLevelSitsBetweenViewAndOperate(t *testing.T) {
 	}
 }
 
+// Reading what sessions did needs view access and marking turns operate, so
+// the default for a child (directory) gives neither.
+func TestFollowingSessionsNeedsAccess(t *testing.T) {
+	svc, err := New(Options{Store: openStore(t), Policy: Policy{{From: "viewer", Level: LevelView}, {From: "messenger", Level: LevelMessage}, {From: "operator", Level: LevelOperate}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		host       string
+		read, mark bool
+	}{{"child", false, false}, {"viewer", true, false}, {"messenger", true, false}, {"operator", true, true}} {
+		level := svc.policy.LevelForChild(tc.host)
+		for command, want := range map[string]bool{"read_events": tc.read, "read_turn": tc.read, "read_attention": tc.read, "mark_turn_handled": tc.mark} {
+			if err := svc.authorize(tc.host, level, json.RawMessage(`{"t":"`+command+`"}`)); (err == nil) != want {
+				t.Errorf("%s by %s (%s): %v", command, tc.host, level, err)
+			}
+		}
+	}
+}
+
 // The executing host applies its policy to the command's origin: a sibling
 // granted `message` may deliver messages and ask for links but nothing that
 // edits links or drives agents.

@@ -154,13 +154,20 @@ page gets neither.
 
 ## Other hosts
 
-A script can subscribe to events on another host and read the turns behind them, if that
-host's federation access policy allows it. It can then mark those turns handled, which
-changes the other host and so needs `operate`.
+Built: [`orchestration.md`](orchestration.md#subscribing-to-other-hosts). The overview script
+does not use it yet, so it still covers one host.
 
-Events that nothing matches are not stored today, so a dropped connection would lose them.
-Each host keeps a short log of events, and a subscriber resumes from the last one it handled.
-If it was away longer than the log covers, it is told so and can list the open cards instead.
+A script can subscribe to events on another host and read the turns and open cards behind
+them, if that host's [federation access policy](federation.md#controlling-hosts-above-and-beside-you) gives this one
+`view`. Marking those turns handled changes the other host, so it needs `operate`. Agent
+invites grant neither.
+
+Each host keeps a short log of events, and a subscribed host continues from the last one it
+took. If it was away longer than the log covers, the script is told so and can list the open
+cards instead.
+
+The Handled list on the turn's host names the host the mark came from. What covers the turn
+may be a dashboard on either host, or a session on any host the marking one can read.
 
 ## The overview
 

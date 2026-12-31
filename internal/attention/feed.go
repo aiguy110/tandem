@@ -40,6 +40,9 @@ type feedChange struct {
 type Feed struct {
 	db    *store.Store
 	event func(Item)
+	// EndedPrompt returns the prompt whose turn ended at an event, or "". Set
+	// it before serving Summaries.
+	EndedPrompt func(sessionID string, seq int64) (string, error)
 
 	// Hold mu across each write so other writers and readers only see changes
 	// in commit order. Delivery is queued in that same order, but unlocked.

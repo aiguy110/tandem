@@ -824,6 +824,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{"ALTER TABLE paddler_proposals ADD COLUMN basePaddlerMd TEXT", "paddler_proposals.basePaddlerMd"},
 		{orchestrationInboxSchema, "orchestration inbox tables"},
 		{orchestrationSchema, "orchestration trigger, timer and intent tables"},
+		{eventLogSchema, "event log and remote event cursor tables"},
 		{collectionsSchema, "paddler collection documents table"},
 		{quickSendSchema, "quick-send target preferences table"},
 		{"ALTER TABLE orchestration_triggers ADD COLUMN declared INTEGER NOT NULL DEFAULT 0", "orchestration_triggers.declared"},

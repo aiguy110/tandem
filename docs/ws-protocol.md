@@ -624,9 +624,10 @@ keeps an open item's card out of the rail: until that time, or while the item is
 negative. A judged `turn_complete` item carries `details.triage {bin, score, folded?,
 needsUser?, corrected?}` ([turn triage](turn-triage.md)). One that a script or paddler marked
 handled carries `details.handled {by {kind, id, name}, reason, at, coveredBy? {dashboard} |
-{sessionId, promptId}, undoneAt?}`, where `coveredBy` also has a `name` and its IDs belong to
-the item's host. Without `undoneAt`, its card belongs in the Handled list and does not count
-([handled turn-ends](session-overview.md#handled-turn-ends)).
+{sessionId, promptId}, undoneAt?}`, where `coveredBy` also has a `name`. `by` and `coveredBy`
+belong to the item's host unless they carry a `host`, the node ID of another one. Without
+`undoneAt`, its card belongs in the Handled list and does not count ([handled
+turn-ends](session-overview.md#handled-turn-ends)).
 
 While `details.coveredByRequest` is set on a `turn_complete` item, do not show or count its
 card: the open `request_attention` item it names already tells the user about that turn. A
@@ -1062,6 +1063,25 @@ Started = { sessionId; name; kind; at; closed? }
 messaging endpoint and `session` the session behind it. For orchestration, `threadId` and
 `messageId` are the inbox thread and event. A subagent has no `origin`: its summary's
 `parentId` names its parent.
+
+### Requests between daemons
+
+Daemons use these over federation to [follow each other's
+sessions](orchestration.md#subscribing-to-other-hosts). Browsers don't.
+
+```ts
+| { t: 'read_events';       request: { after?: { log, seq }; kinds?: string[] } } // view
+| { t: 'read_turn';         request: { sessionId; promptId; toolChars? } }        // view
+| { t: 'read_attention';    request: { state?; since?; blocking? } }              // view
+| { t: 'mark_turn_handled'; request: { sessionId; promptId; reason; by; coveredBy? } } // operate
+
+{ t: 'host_result'; result }   // the reply to each; a refusal is an `error`
+{ t: 'events_logged' }         // to other daemons only: there is more for read_events
+```
+
+`read_events` replies `{events, next, more?, missed?}` with up to 100 events. Without `after`
+it returns only `next`, the end of the log. `missed` means the log no longer reaches back to
+`after`. A mark is recorded as made by the host the command came from, whatever `by` says.
 
 ### Agent messaging
 

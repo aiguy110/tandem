@@ -257,7 +257,7 @@ func TestHandlerServesOnlyRunningScripts(t *testing.T) {
 	f := newFixture(t)
 	f.add("prompt_started", `{"promptId":"p"}`)
 	f.add("user_message", `{"text":"go"}`)
-	h := Handler("tok", f.db, func(run string) bool { return run == "run-1" })
+	h := Handler("tok", f.db, func(run string) bool { return run == "run-1" }, nil)
 	for _, c := range []struct {
 		token, method, body string
 		status              int

@@ -374,6 +374,9 @@ func (s *Service) createIntent(req toolRequest, owner string) (any, error) {
 	if len(req.Match) == 0 || json.Unmarshal(req.Match, &match) != nil {
 		return nil, errors.New("match must be an object {kind, fields?, scope?, keywords?}")
 	}
+	if match.Host != "" {
+		return nil, errLocalMatch
+	}
 	match, err := match.normalize(owner)
 	if err != nil {
 		return nil, err

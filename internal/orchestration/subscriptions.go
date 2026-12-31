@@ -17,11 +17,15 @@ const maxSubscriptions = 10
 
 // ScriptEvent is a bus event as a subscribed script receives it.
 type ScriptEvent struct {
-	Kind   string            `json:"kind"`
-	ID     string            `json:"id"`
-	At     time.Time         `json:"at"`
-	Fields map[string]string `json:"fields"`
-	Scope  Scope             `json:"scope"`
+	Kind string    `json:"kind"`
+	ID   string    `json:"id"`
+	At   time.Time `json:"at"`
+	// Host is the node ID of the other host the event is from, and HostName
+	// its name; both are empty for this host's events.
+	Host     string            `json:"host,omitempty"`
+	HostName string            `json:"hostName,omitempty"`
+	Fields   map[string]string `json:"fields"`
+	Scope    Scope             `json:"scope"`
 	// Text is the event's keyword text, "" for a message body the script's
 	// owner may not read.
 	Text string `json:"text"`
@@ -46,7 +50,11 @@ func NormalizeSubscription(matches []Match, wakeProfile string) ([]Match, error)
 	}
 	out := make([]Match, len(matches))
 	for i, m := range matches {
-		m, err := m.normalize(SubscriptionOwner(wakeProfile))
+		owner := SubscriptionOwner(wakeProfile)
+		m, err := m.normalizeHost(owner)
+		if err == nil {
+			m, err = m.normalize(owner)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("entry %d: %w", i+1, err)
 		}
@@ -66,6 +74,13 @@ func (m Match) Describe(owner string) string {
 		out += ", about any session"
 	default:
 		out += ", about " + m.Scope
+	}
+	switch m.Host {
+	case "":
+	case HostAny:
+		out += ", on this host and every host that lets it view them"
+	default:
+		out += ", on host " + quote(m.Host)
 	}
 	for _, name := range slices.Sorted(maps.Keys(m.Fields)) {
 		out += ", " + name + " = " + quote(m.Fields[name])
@@ -97,11 +112,10 @@ func (s *Service) subscribers(log *slog.Logger, subj *subject, chainJSON string)
 			continue
 		}
 		owner := SubscriptionOwner(job.DefaultAgentProfile)
-		if !slices.ContainsFunc(matches, func(m Match) bool { return m.matches(subj, owner) }) {
+		if !slices.ContainsFunc(matches, func(m Match) bool { return m.matches(subj, owner) && s.onThisHost(m) }) {
 			continue
 		}
-		ev := subj.ev
-		payload, err := json.Marshal(ScriptEvent{Kind: ev.Kind, ID: ev.ID, At: ev.At, Fields: ev.Fields, Scope: ev.Scope, Text: ev.keywordText(owner)})
+		payload, err := json.Marshal(scriptEvent(subj.ev, owner, RemoteHost{}))
 		if err != nil {
 			return nil, err
 		}

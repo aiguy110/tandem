@@ -122,26 +122,44 @@ func ReadTurn(events EventSource, sessionID string, seq int64) (Turn, error) {
 // EndedPrompt returns the ID of the prompt whose turn ended at seq, silent or
 // not, or "" when no prompt started it.
 func EndedPrompt(events EventSource, sessionID string, seq int64) (string, error) {
-	var promptID string
-	var decodeErr error
-	err := events.EventsBefore(sessionID, seq, []string{"prompt_started", "status"}, func(ev store.StoredEvent) bool {
-		var p struct {
-			PromptID string
-			Status   session.Status
+	for {
+		var promptID string
+		var status session.Status
+		var decodeErr error
+		err := events.EventsBefore(sessionID, seq, []string{"prompt_started", "status"}, func(ev store.StoredEvent) bool {
+			var p struct {
+				PromptID string
+				Status   session.Status
+			}
+			if decodeErr = json.Unmarshal([]byte(ev.Payload), &p); decodeErr != nil {
+				return false
+			}
+			promptID, status, seq = p.PromptID, p.Status, ev.Seq
+			return ev.Kind == "status" && status != session.Idle && status != session.Error
+		})
+		if err == nil {
+			err = decodeErr
 		}
-		if decodeErr = json.Unmarshal([]byte(ev.Payload), &p); decodeErr != nil {
+		if err != nil {
+			return "", fmt.Errorf("read turn start: %w", err)
+		}
+		if status != session.Idle {
+			return promptID, nil
+		}
+		// An idle status ended an earlier turn, unless the agent had done
+		// nothing for the prompt yet: then it was only starting up for it.
+		starting := false
+		err = events.EventsBefore(sessionID, seq, []string{"prompt_started", "thought_chunk", "message_chunk", "tool_call"}, func(ev store.StoredEvent) bool {
+			starting = ev.Kind == "prompt_started"
 			return false
+		})
+		if err != nil {
+			return "", fmt.Errorf("read turn start: %w", err)
 		}
-		promptID = p.PromptID
-		return ev.Kind == "status" && p.Status != session.Idle && p.Status != session.Error
-	})
-	if err == nil {
-		err = decodeErr
+		if !starting {
+			return "", nil
+		}
 	}
-	if err != nil {
-		return "", fmt.Errorf("read turn start: %w", err)
-	}
-	return promptID, nil
 }
 
 // messageText returns a message's text, and false for one the agent sent.

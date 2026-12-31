@@ -18,7 +18,7 @@ export function railId(hostId: string, sessionId: string): string {
 /** The route ID of the host a source is on, undefined for a host not known
  * here. A source names no host when it is on the one that recorded it. */
 export function sourceHost(hosts: FederationHost[], source: LineageSource, recordedOn: string): string | undefined {
-  return source.host ? addressHost(hosts, { host: source.host, agent: '' })?.id : recordedOn;
+  return source.host ? addressHost(hosts, { host: source.host })?.id : recordedOn;
 }
 
 const WITHOUT_ASKER: Record<string, string> = {

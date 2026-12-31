@@ -183,6 +183,7 @@ func (s *Service) SetAutomationJobEnabled(id string, enabled bool) error {
 		return err
 	}
 	slog.Info("automation job enabled changed", "job_id", id, "enabled", enabled, "by", PausedByUser)
+	s.subscriptionsChanged()
 	if enabled {
 		s.clearAlerts(id, JobAlertBroken)
 	}
@@ -203,6 +204,7 @@ func (s *Service) UnregisterJob(id string) error {
 		return err
 	}
 	slog.Info("automation job unregistered", "job_id", id, "script", job.ScriptPath, "repository", job.RepositoryID)
+	s.subscriptionsChanged()
 	s.clearAlerts(id, JobAlertBroken, JobAlertDrifted, JobAlertSuppressed, JobAlertWakeFailed, JobAlertEventsFailed)
 	return nil
 }
@@ -250,6 +252,12 @@ func (s *Service) SyncJob(id string) (storepkg.AutomationJob, error) {
 	}
 	slog.Info("automation job synced from script", "job_id", id, "script", job.ScriptPath, "repository", job.RepositoryID, "enabled", synced.Enabled)
 	return synced, nil
+}
+
+func (s *Service) subscriptionsChanged() {
+	if s.SubscriptionsChanged != nil {
+		s.SubscriptionsChanged()
+	}
 }
 
 func (s *Service) alert(a JobAlert) {

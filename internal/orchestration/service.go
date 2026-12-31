@@ -63,6 +63,14 @@ type Options struct {
 	// ScriptEventsQueued is called after events are queued for subscribed
 	// script jobs.
 	ScriptEventsQueued func()
+	// EventLogged is called after an event is logged for other hosts.
+	EventLogged func()
+	// MatchHost resolves a host's name or ID to its node ID.
+	MatchHost func(selector string) (nodeID string, local bool, err error)
+	// RemoteHosts lists the connected hosts whose events this one may read,
+	// and ReadRemoteEvents reads a host's event log. nil disables both.
+	RemoteHosts      func() []RemoteHost
+	ReadRemoteEvents func(ctx context.Context, hostID string, after *store.EventCursor, kinds []string) (EventPage, error)
 	// InboxWake is called after paddler inbox items are admitted.
 	InboxWake func()
 	// OnChange is called after triggers, timers or intents change.
@@ -104,7 +112,9 @@ type Service struct {
 	queue   []publication
 	started bool
 	done    chan struct{}
-	ctx     context.Context
+	// remoteDone is closed when the reading of other hosts' events stopped.
+	remoteDone chan struct{}
+	ctx        context.Context
 
 	// Serialize visibility changes against reads of another paddler's data.
 	collectionVisibility sync.RWMutex
@@ -118,6 +128,10 @@ type Service struct {
 	// endedTurns holds each session's latest turn_ended events, oldest first,
 	// for verdicts still to come. Only the service goroutine uses it.
 	endedTurns map[string][]Event
+	// logged counts the events logged since the start. Only the service
+	// goroutine uses it.
+	logged int
+	remote *remoteReader
 }
 
 type sessionChain struct {
@@ -140,7 +154,7 @@ func New(opts Options) *Service {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &Service{opts: opts, kick: make(chan struct{}, 1), done: make(chan struct{}), chains: map[string][]string{}, sessionChains: map[string]sessionChain{}, messageChains: map[string][]string{}, endedTurns: map[string][]Event{}}
+	return &Service{opts: opts, kick: make(chan struct{}, 1), done: make(chan struct{}), remoteDone: make(chan struct{}), chains: map[string][]string{}, sessionChains: map[string]sessionChain{}, messageChains: map[string][]string{}, endedTurns: map[string][]Event{}, remote: newRemoteReader()}
 }
 
 // Start re-raises escalation cards and starts the service goroutine, which
@@ -163,7 +177,16 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	s.sweepQuickSendStaging()
 	slog.Info("orchestration started", "escalated_triggers", len(escalated))
+	s.pruneEventLog()
 	go s.run(ctx)
+	if s.opts.RemoteHosts != nil {
+		go func() {
+			defer close(s.remoteDone)
+			s.runRemote(ctx)
+		}()
+	} else {
+		close(s.remoteDone)
+	}
 	return nil
 }
 
@@ -175,6 +198,7 @@ func (s *Service) Wait() {
 	s.mu.Unlock()
 	if started {
 		<-s.done
+		<-s.remoteDone
 	}
 }
 
@@ -334,6 +358,7 @@ func (s *Service) publish(ev Event, direct []string, fireTimer, thread string) (
 	if ev.At.IsZero() {
 		ev.At = s.now()
 	}
+	s.logEvent(ev)
 	triggers, err := s.opts.Store.OrchestrationTriggers(TriggerActive)
 	if err != nil {
 		log.Error("orchestration trigger load failed", "error", err)

@@ -363,9 +363,9 @@ unresolved after that also stays in a collection. Cards survive a daemon
 restart. Title at most 80 characters, message at most 200.
 
 **Direction.** The notifications rail is the live attention view; the
-briefing adds context and ranks what matters. `attention_list` is local to
-the current daemon, even if the parent rail shows live cards from other
-hosts. Don't treat a local briefing as a federated inventory.
+briefing adds context and ranks what matters. `attention_list` covers the
+current daemon, even if the parent rail shows live cards from other hosts.
+Ask for each other `host` by name, and say which hosts the briefing covers.
 
 ---
 
@@ -603,7 +603,8 @@ per session: turn reference, session label, finish time, short status, detail,
 and whether the user needs to act. No prompts, tool outputs, or raw replies.
 Keep it private and off the dashboard's shared-viewer collection allowlist.
 
-**Charter.** Preview on one host first. Put **Needs you** above recent updates
+**Charter.** Preview on one host first; `host: any` in the match adds others
+([automation](automation.md)). Put **Needs you** above recent updates
 and link both to the original sessions. Keep the existing dashboard and every
 turn-end card until the user has reviewed the layout and real examples.
 

@@ -32,14 +32,18 @@ func (h *TurnHandled) Active() bool { return h != nil && h.UndoneAt == 0 }
 
 // HandledBy is who marked a turn.
 type HandledBy struct {
-	Kind string `json:"kind"` // "script" or "paddler"
-	ID   string `json:"id"`   // the script's run or the paddler's slug
+	Host string `json:"host,omitempty"` // its host's node ID, unless this one
+	Kind string `json:"kind"`           // "script" or "paddler"
+	ID   string `json:"id"`             // the script's run or the paddler's slug
 	Name string `json:"name"`
 }
 
 // CoveredBy is where the user finds what a handled turn said: a paddler's
 // dashboard, or a turn in another session. The daemon fills in Name.
 type CoveredBy struct {
+	// Host is where that is. In a request it is any name of the host and
+	// defaults to the caller's; in a mark, a node ID unless it is this host.
+	Host      string `json:"host,omitempty"`
 	Dashboard string `json:"dashboard,omitempty"` // the paddler's slug
 	SessionID string `json:"sessionId,omitempty"`
 	PromptID  string `json:"promptId,omitempty"`
@@ -48,11 +52,19 @@ type CoveredBy struct {
 
 // HandleRequest marks one turn, named as events do.
 type HandleRequest struct {
-	CallerID  string     `json:"callerId"` // a script run or a session
+	CallerID  string     `json:"callerId,omitempty"` // a script run or a session
+	Host      string     `json:"host,omitempty"`     // the turn's host; "" is this one
 	SessionID string     `json:"sessionId"`
 	PromptID  string     `json:"promptId"`
 	Reason    string     `json:"reason"`
 	CoveredBy *CoveredBy `json:"coveredBy,omitempty"`
+}
+
+// RemoteHandleRequest is a HandleRequest by a script or paddler on another
+// host, which has checked and named it. Hosts in it are node IDs.
+type RemoteHandleRequest struct {
+	HandleRequest
+	By HandledBy `json:"by"`
 }
 
 // HandleResult says whether the card was marked and, if not, why.
@@ -61,7 +73,8 @@ type HandleResult struct {
 	Why     string `json:"why,omitempty"`
 }
 
-// Validate checks what needs no lookup, and puts the reason on one line.
+// Validate checks what needs no lookup, and puts the reason on one line. Each
+// host must be written the same way wherever it is named.
 func (r *HandleRequest) Validate() error {
 	r.Reason = strings.Join(strings.Fields(r.Reason), " ")
 	switch c := r.CoveredBy; {
@@ -74,7 +87,7 @@ func (r *HandleRequest) Validate() error {
 	case c == nil:
 	case (c.Dashboard != "") == (c.SessionID != "") || (c.SessionID != "") != (c.PromptID != ""):
 		return fmt.Errorf("coveredBy needs either dashboard, or sessionId and promptId")
-	case c.SessionID == r.SessionID:
+	case c.SessionID == r.SessionID && c.Host == r.Host:
 		return fmt.Errorf("a turn cannot be covered by its own session")
 	}
 	return nil

@@ -5,6 +5,7 @@ import { attentionSeverity, DEFAULT_BROWSER_ID, FOCUS_SESSION_PREFIX, isLocalHos
 import type { BrowserInstanceRequest, NotifSeverity, SecretRequest, Takeover } from '../store';
 import type { Approval, AttentionItem, BrowserSnapshot, SystemNotification, TurnHandled } from '../wire';
 import { openDashboard } from '../artifacts';
+import { addressHost, addressHostLabel } from '../messaging';
 import { ElicitationCard } from './ElicitationCard';
 import { PermissionRequestDetails } from './PermissionRequest';
 import { SecretInput } from './SecretInput';
@@ -327,7 +328,7 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
         <div className="what">{SEVERITY_LABEL[item.severity]}</div>
         {handled && (
           <div className="handled-note" onClick={(event) => event.stopPropagation()}>
-            <div><b>{handled.by.name}</b>: {handled.reason}</div>
+            <div><b>{handled.by.name}</b>{handled.by.host && <HostName id={handled.by.host} />}: {handled.reason}</div>
             <div className="acts">
               <button className="btn-focus" disabled={pendingAction === 'unhandle'} title="Put this card back in the notifications"
                 onClick={() => runAction('unhandle', async () => {
@@ -446,9 +447,17 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
   );
 }
 
-// Opens what covers a handled turn, on the host whose card this is.
-function CoverButton({ cover, hostId, onError }: { cover: NonNullable<TurnHandled['coveredBy']>; hostId?: string; onError: (error: string) => void }) {
-  const { dashboard, sessionId, name } = cover;
+function HostName({ id }: { id: string }) {
+  return <> on {useStore((s) => addressHostLabel(s.hosts, { host: id }))}</>;
+}
+
+// Opens what covers a handled turn: on the host whose card this is, unless
+// the mark names another one. A host unknown here can only be named.
+function CoverButton({ cover, hostId: cardHostId, onError }: { cover: NonNullable<TurnHandled['coveredBy']>; hostId?: string; onError: (error: string) => void }) {
+  const { dashboard, sessionId, name, host } = cover;
+  const coverHostId = useStore((s) => host && addressHost(s.hosts, { host })?.id);
+  if (host && !coverHostId) return <span>{name ?? dashboard ?? sessionId}<HostName id={host} /></span>;
+  const hostId = coverHostId || cardHostId;
   if (dashboard) {
     return <button className="btn-focus" onClick={() => openDashboard(dashboard, hostId)}>{name ?? dashboard} dashboard</button>;
   }

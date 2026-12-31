@@ -458,12 +458,11 @@ modes. The first recipes:
 attention cards, permissions, browser takeover, secret requests, and proposals. The
 notifications rail is the live view and still routes each action to its source.
 `attention_list` on `tandem-control` reads summaries of open items or resolved history
-on the current daemon; it cannot act on them. Permission and secret requests have
-generic titles and no messages in the list, as do private messages to the user.
-Source payloads are never returned, except the [verdict](turn-triage.md) on a finished
-turn.
-In the first federated version, history and listing remain host-local, while the
-parent-connected rail retains its live view of readable remote attention.
+on the current daemon, or on another host that gives this one `view`; it cannot act on
+them. Permission and secret requests have generic titles and no messages in the list, as do
+private messages to the user. Source payloads are never returned, except the
+[verdict](turn-triage.md) on a finished turn. Each host keeps its own history, and one listing covers one host. The parent-connected rail
+shows readable remote attention live.
 
 **Dashboards.** Each local paddler can pin one [artifact](artifacts.md#dashboards).
 The **Dashboard** action opens its latest revision without needing a running
@@ -580,7 +579,7 @@ into the parent's local history.
 
 An event is journaled in `orchestration_events` only when some trigger, intent or script
 subscription matches it, and its deliveries are written in the same transaction. An event
-nothing matches is not stored.
+nothing matches is kept only in the log [other hosts read](#subscribing-to-other-hosts).
 
 ### Matching
 
@@ -664,6 +663,34 @@ receives the events themselves. How to write one:
   twice: after a failed run, or one cut off by a restart.
 - **Pausing** a job drops its waiting events, and events published while it is paused do
   not reach it.
+
+### Subscribing to other hosts
+
+A script's match can name a `host`: another host's name or node ID, or `any` for this host
+and every other one it can read. Without it, a match covers this host only. Triggers and
+intents can't name a host.
+
+- **Permission.** The other host decides: its [access policy](federation.md#controlling-hosts-above-and-beside-you)
+  must give this host `view`. An agent invite never does.
+- **Kinds.** Only what sessions, cards, scripts and jobs do: `session_idle`,
+  `session_requires_action`, `turn_ended`, `rate_limited`, `attention_*`, `script_reported`,
+  `automation_job_*` and `source_update_diverged`. A paddler's messages, timers, collections
+  and proposals stay on their host.
+- **Matching** happens on the subscribing host. `scope` defaults to `any`, and `own` is
+  refused, because it means this host's paddler. `session:`, `paddler:` and `repo:` scopes
+  refer to the other host.
+- **Log.** Every host writes these events to `event_log`, matched or not, and keeps them for 7
+  days, at most 10,000.
+- **Delivery.** The other host only signals that its log has grown, and the subscribing one
+  then reads from where it stopped. It also reads on connecting and every 5 minutes, in case
+  a signal was lost. Its position is stored with the events it queued, so a dropped
+  connection or a restart on either side loses nothing the log still has. From there the
+  queue, retries and causation guard are the same as for local events.
+- **Start.** The first subscription to a host starts at the end of its log. The position is
+  shared by all scripts and dropped when none wants that host any more.
+- **Gaps.** If the log no longer reaches back to that position, or the other host has a new
+  database, each script subscribed to the host gets one `events_missed` event and reading
+  goes on with what is left.
 
 ### Notification cards
 

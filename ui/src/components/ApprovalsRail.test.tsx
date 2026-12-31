@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { __testApplyServerMsg, useStore } from '../store';
+import { __testApplyServerMsg, LOCAL_HOST_ID, useStore } from '../store';
 import { WsClient } from '../ws/client';
 import { ApprovalsRail } from './ApprovalsRail';
 
@@ -242,6 +242,32 @@ it('keeps handled turns in their own list, with who, why, what covers them and a
   fireEvent.click(screen.getByRole('button', { name: 'Ops dashboard' }));
   expect(decodeURIComponent(location.hash)).toContain('remote-1/ops');
   location.hash = '';
+});
+
+it('names the other host a turn was marked from, and opens what covers it there', () => {
+  const open = vi.fn(() => ({}));
+  useStore.setState({ approvalsRailCollapsed: false, runNotificationUiAction: open, hosts: [
+    { id: LOCAL_HOST_ID, name: 'Laptop', local: true, status: 'connected', nodeId: 'node-a' },
+    { id: 'route-b', name: 'Builder', status: 'connected', nodeId: 'node-b' },
+  ] });
+  const show = (coveredBy: object) => __testApplyServerMsg({ t: 'attention_feed', items: [
+    { ...judged('a', 'blocked', 1), hostId: 'route-c', details: { seq: 1, handled: { by: { kind: 'script', id: 'r', name: 'digest', host: 'node-b' }, reason: 'Summarized', at: 5, coveredBy } } },
+  ] as never });
+  show({ sessionId: 's2', name: 'Lead', host: 'node-b' });
+  render(<ApprovalsRail />);
+  fireEvent.click(screen.getByRole('button', { name: 'Handled (1)' }));
+  expect(screen.getByText('digest').parentElement?.textContent).toBe('digest on Builder: Summarized');
+  fireEvent.click(screen.getByRole('button', { name: 'Lead' }));
+  expect(open).toHaveBeenLastCalledWith('ui:focus-session:s2', 'route-b');
+
+  act(() => show({ dashboard: 'ops', name: 'Ops', host: 'node-a' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Ops dashboard' }));
+  expect(location.hash).toBe('#/dashboard/ops');
+  location.hash = '';
+
+  act(() => show({ sessionId: 's2', name: 'Lead', host: 'node-x' }));
+  expect(screen.queryByRole('button', { name: 'Lead' })).toBeNull();
+  expect(screen.getByText('Lead on node-x')).toBeTruthy();
 });
 
 it('sends reminders and corrections from the right-click menu', async () => {

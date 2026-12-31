@@ -60,8 +60,9 @@ write the returned marker with `secret_file_write`.
 
 ## Reading the attention feed
 
-`attention_list {state?, since?, blocking?}` (server `tandem-control`) returns
-`{items: [...]}` for the current daemon. Omit all arguments for open items,
+`attention_list {host?, state?, since?, blocking?}` (server `tandem-control`)
+returns `{items: [...]}` for the current daemon, or for another `host` that gives
+this one `view` access. Omit all arguments for open items here,
 set `state: "resolved"` for history, or use `state: "all"` for both.
 `since` is an inclusive Unix timestamp in milliseconds: it filters by
 when an open item was raised or a resolved item was resolved. Set `blocking`
@@ -71,8 +72,8 @@ Use the list for briefings and follow-ups, not to poll a card after raising
 it. It does not dismiss, resolve, or approve items. It returns summaries,
 not source payloads. Permission requests, secret requests, and private
 messages to the user show only generic titles, not their original title
-or message. History and listing are host-local even when the parent rail
-shows live attention from federated hosts.
+or message. One call covers one host, even when the parent rail shows live
+attention from several.
 
 If the host has turn triage on, a finished turn (`kind: "turn_complete"`) carries
 `triage {bin, score, needsUser}`: a decision model's verdict on the agent's final
