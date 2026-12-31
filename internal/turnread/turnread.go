@@ -76,8 +76,8 @@ type Turn struct {
 	// Triage is the decision model's verdict, with the user's correction. It is
 	// nil until the turn is judged, a moment after it ends, if it ever is.
 	Triage *attention.TurnTriage `json:"triage,omitempty"`
-	// CardOpen reports whether the session has an open turn-end card: the user
-	// has not read, answered or dismissed this turn or a later one.
+	// CardOpen reports whether this turn or a later one has an open turn-end
+	// card: the user has not done what clears it, by default reading it.
 	CardOpen bool `json:"cardOpen"`
 }
 
@@ -145,6 +145,11 @@ func Read(db Store, sessionID, promptID string, toolChars int) (Turn, error) {
 	}
 	if r.turn.CardOpen, err = db.AttentionItemOpen(attention.TurnKind + ":" + sessionID); err != nil {
 		return Turn{}, fmt.Errorf("read turn card: %w", err)
+	}
+	if !r.turn.CardOpen && r.endSeq != 0 { // its card may have been kept past newer turns
+		if r.turn.CardOpen, err = db.AttentionItemOpen(fmt.Sprintf("%s:%s:%d", attention.TurnKind, sessionID, r.endSeq)); err != nil {
+			return Turn{}, fmt.Errorf("read turn card: %w", err)
+		}
 	}
 	r.finish(toolChars)
 	return r.turn, nil

@@ -96,7 +96,9 @@ settings:
 4. The verdict is stored in `turn_verdicts` and put on the card as `details.triage`.
 
 A turn that said nothing, such as a paddler's memory flush, replaces the card of the turn
-before it. In that case the last unread reply is judged instead.
+before it. In that case the last unread reply is judged instead. A script can
+[keep a card](notification-policy.md#clearing-rules) until the user replies or dismisses it;
+then newer turns get cards of their own, and a turn that said nothing gets none.
 
 The card stays as raised if there is no unread reply to judge or the turn failed. A verdict is
 dropped if its card has been read, dismissed or replaced. Permissions and other cards never go
@@ -140,6 +142,9 @@ letting it outrank something they must act on.
   sort among the bins, and come first at the same score.
 - **Folding:** cards scoring below 0.2 start folded behind "N more" and do not count in the
   badge.
+- **Scripts:** a script can set a card's bin, score and folding
+  ([`turn_card_set`](scripting-framework.md#setting-a-turns-card)). That outranks the verdict,
+  but not the user's own correction. The verdict still decides on pushes and events.
 - **Holding still:** while the pointer moves, the user scrolls, or a menu is open, nothing in
   the rail moves. New cards wait in a *New* group at the bottom. The rail catches up when
   the mouse leaves it, or after 5 seconds without movement.

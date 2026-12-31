@@ -16,6 +16,9 @@ type TurnDetails struct {
 	// CoveredByRequest is the open request_attention item that already tells
 	// the user about this turn. While it is set, clients hide the turn's card.
 	CoveredByRequest string `json:"coveredByRequest,omitempty"`
+	// Policy is what a script set on the card. A bin, score or folding the user
+	// corrected outranks it.
+	Policy *TurnPolicy `json:"policy,omitempty"`
 }
 
 // TurnTriage is a decision model's verdict on the turn, with any correction
@@ -36,6 +39,15 @@ func turnCoveredBy(item Item) string {
 		return ""
 	}
 	return details.CoveredByRequest
+}
+
+// turnPolicy returns what a script set on a finished turn's card, or nil.
+func turnPolicy(item Item) *TurnPolicy {
+	var details TurnDetails
+	if item.Kind != TurnKind || len(item.Details) == 0 || json.Unmarshal(item.Details, &details) != nil {
+		return nil
+	}
+	return details.Policy
 }
 
 // turnTriage returns the verdict on a finished turn's card, or nil.

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { TURN_BINS, turnTriage } from '../attentionLayout';
+import { TURN_BINS, turnPlacement, turnTriage } from '../attentionLayout';
 import { useStore } from '../store';
 import type { AttentionItem, AttentionUpdate } from '../wire';
 
@@ -82,7 +82,6 @@ export function AttentionMenu({ target, onClose, onMoved }: { target: MenuTarget
   const [position, setPosition] = useState({ left: target.x, top: target.y });
   const menu = useRef<HTMLDivElement>(null);
   const { item } = target;
-  const triage = turnTriage(item);
 
   // Stay at the pointer, moved only as far as the window's edge requires.
   useLayoutEffect(() => {
@@ -139,12 +138,12 @@ export function AttentionMenu({ target, onClose, onMoved }: { target: MenuTarget
                   onClick={() => void send({ action: 'remind', until: until() })}>{label}</button>
               ))}
             </div>
-            {triage && <button type="button" role="menuitem" onClick={() => setView('wrong')}>Wrong call…</button>}
+            {turnTriage(item) && <button type="button" role="menuitem" onClick={() => setView('wrong')}>Wrong call…</button>}
           </>
         ) : (
           <>
             <div className="attention-menu-label">Move to</div>
-            {TURN_BINS.filter((bin) => bin.id !== triage?.bin).map((bin) => (
+            {TURN_BINS.filter((bin) => bin.id !== turnPlacement(item).bin).map((bin) => (
               <button key={bin.id} type="button" role="menuitem" onClick={() => void send({ action: 'correct', bin: bin.id })}>{bin.label}</button>
             ))}
             <div className="attention-menu-label">Rank</div>

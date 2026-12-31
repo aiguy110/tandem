@@ -371,6 +371,15 @@ export interface TurnCardTriage {
   corrected?: boolean;
 }
 
+// What a script set on a turn_complete card, in its details.policy.
+export interface TurnCardPolicy {
+  bin?: TurnBin;
+  score?: number;
+  folded?: boolean;
+  summary?: string;
+  clearOn?: 'read' | 'reply' | 'dismiss';
+}
+
 // A script's or paddler's mark on a turn_complete card, in its details.handled.
 // It names sessions and paddlers of the card's own host unless `host` holds
 // the node ID of another one.

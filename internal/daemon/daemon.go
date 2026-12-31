@@ -1151,7 +1151,12 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slug, ok := paddlerService.PaddlerOfSession(id)
 			return attention.HandledBy{Kind: "paddler", ID: slug, Name: paddlerName(slug)}, ok
 		}}
+	turnCards := turnCardHandler{attentionProducers: attentionSources, token: token, readSeq: agents.ReadSeq, runName: automationService.RunName}
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == attention.TurnCardPath {
+			turnCards.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == attention.ListPath {
 			attentionList.ServeHTTP(w, r)
 			return

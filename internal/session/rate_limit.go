@@ -313,7 +313,13 @@ func (s *Session) fireRateLimit(id string) {
 	if state.QueuedMessage != "" {
 		prompt += "\n\nUser's queued message for this resumed turn:\n" + state.QueuedMessage
 	}
-	_, err = s.EnqueuePrompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: prompt}})
+	blocks := []agentadapter.PromptBlock{{Type: "text", Text: prompt}}
+	// Without a message of theirs, this turn is not one the user started.
+	automatic := state.QueuedMessage == ""
+	_, err = s.EnqueuePromptWithEvent(context.Background(), blocks, func(string) eventlog.Event {
+		payload, _ := json.Marshal(map[string]any{"kind": "user_message", "text": prompt, "blocks": blocks, "automatic": automatic})
+		return eventlog.Event{Kind: "user_message", Payload: payload}
+	})
 	if err != nil {
 		state.State = "failed"
 		state.Error = err.Error()

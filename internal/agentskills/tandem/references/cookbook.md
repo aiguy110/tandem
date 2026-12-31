@@ -636,9 +636,11 @@ turn-end card until the user has reviewed the layout and real examples.
    forms open Tandem's own dialog there, and other cards link to their session.
 5. Only after approval, if the overview is to replace cards, write the
    summary first, post or replace the dashboard notification second, and
-   mark only exact event turns still in the saved overview. Give the
+   mark only exact event turns still in the saved overview. Leave turns
+   sorted as `blocked` or `needs_decision` in the notifications with
+   `turn_card_set` and `clearOn: "reply"` instead. Give the
    notification `score: 1` while a row waits on the user. Ask for approval
-   of `notification_post` and `turn_mark_handled` before activating this path.
+   of these tools before activating this path.
    If the post fails, leave the original cards visible; on redelivery, reuse
    saved summaries. Manual sample runs should never mark turns handled.
 

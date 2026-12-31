@@ -1,7 +1,8 @@
 # Notification policy scripts
 
-**Status: agreed 2026-12-31, not started.** Order and progress:
-[`roadmap.md` § 7](roadmap.md#7-notification-policy-scripts).
+**Status: agreed 2026-12-31, in progress.** Built: the call that sets a turn's card,
+[`turn_card_set`](scripting-framework.md#setting-a-turns-card), and the clearing rules below.
+Order and progress: [`roadmap.md` § 7](roadmap.md#7-notification-policy-scripts).
 
 The [session overview](session-overview.md) copies what the notifications rail already has:
 triage bins, folding, open requests and card state. Keeping the copy in step has caused stale
@@ -34,26 +35,32 @@ dashboard. An expanded, full-page view may come later.
 
 | Rule | The card clears when the user |
 |---|---|
-| `read` (today's behavior) | reads the turn, replies or dismisses the card |
+| `read` (the default) | reads the turn, replies or dismisses the card |
 | `reply` | replies to the session or dismisses the card |
 | `dismiss` | dismisses the card |
 
 Closing the session clears its cards under every rule.
 
-**Newer turns.** Today a session's newer turn replaces its card. A card with the `reply` or
-`dismiss` rule instead survives a newer turn that the user's own prompt didn't start, such as
-one from a timer or another agent. Otherwise a decision still waiting on the user would drop
-out of the rail. Such a card can go stale; that is accepted until it proves a problem in
-practice.
+**Newer turns.** By default a session's newer turn replaces its card. A card with the `reply`
+or `dismiss` rule instead survives a newer turn that the user's own message didn't start, such
+as one from a timer or another agent. Otherwise a decision still waiting on the user would drop
+out of the rail. A message they typed in the session or sent through a channel such as Telegram
+counts as their own, also when it joined a turn already running. That turn's end replaces all
+the session's cards.
+
+A session can therefore have several cards. One reply clears all those with the `reply` rule.
+A card can go stale; that is accepted until it proves a problem in practice.
 
 In the default policy, Blocked and Needs decision use `reply` and start open. The other bins
 use `read` and start folded.
 
 ## API
 
-- **Set a card's presentation and rule.** One call on `tandem-control`, naming the turn by
-  `sessionId` and `promptId` like `turn_mark_handled`. Fields left out keep their value. It
-  needs the user's approval, like the other card tools.
+- **Set a card's presentation and rule** (built):
+  [`turn_card_set`](scripting-framework.md#setting-a-turns-card) on `tandem-control`, naming
+  the turn by `sessionId` and `promptId` like `turn_mark_handled`. Fields left out keep their
+  value. It needs the user's approval, like the other card tools. The longer detail and nesting
+  under a covering card come with the rail changes that show them.
 - **Card events:** a card was read, replied to, dismissed or replaced. They follow the rules
   of [script subscriptions](orchestration.md#script-subscriptions) and carry no transcript
   text.

@@ -165,6 +165,26 @@ func (f *Feed) hideLocked(item Item, until int64) (deliver bool, err error) {
 	return f.queueLocked(Item{}), nil
 }
 
+// Rename gives an open item a new ID and changes nothing else about it, so that
+// another lifetime can be raised under the old one.
+func (f *Feed) Rename(id, newID string) error {
+	f.mu.Lock()
+	deliver := false
+	defer f.unlockAndDeliver(&deliver)
+	item, exists := f.open[id]
+	if !exists {
+		return errors.New("attention item is not open")
+	}
+	if err := f.db.RenameAttentionItem(id, newID); err != nil {
+		return fmt.Errorf("rename attention item: %w", err)
+	}
+	delete(f.open, id)
+	item.ID = newID
+	f.open[newID] = item
+	deliver = f.queueLocked(Item{})
+	return nil
+}
+
 // Resolve closes an open lifetime. A missing or already-resolved ID is a no-op.
 func (f *Feed) Resolve(id, resolution string) error {
 	f.mu.Lock()
@@ -207,6 +227,21 @@ func (f *Feed) Get(id string) (Item, bool) {
 	item.Chain = nil
 	item.Details = bytes.Clone(item.Details)
 	return item, ok
+}
+
+// Open returns the open items of one kind and subject, in no particular order.
+func (f *Feed) Open(kind, subject string) []Item {
+	var items []Item
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	for _, item := range f.open {
+		if item.Kind == kind && item.Subject == subject {
+			item.Chain = nil
+			item.Details = bytes.Clone(item.Details)
+			items = append(items, item)
+		}
+	}
+	return items
 }
 
 // List returns matching lifetimes newest first. Empty state defaults to open.
