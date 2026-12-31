@@ -48,7 +48,7 @@ func TestBuildMCPServersUsesConfiguredNodeAndPerAgentBrokerURL(t *testing.T) {
 	if got[2].Name != "tandem-scripts" || !reflect.DeepEqual(got[2].Args, []string{"mcp-scripts"}) || !reflect.DeepEqual(got[2].Env, wantScriptEnv) {
 		t.Fatalf("scripts declaration = %#v", got[2])
 	}
-	if got[3].Name != "tandem-messages" || !reflect.DeepEqual(got[3].Args, []string{"mcp-messages"}) || !reflect.DeepEqual(got[3].Env, wantEnv[:3]) {
+	if got[3].Name != "tandem-messages" || !reflect.DeepEqual(got[3].Args, []string{"mcp-messages"}) || !reflect.DeepEqual(got[3].Env, wantScriptEnv) {
 		t.Fatalf("messages declaration = %#v", got[3])
 	}
 	if got[4].Name != ArtifactsMCPName || !reflect.DeepEqual(got[4].Args, []string{"mcp-artifacts"}) || !reflect.DeepEqual(got[4].Env, wantScriptEnv) {

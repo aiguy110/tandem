@@ -183,6 +183,8 @@ type Envelope struct {
 	// message within the fleet. The receiving host sets it from the
 	// connection, never from the message.
 	Grant string `json:"grant,omitempty"`
+	// file is the file SendFile attached. It never leaves this process.
+	file *File
 }
 
 // RequestRef is a request_attention card as the user saw it when replying.

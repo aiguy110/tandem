@@ -47,7 +47,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	// mcp-messages is the internal stdio MCP subprocess behind agent messaging.
 	if len(args) == 1 && args[0] == "mcp-messages" {
 		err := messagesmcp.Run(context.Background(), os.Stdin, stdout, messagesmcp.Config{
-			ControlURL: os.Getenv("TANDEM_CONTROL_URL"), Token: os.Getenv("TANDEM_TOKEN"), SessionID: os.Getenv("TANDEM_AGENT_ID"),
+			ControlURL: os.Getenv("TANDEM_CONTROL_URL"), Token: os.Getenv("TANDEM_TOKEN"), SessionID: os.Getenv("TANDEM_AGENT_ID"), WorkspaceCWD: os.Getenv("TANDEM_WORKSPACE_CWD"),
 		})
 		if err != nil {
 			fmt.Fprintf(stderr, "run mcp-messages: %v\n", err)

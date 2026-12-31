@@ -240,7 +240,13 @@ opening Tandem takes its token. A message a script sent has no session to open.
   lists, tables, code and links. HTML is shown as written, images become links, and links
   Telegram can't open (such as file paths) are shown as text. A message without Markdown is
   sent as plain text, and so is one Telegram refuses to format.
-- Paddlers can't send files to Telegram yet.
+- **Files paddlers send.** `messages_send` with `file` sends one file of up to 20 MB from a
+  paddler to a person linked to its bot. JPEG, PNG and WebP images up to 10 MB arrive as
+  photos, anything else as a document. The message's text is the caption: plain text, at most
+  1024 characters. The file goes to that person's private chat, in the thread's topic, and
+  never to a group: a thread that lives in a group is refused. If the person can't be
+  reached (not linked, access revoked, bot blocked) or Telegram refuses the file, the paddler
+  gets an error. Paddlers need no approval for each file.
 
 ### Threads are topics
 

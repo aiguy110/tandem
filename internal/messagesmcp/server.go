@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -40,7 +42,9 @@ type Config struct {
 	ControlURL string
 	Token      string
 	SessionID  string
-	HTTPClient *http.Client
+	// WorkspaceCWD is what a relative file path is relative to.
+	WorkspaceCWD string
+	HTTPClient   *http.Client
 }
 
 type server struct {
@@ -142,6 +146,20 @@ func (s *server) call(ctx context.Context, tool string, args map[string]any) (an
 		body[k] = v
 	}
 	body["sessionId"] = s.cfg.SessionID
+	if tool == ToolSend {
+		switch file := args["file"].(type) {
+		case nil:
+			delete(body, "file")
+		case string:
+			data, name, err := s.readFile(file)
+			if err != nil {
+				return nil, err
+			}
+			body["file"] = map[string]any{"name": name, "data": data}
+		default:
+			return nil, errors.New("file must be a path to one file")
+		}
+	}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -185,6 +203,37 @@ func (s *server) call(ctx context.Context, tool string, args map[string]any) (an
 	return value, nil
 }
 
+// maxFileBytes mirrors the daemon's limit, so an oversized file fails before
+// it is read.
+const maxFileBytes = 20 << 20
+
+// readFile reads the file an agent attaches.
+func (s *server) readFile(path string) (data []byte, name string, err error) {
+	if path == "" {
+		return nil, "", errors.New("file is empty; pass a path, or omit it")
+	}
+	if !filepath.IsAbs(path) {
+		if s.cfg.WorkspaceCWD == "" {
+			return nil, "", errors.New("relative file path given but the workspace directory is unknown; pass an absolute path")
+		}
+		path = filepath.Join(s.cfg.WorkspaceCWD, path)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("read attached file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "", fmt.Errorf("%s is not a regular file", path)
+	}
+	if info.Size() > maxFileBytes {
+		return nil, "", fmt.Errorf("%s is %d bytes; at most %d can be sent", path, info.Size(), maxFileBytes)
+	}
+	if data, err = os.ReadFile(path); err != nil {
+		return nil, "", fmt.Errorf("read attached file: %w", err)
+	}
+	return data, filepath.Base(path), nil
+}
+
 func toolResult(value any) map[string]any {
 	data, _ := json.Marshal(value)
 	return map[string]any{"content": []any{map[string]string{"type": "text", "text": string(data)}}, "structuredContent": value}
@@ -212,6 +261,7 @@ func toolDeclarations() []any {
 			map[string]any{"query": str("Case-insensitive text matched against name, purpose, repo, path and host.")}),
 		tool(ToolSend, "Send a message over a human-granted link. An @paddler: reference queues the message for the paddler's primary session, starting one if needed. Paused paddlers keep messages queued until resumed. Pass the threadId when replying or following up. Replies arrive later as messages in your conversation, so end your turn normally instead of waiting. Fails with no_link if you have no link; use messages_request_link.",
 			map[string]any{"to": str(toAddr), "body": str("Message text."), "threadId": str("Continue an existing thread (optional)."),
+				"file":           str("Path of one file to attach, such as a PDF or an image, absolute or relative to your workspace (optional; at most 20 MB). Only from a paddler to a person linked to its Telegram bot (`to` is @user:<host>/<handle>). `body` becomes the caption, at most 1024 characters of plain text. The file goes to that person's private chat only. The call returns status \"delivered\", or an error if they did not get it."),
 				"expectsReply":   map[string]any{"type": "boolean", "description": "You are waiting on an answer: it is tracked and you are told if none arrives in time (optional)."},
 				"timeoutMinutes": map[string]any{"type": "integer", "description": "With expectsReply: stop waiting after this many minutes (default 30, max 1440)."},
 				"progress":       map[string]any{"type": "boolean", "description": "An interim status update on a request `to` is waiting on you for: it keeps that request open. Without it, any message to that agent answers and closes the request (optional; not with expectsReply)."}}, "to", "body"),

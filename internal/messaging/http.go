@@ -41,8 +41,17 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		RequestID      string `json:"requestId"`
 		Reason         string `json:"reason"`
 		Card           string `json:"card"`
+		// File is a file to send along; Data is base64 in the request.
+		File *struct {
+			Name string `json:"name"`
+			Data []byte `json:"data"`
+		} `json:"file"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	limit := int64(1 << 20)
+	if tool == "send" {
+		limit = MaxSendBytes
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": ErrInvalid + ": invalid request body"})
 		return
 	}
@@ -57,6 +66,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		entries, err = s.Directory(r.Context(), req.SessionID, req.Query)
 		value = map[string]any{"agents": nonNil(entries)}
 	case "send":
+		if req.File != nil {
+			if req.ExpectsReply || req.Progress {
+				err = &Rejection{Code: ErrInvalid, Message: "a message with a file cannot use expectsReply or progress"}
+			} else {
+				value, err = s.SendFile(r.Context(), req.SessionID, req.To, req.Body, req.ThreadID, File{Name: req.File.Name, Data: req.File.Data})
+			}
+			break
+		}
 		value, err = s.SendMessage(r.Context(), req.SessionID, req.To, req.Body, req.ThreadID, req.ExpectsReply, req.Progress, req.TimeoutMinutes)
 	// ask, reply and decline are no longer offered to agents; they remain for
 	// agents whose tool list predates that.

@@ -436,7 +436,7 @@ Declared for every ACP agent (`tandem mcp-messages`), bridging to
 | Tool | Arguments | Result |
 |---|---|---|
 | `messages_directory` | `query?` | `{agents: entries}`; each has `ref`, pass it as `to` |
-| `messages_send` | `to`, `body`, `threadId?`, `expectsReply?`, `timeoutMinutes?`, `progress?` | `{ref, id, threadId, requestId?, status}` |
+| `messages_send` | `to`, `body`, `threadId?`, `expectsReply?`, `timeoutMinutes?`, `progress?`, `file?` | `{ref, id, threadId, requestId?, status}` |
 | `messages_request_link` | `to`, `reason` | `{status: "approved"\|"denied"\|"pending", ref, note?}` (blocks, see below) |
 | `messages_set_card` | `card` | `{}` |
 
@@ -486,6 +486,11 @@ The user can send and receive messages like an agent, from outside a session. A 
   agent, and agent to user), so the agent can answer with
   `messages_send(to="@user:<host>/owner", ...)`. Existing or paused links are left as they
   are. Without a link, an agent cannot message the user.
+- **Files.** A paddler's session can attach one file with `file` (a path, at most 20 MB) to
+  a message to a person of its own host. It is sent to the person's private Telegram chat
+  while the tool call waits, and returns `status: "delivered"`. Any failure is an error to the
+  agent; nothing is queued or retried. See
+  [files in Telegram](channels.md#files-and-formatting).
 - **Prompt.** The agent sees the owner's message as a message from its user, sent from
   outside the session. A message from another person is marked as coming from someone the
   user gave access to, whom the agent helps as it would its user, within its normal

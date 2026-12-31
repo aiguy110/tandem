@@ -113,6 +113,7 @@ func BuildMCPServers(w MCPWiring, sessionID, workspaceCWD string) []MCPServer {
 				{Name: "TANDEM_CONTROL_URL", Value: w.ControlURL},
 				{Name: "TANDEM_TOKEN", Value: w.Token},
 				{Name: "TANDEM_AGENT_ID", Value: sessionID},
+				{Name: "TANDEM_WORKSPACE_CWD", Value: workspaceCWD},
 			},
 		})
 		servers = append(servers, MCPServer{

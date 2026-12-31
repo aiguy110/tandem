@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -94,6 +97,51 @@ func TestToolCallPostsToDaemonWithSessionAndToken(t *testing.T) {
 	}
 	if byID[3]["error"] == nil {
 		t.Fatalf("unknown tool = %+v", byID[3])
+	}
+}
+
+func TestSendReadsTheAttachedFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.pdf"), []byte("%PDF-1.7"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	big, err := os.Create(filepath.Join(dir, "big.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(big.Truncate(maxFileBytes+1), big.Close()); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			File struct {
+				Name string
+				Data []byte
+			}
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got <- body.File.Name + "=" + string(body.File.Data)
+		_, _ = io.WriteString(w, `{"status":"delivered"}`)
+	}))
+	defer srv.Close()
+	call := func(file string) map[string]any {
+		t.Helper()
+		args, _ := json.Marshal(map[string]any{"to": "@user:h/o", "body": "hi", "file": file})
+		return runMCP(t, Config{ControlURL: srv.URL, WorkspaceCWD: dir}, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"messages_send","arguments":`+string(args)+`}}`)[0]["result"].(map[string]any)
+	}
+	for _, path := range []string{"a.pdf", filepath.Join(dir, "a.pdf")} {
+		if res := call(path); res["isError"] != nil {
+			t.Fatalf("%s: %+v", path, res)
+		}
+		if sent := <-got; sent != "a.pdf=%PDF-1.7" {
+			t.Fatalf("sent %q", sent)
+		}
+	}
+	for _, path := range []string{"missing.pdf", ".", "", "big.pdf"} {
+		if res := call(path); res["isError"] != true || len(got) != 0 {
+			t.Errorf("%q: %+v, %d sent; want an error and nothing sent", path, res, len(got))
+		}
 	}
 }
 
