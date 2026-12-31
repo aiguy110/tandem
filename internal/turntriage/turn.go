@@ -162,6 +162,44 @@ func EndedPrompt(events EventSource, sessionID string, seq int64) (string, error
 	}
 }
 
+// UserStarted reports whether the user's own message, typed in the session or
+// sent through a channel, was part of the turn that ended at seq.
+func UserStarted(events EventSource, sessionID string, seq int64) (bool, error) {
+	promptID, err := EndedPrompt(events, sessionID, seq)
+	if err != nil || promptID == "" {
+		return false, err
+	}
+	started := false
+	var decodeErr error
+	err = events.EventsBefore(sessionID, seq, []string{"prompt_started", "user_message", "agent_message"}, func(ev store.StoredEvent) bool {
+		if ev.Kind == "prompt_started" {
+			return false
+		}
+		var p struct {
+			Orchestration json.RawMessage
+			Automatic     bool
+			Direction     string
+			Envelope      struct{ From struct{ Agent string } }
+		}
+		if decodeErr = json.Unmarshal([]byte(ev.Payload), &p); decodeErr != nil {
+			return false
+		}
+		if ev.Kind == "user_message" {
+			started = len(p.Orchestration) == 0 && !p.Automatic
+		} else {
+			started = p.Direction == "in" && p.Envelope.From.Agent == messaging.UserEndpointID(messaging.OwnerHandle)
+		}
+		return !started
+	})
+	if err == nil {
+		err = decodeErr
+	}
+	if err != nil {
+		return false, fmt.Errorf("read who started the turn: %w", err)
+	}
+	return started, nil
+}
+
 // messageText returns a message's text, and false for one the agent sent.
 func messageText(ev store.StoredEvent) (string, bool) {
 	if ev.Kind == "agent_message" {

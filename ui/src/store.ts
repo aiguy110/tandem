@@ -121,7 +121,7 @@ HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview,
   ElicitationContent,
 } from './wire';
 import { MAX_CLIENT_MESSAGE_BYTES } from './wire';
-import { isHidden, turnTriage, type NotificationsOrder } from './attentionLayout';
+import { isHidden, turnPlacement, type NotificationsOrder } from './attentionLayout';
 
 // The focus/bandwidth rules: browser frames stream only for the focused Browser
 // pane, and raw PTY / worktree-shell scrollback streams only for the focused
@@ -4130,7 +4130,7 @@ export function allApprovals(st: StoreState): { sessionId: string; approval: App
 
 // A judged turn that needs the user stands out like any other request.
 export function attentionSeverity(item: AttentionItem, order: NotificationsOrder): NotifSeverity {
-  const bin = order === 'need' ? turnTriage(item)?.bin : undefined;
+  const bin = order === 'need' ? turnPlacement(item).bin : undefined;
   return bin === 'blocked' || bin === 'needs_decision' ? 'attention' : item.severity;
 }
 
@@ -4140,7 +4140,7 @@ export function notificationsSummary(st: Pick<StoreState, 'attentionItems'>, ord
   let severity: NotifSeverity | null = null;
   let total = 0;
   for (const item of st.attentionItems) {
-    if (isHidden(item) || (order === 'need' && turnTriage(item)?.folded)) continue;
+    if (isHidden(item) || (order === 'need' && turnPlacement(item).folded)) continue;
     total++;
     const own = attentionSeverity(item, order);
     if (severity === null || SEVERITY_RANK[own] > SEVERITY_RANK[severity]) severity = own;

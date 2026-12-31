@@ -184,6 +184,7 @@ func TestReadIncludesTheVerdict(t *testing.T) {
 func TestReadTellsWhetherTheTurnCardIsOpen(t *testing.T) {
 	f := newFixture(t)
 	f.add("prompt_started", `{"promptId":"p"}`)
+	f.add("user_message", `{"text":"do it"}`)
 	f.add("status", `{"status":"idle"}`)
 	check := func(want bool) {
 		t.Helper()
@@ -196,7 +197,12 @@ func TestReadTellsWhetherTheTurnCardIsOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true)
-	if err := f.db.ResolveAttentionItem("turn_complete:one", 1, "answered"); err != nil {
+	// A card kept past a newer turn has the end of its own turn in its ID.
+	if err := f.db.RenameAttentionItem("turn_complete:one", "turn_complete:one:3"); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := f.db.ResolveAttentionItem("turn_complete:one:3", 1, "answered"); err != nil {
 		t.Fatal(err)
 	}
 	check(false)

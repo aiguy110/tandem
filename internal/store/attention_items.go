@@ -76,6 +76,24 @@ func (s *Store) ResolveAttentionItem(id string, resolvedAt int64, resolution str
 	return err
 }
 
+// RenameAttentionItem gives the open lifetime a new ID. The Telegram messages
+// that show it follow, so replies to them still answer it.
+func (s *Store) RenameAttentionItem(id, newID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE telegram_cards SET cardId = ? WHERE cardId = ? AND closed = 0
+AND raisedAt = (SELECT raisedAt FROM attention_items WHERE id = ? AND resolvedAt = 0)`, newID, id, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE attention_items SET id = ? WHERE id = ? AND resolvedAt = 0`, newID, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // AttentionItemOpen reports whether the item id has an open lifetime.
 func (s *Store) AttentionItemOpen(id string) (open bool, err error) {
 	err = s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM attention_items WHERE id = ? AND resolvedAt = 0)`, id).Scan(&open)

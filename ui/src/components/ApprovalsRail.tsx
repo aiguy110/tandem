@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { canSortByNeed, handledItems, holdLayout, layoutAttention, turnHandled, type AttentionSection, type NotificationsOrder } from '../attentionLayout';
+import { canSortByNeed, handledItems, holdLayout, layoutAttention, turnHandled, turnPolicy, type AttentionSection, type NotificationsOrder } from '../attentionLayout';
 import { AttentionMenu, AttentionMenuTrigger, type MenuTarget } from './AttentionMenu';
 import { attentionSeverity, DEFAULT_BROWSER_ID, FOCUS_SESSION_PREFIX, isLocalHost, LOCAL_HOST_ID, notificationsSummary, NOTIFICATION_UI_PREFIX, useStore } from '../store';
 import type { BrowserInstanceRequest, NotifSeverity, SecretRequest, Takeover } from '../store';
@@ -322,10 +322,12 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
   if (kind === 'turn_complete') {
     const seq = (details as { seq: number } | undefined)?.seq;
     const handled = turnHandled(item);
+    const summary = turnPolicy(item)?.summary;
     return (
       <div className={`appr notification ${SEVERITY_CLASS[severity]}`} onClick={() => openSession(sessionId, seq)}>
         <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {agentName}{hostBadge}</div>
         <div className="what">{SEVERITY_LABEL[item.severity]}</div>
+        {summary && <div className="notification-message" title={summary}>{summary}</div>}
         {handled && (
           <div className="handled-note" onClick={(event) => event.stopPropagation()}>
             <div><b>{handled.by.name}</b>{handled.by.host && <HostName id={handled.by.host} />}: {handled.reason}</div>
