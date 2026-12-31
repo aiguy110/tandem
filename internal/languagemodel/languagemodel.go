@@ -5,7 +5,6 @@ package languagemodel
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/modelcall"
 )
 
 const maxResponseBytes = 2 << 20
@@ -29,8 +29,8 @@ type Completer interface {
 }
 
 type Client struct {
-	// OnAnswer, when set, is told which model answered each completion.
-	OnAnswer func(model string)
+	// Calls, when set, records each completion.
+	Calls *modelcall.Recorder
 
 	config config.LanguageModelConfig
 	client *http.Client
@@ -49,7 +49,7 @@ func New(cfg config.LanguageModelConfig) (*Client, error) {
 	return &Client{config: cfg, client: &http.Client{Timeout: RequestTimeout}}, nil
 }
 
-func (c *Client) Complete(ctx context.Context, instructions, input string) (string, error) {
+func (c *Client) Complete(ctx context.Context, instructions, input string) (text string, err error) {
 	body := map[string]any{
 		"model": c.config.Model,
 		"messages": []map[string]string{
@@ -69,11 +69,22 @@ func (c *Client) Complete(ctx context.Context, instructions, input string) (stri
 	if c.config.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
 	}
+	call := c.Calls.Begin(ctx, modelcall.Endpoint("chat", c.config.Model, c.config.Endpoint, c.config.Billing))
+	var response struct {
+		modelcall.Reply
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	defer func() { call.Done(response.Reply, err) }()
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("request language model: %w", err)
 	}
 	defer resp.Body.Close()
+	call.Response(resp)
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return "", fmt.Errorf("read language model response: %w", err)
@@ -84,22 +95,11 @@ func (c *Client) Complete(ctx context.Context, instructions, input string) (stri
 	if len(data) > maxResponseBytes {
 		return "", errors.New("language model response is too large")
 	}
-	var response struct {
-		Model   string `json:"model"`
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
 	if err := json.Unmarshal(data, &response); err != nil {
 		return "", fmt.Errorf("decode language model response: %w", err)
 	}
 	if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
 		return "", errors.New("language model returned no text")
-	}
-	if c.OnAnswer != nil {
-		c.OnAnswer(cmp.Or(response.Model, c.config.Model))
 	}
 	return strings.TrimSpace(response.Choices[0].Message.Content), nil
 }

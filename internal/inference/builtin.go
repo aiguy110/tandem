@@ -72,7 +72,7 @@ func NewBuiltinCPU(cfg config.Config, log io.Writer) *Builtin {
 		Log:         log,
 	})
 	return &Builtin{
-		e:     &upstream{model: BuiltinModel, tag: "cpu", endpoint: "http://embedder/v1/embeddings", do: proc.Do},
+		e:     &upstream{model: BuiltinModel, tag: "cpu", builtin: true, endpoint: "http://embedder/v1/embeddings", do: proc.Do},
 		close: proc.Close,
 	}
 }

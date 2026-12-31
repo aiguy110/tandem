@@ -1,11 +1,11 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -14,19 +14,11 @@ import (
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/inference"
 	"github.com/aiguy110/tandem/internal/languagemodel"
+	"github.com/aiguy110/tandem/internal/modelcall"
 	"github.com/aiguy110/tandem/internal/semantic"
+	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/turntriage"
 	"github.com/aiguy110/tandem/internal/voice"
-)
-
-// The features that use models, as the Inference page names them.
-const (
-	featureSearch           = "search"
-	featureTitles           = "titles"
-	featureVoicePreparation = "voicePreparation"
-	featureSpeech           = "speech"
-	featureTurnTriage       = "turnTriage"
-	featureAPI              = "api"
 )
 
 // modelAnswer is the provider and model that answered a feature's request.
@@ -65,38 +57,9 @@ func (l *answerLog) get(feature string) *modelAnswer {
 	return nil
 }
 
-type recordingEmbedder struct {
-	semantic.Embedder
-	answers *answerLog
-}
-
-func (e recordingEmbedder) Embed(ctx context.Context, model string, texts []string) ([][]float32, string, error) {
-	vectors, provider, err := e.Embedder.Embed(ctx, model, texts)
-	if err == nil {
-		e.answers.record(featureSearch, provider, model)
-	}
-	return vectors, provider, err
-}
-
-type recordingJudge struct {
-	turnJudge
-	answers *answerLog
-}
-
-func (j recordingJudge) Judge(ctx context.Context, turn turntriage.Turn) (turntriage.Verdict, error) {
-	v, err := j.turnJudge.Judge(ctx, turn)
-	if err == nil {
-		j.answers.record(featureTurnTriage, v.Backend, v.Model)
-	}
-	return v, err
-}
-
-// endpointHost names an endpoint the way the inference router names its own.
-func endpointHost(endpoint string) string {
-	if u, err := url.Parse(endpoint); err == nil {
-		return u.Host
-	}
-	return ""
+// called records the feature an answered model call was for.
+func (l *answerLog) called(c store.InferenceCall) {
+	l.record(c.Feature, c.Provider, modelcall.AnsweredModel(c))
 }
 
 const (
@@ -143,6 +106,7 @@ type inferenceModel struct {
 	APIKeySet     bool     `json:"apiKeySet"`
 	Headers       []string `json:"headers"`
 	ShareWith     []string `json:"shareWith"`
+	Billing       string   `json:"billing,omitempty"`
 }
 
 type inferencePage struct {
@@ -190,6 +154,10 @@ func (b pageBuilder) apiKey(name, key string) inferenceSetting {
 	return b.setting(name, "API key", map[bool]string{true: "set", false: "not set"}[key != ""])
 }
 
+func (b pageBuilder) billing(name, billing string) inferenceSetting {
+	return b.setting(name, "Billing", cmp.Or(billing, "not set"))
+}
+
 func fixed(label, value string) inferenceSetting { return inferenceSetting{Label: label, Value: value} }
 
 func timeoutText(d time.Duration) string {
@@ -209,7 +177,7 @@ func direct(kind, endpoint, model string) []inferenceRoute {
 
 func (b pageBuilder) search() inferenceFeature {
 	on := b.cfg.Inference.SemanticSearch
-	f := inferenceFeature{ID: featureSearch, Name: "Search embeddings", State: featureOff, Settings: []inferenceSetting{
+	f := inferenceFeature{ID: modelcall.FeatureSearch, Name: "Search embeddings", State: featureOff, Settings: []inferenceSetting{
 		b.enabled("inference.semanticSearch", on),
 		fixed("Model", inference.BuiltinModel),
 		fixed("Timeout", timeoutText(semantic.QueryTimeout)+" for a search"),
@@ -228,13 +196,14 @@ func (b pageBuilder) languageModel() []inferenceSetting {
 		b.endpoint("languageModel.endpoint", m.Endpoint),
 		b.apiKey("languageModel.apiKey", m.APIKey),
 		b.setting("languageModel.model", "Model", m.Model),
+		b.billing("languageModel.billing", m.Billing),
 		fixed("Timeout", timeoutText(languagemodel.RequestTimeout)),
 	}
 }
 
 func (b pageBuilder) titles() inferenceFeature {
 	c := b.cfg.AutoTitle
-	f := inferenceFeature{ID: featureTitles, Name: "Session titles", State: featureOn, Settings: []inferenceSetting{
+	f := inferenceFeature{ID: modelcall.FeatureTitles, Name: "Session titles", State: featureOn, Settings: []inferenceSetting{
 		b.enabled("autoTitle.enabled", c.Enabled),
 		b.setting("autoTitle.backend", "Backend", c.Backend),
 	}}
@@ -272,7 +241,7 @@ func (b pageBuilder) voiceState() string {
 }
 
 func (b pageBuilder) voicePreparation() inferenceFeature {
-	f := inferenceFeature{ID: featureVoicePreparation, Name: "Voice preparation", State: b.voiceState(),
+	f := inferenceFeature{ID: modelcall.FeatureVoicePreparation, Name: "Voice preparation", State: b.voiceState(),
 		Settings: append([]inferenceSetting{b.enabled("voice.enabled", b.cfg.Voice.Enabled)}, b.languageModel()...)}
 	if f.State == featureOn {
 		f.Routes = direct(inference.KindChat, b.cfg.LanguageModel.Endpoint, b.cfg.LanguageModel.Model)
@@ -282,13 +251,14 @@ func (b pageBuilder) voicePreparation() inferenceFeature {
 
 func (b pageBuilder) speech() inferenceFeature {
 	c := b.cfg.Voice
-	f := inferenceFeature{ID: featureSpeech, Name: "Speech", State: b.voiceState(), Settings: []inferenceSetting{
+	f := inferenceFeature{ID: modelcall.FeatureSpeech, Name: "Speech", State: b.voiceState(), Settings: []inferenceSetting{
 		b.enabled("voice.enabled", c.Enabled),
 		b.endpoint("voice.ttsEndpoint", c.TTSEndpoint),
 		b.apiKey("voice.ttsApiKey", c.TTSAPIKey),
 		b.setting("voice.ttsModel", "Model", c.TTSModel),
 		b.setting("voice.ttsVoice", "Voice", c.TTSVoice),
 		b.setting("voice.ttsFormat", "Format", c.TTSFormat),
+		b.billing("voice.ttsBilling", c.TTSBilling),
 		fixed("Timeout", timeoutText(voice.RequestTimeout)),
 	}}
 	if f.State == featureOn {
@@ -299,13 +269,13 @@ func (b pageBuilder) speech() inferenceFeature {
 
 func (b pageBuilder) turnTriage() inferenceFeature {
 	c := b.cfg.TurnTriage
-	f := inferenceFeature{ID: featureTurnTriage, Name: "Turn triage", State: featureOff, Settings: []inferenceSetting{
+	f := inferenceFeature{ID: modelcall.FeatureTurnTriage, Name: "Turn triage", State: featureOff, Settings: []inferenceSetting{
 		b.enabled("turnTriage.enabled", c.Enabled),
 		b.setting("turnTriage.backend", "Backend", c.Backend),
 	}}
 	timeout := c.Timeout
 	if c.Backend == config.TurnTriageEndpoint {
-		f.Settings = append(f.Settings, b.endpoint("turnTriage.endpoint", c.Endpoint), b.apiKey("turnTriage.apiKey", c.APIKey))
+		f.Settings = append(f.Settings, b.endpoint("turnTriage.endpoint", c.Endpoint), b.apiKey("turnTriage.apiKey", c.APIKey), b.billing("turnTriage.billing", c.Billing))
 		if timeout == 0 {
 			timeout = turntriage.DefaultTimeout
 		}
@@ -319,7 +289,7 @@ func (b pageBuilder) turnTriage() inferenceFeature {
 		f.Routes = b.routed(inference.KindDecision, c.Model)
 		return f
 	}
-	if _, err := turntriage.New(c, nil); err != nil {
+	if _, err := turntriage.New(c, nil, nil); err != nil {
 		f.State, f.Detail = featureError, "The endpoint must be an absolute HTTP(S) URL."
 		return f
 	}
@@ -330,7 +300,7 @@ func (b pageBuilder) turnTriage() inferenceFeature {
 
 // api describes /v1, which serves every model this host can reach.
 func (b pageBuilder) api() inferenceFeature {
-	f := inferenceFeature{ID: featureAPI, Name: "/v1 API", State: featureOn, Settings: []inferenceSetting{},
+	f := inferenceFeature{ID: modelcall.FeatureAPI, Name: "/v1 API", State: featureOn, Settings: []inferenceSetting{},
 		Detail: "Serves sessions, scripts and named keys. The request names the model."}
 	seen := map[[2]string]bool{}
 	for _, m := range b.router.Models(b.ctx) {
@@ -349,7 +319,7 @@ func (b pageBuilder) models() []inferenceModel {
 		for i, p := range providers {
 			m := inferenceModel{Name: fmt.Sprintf("settings.inference.%s[%d]", list, i), Kind: kind, Model: p.Model,
 				Endpoint: inference.Origin(p.Endpoint), EndpointModel: p.EndpointModel, APIKeySet: p.APIKey != "",
-				Headers: slices.Sorted(maps.Keys(p.Headers)), ShareWith: p.ShareWith}
+				Headers: slices.Sorted(maps.Keys(p.Headers)), ShareWith: p.ShareWith, Billing: p.Billing}
 			if m.Headers == nil {
 				m.Headers = []string{}
 			}

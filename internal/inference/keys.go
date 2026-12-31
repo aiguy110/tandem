@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiguy110/tandem/internal/modelcall"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -82,7 +83,7 @@ func (k *Keys) Authenticate(credential string) (Caller, bool) {
 		if !ok || k.SessionOpen == nil || !k.SessionOpen(id) {
 			return Caller{}, false
 		}
-		return Caller{Kind: "session", ID: id}, true
+		return Caller{Kind: modelcall.CallerSession, ID: id}, true
 	case strings.HasPrefix(credential, runKeyPrefix):
 		id, ok := k.verifyScoped(runKeyPrefix, credential)
 		if !ok || k.RunActive == nil || !k.RunActive(id) {

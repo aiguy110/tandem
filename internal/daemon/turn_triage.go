@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/modelcall"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/telegram"
@@ -35,11 +36,11 @@ type turnJudge interface {
 	Judge(context.Context, turntriage.Turn) (turntriage.Verdict, error)
 }
 
-func newTurnJudge(cfg config.TurnTriageConfig, router turntriage.Router) turnJudge {
+func newTurnJudge(cfg config.TurnTriageConfig, router turntriage.Router, calls *modelcall.Recorder) turnJudge {
 	if !cfg.Enabled {
 		return nil
 	}
-	client, err := turntriage.New(cfg, router)
+	client, err := turntriage.New(cfg, router, calls)
 	if err != nil {
 		slog.Error("turn triage disabled: bad configuration", "error", err)
 		return nil
@@ -94,7 +95,7 @@ func (a *attentionProducers) triageTurn(sessionID string, seq int64, readSeq fun
 		turn.Request = request.Title + "\n\n" + cmp.Or(detail.Body, request.Message)
 	}
 	start := time.Now()
-	v, err := a.judge.Judge(context.Background(), turn)
+	v, err := a.judge.Judge(modelcall.WithCaller(context.Background(), modelcall.CallerSession, sessionID), turn)
 	if err != nil {
 		log.Warn("turn triage failed", "duration_ms", time.Since(start).Milliseconds(), "error", err)
 		return err

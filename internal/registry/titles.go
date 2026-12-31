@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/autotitle"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/modelcall"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -148,7 +149,7 @@ func (r *Registry) runTitle(s *session.Session, prompt string, refresh bool) {
 	titler := r.titles.titler
 	r.titles.mu.Unlock()
 	project := autotitle.Project(s.Spec.Workspace.Repo, r.cwd(s.ID))
-	ctx, cancel := context.WithTimeout(context.Background(), titleTimeout)
+	ctx, cancel := context.WithTimeout(modelcall.WithCaller(context.Background(), modelcall.CallerSession, s.ID), titleTimeout)
 	defer cancel()
 	started := time.Now()
 	slug, err := titler.Title(ctx, project, prompt)
@@ -277,7 +278,7 @@ func (r *Registry) GenerateName(ctx context.Context, sessionID string) (string, 
 		return "", errors.New("this session has no prompt to name it from yet")
 	}
 	project := autotitle.Project(s.Spec.Workspace.Repo, r.cwd(sessionID))
-	ctx, cancel := context.WithTimeout(ctx, titleTimeout)
+	ctx, cancel := context.WithTimeout(modelcall.WithCaller(ctx, modelcall.CallerSession, sessionID), titleTimeout)
 	defer cancel()
 	started := time.Now()
 	slog.Info("generating session name", "session_id", sessionID, "prompt_seq", promptSeq, "prompts", len(prompts))

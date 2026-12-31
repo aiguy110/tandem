@@ -308,6 +308,8 @@ type LanguageModelConfig struct {
 	Endpoint string `json:"endpoint"`
 	APIKey   string `json:"apiKey,omitempty"`
 	Model    string `json:"model"`
+	// Billing is how the endpoint charges; see ModelProvider.
+	Billing string `json:"billing,omitempty"`
 }
 
 // VoiceConfig configures the text-to-speech portion of spoken responses.
@@ -319,6 +321,7 @@ type VoiceConfig struct {
 	TTSModel     string `json:"ttsModel"`
 	TTSVoice     string `json:"ttsVoice"`
 	TTSFormat    string `json:"ttsFormat"`
+	TTSBilling   string `json:"ttsBilling,omitempty"`
 }
 
 // TurnTriageConfig is the decision model that sorts turn-end notifications
@@ -331,6 +334,7 @@ type TurnTriageConfig struct {
 	Backend  string `json:"backend"`
 	Endpoint string `json:"endpoint,omitempty"`
 	APIKey   string `json:"apiKey,omitempty"`
+	Billing  string `json:"billing,omitempty"`
 	Model    string `json:"model"`
 	// Timeout bounds one request, including any wait for a busy GPU. Zero
 	// means the endpoint backend's short default.
@@ -455,7 +459,8 @@ type InferenceSettings struct {
 // ShareWith lists the hosts (host-ID globs, "*", or "ancestors") that may use
 // it over federation; empty keeps it local. Headers are sent with every
 // request, e.g. to let a proxy use a hosted model. Several providers may
-// declare one model; they are tried in order.
+// declare one model; they are tried in order. Billing is one of the Billing
+// constants, or empty when Tandem should tell from the endpoint and its replies.
 type ModelProvider struct {
 	Model         string            `yaml:"model" json:"model"`
 	Endpoint      string            `yaml:"endpoint" json:"endpoint"`
@@ -463,6 +468,22 @@ type ModelProvider struct {
 	EndpointModel string            `yaml:"endpointModel,omitempty" json:"endpointModel,omitempty"`
 	Headers       map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
 	ShareWith     []string          `yaml:"shareWith,omitempty" json:"shareWith,omitempty"`
+	Billing       string            `yaml:"billing,omitempty" json:"billing,omitempty"`
+}
+
+// How an endpoint charges for its calls.
+const (
+	BillingLocal        = "local"        // the user's own hardware
+	BillingSubscription = "subscription" // covered by a plan
+	BillingPayPerUse    = "payPerUse"    // each call costs money
+)
+
+func validBilling(setting, billing string) error {
+	switch billing {
+	case "", BillingLocal, BillingSubscription, BillingPayPerUse:
+		return nil
+	}
+	return fmt.Errorf("settings.%s must be %s, %s or %s, got %q", setting, BillingLocal, BillingSubscription, BillingPayPerUse, billing)
 }
 
 // InferenceConfig is the resolved inference block.
@@ -514,6 +535,9 @@ func resolveModelProviders(field string, in []ModelProvider) ([]ModelProvider, e
 			if !validHeaderName(name) || strings.ContainsAny(value, "\r\n\x00") {
 				return nil, fmt.Errorf("settings.inference.%s[%d]: invalid header %q", field, i, name)
 			}
+		}
+		if err := validBilling(fmt.Sprintf("inference.%s[%d].billing", field, i), p.Billing); err != nil {
+			return nil, err
 		}
 		for _, pattern := range p.ShareWith {
 			if pattern == "ancestors" || pattern == "*" {
@@ -576,6 +600,7 @@ type LanguageModelSettings struct {
 	Endpoint string `yaml:"endpoint,omitempty"`
 	APIKey   string `yaml:"apiKey,omitempty"`
 	Model    string `yaml:"model,omitempty"`
+	Billing  string `yaml:"billing,omitempty"`
 }
 
 type AutoTitleSettings struct {
@@ -591,6 +616,7 @@ type TurnTriageSettings struct {
 	Backend  string `yaml:"backend,omitempty"`
 	Endpoint string `yaml:"endpoint,omitempty"`
 	APIKey   string `yaml:"apiKey,omitempty"`
+	Billing  string `yaml:"billing,omitempty"`
 	Model    string `yaml:"model,omitempty"`
 	// Timeout is a Go duration such as "3m".
 	Timeout string `yaml:"timeout,omitempty"`
@@ -604,6 +630,7 @@ type VoiceSettings struct {
 	TTSModel     string `yaml:"ttsModel,omitempty"`
 	TTSVoice     string `yaml:"ttsVoice,omitempty"`
 	TTSFormat    string `yaml:"ttsFormat,omitempty"`
+	TTSBilling   string `yaml:"ttsBilling,omitempty"`
 
 	// Deprecated voice-scoped Chat Completions settings. Load these so the
 	// initial voice release remains compatible; tandem setup migrates them to
@@ -1010,6 +1037,12 @@ func LoadWithOptions(o Options) (Config, error) {
 		return Config{}, err
 	}
 
+	for setting, billing := range map[string]string{"languageModel.billing": languageModel.Billing, "turnTriage.billing": turnTriage.Billing, "voice.ttsBilling": settings.Voice.TTSBilling} {
+		if err := validBilling(setting, billing); err != nil {
+			return Config{}, err
+		}
+	}
+
 	acpAgents := make(map[string]Launch)
 	resume := make(map[string]ResumeLaunch)
 	for id, agent := range cat.agents {
@@ -1060,6 +1093,7 @@ func resolveLanguageModel(env map[string]string, s LanguageModelSettings, legacy
 		Endpoint: pick("endpoint", "TANDEM_LANGUAGE_MODEL_ENDPOINT", "TANDEM_VOICE_CLEANUP_ENDPOINT", s.Endpoint, "cleanupEndpoint", legacy.LegacyCleanupEndpoint),
 		APIKey:   pick("apiKey", "TANDEM_LANGUAGE_MODEL_API_KEY", "TANDEM_VOICE_CLEANUP_API_KEY", s.APIKey, "cleanupApiKey", legacy.LegacyCleanupAPIKey),
 		Model:    pick("model", "TANDEM_LANGUAGE_MODEL_MODEL", "TANDEM_VOICE_CLEANUP_MODEL", s.Model, "cleanupModel", legacy.LegacyCleanupModel),
+		Billing:  sources.first("languageModel.billing", candidate{configSource("languageModel.billing"), s.Billing}),
 	}
 }
 
@@ -1067,7 +1101,8 @@ func resolveLanguageModel(env map[string]string, s LanguageModelSettings, legacy
 // Without a key of its own it uses the language model's, but only for the same
 // host.
 func resolveTurnTriage(s TurnTriageSettings, shared LanguageModelConfig, sources Sources) (TurnTriageConfig, error) {
-	out := TurnTriageConfig{Enabled: s.Enabled, Backend: strings.TrimSpace(s.Backend), Endpoint: s.Endpoint, APIKey: s.APIKey, Model: strings.TrimSpace(s.Model)}
+	out := TurnTriageConfig{Enabled: s.Enabled, Backend: strings.TrimSpace(s.Backend), Endpoint: s.Endpoint, APIKey: s.APIKey, Model: strings.TrimSpace(s.Model),
+		Billing: sources.first("turnTriage.billing", candidate{configSource("turnTriage.billing"), s.Billing})}
 	sources.set("turnTriage.enabled", s.Enabled)
 	sources.set("turnTriage.backend", out.Backend != "")
 	sources.set("turnTriage.endpoint", out.Endpoint != "")
@@ -1086,8 +1121,8 @@ func resolveTurnTriage(s TurnTriageSettings, shared LanguageModelConfig, sources
 		out.Backend = TurnTriageEndpoint
 	case TurnTriageEndpoint:
 	case TurnTriageInference:
-		if out.Endpoint != "" || out.APIKey != "" {
-			return TurnTriageConfig{}, errors.New("settings.turnTriage: endpoint and apiKey belong in settings.inference.decisions when backend is inference")
+		if out.Endpoint != "" || out.APIKey != "" || out.Billing != "" {
+			return TurnTriageConfig{}, errors.New("settings.turnTriage: endpoint, apiKey and billing belong in settings.inference.decisions when backend is inference")
 		}
 		if out.Model == "" {
 			return TurnTriageConfig{}, errors.New("settings.turnTriage.model is required when backend is inference")
@@ -1144,6 +1179,7 @@ func resolveVoice(env map[string]string, s VoiceSettings, sources Sources) Voice
 		TTSModel:     pick("ttsModel", "TANDEM_VOICE_TTS_MODEL", s.TTSModel, ""),
 		TTSVoice:     pick("ttsVoice", "TANDEM_VOICE_TTS_VOICE", s.TTSVoice, "alloy"),
 		TTSFormat:    pick("ttsFormat", "TANDEM_VOICE_TTS_FORMAT", s.TTSFormat, "mp3"),
+		TTSBilling:   sources.first("voice.ttsBilling", candidate{configSource("voice.ttsBilling"), s.TTSBilling}),
 	}
 }
 

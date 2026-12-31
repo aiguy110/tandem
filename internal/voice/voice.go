@@ -15,9 +15,11 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/languagemodel"
+	"github.com/aiguy110/tandem/internal/modelcall"
 )
 
 const (
@@ -42,8 +44,8 @@ type Renderer interface {
 const RequestTimeout = 2 * time.Minute
 
 type Service struct {
-	// OnSpoken, when set, is called after a message was rendered as speech.
-	OnSpoken func()
+	// Calls, when set, records each speech request.
+	Calls *modelcall.Recorder
 
 	config    config.VoiceConfig
 	completer languagemodel.Completer
@@ -82,7 +84,7 @@ func (s *Service) Render(ctx context.Context, source string) (Audio, error) {
 		return Audio{}, errors.New("message has no text to render")
 	}
 	instructions := speechPreparationInstructions(s.config.Instructions)
-	spoken, err := s.completer.Complete(ctx, instructions, source)
+	spoken, err := s.completer.Complete(modelcall.WithFeature(ctx, modelcall.FeatureVoicePreparation), instructions, source)
 	if err != nil {
 		return Audio{}, fmt.Errorf("prepare message for speech: %w", err)
 	}
@@ -90,12 +92,9 @@ func (s *Service) Render(ctx context.Context, source string) (Audio, error) {
 	if err != nil {
 		return Audio{}, err
 	}
-	audio, err := s.speakChunks(ctx, chunks)
+	audio, err := s.speakChunks(modelcall.WithFeature(ctx, modelcall.FeatureSpeech), chunks)
 	if err != nil {
 		return Audio{}, err
-	}
-	if s.OnSpoken != nil {
-		s.OnSpoken()
 	}
 	audio.PreparationInstructions = instructions
 	audio.PreparedText = spoken
@@ -170,7 +169,7 @@ func (s *Service) speakChunks(ctx context.Context, chunks []string) (Audio, erro
 	return Audio{Data: combined, MIMEType: mimeType}, nil
 }
 
-func (s *Service) speak(ctx context.Context, input string) (Audio, error) {
+func (s *Service) speak(ctx context.Context, input string) (audio Audio, err error) {
 	body := map[string]any{
 		"model": s.config.TTSModel, "input": input, "voice": s.config.TTSVoice,
 		"response_format": s.config.TTSFormat,
@@ -187,11 +186,15 @@ func (s *Service) speak(ctx context.Context, input string) (Audio, error) {
 	if s.config.TTSAPIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+s.config.TTSAPIKey)
 	}
+	call := s.Calls.Begin(ctx, modelcall.Endpoint("speech", s.config.TTSModel, s.config.TTSEndpoint, s.config.TTSBilling))
+	call.Characters(utf8.RuneCountInString(input))
+	defer func() { call.Done(modelcall.Reply{}, err) }()
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return Audio{}, fmt.Errorf("request speech: %w", err)
 	}
 	defer resp.Body.Close()
+	call.Response(resp)
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAudioResponse+1))
 	if err != nil {
 		return Audio{}, fmt.Errorf("read speech: %w", err)

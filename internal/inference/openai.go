@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/modelcall"
 )
 
 // maxEmbeddingResponseBytes fits a full batch of large (3072-dimension)
@@ -31,6 +32,8 @@ const downBackoff = 30 * time.Second
 type upstream struct {
 	model         string // fleet-wide model ID
 	tag           string // names the provider in vectors' provenance
+	builtin       bool   // Tandem runs the model itself
+	billing       string
 	endpoint      string
 	endpointModel string
 	apiKey        string
@@ -55,7 +58,7 @@ func newUpstream(p config.ModelProvider, kind string) *upstream {
 	}
 	return &upstream{
 		model: p.Model, tag: "endpoint:" + tag, endpoint: p.Endpoint, endpointModel: p.EndpointModel,
-		apiKey: p.APIKey, headers: p.Headers, shareWith: p.ShareWith, do: client.Do,
+		billing: p.Billing, apiKey: p.APIKey, headers: p.Headers, shareWith: p.ShareWith, do: client.Do,
 	}
 }
 
@@ -83,7 +86,14 @@ func (e *upstream) markDown() {
 	slog.Warn("inference provider skipped after failure", "model", e.model, "provider", e.tag, "for", downBackoff)
 }
 
-func (e *upstream) embed(ctx context.Context, texts []string) ([][]float32, error) {
+func (e *upstream) target(kind string) modelcall.Target {
+	if e.builtin {
+		return modelcall.Builtin(kind, e.model)
+	}
+	return modelcall.Endpoint(kind, e.model, e.endpoint, e.billing)
+}
+
+func (e *upstream) embed(ctx context.Context, calls *modelcall.Recorder, texts []string) (vectors [][]float32, err error) {
 	model := e.endpointModel
 	if model == "" {
 		model = e.model
@@ -98,12 +108,22 @@ func (e *upstream) embed(ctx context.Context, texts []string) ([][]float32, erro
 	}
 	e.setHeaders(req)
 	started := time.Now()
+	call := calls.Begin(ctx, e.target(KindEmbedding))
+	var response struct {
+		modelcall.Reply
+		Data []struct {
+			Index     int       `json:"index"`
+			Embedding []float32 `json:"embedding"`
+		} `json:"data"`
+	}
+	defer func() { call.Done(response.Reply, err) }()
 	resp, err := e.do(req)
 	if err != nil {
 		slog.Warn("embedding endpoint request failed", "model", e.model, "texts", len(texts), "error", err)
 		return nil, fmt.Errorf("request embeddings: %w", err)
 	}
 	defer resp.Body.Close()
+	call.Response(resp)
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxEmbeddingResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read embeddings response: %w", err)
@@ -115,19 +135,13 @@ func (e *upstream) embed(ctx context.Context, texts []string) ([][]float32, erro
 	if len(data) > maxEmbeddingResponseBytes {
 		return nil, errors.New("embeddings response is too large")
 	}
-	var response struct {
-		Data []struct {
-			Index     int       `json:"index"`
-			Embedding []float32 `json:"embedding"`
-		} `json:"data"`
-	}
 	if err := json.Unmarshal(data, &response); err != nil {
 		return nil, fmt.Errorf("decode embeddings response: %w", err)
 	}
 	if len(response.Data) != len(texts) {
 		return nil, fmt.Errorf("embeddings endpoint returned %d vectors for %d texts", len(response.Data), len(texts))
 	}
-	vectors := make([][]float32, len(texts))
+	vectors = make([][]float32, len(texts))
 	for _, d := range response.Data {
 		if d.Index < 0 || d.Index >= len(texts) || vectors[d.Index] != nil {
 			return nil, fmt.Errorf("embeddings endpoint returned invalid index %d", d.Index)

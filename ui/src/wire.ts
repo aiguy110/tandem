@@ -695,6 +695,7 @@ export interface InferenceModel {
   apiKeySet: boolean;
   headers?: string[];
   shareWith?: string[];
+  billing?: string;
 }
 
 // Progress of a host's semantic-search embedding backfill.

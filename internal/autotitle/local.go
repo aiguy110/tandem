@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/modelcall"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/sidecar"
 )
@@ -51,10 +52,10 @@ const (
 // this host's CPU. The model and transformers.js are provisioned on first use;
 // the sidecar starts on demand and exits when idle or on Close.
 type Local struct {
-	// OnAnswer, when set, is called after each completed request.
-	OnAnswer func()
-	mu       sync.Mutex // one generation at a time
-	proc     *sidecar.Process
+	// Calls, when set, records each request.
+	Calls *modelcall.Recorder
+	mu    sync.Mutex // one generation at a time
+	proc  *sidecar.Process
 }
 
 // NewLocal returns a lazily provisioned local backend. log receives install
@@ -95,9 +96,6 @@ func (l *Local) Complete(ctx context.Context, instructions, input string) (strin
 		return "", err
 	}
 	slog.Debug("autotitle local request completed", "elapsed", time.Since(started))
-	if l.OnAnswer != nil {
-		l.OnAnswer()
-	}
 	return out, nil
 }
 
@@ -106,7 +104,7 @@ func (l *Local) Close() {
 	l.proc.Close()
 }
 
-func (l *Local) request(ctx context.Context, instructions, input string) (string, error) {
+func (l *Local) request(ctx context.Context, instructions, input string) (text string, err error) {
 	body, err := json.Marshal(map[string]any{
 		"messages": []map[string]string{
 			{"role": "system", "content": instructions},
@@ -124,24 +122,28 @@ func (l *Local) request(ctx context.Context, instructions, input string) (string
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	call := l.Calls.Begin(ctx, modelcall.Builtin("chat", ModelName))
+	var parsed struct {
+		modelcall.Reply
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	defer func() { call.Done(parsed.Reply, err) }()
 	resp, err := l.proc.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("autotitle: sidecar request: %w", err)
 	}
 	defer resp.Body.Close()
+	call.Response(resp)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("autotitle: sidecar returned %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Choices) == 0 {
 		return "", fmt.Errorf("autotitle: malformed sidecar response")

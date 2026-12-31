@@ -104,7 +104,7 @@ Design: [`inference.md` § Inference dashboard](inference.md#inference-dashboard
 | Item | Needs | Touches | Done |
 |---|---|---|---|
 | 6.1 An **Inference** page, per host, showing the settings each feature uses: provider, model, fallbacks, sharing, and where each value comes from. Read-only, with no secrets. | 5.6 | inference, ui | v0.112.0 |
-| 6.2 Record every model call Tandem makes, once, on the host that calls the endpoint. Include title, voice and triage calls that don't go through the shared router, and streamed replies. | 6.1 | inference | |
+| 6.2 Record every model call Tandem makes, once, on the host that calls the endpoint. Include title, voice and triage calls that don't go through the shared router, and streamed replies. | 6.1 | inference | v0.113.0 |
 | 6.3 Record every model call agent sessions make, subagents included, from the harness's own records, with how it was billed: local, subscription or pay-per-use. Import past calls where the records allow. | 6.2 | inference, history | |
 | 6.4 Usage over time on the page in three sections: **Local**, **Subscription** (what it would have cost) and **Pay-per-use** (what it did cost). Break down by feature or session, model and provider, for one host or all visible hosts. Show the user the layout with real data before marking this done. | 6.3 | inference, ui | |
 

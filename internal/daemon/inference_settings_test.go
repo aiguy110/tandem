@@ -8,6 +8,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/inference"
+	"github.com/aiguy110/tandem/internal/modelcall"
 )
 
 func pageFor(cfg config.Config, answers *answerLog) (map[string]inferenceFeature, inferencePage) {
@@ -42,7 +43,7 @@ func TestInferenceSettingsNeverContainSecrets(t *testing.T) {
 			t.Errorf("%s is %s: %s", id, f.State, f.Detail)
 		}
 	}
-	if got := features[featureTurnTriage].Routes[0].Providers[0]; got.Name != "https://gpu.example:8443" || got.Model != "judge" {
+	if got := features[modelcall.FeatureTurnTriage].Routes[0].Providers[0]; got.Name != "https://gpu.example:8443" || got.Model != "judge" {
 		t.Fatalf("triage goes to %+v", got)
 	}
 	if len(page.Models) != 3 || page.Models[2].Name != "settings.inference.decisions[0]" || !page.Models[2].APIKeySet || page.Models[2].Headers[0] != "X-Upstream" {
@@ -55,8 +56,8 @@ func TestInferenceSettingsNeverContainSecrets(t *testing.T) {
 	if raw, _ = json.Marshal(page); strings.Contains(string(raw), "SECRET") {
 		t.Fatalf("page contains a malformed endpoint: %s", raw)
 	}
-	if features[featureTitles].State != featureUnconfigured || features[featureTurnTriage].State != featureError {
-		t.Fatalf("titles %+v, triage %+v", features[featureTitles], features[featureTurnTriage])
+	if features[modelcall.FeatureTitles].State != featureUnconfigured || features[modelcall.FeatureTurnTriage].State != featureError {
+		t.Fatalf("titles %+v, triage %+v", features[modelcall.FeatureTitles], features[modelcall.FeatureTurnTriage])
 	}
 }
 
@@ -67,24 +68,24 @@ func TestInferenceSettingsStatesAndLastAnswer(t *testing.T) {
 		Voice:      config.VoiceConfig{TTSEndpoint: "https://tts.example"},
 	}
 	answers := &answerLog{}
-	answers.record(featureTurnTriage, "gpu/openrouter", "judge-2")
+	answers.record(modelcall.FeatureTurnTriage, "gpu/openrouter", "judge-2")
 	features, _ := pageFor(cfg, answers)
-	for id, want := range map[string]string{featureSearch: featureOff, featureTitles: featureError, featureSpeech: featureOff, featureTurnTriage: featureOn} {
+	for id, want := range map[string]string{modelcall.FeatureSearch: featureOff, modelcall.FeatureTitles: featureError, modelcall.FeatureSpeech: featureOff, modelcall.FeatureTurnTriage: featureOn} {
 		if got := features[id].State; got != want {
 			t.Errorf("%s is %s, want %s", id, got, want)
 		}
 	}
-	triage := features[featureTurnTriage]
+	triage := features[modelcall.FeatureTurnTriage]
 	if len(triage.Routes) != 1 || len(triage.Routes[0].Providers) != 0 {
 		t.Errorf("a model nobody serves has providers: %+v", triage.Routes)
 	}
-	if triage.Last == nil || triage.Last.Provider != "gpu/openrouter" || triage.Last.Model != "judge-2" || features[featureSearch].Last != nil {
-		t.Errorf("last answers: triage %+v, search %+v", triage.Last, features[featureSearch].Last)
+	if triage.Last == nil || triage.Last.Provider != "gpu/openrouter" || triage.Last.Model != "judge-2" || features[modelcall.FeatureSearch].Last != nil {
+		t.Errorf("last answers: triage %+v, search %+v", triage.Last, features[modelcall.FeatureSearch].Last)
 	}
 	cfg.Voice.TTSEndpoint = ""
 	cfg.AutoTitle.Enabled = false
 	features, _ = pageFor(cfg, answers)
-	if features[featureSpeech].State != featureUnconfigured || features[featureTitles].State != featureOff {
-		t.Errorf("speech is %s, titles %s", features[featureSpeech].State, features[featureTitles].State)
+	if features[modelcall.FeatureSpeech].State != featureUnconfigured || features[modelcall.FeatureTitles].State != featureOff {
+		t.Errorf("speech is %s, titles %s", features[modelcall.FeatureSpeech].State, features[modelcall.FeatureTitles].State)
 	}
 }

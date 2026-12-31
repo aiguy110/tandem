@@ -455,6 +455,7 @@ func TestResolveTurnTriage(t *testing.T) {
 		"unknown backend":         {Backend: "local"},
 		"inference without model": {Backend: "inference"},
 		"inference with endpoint": {Backend: "inference", Model: "m", Endpoint: "http://gpu"},
+		"inference with billing":  {Backend: "inference", Model: "m", Billing: "local"},
 		"unparsable timeout":      {Timeout: "3"},
 		"timeout too short":       {Timeout: "0s"},
 		"timeout too long":        {Timeout: "11m"},
@@ -467,6 +468,26 @@ func TestResolveTurnTriage(t *testing.T) {
 	redacted, original := Redacted(c).Inference.Decisions[0], c.Inference.Decisions[0]
 	if redacted.APIKey != "[REDACTED]" || redacted.Headers["X-Key"] != "[REDACTED]" || original.APIKey != "secret" || original.Headers["X-Key"] != "secret" {
 		t.Error("inference keys and headers must be redacted in the copy only")
+	}
+}
+
+func TestBillingIsValidatedWhereverItIsSet(t *testing.T) {
+	for _, setting := range []string{
+		"languageModel: {billing: %s}",
+		"voice: {ttsBilling: %s}",
+		"turnTriage: {billing: %s}",
+		"inference: {embeddings: [{model: m, endpoint: 'http://gpu/v1', billing: %s}]}",
+	} {
+		for billing, valid := range map[string]bool{"local": true, "subscription": true, "payPerUse": true, "free": false} {
+			o := options(t, nil)
+			yaml := "settings:\n  " + strings.ReplaceAll(setting, "%s", billing) + "\n"
+			if err := os.WriteFile(filepath.Join(o.Env["TANDEM_HOME"], "config.yml"), []byte(yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadWithOptions(o); (err == nil) != valid || (err != nil && !strings.Contains(err.Error(), "illing")) {
+				t.Errorf("%s: err = %v", yaml, err)
+			}
+		}
 	}
 }
 

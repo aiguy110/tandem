@@ -37,6 +37,7 @@ import (
 	"github.com/aiguy110/tandem/internal/inference"
 	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/modelcall"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/paddler"
@@ -688,12 +689,15 @@ type clientMessage struct {
 	Texts            []string        `json:"texts,omitempty"`
 	InferenceRequest json.RawMessage `json:"request,omitempty"`
 	TimeoutMS        int64           `json:"timeoutMs,omitempty"`
-	AssetID          string          `json:"assetId"`
-	ArtifactID       string          `json:"artifactId"`
-	Revision         string          `json:"revision"`
-	MIMEType         string          `json:"mimeType"`
-	Version          string          `json:"version"`
-	Profile          string          `json:"profile,omitempty"`
+	// Feature is what the requester wants the model for, and RequestID ties
+	// this host's calls to its request.
+	Feature    string `json:"feature,omitempty"`
+	AssetID    string `json:"assetId"`
+	ArtifactID string `json:"artifactId"`
+	Revision   string `json:"revision"`
+	MIMEType   string `json:"mimeType"`
+	Version    string `json:"version"`
+	Profile    string `json:"profile,omitempty"`
 	// Origin is the UI origin an MCP OAuth callback should return to.
 	Origin string `json:"origin"`
 
@@ -1388,6 +1392,7 @@ func (c *connection) handleInference(m clientMessage) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
+		ctx = modelcall.ForHost(ctx, m.FederationOrigin, m.Feature, m.RequestID)
 		serve := svc.ServeChat
 		if m.T == "inference_decide" {
 			serve = svc.ServeDecide
@@ -1408,6 +1413,7 @@ func (c *connection) handleInference(m clientMessage) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	ctx = modelcall.ForHost(ctx, m.FederationOrigin, m.Feature, m.RequestID)
 	vectors, provider, err := svc.ServeEmbed(ctx, m.FederationOrigin, m.Model, m.Texts)
 	if err != nil {
 		reply(map[string]any{"model": m.Model, "error": err.Error()})

@@ -62,6 +62,7 @@ function Models({ models }: { models: InferenceModel[] }) {
       <div><dt>{model.model}<code>{model.name}</code></dt><dd><span>{model.endpoint}</span><small>{model.kind}</small></dd></div>
       {model.endpointModel && <div><dt>Name at the endpoint</dt><dd><span>{model.endpointModel}</span></dd></div>}
       <div><dt>API key</dt><dd>{model.apiKeySet ? <span>set</span> : <span className="inference-unset">not set</span>}</dd></div>
+      {model.billing && <div><dt>Billing</dt><dd><span>{model.billing}</span></dd></div>}
       {(model.headers ?? []).length > 0 && <div><dt>Headers sent</dt><dd><span>{model.headers?.join(', ')}</span></dd></div>}
       <div><dt>Shared with</dt><dd>{(model.shareWith ?? []).length > 0 ? <span>{model.shareWith?.join(', ')}</span> : <span className="inference-unset">not shared</span>}</dd></div>
     </dl>)}

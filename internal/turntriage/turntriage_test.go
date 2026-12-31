@@ -21,7 +21,7 @@ func testClient(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	client, err := New(config.TurnTriageConfig{Endpoint: server.URL, APIKey: "key", Model: "m"}, nil)
+	client, err := New(config.TurnTriageConfig{Endpoint: server.URL, APIKey: "key", Model: "m"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestJudgeDoesNotRejoinAQueueItWaitedIn(t *testing.T) {
 			calls.Add(1)
 			<-release
 		}))
-		client, err := New(config.TurnTriageConfig{Endpoint: server.URL, Model: "m", Timeout: timeout}, nil)
+		client, err := New(config.TurnTriageConfig{Endpoint: server.URL, Model: "m", Timeout: timeout}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +137,7 @@ func (f routerFunc) Decide(ctx context.Context, body []byte) (*inference.Reply, 
 func TestJudgeThroughTheInferenceRouter(t *testing.T) {
 	cfg := config.TurnTriageConfig{Backend: config.TurnTriageInference, Model: "elephant", Timeout: 20 * time.Millisecond}
 	judge := func(f routerFunc) (Verdict, error) {
-		client, err := New(cfg, f)
+		client, err := New(cfg, f, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

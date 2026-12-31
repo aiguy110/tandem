@@ -56,6 +56,7 @@ import (
 	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/mcpauth"
 	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/modelcall"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/paddler"
@@ -212,22 +213,20 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	metricsService.Start(ctx)
 	warnLowInotifyLimit("/proc/sys/fs/inotify/max_user_instances")
 	answers := &answerLog{}
+	modelCalls := modelcall.NewRecorder(db, answers.called)
+	defer modelCalls.Close()
 	var voiceRenderer voice.Renderer
 	if cfg.Voice.Enabled {
 		languageModel, languageErr := languagemodel.New(cfg.LanguageModel)
 		if languageErr != nil {
 			return fmt.Errorf("configure language model for voice rendering: %w", languageErr)
 		}
-		languageModel.OnAnswer = func(model string) {
-			answers.record(featureVoicePreparation, endpointHost(cfg.LanguageModel.Endpoint), model)
-		}
+		languageModel.Calls = modelCalls
 		speech, err := voice.New(cfg.Voice, languageModel)
 		if err != nil {
 			return fmt.Errorf("configure voice rendering: %w", err)
 		}
-		speech.OnSpoken = func() {
-			answers.record(featureSpeech, endpointHost(cfg.Voice.TTSEndpoint), cfg.Voice.TTSModel)
-		}
+		speech.Calls = modelCalls
 		voiceRenderer = speech
 	}
 	listener, err := net.Listen("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
@@ -455,7 +454,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return err
 	}
-	if titler := autoTitler(cfg, stdout, answers); titler != nil {
+	if titler := autoTitler(cfg, stdout, modelCalls); titler != nil {
 		if closer, ok := titler.Backend.(interface{ Close() }); ok {
 			defer closer.Close()
 		}
@@ -696,18 +695,17 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		builtinEmbedders = append(builtinEmbedders, builtin)
 	}
 	inferenceRouter := inference.New(cfg.Inference, federationService, builtinEmbedders...)
+	inferenceRouter.Calls = modelCalls
 	// Set before any session starts, so before anything reads it.
-	if judge := newTurnJudge(cfg.TurnTriage, inferenceRouter); judge != nil {
-		attentionSources.judge = recordingJudge{judge, answers}
+	if judge := newTurnJudge(cfg.TurnTriage, inferenceRouter, modelCalls); judge != nil {
+		attentionSources.judge = judge
 	}
-	inferenceHTTP := &inference.HTTP{Router: inferenceRouter, Keys: inferenceKeys, Answered: func(provider, model string) {
-		answers.record(featureAPI, provider, model)
-	}}
+	inferenceHTTP := &inference.HTTP{Router: inferenceRouter, Keys: inferenceKeys}
 	// semanticIndex stays a nil interface when semantic search is off.
 	var semanticIndex wsserver.SemanticIndex
 	if cfg.Inference.SemanticSearch {
 		indexer := semantic.New(semantic.Options{
-			Store: db, Embedder: recordingEmbedder{inferenceRouter, answers}, Model: inference.BuiltinModel,
+			Store: db, Embedder: inferenceRouter, Model: inference.BuiltinModel,
 		})
 		agents.SetSemantic(indexer)
 		semanticIndex = indexer
@@ -2128,7 +2126,7 @@ func (c *messageAudioCache) render(ctx context.Context, sessionID string, seq in
 		return voice.Audio{}, err
 	}
 	slog.Info("voice preparation started", "session_id", sessionID, "seq", seq, "source_chars", len([]rune(text)), "source_sha256", voiceTextDigest(text))
-	audio, err := c.renderer.Render(ctx, text)
+	audio, err := c.renderer.Render(modelcall.WithCaller(ctx, modelcall.CallerSession, sessionID), text)
 	if err != nil {
 		slog.Error("voice preparation failed", "session_id", sessionID, "seq", seq, "source_sha256", voiceTextDigest(text), "error", err)
 		return voice.Audio{}, err
@@ -2511,14 +2509,14 @@ func warnLowInotifyLimit(path string) {
 
 // autoTitler builds the configured session-title backend, or nil when auto
 // titles are off or misconfigured (a bad backend must not stop the daemon).
-func autoTitler(cfg config.Config, log io.Writer, answers *answerLog) *autotitle.Service {
+func autoTitler(cfg config.Config, log io.Writer, calls *modelcall.Recorder) *autotitle.Service {
 	if !cfg.AutoTitle.Enabled {
 		return nil
 	}
 	switch cfg.AutoTitle.Backend {
 	case config.AutoTitleLocal:
 		local := autotitle.NewLocal(cfg, log)
-		local.OnAnswer = func() { answers.record(featureTitles, "cpu", autotitle.ModelName) }
+		local.Calls = calls
 		return &autotitle.Service{Backend: local}
 	case config.AutoTitleLanguageModel:
 		model, err := languagemodel.New(cfg.LanguageModel)
@@ -2526,9 +2524,7 @@ func autoTitler(cfg config.Config, log io.Writer, answers *answerLog) *autotitle
 			slog.Warn("auto title disabled: language model unavailable", "error", err)
 			return nil
 		}
-		model.OnAnswer = func(name string) {
-			answers.record(featureTitles, endpointHost(cfg.LanguageModel.Endpoint), name)
-		}
+		model.Calls = calls
 		return &autotitle.Service{Backend: model}
 	default:
 		slog.Warn("auto title disabled: unknown backend", "backend", cfg.AutoTitle.Backend)

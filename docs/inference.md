@@ -11,8 +11,9 @@ Chat completion models are routed the same way, and the daemon serves both on
 an OpenAI-compatible `/v1` HTTP surface for agents, scripts and outside tools.
 Decision models are shared too, for [turn triage](turn-triage.md) and for scripts,
 which reach them at `/v1/systemone`.
-The [Inference page](#inference-page) shows which model each feature uses on a host. Calls and
-spend on it are [planned](#inference-dashboard-planned).
+The [Inference page](#inference-page) shows which model each feature uses on a host.
+Tandem's own calls are [recorded](#call-records); showing them there is
+[planned](#inference-dashboard-planned).
 Later phases: streaming chat replies across hosts, and moving the
 `languageModel`, auto-title and voice clients onto the same router.
 
@@ -50,6 +51,7 @@ settings:
   [turn triage](turn-triage.md#letting-turnstile-pick-a-local-or-hosted-model).
   If the reply has turnstile's `X-Turnstile-Served-By` header, its value is
   added to the provider name in logs and results.
+- `billing` (optional) says how the endpoint charges, for [call records](#billing).
 - `shareWith` entries are host-ID globs (`path.Match` syntax), `*`, or
   `ancestors`, matched against the requesting host's stable ID. Sharing is
   opt-in per model.
@@ -250,37 +252,58 @@ The page is read-only. `config.yml` and the environment stay the only places the
 changed, so a value stored in the database never overrides the file silently. Editing would need
 its own design.
 
+## Call records
+
+Every model call Tandem makes is recorded on the host that calls the endpoint, by
+`internal/modelcall`: search embeddings, session titles, voice preparation, speech, turn triage,
+and `/v1` requests from sessions, scripts, named keys and other hosts. The page doesn't show them
+yet. Calls that agent sessions make themselves are not recorded yet either.
+
+Each call is a row in the `inference_calls` table: time, feature, caller (session, script run,
+named key or other host), requested and served model, provider, billing, duration, outcome, HTTP
+status, provider response ID, tokens by type, characters (speech only), and cost. It never has
+request or response content or an error's text. Calls are kept for 30 days, and hourly totals
+(`inference_hours`) for a year.
+
+- **Tokens** come from the reply's `usage`. `inputTokens` leaves out cached tokens, which have
+  their own columns, and `outputTokens` includes reasoning. What a reply doesn't report stays
+  unknown (`NULL`), not zero. Tandem doesn't change a request to ask for usage, so a streamed
+  reply has it only if the caller asked (`stream_options.include_usage`) or the endpoint always
+  sends it.
+- **Cost** is recorded only when the provider reports it in `usage.cost`, as OpenRouter does.
+- **Retries and fallbacks** are separate calls with the same `requestId` and a rising `attempt`.
+- **Requests served by another host** are counted there, under the feature name sent with the
+  request. The requesting host keeps a link: a row with that host in `servedOn` and the same
+  `requestId`, no tokens or cost, and no part in its totals.
+- **A canceled stream** is recorded with whatever it had reported by then.
+
+Recording happens in the background. If it can't keep up it drops calls and logs how many,
+rather than delay one.
+
+### Billing
+
+`billing` is `local`, `subscription`, `payPerUse`, or empty for unclassified. In order:
+
+1. turnstile's `X-Turnstile-Served-By` on the reply: `cluster` is `local`, any other provider is
+   `payPerUse`.
+2. The endpoint's `billing` setting: `languageModel.billing`, `voice.ttsBilling`,
+   `turnTriage.billing`, or `billing` on an entry under `settings.inference`.
+3. `payPerUse` for `api.openai.com` and `openrouter.ai`, and for a reply that reports a cost.
+
+Tandem's built-in models are always `local`. Any other endpoint is unclassified, so mark your own
+model servers `billing: local`.
+
 ## Inference dashboard (planned)
 
-Not built. The work is [roadmap §6](roadmap.md#6-tandem-inference-dashboard).
+Partly built. The work is [roadmap §6](roadmap.md#6-tandem-inference-dashboard).
 
 The Inference page will also answer where a host's calls went and what they cost. It is part of
 Tandem rather than a paddler's dashboard, because it reads daemon settings.
 
 **What it covers.** All inference on the host:
 
-- **Tandem's own calls**: search embeddings, session titles, voice preparation, speech, turn
-  triage, and `/v1` requests from sessions, scripts, named keys and other hosts.
+- **Tandem's own calls**, [recorded](#call-records) since roadmap item 6.2.
 - **Agent sessions**: every model call a harness makes, including subagents and compaction.
-
-### Recording Tandem's calls
-
-The host that calls the endpoint records the call, so a request that crosses hosts counts once.
-The requesting host sends the feature's name with the request and links to the serving host
-instead of counting it. A retry or fallback to another provider is its own call, marked as part
-of the same request.
-
-Today only the router sees calls. Titles and voice preparation (`internal/languagemodel`), speech
-(`internal/voice`) and triage with its `endpoint` backend call their endpoints directly, so they
-need the same recorder. The built-in title and embedding models are recorded as local.
-
-Each record has the time, feature, caller (host, session, script or named key), requested and
-served model, provider, billing, duration, outcome, tokens by type, and cost with its source. It
-never has request or response content, or raw error bodies. Recording must not delay or fail a
-call. Streamed replies pass through unbuffered while the recorder reads the final usage event;
-Tandem does not change the request to ask for one.
-
-Keep records for 30 days and hourly totals for a year.
 
 ### Recording agent sessions
 

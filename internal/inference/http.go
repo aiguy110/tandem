@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/aiguy110/tandem/internal/modelcall"
 )
 
 // KeysAdminPath manages named inference keys with the daemon token.
@@ -24,9 +26,6 @@ const KeysAdminPath = "/internal/inference/keys"
 type HTTP struct {
 	Router *Router
 	Keys   *Keys
-	// Answered, when set, is told the provider and model of each successful
-	// request.
-	Answered func(provider, model string)
 }
 
 // Handles reports whether path is served by ServeHTTP.
@@ -66,7 +65,6 @@ type requestLog struct {
 	status   int
 	err      error
 	started  time.Time
-	answered func(provider, model string)
 }
 
 func (l *requestLog) emit() {
@@ -85,14 +83,11 @@ func (l *requestLog) emit() {
 		slog.Warn("inference request failed", attrs...)
 		return
 	}
-	if l.provider != "" && l.answered != nil {
-		l.answered(l.provider, l.model)
-	}
 	slog.Info("inference request", attrs...)
 }
 
 func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	log := &requestLog{path: r.URL.Path, started: time.Now(), answered: h.Answered}
+	log := &requestLog{path: r.URL.Path, started: time.Now()}
 	defer log.emit()
 	credential, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	caller, ok := h.Keys.Authenticate(strings.TrimSpace(credential))
@@ -102,6 +97,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.caller = caller
+	r = r.WithContext(modelcall.WithCaller(modelcall.WithFeature(r.Context(), modelcall.FeatureAPI), caller.Kind, caller.ID))
 	route := map[string]struct {
 		method string
 		serve  func(http.ResponseWriter, *http.Request, *requestLog)

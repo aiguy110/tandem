@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/federation"
+	"github.com/aiguy110/tandem/internal/modelcall"
 )
 
 const (
@@ -34,11 +35,6 @@ const (
 	// host. The whole reply crosses the tunnel at once, so it covers the
 	// generation and any wait for a GPU.
 	ChatRemoteTimeout = 10 * time.Minute
-
-	// A turnstile proxy names who answered ("cluster" or a hosted provider)
-	// and the exact model there.
-	servedByHeader    = "X-Turnstile-Served-By"
-	servedModelHeader = "X-Turnstile-Served-Model"
 )
 
 // EndpointError is a model endpoint's non-2xx answer, kept so it can be
@@ -133,7 +129,7 @@ func (c modelRequest) body(model string, stream bool) ([]byte, error) {
 	return json.Marshal(out)
 }
 
-func (e *upstream) complete(ctx context.Context, req modelRequest, stream bool) (*Reply, error) {
+func (e *upstream) complete(ctx context.Context, calls *modelcall.Recorder, req modelRequest, stream bool) (reply *Reply, err error) {
 	model := e.endpointModel
 	if model == "" {
 		model = e.model
@@ -150,11 +146,22 @@ func (e *upstream) complete(ctx context.Context, req modelRequest, stream bool) 
 	if stream {
 		httpReq.Header.Set("Accept", "text/event-stream")
 	}
+	target := e.target(req.kind)
+	target.Stream = stream
+	call := calls.Begin(ctx, target)
+	var used modelcall.Reply
+	defer func() {
+		// A stream finishes its call when it ends.
+		if reply == nil || reply.Stream == nil {
+			call.Done(used, err)
+		}
+	}()
 	resp, err := e.do(httpReq)
 	if err != nil {
 		slog.Warn("model endpoint request failed", "kind", req.kind, "model", e.model, "provider", e.tag, "error", err)
 		return nil, fmt.Errorf("request %s model: %w", req.kind, err)
 	}
+	call.Response(resp)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		resp.Body.Close()
@@ -162,11 +169,11 @@ func (e *upstream) complete(ctx context.Context, req modelRequest, stream bool) 
 		return nil, &EndpointError{Status: resp.StatusCode, Body: data}
 	}
 	provider := e.tag
-	if served := resp.Header.Get(servedByHeader); served != "" {
+	if served := resp.Header.Get(modelcall.ServedByHeader); served != "" {
 		provider += "/" + served
 	}
 	if stream {
-		return &Reply{Provider: provider, Stream: resp.Body}, nil
+		return &Reply{Provider: provider, Stream: call.Stream(resp.Body)}, nil
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxChatResponseBytes+1))
@@ -179,8 +186,9 @@ func (e *upstream) complete(ctx context.Context, req modelRequest, stream bool) 
 	if !json.Valid(data) {
 		return nil, fmt.Errorf("%s endpoint returned invalid JSON", req.kind)
 	}
+	used = modelcall.ParseReply(data)
 	if req.kind == KindDecision {
-		data = nameModel(data, resp.Header.Get(servedModelHeader))
+		data = nameModel(data, resp.Header.Get(modelcall.ServedModelHeader))
 	}
 	return &Reply{Provider: provider, Body: data}, nil
 }
@@ -224,13 +232,14 @@ func (r *Router) route(ctx context.Context, kind string, request []byte) (*Reply
 	if err != nil {
 		return nil, err
 	}
+	ctx = modelcall.WithRequest(ctx)
 	started := time.Now()
 	var lastErr error
 	for _, e := range r.configured(kind, req.model) {
 		if !e.up() {
 			continue
 		}
-		reply, err := e.complete(ctx, req, req.stream)
+		reply, err := e.complete(ctx, r.Calls, req, req.stream)
 		if err == nil {
 			logReply("inference served locally", req, reply, "", started)
 			return reply, nil
@@ -287,7 +296,7 @@ func (r *Router) serve(ctx context.Context, kind, origin string, request []byte)
 		if !e.up() {
 			continue
 		}
-		reply, err := e.complete(ctx, req, false)
+		reply, err := e.complete(ctx, r.Calls, req, false)
 		if err == nil {
 			logReply("inference served for host", req, reply, origin, started)
 			return reply.Body, reply.Provider, nil
@@ -304,7 +313,7 @@ func (r *Router) serve(ctx context.Context, kind, origin string, request []byte)
 	return nil, "", lastErr
 }
 
-func (r *Router) completeRemote(ctx context.Context, host federation.Host, req modelRequest) (*Reply, error) {
+func (r *Router) completeRemote(ctx context.Context, host federation.Host, req modelRequest) (reply *Reply, err error) {
 	body, err := req.body(req.model, false)
 	if err != nil {
 		return nil, err
@@ -314,11 +323,15 @@ func (r *Router) completeRemote(ctx context.Context, host federation.Host, req m
 	// Giving up here does not cancel the command there, so the serving host
 	// is told how long the reply is worth waiting for.
 	deadline, _ := ctx.Deadline()
+	feature, requestID := modelcall.Forwarded(ctx)
 	payload, err := json.Marshal(map[string]any{"t": remoteCommands[req.kind], "model": req.model, "request": json.RawMessage(body),
-		"timeoutMs": max(time.Until(deadline).Milliseconds(), 1)})
+		"feature": feature, "requestId": requestID, "timeoutMs": max(time.Until(deadline).Milliseconds(), 1)})
 	if err != nil {
 		return nil, err
 	}
+	call := r.Calls.Begin(ctx, modelcall.Target{Kind: req.kind, Model: req.model, Provider: host.Name, ServedOn: host.ID})
+	var used modelcall.Reply
+	defer func() { call.Done(used, err) }()
 	raw, err := r.fleet.Call(ctx, host.ID, payload)
 	if err != nil {
 		slog.Warn("remote inference failed", "kind", req.kind, "host_id", host.ID, "host_name", host.Name, "model", req.model, "error", err)
@@ -336,6 +349,7 @@ func (r *Router) completeRemote(ctx context.Context, host federation.Host, req m
 		return nil, fmt.Errorf("inference on %s: invalid response: %w", host.Name, err)
 	}
 	if response.Status != 0 {
+		call.Status(response.Status)
 		return nil, &EndpointError{Status: response.Status, Body: []byte(response.ErrorBody)}
 	}
 	if response.Error != "" {
@@ -350,6 +364,8 @@ func (r *Router) completeRemote(ctx context.Context, host federation.Host, req m
 	if response.Provider != "" {
 		provider += "/" + response.Provider
 	}
+	call.Served(provider)
+	used = modelcall.ParseReply(response.Response)
 	return &Reply{Provider: provider, Body: response.Response}, nil
 }
 

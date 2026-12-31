@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/aiguy110/tandem/internal/modelcall"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -253,7 +254,7 @@ func (x *Indexer) embedEntries(ctx context.Context, entries []store.EmbeddingEnt
 		for i, hash := range batch {
 			inputs[i] = texts[hash]
 		}
-		batchCtx, cancel := context.WithTimeout(ctx, batchTimeout)
+		batchCtx, cancel := context.WithTimeout(modelcall.WithFeature(ctx, modelcall.FeatureSearch), batchTimeout)
 		vecs, used, err := x.opts.Embedder.Embed(batchCtx, model, inputs)
 		cancel()
 		if err != nil {
@@ -394,7 +395,7 @@ func (x *Indexer) embedQuery(ctx context.Context, query string) ([]float32, erro
 	}
 	done := make(chan result, 1)
 	go func() {
-		embedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), queryEmbedTimeout)
+		embedCtx, cancel := context.WithTimeout(modelcall.WithFeature(context.WithoutCancel(ctx), modelcall.FeatureSearch), queryEmbedTimeout)
 		defer cancel()
 		vecs, _, err := x.opts.Embedder.Embed(embedCtx, x.opts.Model, []string{queryPrefix + query})
 		if err == nil && len(vecs) != 1 {

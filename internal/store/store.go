@@ -849,6 +849,7 @@ CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_i
 		{orchestrationInboxFailuresIndex, "orchestration inbox failed index"},
 		{"DROP TABLE IF EXISTS orchestration_inbox_failures", "drop orchestration_inbox_failures"},
 		{inferenceKeySchema, "inference keys table"},
+		{inferenceCallSchema, "inference calls tables"},
 		{lineageSchema, "session lineage tables"},
 		{"ALTER TABLE agent_msg_threads ADD COLUMN opened INTEGER NOT NULL DEFAULT 0", "agent_msg_threads.opened"},
 		{peerLinkSchema, "Iroh identity, peer and peer link tables"},

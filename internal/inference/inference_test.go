@@ -13,6 +13,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/federation"
+	"github.com/aiguy110/tandem/internal/modelcall"
 )
 
 // fakeEndpoint serves /v1/embeddings: each text's vector is [len(text), i],
@@ -72,7 +73,9 @@ func (f *fleet) Call(ctx context.Context, hostID string, payload json.RawMessage
 		Texts   []string        `json:"texts"`
 		Request json.RawMessage `json:"request"`
 
-		TimeoutMS int64 `json:"timeoutMs"`
+		TimeoutMS int64  `json:"timeoutMs"`
+		Feature   string `json:"feature"`
+		RequestID string `json:"requestId"`
 	}
 	if err := json.Unmarshal(payload, &m); err != nil {
 		return nil, err
@@ -83,6 +86,7 @@ func (f *fleet) Call(ctx context.Context, hostID string, payload json.RawMessage
 	}
 	f.calls[hostID+"/"+m.T]++
 	f.mu.Unlock()
+	ctx = modelcall.ForHost(context.Background(), f.self, m.Feature, m.RequestID) // nothing else crosses hosts
 	if m.T == "list_inference_models" {
 		return json.Marshal(map[string]any{"models": r.SharedModels(f.self)})
 	}

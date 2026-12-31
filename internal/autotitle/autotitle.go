@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiguy110/tandem/internal/languagemodel"
+	"github.com/aiguy110/tandem/internal/modelcall"
 )
 
 // Instructions is the system prompt the slug model was fine-tuned with. Do not
@@ -38,7 +39,7 @@ type Service struct {
 
 // Title returns a normalized slug for prompt in project.
 func (s Service) Title(ctx context.Context, project, prompt string) (string, error) {
-	raw, err := s.Backend.Complete(ctx, Instructions, Input(project, prompt))
+	raw, err := s.Backend.Complete(modelcall.WithFeature(ctx, modelcall.FeatureTitles), Instructions, Input(project, prompt))
 	if err != nil {
 		return "", err
 	}

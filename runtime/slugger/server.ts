@@ -33,11 +33,12 @@ type Message = { role: string; content: string };
 // union types; these are the shapes they return for this call pattern.
 type ChatInputs = { input_ids: Tensor; attention_mask: Tensor };
 
-async function complete(messages: Message[], maxTokens: number): Promise<string> {
+async function complete(messages: Message[], maxTokens: number) {
   const inputs = tokenizer.apply_chat_template(messages, { add_generation_prompt: true, return_dict: true }) as unknown as ChatInputs;
   const out = (await model.generate({ ...inputs, max_new_tokens: maxTokens, do_sample: false })) as Tensor;
   const promptLength = inputs.input_ids.dims[1];
-  return tokenizer.decode(out.slice(null, [promptLength, null]), { skip_special_tokens: true }).trim();
+  const content = tokenizer.decode(out.slice(null, [promptLength, null]), { skip_special_tokens: true }).trim();
+  return { content, usage: { prompt_tokens: promptLength, completion_tokens: out.dims[1] - promptLength } };
 }
 
 // Generation is not reentrant; run requests one at a time.
@@ -68,8 +69,8 @@ Bun.serve({
       const run = queue.then(() => complete(body.messages!, maxTokens));
       queue = run.catch(() => {});
       try {
-        const content = await run;
-        return Response.json({ choices: [{ message: { role: "assistant", content } }] });
+        const { content, usage } = await run;
+        return Response.json({ choices: [{ message: { role: "assistant", content } }], usage });
       } catch (err) {
         console.error("slugger: generation failed:", err);
         return Response.json({ error: { message: String(err) } }, { status: 500 });

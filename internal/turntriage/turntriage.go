@@ -21,6 +21,7 @@ import (
 	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/inference"
+	"github.com/aiguy110/tandem/internal/modelcall"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -194,12 +195,13 @@ type Client struct {
 	client *http.Client
 	host   string // the endpoint's host
 	router Router // set for the inference backend
+	calls  *modelcall.Recorder
 	retry  time.Duration
 }
 
-// New builds a client for cfg's backend. router is used only by the inference
-// backend.
-func New(cfg config.TurnTriageConfig, router Router) (*Client, error) {
+// New builds a client for cfg's backend. The inference backend uses only
+// router, which records its own calls; the endpoint backend uses only calls.
+func New(cfg config.TurnTriageConfig, router Router, calls *modelcall.Recorder) (*Client, error) {
 	if cfg.Model == "" {
 		return nil, errors.New("turn triage model is required")
 	}
@@ -214,7 +216,7 @@ func New(cfg config.TurnTriageConfig, router Router) (*Client, error) {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
-	return &Client{config: cfg, client: &http.Client{Timeout: timeout}, host: u.Host, retry: time.Second}, nil
+	return &Client{config: cfg, client: &http.Client{Timeout: timeout}, host: u.Host, calls: calls, retry: time.Second}, nil
 }
 
 // Judge asks the model about one turn. With the endpoint backend it retries
@@ -233,6 +235,7 @@ func (c *Client) Judge(ctx context.Context, turn Turn) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
+	ctx = modelcall.WithRequest(modelcall.WithFeature(ctx, modelcall.FeatureTurnTriage))
 	for attempt := 1; ; attempt++ {
 		verdict, retry, err := c.ask(ctx, body)
 		if err == nil || !retry || attempt == Attempts {
@@ -269,6 +272,8 @@ func (c *Client) send(ctx context.Context, body []byte) (data []byte, served str
 	if c.config.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
 	}
+	call := c.calls.Begin(ctx, modelcall.Endpoint(inference.KindDecision, c.config.Model, c.config.Endpoint, c.config.Billing))
+	defer func() { call.Done(modelcall.ParseReply(data), err) }()
 	resp, err := c.client.Do(req)
 	if err != nil {
 		// A configured timeout is how long to wait in the endpoint's queue;
@@ -278,6 +283,7 @@ func (c *Client) send(ctx context.Context, body []byte) (data []byte, served str
 		return nil, "", ctx.Err() == nil && !waited, fmt.Errorf("request turn verdict: %w", err)
 	}
 	defer resp.Body.Close()
+	call.Response(resp)
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, statusError(resp.StatusCode)
 	}

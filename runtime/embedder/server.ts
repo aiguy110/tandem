@@ -47,16 +47,17 @@ type Job = {
   order: number[]; // text indexes, shortest first
   next: number;
   out: number[][];
-  resolve: (v: number[][]) => void;
+  tokens: number;
+  resolve: (v: { vectors: number[][]; tokens: number }) => void;
   reject: (e: unknown) => void;
 };
 const jobs: Job[] = [];
 let running = false;
 
-function embed(texts: string[]): Promise<number[][]> {
-  const { promise, resolve, reject } = Promise.withResolvers<number[][]>();
+function embed(texts: string[]) {
+  const { promise, resolve, reject } = Promise.withResolvers<{ vectors: number[][]; tokens: number }>();
   const order = texts.map((_, i) => i).sort((a, b) => texts[a].length - texts[b].length);
-  jobs.push({ texts, order, next: 0, out: new Array(texts.length), resolve, reject });
+  jobs.push({ texts, order, next: 0, out: new Array(texts.length), tokens: 0, resolve, reject });
   if (!running) void drain();
   return promise;
 }
@@ -80,10 +81,11 @@ async function drain() {
       batch.forEach((i, row) => {
         job.out[i] = rows[row];
       });
+      for (const real of inputs.attention_mask.data) job.tokens += Number(real); // not padding
       job.next += batch.length;
       if (job.next >= job.order.length) {
         jobs.splice(jobs.indexOf(job), 1);
-        job.resolve(job.out);
+        job.resolve({ vectors: job.out, tokens: job.tokens });
       }
     } catch (err) {
       jobs.splice(jobs.indexOf(job), 1);
@@ -116,11 +118,12 @@ Bun.serve({
         return Response.json({ error: { message: "input must be a string or a non-empty array of strings" } }, { status: 400 });
       }
       try {
-        const vectors = await embed(input);
+        const { vectors, tokens } = await embed(input);
         return Response.json({
           object: "list",
           model: modelId,
           data: vectors.map((embedding, index) => ({ object: "embedding", index, embedding })),
+          usage: { prompt_tokens: tokens, total_tokens: tokens },
         });
       } catch (err) {
         console.error("embedder: inference failed:", err);

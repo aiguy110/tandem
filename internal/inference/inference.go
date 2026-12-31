@@ -20,6 +20,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/federation"
+	"github.com/aiguy110/tandem/internal/modelcall"
 )
 
 const (
@@ -65,6 +66,9 @@ type Fleet interface {
 // Router serves embedding, chat and decision requests from local providers or
 // federated hosts.
 type Router struct {
+	// Calls, when set before the first request, records every model call.
+	Calls *modelcall.Recorder
+
 	local     map[string][]*upstream // configured embedding endpoints per model, in config order
 	builtin   map[string]*upstream   // this host's last-resort embedding providers
 	order     []string               // embedding models with a configured endpoint, first declaration order
@@ -125,12 +129,13 @@ func (r *Router) Embed(ctx context.Context, model string, texts []string) ([][]f
 	if err := checkBatch(model, texts); err != nil {
 		return nil, "", err
 	}
+	ctx = modelcall.WithRequest(ctx)
 	var lastErr error
 	for _, e := range r.local[model] {
 		if !e.up() {
 			continue
 		}
-		vectors, err := e.embed(ctx, texts)
+		vectors, err := e.embed(ctx, r.Calls, texts)
 		if err == nil {
 			return vectors, e.tag, nil
 		}
@@ -151,7 +156,7 @@ func (r *Router) Embed(ctx context.Context, model string, texts []string) ([][]f
 		lastErr = err
 	}
 	if e := r.builtin[model]; e != nil {
-		vectors, err := e.embed(ctx, texts)
+		vectors, err := e.embed(ctx, r.Calls, texts)
 		if err == nil {
 			return vectors, e.tag, nil
 		}
@@ -256,7 +261,7 @@ func (r *Router) ServeEmbed(ctx context.Context, origin, model string, texts []s
 		if !e.up() {
 			continue
 		}
-		vectors, err := e.embed(ctx, texts)
+		vectors, err := e.embed(ctx, r.Calls, texts)
 		if err == nil {
 			return vectors, e.tag, nil
 		}
@@ -403,14 +408,17 @@ func (r *Router) discover(ctx context.Context, hostID string) []Model {
 	return entry.models
 }
 
-func (r *Router) embedRemote(ctx context.Context, host federation.Host, model string, texts []string) ([][]float32, string, error) {
-	payload, err := json.Marshal(map[string]any{"t": "inference_embed", "model": model, "texts": texts})
+func (r *Router) embedRemote(ctx context.Context, host federation.Host, model string, texts []string) (vectors [][]float32, provider string, err error) {
+	feature, requestID := modelcall.Forwarded(ctx)
+	payload, err := json.Marshal(map[string]any{"t": "inference_embed", "model": model, "texts": texts, "feature": feature, "requestId": requestID})
 	if err != nil {
 		return nil, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
 	started := time.Now()
+	call := r.Calls.Begin(ctx, modelcall.Target{Kind: KindEmbedding, Model: model, Provider: host.Name, ServedOn: host.ID})
+	defer func() { call.Done(modelcall.Reply{}, err) }()
 	raw, err := r.fleet.Call(ctx, host.ID, payload)
 	if err != nil {
 		slog.Warn("remote inference failed", "host_id", host.ID, "host_name", host.Name, "model", model, "texts", len(texts), "error", err)
@@ -433,17 +441,18 @@ func (r *Router) embedRemote(ctx context.Context, host federation.Host, model st
 	if len(response.Vectors) != len(texts) {
 		return nil, "", fmt.Errorf("inference on %s: got %d vectors for %d texts", host.Name, len(response.Vectors), len(texts))
 	}
-	vectors := make([][]float32, len(response.Vectors))
+	vectors = make([][]float32, len(response.Vectors))
 	for i, encoded := range response.Vectors {
 		if vectors[i], err = DecodeVector(encoded); err != nil {
 			return nil, "", fmt.Errorf("inference on %s: vector %d: %w", host.Name, i, err)
 		}
 	}
 	slog.Info("remote inference completed", "host_id", host.ID, "model", model, "texts", len(texts), "duration_ms", time.Since(started).Milliseconds())
-	provider := host.Name
+	provider = host.Name
 	if response.Provider != "" {
 		provider += "/" + response.Provider
 	}
+	call.Served(provider)
 	return vectors, provider, nil
 }
 

@@ -86,6 +86,12 @@
     },
     {
       "type": "index",
+      "name": "inference_calls_started",
+      "tableName": "inference_calls",
+      "sql": "CREATE INDEX inference_calls_started ON inference_calls(startedAt)"
+    },
+    {
+      "type": "index",
       "name": "orchestration_events_age",
       "tableName": "orchestration_events",
       "sql": "CREATE INDEX orchestration_events_age ON orchestration_events(createdAt)"
@@ -1037,6 +1043,18 @@
       "name": "host_metrics",
       "tableName": "host_metrics",
       "sql": "CREATE TABLE host_metrics (\n        ts              INTEGER PRIMARY KEY,\n        cpuPercent      REAL NOT NULL,\n        memoryUsed      INTEGER NOT NULL,\n        memoryTotal     INTEGER NOT NULL,\n        diskUsed        INTEGER NOT NULL,\n        diskTotal       INTEGER NOT NULL,\n        vramUsed        INTEGER,\n        vramTotal       INTEGER\n      )"
+    },
+    {
+      "type": "table",
+      "name": "inference_calls",
+      "tableName": "inference_calls",
+      "sql": "CREATE TABLE inference_calls (\n        id               INTEGER PRIMARY KEY AUTOINCREMENT,\n        startedAt        INTEGER NOT NULL,\n        requestId        TEXT NOT NULL,\n        attempt          INTEGER NOT NULL,\n        feature          TEXT NOT NULL DEFAULT '',\n        callerHost       TEXT NOT NULL DEFAULT '',\n        callerKind       TEXT NOT NULL DEFAULT '',\n        callerId         TEXT NOT NULL DEFAULT '',\n        kind             TEXT NOT NULL,\n        requestedModel   TEXT NOT NULL,\n        servedModel      TEXT NOT NULL DEFAULT '',\n        provider         TEXT NOT NULL,\n        servedOn         TEXT NOT NULL DEFAULT '',\n        billing          TEXT NOT NULL DEFAULT '',\n        stream           INTEGER NOT NULL DEFAULT 0,\n        durationMs       INTEGER NOT NULL,\n        outcome          TEXT NOT NULL,\n        httpStatus       INTEGER NOT NULL DEFAULT 0,\n        responseId       TEXT NOT NULL DEFAULT '',\n        inputTokens      INTEGER,\n        cacheReadTokens  INTEGER,\n        cacheWriteTokens INTEGER,\n        outputTokens     INTEGER,\n        reasoningTokens  INTEGER,\n        characters       INTEGER,\n        costUsd          REAL,\n        costSource       TEXT NOT NULL DEFAULT ''\n      )"
+    },
+    {
+      "type": "table",
+      "name": "inference_hours",
+      "tableName": "inference_hours",
+      "sql": "CREATE TABLE inference_hours (\n        hour             INTEGER NOT NULL,\n        feature          TEXT NOT NULL,\n        callerHost       TEXT NOT NULL,\n        callerKind       TEXT NOT NULL,\n        callerId         TEXT NOT NULL,\n        kind             TEXT NOT NULL,\n        requestedModel   TEXT NOT NULL,\n        servedModel      TEXT NOT NULL,\n        provider         TEXT NOT NULL,\n        billing          TEXT NOT NULL,\n        costSource       TEXT NOT NULL,\n        calls            INTEGER NOT NULL,\n        failures         INTEGER NOT NULL,\n        withoutUsage     INTEGER NOT NULL,\n        durationMs       INTEGER NOT NULL,\n        inputTokens      INTEGER NOT NULL,\n        cacheReadTokens  INTEGER NOT NULL,\n        cacheWriteTokens INTEGER NOT NULL,\n        outputTokens     INTEGER NOT NULL,\n        reasoningTokens  INTEGER NOT NULL,\n        characters       INTEGER NOT NULL,\n        costUsd          REAL NOT NULL,\n        PRIMARY KEY (hour, feature, callerHost, callerKind, callerId, kind, requestedModel, servedModel, provider, billing, costSource)\n      ) WITHOUT ROWID"
     },
     {
       "type": "table",
