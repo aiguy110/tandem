@@ -19,7 +19,7 @@ const DefaultMaxBytes int64 = 100 * 1024 * 1024
 
 type Service struct {
 	store                       *store.Store
-	path                        string
+	path, home                  string
 	maxBytes                    int64
 	previousIdle, previousTotal uint64
 }
@@ -28,11 +28,15 @@ func New(db *store.Store, path string, maxBytes int64) *Service {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxBytes
 	}
-	return &Service{store: db, path: path, maxBytes: maxBytes}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		slog.Warn("host metrics home directory unavailable", "error", err)
+	}
+	return &Service{store: db, path: path, home: home, maxBytes: maxBytes}
 }
 
 func (s *Service) Start(ctx context.Context) {
-	slog.Info("host metrics collector started", "interval", 5*time.Second, "history_max_bytes", s.maxBytes, "disk_path", s.path)
+	slog.Info("host metrics collector started", "interval", 5*time.Second, "history_max_bytes", s.maxBytes, "root_path", "/", "home_path", s.home, "legacy_disk_path", s.path)
 	s.collect()
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
@@ -83,14 +87,51 @@ func (s *Service) sample() (store.HostMetric, error) {
 	if err != nil {
 		return store.HostMetric{}, err
 	}
-	var fs syscall.Statfs_t
-	if err := syscall.Statfs(s.path, &fs); err != nil {
-		return store.HostMetric{}, fmt.Errorf("statfs %s: %w", s.path, err)
+	m := store.HostMetric{Timestamp: time.Now().UnixMilli(), CPUPercent: cpu, MemoryUsed: memUsed, MemoryTotal: memTotal}
+	sampleDisks(&m, s.home, s.path, syscall.Statfs)
+	m.VRAMUsed, m.VRAMTotal = vram()
+	return m, nil
+}
+
+func sampleDisks(m *store.HostMetric, home, legacyPath string, statfs func(string, *syscall.Statfs_t) error) {
+	read := func(path string) (fs syscall.Statfs_t, ok bool) {
+		if err := statfs(path, &fs); err != nil {
+			slog.Warn("host metrics filesystem sample failed", "path", path, "error", err)
+			return fs, false
+		}
+		return fs, true
 	}
-	diskTotal := int64(fs.Blocks) * int64(fs.Bsize)
-	diskFree := int64(fs.Bavail) * int64(fs.Bsize)
-	vu, vt := vram()
-	return store.HostMetric{Timestamp: time.Now().UnixMilli(), CPUPercent: cpu, MemoryUsed: memUsed, MemoryTotal: memTotal, DiskUsed: diskTotal - diskFree, DiskTotal: diskTotal, VRAMUsed: vu, VRAMTotal: vt}, nil
+	capacity := func(fs syscall.Statfs_t) (used, total int64) {
+		return int64(fs.Blocks-fs.Bavail) * int64(fs.Bsize), int64(fs.Blocks) * int64(fs.Bsize)
+	}
+
+	rootFS, rootOK := read("/")
+	if rootOK {
+		used, total := capacity(rootFS)
+		m.Disks = append(m.Disks, store.HostDisk{ID: "root", Used: used, Total: total})
+	}
+	homeFS, homeOK := rootFS, rootOK
+	if home != "" && home != "/" {
+		homeFS, homeOK = read(home)
+		if homeOK && (!rootOK || homeFS.Type != rootFS.Type || homeFS.Fsid != rootFS.Fsid) {
+			used, total := capacity(homeFS)
+			m.Disks = append(m.Disks, store.HostDisk{ID: "home", Used: used, Total: total})
+		}
+	}
+
+	var legacyFS syscall.Statfs_t
+	var legacyOK bool
+	switch legacyPath {
+	case "/":
+		legacyFS, legacyOK = rootFS, rootOK
+	case home:
+		legacyFS, legacyOK = homeFS, homeOK
+	default:
+		legacyFS, legacyOK = read(legacyPath)
+	}
+	if legacyOK {
+		m.DiskUsed, m.DiskTotal = capacity(legacyFS)
+	}
 }
 
 func cpuTimes() (uint64, uint64, error) {

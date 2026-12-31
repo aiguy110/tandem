@@ -8,11 +8,31 @@ const HISTORY_POINTS = 720;
 const pct = (used: number, total: number) => total > 0 ? Math.max(0, Math.min(100, used / total * 100)) : 0;
 const bytes = (value: number) => `${(value / 1024 / 1024 / 1024).toFixed(value >= 100 * 1024 ** 3 ? 0 : 1)} GiB`;
 
-function Sparkline({ times, values, color }: { times: number[]; values: number[]; color: string }) {
+function Sparkline({ times, values, color }: { times: number[]; values: (number | null)[]; color: string }) {
   const start = times[0] ?? 0;
   const span = (times.at(-1) ?? 0) - start;
-  const points = values.map((value, i) => `${span > 0 ? (times[i] - start) / span * 100 : 0},${40 - value * .4}`).join(' ');
-  return <svg className="metric-chart" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><polyline points={points} fill="none" stroke={color} strokeWidth="1.4" vectorEffect="non-scaling-stroke" /></svg>;
+  const path = values.map((value, i) => value === null ? '' :
+    `${i > 0 && values[i - 1] !== null ? 'L' : 'M'}${span > 0 ? (times[i] - start) / span * 100 : 0},${40 - value * .4}`).join(' ');
+  return <svg className="metric-chart" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><path d={path} fill="none" stroke={color} strokeWidth="1.4" vectorEffect="non-scaling-stroke" /></svg>;
+}
+
+function diskRows(latest: HostMetric, metrics: HostMetric[]) {
+  if (latest.disks?.length) {
+    return latest.disks.map(({ id, used, total }) => ({
+      name: id === 'root' ? 'DISK /' : id === 'home' ? 'DISK HOME' : `DISK ${id}`,
+      value: pct(used, total), detail: `${bytes(used)} / ${bytes(total)}`, color: '#fbbf24',
+      series: metrics.map((m) => {
+        const disk = m.disks?.find((d) => d.id === id);
+        return disk ? pct(disk.used, disk.total) : null;
+      }),
+    }));
+  }
+  if (!latest.diskTotal) return [];
+  return [{
+    name: 'DISK', value: pct(latest.diskUsed, latest.diskTotal),
+    detail: `${bytes(latest.diskUsed)} / ${bytes(latest.diskTotal)}`, color: '#fbbf24',
+    series: metrics.map((m) => m.diskTotal ? pct(m.diskUsed, m.diskTotal) : null),
+  }];
 }
 
 function duration(seconds: number): string {
@@ -94,7 +114,7 @@ export function HostMetricsModal() {
   const rows = useMemo(() => latest ? [
     { name: 'CPU', value: latest.cpuPercent, detail: `${latest.cpuPercent.toFixed(1)}%`, series: metrics.map((m) => m.cpuPercent), color: '#60a5fa' },
     { name: 'RAM', value: pct(latest.memoryUsed, latest.memoryTotal), detail: `${bytes(latest.memoryUsed)} / ${bytes(latest.memoryTotal)}`, series: metrics.map((m) => pct(m.memoryUsed, m.memoryTotal)), color: '#34d399' },
-    { name: 'DISK', value: pct(latest.diskUsed, latest.diskTotal), detail: `${bytes(latest.diskUsed)} / ${bytes(latest.diskTotal)}`, series: metrics.map((m) => pct(m.diskUsed, m.diskTotal)), color: '#fbbf24' },
+    ...diskRows(latest, metrics),
     ...(latest.vramTotal ? [{ name: 'vRAM', value: pct(latest.vramUsed ?? 0, latest.vramTotal), detail: `${bytes(latest.vramUsed ?? 0)} / ${bytes(latest.vramTotal)}`, series: metrics.map((m) => pct(m.vramUsed ?? 0, m.vramTotal ?? 0)), color: '#c084fc' }] : []),
   ] : [], [latest, metrics]);
   return <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && setModal('none')}>

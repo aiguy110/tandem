@@ -106,7 +106,7 @@ func (f *testFederation) Call(ctx context.Context, hostID string, payload json.R
 	case "search_sessions":
 		return json.RawMessage(`{"t":"session_search","query":"work","results":[]}`), nil
 	case "list_host_metrics":
-		return json.RawMessage(`{"t":"host_metrics","metrics":[{"ts":123,"cpuPercent":42,"memoryUsed":10,"memoryTotal":20,"diskUsed":30,"diskTotal":40}]}`), nil
+		return json.RawMessage(`{"t":"host_metrics","metrics":[{"ts":123,"cpuPercent":42,"memoryUsed":10,"memoryTotal":20,"diskUsed":30,"diskTotal":40,"disks":[{"id":"root","used":50,"total":100},{"id":"home","used":30,"total":40}]}]}`), nil
 	default:
 		return json.RawMessage(`{"t":"ack"}`), nil
 	}
@@ -1058,6 +1058,10 @@ func TestFederationRoutesNamespacesAndRelaysRemoteProtocol(t *testing.T) {
 	metrics := got["metrics"].([]any)
 	if len(metrics) != 1 || metrics[0].(map[string]any)["cpuPercent"] != float64(42) {
 		t.Fatalf("remote host metric payload = %#v", got)
+	}
+	disks, _ := metrics[0].(map[string]any)["disks"].([]any)
+	if len(disks) != 2 || disks[0].(map[string]any)["id"] != "root" || disks[1].(map[string]any)["id"] != "home" {
+		t.Fatalf("remote disk metrics = %#v", disks)
 	}
 }
 

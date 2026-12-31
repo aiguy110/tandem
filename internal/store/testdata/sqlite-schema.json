@@ -1048,7 +1048,7 @@
       "type": "table",
       "name": "host_metrics",
       "tableName": "host_metrics",
-      "sql": "CREATE TABLE host_metrics (\n        ts              INTEGER PRIMARY KEY,\n        cpuPercent      REAL NOT NULL,\n        memoryUsed      INTEGER NOT NULL,\n        memoryTotal     INTEGER NOT NULL,\n        diskUsed        INTEGER NOT NULL,\n        diskTotal       INTEGER NOT NULL,\n        vramUsed        INTEGER,\n        vramTotal       INTEGER\n      )"
+      "sql": "CREATE TABLE host_metrics (\n        ts              INTEGER PRIMARY KEY,\n        cpuPercent      REAL NOT NULL,\n        memoryUsed      INTEGER NOT NULL,\n        memoryTotal     INTEGER NOT NULL,\n        diskUsed        INTEGER NOT NULL,\n        diskTotal       INTEGER NOT NULL,\n        vramUsed        INTEGER,\n        vramTotal       INTEGER,\n        disks           TEXT\n      )"
     },
     {
       "type": "table",

@@ -107,6 +107,13 @@ most that many evenly strided samples (always including the newest). The
 utilization modal fetches a downsampled 24h history once and then polls only
 for samples newer than the last one it holds.
 
+Each `host_metrics` sample retains `diskUsed` and `diskTotal` for the Tandem
+data directory's filesystem (zero when unavailable). The optional
+`disks: [{id, used, total}]` array reports bytes for `/` (`id: "root"`) and the
+daemon user's home directory (`id: "home"`). A shared filesystem is reported
+once, as `root`. Unavailable filesystems are omitted. Older samples and hosts
+only have the legacy fields; those values are not attributed to `/` or home.
+
 `list_artifacts` (`hostId?`, `query?`, `limit?`) answers
 `{t: "artifacts", artifacts: [{sessionId, sessionName, artifact}]}`: the latest
 revision of every artifact on the host, newest first; `sessionId` is the

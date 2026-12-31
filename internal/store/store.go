@@ -233,7 +233,8 @@ CREATE TABLE IF NOT EXISTS host_metrics (
         diskUsed        INTEGER NOT NULL,
         diskTotal       INTEGER NOT NULL,
         vramUsed        INTEGER,
-        vramTotal       INTEGER
+        vramTotal       INTEGER,
+        disks           TEXT
       );
 CREATE INDEX IF NOT EXISTS host_metrics_ts ON host_metrics(ts);
 CREATE TABLE IF NOT EXISTS automation_jobs (
@@ -721,6 +722,7 @@ func Open(path string) (*Store, error) {
 		sql, name string
 	}{
 		{"ALTER TABLE sessions ADD COLUMN railRank INTEGER", "sessions.railRank"},
+		{"ALTER TABLE host_metrics ADD COLUMN disks TEXT", "host_metrics.disks"},
 		{"ALTER TABLE sessions ADD COLUMN nameSource TEXT NOT NULL DEFAULT ''", "sessions.nameSource"},
 		{"ALTER TABLE history_sessions ADD COLUMN importerId TEXT NOT NULL DEFAULT ''", "history_sessions.importerId"},
 		{"ALTER TABLE history_sessions ADD COLUMN importerVersion INTEGER NOT NULL DEFAULT 0", "history_sessions.importerVersion"},
