@@ -1123,6 +1123,31 @@ reference for an agent should format it itself from the host list it displays (s
 [agent-messaging.md](agent-messaging.md#address-and-agent-reference)); the daemon resolves
 it against the sending host's own names.
 
+### Agent invites
+
+An invite links one agent on this host with one on a host outside the fleet (see
+[federation.md](federation.md#agent-invites)). Only people send these commands; agents have no
+tool for them. All take `corrId` and optional `hostId`, and all, listing included, require
+admin access on a federated host. The ticket is a credential: only `invite_create`'s reply
+carries it, and it cannot be shown again.
+
+| Request `t` | Fields | Result, with the same `t` |
+|---|---|---|
+| `invite_create` | `sessionId` or paddler `slug`, optional `budgetIn`, `budgetOut`, `lifetimeSec` | `ticket`, `invite` |
+| `invite_check` | `ticket` | `preview`: `{id, peer, peerHostName?, peerEndpoint, budgetIn, budgetOut, expiresAt, actsForOwner}`. Does not use up the ticket |
+| `invite_redeem` | `ticket`, `sessionId` or `slug`, optional `alias`, `budgetIn`, `budgetOut`, `lifetimeSec` | `invite`. Budgets and lifetime can only lower the issuer's |
+| `invite_list` | optional `sessionId` or `slug` | `invites`, including those that ended in the last 31 days |
+| `invite_revoke` | `inviteId` | `invite`. Takes effect at once on this host; `peerUnaware` stays set until the peer has been told |
+
+An `invite` is `{id, role, state, endReason?, agent, peer?, peerHostName?, peerEndpoint?,
+budgetIn, budgetOut, createdAt, redeemedAt?, expiresAt, endedAt?, peerUnaware?}`. `role` is
+`issuer` or `importer`; `state` is `issued`, `active` or `ended`; `endReason` is `expired`,
+`revoked`, `revoked_by_peer` or `agent_gone`. `peer` is absent until redeemed. Budgets are messages
+per hour as seen from this host: 0–10000, 60 by default. The lifetime is one minute to 30
+days, 24 hours by default. Times are Unix milliseconds. Errors return
+`{t:'ack', corrId, ok:false, error}`. Checking and redeeming contact the other host, so a
+reply can take up to 100 seconds.
+
 ## End-to-end mapping of ACP
 
 - **`session/update`** → daemon emits `{ t: 'event', event: AgentEvent }` on the agent's

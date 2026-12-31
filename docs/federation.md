@@ -292,8 +292,9 @@ be searched or resumed until it reconnects.
 
 ## Proposed Iroh federation
 
-Agreed on 2026-12-30 and not built; the preceding sections describe what ships today. The
-work is [roadmap §5](roadmap.md#5-iroh-federation).
+Agreed on 2026-12-30. The daemon side of [agent invites](#agent-invites) is built; the UI for
+them, host links and introductions are not. The preceding sections describe the federation
+that ships today. The work is [roadmap §5](roadmap.md#5-iroh-federation).
 
 **Separate transport from trust.** Each daemon has one durable [Iroh endpoint](https://docs.iroh.computer/connect-two-endpoints.md)
 for new host-to-host connections: direct where possible, through a relay otherwise.
@@ -315,8 +316,13 @@ NAT lab on branch `spike/iroh`):
   and arm64 runners reached a host behind a home NAT directly in about 3 seconds.
 - Use Iroh's `Minimal` preset, because `N0` publishes the endpoint's address to public DNS.
   Reset a stream on error, because dropping it looks like a normal end to the peer.
-- An endpoint's direct addresses include its LAN, VPN and container addresses, so decide
-  which of them a ticket carries.
+- An endpoint's direct addresses include its LAN, VPN and container addresses. A ticket
+  carries the relays and public addresses only. Private addresses are included when no relay
+  is configured, since the peer then has no other way to connect.
+
+`scripts/stage-iroh-helper.sh` builds the helper from `iroh-helper/` and needs `cargo` and
+`musl-gcc`. A source checkout without them still builds, but cannot use invites. Releases
+always include it. It runs on Linux only.
 
 The [community Go binding](https://docs.iroh.computer/languages/go.md) needs CGO, has no
 tagged release and lags behind Iroh. [`tmc/go-iroh`](https://github.com/tmc/go-iroh), a pure
@@ -332,6 +338,17 @@ ticket is the opt-in, and the dialog says so; a host that has never used a ticke
 no relay. Do not publish endpoint addresses to public lookup. Peers exchange address and
 relay changes while connected.
 
+```yaml
+settings:
+  federation:
+    relays:
+      public: true                          # the default
+      custom: [https://relay.example.net]   # yours, alongside or instead
+```
+
+The endpoint runs only while the host has a live invite or link, or while the user creates or
+checks a ticket. The daemon log records each peer's path as `direct` or `relayed`.
+
 In the spike a public relay carried about 0.4 Mbit/s: enough for messages, poor for a host
 link with no direct path. Tokens for private relays wait until one is needed. The stock
 relay checks either a fixed list of tokens or, through an HTTP hook, the endpoint ID alone.
@@ -346,7 +363,8 @@ scope, and copy the ticket. On another host, `@ad-hoc-peer` in the composer (or 
 invite**) opens a dialog that checks the ticket without consuming it, shows the peer, scope,
 deadline and network use, and lets the user set a local alias. Confirming consumes the ticket
 and replaces the placeholder with the named mention, without sending the draft. Neither host
-joins the other's fleet or exposes its directory.
+joins the other's fleet or exposes its directory. Until that UI exists, only the
+[browser protocol](ws-protocol.md#agent-invites) offers these actions.
 
 - **Lifetime.** 1 hour, 1 day (default), 7 days, or a custom time up to 30 days. There is no
   unlimited option. **The ticket and the resulting link expire at the same time**; redeeming

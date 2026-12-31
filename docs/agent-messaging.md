@@ -405,6 +405,25 @@ relayed envelope's `from.host` equals the command's federation origin (local
 deliveries: `from.host` equals this host). As with all federation control, a relay can
 impersonate hosts it relays for; a link is never more trustworthy than its relay path.
 
+### Invite links
+
+Two agents on hosts outside each other's fleet can be linked by an
+[invite](federation.md#agent-invites), which a person creates on one host and redeems on the
+other. The link:
+
+- appears in both agents' directories with status `linked`. The peer is addressed like any
+  other agent; nothing else on its host is listed.
+- has an hourly budget for each direction (60 by default, replies included) and one deadline
+  (24 hours by default). The redeemer can lower them, not raise them.
+- accepts work acting for the peer host's own `owner`. Other people need
+  `settings.federation.acceptPeople`.
+- is the only path between the two agents. When it expires or either host revokes it, sends
+  fail with `invite_ended`, queued messages are dropped, and an agent still waiting for an
+  answer is told.
+
+An ask is refused when the link does not let the peer reply. While the peer is unreachable,
+messages wait in the outbox as usual, and a revocation is passed on when it returns.
+
 ## Agent-facing MCP tools (`tandem-messages`)
 
 Declared for every ACP agent (`tandem mcp-messages`), bridging to

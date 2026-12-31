@@ -70,7 +70,9 @@ See [parent and child deployments](docs/federation.md) and
 Source prerequisites: **Node 22+** for the UI and Node-based agent adapters, **Go 1.24+**
 for the native daemon, and `git` on `PATH`. Standalone releases require Node 22+ with
 `npm`; they provision the Node adapter packages automatically. An authenticated agent CLI
-is required to drive its corresponding real agent.
+is required to drive its corresponding real agent. Linking agents across unfederated hosts
+by invite also needs Rust (`cargo`) and `musl-tools` when building from source; without them
+the daemon builds and runs, but invites are unavailable.
 
 ```bash
 ./start-dev-server.sh
