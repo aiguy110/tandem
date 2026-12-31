@@ -272,16 +272,11 @@ func (s *Service) loadJobScript(job storepkg.AutomationJob) (string, Script, err
 // missingGrant names the first tool the script requests that its repository
 // has no grant for, or "" when every tool is granted.
 func (s *Scheduler) missingGrant(job storepkg.AutomationJob, script Script) (string, error) {
-	for _, tool := range script.Manifest.Tools {
-		granted, err := s.Service.Store.RepositoryHasToolGrant(job.RepositoryID, tool.Name)
-		if err != nil {
-			return "", err
-		}
-		if !granted {
-			return "repository MCP grant is required for " + tool.Name, nil
-		}
+	missing, err := s.Service.missingGrants(repository{ID: job.RepositoryID}, script)
+	if err != nil || len(missing) == 0 {
+		return "", err
 	}
-	return "", nil
+	return "repository MCP grant is required for " + missing[0].Name, nil
 }
 
 // runJob runs a job once. A cron tick records skips and counts load failures,

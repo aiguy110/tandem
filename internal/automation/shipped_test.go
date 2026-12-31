@@ -60,9 +60,48 @@ func (f *shippedFixture) turnOn(id string) {
 	}
 }
 
-func TestShippedScriptIsOffUntilReviewed(t *testing.T) {
+func TestShippedScriptRunsFromTheStart(t *testing.T) {
 	f := newShippedFixture(t)
 	id := f.install(shippedSource, false, shippedSource)
+	if health := f.health(id); health.State != JobStateOK || health.Review != nil {
+		t.Fatalf("health = %+v", health)
+	}
+	// Other scripts of the repository do not get its tools.
+	if has, err := f.base.Store.RepositoryHasToolGrant(f.repo.ID, "tandem-control.turn_read"); err != nil || has {
+		t.Fatalf("repository grant = %v, %v", has, err)
+	}
+
+	if err := f.base.SetAutomationJobEnabled(id, false); err != nil {
+		t.Fatal(err)
+	}
+	f.install(shippedSource, false, shippedSource)
+	if health := f.health(id); health.State != JobStatePaused {
+		t.Fatalf("after a pause: %+v", health)
+	}
+
+	if err := f.base.UnregisterJob(id); err != nil {
+		t.Fatal(err)
+	}
+	id = f.install(shippedSource, false, shippedSource)
+	if health := f.health(id); health.State != JobStateOff {
+		t.Fatalf("after unregistering: %+v", health)
+	}
+	two := strings.Replace(shippedSource, `"one"`, `"two"`, 1)
+	f.install(two, false, shippedSource, two)
+	if health := f.health(id); health.State != JobStateOff {
+		t.Fatalf("after an update: %+v", health)
+	}
+	if err := f.base.SetAutomationJobEnabled(id, true); err != nil {
+		t.Fatal(err)
+	}
+	if health := f.health(id); health.State != JobStateOK {
+		t.Fatalf("turned on again: %+v", health)
+	}
+}
+
+func TestShippedScriptChangedBeforeItEverRanWaitsForReview(t *testing.T) {
+	f := newShippedFixture(t)
+	id := f.install(shippedSource, false)
 	health := f.health(id)
 	if health.State != JobStateOff || health.Review == nil || len(health.Review.Tools) != 1 || len(health.Review.Events) != 1 {
 		t.Fatalf("health = %+v", health)
@@ -70,7 +109,7 @@ func TestShippedScriptIsOffUntilReviewed(t *testing.T) {
 	if err := f.base.SetAutomationJobEnabled(id, true); err == nil {
 		t.Fatal("turned on without a review")
 	}
-	if again := f.install(shippedSource, false, shippedSource); again != id || len(f.alerts) != 0 {
+	if again := f.install(shippedSource, false); again != id || len(f.alerts) != 0 {
 		t.Fatalf("job %s, was %s; alerts=%+v", again, id, f.alerts)
 	}
 	f.turnOn(id)
@@ -82,7 +121,6 @@ func TestShippedScriptIsOffUntilReviewed(t *testing.T) {
 func TestShippedUpdateAppliesOnlyWithinWhatWasApproved(t *testing.T) {
 	f := newShippedFixture(t)
 	id := f.install(shippedSource, false, shippedSource)
-	f.turnOn(id)
 	two := strings.Replace(shippedSource, `"one"`, `"two"`, 1)
 	f.install(two, false, shippedSource, two)
 	if health := f.health(id); health.State != JobStateOK || len(f.alerts) != 0 {

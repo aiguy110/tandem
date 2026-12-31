@@ -233,7 +233,7 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
   // Re-registering helps only when the script loads but its registration is stale.
   // A source change is applied by reviewing it instead.
   const review = job.health?.review;
-  // A script that came with Tandem and was never turned on.
+  // A script that came with Tandem and is not turned on.
   const off = !job.enabled && job.pausedBy === 'setup';
   const canSync = !review && (state === 'drifted' || state === 'broken');
   // The change as it was when opened, so what is approved is what is shown.

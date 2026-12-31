@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -427,6 +428,8 @@ func (s *Service) ensureGrants(ctx context.Context, sess permissionRequester, re
 }
 
 // missingGrants returns the tools the script requests without a grant, by name.
+// The approval of a script's source covers the tools that version asks for, for
+// this script alone.
 func (s *Service) missingGrants(repo repository, script Script) ([]ToolPermission, error) {
 	missing := make([]ToolPermission, 0)
 	for _, tool := range script.Manifest.Tools {
@@ -437,6 +440,22 @@ func (s *Service) missingGrants(repo repository, script Script) ([]ToolPermissio
 		if !granted {
 			missing = append(missing, tool)
 		}
+	}
+	if len(missing) == 0 {
+		return missing, nil
+	}
+	approved, err := s.Store.AutomationApprovedSource(repo.ID, script.Path)
+	if err != nil {
+		return nil, err
+	}
+	if approved != nil {
+		manifest, err := ParseManifest(approved.Source)
+		if err != nil {
+			return nil, fmt.Errorf("approved version of %s: %w", script.Path, err)
+		}
+		missing = slices.DeleteFunc(missing, func(tool ToolPermission) bool {
+			return slices.ContainsFunc(manifest.Tools, func(has ToolPermission) bool { return has.Name == tool.Name })
+		})
 	}
 	sort.Slice(missing, func(i, j int) bool { return missing[i].Name < missing[j].Name })
 	return missing, nil
@@ -897,14 +916,10 @@ func (s *Service) RunTriggered(ctx context.Context, repoPath, scriptPath string,
 	if err != nil {
 		return InvocationResult{}, err
 	}
-	for _, tool := range script.Manifest.Tools {
-		granted, err := s.Store.RepositoryHasToolGrant(repo.ID, tool.Name)
-		if err != nil {
-			return InvocationResult{}, err
-		}
-		if !granted {
-			return InvocationResult{Status: "rejected"}, fmt.Errorf("%s needs the repository MCP grant for %s; run it once from a session to approve it", script.Path, tool.Name)
-		}
+	if missing, err := s.missingGrants(repo, script); err != nil {
+		return InvocationResult{}, err
+	} else if len(missing) > 0 {
+		return InvocationResult{Status: "rejected"}, fmt.Errorf("%s needs the repository MCP grant for %s; run it once from a session to approve it", script.Path, missing[0].Name)
 	}
 	slog.Info("automation run started by trigger", "repo", repo.Root, "script", script.Path)
 	return s.execute(ctx, repo, script.Path, script.Source, script.Manifest, invocation{args: args, trigger: "trigger", chain: chain, pinned: script.Approved})

@@ -45,7 +45,9 @@ const (
 const (
 	PausedByUser      = "user"
 	PausedByScheduler = "scheduler"
-	PausedBySetup     = "setup" // it comes with Tandem and was never turned on
+	// PausedBySetup: it comes with Tandem and is off, because the user
+	// unregistered it or changed it before it ever ran.
+	PausedBySetup = "setup"
 )
 
 // JobHealth is a registered job's current state, derived from the job row
@@ -184,14 +186,10 @@ func (s *Service) jobHealth(job storepkg.AutomationJob, versions scriptVersions,
 	if err != nil {
 		return JobHealth{State: JobStateAwaitingApproval, Detail: errSourceUnapproved.Error()}
 	}
-	for _, tool := range script.Manifest.Tools {
-		granted, grantErr := s.Store.RepositoryHasToolGrant(job.RepositoryID, tool.Name)
-		if grantErr != nil {
-			return JobHealth{State: JobStateAwaitingApproval, Detail: grantErr.Error()}
-		}
-		if !granted {
-			return JobHealth{State: JobStateAwaitingApproval, Detail: "repository MCP grant is required for " + tool.Name}
-		}
+	if missing, err := s.missingGrants(repository{ID: job.RepositoryID}, script); err != nil {
+		return JobHealth{State: JobStateAwaitingApproval, Detail: err.Error()}
+	} else if len(missing) > 0 {
+		return JobHealth{State: JobStateAwaitingApproval, Detail: "repository MCP grant is required for " + missing[0].Name}
 	}
 	if versions.changed() {
 		detail := "the script file differs from the version you approved, which keeps running"

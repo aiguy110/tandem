@@ -78,10 +78,10 @@ Tandem puts one policy script in the home base, as
 `$TANDEM_HOME/home-base/.tandem/scripts/notification-policy.ts`. It takes over summaries and
 spotting work another session already reported from the [session overview](session-overview.md).
 
-It is off until the user turns it on: **Orchestration > Schedules > notification-policy >
-Review and turn on** shows the script and what it may do. Pausing or unregistering it there
-turns it off again. Cards then keep the presentation and rule they have, and new ones get
-Tandem's own.
+It is on from the start (decided by the user, 2026-12-31). As shipped, it is as trusted as
+Tandem itself, and it sends nothing to a model that was not named for it. Pausing or
+unregistering it under **Orchestration > Schedules** turns it off, also for later versions.
+Cards then keep the presentation and rule they have, and new ones get Tandem's own.
 
 For each finished turn it:
 

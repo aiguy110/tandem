@@ -28,11 +28,11 @@ func (s *Service) isShipped(repositoryID, path string) bool {
 	return ok
 }
 
-// InstallShipped lists a shipped script among the registered ones, turned off
-// until the user approves it. An approved one that the user never customized
-// moves on to the shipped version by itself, unless that asks for more than
-// they approved. Any other update waits for their review while the approved
-// version keeps running.
+// InstallShipped registers a shipped script and turns it on. It stays off if
+// the user unregistered it, or changed it before any version was approved. One
+// that the user never customized moves on to the shipped version by itself,
+// unless that asks for more than the approved one. Any other update waits for
+// their review while the approved version keeps running.
 func (s *Service) InstallShipped(ctx context.Context, script ShippedScript) error {
 	repo, err := resolveRepository(ctx, script.Root)
 	if err != nil {
@@ -51,6 +51,20 @@ func (s *Service) InstallShipped(ctx context.Context, script ShippedScript) erro
 	job, err := s.jobForScript(repo.ID, script.Path)
 	if err != nil {
 		return err
+	}
+	if versions.approved == nil && versions.fileErr == nil && (job == nil || job.PausedBy != PausedByUser) && script.IsShipped(versions.file.Source) {
+		proposal, err := versions.proposal()
+		if err != nil {
+			return err
+		}
+		// Registered first: if this is cut short, the next start gets here
+		// again instead of taking the script for one the user unregistered.
+		saved, err := s.registerJob(repo, versions.file)
+		if err != nil {
+			return err
+		}
+		log.Info("shipped script turned on", "job_id", saved.ID)
+		return s.approveSource(repo, proposal, "shipped:"+script.Version)
 	}
 	if job == nil || (versions.approved == nil && job.PausedBy == PausedBySetup) {
 		listed := versions.file

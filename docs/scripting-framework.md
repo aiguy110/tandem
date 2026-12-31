@@ -337,9 +337,10 @@ its own is what the user last agreed to.
 ### Scripts that come with Tandem
 
 Tandem installs its [default notification policy](notification-policy.md#the-default-policy)
-in the home base. Such a script is registered turned off and starts when the user approves it
-in the Schedules tab. It always runs in an approved version, even if a customized copy drops
-`approval: source`. [Updates](notification-policy.md#keeping-a-customized-copy-up-to-date)
+in the home base and turns it on. The version Tandem ships counts as approved, along with the
+tools it asks for, which other scripts in the home base do not get. The user can pause or
+unregister it in the Schedules tab, and it then stays off. A customized copy always needs
+approval, even if it drops `approval: source`. [Updates](notification-policy.md#keeping-a-customized-copy-up-to-date)
 merge into the user's copy.
 
 ### Keeping state between runs

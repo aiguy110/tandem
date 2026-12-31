@@ -552,9 +552,9 @@ cron occurrence, absent while paused or without a `cron`), `events` (the `OrchMa
 subscribes to, if any) with `pendingEvents` and `failedEvents` (how many wait for a run, and
 how many it was given up on; absent when 0), its wake target `defaultAgentProfile` (an
 agent profile, `paddler:<slug>`, or `paddler:<host>/<slug>`), `pausedBy`/`pausedAt`/
-`pausedReason` (`user`, `scheduler`, or `setup` for a script that comes with Tandem and was
-never turned on), and `health: {state, detail?, review?}` with state `ok`,
-`paused`, `off` (never turned on), `broken` (paused by the scheduler), `missing`, `invalid`,
+`pausedReason` (`user`, `scheduler`, or `setup` for a script that comes with Tandem and is
+not turned on), and `health: {state, detail?, review?}` with state `ok`,
+`paused`, `off` (`setup`), `broken` (paused by the scheduler), `missing`, `invalid`,
 `awaiting_approval`, `source_changed` (the script declares `approval: source` and its file
 differs from the approved version, which keeps running), or `drifted`.
 `review: {path, old?, new, tools?, events?, token}` is the version the user has to approve,

@@ -3,7 +3,7 @@
 **Status: built.** History: [`roadmap.md` § 4](roadmap.md#4-session-overview). The overview is
 to move from Heimdall's dashboard into the notifications rail:
 [`notification-policy.md`](notification-policy.md). The
-[default policy](notification-policy.md#the-default-policy) that ships with Tandem already
+[default policy](notification-policy.md#the-default-policy) that ships with Tandem
 handles the turn-end cards. The overview script only keeps the dashboard's rows.
 
 When agents work for each other, one piece of work reaches the user several times: the

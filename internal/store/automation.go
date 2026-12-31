@@ -41,7 +41,7 @@ type AutomationJob struct {
 	ManifestHash string          `json:"manifestHash"`
 	Enabled      bool            `json:"enabled"`
 	// PausedBy is who disabled the job: "user", "setup" (it comes with Tandem
-	// and was never turned on), "scheduler" (it kept failing
+	// and is not turned on), "scheduler" (it kept failing
 	// to load its script), or "" while enabled. PausedAt (unix ms) and
 	// PausedReason describe that pause.
 	PausedBy     string `json:"pausedBy,omitempty"`

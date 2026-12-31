@@ -104,8 +104,8 @@ comes with Tandem. It decides how the cards of finished turns are sorted, summar
 cleared. When the user wants that to work differently, change this script rather than
 writing another one:
 
-1. Check that it is on. If not, the user turns it on under **Orchestration > Schedules >
-   notification-policy > Review and turn on**.
+1. It is on unless the user paused or unregistered it. They turn it on again under
+   **Orchestration > Schedules > notification-policy**.
 2. Work in a session in the home base repository. The bins' rules, the summary
    instructions and the model names are at the top of the file.
 3. Test with `scripts_evaluate`, then propose with `scripts_preapprove {path,

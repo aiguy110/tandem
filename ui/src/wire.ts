@@ -878,7 +878,7 @@ export interface AutomationJob {
   manifestHash: string;
   enabled: boolean;
   // Who paused the job ('user', 'scheduler', or 'setup' for a script that came
-  // with Tandem and was never turned on), when, and why.
+  // with Tandem and is not turned on), when, and why.
   pausedBy?: string;
   pausedAt?: number;
   pausedReason?: string;
