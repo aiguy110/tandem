@@ -1246,6 +1246,7 @@ ticket appears in `host_pair_create`'s reply only.
 | `host_link_access` | `hostLinkId`, `grants` | `link`. `none` ends a link that gives no access the other way |
 | `host_link_unpair` | `hostLinkId` | `link`. Also withdraws an unredeemed ticket, and gives up or declines a move |
 | `host_move` | `peerHost`, `access`, `grants` | `link`. Asks a parent or direct child to replace the fleet link by a host link |
+| `host_remove` | `peerHost` | `peerHost`. [Removes](federation.md#removing-a-host) a direct child that the configuration does not name |
 
 `access` is what the asked host may do on the other one, and `grants` what the other may do on
 it: `none`, `view`, `message`, `operate` or `admin`. Both are required, and at least one is not
@@ -1258,8 +1259,10 @@ A link that takes the place of a fleet link has `replaces`: `parent` or `child`,
 was. It knows its `peerHost` from the start. On the host that asked, it is `issued` until the
 move is done. On the other, it is `offered` while its user is asked and `accepted` until the
 hosts have connected over Iroh. `endReason` can also be `declined` or `failed`. A `treeLink` is
-`{peerHost, peerName, side, connected, access, grants, behind?}`: a link with the `parent` or a
-`child` (`side`), whose levels can also be `directory`, and the names of the hosts behind it.
+`{peerHost, peerName, side, connected, access, grants, behind?, lastSeen?, dialed?}`: a link with
+the `parent` or a `child` (`side`), whose levels can also be `directory`, and the names of the
+hosts behind it. A child has `lastSeen`, when it was last connected, and `dialed` if it comes from
+`settings.federation.children`, so that it cannot be removed.
 
 Two commands are sent by hosts, not by people, and only over the link that is to be moved.
 `host_move_offer` (`ticket`, `access`, `grants`) answers `{state}`: `accepted`, or `waiting` for

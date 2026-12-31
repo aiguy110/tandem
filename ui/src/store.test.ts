@@ -211,6 +211,21 @@ describe('federation projections', () => {
     expect(useStore.getState().order).toEqual(['mine']);
   });
 
+  it('forgets the sessions of a removed child and of the hosts behind it, also when it asks to join again at once', () => {
+    const child = { id: 'kid', status: 'connected' as const, route: ['kid'] };
+    const other = { id: 'other', status: 'connected' as const, route: ['other'] };
+    const behind = { id: 'route@nas', nodeId: 'nas', status: 'connected' as const, route: ['kid', 'nas'] };
+    const ids = () => Object.keys(useStore.getState().sessions).sort();
+    __testApplyServerMsg({ t: 'hosts', hosts: [child, other, behind] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ id: 'mine' }), summary({ id: 'a', hostId: 'kid' }), summary({ id: 'b', hostId: 'route@nas' }), summary({ id: 'c', hostId: 'other' })] });
+    __testApplyServerMsg({ t: 'hosts', hosts: [{ ...child, status: 'offline' }, other] });
+    expect(ids()).toEqual(['a', 'b', 'c', 'mine']);
+    __testApplyServerMsg({ t: 'hosts', hosts: [child, other, behind] });
+
+    __testApplyServerMsg({ t: 'hosts', hosts: [{ ...child, status: 'pending' }, other] });
+    expect(ids()).toEqual(['c', 'mine']);
+  });
+
   it('keeps host-scoped directories/catalogs separate and synthesizes local compatibility', () => {
     __testApplyServerMsg({ t: 'hosts', hosts: [{ id: 'worker-1', name: 'Build host', status: 'connected' }] });
     __testApplyServerMsg({ t: 'dirs', dirs: [{ path: '/remote/repo', name: 'repo', currentBranch: 'main', dirty: false, hasLiveAgent: false }], hostId: 'worker-1' });

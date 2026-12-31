@@ -180,6 +180,32 @@ func TestMoveGivenUp(t *testing.T) {
 	}
 }
 
+func TestRemovedChildLosesItsMoveAndItsMessages(t *testing.T) {
+	parent, child := inTree(t, view)
+	l, err := parent.inv.Move(context.Background(), "child", HostAccess{Access: view})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, from := range []string{"child", "behind", "elsewhere"} {
+		if _, err := parent.db.UpsertAgentMsgLink(store.AgentMsgLink{ID: from, FromHost: from, FromAgent: "a", ToSession: "s", Delivery: "steer"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := child.inv.RemoveChild("parent"); err == nil {
+		t.Error("a parent was removed")
+	}
+	if err := parent.inv.RemoveChild("child"); err != nil {
+		t.Fatal(err)
+	}
+	if s := parent.hostLink(l.ID).State; s != store.PeerLinkEnded {
+		t.Errorf("the move is %s", s)
+	}
+	links, err := parent.db.AllAgentMsgLinks()
+	if err != nil || len(links) != 1 || links[0].FromHost != "elsewhere" {
+		t.Errorf("links %+v %v", links, err)
+	}
+}
+
 func TestMoveKeepsTheOldLinkUntilIrohWorks(t *testing.T) {
 	parent, child := inTree(t, admin)
 	parent.tr.set(true)

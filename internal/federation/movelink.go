@@ -2,6 +2,7 @@ package federation
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 
 	"github.com/aiguy110/tandem/internal/store"
@@ -26,12 +27,21 @@ type TreeLink struct {
 	Grants Level `json:"grants"`
 	// Behind names the hosts this one reaches through the link.
 	Behind []string `json:"behind,omitempty"`
+	// LastSeen is when a child was last connected, in unix ms.
+	LastSeen int64 `json:"lastSeen,omitempty"`
+	// Dialed: this daemon's configuration names the child, so it cannot be
+	// removed.
+	Dialed bool `json:"dialed,omitempty"`
 }
 
 // TreeLinks lists the links this host has in the tree. A parent that has not
 // said who it is since this daemon started is left out.
 func (s *Service) TreeLinks() []TreeLink {
 	hosts, names := s.Hosts(), s.HostNames()
+	dialed, err := s.dialedChildren()
+	if err != nil {
+		slog.Error("adopted federation children could not be read", "error", err)
+	}
 	label := func(h Host) string {
 		for _, name := range []string{names[h.ID], h.Name} {
 			if name != "" {
@@ -53,6 +63,7 @@ func (s *Service) TreeLinks() []TreeLink {
 			l.Side, l.Grants, parent = store.TreeParent, s.policy.LevelFor(h.NodeID, true), len(out)
 		case !h.Upstream && len(h.Route) == 1 && (l.Connected || h.Status == "accepted" || h.Status == "offline"):
 			l.Side, l.Grants = store.TreeChild, s.policy.LevelForChild(h.NodeID)
+			l.LastSeen, l.Dialed = h.LastSeen, dialed[h.NodeID]
 			children[h.ID] = len(out)
 		default:
 			continue
@@ -112,14 +123,26 @@ func (s *Service) leaveChild(hostID string) {
 	if err != nil {
 		slog.Error("moved federation links could not be read", "host_id", hostID, "error", err)
 	}
-	s.removeNotification(hostID)
-	s.removeProtocolNotification(hostID)
 	s.mu.Lock()
 	for u := range moved[store.TreeChild] {
 		if stop := s.stopChild[u]; stop != nil {
 			stop()
 		}
 	}
+	s.mu.Unlock()
+	if err := s.deleteChild(hostID); err != nil {
+		slog.Error("moved federation child not deleted", "host_id", hostID, "error", err)
+	}
+}
+
+// deleteChild drops a child's record and every piece of live state keyed to
+// it. Whatever updates the record of a connected child reads and writes it
+// under s.mu, so none of them can bring it back.
+func (s *Service) deleteChild(hostID string) error {
+	s.removeNotification(hostID)
+	s.removeProtocolNotification(hostID)
+	s.mu.Lock()
+	err := s.store.DeleteFederationChild(hostID)
 	t, link := s.tunnels[hostID], s.children[hostID]
 	delete(s.tunnels, hostID)
 	delete(s.children, hostID)
@@ -134,6 +157,67 @@ func (s *Service) leaveChild(hostID string) {
 	if link != nil {
 		link.close()
 	}
+	return err
+}
+
+// dialedChildren lists the children that this daemon's configuration names.
+func (s *Service) dialedChildren() (map[string]bool, error) {
+	ids := map[string]bool{}
+	for _, child := range s.childLinks {
+		adoption, err := s.store.FederationAdoption(child.URL)
+		if err != nil {
+			return nil, err
+		}
+		if adoption != nil && adoption.HostID != "" {
+			ids[adoption.HostID] = true
+		}
+	}
+	return ids, nil
+}
+
+// RemoveChild makes this host forget a direct child: its record, its
+// credential and the name it was given here. If the child still dials in, it
+// is refused and registers again, which asks for approval. It returns the IDs
+// of the hosts that left the fleet, which are the child and those known behind
+// it that cannot be reached another way.
+func (s *Service) RemoveChild(hostID string) ([]string, error) {
+	if !s.isDirectChild(hostID) {
+		return nil, errors.New("only a host connected directly below this one can be removed")
+	}
+	dialed, err := s.dialedChildren()
+	if err != nil {
+		return nil, err
+	}
+	if dialed[hostID] {
+		return nil, errors.New("this host connects to that one because of settings.federation.children; delete its entry there first")
+	}
+	before := s.Hosts()
+	if err := s.deleteChild(hostID); err != nil {
+		return nil, err
+	}
+	if err := s.store.DeleteFederationAdoptionOf(hostID); err != nil {
+		slog.Warn("old adoption of a removed host not deleted", "host_id", hostID, "error", err)
+	}
+	still := map[string]bool{"": true, s.selfID(): true}
+	for _, h := range s.Hosts() {
+		still[h.NodeID] = true
+	}
+	gone := []string{}
+	for _, h := range before {
+		if len(h.Route) == 0 || h.Route[0] != hostID || h.Link != "" || h.Upstream {
+			continue
+		}
+		if err := s.store.SetFederationHostName(h.ID, ""); err != nil {
+			slog.Warn("display name of a removed host not deleted", "host_id", h.ID, "error", err)
+		}
+		if !still[h.NodeID] {
+			still[h.NodeID] = true
+			gone = append(gone, h.NodeID)
+		}
+	}
+	slog.Info("federation host removed", "host_id", hostID, "hosts_gone", gone)
+	s.publish(hostID, json.RawMessage(`{"t":"federation_hosts_changed"}`))
+	return gone, nil
 }
 
 func (s *Service) leaveParent(hostID string) {

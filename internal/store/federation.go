@@ -107,6 +107,13 @@ func (s *Store) DeleteFederationChild(id string) error {
 	return err
 }
 
+// DeleteFederationAdoptionOf forgets the credential this daemon made to dial a
+// child, so that dialling it again starts from the beginning.
+func (s *Store) DeleteFederationAdoptionOf(hostID string) error {
+	_, err := s.db.Exec(`DELETE FROM federation_adoptions WHERE hostId = ?`, hostID)
+	return err
+}
+
 // FederationIdentity is the host ID a daemon without a parent uses to name
 // itself to the hosts below it. A daemon with a parent uses the ID that
 // parent accepted instead; "" means none has been generated yet.

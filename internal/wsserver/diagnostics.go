@@ -128,6 +128,7 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"host_move":                 true,
 	"host_move_offer":           true,
 	"host_move_cancel":          true,
+	"host_remove":               true,
 	"relay_settings":            true,
 	"dashboard_access":          true,
 	"paddler_revert":            true,

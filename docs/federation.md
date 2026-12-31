@@ -158,6 +158,23 @@ A host whose record was deleted or replaced finds its credential refused at the 
 and registers again under the same ID, so removing a record never strands the daemon
 running on that machine — it re-appears as a pending registration.
 
+## Removing a host
+
+**Remove…** in Fleet View, on a direct child's row or on its node while it is offline,
+deletes the child's record and credential, its name, the names it gave other hosts, and any
+unfinished move to Iroh. It works whether the child is connected or not. The child and the
+hosts behind it leave the session list, unless this host reaches them another way. Agents on
+hosts that left can no longer message agents here; a message link that belongs to an
+[agent invite](#agent-invites) stays until that link ends.
+
+Sessions on the removed host keep running, and its own data is untouched. If its daemon still
+has this host as its parent, it registers again and waits for approval. Reject that, or change
+its `--parent`.
+
+A child listed in `settings.federation.children` cannot be removed there, since this host would
+adopt it again: delete the entry and restart first. Hosts behind a child are removed on that
+child, and paired hosts with **Unpair**.
+
 ## Protocol versions and skew
 
 Both peers report `protocolVersion` (the federation wire version, `federation.ProtocolVersion`)
@@ -190,6 +207,10 @@ viewing parent so equal local names on two hosts cannot collide.
 The command palette's **Fleet View** displays the complete hierarchy. Each node shows its
 name, connection state, Tandem build, and federation protocol version; directed arrows
 point from children to their parents.
+
+A host known only through an [agent link](#agent-invites) has a node with a dotted line and no
+access badge. Selecting it opens that host's agent links. It disappears when the last of them
+ends.
 
 The parent proxies the same live controls available for a local agent, subject to the
 controlled host's access policy (see below), including:

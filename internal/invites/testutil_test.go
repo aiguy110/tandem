@@ -249,6 +249,16 @@ func (f *fakeFederation) LinkMoved(hostID, side string) {
 	f.tree = slices.DeleteFunc(f.tree, func(l federation.TreeLink) bool { return l.HostID == hostID })
 }
 
+func (f *fakeFederation) RemoveChild(hostID string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.ContainsFunc(f.tree, func(l federation.TreeLink) bool { return l.HostID == hostID && l.Side == store.TreeChild }) {
+		return nil, errors.New("not a child")
+	}
+	f.tree = slices.DeleteFunc(f.tree, func(l federation.TreeLink) bool { return l.HostID == hostID })
+	return []string{hostID, "behind"}, nil
+}
+
 // Call does what the peer's wsserver does with the command.
 func (f *fakeFederation) Call(ctx context.Context, hostID string, payload json.RawMessage) (json.RawMessage, error) {
 	f.mu.Lock()

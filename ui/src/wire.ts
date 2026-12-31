@@ -1458,6 +1458,10 @@ export interface TreeLinkInfo {
   grants: HostLinkLevel | 'directory';
   // The names of the hosts reached through it.
   behind?: string[];
+  // Of a child: when it was last connected, and whether the asked host's
+  // configuration names it, so that it cannot be removed.
+  lastSeen?: number;
+  dialed?: boolean;
 }
 
 export interface HostLinkList {
@@ -1747,6 +1751,8 @@ export type ClientMsg =
   | { t: 'host_link_access'; hostLinkId: string; grants: HostLinkLevel; hostId?: string; corrId?: string }
   | { t: 'host_link_unpair'; hostLinkId: string; hostId?: string; corrId?: string }
   | ({ t: 'host_move'; peerHost: string; hostId?: string; corrId?: string } & HostLinkAccess)
+  // Forgets a direct child.
+  | { t: 'host_remove'; peerHost: string; hostId?: string; corrId?: string }
   // Without relays, only reads them.
   | { t: 'relay_settings'; relays?: RelaySettings; hostId?: string; corrId?: string }
   | ({ t: 'dashboard_access'; slug: string; hostId?: string; corrId?: string } & DashboardAccessAction)
@@ -1953,6 +1959,7 @@ export type ServerMsg =
   | { t: 'host_pair_check'; corrId: string; preview: HostPreview }
   | { t: 'host_pair_redeem' | 'host_link_access' | 'host_link_unpair' | 'host_move'; corrId: string; link: HostLinkInfo }
   | { t: 'host_links'; corrId: string; links?: HostLinkInfo[]; treeLinks?: TreeLinkInfo[] }
+  | { t: 'host_remove'; corrId: string; peerHost: string }
   | { t: 'relay_settings'; corrId: string; relays: RelayStatus }
   // A host's invites, links, their connections or the messages waiting for them
   // changed; an open view re-lists.

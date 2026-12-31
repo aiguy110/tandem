@@ -76,6 +76,8 @@ type Messaging interface {
 	Ref(messaging.Address) string
 	DeliverPeer(ctx context.Context, link store.PeerLink, env messaging.Envelope) messaging.Result
 	PeerLinksChanged()
+	// RevokeHostLinks ends what agents on hosts of the fleet may send here.
+	RevokeHostLinks(hosts []string) error
 }
 
 // Federation is the part of internal/federation that host links attach to.
@@ -92,6 +94,8 @@ type Federation interface {
 	TreeLinks() []federation.TreeLink
 	Call(ctx context.Context, hostID string, payload json.RawMessage) (json.RawMessage, error)
 	LinkMoved(hostID, side string)
+	// RemoveChild forgets a direct child and returns the hosts that left.
+	RemoveChild(hostID string) ([]string, error)
 }
 
 type Options struct {

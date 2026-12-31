@@ -836,6 +836,7 @@ export interface StoreState {
   unpairHost: (hostLinkId: string) => Promise<HostLinkInfo>;
   // Asks a parent or child to replace the fleet link with it by a pairing.
   moveHostLink: (peerHost: string, terms: HostLinkAccess) => Promise<HostLinkInfo>;
+  removeHost: (peerHost: string) => Promise<string>;
   // Reads the host's Iroh relays, or saves and applies new ones.
   requestRelaySettings: (hostId?: string, relays?: RelaySettings, signal?: AbortSignal) => Promise<RelayStatus>;
   // Reads or changes who else may use the paddler's dashboard; resolves to
@@ -1617,11 +1618,18 @@ export const useStore = create<StoreState>((set, get, api) => {
         const hosts = normalizedHosts(msg.hosts);
         set({ hosts });
         // A paired host leaves the list when it unpairs or gives this one no
-        // access. What it showed goes too, transcripts included.
-        for (const host of previous) {
-          if (!host.link || hosts.some((next) => next.id === host.id)) continue;
+        // access, and a direct child when it is removed, after which it may
+        // ask to join again. What it showed goes too, transcripts included.
+        // Hosts behind a child also leave while it is offline, and stay shown.
+        const present = new Set(hosts.filter((host) => host.status !== 'pending' && host.status !== 'rejected').map((host) => host.id));
+        const directChild = (host: FederationHost) => !host.local && !host.upstream && host.route?.length === 1;
+        const gone = new Set(previous.filter((host) => (host.link || directChild(host)) && !present.has(host.id)).map((host) => host.id));
+        if (gone.size) {
+          for (const host of previous) {
+            if (host.route && gone.has(host.route[0]) && !host.upstream && !present.has(host.id)) gone.add(host.id);
+          }
           for (const session of Object.values(get().sessions)) {
-            if (session.hostId === host.id) apply({ t: 'agent_closed', sessionId: session.id });
+            if (session.hostId && gone.has(session.hostId)) apply({ t: 'agent_closed', sessionId: session.id });
           }
         }
         // Learn the kill-switch state of every host that has just become
@@ -1945,6 +1953,9 @@ export const useStore = create<StoreState>((set, get, api) => {
         return;
       case 'host_links':
         pendingAdmin.get(msg.corrId)?.({ links: msg.links ?? [], treeLinks: msg.treeLinks ?? [] });
+        return;
+      case 'host_remove':
+        pendingAdmin.get(msg.corrId)?.(msg.peerHost);
         return;
       case 'invite_list':
         pendingAdmin.get(msg.corrId)?.(msg.invites ?? []);
@@ -2541,7 +2552,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     pendingDashboardReads.set(corrId, finish);
     if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
-  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'hold_message' | 'held_messages' | 'held_remove' | 'held_resume' | 'host_pair_create' | 'host_pair_check' | 'host_pair_redeem' | 'host_links' | 'host_link_access' | 'host_link_unpair' | 'host_move' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
+  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'hold_message' | 'held_messages' | 'held_remove' | 'held_resume' | 'host_pair_create' | 'host_pair_check' | 'host_pair_redeem' | 'host_links' | 'host_link_access' | 'host_link_unpair' | 'host_move' | 'host_remove' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
     signal?.throwIfAborted();
     const corrId = nextCorr();
     const finish = (result?: unknown, error?: string) => {
@@ -3740,6 +3751,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     listHostLinks: (signal) => requestAdmin<HostLinkList>('Paired hosts', { t: 'host_links' }, signal),
     setHostLinkGrants: (hostLinkId, grants) => requestAdmin<HostLinkInfo>('Access', { t: 'host_link_access', hostLinkId, grants }),
     unpairHost: (hostLinkId) => requestAdmin<HostLinkInfo>('Unpair', { t: 'host_link_unpair', hostLinkId }),
+    removeHost: (peerHost) => requestAdmin<string>('Remove host', { t: 'host_remove', peerHost }),
     moveHostLink: (peerHost, terms) => requestAdmin<HostLinkInfo>('Move', { t: 'host_move', peerHost, ...terms }, undefined, INVITE_TIMEOUT_MS),
     requestRelaySettings: (hostId, relays, signal) =>
       requestAdmin<RelayStatus>('Relay settings', { t: 'relay_settings', ...(relays ? { relays } : {}), ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),

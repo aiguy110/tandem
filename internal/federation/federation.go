@@ -1098,12 +1098,15 @@ func (s *Service) heartbeat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "hostId is required", 400)
 		return
 	}
+	s.mu.Lock() // deleteChild must not run between the read and the write
 	peer, err := s.store.FederationChild(hb.HostID)
 	if err != nil {
+		s.mu.Unlock()
 		http.Error(w, err.Error(), 500)
 		return
 	}
 	if !trusted(peer) || !secretMatches(federationToken(r), peer.Credential) {
+		s.mu.Unlock()
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -1114,9 +1117,11 @@ func (s *Service) heartbeat(w http.ResponseWriter, r *http.Request) {
 		peer.ProtocolVersion, peer.BuildVersion = hb.ProtocolVersion, hb.BuildVersion
 	}
 	if err := s.store.UpsertFederationChild(*peer); err != nil {
+		s.mu.Unlock()
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	s.mu.Unlock()
 	s.checkProtocol(*peer)
 	s.mu.Lock()
 	if len(hb.Snapshot) > 0 {
@@ -1307,7 +1312,7 @@ func (s *Service) dropChild(hostID string, t *tunnel) {
 	if current {
 		delete(s.tunnels, hostID)
 		if p, _ := s.store.FederationChild(hostID); p != nil && p.Status == "connected" {
-			p.Status = "offline"
+			p.Status, p.LastSeenAt = "offline", time.Now().UnixMilli()
 			_ = s.store.UpsertFederationChild(*p)
 			offline = true
 		}
@@ -2045,17 +2050,8 @@ func (s *Service) supersededBy(accepted store.FederationChild) []store.Federatio
 // child still holding the deleted credential is refused at the tunnel and
 // registers again, so forgetting a host cannot strand it.
 func (s *Service) forget(hostID string) {
-	_ = s.store.DeleteFederationChild(hostID)
-	s.removeNotification(hostID)
-	s.removeProtocolNotification(hostID)
-	s.mu.Lock()
-	tunnel := s.tunnels[hostID]
-	delete(s.tunnels, hostID)
-	delete(s.queues, hostID)
-	delete(s.snapshots, hostID)
-	s.mu.Unlock()
-	if tunnel != nil {
-		_ = tunnel.conn.Close()
+	if err := s.deleteChild(hostID); err != nil {
+		slog.Error("federation host record not deleted", "host_id", hostID, "error", err)
 	}
 	s.publish(hostID, json.RawMessage(`{"t":"federation_hosts_changed"}`))
 }

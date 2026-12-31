@@ -422,7 +422,7 @@ function RedeemForm({ preview, name, busy, error, onError, onBack, onSubmit }: {
 
 // The invites and links of one agent, or of a whole host, kept current. `now`
 // moves with each refresh, so an ended link stops showing as live.
-function useInvites(hostId: string | undefined, sessionId?: string, slug?: string) {
+export function useInvites(hostId: string | undefined, sessionId?: string, slug?: string) {
   const conn = useStore((s) => s.conn);
   const version = useStore((s) => s.inviteVersions[hostId ?? LOCAL_HOST_ID] ?? 0);
   const listInvites = useStore((s) => s.listInvites);
@@ -455,7 +455,7 @@ function useInvites(hostId: string | undefined, sessionId?: string, slug?: strin
   return { invites, error, now, reload: load };
 }
 
-function InviteList({ hostId, invites, now, showAgent = false, reload }: {
+export function InviteList({ hostId, invites, now, showAgent = false, reload }: {
   hostId?: string;
   invites: InviteInfo[];
   now: number;

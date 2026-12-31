@@ -214,18 +214,56 @@ function MoveLinkDialog({ link, onClose }: { link: TreeLinkInfo; onClose: () => 
   </Dialog>;
 }
 
-function TreeLinkRow({ link, moving, onMove }: { link: TreeLinkInfo; moving: boolean; onMove: () => void }) {
+function TreeLinkRow({ link, moving, onMove, removing, setRemoving }: {
+  link: TreeLinkInfo;
+  moving: boolean;
+  onMove: () => void;
+  // Whether the row asks to confirm the removal of the host.
+  removing: boolean;
+  setRemoving: (removing: boolean) => void;
+}) {
+  const removeHost = useStore((s) => s.removeHost);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const blocked = moving ? 'A move is under way' : !link.connected ? 'Both hosts must be connected' : undefined;
+  const remove = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await removeHost(link.peerHost); // the daemon's hosts message refreshes the list
+      setRemoving(false);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
   return <li>
     <div className="invite-main">
       <div className="invite-title"><span title={link.peerHost}>{link.peerName}</span></div>
       <div className="paddler-faint">
         {link.side === 'parent' ? 'Parent' : 'Child'} · its access here: {link.grants === 'directory' ? 'messages only' : levelLabel(link.grants)}
         {' '}· this host's access there: {link.access === 'directory' ? 'messages only' : levelLabel(link.access)}
-        {blocked && ` · ${blocked}`}
+        {moving && ` · ${blocked}`}
+        {!link.connected && ` · offline${link.lastSeen ? `, last seen ${new Date(link.lastSeen).toLocaleString()}` : ''}`}
       </div>
+      {removing && <p className="invite-warning">
+        Its sessions, and any hosts behind it, leave this view, and its agents can no longer message agents here. Nothing on that machine is deleted.
+        {link.connected && ' It is connected now, so it will ask to join again until its parent setting is cleared.'}
+      </p>}
+      {error && <div className="paddlers-error" role="alert">{error}</div>}
     </div>
-    <button type="button" className="btn ghost" disabled={!!blocked} title={blocked} aria-label={`Move the link with ${link.peerName} to Iroh`} onClick={onMove}>Move to Iroh…</button>
+    {removing
+      ? <>
+        <button type="button" className="btn danger" disabled={busy} aria-label={`Remove ${link.peerName}`} onClick={() => void remove()}>Remove</button>
+        <button type="button" className="btn ghost" disabled={busy} autoFocus onClick={() => { setRemoving(false); setError(''); }}>Keep</button>
+      </>
+      : <>
+        <button type="button" className="btn ghost" disabled={!!blocked} title={blocked} aria-label={`Move the link with ${link.peerName} to Iroh`} onClick={onMove}>Move to Iroh…</button>
+        {link.side === 'child' && <button type="button" className="btn ghost" disabled={link.dialed} aria-label={`Remove ${link.peerName}…`}
+          title={link.dialed ? 'This host connects to it because of settings.federation.children. Delete its entry there first.' : undefined}
+          onClick={() => setRemoving(true)}>Remove…</button>}
+      </>}
   </li>;
 }
 
@@ -293,8 +331,10 @@ function HostLinkRow({ link, now, onChanged }: { link: HostLinkInfo; now: number
   </li>;
 }
 
-// The hosts linked with this one, and the tickets for more.
-export function HostLinksSection() {
+// The hosts linked with this one, and the tickets for more. `removing` is the
+// child whose removal is being confirmed, which the graph can also start.
+export function HostLinksSection({ removing, setRemoving }: { removing?: string; setRemoving: (peerHost?: string) => void }) {
+  const hosts = useStore((s) => s.hosts);
   const conn = useStore((s) => s.conn);
   const version = useStore((s) => s.inviteVersions[LOCAL_HOST_ID] ?? 0);
   const listHostLinks = useStore((s) => s.listHostLinks);
@@ -323,12 +363,12 @@ export function HostLinksSection() {
       controller.abort();
       clearInterval(timer);
     };
-  }, [load, conn, version]);
+  }, [load, conn, version, hosts]);
   const close = () => {
     setDialog(undefined);
     void load();
   };
-  return <section className="fleet-links invites" aria-labelledby={titleId}>
+  return <section className="invites" aria-labelledby={titleId}>
     <div className="invites-head">
       <span className="insp-links-title" id={titleId}>Paired hosts</span>
       <span className="insp-hint">Link a host outside this fleet, with an access level for each direction.</span>
@@ -344,10 +384,11 @@ export function HostLinksSection() {
     {treeLinks.length > 0 && <>
       <div className="invites-head fleet-tree-head">
         <span className="insp-links-title">Fleet links</span>
-        <span className="insp-hint">This host's links with its parent and children, which can move to Iroh.</span>
+        <span className="insp-hint">This host's links with its parent and children. A link can move to Iroh, and a child can be removed.</span>
       </div>
       <ul className="invite-list" aria-label="Fleet links">
         {treeLinks.map((link) => <TreeLinkRow key={link.peerHost} link={link} onMove={() => setDialog(link)}
+          removing={removing === link.peerHost} setRemoving={(on) => setRemoving(on ? link.peerHost : undefined)}
           moving={links.some((l) => l.peerHost === link.peerHost && l.replaces && l.state in PENDING)} />)}
       </ul>
     </>}

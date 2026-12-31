@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { useStore, LOCAL_HOST_ID } from '../store';
-import type { FederationHost } from '../wire';
+import type { FederationHost, InviteInfo } from '../wire';
+import { addressLabel } from '../messaging';
 import { HostLinksSection } from './HostLinks';
+import { InviteList, remaining, useInvites } from './Invites';
 
 const NODE_WIDTH = 260;
 const NODE_HEIGHT = 66;
@@ -17,6 +19,8 @@ export interface FleetNode {
   depth: number;
   x: number;
   y: number;
+  // The live links of a host outside the fleet, linked by its agents only.
+  agentLinks?: InviteInfo[];
 }
 
 export interface FleetEdge {
@@ -26,6 +30,21 @@ export interface FleetEdge {
   dialer?: 'child' | 'parent';
   // The two hosts are paired; neither is the other's parent.
   paired?: true;
+  // Only agents of the two hosts are linked.
+  agents?: true;
+}
+
+// Live agent links with hosts that are not in the host list, by the ID of the
+// other host.
+export function agentOnlyHosts(invites: InviteInfo[], hosts: FederationHost[], now: number): Map<string, InviteInfo[]> {
+  const known = new Set(hosts.map((host) => host.nodeId ?? host.id));
+  const out = new Map<string, InviteInfo[]>();
+  for (const invite of invites) {
+    if (invite.state !== 'active' || invite.expiresAt <= now || !invite.peer || known.has(invite.peer.host)) continue;
+    const links = out.get(invite.peer.host);
+    if (links) links.push(invite); else out.set(invite.peer.host, [invite]);
+  }
+  return out;
 }
 
 export interface FleetTopology {
@@ -38,11 +57,17 @@ export interface FleetTopology {
 // Hosts from a pre-topology daemon describe direct children only. Treating those
 // as local children retains a useful, correct one-hop Fleet View while newer
 // daemons provide parentId for all descendants.
-export function projectFleet(hosts: FederationHost[]): FleetTopology {
+export function projectFleet(hosts: FederationHost[], agentHosts = new Map<string, InviteInfo[]>()): FleetTopology {
   const byID = new Map<string, FederationHost>();
   for (const host of hosts) byID.set(host.id, host);
   if (!byID.has(LOCAL_HOST_ID)) {
     byID.set(LOCAL_HOST_ID, { id: LOCAL_HOST_ID, name: 'This host', local: true, status: 'connected' });
+  }
+  const linksByID = new Map<string, InviteInfo[]>();
+  for (const [peerHost, links] of agentHosts) {
+    const id = `agent-link:${peerHost}`;
+    byID.set(id, { id, name: links[0].peerHostName || peerHost });
+    linksByID.set(id, links);
   }
 
   const parentByID = new Map<string, string | undefined>();
@@ -93,16 +118,19 @@ export function projectFleet(hosts: FederationHost[]): FleetTopology {
 
   const nodes = [...byID.values()].map((host) => {
     const position = positions.get(host.id) ?? { x: nextLeaf++, depth: 0 };
+    const agentLinks = linksByID.get(host.id);
     return {
       host,
       parentId: parentByID.get(host.id),
       depth: position.depth,
       x: PADDING_X + NODE_WIDTH / 2 + position.x * (NODE_WIDTH + COLUMN_GAP),
       y: PADDING_Y + NODE_HEIGHT / 2 + position.depth * (NODE_HEIGHT + ROW_GAP),
+      ...(agentLinks && { agentLinks }),
     };
   });
   const edges = nodes.flatMap((node): FleetEdge[] => {
     if (!node.parentId) return [];
+    if (node.agentLinks) return [{ childId: node.host.id, parentId: node.parentId, agents: true }];
     if (node.host.link) return [{ childId: node.host.id, parentId: node.parentId, paired: true }];
     return [node.host.dialer ? { childId: node.host.id, parentId: node.parentId, dialer: node.host.dialer } : { childId: node.host.id, parentId: node.parentId }];
   });
@@ -135,6 +163,18 @@ function pathLabel(host: FederationHost): string {
   return host.path && host.path !== 'unreachable' ? ` · ${host.path}` : '';
 }
 
+// Whether the host is a direct child that could be gone for good.
+function removable(host: FederationHost): boolean {
+  return host.status === 'offline' && host.route?.length === 1 && !host.upstream && !host.link && host.dialer !== 'parent';
+}
+
+function agentLinksLabel(links: InviteInfo[], now: number): string {
+  const ends = `ends ${remaining(Math.max(...links.map((link) => link.expiresAt)) - now)}`;
+  if (links.length > 1) return `${links.length} agent links · last ${ends}`;
+  const [{ agent, peer }] = links;
+  return `${addressLabel(agent)} ↔ ${peer ? addressLabel(peer) : ''} · ${ends}`;
+}
+
 // Parent and TCP arrows share a link, so each is drawn a little to one side.
 const EDGE_OFFSET = 5;
 
@@ -147,6 +187,38 @@ function hostName(host: FederationHost): string {
   return host.name ?? host.id;
 }
 
+function AgentHostNode({ node, links, now, clipId, open, onToggle }: {
+  node: FleetNode;
+  links: InviteInfo[];
+  now: number;
+  clipId: string;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const path = links.find((link) => link.path)?.path;
+  const label = agentLinksLabel(links, now);
+  return (
+    <g className="fleet-node fleet-node-agents" transform={`translate(${node.x - NODE_WIDTH / 2} ${node.y - NODE_HEIGHT / 2})`}
+      role="button" tabIndex={0} aria-expanded={open} aria-label={`Agent links with ${hostName(node.host)}: ${label}`}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={onToggle}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        onToggle();
+      }}>
+      <title>{`${hostName(node.host)}, ${label}`}</title>
+      <rect width={NODE_WIDTH} height={NODE_HEIGHT} rx="8" />
+      <g clipPath={`url(#${clipId})`}>
+        <circle cx="15" cy="17" r="4" />
+        <text className="fleet-name" x="26" y="21">{hostName(node.host)}</text>
+        <text className="fleet-version" x="12" y="42">{label}</text>
+        <text className="fleet-status" x="12" y="57">Agent link only{path && ` · ${path}`}</text>
+      </g>
+    </g>
+  );
+}
+
 export function FleetView() {
   const hosts = useStore((state) => state.hosts);
   const renameHost = useStore((state) => state.renameHost);
@@ -155,7 +227,12 @@ export function FleetView() {
   const focusHostId = useStore((state) => state.fleetFocusHostId);
   const clearFocusHost = useStore((state) => state.clearFleetFocusHost);
   const openHostMetrics = useStore((state) => state.openHostMetrics);
-  const fleet = useMemo(() => projectFleet(hosts), [hosts]);
+  const { invites, now, reload: reloadInvites } = useInvites(undefined);
+  const agentHosts = useMemo(() => agentOnlyHosts(invites ?? [], hosts, now), [invites, hosts, now]);
+  const fleet = useMemo(() => projectFleet(hosts, agentHosts), [hosts, agentHosts]);
+  const [agentHost, setAgentHost] = useState<string>();
+  const shownLinks = agentHost === undefined ? undefined : agentHosts.get(agentHost);
+  const [removing, setRemoving] = useState<string>();
   const nodeByID = useMemo(() => new Map(fleet.nodes.map((node) => [node.host.id, node])), [fleet.nodes]);
   const panStart = useRef({ x: 0, y: 0, offsetX: 0, offsetY: 0 });
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
@@ -270,6 +347,10 @@ export function FleetView() {
             <svg width="26" height="10" aria-hidden="true"><line x1="1" y1="5" x2="25" y2="5" className="fleet-edge fleet-edge-paired" /></svg>
             Paired
           </span>
+          {agentHosts.size > 0 && <span className="fleet-legend-item">
+            <svg width="26" height="10" aria-hidden="true"><line x1="1" y1="5" x2="25" y2="5" className="fleet-edge fleet-edge-agents" /></svg>
+            Agent link only
+          </span>}
           <span className="fleet-legend-hint">✎ or double-click a name to rename a host</span>
         </div>
         {renameError && <div className="fleet-error" role="alert">{renameError}</div>}
@@ -303,6 +384,14 @@ export function FleetView() {
                 const parent = nodeByID.get(edge.parentId)!;
                 const childY = child.y - NODE_HEIGHT / 2;
                 const parentY = parent.y + NODE_HEIGHT / 2;
+                if (edge.agents) {
+                  return (
+                    <path key={`${edge.childId}--${edge.parentId}`} className="fleet-edge fleet-edge-agents"
+                      d={edgePath(child.x, childY, parent.x, parentY)}>
+                      <title>{`Only agents of ${hostName(parent.host)} and ${hostName(child.host)} are linked`}</title>
+                    </path>
+                  );
+                }
                 if (edge.paired) {
                   return (
                     <path key={`${edge.childId}--${edge.parentId}`} className="fleet-edge fleet-edge-paired" data-paired-id={edge.childId}
@@ -342,7 +431,10 @@ export function FleetView() {
               })}
             </g>
             <g className="fleet-nodes">
-              {fleet.nodes.map((node, index) => (
+              {fleet.nodes.map((node, index) => node.agentLinks ? (
+                <AgentHostNode key={node.host.id} node={node} links={node.agentLinks} now={now} clipId={`fleet-node-content-${index}`}
+                  open={node.agentLinks === shownLinks} onToggle={() => setAgentHost(node.agentLinks === shownLinks ? undefined : node.agentLinks?.[0].peer?.host)} />
+              ) : (
                 <g className={`fleet-node fleet-${statusLabel(node.host)}${pulseHostId === node.host.id ? ' fleet-node-pulse' : ''}`} data-host-id={node.host.id} transform={`translate(${node.x - NODE_WIDTH / 2} ${node.y - NODE_HEIGHT / 2})`} key={node.host.id}>
                   <title>{`${node.host.name ?? node.host.id}, ${version(node.host)}`}</title>
                   <rect width={NODE_WIDTH} height={NODE_HEIGHT} rx="8" />
@@ -397,6 +489,24 @@ export function FleetView() {
                       }}
                     >✎</text>
                   )}
+                  {removable(node.host) && (
+                    <text
+                      className="fleet-remove"
+                      x={NODE_WIDTH - 48}
+                      y="57"
+                      textAnchor="end"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Remove ${hostName(node.host)} from the fleet…`}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={() => setRemoving(node.host.nodeId ?? node.host.id)}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' && event.key !== ' ') return;
+                        event.preventDefault();
+                        setRemoving(node.host.nodeId ?? node.host.id);
+                      }}
+                    >Remove…</text>
+                  )}
                   <text className="fleet-metrics" x={NODE_WIDTH - 38} y="58" role="button" tabIndex={0}
                     aria-label={`Resource utilization for ${hostName(node.host)}`}
                     onPointerDown={(event) => event.stopPropagation()}
@@ -407,7 +517,19 @@ export function FleetView() {
             </svg>
           </div>
         </div>
-        <HostLinksSection />
+        <div className="fleet-links">
+          {shownLinks && <section className="invites fleet-agent-links" aria-label="Agent links">
+            <div className="invites-head">
+              <span className="insp-links-title">Agent links with {shownLinks[0].peerHostName || agentHost}</span>
+              <span className="insp-hint">Only these agents can message each other. That host is not in this fleet, and gave itself its name.</span>
+              <span className="invites-acts">
+                <button type="button" className="btn ghost" onClick={() => setAgentHost(undefined)}>Close</button>
+              </span>
+            </div>
+            <InviteList invites={shownLinks} now={now} showAgent reload={reloadInvites} />
+          </section>}
+          <HostLinksSection removing={removing} setRemoving={setRemoving} />
+        </div>
         <div className="foot fleet-foot">
           <span>{fleet.nodes.length} {fleet.nodes.length === 1 ? 'node' : 'nodes'} · {fleet.edges.length} {fleet.edges.length === 1 ? 'link' : 'links'}</span>
           <div className="fleet-actions">

@@ -35,6 +35,34 @@ const (
 // TreeLinks lists the tree links, which can be moved.
 func (s *Service) TreeLinks() []federation.TreeLink { return s.fed.TreeLinks() }
 
+// RemoveChild makes this host forget a child, together with what the agents
+// there, and on the hosts behind it, may send to agents here.
+func (s *Service) RemoveChild(hostID string) error {
+	links, err := s.st.HostLinks()
+	if err != nil {
+		return err
+	}
+	gone, err := s.fed.RemoveChild(hostID)
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		if l.PeerHost != hostID || l.Replaces == "" || l.State == store.PeerLinkActive || l.State == store.PeerLinkEnded {
+			continue
+		}
+		// The other host learns of it when it tries to redeem the ticket.
+		if _, err := s.Unpair(l.ID); err != nil {
+			slog.Warn("move of a removed host's link not given up", "grant", l.ID, "peer_host", hostID, "error", err)
+		}
+	}
+	err = s.msg.RevokeHostLinks(gone)
+	s.changed()
+	if err != nil {
+		return fmt.Errorf("the host was removed, but its agents may still have permission to send messages here: %w", err)
+	}
+	return nil
+}
+
 func (s *Service) treeLink(hostID string) (federation.TreeLink, bool) {
 	for _, l := range s.fed.TreeLinks() {
 		if l.HostID == hostID {

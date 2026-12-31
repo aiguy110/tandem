@@ -276,10 +276,35 @@ func (s *Service) RevokePaddlerLinks(slug string) error {
 		return err
 	}
 	slog.Info("paddler links revoked and requests closed", "paddler", slug, "link_targets", len(targets))
+	s.linksRevoked(targets)
+	return nil
+}
+
+// RevokeHostLinks removes what the agents of hosts that left the fleet may do
+// here, and ends the open conversations with them. Links from an invite stay.
+func (s *Service) RevokeHostLinks(hosts []string) error {
+	targets := map[string]struct{}{}
+	var errs []error
+	for _, host := range hosts {
+		got, err := s.st.RevokeAgentMsgHost(host, ms(s.now()))
+		if err != nil {
+			slog.Error("message links of a removed host not revoked", "host_id", host, "error", err)
+			errs = append(errs, err)
+			continue
+		}
+		slog.Info("message links of a removed host revoked", "host_id", host, "link_targets", len(got))
+		for target := range got {
+			targets[target] = struct{}{}
+		}
+	}
+	s.linksRevoked(targets)
+	return errors.Join(errs...)
+}
+
+func (s *Service) linksRevoked(targets map[string]struct{}) {
 	s.invalidateDirectory()
 	for target := range targets {
 		s.notifyLinksChanged(target)
 	}
 	s.summaryChanged()
-	return nil
 }

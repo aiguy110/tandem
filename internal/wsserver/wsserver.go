@@ -2655,7 +2655,7 @@ func (c *connection) handle(m clientMessage) {
 	case "hold_message", "held_messages", "held_remove", "held_resume":
 		go c.handleHeld(m)
 	case "host_pair_create", "host_pair_check", "host_pair_redeem", "host_links", "host_link_access", "host_link_unpair",
-		"host_move", "host_move_offer", "host_move_cancel":
+		"host_move", "host_move_offer", "host_move_cancel", "host_remove":
 		go c.handleHostLink(m)
 	case "introduction_create", "introduction_accept":
 		go c.handleIntroduction(m)
@@ -3074,7 +3074,7 @@ func (c *connection) startSearch(m clientMessage) {
 var asyncForwards = map[string]bool{
 	"invite_create": true, "invite_check": true, "invite_redeem": true, "invite_list": true, "invite_revoke": true, "relay_settings": true,
 	"hold_message": true, "held_messages": true, "held_remove": true, "held_resume": true,
-	"host_pair_create": true, "host_pair_check": true, "host_pair_redeem": true, "host_links": true, "host_move": true,
+	"host_pair_create": true, "host_pair_check": true, "host_pair_redeem": true, "host_links": true, "host_move": true, "host_remove": true,
 	"introduction_create": true, "introduction_accept": true,
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
 	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,

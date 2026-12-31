@@ -36,6 +36,7 @@ type Invites interface {
 	Move(ctx context.Context, hostID string, want invites.HostAccess) (invites.HostLinkInfo, error)
 	OfferMove(ctx context.Context, origin, ticket string, want invites.HostAccess) (state string, err error)
 	CancelMove(origin, id string) error
+	RemoveChild(hostID string) error
 }
 
 // BroadcastInvitesChanged tells views of invites and host links to refresh. It
@@ -167,6 +168,8 @@ func (c *connection) handleHostLink(m clientMessage) {
 			reply["state"], err = svc.OfferMove(ctx, m.FederationOrigin, m.Ticket, want)
 		case "host_move_cancel":
 			err = svc.CancelMove(m.FederationOrigin, m.HostLinkID)
+		case "host_remove":
+			reply["peerHost"], err = m.PeerHost, svc.RemoveChild(m.PeerHost)
 		default:
 			err = fmt.Errorf("unknown host link command %q", m.T)
 		}

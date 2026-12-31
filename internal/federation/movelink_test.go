@@ -172,6 +172,70 @@ func TestMovedChildIsNotDialledAgain(t *testing.T) {
 	}
 }
 
+func TestRemovedChildMustAskAgain(t *testing.T) {
+	f := startUpstreamFleet(t, nil, nil, nil)
+	if l := treeLinkTo(f.root, f.alphaID); l == nil || l.LastSeen == 0 || l.Dialed {
+		t.Fatalf("link before: %+v", l)
+	}
+	if err := f.root.SetHostName(f.alphaID, "attic"); err != nil {
+		t.Fatal(err)
+	}
+	f.root.mu.Lock()
+	f.root.topologies[f.alphaID] = []Host{{ID: "behind", NodeID: "behind"}, {ID: f.betaID, NodeID: f.betaID}}
+	f.root.mu.Unlock()
+	gone, err := f.root.RemoveChild(f.alphaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// beta is still a child of its own.
+	if len(gone) != 2 || gone[0] != f.alphaID || gone[1] != "behind" {
+		t.Errorf("gone: %v", gone)
+	}
+	if treeLinkTo(f.root, f.alphaID) != nil || treeLinkTo(f.root, f.betaID) == nil || f.root.HostNames()[f.alphaID] != "" {
+		t.Errorf("after: %+v, names %v", f.root.TreeLinks(), f.root.HostNames())
+	}
+	eventuallyTest(t, "alpha to ask again", func() bool {
+		for _, n := range f.rootCenter.List() {
+			if n.ID == "federation-registration-"+f.alphaID {
+				return true
+			}
+		}
+		return false
+	})
+	if _, err := f.root.RemoveChild(f.alphaID); err == nil {
+		t.Error("a host that waits for approval was removed")
+	}
+	if _, err := f.alpha.RemoveChild(f.rootID); err == nil {
+		t.Error("a parent was removed")
+	}
+}
+
+func TestDialedChildIsNotRemoved(t *testing.T) {
+	child, server := adoptionChild(t, Options{JoinToken: "token"})
+	parentStore := openStore(t)
+	parent, stop := runAdoptingParent(t, parentStore, ChildLink{URL: server.URL, JoinToken: "token"})
+	eventuallyTest(t, "the adoption", func() bool { return connectedHost(parent) != nil })
+	id := child.SelfID()
+	if l := treeLinkTo(parent, id); l == nil || !l.Dialed {
+		t.Errorf("link: %+v", l)
+	}
+	if _, err := parent.RemoveChild(id); err == nil || treeLinkTo(parent, id) == nil {
+		t.Errorf("a configured child was removed: %v", err)
+	}
+	stop()
+	// Once the configuration no longer names it, it can be.
+	restarted, err := New(Options{Store: parentStore, Name: "workstation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.RemoveChild(id); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := parentStore.FederationAdoption(server.URL); err != nil || a != nil || len(restarted.TreeLinks()) != 0 {
+		t.Errorf("adoption %+v %v, links %+v", a, err, restarted.TreeLinks())
+	}
+}
+
 // A host's access is its own: neither end of a tree link may speak for a host
 // that has a link of its own with this daemon.
 func TestLinkedHostsCannotBeImpersonated(t *testing.T) {

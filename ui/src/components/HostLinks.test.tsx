@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { __testApplyServerMsg, LOCAL_HOST_ID, useStore } from '../store';
 import { WsClient } from '../ws/client';
-import type { ClientMsg, HostLinkInfo, ServerMsg } from '../wire';
+import type { ClientMsg, HostLinkInfo, InviteInfo, ServerMsg } from '../wire';
 import { FleetView } from './FleetView';
 
 const initialState = useStore.getState();
@@ -85,6 +85,51 @@ it('asks to move a fleet link, keeping the access the hosts have', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Withdraw move with laptop' }));
   fireEvent.click(screen.getByRole('button', { name: 'Withdraw move' }));
   expect(last('host_link_unpair')).toMatchObject({ hostLinkId: 'hl-1' });
+});
+
+it('removes a child after confirmation, also from its offline node', async () => {
+  const child = { peerHost: 'off', peerName: 'attic', side: 'child', connected: false, access: 'admin', grants: 'message', lastSeen: 1 };
+  useStore.setState({ hosts: [{ id: LOCAL_HOST_ID, name: 'Here', local: true }, { id: 'off', name: 'attic', status: 'offline', route: ['off'] }, { id: 'on', name: 'nas', status: 'connected', route: ['on'] }] });
+  render(<FleetView />);
+  await reply('host_links', { treeLinks: [child, { ...child, peerHost: 'up', peerName: 'root', side: 'parent' }, { ...child, peerHost: 'on', peerName: 'nas', connected: true, dialed: true }] });
+  const row = (name: string) => screen.queryByRole('button', { name: `Remove ${name}…` }) as HTMLButtonElement | null;
+  expect(row('root')).toBeNull();
+  expect(row('nas')?.disabled).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Remove nas from the fleet…' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remove attic from the fleet…' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Keep' }));
+  fireEvent.click(row('attic')!);
+  expect(last('host_remove')).toBeUndefined();
+  fireEvent.click(screen.getByRole('button', { name: 'Remove attic' }));
+  expect(last('host_remove')).toMatchObject({ peerHost: 'off' });
+  await reply('host_remove', { peerHost: 'off' });
+  await act(async () => __testApplyServerMsg({ t: 'hosts', hosts: [] }));
+  await reply('host_links', { treeLinks: [] });
+  expect(screen.queryByText('attic')).toBeNull();
+});
+
+it('shows a host that only agents link, with its links', async () => {
+  const invite = (over: Partial<InviteInfo>): InviteInfo => ({
+    id: 'i1', role: 'issuer', state: 'active', agent: { host: 'me', agent: 'a', name: 'yours' }, peer: { host: 'far', agent: 'b', name: 'theirs' },
+    peerHostName: 'Janus', budgetIn: 1, budgetOut: 1, createdAt: 1, expiresAt: Date.now() + 23 * 3_600_000, path: 'relayed', ...over,
+  });
+  useStore.setState({ hosts: [{ id: LOCAL_HOST_ID, name: 'Here', local: true }, { id: 'route@x', nodeId: 'known', name: 'nas', status: 'connected' }] });
+  render(<FleetView />);
+  await reply('invite_list', { invites: [
+    invite({}), invite({ id: 'i2', peer: { host: 'known', agent: 'c', name: 'known' }, peerHostName: 'Known' }),
+    invite({ id: 'i3', state: 'ended', peer: { host: 'old', agent: 'c', name: 'old' }, peerHostName: 'Old' }), invite({ id: 'i4', state: 'issued', peer: undefined, peerHostName: undefined }),
+  ] });
+  expect(screen.getAllByRole('button', { name: /^Agent links with/ })).toHaveLength(1);
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Agent links with Janus: @yours ↔ @theirs · ends in 23 h' }), { key: 'Enter' });
+  const links = within(screen.getByRole('region', { name: 'Agent links' }));
+  fireEvent.click(links.getByRole('button', { name: 'Revoke @theirs' }));
+  fireEvent.click(links.getByRole('button', { name: 'End link' }));
+  expect(last('invite_revoke')).toMatchObject({ inviteId: 'i1' });
+  await reply('invite_revoke', { invite: invite({ state: 'ended' }) });
+  await reply('invite_list', { invites: [] });
+  expect(screen.queryByText('Janus')).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Agent links' })).toBeNull();
 });
 
 it('changes what a paired host may do here, and unpairs it after confirmation', async () => {

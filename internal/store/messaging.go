@@ -318,6 +318,52 @@ WHERE status = 'pending' AND CASE WHEN json_valid(envelope) THEN json_extract(en
 	return targets, nil
 }
 
+// RevokeAgentMsgHost removes what agents on host may do here: their links and
+// link requests. It ends open conversations with them and pending deliveries
+// to them. What belongs to a peer link has its own grant and stays. It returns
+// the link targets whose views changed.
+func (s *Store) RevokeAgentMsgHost(host string, at int64) (map[string]struct{}, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`DELETE FROM agent_msg_links WHERE fromHost = ? RETURNING toSession`, host)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	targets := make(map[string]struct{})
+	for rows.Next() {
+		var target string
+		if err := rows.Scan(&target); err != nil {
+			return nil, err
+		}
+		targets[target] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`DELETE FROM agent_msg_link_requests WHERE peerHost = ?`, []any{host}},
+		{`UPDATE agent_msg_requests SET status = 'gone', closedAt = ? WHERE status = 'open' AND toHost = ? AND grantId = ''`, []any{at, host}},
+		{`UPDATE agent_msg_obligations SET status = 'closed', closedAt = ? WHERE status IN ('open', 'pending') AND askerHost = ? AND grantId = ''`, []any{at, host}},
+		{`UPDATE agent_msg_outbox SET status = 'failed', error = 'recipient_gone', updatedAt = ? WHERE status = 'pending' AND toHost = ? AND grantId = ''`, []any{at, host}},
+	} {
+		if _, err := tx.Exec(q.sql, q.args...); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return targets, nil
+}
+
 // AgentMsgInbound records an accepted inbound envelope. It is the dedupe key
 // and the budget ledger (rows with a LinkID count against that link).
 type AgentMsgInbound struct {

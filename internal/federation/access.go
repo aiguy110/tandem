@@ -360,6 +360,7 @@ var commandLevels = map[string]Level{
 	"host_link_access":         LevelAdmin,
 	"host_link_unpair":         LevelAdmin,
 	"host_move":                LevelAdmin,
+	"host_remove":              LevelAdmin,
 	"relay_settings":           LevelAdmin,
 	"dashboard_access":         LevelAdmin,
 }
