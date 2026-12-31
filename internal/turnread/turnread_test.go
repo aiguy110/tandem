@@ -181,6 +181,27 @@ func TestReadIncludesTheVerdict(t *testing.T) {
 	}
 }
 
+func TestReadTellsWhetherTheTurnCardIsOpen(t *testing.T) {
+	f := newFixture(t)
+	f.add("prompt_started", `{"promptId":"p"}`)
+	f.add("status", `{"status":"idle"}`)
+	check := func(want bool) {
+		t.Helper()
+		if got := f.read("p").CardOpen; got != want {
+			t.Errorf("cardOpen = %v, want %v", got, want)
+		}
+	}
+	check(false)
+	if err := f.db.PutAttentionItem(store.AttentionItem{ID: "turn_complete:one", Kind: "turn_complete", Subject: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := f.db.ResolveAttentionItem("turn_complete:one", 1, "answered"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
 func TestReadTellsRequestsFromAnswers(t *testing.T) {
 	f := newFixture(t)
 	f.add("prompt_started", `{"promptId":"p"}`)
