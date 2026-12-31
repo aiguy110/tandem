@@ -131,6 +131,7 @@ inside Tandem". For changes outside Tandem (Jira, GitHub, CI), see
 | `source_update_diverged` | `repo` (Tandem's source checkout), `release` |
 | `attention_raised` | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` (`true`, `false`) |
 | `attention_resolved` | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` (`true`, `false`), `resolution` |
+| `turn_card_changed` | `sessionId`, `sessionName`, `repo`, `paddler`, `promptId`, `change` (`read`, `replied`, `dismissed`, `replaced`), `cleared` (`true`, `false`) |
 
 `fields` match exactly. `keywords` is a list of groups: any group matches when
 all of its terms appear as whole words. `scope` is `own` (the default for an
@@ -142,6 +143,12 @@ To wake only on turns that need the user, match `turn_ended` with
 `fields: {needsUser: "true"}`. A decision model judges the agent's final reply, so
 the match fires a few seconds after the turn ends. It never fires on a host
 without turn triage, or for a turn that could not be judged.
+
+`turn_card_changed` says what happened to a finished turn's card. `cleared` is
+`false` when the card stays, because a script had it wait for a reply or
+dismissal, or the user set a reminder on it. `replaced` means a newer turn's
+card took its place. A turn the user watched end has no card, so don't rely on
+this event to learn that they saw a turn.
 
 Attention events carry only string metadata, not titles, messages, or
 request payloads. Use `attention_list` to read local summaries. Session

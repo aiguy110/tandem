@@ -25,6 +25,7 @@ const (
 	KindRateLimited           = "rate_limited"
 	KindAttentionRaised       = "attention_raised"
 	KindAttentionResolved     = "attention_resolved"
+	KindTurnCardChanged       = "turn_card_changed"
 	// Script job alerts: the job was paused because its script kept failing
 	// to load, its frontmatter drifted from the registered one, a wake agent
 	// kept suppressing its runs, a run could not reach the agent it wakes, or
@@ -63,6 +64,7 @@ var kindFields = map[string][]string{
 	KindRateLimited:               {"sessionId", "sessionName", "repo", "paddler", "harness", "resetAt", "autoContinue"},
 	KindAttentionRaised:           {"kind", "subject", "itemId", "sourceRef", "blocking"},
 	KindAttentionResolved:         {"kind", "subject", "itemId", "sourceRef", "blocking", "resolution"},
+	KindTurnCardChanged:           {"sessionId", "sessionName", "repo", "paddler", "promptId", "change", "cleared"},
 	KindAutomationJobBroken:       {"repo", "script", "jobId"},
 	KindAutomationJobDrifted:      {"repo", "script", "jobId"},
 	KindAutomationJobSuppressed:   {"repo", "script", "jobId"},
@@ -163,6 +165,14 @@ func (e Event) summary(owner string) string {
 		out = e.Kind + ": " + f["kind"] + " for " + f["subject"]
 		if f["resolution"] != "" {
 			out += " (" + f["resolution"] + ")"
+		}
+	case KindTurnCardChanged:
+		out = "the card of a turn in session " + quote(f["sessionName"]) + " was " + f["change"]
+		if f["change"] == "replied" {
+			out += " to"
+		}
+		if f["cleared"] != "true" {
+			out += " and stays"
 		}
 	default:
 		out = e.Kind

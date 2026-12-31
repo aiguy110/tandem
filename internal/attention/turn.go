@@ -9,8 +9,16 @@ const TurnKind = "turn_complete"
 // TurnDetails is the Details of a TurnKind item.
 type TurnDetails struct {
 	// Seq is the event at which the turn ended.
-	Seq    int64       `json:"seq"`
-	Triage *TurnTriage `json:"triage,omitempty"`
+	Seq int64 `json:"seq"`
+	// PromptID started the turn whose reply the card shows: an earlier one
+	// than Seq's when that turn said nothing. It is "" when no prompt did, and
+	// on cards raised before it was recorded.
+	PromptID string `json:"promptId,omitempty"`
+	// ReadAt and RepliedAt are when the user first read or replied to the turn
+	// while its card stayed.
+	ReadAt    int64       `json:"readAt,omitempty"`
+	RepliedAt int64       `json:"repliedAt,omitempty"`
+	Triage    *TurnTriage `json:"triage,omitempty"`
 	// Handled is the latest mark on the turn, including one the user undid.
 	Handled *TurnHandled `json:"handled,omitempty"`
 	// CoveredByRequest is the open request_attention item that already tells

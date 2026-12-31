@@ -333,8 +333,8 @@ func (a *attentionProducers) correctTurn(item attention.Item, bin, rank string) 
 	return err
 }
 
-// userPrompted notes the user's reply for tuning. It clears the cards that wait
-// for one, and drops a reminder about a turn they just replied to.
+// userPrompted notes the user's reply for tuning. It clears the session's cards,
+// with any reminder on them, except those that wait to be dismissed.
 func (a *attentionProducers) userPrompted(sessionID string) {
 	if a.judge != nil {
 		if err := a.db.MarkTurnReplied(sessionID, time.Now().UnixMilli()); err != nil {
@@ -344,10 +344,7 @@ func (a *attentionProducers) userPrompted(sessionID string) {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
 	for _, turn := range a.openTurns(sessionID) {
-		rule := turn.detail.ClearsOn()
-		if rule == attention.ClearOnReply || rule == attention.ClearOnRead && turn.HiddenUntil != 0 {
-			a.resolve(turn.ID, "answered")
-		}
+		a.changeTurn(&turn, attention.TurnReplied, turn.detail.ClearsOn() != attention.ClearOnDismiss, nil)
 	}
 }
 
@@ -380,7 +377,10 @@ func (a *attentionProducers) updateCard(ctx context.Context, u wsserver.Attentio
 	case "unhandle":
 		return a.unhandle(item.ID)
 	case "dismiss":
-		if item.Kind == attention.TurnKind || item.Kind == telegram.StrangerKind || item.Kind == attention.ScriptNotificationKind {
+		if item.Kind == attention.TurnKind {
+			return a.dismissTurn(item)
+		}
+		if item.Kind == telegram.StrangerKind || item.Kind == attention.ScriptNotificationKind {
 			return a.Resolve(item.ID, "dismissed")
 		}
 		if attention.IsNotification(item.ID) {

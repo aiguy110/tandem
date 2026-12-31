@@ -85,3 +85,5 @@ from the same turn: report the request, not both.
 
 To react without polling, match `attention_raised` or `attention_resolved`
 in a [trigger or standing intent](paddlers.md#event-kinds-for-match).
+For finished turns, `turn_card_changed` also tells a read from a reply, and
+names the turn.

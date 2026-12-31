@@ -38,6 +38,9 @@ type attentionProducers struct {
 	judge    turnJudge // nil when turn triage is off
 	// turnJudged publishes the verdict on a finished turn; nil in tests.
 	turnJudged func(sessionID, promptID string, needsUser bool)
+	// turnChanged publishes what happened to a finished turn's card; nil in
+	// some tests.
+	turnChanged func(attention.TurnChange)
 	// pushTurn shows a turn that needs the user on their phone; nil in tests.
 	pushTurn func(item attention.Item, reply string)
 	pushed   sync.Map   // session ID to the end of the last turn pushed
@@ -222,12 +225,13 @@ func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, se
 	if seq <= readSeq(sessionID) {
 		return
 	}
-	if !a.makeWay(sessionID, seq, severity) {
+	promptID, shown := a.shownTurn(sessionID, seq, severity, readSeq)
+	if !a.makeWay(sessionID, seq, shown, severity) {
 		return
 	}
 	id := turnCardID(sessionID)
 	detail := a.carried(sessionID, seq, severity)
-	detail.Seq = seq
+	detail.Seq, detail.PromptID = seq, promptID
 	// A failure is always shown: the request does not tell the user about it.
 	if severity == "success" {
 		if raised := a.requests.RaisedIn(sessionID, seq); len(raised) > 0 {
@@ -235,7 +239,11 @@ func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, se
 			slog.Info("finished turn covered by request", "session_id", sessionID, "seq", seq, "request", raised[0].ID, "requests", len(raised))
 		}
 	}
-	a.resolve(id, "superseded")
+	for _, turn := range a.openTurns(sessionID) {
+		if turn.ID == id {
+			a.replaceTurn(turn, shown)
+		}
+	}
 	details, _ := json.Marshal(detail)
 	a.raise(attention.Item{ID: id, Kind: attention.TurnKind, Subject: sessionID, SourceRef: sessionID, Title: title, Severity: severity, Details: details})
 	if a.judge != nil && severity == "success" {
@@ -254,9 +262,12 @@ func (a *attentionProducers) requestCleared(request attention.Item) {
 		if detail.CoveredByRequest != request.ID {
 			continue
 		}
-		if request.Resolution == "answered" && detail.ClearsOn() != attention.ClearOnDismiss {
-			a.resolve(turn.ID, "answered")
-			continue
+		if request.Resolution == "answered" {
+			clears := detail.ClearsOn() != attention.ClearOnDismiss
+			a.changeTurn(&turn, attention.TurnReplied, clears, nil)
+			if clears {
+				continue
+			}
 		}
 		detail.CoveredByRequest = ""
 		var raised attention.RequestDetails
@@ -278,9 +289,9 @@ func (a *attentionProducers) readTurn(sessionID string, seq int64) {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
 	for _, turn := range a.openTurns(sessionID) {
-		// A card set to remind the user again comes back even if they read the turn.
-		if turn.HiddenUntil == 0 && turn.detail.Seq <= seq && turn.detail.ClearsOn() == attention.ClearOnRead {
-			a.resolve(turn.ID, "answered")
+		if turn.detail.Seq <= seq {
+			// A card set to remind the user again comes back even if they read the turn.
+			a.changeTurn(&turn, attention.TurnRead, turn.HiddenUntil == 0 && turn.detail.ClearsOn() == attention.ClearOnRead, nil)
 		}
 	}
 }

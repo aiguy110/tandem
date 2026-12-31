@@ -573,6 +573,7 @@ publishing the same event twice is a no-op.
 | `source_update_diverged` | `update:<repo>:<release>:<ns>` | `repo` (the source checkout), `release` | why it cannot fast-forward |
 | `attention_raised` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` | none |
 | `attention_resolved` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking`, `resolution` | none |
+| `turn_card_changed` | opaque | session fields, plus `promptId`, `change` (`read`, `replied`, `dismissed`, `replaced`), `cleared` (`true` or `false`) | session name |
 
 `proposal_decided` is published once the user's approval or denial of a paddler or
 trigger proposal is recorded; it is about the proposing session and its paddler, so a
@@ -585,6 +586,16 @@ or `false`; the other fields are strings as well. Neither event contains a title
 message, or source payload. Session items carry session scope, while proposals about
 a paddler can carry paddler scope. Federated attention does not replay remote events
 into the parent's local history.
+
+`turn_card_changed` says what happened to the card of a finished turn. `promptId` names the
+turn whose reply the card showed, and is empty when no prompt started it. `cleared` is
+`false` when the card stays, because its
+[clearing rule](notification-policy.md#clearing-rules) asks for something else or the user
+set a reminder on it. While a card stays, its first read and first reply are published, and
+not later ones. `replied` includes answering the turn's request. `replaced` means a newer
+turn's card took its place; a turn that says nothing keeps the earlier turn's card and
+publishes nothing. Closing the session is only an `attention_resolved`, with `resolution`
+`expired`. A turn the user watched end has no card, and so none of these events.
 
 An event is journaled in `orchestration_events` only when some trigger, intent or script
 subscription matches it, and its deliveries are written in the same transaction. An event
@@ -682,9 +693,9 @@ intents can't name a host.
 - **Permission.** The other host decides: its [access policy](federation.md#controlling-hosts-above-and-beside-you)
   must give this host `view`. An agent invite never does.
 - **Kinds.** Only what sessions, cards, scripts and jobs do: `session_idle`,
-  `session_requires_action`, `turn_ended`, `rate_limited`, `attention_*`, `script_reported`,
-  `automation_job_*` and `source_update_diverged`. A paddler's messages, timers, collections
-  and proposals stay on their host.
+  `session_requires_action`, `turn_ended`, `rate_limited`, `attention_*`,
+  `turn_card_changed`, `script_reported`, `automation_job_*` and `source_update_diverged`. A
+  paddler's messages, timers, collections and proposals stay on their host.
 - **Matching** happens on the subscribing host. `scope` defaults to `any`, and `own` is
   refused, because it means this host's paddler. `session:`, `paddler:` and `repo:` scopes
   refer to the other host.

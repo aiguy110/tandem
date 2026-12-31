@@ -513,6 +513,20 @@ the card also leaves the Handled list and survives newer turns the user didn't s
 It returns `{updated, why}`. `updated` is false, without an error, when the turn has no open
 card. That includes a turn the user read before the script ran.
 
+### Following a turn's card
+
+A script subscribed to `turn_card_changed` learns when the user reads, replies to or
+dismisses a finished turn's card, and when a newer turn's card replaces it. `change` says
+which, `cleared` whether the card is gone, and `sessionId` and `promptId` name the turn, as
+in its `turn_ended` event. The details are in [`orchestration.md`](orchestration.md#events).
+
+```yaml
+events:
+  - kind: turn_card_changed
+    fields: { cleared: "true" }
+    scope: any
+```
+
 ## Immutable browser snapshots
 
 `browser.snapshot` names a copied, immutable browser state. For each run:

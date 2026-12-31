@@ -179,6 +179,11 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			orch.TurnJudged(sessionID, promptID, needsUser)
 		}
 	}
+	attentionSources.turnChanged = func(change attention.TurnChange) {
+		if orch := orchRef.Load(); orch != nil {
+			orch.PublishTurnChange(change)
+		}
+	}
 	var telegramRef atomic.Pointer[telegram.Manager]
 	attentionSources.pushTurn = func(item attention.Item, reply string) {
 		if m := telegramRef.Load(); m != nil {
@@ -1151,7 +1156,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slug, ok := paddlerService.PaddlerOfSession(id)
 			return attention.HandledBy{Kind: "paddler", ID: slug, Name: paddlerName(slug)}, ok
 		}}
-	turnCards := turnCardHandler{attentionProducers: attentionSources, token: token, readSeq: agents.ReadSeq, runName: automationService.RunName}
+	turnCards := turnCardHandler{attentionProducers: attentionSources, token: token, readSeq: agents.ReadSeq,
+		runName: automationService.RunName, runChain: automationService.RunChain}
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == attention.TurnCardPath {
 			turnCards.ServeHTTP(w, r)

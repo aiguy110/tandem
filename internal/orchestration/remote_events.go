@@ -46,7 +46,7 @@ const (
 // and stay on their host.
 var remoteKinds = []string{
 	KindSessionIdle, KindSessionRequiresAction, KindTurnEnded, KindRateLimited,
-	KindAttentionRaised, KindAttentionResolved, KindScriptReported,
+	KindAttentionRaised, KindAttentionResolved, KindTurnCardChanged, KindScriptReported,
 	KindAutomationJobBroken, KindAutomationJobDrifted, KindAutomationJobSuppressed,
 	KindAutomationJobWakeFailed, KindAutomationJobEventsFailed, KindSourceUpdateDiverged,
 }

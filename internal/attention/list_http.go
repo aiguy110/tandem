@@ -31,7 +31,7 @@ type listItem struct {
 	ResolvedAt int64  `json:"resolvedAt"`
 	ExpiresAt  int64  `json:"expiresAt"`
 	Resolution string `json:"resolution"`
-	// PromptID is the prompt whose turn raised an open turn card. With
+	// PromptID is the prompt whose turn an open turn card shows. With
 	// Subject, the session, it names the turn to read or mark.
 	PromptID string `json:"promptId,omitempty"`
 	// Triage is the verdict on a finished turn, when there is one.
@@ -98,6 +98,10 @@ func (f *Feed) Summaries(q ListQuery) Summaries {
 		}
 		var details TurnDetails
 		if json.Unmarshal(item.Details, &details) != nil {
+			continue
+		}
+		if details.PromptID != "" {
+			summaries[i].PromptID = details.PromptID
 			continue
 		}
 		promptID, err := f.EndedPrompt(item.Subject, details.Seq)

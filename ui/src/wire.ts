@@ -1541,7 +1541,7 @@ export interface PaddlerCreateInput {
 }
 
 // Proactive orchestration (docs/orchestration.md, "Step 3 design").
-export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired' | 'collection_changed' | 'proposal_decided' | 'rate_limited'
+export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired' | 'collection_changed' | 'proposal_decided' | 'rate_limited' | 'turn_card_changed'
   | 'automation_job_broken' | 'automation_job_drifted' | 'automation_job_suppressed' | 'automation_job_wake_failed' | 'automation_job_events_failed' | 'source_update_diverged';
 
 export interface OrchMatch {

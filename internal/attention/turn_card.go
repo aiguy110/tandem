@@ -62,6 +62,26 @@ func (d *TurnDetails) Placement() *TurnTriage {
 	return &placed
 }
 
+// What can happen to a finished turn's card.
+const (
+	TurnRead      = "read"
+	TurnReplied   = "replied"
+	TurnDismissed = "dismissed"
+	TurnReplaced  = "replaced" // by a newer turn's card
+)
+
+// TurnChange is something that happened to a finished turn's card.
+type TurnChange struct {
+	SessionID string
+	PromptID  string
+	Change    string
+	// Cleared is false when the card stays: its clearing rule asks for
+	// something else, or the user set a reminder on it.
+	Cleared bool
+	// Chain is what led to the script run that caused the change, if one did.
+	Chain []string
+}
+
 // TurnCardRequest sets parts of one turn's card, named as events name the
 // turn. Fields left out keep their value.
 type TurnCardRequest struct {
@@ -73,6 +93,8 @@ type TurnCardRequest struct {
 	Folded    *bool    `json:"folded,omitempty"`
 	Summary   *string  `json:"summary,omitempty"` // "" removes it
 	ClearOn   string   `json:"clearOn,omitempty"`
+	// Chain is what led to the run, for the events the change publishes.
+	Chain []string `json:"-"`
 }
 
 // TurnCardResult says whether the card was updated and, if not, why.

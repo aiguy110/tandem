@@ -235,6 +235,10 @@ dismiss it. Those cards also survive newer turns the user didn't start, so use
 them only for something the user has to answer. `card` is `{updated, why}`;
 `updated` is false, with no error, when the turn has no open card any more.
 
+To learn when the user reads, replies to or dismisses the card, or a newer turn
+replaces it, subscribe to
+[`turn_card_changed`](paddlers.md#event-kinds-for-match).
+
 ### Calling models
 
 Every run has `TANDEM_INFERENCE_URL` and `TANDEM_INFERENCE_KEY`, with no grant

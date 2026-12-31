@@ -2,10 +2,12 @@ package orchestration
 
 import (
 	"encoding/json"
+	"maps"
 	"testing"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -42,6 +44,29 @@ func (h *harness) received(id string) []ScriptEvent {
 		}
 	}
 	return out
+}
+
+func TestTurnCardChangesReachSubscribers(t *testing.T) {
+	h := newHarness(t)
+	h.session("s1", "dev")
+	h.subscribe("cleared", "paddler:dev", Match{Kind: KindTurnCardChanged, Fields: map[string]string{"cleared": "true"}})
+	h.subscribe("other", "paddler:ops", Match{Kind: KindTurnCardChanged})
+	h.svc.PublishTurnChange(attention.TurnChange{SessionID: "s1", PromptID: "p1", Change: attention.TurnRead})
+	h.svc.PublishTurnChange(attention.TurnChange{SessionID: "s1", PromptID: "p1", Change: attention.TurnReplied, Cleared: true})
+	h.svc.PublishTurnChange(attention.TurnChange{SessionID: "gone", PromptID: "p1", Change: attention.TurnRead, Cleared: true})
+	h.svc.drain()
+	got := h.received("cleared")
+	if len(got) != 1 {
+		t.Fatalf("got %+v, want the reply only", got)
+	}
+	want := map[string]string{"sessionId": "s1", "sessionName": "s1-name", "repo": "/repos/s1", "paddler": "dev",
+		"promptId": "p1", "change": "replied", "cleared": "true"}
+	if !maps.Equal(got[0].Fields, want) || got[0].Text != "s1-name" || got[0].Scope.SessionID != "s1" {
+		t.Fatalf("event %+v", got[0])
+	}
+	if got := h.received("other"); len(got) != 0 {
+		t.Fatalf("another paddler's script got %+v", got)
+	}
 }
 
 func TestSubscribedScriptsReceiveMatchingEvents(t *testing.T) {

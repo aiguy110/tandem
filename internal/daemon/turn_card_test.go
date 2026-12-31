@@ -3,6 +3,7 @@ package daemon
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -132,9 +133,116 @@ func TestClearingRules(t *testing.T) {
 	}
 	wantOpen(t, a, "after a dismissal", third, first)
 	a.userPrompted("one")
-	wantOpen(t, a, "after a reply", third)
-	a.readTurn("one", third)
-	wantOpen(t, a, "after reading")
+	wantOpen(t, a, "after a reply")
+}
+
+// changes records what a's cards publish, as "<promptId> <change>" with
+// "stays" added when the card did.
+func changes(a *attentionProducers) func(t *testing.T, what string, want ...string) {
+	var got []string
+	a.turnChanged = func(c attention.TurnChange) {
+		s := c.PromptID + " " + c.Change
+		if !c.Cleared {
+			s += " stays"
+		}
+		got = append(got, s)
+	}
+	return func(t *testing.T, what string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s published %q, want %q", what, got, want)
+		}
+		got = nil
+	}
+}
+
+func TestTurnCardChanges(t *testing.T) {
+	for rule, want := range map[string]struct{ read, replied, dismissed []string }{
+		attention.ClearOnRead:    {[]string{"p1 read"}, nil, nil},
+		attention.ClearOnReply:   {[]string{"p1 read stays"}, []string{"p1 replied"}, nil},
+		attention.ClearOnDismiss: {[]string{"p1 read stays"}, []string{"p1 replied stays"}, []string{"p1 dismissed"}},
+	} {
+		t.Run(rule, func(t *testing.T) {
+			a := newAttentionSources(t)
+			published := changes(a)
+			seq := endTurn(t, a, "p1", "Shall I?", "success")
+			setCard(t, a, attention.TurnCardRequest{PromptID: "p1", ClearOn: rule})
+			published(t, "raising the card")
+			card, _ := turnCard(t, a)
+			a.readTurn("one", seq)
+			a.readTurn("one", seq)
+			published(t, "reading twice", want.read...)
+			a.userPrompted("one")
+			a.userPrompted("one")
+			published(t, "replying twice", want.replied...)
+			err := a.updateCard(t.Context(), wsserver.AttentionUpdate{ID: card.ID, Action: "dismiss"}, nil)
+			if (err == nil) != (want.dismissed != nil) {
+				t.Fatalf("dismiss: %v", err)
+			}
+			published(t, "dismissing", want.dismissed...)
+		})
+	}
+}
+
+func TestTurnCardChangesWithReminder(t *testing.T) {
+	a := newAttentionSources(t)
+	published := changes(a)
+	seq := endTurn(t, a, "p1", "Shall I?", "success")
+	card, _ := turnCard(t, a)
+	if err := a.Hide(card.ID, time.Now().Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	a.readTurn("one", seq)
+	published(t, "reading a card with a reminder", "p1 read stays")
+	if turn, ok := a.openTurnAt("one", seq); !ok || turn.HiddenUntil == 0 {
+		t.Fatal("reading dropped the reminder")
+	}
+	a.userPrompted("one")
+	published(t, "replying", "p1 replied")
+
+	// A reply to a turn the user never marked read clears its card as well.
+	endTurn(t, a, "p2", "Done.", "success")
+	a.userPrompted("one")
+	published(t, "replying unread", "p2 replied")
+}
+
+func TestReplacedTurnCards(t *testing.T) {
+	a := newAttentionSources(t)
+	published := changes(a)
+	endTurn(t, a, "p1", "Shall I?", "success")
+	// The card of a silent turn still shows the reply before it.
+	silent := endTurnBy(t, a, "flush", "agent_message", peerMessage, "")
+	published(t, "a silent turn")
+	if turn, ok := a.openTurnAt("one", silent); !ok || turn.detail.PromptID != "p1" {
+		t.Fatalf("card after a silent turn: %+v", turn.detail)
+	}
+	endTurnBy(t, a, "p2", "user_message", timerMessage, "Checked.")
+	published(t, "a newer turn", "p1 replaced")
+
+	// A held card is kept past the agent's own turns, not replaced.
+	setCard(t, a, attention.TurnCardRequest{PromptID: "p2", ClearOn: attention.ClearOnDismiss})
+	endTurnBy(t, a, "p3", "user_message", timerMessage, "Checked again.")
+	published(t, "a turn after a held card")
+	endTurn(t, a, "p4", "On it.", "success")
+	published(t, "the user's turn", "p3 replaced", "p2 replaced")
+	endTurn(t, a, "p5", "", "failure")
+	published(t, "a failure", "p4 replaced")
+}
+
+func TestScriptClearsReadTurn(t *testing.T) {
+	a := newAttentionSources(t)
+	seq := endTurn(t, a, "p1", "Shall I?", "success")
+	setCard(t, a, attention.TurnCardRequest{PromptID: "p1", ClearOn: attention.ClearOnReply})
+	a.readTurn("one", seq)
+	var got []attention.TurnChange
+	a.turnChanged = func(c attention.TurnChange) { got = append(got, c) }
+	if _, err := a.setTurnCard(attention.TurnCardRequest{SessionID: "one", PromptID: "p1", ClearOn: attention.ClearOnRead, Chain: []string{"job"}},
+		func(string) int64 { return seq }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Change != attention.TurnRead || !got[0].Cleared || !slices.Equal(got[0].Chain, []string{"job"}) {
+		t.Fatalf("published %+v", got)
+	}
 }
 
 func TestHeldCardAcrossSilentAndFailedTurns(t *testing.T) {
@@ -234,7 +342,7 @@ func TestHeldCardStaysReachable(t *testing.T) {
 func TestTurnCardHandler(t *testing.T) {
 	a := newAttentionSources(t)
 	endTurn(t, a, "p1", "Shall I?", "success")
-	h := turnCardHandler{attentionProducers: a, token: "tok", readSeq: unread, runName: func(id string) string {
+	h := turnCardHandler{attentionProducers: a, token: "tok", readSeq: unread, runChain: func(string) []string { return nil }, runName: func(id string) string {
 		if id == "run-1" {
 			return "policy"
 		}

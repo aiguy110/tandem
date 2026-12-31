@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/turntriage"
@@ -72,12 +74,97 @@ func (a *attentionProducers) saveTurn(turn openTurn) (err error) {
 	return a.Raise(turn.Item)
 }
 
-// makeWay settles a session's open cards before the turn that ended at seq
-// raises its own. Cards that wait for the user's reply or dismissal are kept
-// unless the user started the turn. It returns false when the turn said
-// nothing and the latest card is kept, so that no new card is needed. The
+// turnResolutions is how the feed records a change that clears a turn's card.
+var turnResolutions = map[string]string{
+	attention.TurnRead:      "answered",
+	attention.TurnReplied:   "answered",
+	attention.TurnDismissed: "dismissed",
+	attention.TurnReplaced:  "superseded",
+}
+
+// changeTurn records and publishes what happened to an open card, and clears
+// it if clears is set. A card that stays is only once read or replied to. The
 // caller holds turnMu.
-func (a *attentionProducers) makeWay(sessionID string, seq int64, severity string) bool {
+func (a *attentionProducers) changeTurn(turn *openTurn, change string, clears bool, chain []string) {
+	log := slog.With("id", turn.ID, "session_id", turn.Subject, "seq", turn.detail.Seq, "change", change, "cleared", clears)
+	var err error
+	if clears {
+		err = a.Resolve(turn.ID, turnResolutions[change])
+	} else {
+		at := &turn.detail.ReadAt
+		if change == attention.TurnReplied {
+			at = &turn.detail.RepliedAt
+		}
+		if *at != 0 {
+			return
+		}
+		*at = time.Now().UnixMilli()
+		err = a.saveTurn(*turn)
+	}
+	if err != nil {
+		log.Error("turn card change not saved", "error", err)
+		return
+	}
+	promptID := turn.detail.PromptID
+	if promptID == "" {
+		if promptID, err = turntriage.EndedPrompt(a.db, turn.Subject, turn.detail.Seq); err != nil {
+			log.Error("turn card's prompt unreadable", "error", err)
+		}
+	}
+	log.Info("turn card changed", "prompt_id", promptID)
+	if a.turnChanged != nil {
+		a.turnChanged(attention.TurnChange{SessionID: turn.Subject, PromptID: promptID, Change: change, Cleared: clears, Chain: chain})
+	}
+}
+
+// replaceTurn clears a card to make way for one that shows the turn that ended
+// at shown. When that is the turn the old card showed, nothing happened to it.
+func (a *attentionProducers) replaceTurn(turn openTurn, shown int64) {
+	if turn.detail.Seq < shown {
+		a.changeTurn(&turn, attention.TurnReplaced, true, nil)
+	} else {
+		a.resolve(turn.ID, "superseded")
+	}
+}
+
+// dismissTurn clears a card the user dismissed.
+func (a *attentionProducers) dismissTurn(item attention.Item) error {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	for _, turn := range a.openTurns(item.Subject) {
+		// A newer turn's card may have taken the ID since the user clicked.
+		if turn.ID == item.ID && turn.RaisedAt == item.RaisedAt {
+			a.changeTurn(&turn, attention.TurnDismissed, true, nil)
+			return nil
+		}
+	}
+	return errors.New("this notification is no longer open")
+}
+
+// shownTurn returns the prompt and end of the turn whose reply the card for
+// the turn that ended at seq shows: an earlier unread one if that said nothing.
+func (a *attentionProducers) shownTurn(sessionID string, seq int64, severity string, readSeq func(string) int64) (promptID string, end int64) {
+	if severity == "success" {
+		turn, end, err := a.unreadTurn(sessionID, seq, readSeq)
+		if err != nil {
+			slog.Error("finished turn unreadable", "session_id", sessionID, "seq", seq, "error", err)
+		} else if turn.FinalReply != "" {
+			return turn.PromptID, end
+		}
+	}
+	promptID, err := turntriage.EndedPrompt(a.db, sessionID, seq)
+	if err != nil {
+		slog.Error("finished turn's prompt unreadable", "session_id", sessionID, "seq", seq, "error", err)
+	}
+	return promptID, seq
+}
+
+// makeWay settles a session's open cards before the turn that ended at seq
+// raises its own, which shows the turn that ended at shown. Cards that wait
+// for the user's reply or dismissal are kept unless the user started the turn.
+// It returns false when the turn said nothing and the latest card is kept, so
+// that no new card is needed. The caller holds turnMu.
+func (a *attentionProducers) makeWay(sessionID string, seq, shown int64, severity string) bool {
 	turns := a.openTurns(sessionID)
 	if !slices.ContainsFunc(turns, func(t openTurn) bool { return t.detail.Held() }) {
 		return true
@@ -89,7 +176,7 @@ func (a *attentionProducers) makeWay(sessionID string, seq int64, severity strin
 	}
 	if byUser {
 		for _, turn := range turns {
-			a.resolve(turn.ID, "superseded")
+			a.replaceTurn(turn, shown)
 		}
 		return true
 	}
@@ -135,7 +222,8 @@ func (a *attentionProducers) setTurnCard(req attention.TurnCardRequest, readSeq 
 		}
 	case attention.ClearOnRead:
 		if turn.HiddenUntil == 0 && turn.detail.Seq <= readSeq(req.SessionID) {
-			return attention.TurnCardResult{Updated: true}, a.Resolve(turn.ID, "answered")
+			a.changeTurn(&turn, attention.TurnRead, true, req.Chain)
+			return attention.TurnCardResult{Updated: true}, nil
 		}
 	}
 	return attention.TurnCardResult{Updated: true}, a.saveTurn(turn)
@@ -149,6 +237,8 @@ type turnCardHandler struct {
 	// runName names a running script, or returns "". The user's approval of
 	// its tool is checked where the script calls it.
 	runName func(id string) string
+	// runChain returns what led to a run, for the events its change publishes.
+	runChain func(id string) []string
 }
 
 func (h turnCardHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -188,6 +278,7 @@ func (h turnCardHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, fmt.Sprintf("unknown bin %q", req.Bin))
 		return
 	}
+	req.Chain = h.runChain(req.RunID)
 	result, err := h.setTurnCard(req, h.readSeq)
 	if err != nil {
 		fail(http.StatusInternalServerError, err.Error())

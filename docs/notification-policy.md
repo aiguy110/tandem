@@ -1,7 +1,8 @@
 # Notification policy scripts
 
 **Status: agreed 2026-12-31, in progress.** Built: the call that sets a turn's card,
-[`turn_card_set`](scripting-framework.md#setting-a-turns-card), and the clearing rules below.
+[`turn_card_set`](scripting-framework.md#setting-a-turns-card), the clearing rules below, and
+the [card events](scripting-framework.md#following-a-turns-card).
 Order and progress: [`roadmap.md` § 7](roadmap.md#7-notification-policy-scripts).
 
 The [session overview](session-overview.md) copies what the notifications rail already has:
@@ -61,7 +62,8 @@ use `read` and start folded.
   the turn by `sessionId` and `promptId` like `turn_mark_handled`. Fields left out keep their
   value. It needs the user's approval, like the other card tools. The longer detail and nesting
   under a covering card come with the rail changes that show them.
-- **Card events:** a card was read, replied to, dismissed or replaced. They follow the rules
+- **Card events:** a card was read, replied to, dismissed or replaced
+  ([`turn_card_changed`](orchestration.md#events)). They follow the rules
   of [script subscriptions](orchestration.md#script-subscriptions) and carry no transcript
   text.
 
