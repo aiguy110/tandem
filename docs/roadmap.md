@@ -139,6 +139,19 @@ Design: [`upgrade-review.md`](upgrade-review.md).
 Done when an upgrade that affects the user's setup offers one review covering everything since
 their last version, and any other upgrade asks nothing.
 
+## 9. Invite phrases
+
+Design: [`federation.md` § Invite phrases](federation.md#invite-phrases-planned).
+
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 9.1 Lookup spike: publish and find an encrypted record through the Mainline DHT and through HTTPS pkarr relays, between two real networks and with UDP blocked. Measure how long it takes, how reliable it is, whether the record fits in 1,000 bytes, and what it adds to the helper's size. Find out which public relays accept such records. Show the user the results and get their go-ahead before marking this done. | 5.3, 5.4 | federation | |
+| 9.2 Phrases for agent invites: derive the keys, publish, republish and stop, and look up. **Create invite** offers a phrase as an option, and **Redeem invite** takes one. | 9.1 | federation, messaging | |
+| 9.3 Phrases for host pairing in Fleet View, where the issuer confirms the other host before it gets any access. | 9.2 | federation | |
+
+Done when the user can link two agents, or pair two hosts, by typing five words on the second
+host, also on a network that blocks the DHT.
+
 ## Working through it
 
 [`.tandem/scripts/roadmap.ts`](../.tandem/scripts/roadmap.ts) runs every 30 minutes. It uses no model. It marks each item that can be

@@ -469,3 +469,46 @@ a Tandem version with introductions.
   agents. The dashboard host is trusted with this much by its `operate` access.
 - The prompt waits up to 8 seconds for the link. The user is told in the browser when a link
   fails or takes longer; a slow one is still made in the background.
+
+### Invite phrases (planned)
+
+Agreed on 2026-12-31, not built: [roadmap §9](roadmap.md#9-invite-phrases). For when the user
+cannot copy a ticket between the hosts, **Create invite** and **Add host** can show a short
+phrase to read out or type instead. It is a choice for each invite; the ticket stays the default.
+
+**Derivation.** The phrase is five random words from a list of 7,776 (about 65 bits).
+Tandem always generates it. Everything else comes from it:
+
+```
+root = Argon2id(phrase, fixed Tandem salt)
+HKDF(root, "locate")  -> Ed25519 keypair; its public key is the DHT address
+HKDF(root, "encrypt") -> key that encrypts the record
+HKDF(root, "redeem")  -> the ticket's one-time secret
+```
+
+- The published address must not help to compute the other two, so all three are derived
+  separately from `root`. Hashing the address again would give the encryption key to everyone.
+- The record is public, so phrases can be guessed offline. Argon2id makes each guess slow.
+  The salt has to be fixed, because the redeemer knows only the phrase.
+- A Magic Wormhole-style code could be shorter, but the part used for the lookup would be
+  guessable. Strangers could then find the host's address or use up the invite.
+
+**Record.** A [BEP 44](https://www.bittorrent.org/beps/bep_0044.html) mutable item on the
+BitTorrent Mainline DHT, in the [pkarr](https://github.com/pubky/pkarr) format so that it can
+also go through HTTPS relays where a network blocks the DHT. It holds the encrypted ticket ID
+and endpoint address, without the secret, and must fit in 1,000 bytes. Nodes drop it after
+about two hours, so the issuer republishes it every hour. For that it stores the signed
+record, never the phrase or the keys.
+
+**Lifetime.** An unused phrase expires after an hour, or with the invite if that is sooner.
+Publishing stops when it is redeemed, revoked or expired. The link keeps the lifetime chosen
+for the invite.
+
+**Redeeming.** The user types the phrase where a ticket is entered. After the lookup, the
+usual check, preview, confirmation and single use apply. A phrase is easier to overhear than a
+ticket and the first to redeem it wins, so for host pairing the issuer also confirms the other
+host before it gets any access.
+
+**Privacy.** This is the one exception to not publishing endpoint addresses, and only the
+encrypted form is published. DHT nodes and relays still see the IP address of the publisher
+and of whoever looks the record up, and when. The dialog says so.
