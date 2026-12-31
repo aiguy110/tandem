@@ -118,6 +118,7 @@ func (s *Service) admitUserMessage(env Envelope, handle string, log *slog.Logger
 		ID: env.ID, Handle: handle, Direction: "in", ThreadID: env.ThreadID, PeerHost: env.From.Host, PeerAgent: env.From.Agent,
 		PeerName: env.From.Name, Kind: env.Kind, RequestID: env.RequestID, Body: env.Body, At: now, SessionID: fromSession,
 	}
+	msg.Channel = s.replyChannel(msg, log)
 	seq, inserted, err := s.st.AdmitUserMessage(msg, store.AgentMsgInbound{
 		ID: env.ID, ToSession: to, LinkID: plan.linkID, FromHost: env.From.Host, FromAgent: env.From.Agent,
 		Kind: env.Kind, Status: StatusQueued, ReceivedAt: now,
@@ -132,7 +133,7 @@ func (s *Service) admitUserMessage(env Envelope, handle string, log *slog.Logger
 			return *prior
 		}
 	} else {
-		log.Info("user message stored", "seq", seq, "thread_id", env.ThreadID)
+		log.Info("user message stored", "seq", seq, "thread_id", env.ThreadID, "reply_channel", msg.Channel)
 		// The card comes first: a channel woken by the signal may clear it.
 		msg.Seq = seq
 		s.noteUserMessage(msg)
@@ -222,7 +223,7 @@ func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed 
 	// for (owner included); the UI's own prompts carry no tag.
 	env := Envelope{
 		ID: newID("msg_"), ThreadID: threadID, Kind: KindSend, From: from, To: dest, Body: body, Hop: hop, SentAt: s.now().UTC().Format(time.RFC3339),
-		People: []string{personTag(self, handle)}, Answers: answers,
+		People: []string{personTag(self, handle)}, Answers: answers, Channel: channel,
 	}
 	log = log.With("envelope_id", env.ID, "thread_id", threadID)
 	if err := s.st.NoteAgentMsgThreadHop(from.Agent, threadID, hop); err != nil {
@@ -247,7 +248,7 @@ func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed 
 	}
 	seq, err := s.st.AddUserMessage(store.UserMessage{
 		ID: env.ID, Handle: handle, Direction: "out", ThreadID: threadID, PeerHost: dest.Host, PeerAgent: dest.Agent,
-		PeerName: dest.Name, Kind: env.Kind, Body: history, Channel: channel,
+		PeerName: dest.Name, Kind: env.Kind, Body: history, Channel: channel, At: ms(s.now()),
 	})
 	if err != nil {
 		// Delivered but not in the user's history; the agent has it.
@@ -257,7 +258,7 @@ func (s *Service) UserSend(ctx context.Context, handle, channel string, allowed 
 	}
 	log.Info("user message sent", "status", res.Status, "seq", seq)
 	if handle == OwnerHandle {
-		s.markUserPeerRead(dest.Host, dest.Agent, "user_sent")
+		s.markUserPeerReadOn(channel, dest.Host, dest.Agent, "user_sent")
 	}
 	return UserSendResult{ID: env.ID, Seq: seq, To: s.Ref(dest), ThreadID: threadID, Status: res.Status}, nil
 }
@@ -355,8 +356,10 @@ type UserMessage struct {
 	Kind      string `json:"kind"`
 	RequestID string `json:"requestId,omitempty"`
 	Body      string `json:"body"`
-	Channel   string `json:"channel,omitempty"`
-	At        string `json:"at"`
+	// Channel is the channel a message was sent through, or the one a
+	// message to the user is meant for ("" when it is for any).
+	Channel string `json:"channel,omitempty"`
+	At      string `json:"at"`
 }
 
 // MaxUserMessagesPage bounds one read.
@@ -365,6 +368,12 @@ const MaxUserMessagesPage = 200
 // UserMessages returns a user's messages after seq (oldest first, at most
 // limit), waiting up to wait for the first one when there are none yet.
 func (s *Service) UserMessages(ctx context.Context, handle string, after int64, threadID string, limit int, wait time.Duration) ([]UserMessage, error) {
+	return s.userMessages(ctx, handle, "", after, threadID, limit, wait)
+}
+
+// userMessages is UserMessages without the messages meant for a channel
+// other than channel, when that is set.
+func (s *Service) userMessages(ctx context.Context, handle, channel string, after int64, threadID string, limit int, wait time.Duration) ([]UserMessage, error) {
 	if limit <= 0 || limit > MaxUserMessagesPage {
 		limit = MaxUserMessagesPage
 	}
@@ -378,7 +387,7 @@ func (s *Service) UserMessages(ctx context.Context, handle string, after int64, 
 		// Take the wake channel before reading so a message stored between
 		// the read and the wait is not missed.
 		changed := s.users.wait(handle)
-		rows, err := s.st.UserMessages(handle, after, threadID, limit)
+		rows, err := s.st.UserMessages(handle, channel, after, threadID, limit)
 		if err != nil {
 			return nil, err
 		}

@@ -16,10 +16,10 @@ import (
 
 // Messages agents send to the Tandem user show as cards in the web UI's
 // notifications rail, one per agent, until the user has seen them: they
-// dismiss the card, prompt that agent's session, write to the agent from a
-// channel, a channel reads past them, or a channel that notifies the user
-// itself (Telegram) delivers them. What the web UI has seen is kept
-// per agent as a read position beside the channels' own, under the channel
+// dismiss the card, prompt that agent's session, write to the agent from the
+// channel the messages are meant for, that channel reads past them, or a
+// channel that notifies the user itself (Telegram) delivers them. What the
+// web UI has seen is kept per agent as a read position beside the channels' own, under the channel
 // name "web:<host>/<agent>", which no channel can take (channel names start
 // with a letter or digit and hold no ':').
 
@@ -49,6 +49,7 @@ type unseenMessage struct {
 	seq     int64
 	preview string
 	ask     bool
+	channel string // the channel meant to show it, "" for any
 }
 
 // IsUserMessageNotification reports whether id names a user-message card.
@@ -57,6 +58,12 @@ func IsUserMessageNotification(id string) bool { return strings.HasPrefix(id, Us
 func userCardID(host, agent string) string { return UserCardPrefix + host + "/" + agent }
 
 func webCursor(host, agent string) string { return webCursorPrefix + host + "/" + agent }
+
+// webChannelCursor is the read position of peer's messages meant for one
+// channel. It moves while messages for another keep the card open.
+func webChannelCursor(host, agent, channel string) string {
+	return webCursor(host, agent) + "#" + channel
+}
 
 // noteUserMessage adds a message the owner received to its sender's card.
 func (s *Service) noteUserMessage(m store.UserMessage) {
@@ -80,7 +87,7 @@ func (s *Service) addToCardLocked(m store.UserMessage) {
 	}
 	c.name = firstNonEmpty(m.PeerName, c.name, m.PeerAgent)
 	c.lastSeq = m.Seq
-	c.unseen = append(c.unseen, unseenMessage{seq: m.Seq, preview: previewText(m.Body, userCardPreview), ask: m.Kind == KindAsk})
+	c.unseen = append(c.unseen, unseenMessage{seq: m.Seq, preview: previewText(m.Body, userCardPreview), ask: m.Kind == KindAsk, channel: m.Channel})
 	s.opts.Notifications.Upsert(s.userCardNotification(id, c))
 }
 
@@ -126,6 +133,62 @@ func (s *Service) markUserPeerRead(host, agent, reason string) {
 	}
 }
 
+// markUserPeerReadOn records that the owner, writing to peer on channel, has
+// seen what peer sent there. Messages waiting on another channel stay.
+func (s *Service) markUserPeerReadOn(channel, host, agent, reason string) {
+	if s.opts.Notifications == nil {
+		return
+	}
+	s.cards.mu.Lock()
+	defer s.cards.mu.Unlock()
+	id := userCardID(host, agent)
+	if c := s.cards.m[id]; c != nil {
+		s.readCardLocked(id, c, channel, c.lastSeq, reason)
+	}
+}
+
+// readCardLocked takes the messages up to seq that channel shows off a card.
+func (s *Service) readCardLocked(id string, c *userCard, channel string, seq int64, reason string) {
+	s.dropUnseenLocked(id, c, reason, func(m unseenMessage) bool {
+		return m.seq <= seq && (m.channel == "" || m.channel == channel)
+	})
+}
+
+// dropUnseenLocked takes the messages seen reports off a card, and the card
+// away with its last one.
+func (s *Service) dropUnseenLocked(id string, c *userCard, reason string, seen func(unseenMessage) bool) {
+	var left []unseenMessage
+	read := map[string]int64{} // the last message taken off, by channel
+	for _, m := range c.unseen {
+		if seen(m) {
+			read[m.channel] = m.seq
+		} else {
+			left = append(left, m)
+		}
+	}
+	if len(read) == 0 {
+		return
+	}
+	if len(left) == 0 {
+		s.clearCardLocked(id, c, reason)
+		return
+	}
+	log := slog.With("card", id, "reason", reason)
+	for channel, seq := range read {
+		// The position stops before a message still unread.
+		if i := slices.IndexFunc(left, func(m unseenMessage) bool { return m.channel == channel }); i >= 0 {
+			seq = min(seq, left[i].seq-1)
+		}
+		if _, err := s.st.AdvanceUserCursor(OwnerHandle, webChannelCursor(c.peerHost, c.peerAgent, channel), seq); err != nil {
+			// A restart may show them again.
+			log.Error("user message read position not saved", "channel", channel, "error", err)
+		}
+	}
+	c.unseen = left
+	s.opts.Notifications.Upsert(s.userCardNotification(id, c))
+	log.Info("messages removed from user message card", "remaining", len(left))
+}
+
 // UserMessageDelivered takes a message off its sender's card: a channel with
 // its own notifications has shown it to the user. An ask stays until the
 // user answers it or marks it read. The card goes with its last message.
@@ -149,27 +212,19 @@ func (s *Service) UserMessageDelivered(handle, endpoint string, seq int64) {
 		log.Info("user message card kept after channel delivery: it asks for a reply")
 		return
 	}
-	if len(c.unseen) == 1 {
-		s.clearCardLocked(id, c, "channel_delivered")
-		return
-	}
-	c.unseen = slices.Delete(c.unseen, i, i+1)
-	s.opts.Notifications.Upsert(s.userCardNotification(id, c))
-	log.Info("delivered message removed from user message card", "remaining", len(c.unseen))
+	s.dropUnseenLocked(id, c, "channel_delivered", func(m unseenMessage) bool { return m.seq == seq })
 }
 
-// markUserReadThrough clears the cards whose messages all have sequence
-// numbers at or below seq: a channel has read them.
-func (s *Service) markUserReadThrough(seq int64, reason string) {
+// markUserReadThrough takes the messages at or below seq off the cards: the
+// channel that shows them has read them.
+func (s *Service) markUserReadThrough(channel string, seq int64, reason string) {
 	if s.opts.Notifications == nil {
 		return
 	}
 	s.cards.mu.Lock()
 	defer s.cards.mu.Unlock()
 	for id, c := range s.cards.m {
-		if c.lastSeq <= seq {
-			s.clearCardLocked(id, c, reason)
-		}
+		s.readCardLocked(id, c, channel, seq, reason)
 	}
 }
 
@@ -228,9 +283,10 @@ func (s *Service) RestoreUserCards() {
 	s.cards.mu.Lock()
 	defer s.cards.mu.Unlock()
 	for _, m := range msgs {
-		if m.Seq > read[webCursor(m.PeerHost, m.PeerAgent)] {
-			s.addToCardLocked(m)
+		if m.Seq <= read[webCursor(m.PeerHost, m.PeerAgent)] || m.Seq <= read[webChannelCursor(m.PeerHost, m.PeerAgent, m.Channel)] {
+			continue
 		}
+		s.addToCardLocked(m)
 	}
 	slog.Info("user message cards restored", "cards", len(s.cards.m))
 }

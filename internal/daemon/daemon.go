@@ -695,6 +695,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		FilesDir: filepath.Join(cfg.Home, "message-files"), Files: promptFiles,
 		Store: db, Sessions: agents, Federation: federationService, LocalName: federationName, Token: token, Notifications: notificationCenter,
 		ScriptRun: automationService.ActiveRun, AcceptPeople: cfg.FederationAcceptPeople,
+		PushChannel: telegram.PushChannel(db),
 		ScriptSending: func(runID, messageID string) func() {
 			chain, orch := automationService.RunChain(runID), orchRef.Load()
 			if len(chain) == 0 || orch == nil {

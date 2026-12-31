@@ -473,8 +473,9 @@ The user can send and receive messages like an agent, from outside a session. A 
   agent ("3 messages from broker") with the latest message as its text. The card is marked
   as needing attention when one of the messages is an ask. It has **Open session** (or
   **Open paddler**) for an agent on this host, and **Mark read**. The card goes away when
-  the user marks it read, prompts that agent's session, writes to that agent from a
-  channel, or a channel acknowledges reading past those messages. A message delivered to
+  the user marks it read, prompts that agent's session, writes to that agent from the
+  channel the messages are meant for, or that channel acknowledges reading past them (see
+  "Fixed reply routing" in [`channels.md`](channels.md)). A message delivered to
   the owner on Telegram also leaves the card, unless it is an ask. Unread messages from
   the last 7 days come back as cards after a daemon restart.
 
@@ -546,7 +547,7 @@ work there either.
 |---|---|
 | `GET /channel/v1/me` | The channel's name, user address, and allowed agents |
 | `POST /channel/v1/send` `{to?, body, threadId?}` | Send as the user. `to` defaults to the first allowed agent. Returns the `threadId` to reply on |
-| `GET /channel/v1/messages?after=&thread=&limit=&wait=` | Messages after a sequence number, or after the channel's read position if `after` is absent. `wait` (up to 60 s) holds the request until something arrives. Returns `{messages, next}` |
+| `GET /channel/v1/messages?after=&thread=&limit=&wait=` | Messages after a sequence number, or after the channel's read position if `after` is absent. `wait` (up to 60 s) holds the request until something arrives. Leaves out messages to the user that are meant for another channel. Returns `{messages, next}` |
 | `POST /channel/v1/ack` `{seq}` | Move the channel's read position forward (never back) |
 
 The daemon-token admin API behind the CLI is `/internal/channels`: `GET` lists, `POST

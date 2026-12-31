@@ -29,8 +29,17 @@ push notifications, and other people.
   envelope's `threadId` already carries this: the broker runs one session per thread
   (`session: per-thread`), and replies inherit the thread. The channel adapter stores
   its own conversation key next to the Tandem `threadId`.
-- **Fixed reply routing.** A reply goes back to the channel the thread came from, or to the
-  user's chosen push channel. The model never picks the channel.
+- **Fixed reply routing** (built). A reply is shown only on the channel the user last wrote
+  from on its thread. Tandem picks the channel; the agent never does.
+  - An app channel such as Gemini cannot notify anyone, so it gets replies only within an
+    hour of the user's last message on the thread. Later ones, such as a reminder set
+    through Gemini, go to the push channel: the paddler's Telegram bot.
+  - Messages the paddler starts itself, on a thread the user has not written in, go to
+    Telegram.
+  - Without a Telegram bot linked to the user, replies always wait in the app channel.
+- **Naming the app.** The agent sees which channel a message came through. For an app channel
+  it is told that the app may have written the message, perhaps from outside content such as
+  an email.
 - **Speakable replies.** Voice channels need a short spoken version of a reply. The
   speech-preparation step behind the **Listen** button ([`voice.md`](voice.md)) can produce it.
 - **Narrow credentials** (built). A channel's credential may only send to the agents it
@@ -273,7 +282,8 @@ If topics prove insufficient in use, the alternatives, in order of preference:
 
 ### What the bot sends
 
-- Messages from the paddler to the people the bot serves, in the thread's topic. Telegram
+- Messages from the paddler to the people the bot serves, in the thread's topic, except
+  replies that belong to another channel (see "Fixed reply routing" above). Telegram
   doesn't tell bots what was read, so a message delivered to the owner counts as seen and
   its card leaves Tandem's notifications. The card stays if the message asks for a reply
   (until the owner writes to the paddler) or Telegram refused it.

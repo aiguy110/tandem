@@ -314,10 +314,12 @@ func TestTelegramReportsOnlyDeliveredMessages(t *testing.T) {
 		d := &deliveryMessaging{stop: cancel, batch: []messaging.UserMessage{
 			{Seq: 1, Direction: "in", PeerEndpoint: "paddler:other", Body: "not this bot's"},
 			{Seq: 2, Direction: "in", PeerEndpoint: endpoint, Body: "hello"},
+			{Seq: 3, Direction: "in", PeerEndpoint: endpoint, Body: "for Gemini", Channel: "gemini"},
+			{Seq: 4, Direction: "in", PeerEndpoint: endpoint, Body: "for Telegram", Channel: ChannelPrefix + testPaddler},
 		}}
 		f := newTelegramFixture(t, false, Options{Messaging: d})
 		f.message(10, "private", 0, f.invite(t, messaging.OwnerHandle))
-		want := []int64{2}
+		want := []int64{2, 4}
 		if refused {
 			f.api.refuseChat = 10
 			want = nil

@@ -585,7 +585,20 @@ func (m *Manager) stranger(b store.TelegramBot, from User, log *slog.Logger) {
 	})
 }
 
-// deliverLoop sends the paddler's messages to one linked person.
+// PushChannel returns messaging's PushChannel: a paddler's bot notifies the
+// people linked to it.
+func PushChannel(st *store.Store) func(handle, slug string) (string, error) {
+	return func(handle, slug string) (string, error) {
+		link, err := st.TelegramLinkByHandle(slug, handle)
+		if err != nil || link == nil {
+			return "", err
+		}
+		return ChannelPrefix + slug, nil
+	}
+}
+
+// deliverLoop sends the paddler's messages to one linked person, except
+// replies meant for another channel.
 func (m *Manager) deliverLoop(ctx context.Context, b store.TelegramBot, l store.TelegramLink) {
 	log := slog.With("paddler", b.Paddler, "bot", b.Username, "person", l.Handle, "chat_id", l.ChatID)
 	c := m.client(b)
@@ -610,7 +623,9 @@ func (m *Manager) deliverLoop(ctx context.Context, b store.TelegramBot, l store.
 			continue
 		}
 		for _, msg := range msgs {
-			if msg.Direction == "in" && msg.PeerEndpoint == endpoint {
+			if msg.Direction == "in" && msg.PeerEndpoint == endpoint && msg.Channel != "" && !strings.HasPrefix(msg.Channel, ChannelPrefix) {
+				log.Info("telegram delivery skipped; the reply belongs to another channel", "seq", msg.Seq, "envelope_id", msg.ID, "thread_id", msg.ThreadID, "reply_channel", msg.Channel)
+			} else if msg.Direction == "in" && msg.PeerEndpoint == endpoint {
 				current, err := m.opts.Store.TelegramLinkByUser(b.Paddler, l.TgUserID)
 				if err != nil {
 					log.Error("telegram delivery link check failed", "error", err)

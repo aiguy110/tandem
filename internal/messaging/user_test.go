@@ -220,6 +220,111 @@ func TestOwnerMessagesShowAsCardsUntilRead(t *testing.T) {
 	gone("the user writing to bob")
 }
 
+// A reply belongs to the channel the user last wrote from on its thread, for
+// an hour; later ones and messages the agent starts go to the push channel.
+func TestReplyGoesToTheChannelLastUsedOnTheThread(t *testing.T) {
+	h := newTestHost(t, "hostA", hostOpts{})
+	setupPaddler(h)
+	const push = "telegram:x"
+	linked := true
+	h.svc.opts.PushChannel = func(handle, slug string) (string, error) {
+		if !linked || handle != OwnerHandle || slug != paddlerTestSlug {
+			return "", nil
+		}
+		return push, nil
+	}
+	token := sessionChannel(t, h, "gemini", paddlerTestID)
+	user := Address{Host: h.id, Agent: UserEndpointID(OwnerHandle)}
+	send := func(channel, thread string) string {
+		t.Helper()
+		res, err := h.svc.UserSend(context.Background(), OwnerHandle, channel, []string{paddlerTestID}, "", "question", thread, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.ThreadID
+	}
+	n := 0
+	reply := func(thread string) string {
+		t.Helper()
+		n++
+		id := fmt.Sprint("reply-", n)
+		if res := h.svc.Deliver(context.Background(), "", Envelope{ID: id, ThreadID: thread, Kind: KindSend, From: Address{Host: h.id, Agent: paddlerTestID}, To: user, Body: id}); !res.OK() {
+			t.Fatalf("reply rejected: %+v", res)
+		}
+		msgs, err := h.svc.UserMessages(context.Background(), OwnerHandle, 0, thread, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msgs[len(msgs)-1].Channel
+	}
+	want := func(what, got, channel string) {
+		t.Helper()
+		if got != channel {
+			t.Fatalf("%s goes to %q, want %q", what, got, channel)
+		}
+	}
+	unread := func() []string {
+		t.Helper()
+		var in []string
+		_, page := channelCall(t, h, token, http.MethodGet, ChannelPath+"messages", nil)
+		for _, m := range page["messages"].([]any) {
+			if m := m.(map[string]any); m["direction"] == "in" {
+				in = append(in, m["body"].(string))
+			}
+		}
+		return in
+	}
+
+	thread := send("gemini", "")
+	h.clock.Advance(time.Hour - time.Second)
+	want("a reply within the hour", reply(thread), "gemini") // reply-1
+	h.clock.Advance(time.Second)
+	want("a reply after an hour", reply(thread), push) // reply-2
+	send(push, thread)
+	want("a reply once the user moved to Telegram", reply(thread), push) // reply-3
+	want("a message the paddler starts", reply("thr_new"), push)         // reply-4
+	if got := unread(); len(got) != 1 || got[0] != "reply-1" {
+		t.Fatalf("gemini reads %v; want only its own reply", got)
+	}
+	// The user's Telegram message cleared nothing that waits in Gemini.
+	if list := h.center.List(); len(list) != 1 || list[0].Title != "3 messages from "+paddlerTestID {
+		t.Fatalf("cards = %+v", list)
+	}
+	// Gemini reading its reply leaves the others, also after a restart.
+	if code, out := channelCall(t, h, token, http.MethodPost, ChannelPath+"ack", map[string]any{"seq": 1000}); code != http.StatusOK {
+		t.Fatalf("ack: %d %v", code, out)
+	}
+	h.restart(nil)
+	h.svc.RestoreUserCards()
+	if list := h.center.List(); len(list) != 1 || list[0].Title != "2 messages from "+paddlerTestID {
+		t.Fatalf("restored cards = %+v", list)
+	}
+
+	// Without a push channel, a late reply still waits where it was asked.
+	linked = false
+	thread = send("gemini", "")
+	h.clock.Advance(2 * time.Hour)
+	want("a late reply without a push channel", reply(thread), "gemini")
+	want("an unsolicited message without a push channel", reply("thr_other"), "")
+	// A revoked channel cannot show anything.
+	if ok, err := h.svc.RevokeChannel("gemini"); err != nil || !ok {
+		t.Fatalf("revoke: %v %v", ok, err)
+	}
+	want("a reply to a revoked channel", reply(thread), "")
+}
+
+func TestPromptNamesTheAppThatWroteForTheUser(t *testing.T) {
+	h := newTestHost(t, "hostA", hostOpts{})
+	env := Envelope{ID: "m", ThreadID: "thr", Kind: KindSend, From: Address{Host: h.id, Agent: UserEndpointID(OwnerHandle)}, Body: "hi", Channel: "gemini"}
+	if got := h.svc.promptText(env, "s"); !strings.Contains(got, `channel="gemini"`) || !strings.Contains(got, `came through "gemini", an app`) {
+		t.Fatalf("app message prompt:\n%s", got)
+	}
+	env.Channel = "telegram:x"
+	if got := h.svc.promptText(env, "s"); !strings.Contains(got, `channel="telegram:x"`) || strings.Contains(got, "an app that writes") {
+		t.Fatalf("message the user typed:\n%s", got)
+	}
+}
+
 func TestChannelDeliveryClearsCardExceptAsks(t *testing.T) {
 	h := newTestHost(t, "hostA", hostOpts{})
 	h.addSession("bob", "bob")

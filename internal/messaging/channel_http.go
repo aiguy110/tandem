@@ -37,7 +37,8 @@ const slowChannelRequest = 2 * time.Second
 //	GET  /channel/v1/messages  ?after=<seq>&thread=<id>&limit=<n>&wait=<seconds>
 //	POST /channel/v1/ack       {"seq"}: move this channel's read position
 //
-// Without after, messages starts at the channel's read position.
+// Without after, messages starts at the channel's read position. Messages to
+// the user that are meant for another channel are left out.
 func (s *Service) ServeChannel(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	w.Header().Set("Content-Type", "application/json")
@@ -122,7 +123,7 @@ func (s *Service) ServeChannel(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		waitSec, _ := strconv.Atoi(q.Get("wait"))
 		wait := min(time.Duration(max(waitSec, 0))*time.Second, maxChannelWait)
-		msgs, err := s.UserMessages(r.Context(), ch.Handle, after, q.Get("thread"), limit, wait)
+		msgs, err := s.userMessages(r.Context(), ch.Handle, ch.Name, after, q.Get("thread"), limit, wait)
 		if err != nil {
 			if r.Context().Err() == nil {
 				log.Error("channel message read failed", "error", err)
@@ -150,7 +151,7 @@ func (s *Service) ServeChannel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ch.Handle == OwnerHandle {
-			s.markUserReadThrough(cursor, "channel_read")
+			s.markUserReadThrough(ch.Name, cursor, "channel_read")
 		}
 		writeJSON(w, http.StatusOK, map[string]int64{"cursor": cursor})
 	}

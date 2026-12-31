@@ -59,8 +59,10 @@ type UserMessage struct {
 	Kind      string
 	RequestID string
 	Body      string
-	Channel   string
-	At        int64
+	// Channel is the channel a message was sent through ("out"), or the
+	// only one meant to show it ("in"; "" for any).
+	Channel string
+	At      int64
 	// SessionID is the session on this host that sent an "in" message, also
 	// when it spoke for a paddler; empty for any other sender.
 	SessionID string
@@ -119,13 +121,18 @@ func insertUserMessage(db agentMsgWriter, m UserMessage) (int64, error) {
 }
 
 // UserMessages lists a user's messages after seq, oldest first, optionally
-// only one thread's. limit <= 0 means no limit.
-func (s *Store) UserMessages(handle string, after int64, threadID string, limit int) ([]UserMessage, error) {
+// only one thread's. A channel, when set, leaves out messages to the user
+// meant for another channel. limit <= 0 means no limit.
+func (s *Store) UserMessages(handle, channel string, after int64, threadID string, limit int) ([]UserMessage, error) {
 	q := `SELECT ` + userMessageColumns + ` FROM agent_msg_user_messages WHERE handle = ? AND seq > ?`
 	args := []any{handle, after}
 	if threadID != "" {
 		q += ` AND threadId = ?`
 		args = append(args, threadID)
+	}
+	if channel != "" {
+		q += ` AND (direction = 'out' OR channel IN ('', ?))`
+		args = append(args, channel)
 	}
 	q += ` ORDER BY seq`
 	if limit > 0 {
@@ -133,6 +140,16 @@ func (s *Store) UserMessages(handle string, after int64, threadID string, limit 
 		args = append(args, limit)
 	}
 	return s.queryUserMessages(q, args...)
+}
+
+// LastSentUserMessage returns the latest message a user sent on a thread, or
+// nil.
+func (s *Store) LastSentUserMessage(handle, threadID string) (*UserMessage, error) {
+	msgs, err := s.queryUserMessages(`SELECT `+userMessageColumns+` FROM agent_msg_user_messages WHERE handle = ? AND threadId = ? AND direction = 'out' ORDER BY seq DESC LIMIT 1`, handle, threadID)
+	if err != nil || len(msgs) == 0 {
+		return nil, err
+	}
+	return &msgs[0], nil
 }
 
 // UserMessagesSince lists a user's messages in one direction at or after

@@ -102,6 +102,9 @@ type Options struct {
 	// AcceptPeople lists the people of other hosts (path.Match patterns on
 	// "<hostId>/<handle>") whose messages this host accepts; see people.go.
 	AcceptPeople []string
+	// PushChannel names the channel that notifies a person of messages from a
+	// local paddler ("" for none); see reply_channel.go.
+	PushChannel func(handle, slug string) (string, error)
 	// FilesDir holds files people attached until their message is delivered,
 	// and Files gives them to the receiving session. Without them, messages
 	// with attachments are refused.

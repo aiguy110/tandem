@@ -166,6 +166,9 @@ type Envelope struct {
 	// Answers is the attention request a user's message replies to, set by
 	// a channel that shows them. It is ignored on any other message.
 	Answers *RequestRef `json:"answers,omitempty"`
+	// Channel names the channel a person of this host sent the message
+	// through. It is dropped from any other message.
+	Channel string `json:"channel,omitempty"`
 	// Attachments are files a person sent through a channel of this host.
 	// They are dropped from any other message.
 	Attachments []Attachment `json:"attachments,omitempty"`
