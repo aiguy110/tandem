@@ -482,6 +482,7 @@ function InviteList({ hostId, invites, now, showAgent = false, reload }: {
           {over
             ? `${END_REASONS[invite.endReason ?? 'expired'] ?? invite.endReason}, ${new Date(invite.endedAt ?? invite.expiresAt).toLocaleString()}${invite.peerUnaware ? ' · the other host has not been told yet' : ''}`
             : <>{scopeText(invite)} · <span title={new Date(invite.expiresAt).toLocaleString()}>ends {remaining(invite.expiresAt - now)}</span></>}
+          {invite.introducedBy && <> · <span title="Made because you mentioned one agent to the other there. A new mention renews it.">introduced by {invite.introducedBy}</span></>}
         </div>
       </div>
       {!over && (confirming === invite.id

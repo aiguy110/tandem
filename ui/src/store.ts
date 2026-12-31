@@ -1906,6 +1906,9 @@ export const useStore = create<StoreState>((set, get, api) => {
       case 'relay_settings':
         pendingAdmin.get(msg.corrId)?.(msg.relays);
         return;
+      case 'notice':
+        get().showToast(msg.text);
+        return;
       case 'invites_changed':
         set((st) => {
           const hostId = msg.hostId ?? LOCAL_HOST_ID;

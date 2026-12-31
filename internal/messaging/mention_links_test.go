@@ -131,7 +131,7 @@ func TestRelayedMentionLinksAgentOnHostHiddenFromChild(t *testing.T) {
 	ref := "@session:parent/alice"
 	stable := "@session:" + parent.fed.SelfID() + "/alice"
 	// "parent" is only this host's own name for itself.
-	if got := parent.svc.LinkRelayedMentions(ctx, route, "bob", []string{ref, "@session:nowhere/x"}); len(got) != 1 || got[ref] != stable {
+	if got, _ := parent.svc.LinkRelayedMentions(ctx, route, "bob", []string{ref, "@session:nowhere/x"}); len(got) != 1 || got[ref] != stable {
 		t.Fatalf("renamed references = %v", got)
 	}
 	if _, err := child.sessions.Get("bob").Prompt(ctx, []agentadapter.PromptBlock{{Type: "text", Text: "ask " + stable}}); err != nil {
@@ -162,7 +162,7 @@ func TestRelayedMentionLinksPaddlerSessionsBothWays(t *testing.T) {
 	ctx := context.Background()
 
 	a.svc.LinkRelayedMentions(ctx, "hostB", "prompted", []string{"@session:hostA/dest"})
-	if got := a.svc.LinkRelayedMentions(ctx, "hostB", "prompted", []string{"@session:hostB/prompted"}); len(got) != 0 {
+	if got, _ := a.svc.LinkRelayedMentions(ctx, "hostB", "prompted", []string{"@session:hostB/prompted"}); len(got) != 0 {
 		t.Fatalf("a mention on the prompted agent's own host was handled here: %v", got)
 	}
 	// B's session speaks as its paddler; A must accept that address.

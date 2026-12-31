@@ -135,7 +135,9 @@ mentioned agent's host, or may not link to it by itself. So before
 relaying a `prompt`, `steer` or `quick_send` from its own browser, a host links mentions
 of its own agents, and of agents on hosts between it and the prompted agent, on both
 sides, and rewrites the reference to the stable node ID. The messages then travel by
-[pull](#outbox). Prompts relayed for another host are left alone: the host where the user
+[pull](#outbox). If the prompted or the mentioned agent is on a host that is only paired with
+this one, it [introduces](federation.md#proposed-iroh-federation) the two instead, which gives
+them an [invite link](#invite-links). Prompts relayed for another host are left alone: the host where the user
 typed has done this. Relayed agent messages never create links. A
 mention of another session of the prompted agent's own paddler creates no link (see
 below).
@@ -417,6 +419,8 @@ other. The link:
   (24 hours by default). The redeemer can lower them, not raise them.
 - accepts work acting for the peer host's own `owner`. Other people need
   `settings.federation.acceptPeople`.
+- comes from an introduction when a user mentioned one agent to the other on a host paired with
+  both. It then lasts 30 days from the last such mention.
 - is the only path between the two agents. When it expires or either host revokes it, sends
   fail with `invite_ended`, queued messages are dropped, and an agent still waiting for an
   answer is told.

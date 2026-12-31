@@ -292,8 +292,8 @@ be searched or resumed until it reconnects.
 
 ## Proposed Iroh federation
 
-Agreed on 2026-12-30. [Agent invites](#agent-invites) and [host links](#host-links) are
-built; introductions and moving existing links are not. The preceding sections describe the federation that ships today. The work is
+Agreed on 2026-12-30. [Agent invites](#agent-invites), [host links](#host-links) and
+introductions are built; moving existing links is not. The preceding sections describe the federation that ships today. The work is
 [roadmap §5](roadmap.md#5-iroh-federation).
 
 **Separate transport from trust.** Each daemon has one durable [Iroh endpoint](https://docs.iroh.computer/connect-two-endpoints.md)
@@ -425,4 +425,16 @@ denied Iroh grant never falls back to the old link.
 to each other. When the user mentions an agent on one worker in a prompt to an agent on
 another, and the dashboard host has `operate` on both, it creates an invite on one and
 redeems it on the other. The messages then travel directly between the workers. The link
-lasts 30 days, a later mention renews it, and either host can revoke it.
+lasts 30 days, a later mention renews it, and either host can revoke it. All three hosts need
+a Tandem version with introductions.
+
+- It is an [invite link](agent-messaging.md#invite-links) with the default budgets. Both
+  workers list it with the invites, marked with the dashboard host's name.
+- A session of a paddler is linked as its paddler, like with any invite.
+- A link that people made with an invite is used as it is and never renewed. After a link
+  ends, however it ended, the next mention makes a new one.
+- If the two workers already share a fleet, the mention sets an ordinary link on both.
+- The ticket passes through the dashboard host, works for ten minutes, and only for the two
+  agents. The dashboard host is trusted with this much by its `operate` access.
+- The prompt waits up to 8 seconds for the link. The user is told in the browser when a link
+  fails or takes longer; a slow one is still made in the background.

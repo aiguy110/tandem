@@ -853,6 +853,7 @@ CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_i
 		{"ALTER TABLE agent_msg_threads ADD COLUMN opened INTEGER NOT NULL DEFAULT 0", "agent_msg_threads.opened"},
 		{peerLinkSchema, "Iroh identity, peer and peer link tables"},
 		{hostLinkSchema, "Iroh host link table"},
+		{"ALTER TABLE peer_links ADD COLUMN introducedBy TEXT NOT NULL DEFAULT ''", "peer_links.introducedBy"},
 		{"ALTER TABLE agent_msg_outbox ADD COLUMN grantId TEXT NOT NULL DEFAULT ''", "agent_msg_outbox.grantId"},
 		{"ALTER TABLE agent_msg_requests ADD COLUMN grantId TEXT NOT NULL DEFAULT ''", "agent_msg_requests.grantId"},
 		{"ALTER TABLE agent_msg_obligations ADD COLUMN grantId TEXT NOT NULL DEFAULT ''", "agent_msg_obligations.grantId"},

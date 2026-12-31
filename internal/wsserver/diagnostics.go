@@ -115,6 +115,8 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"invite_check":              true,
 	"invite_redeem":             true,
 	"invite_revoke":             true,
+	"introduction_create":       true,
+	"introduction_accept":       true,
 	"host_pair_create":          true,
 	"host_pair_check":           true,
 	"host_pair_redeem":          true,

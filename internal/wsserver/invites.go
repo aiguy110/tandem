@@ -10,6 +10,7 @@ import (
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/invites"
+	"github.com/aiguy110/tandem/internal/messaging"
 )
 
 // Invites links agents with agents on hosts outside the fleet, and pairs hosts.
@@ -19,6 +20,8 @@ type Invites interface {
 	Redeem(ctx context.Context, ticket, agent, alias string, sc invites.Scope) (invites.Info, error)
 	List(agent string) ([]invites.Info, error)
 	Revoke(id string) (invites.Info, error)
+	IntroduceCreate(ctx context.Context, agent string, peer messaging.Address, gone, by string) (invites.Introduction, error)
+	IntroduceAccept(ctx context.Context, agent string, peer messaging.Address, id, ticket, by string) (invites.Introduction, error)
 	Relays() invites.Relays
 	SetRelays(config.RelayConfig) (invites.Relays, error)
 
@@ -95,6 +98,33 @@ func (c *connection) handleInvite(m clientMessage) {
 		return
 	}
 	c.send(withCorr(reply, m.CorrID))
+}
+
+// handleIntroduction serves introduction_*, which a host paired with this one
+// sends when its user mentions an agent here to an agent on a third host, or
+// the other way round (docs/federation.md, "Introductions"). The ticket passes
+// through that host and is never logged.
+func (c *connection) handleIntroduction(m clientMessage) {
+	ctx, cancel := context.WithTimeout(context.Background(), inviteTimeout)
+	defer cancel()
+	var intro invites.Introduction
+	err := errors.New("introductions are unavailable on this host")
+	if svc := c.server.opts.Invites; svc != nil {
+		switch {
+		case m.FederationOrigin == "" || m.To == nil:
+			err = errors.New("an introduction comes from another host and names the peer")
+		case m.T == "introduction_create":
+			intro, err = svc.IntroduceCreate(ctx, m.SessionID, *m.To, m.InviteID, m.FederationOrigin)
+		default:
+			intro, err = svc.IntroduceAccept(ctx, m.SessionID, *m.To, m.InviteID, m.Ticket, m.FederationOrigin)
+		}
+	}
+	if err != nil {
+		slog.Warn("introduction failed", "type", m.T, "endpoint", m.SessionID, "grant", m.InviteID, "origin", m.FederationOrigin, "error", err)
+		c.commandError(m, err)
+		return
+	}
+	c.send(withCorr(map[string]any{"t": m.T, "introduction": intro}, m.CorrID))
 }
 
 // handleHostLink serves the host_* commands, which pair this host with others.

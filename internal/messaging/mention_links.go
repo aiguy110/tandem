@@ -134,19 +134,21 @@ func (s *Service) linkMention(ctx context.Context, sess *session.Session, from, 
 // The user picked them from this host's view of the fleet, but a parent grants
 // its children no access by default, so the prompted agent's host may be unable
 // to see, and so to link, agents on the hosts above it. Those are the mentions
-// handled here; the prompted agent's host links the others itself.
+// handled here, with those that need an introduction because either host is
+// only paired with this one; the prompted agent's host links the others itself.
 //
 // hostID is the route ID the prompt is relayed to and agentID the session or
-// paddler endpoint there. The result maps references to the form the prompted
+// paddler endpoint there. renamed maps references to the form the prompted
 // agent's host resolves, for those that name a host as only this one does.
-func (s *Service) LinkRelayedMentions(ctx context.Context, hostID, agentID string, refs []string) map[string]string {
+// notices tell the user which introductions failed or are still under way.
+func (s *Service) LinkRelayedMentions(ctx context.Context, hostID, agentID string, refs []string) (renamed map[string]string, notices []string) {
 	log := slog.With("host_id", hostID, "to_agent", agentID)
 	if s.opts.Federation == nil {
-		return nil
+		return nil, nil
 	}
 	if s.Paused() {
 		log.Info("relayed mention links skipped: messaging paused", "refs", len(refs))
-		return nil
+		return nil, nil
 	}
 	hosts := map[string]federation.Host{}
 	for _, h := range s.opts.Federation.Hosts() {
@@ -154,7 +156,7 @@ func (s *Service) LinkRelayedMentions(ctx context.Context, hostID, agentID strin
 	}
 	target, ok := hosts[hostID]
 	if !ok || target.NodeID == "" || target.Upstream {
-		return nil
+		return nil, nil
 	}
 	above := map[string]bool{s.selfID(): true}
 	for id, depth := target.ParentID, 0; id != "" && depth < len(hosts); depth++ {
@@ -166,7 +168,17 @@ func (s *Service) LinkRelayedMentions(ctx context.Context, hostID, agentID strin
 		id = h.ParentID
 	}
 	prompted := Address{Host: target.NodeID, Agent: agentID}
-	renamed := map[string]string{}
+	renamed = map[string]string{}
+	rename := func(ref string, to Address) {
+		if stable := refFor(nil, to); !strings.EqualFold(stable, ref) {
+			renamed[ref] = stable
+		}
+	}
+	type pending struct {
+		ref  string
+		done <-chan introduction
+	}
+	var introducing []pending
 	for _, ref := range refs {
 		log := log.With("ref", ref)
 		dest, err := s.resolveMentioned(ctx, prompted, ref)
@@ -175,6 +187,9 @@ func (s *Service) LinkRelayedMentions(ctx context.Context, hostID, agentID strin
 			continue
 		}
 		if !above[dest.Host] {
+			if other, ok := s.remoteHost(dest.Host); ok && dest.Host != target.NodeID && needsIntroduction(target, other) {
+				introducing = append(introducing, pending{ref, s.startIntroduction(target, other, prompted, dest, log)})
+			}
 			continue
 		}
 		if err := s.linkRelayed(ctx, prompted, dest, SourceMention, log); err != nil {
@@ -182,11 +197,22 @@ func (s *Service) LinkRelayedMentions(ctx context.Context, hostID, agentID strin
 			continue
 		}
 		log.Info("relayed mention linked", "agent", dest.String())
-		if stable := refFor(nil, dest); !strings.EqualFold(stable, ref) {
-			renamed[ref] = stable
+		rename(ref, dest)
+	}
+	for _, p := range introducing {
+		select {
+		case got := <-p.done:
+			if got.err != nil {
+				notices = append(notices, fmt.Sprintf("Could not link %s: %v.", p.ref, got.err))
+				continue
+			}
+			rename(p.ref, got.to)
+		case <-ctx.Done():
+			log.Info("prompt relayed before its introduction finished", "ref", p.ref)
+			notices = append(notices, fmt.Sprintf("Still linking %s. The agent can message it once that is done.", p.ref))
 		}
 	}
-	return renamed
+	return renamed, notices
 }
 
 // resolveMentioned resolves a session or paddler reference against the
@@ -281,33 +307,18 @@ func (s *Service) ensureLocalLink(peer Address, sessionID, source string, log *s
 // this host lacks the access to do so. It returns the address dest sends as,
 // empty when its host is too old to say.
 func (s *Service) ensureRemoteLink(ctx context.Context, from, dest Address, log *slog.Logger) (Address, error) {
-	raw, denied, err := s.callFederation(ctx, dest.Host, map[string]any{"t": "list_agent_links", "sessionId": dest.Agent})
+	endpoint, links, err := s.remoteLinks(ctx, dest)
 	if err != nil {
 		return Address{}, err
 	}
-	if denied != nil {
-		return Address{}, errors.New(firstNonEmpty(denied.Message, denied.Error))
-	}
-	var view struct {
-		T        string  `json:"t"`
-		Error    string  `json:"error"`
-		Endpoint Address `json:"endpoint"`
-		Links    []Link  `json:"links"`
-	}
-	if err := json.Unmarshal(raw, &view); err != nil {
-		return Address{}, fmt.Errorf("invalid list_agent_links response: %w", err)
-	}
-	if view.Error != "" || view.T != "agent_links" {
-		return Address{}, fmt.Errorf("list_agent_links: %s", firstNonEmpty(view.Error, "unexpected response "+view.T))
-	}
-	for _, l := range view.Links {
+	for _, l := range links {
 		if l.From.Same(from) {
 			log.Debug("agent remote link already exists", "link_id", l.ID, "paused", l.Paused)
-			return view.Endpoint, nil
+			return endpoint, nil
 		}
 	}
 	link := LinkInput{From: from, Delivery: DeliverySteer, BudgetPerHour: DefaultBudgetPerHour, MaxHops: DefaultMaxHops}
-	raw, denied, err = s.callFederation(ctx, dest.Host, map[string]any{"t": "set_agent_link", "sessionId": dest.Agent, "link": link})
+	raw, denied, err := s.callFederation(ctx, dest.Host, map[string]any{"t": "set_agent_link", "sessionId": dest.Agent, "link": link})
 	if err != nil {
 		return Address{}, err
 	}
@@ -325,5 +336,30 @@ func (s *Service) ensureRemoteLink(ctx context.Context, from, dest Address, log 
 	}
 	log.Info("agent link set on remote host", "from", from.String(), "to", dest.String())
 	s.invalidateDirectory()
-	return view.Endpoint, nil
+	return endpoint, nil
+}
+
+// remoteLinks asks dest's host for the links into dest and the address dest
+// sends as, empty when that host is too old to say.
+func (s *Service) remoteLinks(ctx context.Context, dest Address) (Address, []Link, error) {
+	raw, denied, err := s.callFederation(ctx, dest.Host, map[string]any{"t": "list_agent_links", "sessionId": dest.Agent})
+	if err != nil {
+		return Address{}, nil, err
+	}
+	if denied != nil {
+		return Address{}, nil, errors.New(firstNonEmpty(denied.Message, denied.Error))
+	}
+	var view struct {
+		T        string  `json:"t"`
+		Error    string  `json:"error"`
+		Endpoint Address `json:"endpoint"`
+		Links    []Link  `json:"links"`
+	}
+	if err := json.Unmarshal(raw, &view); err != nil {
+		return Address{}, nil, fmt.Errorf("invalid list_agent_links response: %w", err)
+	}
+	if view.Error != "" || view.T != "agent_links" {
+		return Address{}, nil, fmt.Errorf("list_agent_links: %s", firstNonEmpty(view.Error, "unexpected response "+view.T))
+	}
+	return view.Endpoint, view.Links, nil
 }

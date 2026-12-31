@@ -1289,6 +1289,8 @@ export interface InviteInfo {
   path?: LinkPath;
   // The peer has not been told yet that the link ended.
   peerUnaware?: boolean;
+  // The host whose user's mention made the link; absent for an invite.
+  introducedBy?: string;
 }
 
 export interface InvitePreview {
@@ -1811,6 +1813,8 @@ export type ServerMsg =
   | { t: 'relay_settings'; corrId: string; relays: RelayStatus }
   // A host's invites, links or their connections changed; an open view re-lists.
   | { t: 'invites_changed'; hostId?: string }
+  // Something this browser's user should know now; not kept.
+  | { t: 'notice'; text: string }
   | { t: 'sessions'; corrId?: string; catalog: ResumeCatalog; hostId?: string }
   // A host's history index changed (sessions imported or purged); an open
   // Resume palette re-lists. A parent relays a child host's with its hostId.

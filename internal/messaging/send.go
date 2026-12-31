@@ -573,6 +573,13 @@ func (s *Service) remoteHost(hostID string) (federation.Host, bool) {
 // hostID. A returned error is a transport failure (retry later); an
 // access-policy denial is reported as a rejected Result via the second value.
 func (s *Service) callFederation(ctx context.Context, hostID string, payload map[string]any) (json.RawMessage, *Result, error) {
+	callCtx, cancel := context.WithTimeout(ctx, s.opts.CallTimeout)
+	defer cancel()
+	return s.callHost(callCtx, hostID, payload)
+}
+
+// callHost is callFederation without a deadline of its own.
+func (s *Service) callHost(ctx context.Context, hostID string, payload map[string]any) (json.RawMessage, *Result, error) {
 	h, ok := s.remoteHost(hostID)
 	if !ok {
 		return nil, nil, fmt.Errorf("no route to host %s", hostID)
@@ -584,9 +591,7 @@ func (s *Service) callFederation(ctx context.Context, hostID string, payload map
 	if err != nil {
 		return nil, nil, err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, s.opts.CallTimeout)
-	defer cancel()
-	raw, err := s.opts.Federation.Call(callCtx, h.ID, data)
+	raw, err := s.opts.Federation.Call(ctx, h.ID, data)
 	if err != nil {
 		if federation.IsAccessDenied(err) {
 			r := rejected("", ErrAccessDenied, err.Error())

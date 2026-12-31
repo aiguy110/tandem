@@ -227,6 +227,10 @@ var commandLevels = map[string]Level{
 	"delete_session_link":  LevelOperate,
 	"set_agent_listed":     LevelOperate,
 	"set_messaging_paused": LevelOperate,
+	// An introduction is set_agent_link for two hosts without a link of their
+	// own. Every other command about invites is left at the admin default.
+	"introduction_create": LevelOperate,
+	"introduction_accept": LevelOperate,
 
 	// Pausing, resuming, or re-registering a scheduled script from its own
 	// frontmatter changes when existing code runs, not what it may do.

@@ -68,12 +68,15 @@ it('lists links with their connection, revokes one, and refreshes on invites_cha
   await reply('invite_list', { invites: [
     link(),
     link({ id: 'inv-2', peer: { host: 'far', agent: 'old', name: 'old', ref: '@session:farhost/old' }, expiresAt: Date.now() - 1000 }),
+    link({ id: 'inv-3', peer: { host: 'far', agent: 'met', name: 'met', ref: '@session:farhost/met' }, expiresAt: Date.now() - 1000, introducedBy: 'office' }),
   ] });
   expect(screen.getByText('relayed')).toBeTruthy();
   expect(screen.getByText(/ends/).textContent).toBe('ends in 24 h');
   // Past its deadline: ended, whatever the daemon last said.
   expect(screen.queryByText('@session:farhost/old')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Show 1 ended' }));
+  expect(screen.queryByText(/introduced by/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Show 2 ended' }));
+  expect(screen.getByText('introduced by office')).toBeTruthy();
   expect(screen.getByText('@session:farhost/old')).toBeTruthy();
 
   fireEvent.click(screen.getByRole('button', { name: 'Revoke @worker' }));

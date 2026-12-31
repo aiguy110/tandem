@@ -198,6 +198,9 @@ type Info struct {
 	Path string `json:"path,omitempty"`
 	// PeerUnaware: this host ended the link and could not tell the peer yet.
 	PeerUnaware bool `json:"peerUnaware,omitempty"`
+	// IntroducedBy names the host whose user's mention made the link; "" when
+	// people made it with an invite.
+	IntroducedBy string `json:"introducedBy,omitempty"`
 }
 
 // Preview is what a ticket offers, before it is redeemed. Budgets and deadline
@@ -310,6 +313,11 @@ func (s *Service) check(ctx context.Context, t ticket) (Preview, offer, error) {
 // Redeem uses up a ticket and links agent with the one that issued it. After a
 // lost confirmation, redeeming again for the same agent finishes the job.
 func (s *Service) Redeem(ctx context.Context, text, agent, alias string, sc Scope) (Info, error) {
+	return s.redeem(ctx, text, agent, alias, sc, nil)
+}
+
+// redeem is Redeem; intro is set when another host introduced the two agents.
+func (s *Service) redeem(ctx context.Context, text, agent, alias string, sc Scope, intro *introducer) (Info, error) {
 	if err := sc.check(); err != nil {
 		return Info{}, err
 	}
@@ -329,6 +337,13 @@ func (s *Service) Redeem(ctx context.Context, text, agent, alias string, sc Scop
 	p, o, err := s.check(ctx, t)
 	if err != nil {
 		return Info{}, err
+	}
+	introducedBy := ""
+	if intro != nil {
+		if !p.Peer.Same(intro.peer) {
+			return Info{}, errors.New("the ticket is not from the agent this one is introduced to")
+		}
+		introducedBy = intro.by
 	}
 	alias, err = s.pickAlias(strings.TrimSpace(alias), o.Host, t.Addr.ID)
 	if err != nil {
@@ -367,13 +382,13 @@ func (s *Service) Redeem(ctx context.Context, text, agent, alias string, sc Scop
 	// A repeated redemption gets the terms of the first one.
 	l := store.PeerLink{ID: t.ID, Role: store.PeerLinkImporter, State: store.PeerLinkActive, LocalAgent: local.Agent, EndpointID: t.Addr.ID,
 		PeerHost: got.Host.ID, PeerAgent: got.Agent, PeerName: got.AgentName, BudgetIn: min(got.BudgetOut, p.BudgetIn), BudgetOut: min(got.BudgetIn, p.BudgetOut),
-		CreatedAt: asked.UnixMilli(), RedeemedAt: asked.UnixMilli(), ExpiresAt: min(asked.UnixMilli()+got.ExpiresInMs, p.ExpiresAt)}
+		CreatedAt: asked.UnixMilli(), RedeemedAt: asked.UnixMilli(), ExpiresAt: min(asked.UnixMilli()+got.ExpiresInMs, p.ExpiresAt), IntroducedBy: introducedBy}
 	peer := store.IrohPeer{EndpointID: t.Addr.ID, HostID: got.Host.ID, Name: got.Host.Name, Alias: alias, Address: encodeAddress(t.Addr)}
 	if err := s.st.ImportPeerLink(l, peer); err != nil {
 		slog.Error("redeemed invite could not be stored", "grant", t.ID, "peer_endpoint", t.Addr.ID, "error", err)
 		return Info{}, err
 	}
-	slog.Info("invite redeemed", "grant", l.ID, "role", l.Role, "endpoint", l.LocalAgent, "peer_host", l.PeerHost, "peer_endpoint", l.EndpointID, "budget_in", l.BudgetIn, "budget_out", l.BudgetOut)
+	slog.Info("invite redeemed", "grant", l.ID, "role", l.Role, "endpoint", l.LocalAgent, "peer_host", l.PeerHost, "peer_endpoint", l.EndpointID, "budget_in", l.BudgetIn, "budget_out", l.BudgetOut, "introduced_by", l.IntroducedBy)
 	s.linksChanged()
 	s.Wake()
 	stored, err := s.st.PeerLink(l.ID)
@@ -403,6 +418,9 @@ func (s *Service) List(agent string) ([]Info, error) {
 	}
 	out := []Info{}
 	for _, l := range links {
+		if l.IntroducedBy != "" && l.EndpointID == "" {
+			continue // the ticket is in use this moment, or never was used
+		}
 		if agent == "" || l.LocalAgent == agent {
 			i := s.info(l, peers)
 			if i.State == store.PeerLinkActive && i.Path != iroh.PathDirect && i.Path != iroh.PathRelayed {
@@ -480,6 +498,12 @@ func (s *Service) info(l store.PeerLink, peers map[string]store.IrohPeer) Info {
 		BudgetIn: l.BudgetIn, BudgetOut: l.BudgetOut, CreatedAt: l.CreatedAt, RedeemedAt: l.RedeemedAt, ExpiresAt: l.ExpiresAt, EndedAt: l.EndedAt, PeerUnaware: l.Notify}
 	if l.State != store.PeerLinkEnded && s.now().UnixMilli() >= l.ExpiresAt { // the sweep has not run yet
 		i.State, i.EndReason, i.EndedAt = store.PeerLinkEnded, store.PeerLinkExpired, l.ExpiresAt
+	}
+	if l.IntroducedBy != "" {
+		i.IntroducedBy = l.IntroducedBy
+		if name := s.msg.FleetHostNames()[l.IntroducedBy]; name != "" {
+			i.IntroducedBy = name
+		}
 	}
 	if l.EndpointID != "" {
 		a := messaging.Address{Host: l.PeerHost, Agent: l.PeerAgent, Name: l.PeerName}

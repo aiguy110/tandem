@@ -2604,6 +2604,8 @@ func (c *connection) handle(m clientMessage) {
 		go c.handleInvite(m)
 	case "host_pair_create", "host_pair_check", "host_pair_redeem", "host_links", "host_link_access", "host_link_unpair":
 		go c.handleHostLink(m)
+	case "introduction_create", "introduction_accept":
+		go c.handleIntroduction(m)
 	case "dashboard_access":
 		c.handleDashboardAccess(m)
 	case "read_events", "read_turn", "read_attention", "mark_turn_handled":
@@ -3019,6 +3021,7 @@ func (c *connection) startSearch(m clientMessage) {
 var asyncForwards = map[string]bool{
 	"invite_create": true, "invite_check": true, "invite_redeem": true, "invite_list": true, "invite_revoke": true, "relay_settings": true,
 	"host_pair_create": true, "host_pair_check": true, "host_pair_redeem": true, "host_links": true,
+	"introduction_create": true, "introduction_accept": true,
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
 	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
 	"get_messaging_state": true, "find_message_session": true, "list_agent_links": true, "new_repo_session_targets": true,
@@ -3120,7 +3123,9 @@ func (c *connection) forwardFederation(m clientMessage) {
 	origin := m.FederationOrigin
 	m.FederationOrigin = ""
 	if origin == "" {
-		c.server.linkRelayedMentions(hostID, &m)
+		for _, notice := range c.server.linkRelayedMentions(hostID, &m) {
+			c.send(map[string]any{"t": "notice", "text": notice})
+		}
 	}
 	payload, err := json.Marshal(m)
 	if err != nil {
@@ -3164,7 +3169,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// Inspecting every worktree, walking a large one for its size, or
 		// removing it can each outlast the default; the child bounds them itself.
 		callTimeout = 3 * time.Minute
-	case "invite_create", "invite_check", "invite_redeem", "host_pair_create", "host_pair_check", "host_pair_redeem":
+	case "invite_create", "invite_check", "invite_redeem", "host_pair_create", "host_pair_check", "host_pair_redeem", "introduction_create", "introduction_accept":
 		// The host may wait for a relay and for a slow peer.
 		callTimeout = inviteTimeout + 10*time.Second
 	case "inference_embed", "resolve_secret":

@@ -507,8 +507,8 @@ func TestMessageLevelSitsBetweenViewAndOperate(t *testing.T) {
 		"list_agent_links": LevelView, "get_messaging_state": LevelView, "find_message_session": LevelView,
 		"session_lineage": LevelView, "sessions_started_by": LevelView,
 		"set_agent_link": LevelOperate, "delete_agent_link": LevelOperate,
-		"delete_session_link": LevelOperate,
-		"set_agent_listed":    LevelOperate, "set_messaging_paused": LevelOperate,
+		"delete_session_link": LevelOperate, "introduction_create": LevelOperate, "introduction_accept": LevelOperate, "invite_create": LevelAdmin,
+		"set_agent_listed": LevelOperate, "set_messaging_paused": LevelOperate,
 	} {
 		if got := CommandLevel(command); got != want {
 			t.Errorf("CommandLevel(%s) = %s, want %s", command, got, want)

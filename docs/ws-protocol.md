@@ -1172,7 +1172,8 @@ settings change, and likewise for [host links](#host-links). It carries no detai
 clients without admin access receive it too; send `invite_list` again. Expiry is not broadcast, so compare `expiresAt`.
 
 An `invite` is `{id, role, state, endReason?, agent, peer?, peerHostName?, peerEndpoint?,
-budgetIn, budgetOut, createdAt, redeemedAt?, expiresAt, endedAt?, peerUnaware?, path?}`. `path` is
+budgetIn, budgetOut, createdAt, redeemedAt?, expiresAt, endedAt?, peerUnaware?, path?, introducedBy?}`. `introducedBy`
+names the host whose user's mention made the link. `path` is
 `direct`, `relayed` or `unreachable`, and absent until the first connection; `invite_list` also
 dials idle peers in the background to refresh it. `role` is
 `issuer` or `importer`; `state` is `issued`, `active` or `ended`; `endReason` is `expired`,
@@ -1181,6 +1182,21 @@ per hour as seen from this host: 0–10000, 60 by default. The lifetime is one m
 days, 24 hours by default. Times are Unix milliseconds. Errors return
 `{t:'ack', corrId, ok:false, error}`. Checking and redeeming contact the other host, so a
 reply can take up to 100 seconds.
+
+A host sends two more commands to the hosts paired with it, to
+[introduce](federation.md#proposed-iroh-federation) their agents. They need `operate` and are
+refused from a browser of the same host. `sessionId` is the agent there (a session or
+`paddler:<slug>`) and `to` the address of the other one.
+
+| Request `t` | Fields | Result: `introduction` |
+|---|---|---|
+| `introduction_create` | `sessionId`, `to`, optional `inviteId`: a link the other host no longer has | `{agent, inviteId, ticket?}`: `agent` is the address the agent sends as. Without a `ticket` the link exists and was renewed |
+| `introduction_accept` | `sessionId`, `to`, `inviteId`, optional `ticket` | `{agent, inviteId, unknown?}`. Redeems the ticket, or renews the link; `unknown` if it does not have it |
+
+Both answer `{agent, fleet: true}` and do nothing when the other host is in their fleet.
+
+When a mention in a prompt could not be linked, or not yet, the browser that sent the prompt
+gets `{t:'notice', text}`, a message to show once.
 
 ### Host links
 
