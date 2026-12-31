@@ -508,7 +508,7 @@ a Tandem version with introductions.
 
 ### Invite phrases (planned)
 
-Agreed on 2026-12-31, not built: [roadmap §9](roadmap.md#9-invite-phrases). For when the user
+Agreed on 2026-12-31, not built: [roadmap §8](roadmap.md#8-invite-phrases). For when the user
 cannot copy a ticket between the hosts, **Create invite** and **Add host** can show a short
 phrase to read out or type instead. It is a choice for each invite; the ticket stays the default.
 

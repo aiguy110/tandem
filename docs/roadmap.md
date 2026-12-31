@@ -127,27 +127,27 @@ Done when the rail alone shows everything waiting on the user until they deal wi
 agent asked to change how notifications behave can find the policy in the Tandem skill and
 propose the edit.
 
-## 9. Invite phrases
+## 8. Invite phrases
 
 Design: [`federation.md` § Invite phrases](federation.md#invite-phrases-planned).
 
 | Item | Needs | Touches | Done |
 |---|---|---|---|
-| 9.1 Lookup spike: publish and find an encrypted record through the Mainline DHT and through HTTPS pkarr relays, between two real networks and with UDP blocked. Measure how long it takes, how reliable it is, whether the record fits in 1,000 bytes, and what it adds to the helper's size. Find out which public relays accept such records. Record the results in the design. If they are good, mark this done and tell the user briefly. Ask for their go-ahead only if something is unfavorable, such as slow or unreliable lookups, no usable public relay, a record that doesn't fit, a much larger helper, or a needed change to the design. | 5.3, 5.4 | federation | |
-| 9.2 Phrases for agent invites: derive the keys, publish, republish and stop, and look up. **Create invite** offers a phrase as an option, and **Redeem invite** takes one. | 9.1 | federation, messaging | |
-| 9.3 Phrases for host pairing in Fleet View, where the issuer confirms the other host before it gets any access. | 9.2 | federation | |
+| 8.1 Lookup spike: publish and find an encrypted record through the Mainline DHT and through HTTPS pkarr relays, between two real networks and with UDP blocked. Measure how long it takes, how reliable it is, whether the record fits in 1,000 bytes, and what it adds to the helper's size. Find out which public relays accept such records. Record the results in the design. If they are good, mark this done and tell the user briefly. Ask for their go-ahead only if something is unfavorable, such as slow or unreliable lookups, no usable public relay, a record that doesn't fit, a much larger helper, or a needed change to the design. | 5.3, 5.4 | federation | |
+| 8.2 Phrases for agent invites: derive the keys, publish, republish and stop, and look up. **Create invite** offers a phrase as an option, and **Redeem invite** takes one. | 8.1 | federation, messaging | |
+| 8.3 Phrases for host pairing in Fleet View, where the issuer confirms the other host before it gets any access. | 8.2 | federation | |
 
 Done when the user can link two agents, or pair two hosts, by typing five words on the second
 host, also on a network that blocks the DHT.
 
-## 8. Release notes and upgrade review
+## 9. Release notes and upgrade review
 
 Design: [`upgrade-review.md`](upgrade-review.md).
 
 | Item | Needs | Touches | Done |
 |---|---|---|---|
-| 8.1 Written notes for each release, shipped in the binary and used for the GitHub release, with a flag for whether to suggest a review and what the release affects. Add writing them to the release procedure in `AGENTS.md`. | | release, updater | |
-| 8.2 One upgrade review in place of the configuration-only one. Its card lists the reasons: a configuration change, a shipped script that conflicts with the user's changes, or release notes since the host's last version that affect something it uses. One agent handles them all, started only by the user. | 7.4, 8.1 | updater, attention | |
+| 9.1 Written notes for each release, shipped in the binary and used for the GitHub release, with a flag for whether to suggest a review and what the release affects. Add writing them to the release procedure in `AGENTS.md`. | | release, updater | |
+| 9.2 One upgrade review in place of the configuration-only one. Its card lists the reasons: a configuration change, a shipped script that conflicts with the user's changes, or release notes since the host's last version that affect something it uses. One agent handles them all, started only by the user. | 7.4, 9.1 | updater, attention | |
 
 Done when an upgrade that affects the user's setup offers one review covering everything since
 their last version, and any other upgrade asks nothing.
