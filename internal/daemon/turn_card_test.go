@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -265,8 +266,8 @@ func TestSetTurnCard(t *testing.T) {
 		t.Fatal("updated a turn without a card")
 	}
 	seq := endTurn(t, a, "p1", "Shall I?", "success")
-	summary, score := "Pick a region", 0.9
-	setCard(t, a, attention.TurnCardRequest{PromptID: "p1", Bin: turntriage.BinBlocked, Summary: &summary, Score: &score})
+	summary, detail, score := "Pick a region", "Both have capacity.", 0.9
+	setCard(t, a, attention.TurnCardRequest{PromptID: "p1", Bin: turntriage.BinBlocked, Summary: &summary, Detail: &detail, Score: &score})
 	tryMark(t, a, "p1")
 	setCard(t, a, attention.TurnCardRequest{PromptID: "p1", ClearOn: attention.ClearOnReply})
 	if markOn(t, a) != nil {
@@ -282,7 +283,7 @@ func TestSetTurnCard(t *testing.T) {
 	}
 	turn, _ := a.openTurnAt("one", seq)
 	p := turn.detail.Policy
-	if p.Bin != turntriage.BinBlocked || p.Summary != summary || *p.Score != score || p.ClearOn != attention.ClearOnReply {
+	if p.Bin != turntriage.BinBlocked || p.Summary != summary || p.Detail != detail || *p.Score != score || p.ClearOn != attention.ClearOnReply {
 		t.Fatalf("policy %+v", p)
 	}
 	// The user's correction starts from what they see, and wins over the script.
@@ -367,6 +368,7 @@ func TestTurnCardHandler(t *testing.T) {
 		{"tok", turn + `,"clearOn":"never"}`, http.StatusBadRequest},
 		{"tok", turn + `,"score":1.1}`, http.StatusBadRequest},
 		{"tok", turn + `,"summary":"` + strings.Repeat("é", 241) + `"}`, http.StatusBadRequest},
+		{"tok", turn + `,"detail":"` + strings.Repeat("é", 601) + `"}`, http.StatusBadRequest},
 		{"tok", turn + `,"hidden":true}`, http.StatusBadRequest},
 	} {
 		if status, body := post(bad.token, bad.body); status != bad.status {
@@ -378,6 +380,15 @@ func TestTurnCardHandler(t *testing.T) {
 	}
 	if p := a.openTurns("one")[0].detail.Policy; p.Summary != "Pick a region" {
 		t.Fatalf("policy %+v", p)
+	}
+	for body, want := range map[string]string{"Both\n work.": "Both work.", "": ""} {
+		encoded, _ := json.Marshal(body)
+		if status, reply := post("tok", turn+`,"detail":`+string(encoded)+`}`); status != http.StatusOK {
+			t.Fatalf("detail: %d %s", status, reply)
+		}
+		if p := a.openTurns("one")[0].detail.Policy; p.Detail != want || p.Summary != "Pick a region" {
+			t.Fatalf("policy %+v, want detail %q", p, want)
+		}
 	}
 	if status, body := post("tok", strings.Replace(turn, "p1", "p0", 1)+`,"folded":true}`); status != http.StatusOK || !strings.Contains(body, `"updated":false`) {
 		t.Fatalf("other turn: %d %s", status, body)

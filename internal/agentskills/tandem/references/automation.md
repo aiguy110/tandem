@@ -215,7 +215,7 @@ Request `tandem-control.notification_post` in `tools`:
 
 ```ts
 await tools["tandem-control"].notification_post({
-  key: "overview", title: "Session overview", message: "6 updates, 2 need you",
+  key: "digest", title: "Nightly checks", message: "6 updates, 2 need you",
   link: { dashboard: "heimdall", params: "view=needs-you" }, score: 1,
 });
 ```
@@ -245,9 +245,11 @@ const { structuredContent: mark } = await tools["tandem-control"].turn_mark_hand
 ```
 
 `coveredBy` is optional: a paddler's pinned dashboard, or `{sessionId, promptId}`
-of a turn in another session. `mark` is `{handled, why}`. `handled` is false,
-with no error, when there is nothing to mark: the user read the turn or undid an
-earlier mark, or a newer turn replaced it. A paddler's sessions have the tool too.
+of a turn in another session. While that turn has a card, the covered one is
+shown folded under it instead of in the Handled list. `mark` is `{handled, why}`.
+`handled` is false, with no error, when there is nothing to mark: the user read
+the turn or undid an earlier mark, or a newer turn replaced it. A paddler's
+sessions have the tool too.
 
 For a turn on another host add `host`; that host must give this one `operate`
 access. `coveredBy` still means something here unless it has its own `host`.
@@ -267,8 +269,9 @@ const { structuredContent: card } = await tools["tandem-control"].turn_card_set(
 ```
 
 Give at least one of `bin` (a `triage.bin` value), `score` (0 to 1, higher comes
-first), `folded`, `summary` (240 characters) and `clearOn`. Fields left out keep
-their value. The user's own corrections win over yours.
+first), `folded`, `summary` (240 characters), `detail` (600 characters, which the
+user opens under the summary) and `clearOn`. Fields left out keep their value.
+The user's own corrections win over yours.
 
 `clearOn` is `read` by default: the card goes once the user reads the turn. With
 `reply` it stays until they reply to the session, with `dismiss` until they

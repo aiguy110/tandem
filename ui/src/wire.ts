@@ -386,6 +386,7 @@ export interface TurnCardPolicy {
   score?: number;
   folded?: boolean;
   summary?: string;
+  detail?: string;
   clearOn?: 'read' | 'reply' | 'dismiss';
 }
 

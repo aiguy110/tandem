@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { canSortByNeed, handledItems, holdLayout, layoutAttention, turnHandled, turnPolicy, type AttentionSection, type NotificationsOrder } from '../attentionLayout';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { canSortByNeed, coveredCards, handledItems, holdLayout, layoutAttention, turnHandled, turnPolicy, type AttentionSection, type NotificationsOrder } from '../attentionLayout';
 import { AttentionMenu, AttentionMenuTrigger, type MenuTarget } from './AttentionMenu';
 import { attentionSeverity, DEFAULT_BROWSER_ID, FOCUS_SESSION_PREFIX, isLocalHost, LOCAL_HOST_ID, notificationsSummary, NOTIFICATION_UI_PREFIX, useStore } from '../store';
 import type { BrowserInstanceRequest, NotifSeverity, SecretRequest, Takeover } from '../store';
@@ -91,7 +91,9 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
   const badgeClass = severity ? SEVERITY_CLASS[severity] : '';
   const live = useMemo(() => layoutAttention(items, order), [items, order]);
   const byId = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
-  const handled = useMemo(() => handledItems(items), [items]);
+  const hosts = useStore((s) => s.hosts);
+  const covered = useMemo(() => coveredCards(items, hosts), [items, hosts]);
+  const handled = useMemo(() => handledItems(items, covered), [items, covered]);
   const sortable = useMemo(() => canSortByNeed(items), [items]);
   const { layout, touch, release } = useHeldLayout(live, menu !== null);
   const closeMenu = useCallback(() => setMenu(null), []);
@@ -100,12 +102,29 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
     release();
     try { localStorage.setItem(ORDER_STORAGE_KEY, next); } catch { /* storage unavailable */ }
   };
+  const single = (item: AttentionItem) => (
+    <AttentionMenuTrigger key={item.id} item={item} open={setMenu}>
+      <AttentionCard item={item} severity={attentionSeverity(item, order)} openSecret={setSecretEntry} />
+    </AttentionMenuTrigger>
+  );
   const card = (id: string) => {
     const item = byId.get(id);
-    return item && (
-      <AttentionMenuTrigger key={id} item={item} open={setMenu}>
-        <AttentionCard item={item} severity={attentionSeverity(item, order)} openSecret={setSecretEntry} />
-      </AttentionMenuTrigger>
+    if (!item) return undefined;
+    const under = covered.get(id);
+    const fold = `covered:${id}`;
+    return (
+      <Fragment key={id}>
+        {single(item)}
+        {under && (
+          <div className="covered-cards" role="group" aria-label="Covered turns">
+            <button type="button" className="attention-fold" aria-expanded={!!openFolds[fold]}
+              title="Finished turns that the card above already tells you about" onClick={() => toggleFold(fold)}>
+              {under.length} covered {under.length === 1 ? 'turn' : 'turns'}
+            </button>
+            {openFolds[fold] && under.map(single)}
+          </div>
+        )}
+      </Fragment>
     );
   };
 
@@ -183,6 +202,7 @@ type SecretEntry = { sessionId: string; request: SecretRequest; host?: string };
 function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; severity: NotifSeverity; openSecret: (entry: SecretEntry) => void }) {
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [detailOpen, setDetailOpen] = useState(false);
   const { id, kind, subject: sessionId = '', sourceRef = '', title, message, hostId, hostName, details } = item;
   const agent = useStore((s) => s.sessions[sessionId]);
   const agentName = agent?.name ?? sessionId;
@@ -322,12 +342,19 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
   if (kind === 'turn_complete') {
     const seq = (details as { seq: number } | undefined)?.seq;
     const handled = turnHandled(item);
-    const summary = turnPolicy(item)?.summary;
+    const { summary, detail } = turnPolicy(item) ?? {};
     return (
       <div className={`appr notification ${SEVERITY_CLASS[severity]}`} onClick={() => openSession(sessionId, seq)}>
         <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> {agentName}{hostBadge}</div>
-        <div className="what">{SEVERITY_LABEL[item.severity]}</div>
-        {summary && <div className="notification-message" title={summary}>{summary}</div>}
+        {(!summary || item.severity !== 'success') && <div className="what">{SEVERITY_LABEL[item.severity]}</div>}
+        {summary && <div className="turn-summary">{summary}</div>}
+        {detail && detailOpen && <div className="turn-detail">{detail}</div>}
+        {detail && (
+          <button type="button" className="turn-detail-toggle" aria-expanded={detailOpen} onClick={(event) => {
+            event.stopPropagation();
+            setDetailOpen(!detailOpen);
+          }}>{detailOpen ? 'Less' : 'Details'}</button>
+        )}
         {handled && (
           <div className="handled-note" onClick={(event) => event.stopPropagation()}>
             <div><b>{handled.by.name}</b>{handled.by.host && <HostName id={handled.by.host} />}: {handled.reason}</div>

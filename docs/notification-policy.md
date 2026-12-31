@@ -1,20 +1,15 @@
 # Notification policy scripts
 
-**Status: agreed 2026-12-31, in progress.** Built: the call that sets a turn's card,
-[`turn_card_set`](scripting-framework.md#setting-a-turns-card), the clearing rules below,
-the [card events](scripting-framework.md#following-a-turns-card),
-[approval of a script's source](scripting-framework.md#approving-a-scripts-source), and
-the [default policy](#the-default-policy). Not built: the rail changes.
-Order and progress: [`roadmap.md` § 7](roadmap.md#7-notification-policy-scripts).
+**Status: built.** Agreed 2026-12-31. History:
+[`roadmap.md` § 7](roadmap.md#7-notification-policy-scripts).
 
-The [session overview](session-overview.md) copies what the notifications rail already has:
-triage bins, folding, open requests and card state. Keeping the copy in step has caused stale
-and duplicate rows. Its card also leaves the rail when opened, while items still wait on the
-user.
+The notifications rail is the [overview of all sessions](session-overview.md). A TypeScript
+script decides how its cards are sorted, summarized and cleared, through an API any approved
+script can use. An expanded, full-page view may come later.
 
-The rail becomes the overview. A TypeScript script decides how cards are sorted, summarized
-and cleared, through an API any approved script can use. The overview then leaves Heimdall's
-dashboard. An expanded, full-page view may come later.
+It replaces an overview on Heimdall's dashboard, which copied what the rail already had:
+triage bins, folding, open requests and card state. Keeping the copy in step caused stale and
+duplicate rows.
 
 ## Who does what
 
@@ -23,6 +18,12 @@ dashboard. An expanded, full-page view may come later.
 - its bin, summary, longer detail, order and whether it starts folded
 - which card covers it, so it nests under that one
 - what clears it
+
+**The rail** shows the summary on the card and the detail behind **Details**. A covered turn is
+behind "1 covered turn" under the card that covers it: the turn of the session that reported
+it, or the open request its own session raised. A turn covered by a covered turn goes under
+the outermost card. When that card is gone, a turn that was marked handled is in the
+**Handled** list. Covered turns do not count in the badge.
 
 **Tandem enforces:**
 
@@ -62,8 +63,10 @@ use `read` and start folded.
 - **Set a card's presentation and rule** (built):
   [`turn_card_set`](scripting-framework.md#setting-a-turns-card) on `tandem-control`, naming
   the turn by `sessionId` and `promptId` like `turn_mark_handled`. Fields left out keep their
-  value. It needs the user's approval, like the other card tools. The longer detail and nesting
-  under a covering card come with the rail changes that show them.
+  value. It needs the user's approval, like the other card tools.
+- **Nest a card** under the turn that covers it (built):
+  [`turn_mark_handled`](scripting-framework.md#marking-a-turn-handled) with that turn as
+  `coveredBy`.
 - **Card events:** a card was read, replied to, dismissed or replaced
   ([`turn_card_changed`](orchestration.md#events)). They follow the rules
   of [script subscriptions](orchestration.md#script-subscriptions) and carry no transcript
@@ -75,8 +78,7 @@ Reading turns, listing open cards, posting cards and marking turns handled alrea
 ## The default policy
 
 Tandem puts one policy script in the home base, as
-`$TANDEM_HOME/home-base/.tandem/scripts/notification-policy.ts`. It takes over summaries and
-spotting work another session already reported from the [session overview](session-overview.md).
+`$TANDEM_HOME/home-base/.tandem/scripts/notification-policy.ts`.
 
 It is on from the start (decided by the user, 2026-12-31). As shipped, it is as trusted as
 Tandem itself, and it sends nothing to a model that was not named for it. Pausing or
@@ -85,13 +87,14 @@ Cards then keep the presentation and rule they have, and new ones get Tandem's o
 
 For each finished turn it:
 
-- **Summarizes** the reply in one or two sentences on the card. This needs a
+- **Summarizes** the reply in one or two sentences on the card, with a short paragraph of
+  context behind **Details**. This needs a
   [chat model](inference.md) that Tandem serves under the ID `turn-summary`. Without one,
   cards have no summary; replies never go to a model that was not named for this.
 - **Sorts** the card once [triage](turn-triage.md) has judged the turn, with the rules above.
 - **Marks it handled** as "Already reported by …" when the session that asked for the work has
-  since told the user everything in it. This needs the decision model `elephant-1`, and never
-  applies to a turn that needs the user.
+  since told the user everything in it, which puts it under that session's card. This needs the
+  decision model `elephant-1`, and never applies to a turn that needs the user.
 
 It remembers names, IDs and what it did for the latest turn of up to 40 sessions, but no reply
 text. The bins' rules, the summary instructions and the model names are at the top of the file.
@@ -126,9 +129,8 @@ because scripts only run in git repositories.
 
 The Tandem skill covers the API, the clearing rules, the default policy and how to propose a
 change. When the user says they want notifications to behave differently, an agent should be
-able to find this and propose the edit. Each step below updates the skill with what it adds.
+able to find this and propose the edit.
 
-## Open questions
+## Cards from other hosts
 
-- **Cards from other hosts.** Proposed: each host's policy handles that host's cards, as triage
-  does today, and a parent shows the result.
+Each host's policy handles that host's cards, as triage does, and a parent shows the result.

@@ -244,6 +244,38 @@ it('keeps handled turns in their own list, with who, why, what covers them and a
   location.hash = '';
 });
 
+it('shows a summary with its details, and covered turns under the card that covers them', () => {
+  const focus = vi.fn();
+  useStore.setState({ approvalsRailCollapsed: false, focus });
+  const lead = { ...judged('lead', 'task_done', 0.6), details: { seq: 1, promptId: 'p',
+    triage: { bin: 'task_done', score: 0.6 }, policy: { summary: 'Shipped it.', detail: 'Two files changed.' } } };
+  const worker = { ...judged('worker', 'task_done', 0.1), details: { seq: 1,
+    handled: { by: { kind: 'script', id: 'r', name: 'policy' }, reason: 'Already reported', at: 5, coveredBy: { sessionId: 'lead', promptId: 'p', name: 'Lead' } } } };
+  __testApplyServerMsg({ t: 'attention_feed', items: [lead, worker] as never });
+  render(<ApprovalsRail />);
+  expect(screen.getByText('1')).toBeTruthy();
+  expect(screen.getByText('Shipped it.')).toBeTruthy();
+  expect(screen.queryByText('Turn complete')).toBeNull();
+  expect(screen.queryByText('Two files changed.')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+  expect(screen.getByText('Two files changed.')).toBeTruthy();
+  expect(focus).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Less' }));
+  expect(screen.queryByText('Two files changed.')).toBeNull();
+
+  expect(screen.queryByRole('button', { name: /Handled/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '1 covered turn' }));
+  expect(within(screen.getByRole('group', { name: 'Covered turns' })).getByText('policy')).toBeTruthy();
+
+  // The covering card is gone: the mark is still in the Handled list.
+  act(() => __testApplyServerMsg({ t: 'attention_feed', items: [worker] as never }));
+  expect(screen.queryByRole('group', { name: 'Covered turns' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Handled (1)' })).toBeTruthy();
+
+  act(() => __testApplyServerMsg({ t: 'attention_feed', items: [{ ...lead, severity: 'failure' }] as never }));
+  expect(screen.getByText('Turn failed')).toBeTruthy();
+});
+
 it('names the other host a turn was marked from, and opens what covers it there', () => {
   const open = vi.fn(() => ({}));
   useStore.setState({ approvalsRailCollapsed: false, runNotificationUiAction: open, hosts: [

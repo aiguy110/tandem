@@ -1,4 +1,5 @@
-import type { AttentionItem, TurnBin, TurnCardPolicy, TurnCardTriage, TurnHandled } from './wire';
+import { addressHost } from './messaging';
+import type { AttentionItem, FederationHost, TurnBin, TurnCardPolicy, TurnCardTriage, TurnHandled } from './wire';
 
 export type NotificationsOrder = 'need' | 'time';
 
@@ -48,15 +49,67 @@ export function turnHandled(item: AttentionItem): TurnHandled | undefined {
   return handled?.undoneAt ? undefined : handled;
 }
 
-// A turn whose open request already tells the user about it.
-const isCovered = (item: AttentionItem): boolean =>
-  item.kind === 'turn_complete' && !!(item.details as { coveredByRequest?: string } | undefined)?.coveredByRequest;
+// The open request that already tells the user about a turn.
+const coveringRequest = (item: AttentionItem): string | undefined =>
+  item.kind === 'turn_complete' ? (item.details as { coveredByRequest?: string } | undefined)?.coveredByRequest : undefined;
+const isCovered = (item: AttentionItem): boolean => !!coveringRequest(item);
 
 export const isHidden = (item: AttentionItem): boolean => !!item.hiddenUntil || !!turnHandled(item) || isCovered(item);
 
-// The Handled list, latest mark first.
-export function handledItems(items: AttentionItem[]): AttentionItem[] {
-  return items.filter((item) => !item.hiddenUntil && turnHandled(item)).sort((a, b) => turnHandled(b)!.at - turnHandled(a)!.at);
+// The Handled list, latest mark first. Turns shown under the card that covers
+// them are left out.
+export function handledItems(items: AttentionItem[], covered: CoveredCards = new Map()): AttentionItem[] {
+  const nested = new Set([...covered.values()].flat());
+  return items.filter((item) => !item.hiddenUntil && turnHandled(item) && !nested.has(item))
+    .sort((a, b) => turnHandled(b)!.at - turnHandled(a)!.at);
+}
+
+// Covered turns by the ID of the card they are shown under.
+export type CoveredCards = Map<string, AttentionItem[]>;
+
+// Finds, for each covered turn, the card on the rail or in the Handled list
+// that tells the user about it. A turn covered by a covered one goes under the
+// outermost card. Turns whose covering card is gone are not in the result.
+export function coveredCards(items: AttentionItem[], hosts: FederationHost[]): CoveredCards {
+  // IDs inside a card's details are local to its host; the feed's own IDs of
+  // other hosts' cards carry that host.
+  const feedId = (hostId: string | undefined, id: string) => hostId ? `fed~${hostId}~${id}` : id;
+  const turnKey = (session: string, promptId: string) => JSON.stringify([session, promptId]);
+  const cards = new Map<string, AttentionItem>();
+  for (const item of items) {
+    if (item.hiddenUntil) continue;
+    cards.set(item.id, item);
+    const promptId = item.kind === 'turn_complete' && (item.details as { promptId?: string } | undefined)?.promptId;
+    if (promptId) cards.set(turnKey(item.subject ?? '', promptId), item);
+  }
+  const parentOf = (item: AttentionItem): AttentionItem | undefined => {
+    const request = coveringRequest(item);
+    const { sessionId, promptId, host: nodeId } = turnHandled(item)?.coveredBy ?? {};
+    const byRequest = request ? cards.get(feedId(item.hostId, request)) : undefined;
+    if (byRequest || !sessionId || !promptId) return byRequest;
+    const host = nodeId ? addressHost(hosts, { host: nodeId }) : undefined;
+    if (nodeId && !host) return undefined;
+    const hostId = host ? (host.local ? undefined : host.id) : item.hostId;
+    return cards.get(turnKey(feedId(hostId, sessionId), promptId));
+  };
+  const covered: CoveredCards = new Map();
+  for (const item of items) {
+    if (item.hiddenUntil) continue;
+    const seen = new Set([item]);
+    let root = item;
+    for (let parent = parentOf(item); parent; parent = parentOf(parent)) {
+      root = parent;
+      // Turns that cover each other have no outermost card.
+      if (seen.has(parent)) break;
+      seen.add(parent);
+    }
+    const outermost = root !== item && !parentOf(root);
+    if (!outermost || (isHidden(root) && !turnHandled(root))) continue;
+    const members = covered.get(root.id);
+    if (members) members.push(item);
+    else covered.set(root.id, [item]);
+  }
+  return covered;
 }
 
 // The place a script asked for on the scale of turn scores.

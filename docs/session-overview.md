@@ -1,31 +1,17 @@
 # Session overview
 
-**Status: built.** History: [`roadmap.md` § 4](roadmap.md#4-session-overview). The overview is
-to move from Heimdall's dashboard into the notifications rail:
-[`notification-policy.md`](notification-policy.md). The
-[default policy](notification-policy.md#the-default-policy) that ships with Tandem
-handles the turn-end cards. The overview script only keeps the dashboard's rows.
+**Status: built.** History: [`roadmap.md` § 4](roadmap.md#4-session-overview). The overview
+was first a section of Heimdall's dashboard, kept by a script. The notifications rail has
+replaced it, sorted and summarized by a [notification policy](notification-policy.md). This
+page covers the parts both were built from.
 
 When agents work for each other, one piece of work reaches the user several times: the
 session that did it ends its turn, and so does every session it reported to. Each turn-end
-gets its own card. The goal is one dashboard that says where every session stands, links to
-it, and lets the user answer it, with the turn-ends it covers gone from the notifications
-rail.
+gets its own card. The goal is one place that says where every session stands, links to it,
+and lets the user answer it, without repeating what another card already says.
 
 Tandem supplies facts and safety rules. Scripts decide what to summarize, what to show and
-which cards are covered. The overview is a paddler's dashboard like any other: Tandem has no
-global dashboard and gives its owner no special treatment.
-
-## The flow
-
-1. A turn ends. Subscribed scripts get the event, with a reference to the turn.
-2. The summarizer reads the turn, asks a decision model and a small language model for a one-
-   or two-sentence status, and saves it in a collection. A longer summary is another field.
-3. The notification policy puts a summary on the turn-end card, and marks it handled if
-   another session already reported the turn.
-
-No agent session starts. The collection write already publishes
-`collection_changed`, so custom event kinds are not needed for now.
+which cards are covered. No agent session starts for any of it.
 
 ## Script subscriptions
 
@@ -64,34 +50,23 @@ sessions are refused.
   with an undo. Marking the turn again does not override the undo, and neither does it
   override a reminder the user set.
 - It is not a dismissal. The session stays unread and triage still finishes.
-- Turns that need the user can be handled too. The dashboard and its card must show them. The
-  overview script leaves turns sorted as Blocked or Needs decision in the rail instead, with
-  their summary, until the user replies or dismisses them
+- If what covers the turn is another turn whose card is on the rail or in the Handled list,
+  the card is shown under that one instead, behind "1 covered turn". It keeps the undo there.
+- Turns that need the user can be handled too, so whatever covers them must show them. The
+  default policy never does this
   ([clearing rules](notification-policy.md#clearing-rules)).
 - Telegram pushes still go out, except for a turn already covered by another session's turn.
   A push usually goes out within seconds, so it can beat that decision.
 - The mark names one turn. The session's next turn raises a new card. A turn that says
   nothing, such as a memory flush, keeps the mark of the one before it.
-- Only turn-ends can be handled. Permissions and `request_attention` cards stay in the rail
-  as well as appearing on the dashboard.
+- Only turn-ends can be handled. Permissions and `request_attention` cards stay in the rail.
 
-**The dashboard's card** is a separate, non-blocking notification that a script posts with
-a fixed key through [`notification_post`](scripting-framework.md#posting-a-notification).
-Posting the same key again replaces the card. The script writes its text and link, such as
-"6 updates, 2 need you". Opening it clears that version, and the next update raises it again
-with a fresh count. Links open Tandem dashboards or sessions, not external pages. The script
-also sets the card's `score`, which places it among the turn-ends. The overview script no
-longer posts one.
-
-**Rows.** A row waits on the user if [triage](turn-triage.md) says so or sorted the turn as Blocked or Needs
-decision. The script asks a decision model itself only when there is no verdict yet, and
-corrects the row if a later verdict differs. Rows are colored and labelled by the bin triage
-sorted the turn into; a turn that was not judged has no label.
-
-**When a row stops waiting.** Once the user reads, answers or dismisses a turn, its row moves
-from **Needs you** to **Recent updates**, like its card leaves the rail. The page does this at
-once. While a session has an open
-request, only the request is listed, with the session's latest update folded inside it.
+**A digest's card.** A script that covers turns with a dashboard can post one non-blocking
+notification for it, with a fixed key, through
+[`notification_post`](scripting-framework.md#posting-a-notification). Posting the same key
+again replaces the card. The script writes its text and link, such as "6 updates, 2 need
+you". Opening it clears that version, and the next post raises it again. Links open Tandem
+dashboards or sessions, not external pages. The card's `score` places it among the turn-ends.
 
 ## Lineage
 
@@ -130,10 +105,10 @@ act on. If it is confident, the first turn is marked handled, covered by the sec
 
 - The comparison follows the request's message thread, not who started the session. `turn_read`
   marks each prompt that is a request, so a message without the mark is an answer.
-- If the requester never reports, or the model is unsure, the turn keeps its own row.
+- If the requester never reports, or the model is unsure, the turn keeps its own card.
 - A turn that needs the user is never covered. Neither is one that failed, and a failed or
   silent requester covers nothing.
-- This changes only notifications, never the sessions rail or the dashboard's rows.
+- This changes only notifications, never the sessions rail.
 
 **How good it is.** Tested on 50 real pairs from December 2026, before it was turned on. The
 model spotted 15 to 18 of the 39 turns the requester had fully reported. It was wrong about 1
@@ -148,7 +123,7 @@ runs.
   focused, on this host or another. Telegram messages link to the session that sent them, for
   people who can open Tandem ([setup](channels.md#link-messages-to-their-sessions)).
 - **Dashboards** (built: [`artifacts.md`](artifacts.md#dashboards)): the URL can carry
-  parameters, which Tandem passes to the dashboard. The card uses them to say what changed, so
+  parameters, which Tandem passes to the dashboard. A card can use them to say what changed, so
   the page can highlight it.
 
 ## Actions on the dashboard
@@ -164,8 +139,8 @@ page gets neither.
 
 ## Other hosts
 
-Built: [`orchestration.md`](orchestration.md#subscribing-to-other-hosts). The overview script
-does not use it yet, so it still covers one host.
+Built: [`orchestration.md`](orchestration.md#subscribing-to-other-hosts). The default policy
+does not use it: each host's policy handles its own cards, and the hosts above show the result.
 
 A script can subscribe to events on another host and read the turns and open cards behind
 them, if that host's [federation access policy](federation.md#controlling-hosts-above-and-beside-you) gives this one
@@ -178,9 +153,3 @@ cards instead.
 
 The Handled list on the turn's host names the host the mark came from. What covers the turn
 may be a dashboard on either host, or a session on any host the marking one can read.
-
-## The overview
-
-It goes on Heimdall's dashboard on bifrost, because that is one place to look. A paddler can
-pin only one dashboard, so this is merged into the existing one. Moving it to its own paddler
-stays possible.

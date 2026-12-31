@@ -509,7 +509,7 @@ Request `tandem-control.notification_post` to raise a non-blocking card with a l
 
 ```ts
 const { structuredContent: { id } } = await tools["tandem-control"].notification_post({
-  key: "overview", title: "Session overview", message: "6 updates, 2 need you",
+  key: "digest", title: "Nightly checks", message: "6 updates, 2 need you",
   link: { dashboard: "heimdall", params: new URLSearchParams({ view: "needs-you" }).toString() },
 });
 ```
@@ -556,6 +556,8 @@ event and at least one of:
 - `score`: the card's order from 0 to 1, on the scale of `turn_read`'s `triage.score`
 - `folded`: whether it starts folded behind "N more"
 - `summary`: one line of up to 240 characters shown on the card; an empty string removes it
+- `detail`: a paragraph of up to 600 characters that the user can open under the summary; an
+  empty string removes it
 - `clearOn`: `read` (the default), `reply` or `dismiss`
 
 Fields left out keep their value, so a script can call it again when the triage verdict

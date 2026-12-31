@@ -285,7 +285,7 @@ func (h turnCardHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("turn card change requested", "script", name, "run_id", req.RunID, "session_id", req.SessionID, "prompt_id", req.PromptID,
-		"bin", req.Bin, "clear_on", req.ClearOn, "has_score", req.Score != nil, "has_folded", req.Folded != nil, "has_summary", req.Summary != nil,
+		"bin", req.Bin, "clear_on", req.ClearOn, "has_score", req.Score != nil, "has_folded", req.Folded != nil, "has_summary", req.Summary != nil, "has_detail", req.Detail != nil,
 		"updated", result.Updated, "why", result.Why)
 	_ = json.NewEncoder(w).Encode(result)
 }

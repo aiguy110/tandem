@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { handledItems, holdLayout, isHidden, layoutAttention } from './attentionLayout';
-import type { AttentionItem, TurnBin } from './wire';
+import { coveredCards, handledItems, holdLayout, isHidden, layoutAttention } from './attentionLayout';
+import type { AttentionItem, FederationHost, TurnBin } from './wire';
 
 const item = (id: string, extra: Partial<AttentionItem> = {}): AttentionItem =>
   ({ id, kind: 'example', title: id, severity: 'attention', blocking: false, raisedAt: 1, ...extra });
@@ -52,6 +52,43 @@ it('leaves out a turn while a request covers it', () => {
   expect(summary(layoutAttention([covered, request], 'need'))).toEqual([['Blocking', ['attention:s'], []]]);
   expect(isHidden(covered)).toBe(true);
   expect(isHidden({ ...covered, details: { seq: 1 } })).toBe(false);
+});
+
+it('shows covered turns under the outermost card that covers them', () => {
+  const hosts = [
+    { id: 'local', name: 'Here', local: true, nodeId: 'node-a' }, { id: 'b', name: 'B', nodeId: 'node-b' },
+  ] as FederationHost[];
+  const done = (id: string, details: object, extra: Partial<AttentionItem> = {}): AttentionItem =>
+    item(id, { kind: 'turn_complete', severity: 'success', subject: `s-${id}`, details: { seq: 1, promptId: `p-${id}`, ...details }, ...extra });
+  const by = (id: string, host?: string) =>
+    ({ handled: { by: { kind: 'script', id: 'run', name: 'policy' }, reason: 'r', at: 1, coveredBy: { sessionId: `s-${id}`, promptId: `p-${id}`, host } } });
+  const remote = (id: string, details: object) => done(`fed~b~${id}`, { promptId: `p-${id}`, ...details }, { hostId: 'b', subject: `fed~b~s-${id}` });
+  const nested = (items: AttentionItem[]) => {
+    const covered = coveredCards(items, hosts);
+    return [Object.fromEntries([...covered].map(([id, under]) => [id, under.map((i) => i.id)])), handledItems(items, covered).map((i) => i.id)];
+  };
+  // Through another covered turn, and across hosts in both directions.
+  expect(nested([done('worker', by('middle')), done('middle', by('lead')), done('lead', {}), remote('helper', by('lead', 'node-a'))]))
+    .toEqual([{ lead: ['worker', 'middle', 'fed~b~helper'] }, []]);
+  expect(nested([remote('worker', by('lead')), remote('lead', {}), done('mine', by('lead', 'node-b')), done('lead', {})]))
+    .toEqual([{ 'fed~b~lead': ['fed~b~worker', 'mine'] }, []]);
+  // Under a request, on the request's own host.
+  const request = (id: string, extra: Partial<AttentionItem> = {}) => item(id, { kind: 'request_attention', blocking: true, ...extra });
+  expect(nested([done('asker', { coveredByRequest: 'ask' }), done('worker', by('asker')), request('ask'),
+    remote('asker', { coveredByRequest: 'ask' }), request('fed~b~ask', { hostId: 'b' })]))
+    .toEqual([{ ask: ['asker', 'worker'], 'fed~b~ask': ['fed~b~asker'] }, []]);
+  // Under a card that is itself in the Handled list.
+  expect(nested([done('worker', by('lead')), done('lead', { handled: { ...by('x').handled, coveredBy: { dashboard: 'ops' } } })]))
+    .toEqual([{ lead: ['worker'] }, ['lead']]);
+  // The covering card is gone, postponed, about another turn, on an unknown
+  // host, or itself out of sight.
+  expect(nested([done('a', by('gone')), done('b', by('later')), done('later', {}, { hiddenUntil: 99 }), done('c', by('lead')),
+    done('lead', { promptId: 'newer' }), done('d', by('lead', 'node-x')), done('e', by('lost')), done('lost', { coveredByRequest: 'gone' })]))
+    .toEqual([{}, ['a', 'b', 'c', 'd', 'e']]);
+  // Turns that cover each other, and one that leads to them.
+  expect(nested([done('a', by('b')), done('b', by('a')), done('c', by('a'))])).toEqual([{}, ['a', 'b', 'c']]);
+  // An undone mark covers nothing.
+  expect(nested([done('worker', { handled: { ...by('lead').handled, undoneAt: 2 } }), done('lead', {})])).toEqual([{}, []]);
 });
 
 it('keeps the plain order when no host judges turns', () => {

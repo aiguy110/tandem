@@ -11,8 +11,11 @@ import (
 // uses.
 const TurnCardPath = "/internal/attention/turn-card"
 
-// TurnSummaryLimit bounds a turn card's summary, in characters.
-const TurnSummaryLimit = 240
+// Bounds of the text a script puts on a turn's card, in characters.
+const (
+	TurnSummaryLimit = 240
+	TurnDetailLimit  = 600
+)
 
 // Clearing rules: what the user does that clears a finished turn's card.
 // Dismissing it and closing the session always do.
@@ -29,6 +32,7 @@ type TurnPolicy struct {
 	Score   *float64 `json:"score,omitempty"`
 	Folded  *bool    `json:"folded,omitempty"`
 	Summary string   `json:"summary,omitempty"`
+	Detail  string   `json:"detail,omitempty"`
 	ClearOn string   `json:"clearOn,omitempty"`
 }
 
@@ -92,6 +96,7 @@ type TurnCardRequest struct {
 	Score     *float64 `json:"score,omitempty"`
 	Folded    *bool    `json:"folded,omitempty"`
 	Summary   *string  `json:"summary,omitempty"` // "" removes it
+	Detail    *string  `json:"detail,omitempty"`  // "" removes it
 	ClearOn   string   `json:"clearOn,omitempty"`
 	// Chain is what led to the run, for the events the change publishes.
 	Chain []string `json:"-"`
@@ -103,20 +108,28 @@ type TurnCardResult struct {
 	Why     string `json:"why,omitempty"`
 }
 
-// Validate checks everything but the bin, and puts the summary on one line.
+// Validate checks everything but the bin, and removes line breaks from the
+// summary and detail.
 func (r *TurnCardRequest) Validate() error {
-	if r.Summary != nil {
-		summary := strings.Join(strings.Fields(*r.Summary), " ")
-		if utf8.RuneCountInString(summary) > TurnSummaryLimit {
-			return fmt.Errorf("summary must be at most %d characters", TurnSummaryLimit)
+	for _, text := range []struct {
+		name  string
+		value **string
+		limit int
+	}{{"summary", &r.Summary, TurnSummaryLimit}, {"detail", &r.Detail, TurnDetailLimit}} {
+		if *text.value == nil {
+			continue
 		}
-		r.Summary = &summary
+		line := strings.Join(strings.Fields(**text.value), " ")
+		if utf8.RuneCountInString(line) > text.limit {
+			return fmt.Errorf("%s must be at most %d characters", text.name, text.limit)
+		}
+		*text.value = &line
 	}
 	switch {
 	case r.SessionID == "" || r.PromptID == "":
 		return errors.New("sessionId and promptId are required")
-	case r.Bin == "" && r.Score == nil && r.Folded == nil && r.Summary == nil && r.ClearOn == "":
-		return errors.New("set at least one of bin, score, folded, summary and clearOn")
+	case r.Bin == "" && r.Score == nil && r.Folded == nil && r.Summary == nil && r.Detail == nil && r.ClearOn == "":
+		return errors.New("set at least one of bin, score, folded, summary, detail and clearOn")
 	case r.Score != nil && (*r.Score < 0 || *r.Score > 1):
 		return errors.New("score must be from 0 to 1")
 	}
@@ -144,6 +157,9 @@ func (r *TurnCardRequest) Apply(p *TurnPolicy) *TurnPolicy {
 	}
 	if r.Summary != nil {
 		out.Summary = *r.Summary
+	}
+	if r.Detail != nil {
+		out.Detail = *r.Detail
 	}
 	if r.ClearOn != "" {
 		out.ClearOn = r.ClearOn

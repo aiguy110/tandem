@@ -657,11 +657,15 @@ needsUser?, corrected?}` ([turn triage](turn-triage.md)). One that a script or p
 handled carries `details.handled {by {kind, id, name}, reason, at, coveredBy? {dashboard} |
 {sessionId, promptId}, undoneAt?}`, where `coveredBy` also has a `name`. `by` and `coveredBy`
 belong to the item's host unless they carry a `host`, the node ID of another one. Without
-`undoneAt`, its card belongs in the Handled list and does not count ([handled
-turn-ends](session-overview.md#handled-turn-ends)).
+`undoneAt`, its card does not count and belongs under the open `turn_complete` item whose
+session and `details.promptId` `coveredBy` names, or else in the Handled list ([handled
+turn-ends](session-overview.md#handled-turn-ends)). What a script set on the card is
+`details.policy {bin?, score?, folded?, summary?, detail?, clearOn?}`
+([notification policy](notification-policy.md)).
 
-While `details.coveredByRequest` is set on a `turn_complete` item, do not show or count its
-card: the open `request_attention` item it names already tells the user about that turn. A
+While `details.coveredByRequest` is set on a `turn_complete` item, do not count its card, and
+show it only under the open `request_attention` item it names, which already tells the user
+about that turn. The ID is the one on the item's own host. A
 `request_attention` item gets `details.turnSeq`, the event at which the turn that raised it
 ended, and `details.stale: true` once a later turn has ended. It can also resolve as
 `withdrawn` (by the agent) or `redundant` (the turn's card is shown instead). See

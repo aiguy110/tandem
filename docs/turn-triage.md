@@ -142,7 +142,7 @@ letting it outrank something they must act on.
   sort among the bins, and come first at the same score.
 - **Folding:** cards scoring below 0.2 start folded behind "N more" and do not count in the
   badge.
-- **Scripts:** a script can set a card's bin, score and folding
+- **Scripts:** a script can set a card's bin, score, folding, summary and details
   ([`turn_card_set`](scripting-framework.md#setting-a-turns-card)). That outranks the verdict,
   but not the user's own correction. The verdict still decides on pushes and events.
 - **Holding still:** while the pointer moves, the user scrolls, or a menu is open, nothing in
@@ -186,9 +186,9 @@ Right-click a card, or long-press it on touch.
 - **Wrong call…** (judged cards only) moves the card to another bin, or to the top or bottom.
   It stays there until it is read or replaced.
 
-A turn that a script or paddler [marked handled](session-overview.md#handled-turn-ends) is in
-the **Handled** list at the bottom of the rail and does not count in the badge. **Undo** there
-puts it back, and so does setting a reminder.
+A turn that a script or paddler [marked handled](session-overview.md#handled-turn-ends) is
+under the card that covers it, or else in the **Handled** list at the bottom of the rail. It
+does not count in the badge. **Undo** there puts it back, and so does setting a reminder.
 
 ## Tuning
 

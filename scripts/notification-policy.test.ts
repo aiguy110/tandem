@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { coverScore, coverTurns, handleTurn, replyForInference, requesterOf, turnThreads, updateRows, type Row } from "../internal/homebase/scripts/notification-policy.ts";
+import { coverScore, coverTurns, handleTurn, parseSummary, replyForInference, requesterOf, turnThreads, updateRows, type Row } from "../internal/homebase/scripts/notification-policy.ts";
 
 const row = (sessionId: string, promptId: string, endedAt: number): Row => ({ sessionId, promptId, endedAt, name: sessionId });
 const ref = { sessionId: "work", promptId: "p" };
@@ -18,7 +18,7 @@ function host(turn: object, updated = true) {
       cards.push(args);
       return { updated };
     },
-    handle(rows: Row[], summarize?: (reply: string) => Promise<string>) {
+    handle(rows: Row[], summarize?: (reply: string) => Promise<{ summary: string; detail: string }>) {
       return handleTurn(this.call.bind(this), rows, ref, summarize, this.save, 0);
     },
   };
@@ -26,8 +26,8 @@ function host(turn: object, updated = true) {
 
 test("a turn gets its summary at once and its rule with the verdict, each only once", async () => {
   const h = host({});
-  let rows = await h.handle([], async () => "All good.");
-  expect(h.cards).toEqual([{ ...ref, summary: "All good." }]);
+  let rows = await h.handle([], async () => ({ summary: "All good.", detail: "Two files." }));
+  expect(h.cards).toEqual([{ ...ref, summary: "All good.", detail: "Two files." }]);
   h.turn = { ...h.turn, triage: { bin: "needs_decision", needsUser: false } } as typeof h.turn;
   rows = await h.handle(rows, async () => { throw new Error("summarized twice"); });
   expect(h.cards.slice(1)).toEqual([{ ...ref, folded: false, clearOn: "reply" }]);
@@ -43,19 +43,19 @@ test("a failed summary keeps the rule that was set and is tried again", async ()
   const h = host({ triage: { bin: "blocked", needsUser: true } });
   await expect(h.handle([], async () => { throw new Error("model down"); })).rejects.toThrow("model down");
   expect(h.cards).toEqual([{ ...ref, folded: false, clearOn: "reply" }]);
-  await h.handle(h.saved, async () => "Waiting.");
-  expect(h.cards.slice(1)).toEqual([{ ...ref, summary: "Waiting." }]);
+  await h.handle(h.saved, async () => ({ summary: "Waiting.", detail: "" }));
+  expect(h.cards.slice(1)).toEqual([{ ...ref, summary: "Waiting.", detail: "" }]);
 });
 
 test("a summary that no card took is not counted as given", async () => {
   const h = host({}, false);
-  const rows = await h.handle([], async () => "All good.");
+  const rows = await h.handle([], async () => ({ summary: "All good.", detail: "" }));
   expect(rows[0].summarized).toBe(false);
 });
 
 test("a silent turn and one whose card is gone are left alone", async () => {
   const silent = host({ finalReply: " NO_REPLY\n" });
-  expect(await silent.handle([], async () => "x")).toEqual([]);
+  expect(await silent.handle([], async () => ({ summary: "x", detail: "" }))).toEqual([]);
   const gone = host({ cardOpen: false });
   await gone.handle([], async () => { throw new Error("summarized"); });
   expect([...silent.cards, ...gone.cards]).toEqual([]);
@@ -118,6 +118,15 @@ test("a covered turn is marked whichever turn ended last; an unsure, unrelated o
   expect(await run(0.49, worker)).toEqual([]);
   expect(await run(0.9, row("else", "e", 3))).toEqual([]);
   expect(await run(0.9, worker, false)).toEqual([]);
+});
+
+test("the summary model's answer is cut to what a card takes, and may lack a detail", () => {
+  const long = parseSummary("```json\n" + JSON.stringify({ summary: `a\nb ${"x".repeat(300)}`, detail: "y".repeat(700) }) + "\n```");
+  expect(long.summary).toStartWith("a b x");
+  expect([long.summary.length, long.detail.length]).toEqual([240, 600]);
+  expect(parseSummary('{"summary":"Done."}')).toEqual({ summary: "Done.", detail: "" });
+  expect(() => parseSummary('{"summary":" ","detail":"y"}')).toThrow("Summary model");
+  expect(() => parseSummary("null")).toThrow("Summary model");
 });
 
 test("credentials do not reach the summary model", () => {
