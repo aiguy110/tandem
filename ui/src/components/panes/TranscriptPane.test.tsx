@@ -946,8 +946,31 @@ describe('TranscriptPane voice rendering', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it('stays silent when a clip finishes after live audio was turned off', async () => {
+    (URL as typeof URL & { createObjectURL: (blob: Blob) => string }).createObjectURL = vi.fn().mockReturnValue('blob:late-voice');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Blob(['audio'], { type: 'audio/mpeg' }), { status: 200 })));
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    useStore.setState({
+      ...initialState,
+      sessions: { 'session-1': agent() }, order: ['session-1'], focusedId: 'session-1', annotations: { 'session-1': [] },
+    }, true);
+
+    const view = render(<><AudioEngineRoot /><TranscriptPane /></>);
+    act(() => {
+      useStore.setState((state) => ({
+        sessions: {
+          'session-1': { ...state.sessions['session-1'], audioState: 'ready', audioSeq: 1, audioReadySeqs: [1], audioReadyRevision: 1 },
+        },
+      }));
+    });
+
+    await waitFor(() => expect(view.getByRole('button', { name: 'Play response audio' })).toBeTruthy());
+    expect(playSpy).not.toHaveBeenCalled();
+  });
+
   it('autoplays through the shared element and ignores duplicate ready events', async () => {
     const ready = agent();
+    ready.audioOnTurnEnd = true;
     (URL as typeof URL & { createObjectURL: (blob: Blob) => string }).createObjectURL = vi.fn().mockReturnValue('blob:auto-voice');
     (URL as typeof URL & { revokeObjectURL: (url: string) => void }).revokeObjectURL = vi.fn();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Blob(['audio'], { type: 'audio/mpeg' }), { status: 200 })));

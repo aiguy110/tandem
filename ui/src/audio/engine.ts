@@ -444,6 +444,16 @@ function updateKeepalive() {
   else if (!want && silencePlaying) stopKeepaliveSilence(el);
 }
 
+// Mobile Safari only lets an element play outside a gesture once it has been
+// played inside one. Call synchronously from the tap that turns live audio on,
+// so a clip that finishes rendering later may start on its own.
+export function unlockPlayback() {
+  if (state.status === 'playing' || silencePlaying) return;
+  const el = ensureElement();
+  startKeepaliveSilence(el);
+  if (!wantsKeepalive()) stopKeepaliveSilence(el);
+}
+
 // User-facing setting (see EngineState.keepaliveEnabled) — persisted
 // device-locally like localStorage position/theme/etc, not daemon state,
 // since it's purely about this browser's own background-survival behavior.
@@ -649,6 +659,10 @@ if (typeof window !== 'undefined') {
 
 function applyRestoredPosition(sessionId: string, pos: AudioPosition | null) {
   if (state.sessionId !== sessionId) return; // playlist for this chat isn't active yet
+  // Never yank the position out from under someone already listening (e.g. a
+  // new clip extending the playlist mid-section) — restoring only primes a
+  // chat that isn't playing.
+  if (state.status !== 'idle' && state.status !== 'paused') return;
   if (!pos || pos.seq === 0) return;
   const index = state.playlist.indexOf(pos.seq);
   if (index === -1) return; // seq no longer in the transcript -- fall back to no position
@@ -672,10 +686,6 @@ export function restoreLocalPosition(sessionId: string) {
 // changes (SessionView.audioPosition). The daemon wins unless the local copy
 // has a strictly newer `updatedAt` (e.g. a flush that raced the snapshot).
 export function reconcileDaemonPosition(sessionId: string, daemon: AudioPosition | null) {
-  // Never yank the seek position out from under someone already listening —
-  // reconciliation only matters for priming a chat that hasn't started
-  // playing yet.
-  if (state.sessionId === sessionId && state.status !== 'idle' && state.status !== 'paused') return;
   const local = readLocalPosition(sessionId);
   const chosen: AudioPosition | null = local && daemon
     ? (local.updatedAt > daemon.updatedAt ? local : daemon)

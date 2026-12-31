@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -293,6 +294,67 @@ func TestCompletedMessageSeqsPreparesClosedBlocksBeforeTurnCompletion(t *testing
 	if got := completedMessageSeqs(history, false, 0, false); len(got) != 1 || got[0] != 2 {
 		t.Fatalf("unfocused working turn message seqs = %v, want [2]", got)
 	}
+}
+
+// Replies stream as many chunks, which FullHistory merges under the last
+// chunk's seq; the selected seq must still resolve to the message's text.
+func TestStreamedRepliesResolveToRenderableMessages(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	log, err := eventlog.New("agent", db, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(payloads ...string) {
+		t.Helper()
+		for _, payload := range payloads {
+			event, err := eventlog.ParseNormalized([]byte(payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := log.Append(event); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check := func(name string, all bool, enabledAfter int64, idle bool, want ...string) {
+		t.Helper()
+		history, err := log.FullHistory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, seq := range completedMessageSeqs(history, all, enabledAfter, idle) {
+			text, err := transcriptMessageText(db, "agent", seq)
+			if err != nil {
+				t.Fatalf("%s: seq %d: %v", name, seq, err)
+			}
+			got = append(got, text)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: got %q, want %q", name, got, want)
+		}
+	}
+	chunk := func(text string) string { return `{"kind":"message_chunk","text":"` + text + `"}` }
+	add(`{"kind":"user_message","blocks":[]}`, chunk("Let me "), chunk("look."),
+		`{"kind":"tool_call","id":"one","title":"tool","status":"done"}`,
+		chunk("All "), chunk("done."))
+	head := log.Head()
+
+	check("focused", true, 0, true, "Let me look.", "All done.")
+	check("unfocused", false, 0, true, "All done.")
+	check("still streaming", true, 0, false, "Let me look.")
+	check("enabled after the final chunk", true, head, false)
+	check("enabled on a finished turn", true, head, true, "All done.")
+
+	add(`{"kind":"audio_preference","enabled":true}`, chunk(" Really"), chunk("."))
+	check("enabled mid-message", true, head, true, "All done. Really.")
+
+	add(`{"kind":"user_message","blocks":[]}`)
+	check("next turn without a reply", true, head, true)
 }
 
 func TestCompletedMessageSeqsDoesNotSplitOnAudioState(t *testing.T) {

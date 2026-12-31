@@ -1708,11 +1708,11 @@ func transcriptMessageText(db *store.Store, sessionID string, seq int64) (string
 		// Audio state changes are emitted asynchronously while an agent may
 		// still be streaming its reply. They do not create a new transcript
 		// row in the UI, so they must not split the text supplied to speech.
-		if row.Kind == "audio_state" {
-			continue
+		if !messageBlockContinuation(row.Kind) {
+			break
 		}
 		if row.Kind != "message_chunk" {
-			break
+			continue
 		}
 		var event struct {
 			Text string `json:"text"`
@@ -2298,12 +2298,15 @@ func (c *messageAudioCache) prepare(s *session.Session) {
 	}
 	go func(seqs []int64) {
 		for _, seq := range seqs {
+			// A retained clip was already announced (snapshots list it). Browsers
+			// autoplay on a live ready event, so announcing it again after a daemon
+			// restart would replay a reply the user has heard.
 			if cached, err := c.db.MessageAudio(s.ID, seq); err == nil && cached != nil {
-				emitAudioState(s, "ready", seq, "", c.backfillDuration(s.ID, seq, cached))
 				continue
 			}
 			emitAudioState(s, "rendering", seq, "", 0)
 			if _, err := c.render(c.ctx, s.ID, seq); err != nil {
+				slog.Warn("automatic reply audio failed", "session_id", s.ID, "seq", seq, "error", err)
 				c.releasePreparation(s.ID, seq)
 				emitAudioState(s, "error", seq, err.Error(), 0)
 				continue
@@ -2326,9 +2329,12 @@ func turnMessageSeqs(s *session.Session, all bool, enabledAfterSeq int64) ([]int
 }
 
 // completedMessageSeqs returns the first sequence number of each finished
-// contiguous message_chunk block. A trailing block is only finished when the
-// session is idle; otherwise it is still receiving streamed text.
-func completedMessageSeqs(history []eventlog.LoggedEvent, all bool, enabledAfterSeq int64, includeTrailing bool) []int64 {
+// contiguous message_chunk block that was still open when audio was enabled or
+// came later. A trailing block is only finished when the session is idle;
+// otherwise it is still receiving streamed text. When idle, the turn's last
+// message is included even if it predates enabling, so turning audio on speaks
+// the reply the user is looking at.
+func completedMessageSeqs(history []eventlog.LoggedEvent, all bool, enabledAfterSeq int64, idle bool) []int64 {
 	start := 0
 	for i := len(history) - 1; i >= 0; i-- {
 		if isTurnStartEvent(history[i].Event) {
@@ -2337,8 +2343,10 @@ func completedMessageSeqs(history []eventlog.LoggedEvent, all bool, enabledAfter
 		}
 	}
 	var seqs []int64
-	for i := start; i < len(history); i++ {
-		if history[i].Seq <= enabledAfterSeq || history[i].Event.Kind != "message_chunk" || (i > start && messageBlockContinuation(history[i-1].Event.Kind)) {
+	var last int64 // the turn's final block, whether or not it was selected
+	for i := start; i < len(history); {
+		if history[i].Event.Kind != "message_chunk" {
+			i++
 			continue
 		}
 		// A following event closes this block. If there isn't one, the caller
@@ -2347,10 +2355,17 @@ func completedMessageSeqs(history []eventlog.LoggedEvent, all bool, enabledAfter
 		for end < len(history) && messageBlockContinuation(history[end].Event.Kind) {
 			end++
 		}
-		if end == len(history) && !includeTrailing {
-			continue
+		if end == len(history) && !idle {
+			break
 		}
-		seqs = append(seqs, history[i].Seq)
+		last = messageBlockSeq(history[i])
+		if history[end-1].Seq > enabledAfterSeq {
+			seqs = append(seqs, last)
+		}
+		i = end
+	}
+	if idle && last != 0 && (len(seqs) == 0 || seqs[len(seqs)-1] != last) {
+		seqs = append(seqs, last)
 	}
 	if !all && len(seqs) > 1 {
 		return seqs[len(seqs)-1:]
@@ -2358,11 +2373,24 @@ func completedMessageSeqs(history []eventlog.LoggedEvent, all bool, enabledAfter
 	return seqs
 }
 
+// messageBlockSeq returns the sequence of a message's first chunk, which
+// identifies its clip. History merges streamed chunks into one event that
+// carries the last chunk's sequence and records the first as startSeq.
+func messageBlockSeq(le eventlog.LoggedEvent) int64 {
+	var payload struct {
+		StartSeq int64 `json:"startSeq"`
+	}
+	if json.Unmarshal(le.Event.Payload, &payload) == nil && payload.StartSeq > 0 {
+		return payload.StartSeq
+	}
+	return le.Seq
+}
+
 // messageBlockContinuation identifies events that are transparent inside a
-// streamed assistant message. In particular, audio_state can arrive from an
-// earlier clip while the agent is still writing the current reply.
+// streamed assistant message: an earlier clip can finish, or the user can
+// toggle audio, while the agent is still writing the current reply.
 func messageBlockContinuation(kind string) bool {
-	return kind == "message_chunk" || kind == "audio_state"
+	return kind == "message_chunk" || kind == "audio_state" || kind == "audio_preference"
 }
 
 func emitAudioState(s *session.Session, state string, seq int64, message string, durationMs int64) {

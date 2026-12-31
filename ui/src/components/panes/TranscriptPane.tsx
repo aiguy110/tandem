@@ -807,7 +807,7 @@ export function TranscriptPane() {
   useEffect(() => {
     if (agent) reconcileDaemonPosition(agent.id, agent.audioPosition);
   }, [agent?.id, agent?.audioPosition]);
-  useLiveAudioAutoplay(agent?.id ?? '', agent?.audioSeq ?? null, agent?.audioReadyRevision ?? 0);
+  useLiveAudioAutoplay(agent?.id ?? '', agent?.audioOnTurnEnd ?? false, agent?.audioSeq ?? null, agent?.audioReadyRevision ?? 0);
   // Which annotation anchors still resolve to a rendered row (vs. "context
   // unavailable" — compaction, etc.).
   const knownSeqs = useMemo(() => {
@@ -1281,8 +1281,9 @@ function SubagentParentBar({ sessionId, canSendText }: { sessionId: string; canS
 // `revision` only advances on a live audio_state ready event (store.ts), not
 // on snapshot replay/backfill — that's what keeps a reconnect or chat switch
 // from re-triggering autoplay for old history. `seen` additionally guards
-// against a duplicate revision bump for the same seq.
-function useLiveAudioAutoplay(sessionId: string, seq: number | null, revision: number) {
+// against a duplicate revision bump for the same seq. A clip that finishes
+// rendering after live audio was turned off stays silent.
+function useLiveAudioAutoplay(sessionId: string, enabled: boolean, seq: number | null, revision: number) {
   const baseline = useRef({ sessionId, revision });
   const seen = useRef(new Set<number>());
 
@@ -1294,11 +1295,11 @@ function useLiveAudioAutoplay(sessionId: string, seq: number | null, revision: n
     }
     if (baseline.current.revision === revision) return;
     baseline.current.revision = revision;
-    if (seq === null || seen.current.has(seq)) return;
+    if (!enabled || seq === null || seen.current.has(seq)) return;
     seen.current.add(seq);
     if (getState().status === 'playing') return;
     play(sessionId, seq);
-  }, [sessionId, revision, seq]);
+  }, [sessionId, enabled, revision, seq]);
 }
 
 // The pending-annotation review tray, rendered above PromptBar (visual
