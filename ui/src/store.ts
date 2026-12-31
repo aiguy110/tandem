@@ -93,7 +93,6 @@ import type {
   SessionConfigOption,
   SessionModeState,
   AttentionItem,
-  AttentionAnswer,
   AttentionUpdate,
   SlashCommand,
   SpawnSpec,
@@ -687,8 +686,6 @@ export interface StoreState {
   signIn: (sessionId: string, methodId: string) => Promise<AckResult>;
   spawn: (spec: SpawnSpec) => Promise<AckResult>;
   actOnSystemNotification: (notificationId: string, action: string) => Promise<AckResult>;
-  // Submits the user's answers to a request_attention card's questions.
-  answerAttention: (notificationId: string, answers: AttentionAnswer[]) => Promise<AckResult>;
   // A command from a notification card's menu.
   updateAttention: (notificationId: string, update: AttentionUpdate) => Promise<AckResult>;
   listAgentDistributions: (hostId?: string) => Promise<AgentDistributions>;
@@ -3095,12 +3092,6 @@ export const useStore = create<StoreState>((set, get, api) => {
           resolve(result);
         });
         client.send({ t: 'system_notification_action', notificationId, action, corrId });
-      }),
-    answerAttention: (notificationId, answers) =>
-      new Promise<AckResult>((resolve) => {
-        const corrId = nextCorr();
-        pendingAcks.set(corrId, resolve);
-        client.send({ t: 'attention_answer', notificationId, answers, corrId });
       }),
     updateAttention: (notificationId, update) =>
       new Promise<AckResult>((resolve) => {

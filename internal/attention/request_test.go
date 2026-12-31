@@ -87,6 +87,39 @@ func TestRequestTurnsStaleWhenALaterTurnEnds(t *testing.T) {
 	expectResolution(t, s, id, "answered")
 }
 
+func TestChannelReplyResolvesOnlyTheCardShown(t *testing.T) {
+	s, _ := newService(t)
+	raise := func(req Request) Item {
+		t.Helper()
+		req.SessionID = "s1"
+		id, err := s.Raise(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, _ := s.opts.Feed.Get(id)
+		return item
+	}
+	open := func(item Item) bool {
+		current, ok := s.opts.Feed.Get(item.ID)
+		return ok && current.ResolvedAt == 0
+	}
+	stale := raise(Request{Key: "a", Title: "Old text"})
+	replaced := raise(Request{Key: "a", Title: "New text"})
+	other := raise(Request{Key: "b", Title: "Other"})
+	if err := s.Replied(stale); err != nil {
+		t.Fatal(err)
+	}
+	if !open(replaced) {
+		t.Fatal("a reply to an old version resolved the new one")
+	}
+	if err := s.Replied(replaced); err != nil {
+		t.Fatal(err)
+	}
+	if open(replaced) || !open(other) {
+		t.Fatal("the reply must resolve its own card only")
+	}
+}
+
 func TestOpenNoteListsWaitingRequests(t *testing.T) {
 	s, _ := newService(t)
 	if note := s.OpenNote("s1"); note != "" {

@@ -4,7 +4,7 @@ import { LOCAL_HOST_ID, isLocalHost, subagentActive, subagentPeer, useStore } fr
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionAnswer, AttentionItem, AttentionQuestion, AuthMethod, ContextMarker, Elicitation, ElicitationContent, ElicitationResolution, FederationHost, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionItem, AuthMethod, ContextMarker, Elicitation, ElicitationContent, ElicitationResolution, FederationHost, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressHost, addressHostLabel, addressRef, agentHostLabel, sessionRef, sessionRoute, splitSessionId, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
@@ -1489,7 +1489,7 @@ function AttentionPanel({ sessionId, requests }: { sessionId: string; requests: 
     setExpanded(!expanded);
   };
   const [opened, setOpened] = useState<Record<string, boolean>>({});
-  const detailsOf = (request: AttentionItem) => request.details as { body?: string; questions?: AttentionQuestion[]; stale?: boolean } | undefined;
+  const detailsOf = (request: AttentionItem) => request.details as { body?: string; stale?: boolean } | undefined;
   const isShrunk = (request: AttentionItem) => !!detailsOf(request)?.stale && !opened[request.id];
   // Stale requests are one line each, so they need no header to fold them.
   const allStale = requests.every((request) => detailsOf(request)?.stale);
@@ -1515,17 +1515,15 @@ function AttentionPanel({ sessionId, requests }: { sessionId: string; requests: 
                   title={request.title}
                   stale={details?.stale ? { open: !shrunk, toggle: () => setOpened((prev) => ({ ...prev, [request.id]: shrunk })) } : undefined}
                 />
-                {/* Hidden rather than unmounted, so a half-filled form survives. */}
                 <div hidden={shrunk}>
                   {body && <div className="attention-request-body markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }} onClick={handleCodeCopyClick} />}
-                  {details?.questions?.length ? <AttentionForm id={request.id} questions={details.questions} /> : null}
                 </div>
               </div>
             );
           })}
-          {requests.some((request) => !isShrunk(request) && !detailsOf(request)?.questions?.length) && (
+          {requests.some((request) => !isShrunk(request)) && (
             <div className="attention-panel-note">
-              Tandem: your next message to this session (prompt, steer, or aside) clears {requests.length === 1 ? 'this request' : 'requests without questions'}. Reply below; a queued reply reaches the agent after its current turn.
+              Tandem: your next message to this session (prompt, steer, or aside) clears {requests.length === 1 ? 'this request' : 'these requests'}. Reply below; a queued reply reaches the agent after its current turn.
             </div>
           )}
         </div>
@@ -1558,73 +1556,8 @@ function AttentionRequestHead({ id, title, stale }: { id: string; title: string;
         )}
         <button type="button" className="btn ghost" disabled={busy} title="Clear this request without answering" aria-label={`Dismiss: ${title}`} onClick={() => void dismiss()}>Dismiss</button>
       </div>
-      {error && <div className="attention-form-error" role="alert">{error}</div>}
+      {error && <div className="attention-request-error" role="alert">{error}</div>}
     </>
-  );
-}
-
-// Inputs an agent asked for with request_attention. Submit sends the answers
-// to the agent: as the result of its still-waiting call, or else as a user
-// message quoting the questions.
-function AttentionForm({ id, questions }: { id: string; questions: AttentionQuestion[] }) {
-  const answerAttention = useStore((s) => s.answerAttention);
-  const [answers, setAnswers] = useState<Record<string, AttentionAnswer>>({});
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
-  const toggle = (q: AttentionQuestion, option: string) =>
-    setAnswers((prev) => {
-      const current = prev[q.id]?.choices ?? [];
-      const choices = q.multiple
-        ? current.includes(option) ? current.filter((c) => c !== option) : [...current, option]
-        : [option];
-      return { ...prev, [q.id]: { id: q.id, choices } };
-    });
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSending(true);
-    setError('');
-    const result = await answerAttention(id, questions.map((q) => answers[q.id] ?? { id: q.id }));
-    // On success the card resolves and this form unmounts.
-    if (result.error) {
-      setError(result.error);
-      setSending(false);
-    }
-  };
-  return (
-    <form className="attention-form" onSubmit={submit}>
-      {questions.map((q) => (
-        <fieldset key={q.id} className="attention-question" disabled={sending}>
-          <legend>{q.prompt}</legend>
-          {q.type === 'choice' ? (
-            (q.options ?? []).map((option) => (
-              <label key={option} className="attention-option">
-                <input
-                  type={q.multiple ? 'checkbox' : 'radio'}
-                  name={`${id}:${q.id}`}
-                  checked={answers[q.id]?.choices?.includes(option) ?? false}
-                  onChange={() => toggle(q, option)}
-                />
-                <span>{option}</span>
-              </label>
-            ))
-          ) : (
-            <textarea
-              aria-label={q.prompt}
-              rows={2}
-              value={answers[q.id]?.text ?? ''}
-              onChange={(e) => {
-                const text = e.target.value;
-                setAnswers((prev) => ({ ...prev, [q.id]: { id: q.id, text } }));
-              }}
-            />
-          )}
-        </fieldset>
-      ))}
-      {error && <div className="attention-form-error" role="alert">{error}</div>}
-      <div className="attention-form-actions">
-        <button type="submit" className="btn primary" disabled={sending}>{sending ? 'Sending…' : 'Submit'}</button>
-      </div>
-    </form>
   );
 }
 

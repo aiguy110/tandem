@@ -344,7 +344,7 @@ func (r Request) Check(answer Answer) (Answer, error) {
 				return Answer{}, fmt.Errorf("%s is required", field.Label())
 			}
 		}
-		checked, err := field.check(value)
+		checked, err := field.Check(value)
 		if err != nil {
 			return Answer{}, fmt.Errorf("%s %w", field.Label(), err)
 		}
@@ -353,7 +353,9 @@ func (r Request) Check(answer Answer) (Answer, error) {
 	return out, nil
 }
 
-func (f Field) check(value any) (any, error) {
+// Check validates one field's answer: text, a float64, a bool, or choice values.
+// The error continues a sentence about the answer.
+func (f Field) Check(value any) (any, error) {
 	switch f.Type {
 	case TypeString:
 		text, ok := value.(string)

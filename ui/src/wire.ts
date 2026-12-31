@@ -389,21 +389,6 @@ export type AttentionUpdate =
   | { action: 'unhandle' }
   | { action: 'open'; attentionVersion: string };
 
-// A request_attention card's form, saved in its details.questions.
-export interface AttentionQuestion {
-  id: string;
-  type: 'choice' | 'text';
-  prompt: string;
-  options?: string[];
-  multiple?: boolean;
-}
-
-export interface AttentionAnswer {
-  id: string;
-  choices?: string[];
-  text?: string;
-}
-
 export interface RepoInfo {
   path: string;
   name: string;
@@ -1163,6 +1148,7 @@ export type TelegramAdminAction =
   | { action: 'status' | 'disconnect' | 'invite_group' }
   | { action: 'unlink_group'; chatId: number }
   | { action: 'default_group'; chatId: number; groupDefault: boolean }
+  | { action: 'approvals'; approvals: boolean }
   | { action: 'connect'; botToken: string }
   | { action: 'invite'; person: string }
   | { action: 'unlink'; person: string };
@@ -1172,6 +1158,9 @@ export interface TelegramBotStatus {
   username: string;
   topics: boolean;
   links: { person: string; telegramName: string }[];
+  // Permission requests and forms go to the owner's chat. Absent from older
+  // hosts.
+  approvals?: boolean;
   // Absent from hosts older than group chats.
   groups?: TelegramGroupStatus[];
   // How the dashboard opens from groups; only when it has one and is in one.
@@ -1441,7 +1430,6 @@ export type ClientMsg =
   | { t: 'spawn_agent'; spec: SpawnSpec; corrId?: string }
   | { t: 'list_attention'; corrId?: string }
   | { t: 'system_notification_action'; notificationId: string; action: string; corrId?: string }
-  | { t: 'attention_answer'; notificationId: string; answers: AttentionAnswer[]; corrId?: string }
   | ({ t: 'attention_update'; notificationId: string; corrId?: string } & AttentionUpdate)
   | { t: 'list_agent_distributions'; hostId?: string; corrId?: string }
   | { t: 'install_agent_distribution'; agent: string; version: string; hostId?: string; corrId?: string }

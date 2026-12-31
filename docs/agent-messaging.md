@@ -566,8 +566,9 @@ server in two cases:
 - It ends its turn blocked, not finished, on something only the user can do or decide.
 
 It is not for routine progress, finished work, or repeating the final reply. To ask a
-question and wait for the answer, an agent uses its harness's own question tool: Tandem
-shows those questions as cards too.
+question that must be answered before it goes on, an agent uses its harness's own question
+tool: Tandem shows those questions as cards too. An agent without one puts the question in
+`message` and ends its turn; the user's next prompt is the answer.
 
 Every ACP agent gets the tool, whether or not browser tools are enabled. It posts
 `{sessionId, key, title, message}` to the daemon's `POST /internal/attention`
@@ -591,9 +592,8 @@ always works.
 
 Dismissing a card, in the rail or in the session's panel, clears just that card.
 Sending the session a prompt, steer, or aside from the UI (directly or through a
-federation parent), or closing it, clears all of its cards except those with questions
-(below). Agent messages and orchestration prompts do
-not clear them, except that a reply to a card on Telegram clears that card
+federation parent), or closing it, clears all of its cards. Agent messages and
+orchestration prompts do not clear them, except that a reply to a card on Telegram clears that card
 ([channels](channels.md#answering-a-card)). Open cards are saved in the daemon's database, so they come back after a
 daemon restart for sessions that were restored; cards of sessions that did not come back
 are deleted.
@@ -621,34 +621,11 @@ Tandem shows only one card:
   needs the user, the request resolves as `redundant` and the turn's card is shown instead.
 - Dismissing or withdrawing the request brings the turn's card back, unless the user has read
   the turn. Answering the request clears both.
-- A failed turn's card is always shown, and so is a request with questions.
+- A failed turn's card is always shown.
 
 Once a later turn ends with the request still open, the request is `stale`: the panel in the
 session shrinks it to one line, *Still waiting: …*, which opens on click. The rail does not
 change.
-
-### Questions
-
-A call may add `questions`: up to 10 of `{id?, type?, prompt, options?, multiple?}`.
-`type` is `choice` (2–20 `options`, one pick, or several with `multiple`) or `text`
-(free text); it defaults to `choice` when options are given. Missing ids become `q1`,
-`q2`, …. The questions are saved in `details.questions`, and the session's attention
-panel renders them as a form with a **Submit** button. The UI sends
-`attention_answer {notificationId, answers: [{id, choices?|text?}]}` (operate level;
-routed to the owning host for a federated card); unanswered questions are reported as
-"(no answer)".
-
-A call with questions blocks: `POST /internal/attention` holds the request until the
-user submits (`{status:"answered", answers, text}`), dismisses the card (`dismissed`), the
-agent raises the same key again (`replaced`), or the session closes (`expired`). After
-the answer wait it returns `{status:"unanswered"}`, and the tool result is "User didn't
-answer yet. You will be notified when they do." The wait stays under the harness's own
-MCP tool-call timeout: 50 seconds for Codex (its default `tool_timeout_sec` is 60) and 5
-minutes for other agents. An abandoned call (a cancelled turn) detaches the same way.
-Answers submitted after the call stopped waiting, or after a daemon restart, are queued
-to the session as an ordinary user message that quotes the card title, each question,
-its options, and the answer. A question card is not cleared by the user's other prompts;
-only Submit, Dismiss, a replacing call, or closing the session ends it.
 
 ## Browser protocol
 

@@ -810,6 +810,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{"ALTER TABLE agent_msg_user_messages ADD COLUMN sessionId TEXT NOT NULL DEFAULT ''", "agent_msg_user_messages.sessionId"},
 		{peopleSchema, "people, grant and acting-for tables"},
 		{telegramSchema, "telegram bot, link, invite, topic and card tables"},
+		{"ALTER TABLE telegram_bots ADD COLUMN approvals INTEGER NOT NULL DEFAULT 1", "telegram_bots.approvals"},
 		{"ALTER TABLE telegram_cards ADD COLUMN sessionId TEXT NOT NULL DEFAULT ''", "telegram_cards.sessionId"},
 		{"ALTER TABLE telegram_cards ADD COLUMN threadId TEXT NOT NULL DEFAULT ''", "telegram_cards.threadId"},
 		{"ALTER TABLE telegram_cards ADD COLUMN title TEXT NOT NULL DEFAULT ''", "telegram_cards.title"},

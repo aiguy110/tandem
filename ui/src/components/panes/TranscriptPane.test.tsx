@@ -1772,7 +1772,7 @@ describe('TranscriptPane annotations', () => {
     expect(actOnSystemNotification.mock.calls).toEqual([['attention:session-1', 'dismiss']]);
   });
 
-  it('dismisses one attention request, with or without questions, and reports a failure', async () => {
+  it('dismisses one attention request and reports a failure', async () => {
     const actOnSystemNotification = vi.fn().mockResolvedValue({ error: 'host offline' });
     useStore.setState({
       ...initialState,
@@ -1782,7 +1782,7 @@ describe('TranscriptPane annotations', () => {
       actOnSystemNotification,
       attentionItems: [
         { id: 'attention:session-1:login', kind: 'request_attention', subject: 'session-1', title: 'Log in', severity: 'attention', blocking: true, raisedAt: 1 },
-        { id: 'attention:session-1:ask', kind: 'request_attention', subject: 'session-1', title: 'Which one?', severity: 'attention', blocking: true, raisedAt: 2, details: { questions: [{ id: 'q', type: 'text', prompt: 'Name' }] } },
+        { id: 'attention:session-1:ask', kind: 'request_attention', subject: 'session-1', title: 'Which one?', severity: 'attention', blocking: true, raisedAt: 2 },
       ],
     }, true);
 
@@ -1797,44 +1797,6 @@ describe('TranscriptPane annotations', () => {
     expect(dismiss.disabled).toBe(true);
     expect((await view.findByRole('alert')).textContent).toBe('host offline');
     expect(dismiss.disabled).toBe(false);
-  });
-
-  it("submits an attention request's questions as answers", async () => {
-    const answerAttention = vi.fn().mockResolvedValue({ error: 'session gone' });
-    useStore.setState({
-      ...initialState,
-      sessions: { 'session-1': agent() },
-      order: ['session-1'],
-      focusedId: 'session-1',
-      answerAttention,
-      attentionItems: [
-        { id: 'attention:session-1:deploy', kind: 'request_attention', subject: 'session-1', title: 'Deploy?', severity: 'attention', blocking: true, raisedAt: 1, details: { actions: [], questions: [
-          { id: 'env', type: 'choice', prompt: 'Which environment?', options: ['staging', 'prod'] },
-          { id: 'regions', type: 'choice', prompt: 'Regions', options: ['us', 'eu'], multiple: true },
-          { id: 'note', type: 'text', prompt: 'Anything else?' },
-        ] } },
-      ],
-    }, true);
-
-    const view = render(<TranscriptPane />);
-    // The collapsed state is remembered per session across tests.
-    const header = view.getByRole('button', { name: 'Attention requested' });
-    if (header.getAttribute('aria-expanded') !== 'true') fireEvent.click(header);
-    expect(view.container.querySelector('.attention-panel-note')).toBeNull();
-    fireEvent.click(view.getByLabelText('staging'));
-    fireEvent.click(view.getByLabelText('prod'));
-    fireEvent.click(view.getByLabelText('eu'));
-    fireEvent.click(view.getByLabelText('us'));
-    fireEvent.change(view.getByLabelText('Anything else?'), { target: { value: 'soon' } });
-    fireEvent.click(view.getByRole('button', { name: 'Submit' }));
-
-    expect(answerAttention).toHaveBeenCalledWith('attention:session-1:deploy', [
-      { id: 'env', choices: ['prod'] },
-      { id: 'regions', choices: ['eu', 'us'] },
-      { id: 'note', text: 'soon' },
-    ]);
-    expect((await view.findByRole('alert')).textContent).toBe('session gone');
-    expect((view.getByRole('button', { name: 'Submit' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('offers the comment action when native selection emits selectionchange', async () => {

@@ -888,9 +888,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	agents.OnSessionStarted(func(s *session.Session) { watchRequests(db, messagingService, s) })
 	attentionService, err := attention.New(attention.Options{Token: token, Center: notificationCenter, Store: db, Feed: attentionFeed,
 		OnCleared:     attentionSources.requestCleared,
-		SessionExists: func(id string) bool { return agents.Get(id) != nil },
-		AnswerWait:    attentionAnswerWait(agents.Get),
-		Deliver:       func(_ context.Context, sessionID, text string) error { return promptSession(sessionID, text) }})
+		SessionExists: func(id string) bool { return agents.Get(id) != nil }})
 	if err != nil {
 		return err
 	}
@@ -910,13 +908,27 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		DashboardURL: dashboardURL, PublicURL: cfg.PublicURL,
 		Store: db, Messaging: messagingService, PaddlerOfSession: paddlerService.PaddlerOfSession,
 		Card: attentionFeed.Get, OpenCards: func() []attention.Item { return attentionFeed.List("open", 0, nil) },
-		Submit: attentionService.SubmitCurrent, Replied: func(shown attention.Item) error {
+		Approve: func(shown attention.Item, optionID string) error {
+			s := agents.Get(shown.Subject)
+			if s == nil {
+				return errors.New("the session is not open")
+			}
+			return s.RespondPermission(shown.SourceRef, optionID)
+		},
+		Answer: func(shown attention.Item, answer elicitation.Answer) error {
+			s := agents.Get(shown.Subject)
+			if s == nil {
+				return errors.New("the session is not open")
+			}
+			return s.RespondElicitation(shown.SourceRef, answer, "telegram")
+		},
+		Replied: func(shown attention.Item) error {
 			if shown.Kind == attention.TurnKind {
 				attentionSources.turnAnswered(shown)
 				return nil
 			}
 			return attentionService.Replied(shown)
-		}, Replying: attentionService.Replying, Raise: attentionSources.raise, SaveUpload: agents.Save, Token: token,
+		}, Replying: attentionService.Replying, Raise: attentionSources.raise, Token: token,
 	})
 	telegramRef.Store(telegramManager)
 	defer attentionFeed.Subscribe(telegramManager.AttentionChanged)()
@@ -1257,7 +1269,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
 	}, History: historyLifecycle, Semantic: semanticIndex, HostMetrics: metricsService, Automation: automationService, Notifications: notificationCenter, NotificationAction: notificationAction,
-		Attention: attentionFeed, AnswerAttention: attentionService.Submit, UpdateAttention: func(ctx context.Context, u wsserver.AttentionUpdate) error {
+		Attention: attentionFeed, UpdateAttention: func(ctx context.Context, u wsserver.AttentionUpdate) error {
 			return attentionSources.updateCard(ctx, u, notificationAction)
 		}, Telegram: telegramManager, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
 			attentionSources.userPrompted(sessionID)

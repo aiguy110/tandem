@@ -13,8 +13,8 @@ what Tandem needs to support it. The design principles are in
    agents' messages to the user as notification cards; it has no conversation view yet.
 2. A Gemini spike: a small server on outpost with single-user OAuth, a `send` tool, and a
    read-only `check_replies` tool, used to answer the open questions below.
-3. Telegram: private and group chat, and dashboards in both, are built. Approval buttons
-   are designed below but not scheduled.
+3. Telegram: private and group chat, and dashboards in both, are built, and so are
+   approvals.
 
 The Tandem web UI already works on the user's phone, so a channel is not needed just to
 reach Tandem from a phone. Channels add what the UI cannot: hands-free voice (Gemini),
@@ -166,10 +166,9 @@ do not use the Tandem UI (the owner's wife, Tien).
 PADDLER PERSON` to remove a pairing or `tandem telegram disconnect PADDLER` to remove
 the bot and its pairings. These actions do not delete messages from Telegram.
 
-This supports private chats, private-chat topics and `request_attention` cards.
+This supports private chats, private-chat topics, `request_attention` cards and approvals.
 Without topics, chat messages continue the latest delivered thread, and only a Telegram
-reply to a card answers it (see [Answering a card](#answering-a-card)). The approval
-buttons described below are not built.
+reply to a card answers it (see [Answering a card](#answering-a-card)).
 
 ### Set up a group
 
@@ -234,10 +233,9 @@ opening Tandem takes its token. A message a script sent has no session to open.
 - **Files you send.** Photos, documents, videos, audio and voice notes reach the paddler
   with their caption; an album arrives as one message. The session gets images as prompt
   images when it takes them (up to four per message) and everything else as saved files. A
-  photo sent as the answer to a card's text question is saved for the session that asked,
-  and the answer names the file. Telegram lets a bot download files up to 20 MB; larger ones
+  form's fields take only text, not files. Telegram lets a bot download files up to 20 MB; larger ones
   get a reply saying so. Voice notes are not transcribed, and stickers are not passed on.
-- **Formatting.** Paddlers' messages, cards and questions are Markdown, and are sent as
+- **Formatting.** Paddlers' messages and cards are Markdown, and are sent as
   Telegram [rich messages](https://core.telegram.org/bots/api#rich-messages): headings,
   lists, tables, code and links. HTML is shown as written, images become links, and links
   Telegram can't open (such as file paths) are shown as text. A message without Markdown is
@@ -287,23 +285,28 @@ If topics prove insufficient in use, the alternatives, in order of preference:
   doesn't tell bots what was read, so a message delivered to the owner counts as seen and
   its card leaves Tandem's notifications. The card stays if the message asks for a reply
   (until the owner writes to the paddler) or Telegram refused it.
-- `request_attention` cards: title and body. A card's questions become inline buttons
-  where they are a choice, and otherwise are answered by writing in the topic. If turn triage
-  clears a request because the final reply repeats it, the card stays open for a reply.
+- `request_attention` cards: title and body. If turn triage clears a request because the final
+  reply repeats it, the card stays open for a reply.
 - The final reply of a turn that [needs the user](turn-triage.md#turns-that-need-the-user), if
   turn triage is on and the agent didn't already message someone or raise a request. It goes
   to the owner's private chat, in the session's own topic, and closes without a note when it
   is read in Tandem or a newer turn replaces it. Without topics, reply to the message.
-- Approvals for the paddler's sessions on this host, as **Approve** / **Deny** buttons in
-  the thread's topic. Only the owner can approve:
+- Permission requests of the paddler's sessions on this host, and forms from MCP servers or the
+  agent, in the session's topic with the text as it was asked. Only the owner can answer:
+  - A permission, a choice and a yes/no take a button press. Nothing written in the chat
+    counts as an approval; it goes to the agent as an ordinary message.
+  - A form is asked one field at a time. Text, numbers and dates are written in the topic
+    (without topics, as a reply to the question) and checked at once. Optional fields can be
+    skipped, and a form can be declined at any step.
   - A button press reaches the bot with the presser's Telegram user ID, which Telegram
     sets and the sender cannot fake. Tandem checks that ID against the owner's linked
-    account, not the chat the press came from.
-  - Anyone else who presses (for example in a group) gets a popup ("only the owner can
-    approve") through `answerCallbackQuery`, and nothing happens.
-  - Each button carries a one-use, expiring code, so an old button cannot approve a new
-    request.
-  - A paddler can opt out of Telegram approvals.
+    account, not the chat the press came from. Anyone else gets a popup and nothing happens.
+  - A button belongs to one raise of one request, so an old one cannot answer a new request.
+  - The first answer counts, in Tandem or in Telegram. The message then says what was
+    answered and loses its buttons.
+  - A form with a choice of more than 90 options can only be answered in Tandem.
+  - Turn it off per paddler with **Answer permission requests and forms in Telegram** in
+    **Paddler Details → Telegram**, or `tandem telegram approvals PADDLER off`.
 
   The remaining risk is a compromised Telegram account, which could approve. Approving
   sessions on another host needs that host to accept the owner (see
@@ -314,8 +317,8 @@ If topics prove insufficient in use, the alternatives, in order of preference:
 Each card has its own thread, held by the session that raised the request. What the owner
 writes in the card's topic, or as a Telegram reply to the card, goes to that session:
 
-- It answers the card's open text question, if there is one. Otherwise it is sent as a
-  message that names the request it replies to, and resolves a card without questions.
+- It is sent as a message that names the request it replies to, and resolves the card.
+- On a form it answers the field being asked, if that one takes text.
 - An idle session wakes. A closed session of a `per-thread` paddler is reloaded.
 - If the session can't be reloaded, or the paddler uses another session policy and the
   session was closed, the paddler's next session gets the message with the raising

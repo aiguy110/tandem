@@ -14,8 +14,9 @@ Use it when:
 Do not use it:
 
 - to ask a question you need answered before you go on. Use your own question tool
-  (such as `AskUserQuestion` or `ask`) if you have one: Tandem shows its questions to
-  the user as a card and returns the answers;
+  (such as `AskUserQuestion` or `ask`): Tandem shows its questions to the user as a
+  card, and the answers come back as the tool's result. If you have no such tool, put
+  the question in `message` and end your turn: the answer is the user's next prompt;
 - for progress or finished work. Tandem already notifies on completed turns;
 - to repeat your final reply. The user gets one card for a turn, not both.
 
@@ -39,26 +40,6 @@ Details:
   `request_attention {withdraw: true, key: "aws-sso"}`, without `key` for the card
   that has none. When a turn starts with requests still open, a note at the top of
   the prompt lists them.
-
-## Questions without a question tool
-
-If your harness has no question tool, add `questions` to show a form with a Submit button:
-up to 10 of `{id?, type?, prompt, options?, multiple?}`, where `type` is
-`choice` (2-20 `options`; `multiple: true` allows several picks) or `text`.
-
-```json
-{"key": "deploy", "title": "Where should I deploy?", "questions": [
-  {"id": "env", "prompt": "Environment", "options": ["staging", "prod"]},
-  {"id": "notes", "type": "text", "prompt": "Anything I should know?"}]}
-```
-
-- The call blocks until the user submits, then returns their answers.
-- If they have not answered within a few minutes (under a minute on Codex), it
-  returns "User didn't answer yet. You will be notified when they do." End your
-  turn or continue independent work: a later Submit arrives as a user message
-  quoting your questions and their answers. Do not ask again.
-- Dismissing the card, replacing it with the same key, or the session closing
-  also ends the wait. The user's other prompts do not clear a question card.
 
 A paddler whose run found nothing to do should reply exactly `NO_REPLY` so the
 turn stays quiet.

@@ -119,7 +119,6 @@ says everything in it (`redundant`).
 - Otherwise the request stays. The same goes for a verdict that fails or never comes, and
   without triage.
 - With several requests from one turn, the question is not asked and they all stay.
-- Requests with questions are never compared.
 
 The 0.8 cutoff has not been measured on labelled turns. It is high because losing a request
 is worse than showing one too many. The log line `turn triaged` has the value of each turn.

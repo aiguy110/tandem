@@ -16,9 +16,8 @@ const RequestKind = requestKind
 
 // RequestDetails is the Details of a RequestKind item.
 type RequestDetails struct {
-	Actions   []notifications.Action `json:"actions"`
-	Body      string                 `json:"body,omitempty"`
-	Questions []Question             `json:"questions,omitempty"`
+	Actions []notifications.Action `json:"actions"`
+	Body    string                 `json:"body,omitempty"`
 	// TurnSeq is the event at which the turn that raised the request ended;
 	// zero while that turn still runs.
 	TurnSeq int64 `json:"turnSeq,omitempty"`
@@ -51,6 +50,27 @@ func sameRequest(a, b Item) bool {
 	}
 	a.Details, b.Details = RequestContent(a.Details), RequestContent(b.Details)
 	return sameSourceData(a, b)
+}
+
+// Replied resolves the exact request shown by an external channel as
+// answered, after the channel sent the user's reply to it.
+func (s *Service) Replied(shown Item) error {
+	s.mu.Lock()
+	current, ok := s.opts.Feed.Get(shown.ID)
+	sessionID, open := s.cards[shown.ID]
+	if !ok || !open || !sameRequest(current, shown) {
+		s.mu.Unlock()
+		return nil
+	}
+	if err := s.resolveLocked(shown.ID, sessionID, "answered"); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	cleared, _ := s.opts.Feed.Get(shown.ID)
+	s.mu.Unlock()
+	slog.Info("attention cleared", "session_id", sessionID, "id", shown.ID, "reason", "channel_reply")
+	s.cleared(cleared)
+	return nil
 }
 
 // Withdraw closes the session's own card with key and returns its id.
@@ -148,15 +168,14 @@ func (s *Service) TurnEnded(sessionID string, seq int64) {
 	}
 }
 
-// RaisedIn returns the session's open requests without questions that were
-// raised in the turn that ended at turnSeq, newest first.
+// RaisedIn returns the session's open requests that were raised in the turn that ended at turnSeq, newest first.
 func (s *Service) RaisedIn(sessionID string, turnSeq int64) []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var raised []Item
 	for _, item := range s.openLocked(sessionID) {
 		var d RequestDetails
-		if s.forms[item.ID] == nil && json.Unmarshal(item.Details, &d) == nil && d.TurnSeq != 0 && d.TurnSeq == turnSeq {
+		if json.Unmarshal(item.Details, &d) == nil && d.TurnSeq != 0 && d.TurnSeq == turnSeq {
 			raised = append(raised, item)
 		}
 	}
@@ -171,7 +190,7 @@ func (s *Service) ClearRedundant(request Item) bool {
 	defer s.mu.Unlock()
 	current, ok := s.opts.Feed.Get(request.ID)
 	sessionID, open := s.cards[request.ID]
-	if !ok || !open || s.forms[request.ID] != nil || current.HiddenUntil != 0 ||
+	if !ok || !open || current.HiddenUntil != 0 ||
 		current.RaisedAt != request.RaisedAt || !sameSourceData(current, request) {
 		slog.Info("redundant attention request kept", "session_id", request.Subject, "id", request.ID, "open", open)
 		return false
@@ -206,7 +225,7 @@ func (s *Service) OpenNote(sessionID string) string {
 	defer s.mu.Unlock()
 	var lines []string
 	for _, item := range s.openLocked(sessionID) {
-		if form := s.forms[item.ID]; s.replying[item.ID] > 0 || (form != nil && form.submitting) {
+		if s.replying[item.ID] > 0 {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("- %q (%s)", item.Title, keyLabel(item)))

@@ -562,6 +562,8 @@ function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }:
     </>}
     {bot && <>
       <p className="paddler-details-card">Connected as <strong>@{bot.username}</strong> · {bot.topics ? 'Topics enabled' : 'Topics disabled'}</p>
+      {bot.approvals !== undefined && <label className="paddler-details-card"><input type="checkbox" checked={bot.approvals} disabled={busy}
+        onChange={(event) => void run({ action: 'approvals', approvals: event.target.checked })} /> Answer permission requests and forms in Telegram</label>}
       <form className="paddler-form" onSubmit={createInvite}>
         <label>Invite<select value={person} onChange={(event) => onInvitee(event.target.value)} required disabled={busy}>
           <option value="" disabled>Choose who the link is for…</option>

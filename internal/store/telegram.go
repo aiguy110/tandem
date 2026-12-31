@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS telegram_bots (
         topics          INTEGER NOT NULL DEFAULT 0,
         strangerNoticed INTEGER NOT NULL DEFAULT 0,
         updateOffset    INTEGER NOT NULL DEFAULT 0,
-        createdAt       INTEGER NOT NULL
+        createdAt       INTEGER NOT NULL,
+        approvals       INTEGER NOT NULL DEFAULT 1
       );
 CREATE TABLE IF NOT EXISTS telegram_links (
         paddler  TEXT NOT NULL,
@@ -80,6 +81,9 @@ type TelegramBot struct {
 	StrangerNoticed bool
 	Offset          int64
 	CreatedAt       int64
+	// Approvals sends permission requests and forms to the owner's chat. New
+	// bots start with it on; only SetTelegramApprovals changes it.
+	Approvals bool
 }
 
 // TelegramLink ties a Telegram user to a person (or the owner) on one bot.
@@ -126,7 +130,7 @@ type TelegramCard struct {
 
 // PutTelegramBot connects or reconnects a paddler's bot. Reconnecting a
 // different bot forgets the old bot's links, topics and cards, which belong
-// to chats with that bot.
+// to chats with that bot. The approvals setting is kept.
 func (s *Store) PutTelegramBot(b TelegramBot) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -192,11 +196,11 @@ func (s *Store) DeleteTelegramBot(slug string) (bool, error) {
 	return n > 0, tx.Commit()
 }
 
-const telegramBotColumns = `paddler, token, botId, username, topics, strangerNoticed, updateOffset, createdAt`
+const telegramBotColumns = `paddler, token, botId, username, topics, strangerNoticed, updateOffset, createdAt, approvals`
 
 func scanTelegramBot(row interface{ Scan(...any) error }) (TelegramBot, error) {
 	var b TelegramBot
-	err := row.Scan(&b.Paddler, &b.Token, &b.BotID, &b.Username, &b.Topics, &b.StrangerNoticed, &b.Offset, &b.CreatedAt)
+	err := row.Scan(&b.Paddler, &b.Token, &b.BotID, &b.Username, &b.Topics, &b.StrangerNoticed, &b.Offset, &b.CreatedAt, &b.Approvals)
 	return b, err
 }
 
@@ -228,6 +232,17 @@ func (s *Store) TelegramBots() ([]TelegramBot, error) {
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// SetTelegramApprovals sets whether permission requests and forms go to the
+// owner through slug's bot. It reports whether the paddler has a bot.
+func (s *Store) SetTelegramApprovals(slug string, on bool) (bool, error) {
+	res, err := s.db.Exec(`UPDATE telegram_bots SET approvals = ? WHERE paddler = ?`, on, slug)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // SetTelegramOffset records the next update ID to fetch for a bot.
@@ -516,11 +531,11 @@ func (s *Store) AddTelegramCardMessage(card, messageID int64) error {
 
 // TelegramCardFor returns the card, open or closed, that a chat message is
 // about: the one shown in the message it replies to (0: none), else the one
-// whose own topic it is in (0: the main chat, which is no card's). Nil when
-// it is about none.
+// whose own topic it is in (0: the main chat, which is no card's), where a
+// closed permission request or form does not count. Nil when it is about none.
 func (s *Store) TelegramCardFor(slug string, chatID, topicID, replyTo int64) (*TelegramCard, error) {
 	cards, err := scanTelegramCards(s.db.Query(`SELECT `+telegramCardColumns+` FROM telegram_cards
-WHERE paddler = ?1 AND chatId = ?2 AND ((?3 != 0 AND topicId = ?3)
+WHERE paddler = ?1 AND chatId = ?2 AND ((?3 != 0 AND topicId = ?3 AND NOT (closed = 1 AND (cardId LIKE 'permission:%' OR cardId LIKE 'elicitation:%')))
   OR (?4 != 0 AND id IN (SELECT card FROM telegram_card_messages WHERE messageId = ?4)))
 ORDER BY EXISTS (SELECT 1 FROM telegram_card_messages AS r WHERE r.card = telegram_cards.id AND r.messageId = ?4) DESC, id DESC LIMIT 1`, slug, chatID, topicID, replyTo))
 	if err != nil || len(cards) == 0 {

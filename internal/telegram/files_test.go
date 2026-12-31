@@ -20,7 +20,7 @@ func photo(id int64, group, caption string) Update {
 }
 
 func TestTelegramPhotoReachesPaddler(t *testing.T) {
-	f, sent, _ := cardFixture(t, true, map[string]*attention.Item{})
+	f, sent := cardFixture(t, true, map[string]*attention.Item{})
 	f.manager.handleUpdate(f.ctx, f.client, f.bot, photo(5, "", "what is this?"))
 	want := []messaging.File{{Name: "photo-5.jpg", MIMEType: "image/jpeg", Data: []byte("data of large")}}
 	if len(*sent) != 1 || (*sent)[0].body != "what is this?" || !reflect.DeepEqual((*sent)[0].files, want) {
@@ -39,7 +39,7 @@ func TestTelegramPhotoReachesPaddler(t *testing.T) {
 }
 
 func TestTelegramRefusesWhatItCannotCarry(t *testing.T) {
-	f, sent, _ := cardFixture(t, false, map[string]*attention.Item{})
+	f, sent := cardFixture(t, false, map[string]*attention.Item{})
 	big := photo(5, "", "see video")
 	big.Message.Photo, big.Message.Video = nil, &File{FileID: "v", FileSize: maxFileBytes + 1}
 	f.manager.handleUpdate(f.ctx, f.client, f.bot, big)
@@ -55,7 +55,7 @@ func TestTelegramRefusesWhatItCannotCarry(t *testing.T) {
 }
 
 func TestTelegramNoticesGetNoReply(t *testing.T) {
-	f, sent, _ := cardFixture(t, true, map[string]*attention.Item{})
+	f, sent := cardFixture(t, true, map[string]*attention.Item{})
 	var u Update
 	if err := json.Unmarshal([]byte(`{"update_id":5,"message":{"message_id":5,"from":{"id":1},"chat":{"id":1,"type":"private"},
 		"message_thread_id":5,"is_topic_message":true,"forum_topic_created":{"name":"just checking if...","icon_color":1}}}`), &u); err != nil {
@@ -70,7 +70,7 @@ func TestTelegramNoticesGetNoReply(t *testing.T) {
 }
 
 func TestTelegramAlbumIsOneMessage(t *testing.T) {
-	f, sent, _ := cardFixture(t, true, map[string]*attention.Item{})
+	f, sent := cardFixture(t, true, map[string]*attention.Item{})
 	first := []Update{photo(5, "", "before"), photo(6, "g", "")}
 	all := []Update{first[0], first[1], photo(7, "g", "both"), photo(8, "g", "")}
 	f.api.updates = [][]Update{all, all}
@@ -83,23 +83,5 @@ func TestTelegramAlbumIsOneMessage(t *testing.T) {
 	}
 	if len(*sent) != 2 || (*sent)[1].body != "both" || len((*sent)[1].files) != 3 || (*sent)[1].files[2].Name != "photo-8.jpg" {
 		t.Fatalf("forwarded %+v", *sent)
-	}
-}
-
-func TestTelegramPhotoAnswersTextQuestion(t *testing.T) {
-	item := request("q", "session-1", "Screenshot?", "", attention.Question{ID: "shot", Type: attention.QuestionText, Prompt: "What do you see?"})
-	f, sent, submitted := cardFixture(t, false, map[string]*attention.Item{"q": item})
-	f.manager.opts.SaveUpload = func(session, name string, data []byte) (string, error) {
-		return "/up/" + session + "/" + name, nil
-	}
-	f.manager.handleCard(f.ctx, *item)
-	u := photo(50, "", "this")
-	u.Message.ReplyTo = &Message{MessageID: f.api.lastSent(t).messageID}
-	f.manager.handleUpdate(f.ctx, f.client, f.bot, u)
-	if len(*sent) != 0 || len(*submitted) != 1 {
-		t.Fatalf("submitted %+v, forwarded %+v", *submitted, *sent)
-	}
-	if got := (*submitted)[0][0].Text; !strings.HasPrefix(got, "this\n\n") || !strings.Contains(got, "/up/session-1/photo-50.jpg") {
-		t.Fatalf("answer %q", got)
 	}
 }

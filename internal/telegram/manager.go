@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/attention"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -37,18 +38,18 @@ type Options struct {
 	Card func(id string) (attention.Item, bool)
 	// OpenCards lists the attention items eligible for delivery.
 	OpenCards func() []attention.Item
-	// Submit answers a card's questions if the displayed form is still current.
-	Submit func(ctx context.Context, shown attention.Item, answers []attention.Answer) error
-	// Replied resolves a card without questions whose reply was sent to its
-	// session, if the card shown is still current.
+	// Approve picks an option of a permission request.
+	Approve func(shown attention.Item, optionID string) error
+	// Answer answers a form.
+	Answer func(shown attention.Item, answer elicitation.Answer) error
+	// Replied resolves a card whose reply was sent to its session, if the card
+	// shown is still current.
 	Replied func(shown attention.Item) error
 	// Replying hears that a reply to an open card is on its way to the card's
 	// session. The returned function says that Replied ran or the reply failed.
 	Replying func(shown attention.Item) (done func())
 	// Raise puts an item in the attention feed.
 	Raise func(attention.Item)
-	// SaveUpload saves a file for a session, returning its path.
-	SaveUpload func(sessionID, name string, data []byte) (string, error)
 	// DashboardURL is the HTTPS origin of the dashboard listener; "" shows no
 	// Dashboard buttons.
 	DashboardURL string
@@ -396,11 +397,11 @@ func (m *Manager) handleUpdate(ctx context.Context, c *Client, b store.TelegramB
 	}
 	at := place{chatID: msg.Chat.ID, topic: topic, topics: b.Topics}
 	if link.Handle == messaging.OwnerHandle {
-		card, answered, err := m.ownerReply(ctx, c, b, *msg, topic, text, files, log)
+		card, answered, err := m.ownerReply(ctx, c, b, *msg, topic, text, len(files) > 0, log)
 		if err != nil {
 			// Sent on without its card, it could reach the wrong session.
 			log.Error("telegram card reply failed; message not forwarded", "error", err)
-			reply("Not delivered: Tandem could not match this to its request or save its files. Try again.")
+			reply("Not delivered: Tandem could not match this to its request. Try again.")
 			return
 		}
 		if answered {
@@ -440,9 +441,11 @@ func (m *Manager) forward(ctx context.Context, c *Client, b store.TelegramBot, l
 	if at.card != nil {
 		card := at.card.card
 		threadID = card.ThreadID
-		answers = &messaging.RequestRef{Session: card.Session, Title: card.Title, Body: card.Body, Turn: isTurnCard(card), Closed: !at.card.open}
+		if !isForm(card.CardID) { // what is written about a form is no answer to it
+			answers = &messaging.RequestRef{Session: card.Session, Title: card.Title, Body: card.Body, Turn: isTurnCard(card), Closed: !at.card.open}
+		}
 		log = log.With("attention_id", card.CardID, "raised_by", card.Session)
-		if at.card.open && m.opts.Replying != nil {
+		if at.card.open && answers != nil && m.opts.Replying != nil {
 			defer m.opts.Replying(at.card.item)()
 		}
 	}
