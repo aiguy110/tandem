@@ -8,10 +8,11 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/invites"
 )
 
-// Invites links agents with agents on hosts outside the fleet.
+// Invites links agents with agents on hosts outside the fleet, and pairs hosts.
 type Invites interface {
 	Create(ctx context.Context, agent string, sc invites.Scope) (ticket string, info invites.Info, err error)
 	Check(ctx context.Context, ticket string) (invites.Preview, error)
@@ -20,12 +21,26 @@ type Invites interface {
 	Revoke(id string) (invites.Info, error)
 	Relays() invites.Relays
 	SetRelays(config.RelayConfig) (invites.Relays, error)
+
+	PairCreate(ctx context.Context, want invites.HostAccess) (ticket string, info invites.HostLinkInfo, err error)
+	PairCheck(ctx context.Context, ticket string) (invites.HostPreview, error)
+	PairRedeem(ctx context.Context, ticket string, want invites.HostAccess) (invites.HostLinkInfo, error)
+	HostLinks() ([]invites.HostLinkInfo, error)
+	SetHostGrant(id string, level federation.Level) (invites.HostLinkInfo, error)
+	Unpair(id string) (invites.HostLinkInfo, error)
 }
 
-// BroadcastInvitesChanged tells invite views to refresh. It says nothing about
-// the invites: a host that may only view this one hears it too.
+// BroadcastInvitesChanged tells views of invites and host links to refresh. It
+// says nothing about them: a host that may only view this one hears it too.
 func (h *Handler) BroadcastInvitesChanged() {
 	h.broadcast(map[string]any{"t": "invites_changed"}, nil)
+	// The host list says how each paired host is reached.
+	for _, host := range h.federationHosts() {
+		if host.Link != "" {
+			h.broadcastHosts()
+			return
+		}
+	}
 }
 
 // inviteTimeout covers waiting for a relay and two requests to a slow peer.
@@ -80,4 +95,57 @@ func (c *connection) handleInvite(m clientMessage) {
 		return
 	}
 	c.send(withCorr(reply, m.CorrID))
+}
+
+// handleHostLink serves the host_* commands, which pair this host with others.
+// Like invites, only people send them and a ticket is never logged.
+func (c *connection) handleHostLink(m clientMessage) {
+	svc := c.server.opts.Invites
+	if svc == nil {
+		c.commandError(m, errors.New("host pairing is unavailable on this host"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), inviteTimeout)
+	defer cancel()
+	reply := map[string]any{"t": m.T}
+	want, err := hostAccess(m)
+	if err == nil {
+		switch m.T {
+		case "host_pair_create":
+			reply["ticket"], reply["link"], err = svc.PairCreate(ctx, want)
+		case "host_pair_check":
+			reply["preview"], err = svc.PairCheck(ctx, m.Ticket)
+		case "host_pair_redeem":
+			reply["link"], err = svc.PairRedeem(ctx, m.Ticket, want)
+		case "host_links":
+			reply["links"], err = svc.HostLinks()
+		case "host_link_access":
+			reply["link"], err = svc.SetHostGrant(m.HostLinkID, want.Grants)
+		case "host_link_unpair":
+			reply["link"], err = svc.Unpair(m.HostLinkID)
+		default:
+			err = fmt.Errorf("unknown host link command %q", m.T)
+		}
+	}
+	if err != nil {
+		slog.Warn("host link browser action failed", "type", m.T, "grant", m.HostLinkID, "origin", m.FederationOrigin, "error", err)
+		c.commandError(m, err)
+		return
+	}
+	c.send(withCorr(reply, m.CorrID))
+}
+
+// hostAccess reads the levels a command names; the ones it needs are required,
+// so a level left out never becomes a default.
+func hostAccess(m clientMessage) (want invites.HostAccess, err error) {
+	switch m.T {
+	case "host_pair_create", "host_pair_redeem":
+		if want.Access, err = federation.ParseLevel(m.Access); err != nil {
+			return want, err
+		}
+		want.Grants, err = federation.ParseLevel(m.Grants)
+	case "host_link_access":
+		want.Grants, err = federation.ParseLevel(m.Grants)
+	}
+	return want, err
 }

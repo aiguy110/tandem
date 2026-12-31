@@ -58,6 +58,7 @@ import type {
   InviteAgent,
   InviteInfo,
   InvitePreview,
+HostLinkAccess, HostLinkInfo, HostLinkLevel, HostPreview,
   InviteTerms,
   RelaySettings,
   RelayStatus,
@@ -809,6 +810,15 @@ export interface StoreState {
   checkInvite: (ticket: string, hostId?: string, signal?: AbortSignal) => Promise<InvitePreview>;
   redeemInvite: (ticket: string, agent: InviteAgent, terms: InviteTerms & { alias?: string }, hostId?: string) => Promise<InviteInfo>;
   revokeInvite: (inviteId: string, hostId?: string) => Promise<InviteInfo>;
+  // Pairs this host with one outside its fleet. The ticket is a credential, as above.
+  createHostPairing: (terms: HostLinkAccess) => Promise<{ ticket: string; link: HostLinkInfo }>;
+  checkHostPairing: (ticket: string, signal?: AbortSignal) => Promise<HostPreview>;
+  redeemHostPairing: (ticket: string, terms: HostLinkAccess) => Promise<HostLinkInfo>;
+  listHostLinks: (signal?: AbortSignal) => Promise<HostLinkInfo[]>;
+  // Changes what the other host may do on this one.
+  setHostLinkGrants: (hostLinkId: string, grants: HostLinkLevel) => Promise<HostLinkInfo>;
+  // Ends a link, or withdraws an unredeemed ticket.
+  unpairHost: (hostLinkId: string) => Promise<HostLinkInfo>;
   // Reads the host's Iroh relays, or saves and applies new ones.
   requestRelaySettings: (hostId?: string, relays?: RelaySettings, signal?: AbortSignal) => Promise<RelayStatus>;
   // Reads or changes who else may use the paddler's dashboard; resolves to
@@ -1583,6 +1593,14 @@ export const useStore = create<StoreState>((set, get, api) => {
         const previous = get().hosts;
         const hosts = normalizedHosts(msg.hosts);
         set({ hosts });
+        // A paired host leaves the list when it unpairs or gives this one no
+        // access. What it showed goes too, transcripts included.
+        for (const host of previous) {
+          if (!host.link || hosts.some((next) => next.id === host.id)) continue;
+          for (const session of Object.values(get().sessions)) {
+            if (session.hostId === host.id) apply({ t: 'agent_closed', sessionId: session.id });
+          }
+        }
         // Learn the kill-switch state of every host that has just become
         // readable (first list, a reconnect, or an access change).
         const wasReadable = new Set(readableHosts(previous).map((host) => host.id));
@@ -1867,6 +1885,20 @@ export const useStore = create<StoreState>((set, get, api) => {
       case 'invite_redeem':
       case 'invite_revoke':
         pendingAdmin.get(msg.corrId)?.(msg.invite);
+        return;
+      case 'host_pair_create':
+        pendingAdmin.get(msg.corrId)?.({ ticket: msg.ticket, link: msg.link });
+        return;
+      case 'host_pair_check':
+        pendingAdmin.get(msg.corrId)?.(msg.preview);
+        return;
+      case 'host_pair_redeem':
+      case 'host_link_access':
+      case 'host_link_unpair':
+        pendingAdmin.get(msg.corrId)?.(msg.link);
+        return;
+      case 'host_links':
+        pendingAdmin.get(msg.corrId)?.(msg.links ?? []);
         return;
       case 'invite_list':
         pendingAdmin.get(msg.corrId)?.(msg.invites ?? []);
@@ -2454,7 +2486,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     pendingDashboardReads.set(corrId, finish);
     if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
-  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
+  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'host_pair_create' | 'host_pair_check' | 'host_pair_redeem' | 'host_links' | 'host_link_access' | 'host_link_unpair' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
     signal?.throwIfAborted();
     const corrId = nextCorr();
     const finish = (result?: unknown, error?: string) => {
@@ -3584,6 +3616,12 @@ export const useStore = create<StoreState>((set, get, api) => {
       requestAdmin<InviteInfo>('Invite', { t: 'invite_redeem', ticket, ...agent, ...terms, ...(isLocalHost(hostId) ? {} : { hostId }) }, undefined, INVITE_TIMEOUT_MS),
     revokeInvite: (inviteId, hostId) =>
       requestAdmin<InviteInfo>('Invite', { t: 'invite_revoke', inviteId, ...(isLocalHost(hostId) ? {} : { hostId }) }),
+    createHostPairing: (terms) => requestAdmin('Pairing', { t: 'host_pair_create', ...terms }, undefined, INVITE_TIMEOUT_MS),
+    checkHostPairing: (ticket, signal) => requestAdmin<HostPreview>('Pairing', { t: 'host_pair_check', ticket }, signal, INVITE_TIMEOUT_MS),
+    redeemHostPairing: (ticket, terms) => requestAdmin<HostLinkInfo>('Pairing', { t: 'host_pair_redeem', ticket, ...terms }, undefined, INVITE_TIMEOUT_MS),
+    listHostLinks: (signal) => requestAdmin<HostLinkInfo[]>('Paired hosts', { t: 'host_links' }, signal),
+    setHostLinkGrants: (hostLinkId, grants) => requestAdmin<HostLinkInfo>('Access', { t: 'host_link_access', hostLinkId, grants }),
+    unpairHost: (hostLinkId) => requestAdmin<HostLinkInfo>('Unpair', { t: 'host_link_unpair', hostLinkId }),
     requestRelaySettings: (hostId, relays, signal) =>
       requestAdmin<RelayStatus>('Relay settings', { t: 'relay_settings', ...(relays ? { relays } : {}), ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
     requestDashboardAccess: (slug, action, hostId, signal) =>

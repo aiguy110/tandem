@@ -60,7 +60,7 @@ func TestLoopbackSpawnProgressDoesNotAnswerCommand(t *testing.T) {
 		_, _, _ = conn.ReadMessage()
 	}))
 	defer srv.Close()
-	l, err := NewLoopbackLocal(srv.URL, "tok")
+	l, err := NewLoopbackLocal(srv.URL, "tok", ScopeTree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestLoopbackCarriesCommandOriginToBrowserProtocol(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	l, err := NewLoopbackLocal(srv.URL, "tok")
+	l, err := NewLoopbackLocal(srv.URL, "tok", ScopeTree)
 	if err != nil {
 		t.Fatal(err)
 	}

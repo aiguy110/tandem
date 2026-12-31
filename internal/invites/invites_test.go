@@ -620,15 +620,15 @@ func TestIdleHostContactsNothing(t *testing.T) {
 
 func TestTicket(t *testing.T) {
 	in := ticket{ID: "i", Secret: make([]byte, secretSize), Addr: iroh.Address{ID: "ep", Relays: []string{"https://r/"}}}
-	text, err := in.encode()
+	text, err := in.encode(ticketPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := parseTicket("  " + text[:20] + "\r\n " + text[20:] + "\n"); err != nil || out.ID != "i" || out.Addr.ID != "ep" {
+	if out, err := parseTicket("  "+text[:20]+"\r\n "+text[20:]+"\n", ticketPrefix); err != nil || out.ID != "i" || out.Addr.ID != "ep" {
 		t.Fatalf("wrapped ticket: %+v %v", out, err)
 	}
 	for _, bad := range []string{"", "hello", text[:len(text)-9], strings.TrimPrefix(text, ticketPrefix), ticketPrefix, ticketPrefix + "e30", text + strings.Repeat("A", maxTicketSize)} {
-		_, err := parseTicket(bad)
+		_, err := parseTicket(bad, ticketPrefix)
 		if !errors.Is(err, errBadTicket) {
 			t.Errorf("parseTicket(%.30q) = %v", bad, err)
 		}
@@ -638,9 +638,9 @@ func TestTicket(t *testing.T) {
 	a, b := f.host(t, "hosta", "epa"), f.host(t, "hostb", "epb")
 	a.agent("a")
 	text, _ = a.create("a", Scope{})
-	tk, _ := parseTicket(text)
+	tk, _ := parseTicket(text, ticketPrefix)
 	tk.Secret[0] ^= 1
-	forged, _ := tk.encode()
+	forged, _ := tk.encode(ticketPrefix)
 	if _, err := b.inv.Check(context.Background(), forged); err == nil || !strings.Contains(err.Error(), "unknown") {
 		t.Fatalf("forged secret: %v", err)
 	}

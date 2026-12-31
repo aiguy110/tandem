@@ -637,7 +637,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		_ = agents.DisposeAll(disposeCtx)
 	}()
 	deferred := newDeferredShutdown(ctx, token, agents)
-	loopback, err := federation.NewLoopbackLocal(origin, token)
+	loopback, err := federation.NewLoopbackLocal(origin, token, federation.ScopeTree)
 	if err != nil {
 		return fmt.Errorf("configure federation loopback: %w", err)
 	}
@@ -665,7 +665,12 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		Policy: federationPolicy,
 		// Each child that controls this host upstream gets its own private
 		// browser socket, so its subscriptions and events stay its own.
-		NewLocal: func() (federation.Local, error) { return federation.NewLoopbackLocal(origin, token) },
+		NewLocal: func() (federation.Local, error) {
+			return federation.NewLoopbackLocal(origin, token, federation.ScopeTree)
+		},
+		NewPeerLocal: func() (federation.Local, error) {
+			return federation.NewLoopbackLocal(origin, token, federation.ScopeLocal)
+		},
 	})
 	if err != nil {
 		return err
@@ -742,9 +747,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// Nothing calls OnAddress before invites exist: only they start the endpoint.
 	var inviteService *invites.Service
 	inviteService = invites.New(invites.Options{
-		Store: db, Messaging: messagingService, HostName: federationName,
+		Store: db, Messaging: messagingService, Federation: federationService, HostName: federationName,
 		Transport: iroh.New(iroh.Config{
-			SecretKey: irohKey, ALPNs: []string{invites.ALPN}, PublicRelays: cfg.Relays.Public, Relays: cfg.Relays.Custom,
+			SecretKey: irohKey, ALPNs: []string{invites.ALPN, invites.HostALPN}, PublicRelays: cfg.Relays.Public, Relays: cfg.Relays.Custom,
 			OnAddress: func(a iroh.Address) { inviteService.AddressChanged(a) },
 			OnPath:    func(peer string) { inviteService.PathChanged(peer) },
 		}),
@@ -756,6 +761,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		},
 	})
 	messagingService.SetPeers(inviteService)
+	federationService.SetPeerTransport(inviteService)
 	agents.SetMessaging(messagingService)
 	msgRef.Store(messagingService)
 	var restored <-chan struct{}
@@ -1472,6 +1478,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if len(childLinks) != 0 {
 		go federationService.RunChildLinks(ctx)
 	}
+	go federationService.RunPeerLinks(ctx)
 
 	boot.phase("http_and_services_start")
 	boot.done()

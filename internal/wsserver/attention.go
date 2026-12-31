@@ -43,16 +43,18 @@ func (c *connection) sendAttention(corrID json.RawMessage) {
 		return
 	}
 	h.attentionMu.Lock()
-	c.send(withCorr(h.attentionMessageLocked(), corrID))
+	c.send(withCorr(h.attentionMessageLocked(h.sees(c.scope)), corrID))
 	h.attentionMu.Unlock()
 	h.syncRemoteAttention("")
 }
 
-func (h *Handler) attentionMessageLocked() map[string]any {
+func (h *Handler) attentionMessageLocked(see func(string) bool) map[string]any {
 	items := h.opts.Attention.List("open", 0, nil)
 	localCount := len(items)
-	for _, snapshot := range h.remoteAttention {
-		items = append(items, snapshot.items...)
+	for hostID, snapshot := range h.remoteAttention {
+		if see(hostID) {
+			items = append(items, snapshot.items...)
+		}
 	}
 	if len(items) != localCount {
 		sort.Slice(items, func(i, j int) bool {
@@ -72,19 +74,7 @@ func (h *Handler) broadcastAttention() {
 }
 
 func (h *Handler) broadcastAttentionLocked() {
-	h.mu.Lock()
-	connections := make([]*connection, 0, len(h.connections))
-	for c := range h.connections {
-		connections = append(connections, c)
-	}
-	h.mu.Unlock()
-	if len(connections) == 0 {
-		return
-	}
-	message := h.attentionMessageLocked()
-	for _, c := range connections {
-		c.send(message)
-	}
+	h.broadcastVisible(h.attentionMessageLocked)
 }
 
 func canRelayAttention(host federation.Host) bool {

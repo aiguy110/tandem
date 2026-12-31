@@ -32,6 +32,15 @@ describe('projectFleet', () => {
     expect(topology.nodes.find((node) => node.host.id === 'worker')?.depth).toBe(2);
   });
 
+  it('does not make a paired host a child of the local one', () => {
+    const topology = projectFleet([
+      { id: LOCAL_HOST_ID, name: 'Control', local: true },
+      { id: 'desk', name: 'Desk', link: 'iroh', path: 'direct' },
+    ]);
+
+    expect(topology.edges).toEqual([{ childId: 'desk', parentId: LOCAL_HOST_ID, paired: true }]);
+  });
+
   it('keeps every node fully inside the graph bounds', () => {
     const topology = projectFleet([
       { id: LOCAL_HOST_ID, name: 'Control', local: true },

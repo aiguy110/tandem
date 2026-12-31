@@ -24,8 +24,11 @@ import (
 // caller's endpoint ID, so a request about a link must come from the endpoint
 // that link is bound to. Times travel as durations: the hosts' clocks differ.
 
-// ALPN names the invite protocol. It gives access to nothing else.
-const ALPN = "tandem/invite/1"
+// Each protocol has its own name and gives access to nothing of the other.
+const (
+	ALPN     = "tandem/invite/1"
+	HostALPN = "tandem/host/1"
+)
 
 const (
 	// addressHeader carries the sender's current Iroh address, both ways.
@@ -81,6 +84,7 @@ const (
 	codeEnded   = "ended"
 	codeRefused = "refused"
 	codeFailed  = "failed"
+	codeDenied  = "denied" // the link gives the caller no access
 )
 
 type wireError struct {
@@ -124,29 +128,41 @@ func (o *offer) address() messaging.Address {
 
 // Client side.
 
+// dialKey holds the target of a request in its context.
 type dialKey struct{}
+
+type dialTarget struct {
+	addr iroh.Address
+	alpn string
+}
 
 func (s *Service) newClient() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			DisableKeepAlives: true, // the helper reuses the QUIC connection
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return s.tr.Dial(ctx, ctx.Value(dialKey{}).(iroh.Address), ALPN)
+				to := ctx.Value(dialKey{}).(dialTarget)
+				return s.tr.Dial(ctx, to.addr, to.alpn)
 			},
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
-// call sends one request to a peer. A *wireError is the peer's answer; any
-// other error means there was none.
+// call sends one request of the invite protocol to a peer. A *wireError is the
+// peer's answer; any other error means there was none.
 func (s *Service) call(ctx context.Context, addr iroh.Address, path string, body, out any) error {
+	return s.request(ctx, dialTarget{addr, ALPN}, path, body, out)
+}
+
+func (s *Service) request(ctx context.Context, to dialTarget, path string, body, out any) error {
+	addr := to.addr
 	s.touch()
 	b, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.WithValue(ctx, dialKey{}, addr), callTimeout)
+	ctx, cancel := context.WithTimeout(context.WithValue(ctx, dialKey{}, to), callTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr.ID+path, bytes.NewReader(b))
 	if err != nil {
@@ -157,13 +173,7 @@ func (s *Service) call(ctx context.Context, addr iroh.Address, path string, body
 	res, err := s.client.Do(req)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
-			s.mu.Lock()
-			_, wasDown := s.coolDown[addr.ID]
-			s.coolDown[addr.ID] = s.now().Add(unreachableFor)
-			s.mu.Unlock()
-			if !wasDown {
-				s.changed()
-			}
+			s.noAnswer(addr.ID)
 		}
 		return fmt.Errorf("the other host does not answer: %w", err)
 	}
@@ -174,12 +184,7 @@ func (s *Service) call(ctx context.Context, addr iroh.Address, path string, body
 		return fmt.Errorf("the other host's answer was cut off: %w", err)
 	}
 	if res.StatusCode != http.StatusOK {
-		e := &wireError{}
-		if json.Unmarshal(data, e) != nil || e.Code == "" {
-			return fmt.Errorf("the other host answered with status %d", res.StatusCode)
-		}
-		e.Message = cleanName(e.Message)
-		return e
+		return refusal(res.StatusCode, data)
 	}
 	if out == nil {
 		return nil
@@ -188,6 +193,27 @@ func (s *Service) call(ctx context.Context, addr iroh.Address, path string, body
 		return fmt.Errorf("the other host sent an unreadable answer: %w", err)
 	}
 	return nil
+}
+
+// refusal is the error in a peer's answer.
+func refusal(status int, body []byte) error {
+	e := &wireError{}
+	if json.Unmarshal(body, e) != nil || e.Code == "" {
+		return fmt.Errorf("the other host answered with status %d", status)
+	}
+	e.Message = cleanName(e.Message)
+	return e
+}
+
+// noAnswer notes that a peer cannot be reached.
+func (s *Service) noAnswer(endpointID string) {
+	s.mu.Lock()
+	_, wasDown := s.coolDown[endpointID]
+	s.coolDown[endpointID] = s.now().Add(unreachableFor)
+	s.mu.Unlock()
+	if !wasDown {
+		s.changed()
+	}
 }
 
 // SendPeer implements messaging.PeerTransport.
@@ -258,7 +284,8 @@ func (s *Service) heardFrom(endpointID, address string) {
 	s.mu.Unlock()
 	if wasDown {
 		slog.Info("peer answers again", "peer_endpoint", endpointID)
-		s.linksChanged() // messages may be waiting for it
+		s.linksChanged()     // messages may be waiting for it
+		s.fed.PeersChanged() // and so may the tunnel
 		s.Wake()
 	}
 	var a iroh.Address
@@ -275,15 +302,19 @@ func (s *Service) heardFrom(endpointID, address string) {
 
 type peerKey struct{}
 
-func (s *Service) newServer() *http.Server {
+func (s *Service) inviteRoutes() http.Handler {
 	mux := http.NewServeMux()
 	handle(s, mux, "/v1/check", s.serveCheck)
 	handle(s, mux, "/v1/redeem", s.serveRedeem)
 	handle(s, mux, "/v1/messages", s.serveMessage)
 	handle(s, mux, "/v1/revoke", s.serveRevoke)
 	handle(s, mux, "/v1/hello", func(context.Context, string, struct{}) (any, error) { return struct{}{}, nil })
+	return mux
+}
+
+func newServer(routes http.Handler) *http.Server {
 	return &http.Server{
-		Handler: mux, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
+		Handler: routes, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, peerKey{}, c.(iroh.Stream).Peer)
 		},
@@ -310,12 +341,16 @@ func handle[T any](s *Service, mux *http.ServeMux, path string, fn func(ctx cont
 		if err != nil {
 			we := toWire(err)
 			slog.Warn("peer request refused", "path", path, "peer_endpoint", peer, "code", we.Code, "error", err)
-			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(we)
+			writeRefusal(w, we)
 			return
 		}
 		json.NewEncoder(w).Encode(out)
 	})
+}
+
+func writeRefusal(w http.ResponseWriter, we *wireError) {
+	w.WriteHeader(http.StatusConflict)
+	json.NewEncoder(w).Encode(we)
 }
 
 func toWire(err error) *wireError {

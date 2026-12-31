@@ -125,6 +125,9 @@ func (s *Service) admitParent(r *http.Request, credential string) (hostID string
 	if !ValidHostID(parentID) {
 		parentID = ""
 	}
+	if err := s.refusePaired(parentID); err != nil {
+		return "", http.StatusConflict, err.Error()
+	}
 	name := strings.TrimSpace(r.Header.Get(parentNameHeader))
 	if len(name) > 80 {
 		name = name[:80]
@@ -394,6 +397,9 @@ func (s *Service) adoptOnce(ctx context.Context, child ChildLink) (connected boo
 func (s *Service) claimAdoptedChild(adoption *store.FederationAdoption, hello tunnelMessage, child ChildLink) (*store.FederationChild, error) {
 	if !ValidHostID(hello.HostID) {
 		return nil, fmt.Errorf("the child reported an invalid host ID %q", hello.HostID)
+	}
+	if err := s.refusePaired(hello.HostID); err != nil {
+		return nil, err
 	}
 	existing, err := s.store.FederationChild(hello.HostID)
 	if err != nil {

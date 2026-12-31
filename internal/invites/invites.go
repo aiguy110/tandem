@@ -1,9 +1,11 @@
-// Package invites links one local agent to one agent on a host outside the
-// fleet (docs/federation.md, "Agent invites"). A person on one host creates a
-// ticket, a person on the other redeems it, and messages then travel between
-// the two agents over Iroh until the deadline or a revocation. The store keeps
-// the links, internal/messaging enforces them, and this package runs the
-// protocol between the two hosts.
+// Package invites makes and keeps the links this host has over Iroh
+// (docs/federation.md). A person on one host creates a ticket, and a person on
+// the other redeems it. There are two kinds. An agent invite links one agent
+// here to one on the other host; messages travel between them until a deadline
+// or a revocation, and internal/messaging enforces that. A host link pairs the
+// hosts themselves, with an access level per direction that
+// internal/federation enforces. The store keeps the links, and this package
+// runs the protocols between the two hosts.
 package invites
 
 import (
@@ -24,6 +26,7 @@ import (
 	"github.com/aiguy110/tandem/internal/iroh"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/gorilla/websocket"
 )
 
 const (
@@ -73,15 +76,26 @@ type Messaging interface {
 	PeerLinksChanged()
 }
 
+// Federation is the part of internal/federation that host links attach to.
+type Federation interface {
+	// PeersChanged is called after every change to the host links. When it
+	// returns, no host has more access than the links now give it.
+	PeersChanged()
+	// ServePeer runs this host's end of a tunnel that the peer of an active
+	// link opened, until it ends.
+	ServePeer(conn *websocket.Conn, grantID string)
+}
+
 type Options struct {
-	Store     *store.Store
-	Messaging Messaging
-	Transport Transport
-	HostName  string // what peers are told this host is called
+	Store      *store.Store
+	Messaging  Messaging
+	Federation Federation
+	Transport  Transport
+	HostName   string // what peers are told this host is called
 	// SaveRelays checks and keeps the relay settings, and returns them cleaned.
 	SaveRelays func(config.RelayConfig) (config.RelayConfig, error)
-	// OnChange is called when what List or Relays returns may have changed. It
-	// must not block.
+	// OnChange is called when what List, HostLinks or Relays returns may have
+	// changed. It must not block.
 	OnChange func()
 	Now      func() time.Time
 }
@@ -89,12 +103,14 @@ type Options struct {
 type Service struct {
 	st     *store.Store
 	msg    Messaging
+	fed    Federation
 	tr     Transport
 	name   string
 	now    func() time.Time
 	client *http.Client
-	server *http.Server
-	wake   chan struct{}
+	// servers has one server for each protocol, by ALPN.
+	servers map[string]*http.Server
+	wake    chan struct{}
 
 	saveRelays func(config.RelayConfig) (config.RelayConfig, error)
 	onChange   func()
@@ -109,14 +125,14 @@ type Service struct {
 }
 
 func New(o Options) *Service {
-	s := &Service{st: o.Store, msg: o.Messaging, tr: o.Transport, name: cleanName(o.HostName), now: o.Now,
+	s := &Service{st: o.Store, msg: o.Messaging, fed: o.Federation, tr: o.Transport, name: cleanName(o.HostName), now: o.Now,
 		saveRelays: o.SaveRelays, onChange: o.OnChange,
 		wake: make(chan struct{}, 1), coolDown: map[string]time.Time{}, probed: map[string]time.Time{}}
 	if s.now == nil {
 		s.now = time.Now
 	}
 	s.client = s.newClient()
-	s.server = s.newServer()
+	s.servers = map[string]*http.Server{ALPN: newServer(s.inviteRoutes()), HostALPN: newServer(s.hostRoutes())}
 	return s
 }
 
@@ -221,16 +237,7 @@ func (s *Service) Create(ctx context.Context, agent string, sc Scope) (string, I
 	if err != nil {
 		return "", Info{}, err
 	}
-	addr, err := s.online(ctx)
-	if err != nil {
-		return "", Info{}, err
-	}
-	if len(addr.Relays) == 0 && len(addr.Direct) == 0 {
-		return "", Info{}, errors.New("no Iroh relay answers and this host has no public address, so a peer could not reach it")
-	}
-	t := ticket{ID: randomID(), Secret: make([]byte, secretSize), Addr: addr}
-	rand.Read(t.Secret)
-	text, err := t.encode()
+	t, text, err := s.newTicket(ctx, ticketPrefix)
 	if err != nil {
 		return "", Info{}, err
 	}
@@ -240,15 +247,30 @@ func (s *Service) Create(ctx context.Context, agent string, sc Scope) (string, I
 	if err := s.st.AddPeerInvite(l); err != nil {
 		return "", Info{}, err
 	}
-	slog.Info("invite created", "grant", l.ID, "endpoint", l.LocalAgent, "budget_in", in, "budget_out", out, "lifetime", sc.Lifetime, "relayed", len(addr.Relays) > 0)
+	slog.Info("invite created", "grant", l.ID, "endpoint", l.LocalAgent, "budget_in", in, "budget_out", out, "lifetime", sc.Lifetime, "relayed", len(t.Addr.Relays) > 0)
 	s.changed()
 	s.Wake()
 	return text, s.info(l, nil), nil
 }
 
+// newTicket makes a ticket for this host, and its text.
+func (s *Service) newTicket(ctx context.Context, prefix string) (ticket, string, error) {
+	addr, err := s.online(ctx)
+	if err != nil {
+		return ticket{}, "", err
+	}
+	if len(addr.Relays) == 0 && len(addr.Direct) == 0 {
+		return ticket{}, "", errors.New("no Iroh relay answers and this host has no public address, so a peer could not reach it")
+	}
+	t := ticket{ID: randomID(), Secret: make([]byte, secretSize), Addr: addr}
+	rand.Read(t.Secret)
+	text, err := t.encode(prefix)
+	return t, text, err
+}
+
 // Check asks the issuer what a ticket offers, without using it up.
 func (s *Service) Check(ctx context.Context, text string) (Preview, error) {
-	t, err := s.parse(text)
+	t, err := s.parse(text, ticketPrefix)
 	if err != nil {
 		return Preview{}, err
 	}
@@ -256,10 +278,10 @@ func (s *Service) Check(ctx context.Context, text string) (Preview, error) {
 	return p, err
 }
 
-func (s *Service) parse(text string) (ticket, error) {
-	t, err := parseTicket(text)
+func (s *Service) parse(text, prefix string) (ticket, error) {
+	t, err := parseTicket(text, prefix)
 	if err == nil && t.Addr.ID == s.tr.ID() {
-		err = errors.New("this invite was created on this host; redeem it on the other one")
+		err = errors.New("this ticket was created on this host; enter it on the other one")
 	}
 	return t, err
 }
@@ -291,7 +313,7 @@ func (s *Service) Redeem(ctx context.Context, text, agent, alias string, sc Scop
 	if err := sc.check(); err != nil {
 		return Info{}, err
 	}
-	t, err := s.parse(text)
+	t, err := s.parse(text, ticketPrefix)
 	if err != nil {
 		return Info{}, err
 	}

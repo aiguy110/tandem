@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
 import { addressLabel, adminHosts, hostRefLabel } from '../messaging';
-import type { InviteAgent, InviteInfo, InvitePreview, InviteTerms, RelaySettings, RelayStatus } from '../wire';
+import type { InviteAgent, InviteInfo, InvitePreview, InviteTerms, LinkPath, RelaySettings, RelayStatus } from '../wire';
 
 // The agent an invite dialog links, and the host it is on (absent = this one).
 export interface InviteTarget {
@@ -24,11 +24,11 @@ const LIFETIMES = [
   { sec: 7 * DAY, label: '7 days' },
 ];
 // Expiry is not broadcast, so open lists look again this often.
-const REFRESH_MS = 60_000;
+export const REFRESH_MS = 60_000;
 
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+export const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-const PATH_LABELS: Record<NonNullable<InviteInfo['path']>, { label: string; title: string }> = {
+const PATH_LABELS: Record<LinkPath, { label: string; title: string }> = {
   direct: { label: 'direct', title: 'The hosts are connected directly' },
   relayed: { label: 'relayed', title: 'The hosts are connected through an Iroh relay, which cannot read the messages' },
   unreachable: { label: 'unreachable', title: 'The other host did not answer; queued messages are retried until the link ends' },
@@ -41,7 +41,7 @@ const END_REASONS: Record<string, string> = {
   agent_gone: 'its agent is gone',
 };
 
-function remaining(ms: number): string {
+export function remaining(ms: number): string {
   // Rounded, so a link made for a day does not at once end in 23 h.
   const minutes = Math.round(ms / 60_000);
   if (minutes < 1) return 'in under a minute';
@@ -60,7 +60,7 @@ function scopeText({ budgetIn, budgetOut }: { budgetIn: number; budgetOut: numbe
 // A dialog that may open over another modal or the composer. It renders at the
 // end of the body, and keeps its events from the React ancestors below it: an
 // Escape here must not close them too, nor a hotkey reach the app.
-function Dialog({ title, sub, dismissible = true, onClose, children }: {
+export function Dialog({ title, sub, dismissible = true, onClose, children }: {
   title: string;
   sub: string;
   // Whether clicking outside closes it.
@@ -101,6 +101,88 @@ function Dialog({ title, sub, dismissible = true, onClose, children }: {
     </div>,
     document.body,
   );
+}
+
+// Shows a new ticket, which is never shown again. `holder` says what anyone
+// who has it can do.
+export function TicketDialog({ title, sub, ticket, holder, onClose, children }: {
+  title: string;
+  sub: string;
+  ticket: string;
+  holder: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState('');
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(ticket);
+      setCopied(true);
+      setError('');
+    } catch {
+      setError('Could not copy the ticket. Select it and copy it manually.');
+    }
+  };
+  return <Dialog title={title} sub={sub} dismissible={false} onClose={onClose}>
+    <div className="paddler-form">
+      <label>Ticket
+        <textarea className="invite-ticket" readOnly rows={4} value={ticket} autoFocus onFocus={(e) => e.currentTarget.select()} />
+      </label>
+      <p className="invite-warning">Copy it now: it is not shown again. Anyone who has it can {holder}, so send it privately. It works once.</p>
+      <p className="paddler-details-card">{children}</p>
+    </div>
+    {error && <div className="modal-err" role="alert">{error}</div>}
+    <div className="foot">
+      <button type="button" className="btn" onClick={onClose}>Done</button>
+      <button type="button" className="btn primary" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy ticket'}</button>
+    </div>
+  </Dialog>;
+}
+
+// Takes a pasted ticket and asks its issuer what it offers.
+export function CheckTicketForm<T>({ ticket, onTicket, check, onChecked, onCancel }: {
+  ticket: string;
+  onTicket: (ticket: string) => void;
+  check: (ticket: string, signal: AbortSignal) => Promise<T>;
+  onChecked: (preview: T) => void;
+  onCancel: () => void;
+}) {
+  const [checking, setChecking] = useState<AbortController>();
+  const [error, setError] = useState('');
+  useEffect(() => () => checking?.abort(), [checking]);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ticket || checking) return;
+    const controller = new AbortController();
+    setChecking(controller);
+    setError('');
+    try {
+      const preview = await check(ticket, controller.signal);
+      if (!controller.signal.aborted) onChecked(preview);
+    } catch (err) {
+      if (!controller.signal.aborted) setError(errorText(err));
+    } finally {
+      if (!controller.signal.aborted) setChecking(undefined);
+    }
+  };
+  return <form className="invite-form" onSubmit={(e) => void submit(e)}>
+    <div className="paddler-form">
+      <label>Ticket
+        <input autoFocus required autoComplete="off" autoCapitalize="none" spellCheck={false} value={ticket} disabled={!!checking}
+          onChange={(e) => onTicket(e.target.value.replace(/\s+/g, ''))} />
+      </label>
+      <p className="paddler-details-card">
+        Checking the ticket does not use it up. It contacts the host that issued it over Iroh, directly or through a relay that cannot read the traffic.
+      </p>
+    </div>
+    {error && <div className="modal-err" role="alert">{error}</div>}
+    <div className="foot">
+      {checking && <span role="status">Contacting the other host…</span>}
+      <button type="button" className="btn" onClick={onCancel}>Cancel</button>
+      <button type="submit" className="btn primary" disabled={!ticket || !!checking}>Check ticket</button>
+    </div>
+  </form>;
 }
 
 // How long the link lasts. `limit` caps it (an importer cannot outlast the
@@ -162,7 +244,6 @@ export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [created, setCreated] = useState<{ ticket: string; invite: InviteInfo }>();
-  const [copied, setCopied] = useState(false);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -185,36 +266,12 @@ export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; 
       setBusy(false);
     }
   };
-  const copy = async () => {
-    if (!created) return;
-    try {
-      await navigator.clipboard.writeText(created.ticket);
-      setCopied(true);
-      setError('');
-    } catch {
-      setError('Could not copy the ticket. Select it and copy it manually.');
-    }
-  };
-
   const name = `@${target.name}`;
   if (created) {
-    return <Dialog title="Invite ticket" sub={`Links one agent on another host with ${name}`} dismissible={false} onClose={onClose}>
-      <div className="paddler-form">
-        <label>Ticket
-          <textarea className="invite-ticket" readOnly rows={4} value={created.ticket} autoFocus onFocus={(e) => e.currentTarget.select()} />
-        </label>
-        <p className="invite-warning">Copy it now: it is not shown again. Anyone who has it can link their agent, so send it privately. It works once.</p>
-        <p className="paddler-details-card">
-          On the other host, type <code>@ad-hoc-peer</code> in a prompt, or choose Redeem invite, and paste it.
-          The ticket and the link both end {new Date(created.invite.expiresAt).toLocaleString()}.
-        </p>
-      </div>
-      {error && <div className="modal-err" role="alert">{error}</div>}
-      <div className="foot">
-        <button type="button" className="btn" onClick={onClose}>Done</button>
-        <button type="button" className="btn primary" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy ticket'}</button>
-      </div>
-    </Dialog>;
+    return <TicketDialog title="Invite ticket" sub={`Links one agent on another host with ${name}`} ticket={created.ticket} holder="link their agent" onClose={onClose}>
+      On the other host, type <code>@ad-hoc-peer</code> in a prompt, or choose Redeem invite, and paste it.
+      The ticket and the link both end {new Date(created.invite.expiresAt).toLocaleString()}.
+    </TicketDialog>;
   }
   return <Dialog title="Create invite" sub={`Lets one agent on a host outside your fleet exchange messages with ${name}`} dismissible={!busy} onClose={onClose}>
     <form className="invite-form" onSubmit={(e) => void submit(e)}>
@@ -256,27 +313,10 @@ export function RedeemInviteDialog({ target, onRedeemed, onClose }: {
   const checkInvite = useStore((s) => s.checkInvite);
   const redeemInvite = useStore((s) => s.redeemInvite);
   const [ticket, setTicket] = useState('');
-  const [checking, setChecking] = useState<AbortController>();
   const [preview, setPreview] = useState<InvitePreview>();
   const [redeeming, setRedeeming] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => () => checking?.abort(), [checking]);
 
-  const check = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!ticket || checking) return;
-    const controller = new AbortController();
-    setChecking(controller);
-    setError('');
-    try {
-      const next = await checkInvite(ticket, target.hostId, controller.signal);
-      if (!controller.signal.aborted) setPreview(next);
-    } catch (err) {
-      if (!controller.signal.aborted) setError(errorText(err));
-    } finally {
-      if (!controller.signal.aborted) setChecking(undefined);
-    }
-  };
   const redeem = async (terms: InviteTerms & { alias?: string }) => {
     setRedeeming(true);
     setError('');
@@ -296,23 +336,8 @@ export function RedeemInviteDialog({ target, onRedeemed, onClose }: {
     {preview
       ? <RedeemForm preview={preview} name={name} busy={redeeming} error={error} onError={setError}
         onBack={() => { setPreview(undefined); setError(''); }} onSubmit={(terms) => void redeem(terms)} />
-      : <form className="invite-form" onSubmit={(e) => void check(e)}>
-        <div className="paddler-form">
-          <label>Ticket
-            <input autoFocus required autoComplete="off" autoCapitalize="none" spellCheck={false} value={ticket} disabled={!!checking}
-              onChange={(e) => setTicket(e.target.value.replace(/\s+/g, ''))} />
-          </label>
-          <p className="paddler-details-card">
-            Checking the ticket does not use it up. It contacts the host that issued it over Iroh, directly or through a relay that cannot read the messages.
-          </p>
-        </div>
-        {error && <div className="modal-err" role="alert">{error}</div>}
-        <div className="foot">
-          {checking && <span role="status">Contacting the other host…</span>}
-          <button type="button" className="btn" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn primary" disabled={!ticket || !!checking}>Check ticket</button>
-        </div>
-      </form>}
+      : <CheckTicketForm ticket={ticket} onTicket={setTicket} check={(text, signal) => checkInvite(text, target.hostId, signal)}
+        onChecked={setPreview} onCancel={onClose} />}
   </Dialog>;
 }
 

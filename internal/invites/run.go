@@ -12,17 +12,24 @@ import (
 	"github.com/aiguy110/tandem/internal/store"
 )
 
-// Run serves peers and keeps the endpoint up while there is a link or invite.
+// Run serves peers and keeps the endpoint up while there is a link or ticket.
 // A host that never used one starts nothing and contacts no relay.
 func (s *Service) Run(ctx context.Context) {
-	l := &listener{ctx: ctx, tr: s.tr}
-	go func() {
-		if err := s.server.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
-			slog.Error("invite server stopped", "error", err)
-		}
-	}()
+	listeners := map[string]*listener{}
+	for alpn, server := range s.servers {
+		l := &listener{ctx: ctx, streams: make(chan iroh.Stream)}
+		listeners[alpn] = l
+		go func() {
+			if err := server.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
+				slog.Error("Iroh peer server stopped", "protocol", alpn, "error", err)
+			}
+		}()
+	}
+	go s.accept(ctx, listeners)
 	defer func() {
-		s.server.Close()
+		for _, server := range s.servers {
+			server.Close()
+		}
 		s.tr.Stop()
 	}()
 	t := time.NewTicker(loopEvery)
@@ -106,6 +113,12 @@ func (s *Service) tend(ctx context.Context) {
 			untold = append(untold, l)
 		}
 	}
+	hostsNeeded, untoldHosts, err := s.tendHosts(now, peers)
+	if err != nil {
+		slog.Error("host links lookup failed", "error", err)
+		return
+	}
+	needed = needed || hostsNeeded
 	s.mu.Lock()
 	up, idle := s.up, now.Sub(s.lastUse) > idleStop
 	s.up = needed || up && !idle
@@ -118,11 +131,14 @@ func (s *Service) tend(ctx context.Context) {
 		return
 	}
 	if err := s.tr.Start(ctx); err != nil {
-		slog.Error("invite links are out of reach", "error", err)
+		slog.Error("Iroh peers are out of reach", "error", err)
 		return
 	}
 	for _, l := range untold {
 		go s.tellRevoked(ctx, l)
+	}
+	for _, l := range untoldHosts {
+		go s.tellGrant(ctx, l)
 	}
 	if greet && ctx.Err() == nil {
 		s.mu.Lock()
@@ -167,23 +183,43 @@ func (s *Service) hello(ctx context.Context, endpointID string) {
 	}
 }
 
-// listener feeds the invite protocol's streams to an http.Server.
+// accept hands each incoming stream to the server of its protocol.
+func (s *Service) accept(ctx context.Context, to map[string]*listener) {
+	for {
+		st, err := s.tr.Accept(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("Iroh streams are no longer accepted", "error", err)
+			}
+			return
+		}
+		l := to[st.ALPN]
+		if l == nil {
+			slog.Warn("Iroh stream for an unknown protocol dropped", "peer_endpoint", st.Peer)
+			st.Close()
+			continue
+		}
+		select {
+		case l.streams <- st:
+		case <-ctx.Done():
+			st.Close()
+			return
+		}
+	}
+}
+
+// listener feeds one protocol's streams to its http.Server.
 type listener struct {
-	ctx context.Context
-	tr  Transport
+	ctx     context.Context
+	streams chan iroh.Stream
 }
 
 func (l *listener) Accept() (net.Conn, error) {
-	for {
-		st, err := l.tr.Accept(l.ctx)
-		if err != nil {
-			return nil, err
-		}
-		if st.ALPN == ALPN {
-			return st, nil
-		}
-		slog.Warn("Iroh stream for an unknown protocol dropped", "peer_endpoint", st.Peer)
-		st.Close()
+	select {
+	case st := <-l.streams:
+		return st, nil
+	case <-l.ctx.Done():
+		return nil, l.ctx.Err()
 	}
 }
 

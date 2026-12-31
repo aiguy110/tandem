@@ -2262,7 +2262,7 @@ func TestDescendantNotificationsRefreshWhenIntermediatePushes(t *testing.T) {
 	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Notifications: notifications.New(), Federation: fed})
 	t.Cleanup(handler.Close)
 	handler.fetchHostNotifications(leaf)
-	if items := handler.systemNotifications(); len(items) != 1 || items[0].HostID != leaf {
+	if items := handler.systemNotifications(seeAll); len(items) != 1 || items[0].HostID != leaf {
 		t.Fatalf("initial notifications = %#v", items)
 	}
 
@@ -2272,9 +2272,9 @@ func TestDescendantNotificationsRefreshWhenIntermediatePushes(t *testing.T) {
 	fed.mu.Unlock()
 	subscriber("middle", json.RawMessage(`{"t":"system_notifications","notifications":[{"id":"fed~leaf~agent-update:claude","title":"claude ACP update available"}]}`))
 	deadline := time.Now().Add(2 * time.Second)
-	for len(handler.systemNotifications()) != 0 {
+	for len(handler.systemNotifications(seeAll)) != 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("stale descendant notification remained: %#v", handler.systemNotifications())
+			t.Fatalf("stale descendant notification remained: %#v", handler.systemNotifications(seeAll))
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

@@ -34,7 +34,14 @@ type loopbackWaiter struct {
 	reply chan json.RawMessage
 }
 
-func NewLoopbackLocal(httpBaseURL, token string) (*LoopbackLocal, error) {
+// Scopes of a loopback connection: which hosts besides this one it hears of
+// and may address. A browser has no scope.
+const (
+	ScopeTree  = "tree"  // the hosts of the federation tree, not the paired ones
+	ScopeLocal = "local" // none
+)
+
+func NewLoopbackLocal(httpBaseURL, token, scope string) (*LoopbackLocal, error) {
 	u, err := url.Parse(httpBaseURL)
 	if err != nil {
 		return nil, err
@@ -50,6 +57,7 @@ func NewLoopbackLocal(httpBaseURL, token string) (*LoopbackLocal, error) {
 	u.Path = "/"
 	q := u.Query()
 	q.Set("token", token)
+	q.Set("scope", scope)
 	u.RawQuery = q.Encode()
 	return &LoopbackLocal{url: u.String(), dial: websocket.DefaultDialer, waiters: map[string]loopbackWaiter{}, events: make(chan json.RawMessage, 1024)}, nil
 }
