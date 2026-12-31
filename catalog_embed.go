@@ -1,12 +1,18 @@
 // Package tandem exposes build-time assets shared by the native daemon.
 package tandem
 
-import _ "embed"
+import "embed"
 
 // DefaultCatalog is the checked-in agent catalog embedded verbatim.
 //
 //go:embed config.yml.example
 var DefaultCatalog []byte
+
+// ReleaseNotes holds the written notes of each release, which updater.LoadNotes
+// parses.
+//
+//go:embed docs/releases/v*.md
+var ReleaseNotes embed.FS
 
 // RuntimePackageJSON and RuntimePackageLock describe the locked Node runtime
 // provisioned by standalone binaries under TANDEM_HOME.

@@ -14,6 +14,12 @@ if [[ ! "$version" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
   echo "VERSION contains unsupported characters: $version" >&2
   exit 2
 fi
+# A tagged release is published with its written notes, so stop before building
+# one that has none. CI's 0.0.0-<run> builds are not published.
+if [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && ! -f "docs/releases/$version.md" ]]; then
+  echo "docs/releases/$version.md is missing: write the release notes before tagging" >&2
+  exit 2
+fi
 
 commit="${COMMIT:-$(git rev-parse HEAD)}"
 if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then

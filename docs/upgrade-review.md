@@ -1,17 +1,17 @@
 # Release notes and upgrade review
 
-**Status: agreed 2026-12-31, not started.** Order and progress:
+**Status: agreed 2026-12-31. Release notes are built; the upgrade review is not.** Order and progress:
 [`roadmap.md` § 9](roadmap.md#9-release-notes-and-upgrade-review).
 
 After an upgrade, something of the user's may need a look: their configuration, a shipped
 script they customized, or a feature that now works differently. Today only a configuration
-change offers an agent ([`setup-agent.md`](setup-agent.md)), and release notes are just a
-changelog link.
+change offers an agent ([`setup-agent.md`](setup-agent.md)).
 
 ## Release notes
 
-Each release has written notes, kept in the repository and shipped in the binary, so a host can
-read them offline. The GitHub release shows the same text. Beside the text, the notes carry:
+Each release has written notes, kept in [`releases/`](releases) and shipped in the binary, so a
+host can read them offline with `tandem release-notes`. The GitHub release shows the same text.
+They start with v0.127.0, and `AGENTS.md` says how to write them. Beside the text, the notes carry:
 
 - **Review:** `none` (the default) or `suggested`, when an agent should check whether the
   user's setup ought to change.

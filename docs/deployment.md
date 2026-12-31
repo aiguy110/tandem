@@ -53,7 +53,9 @@ Check startup or a deferred restart with `journalctl --user -u tandem -f`. The d
 
 Release builds check GitHub for a newer release when the daemon starts and every five
 minutes thereafter. An available release appears as a daemon-owned notification in every
-connected UI. Installing uses the same verified, atomic replacement path as `tandem update`.
+connected UI. `tandem release-notes` prints the notes of the newest release in the installed
+binary, and `tandem release-notes --since VERSION` those of every release after one; notes
+start with v0.127.0. Installing uses the same verified, atomic replacement path as `tandem update`.
 After replacement, the running daemon asks the new binary whether `settings.configVersion`
 needs review. Compatible updates offer a deferred restart; configuration changes instead
 offer to start the configured default ACP agent in `$TANDEM_HOME`. Unversioned development

@@ -80,4 +80,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --generate-notes release-assets/*
+        run: |
+          # The notes come from the binary, so a host reads the same text offline.
+          # --generate-notes appends the link to the full changelog.
+          chmod +x release-assets/tandem_linux_amd64
+          release-assets/tandem_linux_amd64 release-notes "$TAG" > release-notes.md
+          gh release create "$TAG" --verify-tag --notes-file release-notes.md --generate-notes release-assets/*
