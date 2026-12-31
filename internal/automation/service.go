@@ -62,7 +62,7 @@ type Service struct {
 	// Notify hands a session the outcome of a preapproval no call waits for.
 	Notify func(sessionID, text string) error
 	// AnswerWait is how long Preapprove waits for the user before it returns
-	// "pending"; nil means defaultAnswerWait.
+	// "pending"; nil means DefaultAnswerWait.
 	AnswerWait func(sessionID string) time.Duration
 
 	preapprovals preapprovals

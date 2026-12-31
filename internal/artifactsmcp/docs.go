@@ -172,19 +172,15 @@ as the anchor href for modified clicks, Telegram and older app versions.
 Do not open a session automatically just because a parameter names it.
 
 To show what waits on the user, use asks. It returns {asks}: the open
-request_attention cards and tool permissions of all sessions on the
-dashboard's host, each {id, kind: "attention" or "permission", version,
-sessionId, sessionName, title, message, raisedAt, questions}. questions, if
-any, are [{id, type: "choice" or "text", prompt, options, multiple}]. After
-the first asks, the watch port also receives {type: "asks"} when the list
-changes; keep half-filled forms whose id and version are unchanged.
+request_attention cards, tool permissions, and forms from agents and MCP
+servers, of all sessions on the dashboard's host. Each is {id, kind:
+"attention", "permission" or "form", version, sessionId, sessionName, title,
+message, raisedAt}; version changes with the content. After the first asks,
+the watch port also receives {type: "asks"} when the list changes.
 
-- answer_attention {id, version, answers: [{id, choices} or {id, text}]} sends
-  the user's answers to the session. It is refused if the form changed since
-  that version. Send only what the user entered, when they press a button.
-  A card without questions can't be answered here: link to its session.
-- respond_permission {id} opens Tandem's own dialog, where the user reads the
-  request and decides. The page can't choose the answer.
+- respond_permission {id} and respond_form {id} open Tandem's own dialog, where
+  the user reads the request and answers. The page can't choose the answer.
+- An "attention" card can't be answered here: link to its session.
 
 Both return {} once the session has the answer, or an error ("cancelled" if
 the user closed the dialog). Don't time them out or resend them. Only one

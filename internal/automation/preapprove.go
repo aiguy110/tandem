@@ -17,7 +17,7 @@ import (
 // stored until the user decides, raised again after a restart, and its outcome
 // goes to the session as a prompt when no call is waiting for it any more.
 
-const defaultAnswerWait = 5 * time.Minute
+const DefaultAnswerWait = 5 * time.Minute
 
 var (
 	errGrantDenied = errors.New("the user denied the script's tools or event subscription")
@@ -96,7 +96,7 @@ func (s *Service) Preapprove(ctx context.Context, req PreapproveRequest) (Invoca
 	if err != nil {
 		return InvocationResult{}, err
 	}
-	wait := defaultAnswerWait
+	wait := DefaultAnswerWait
 	if s.AnswerWait != nil {
 		wait = s.AnswerWait(req.SessionID)
 	}

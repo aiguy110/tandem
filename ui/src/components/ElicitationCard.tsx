@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { relativeTime } from '../paddlers';
-import { useStore } from '../store';
+import { useStore, type AckResult } from '../store';
 import type { Elicitation, ElicitationAction, ElicitationContent, ElicitationField, ElicitationResolution } from '../wire';
 
 // A form an MCP server or the agent put to the user (docs/ws-protocol.md,
@@ -127,14 +127,15 @@ function Field({ field, value, onChange }: { field: ElicitationField; value: unk
 }
 
 // The open form. `who` heads it; clicks inside never reach a surrounding card.
-export function ElicitationCard({ sessionId, reqId, request, who }: { sessionId: string; reqId: string; request: Elicitation; who?: ReactNode }) {
+// onAnswer replaces sending the answer, for a caller that follows it.
+export function ElicitationCard({ sessionId, reqId, request, who, onAnswer }: { sessionId: string; reqId: string; request: Elicitation; who?: ReactNode; onAnswer?: (action: ElicitationAction, content?: ElicitationContent) => Promise<AckResult> }) {
   const [values, setValues] = useState(() => initialValues(request));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const answer = async (action: ElicitationAction, content?: ElicitationContent) => {
     setSending(true);
     setError('');
-    const result = await useStore.getState().respondElicitation(sessionId, reqId, action, content);
+    const result = await (onAnswer ? onAnswer(action, content) : useStore.getState().respondElicitation(sessionId, reqId, action, content));
     // On success the request resolves and this card unmounts.
     if (result.error) setError(result.error);
     setSending(false);

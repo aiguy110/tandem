@@ -147,13 +147,12 @@ the dashboard stays open with **Open session**, unless its `spawn` request sets
 `open_session` follows a session link in the same Tandem tab. For an open
 session, chat includes **Back to dashboard**. Pass the dashboard host's session
 ID. Keep a normal session URL on links for modified clicks and non-Tandem viewers.
-`asks` lists the open `request_attention` cards and permissions of the
+`asks` lists the open `request_attention` cards, permissions and forms of the
 dashboard host's sessions, leaving out those the user hid with a reminder.
-`answer_attention` submits a form directly; it names the version of the form
-the user saw, so a replaced form is refused. `respond_permission` only opens
-Tandem's own dialog with the request's text and options, and that dialog ignores
-its buttons for the first half second. A page can therefore neither approve a
-permission nor change what the user reads. Any pinned dashboard can use these.
+`respond_permission` and `respond_form` only open Tandem's own dialog with the
+request as it was asked, and that dialog ignores its buttons for the first half
+second. A page can therefore neither answer a request nor change what the user
+reads. Any pinned dashboard can use these.
 Pin trusted, preferably self-contained HTML: scripts run in
 the dashboard can read and transmit any collection data and requests made available to it.
 Artifacts, including the HTML of pinned dashboards, are readable independently

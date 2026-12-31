@@ -497,7 +497,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		RunEnv: func(runID string) []string {
 			return []string{"TANDEM_INFERENCE_URL=" + inferenceURL, "TANDEM_INFERENCE_KEY=" + inferenceKeys.RunKey(runID)}
 		},
-		AnswerWait: attentionAnswerWait(agents.Get),
+		AnswerWait: scriptApprovalWait(agents.Get),
 		Notify:     promptSession,
 	}
 	inferenceKeys.RunActive = func(runID string) bool {
@@ -2433,5 +2433,21 @@ func autoTitler(cfg config.Config, log io.Writer) *autotitle.Service {
 	default:
 		slog.Warn("auto title disabled: unknown backend", "backend", cfg.AutoTitle.Backend)
 		return nil
+	}
+}
+
+// codexApprovalWait stays under Codex's default 60s MCP tool timeout
+// (tool_timeout_sec), past which Codex abandons the call itself.
+const codexApprovalWait = 50 * time.Second
+
+// scriptApprovalWait picks how long a scripts_preapprove call blocks: below the
+// harness's own MCP tool-call timeout, so the agent reads "pending" rather
+// than a timeout error.
+func scriptApprovalWait(get func(string) *session.Session) func(string) time.Duration {
+	return func(sessionID string) time.Duration {
+		if s := get(sessionID); s != nil && strings.EqualFold(strings.TrimSpace(s.Spec.Agent), "codex") {
+			return codexApprovalWait
+		}
+		return automation.DefaultAnswerWait
 	}
 }
