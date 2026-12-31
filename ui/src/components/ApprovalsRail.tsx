@@ -448,7 +448,7 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
 }
 
 function HostName({ id }: { id: string }) {
-  return <> on {useStore((s) => addressHostLabel(s.hosts, { host: id }))}</>;
+  return <> on {useStore((s) => addressHost(s.hosts, { host: id })?.local ? 'this host' : addressHostLabel(s.hosts, { host: id }))}</>;
 }
 
 // Opens what covers a handled turn: on the host whose card this is, unless
