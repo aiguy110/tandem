@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 )
@@ -44,8 +45,29 @@ type TurnVerdict struct {
 	Model         string
 	Backend       string
 	Questions     string // version of the questions asked
+
+	// The user's latest correction, one of the two; see CorrectTurnVerdict.
+	CorrectedBin  string
+	CorrectedRank string
 }
 
+// TurnVerdict returns the verdict on the turn that ended at seq, or nil.
+func (s *Store) TurnVerdict(sessionID string, seq int64) (*TurnVerdict, error) {
+	v := TurnVerdict{SessionID: sessionID, Seq: seq}
+	var probabilities string
+	err := s.db.QueryRow(`SELECT judgedAt, bin, probabilities, needs, awaited, score, folded, model, backend, questions, correctedBin, correctedRank
+FROM turn_verdicts WHERE sessionId = ? AND seq = ?`, sessionID, seq).Scan(&v.JudgedAt, &v.Bin, &probabilities, &v.Needs, &v.Awaited,
+		&v.Score, &v.Folded, &v.Model, &v.Backend, &v.Questions, &v.CorrectedBin, &v.CorrectedRank)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &v, json.Unmarshal([]byte(probabilities), &v.Probabilities)
+}
+
+// PutTurnVerdict stores a new verdict, without any correction.
 func (s *Store) PutTurnVerdict(v TurnVerdict) error {
 	probabilities, err := json.Marshal(v.Probabilities)
 	if err != nil {

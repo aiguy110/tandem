@@ -89,7 +89,7 @@ func (h scriptNotificationHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	scope := sha256.Sum256([]byte(run.RepositoryID + "\x00" + path))
 	subject := fmt.Sprintf("script:%x", scope)
 	id := attention.ScriptNotificationKind + ":" + subject + ":" + req.Key
-	details, err := json.Marshal(attention.ScriptNotificationDetails{Script: name, Version: rand.Text(), Link: req.Link})
+	details, err := json.Marshal(attention.ScriptNotificationDetails{Script: name, Version: rand.Text(), Link: req.Link, Score: req.Score})
 	if err == nil {
 		err = h.feed.Raise(attention.Item{ID: id, Kind: attention.ScriptNotificationKind, Subject: subject, SourceRef: req.Key,
 			Title: req.Title, Message: req.Message, Severity: "success", Details: details, Chain: h.runChain(req.RunID)})

@@ -403,8 +403,13 @@ for (const { fields } of events) {
 ```
 
 - `structuredContent` is `{sessionId, sessionName, promptId, startedAt, endedAt,
-  ended, finalReply, entries}`. `finalReply` is the agent's text after its last
+  ended, finalReply, entries, triage?}`. `finalReply` is the agent's text after its last
   tool call. `ended` is false while the turn runs.
+- `triage` is Tandem's own [judgement of the turn](turn-triage.md), `{bin, score,
+  needsUser}`, with the user's correction applied (`corrected: true`). It arrives some
+  seconds after the turn ends, so a script that runs on `turn_ended` may not see it yet.
+  Subscribe to `turn_ended` with `fields: {needsUser: "true"}` or `"false"` as well to run
+  once it is in. A host that does not judge turns never has it.
 - `entries` lists the turn's steps, oldest first, each with a `type` and the
   time `at`: `prompt` (`text`, plus `from` and `threadId` for a message from
   someone else, and `request: true` if it asked this session for work rather than
@@ -436,6 +441,11 @@ Reuse the key to replace this script's card in place, including across runs and 
 restarts. Different scripts can use the same key without overwriting each other. Opening or
 dismissing the card clears it; the next post raises it again. If it was replaced after the
 user saw it, opening the old version leaves the new one in the rail.
+
+`score`, from 0 to 1, says how much the card needs the user, on the
+[scale of judged turns](turn-triage.md#sorting). The card then sorts among the turn-ends:
+with 1 it comes before all of them, right after open requests. Each post sets it anew.
+Without a score the card stays in *FYI* at the bottom.
 
 The link must name a pinned dashboard (`dashboard` with optional query-string `params`) or
 an open session (`sessionId`) on this host. External URLs aren't accepted. The key is a

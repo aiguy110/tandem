@@ -142,7 +142,11 @@ const { structuredContent: turn } = await tools["tandem-control"].turn_read({
 });
 ```
 
-`turn` is `{sessionName, startedAt, endedAt, ended, finalReply, entries}`.
+`turn` is `{sessionName, startedAt, endedAt, ended, finalReply, entries, triage?}`.
+`triage` is Tandem's own judgement, `{bin, score, needsUser}` with `bin` one of
+`blocked`, `needs_decision`, `next_steps`, `question_answered`, `task_done` or
+`waiting`. It comes some seconds after the turn ends: also subscribe to
+`turn_ended` with `fields: {needsUser: "true"}` and `"false"` to run once it is in.
 Entries are in order, with `type` `prompt` (`text`, `from`, `threadId`), `reply`
 (`text`), `tool_call` (`title`, `kind`, `status`, `input`, `output`) or `error`
 (`text`). `toolChars` limits each tool input and output (default 2000, 0 to leave
@@ -156,9 +160,13 @@ Request `tandem-control.notification_post` in `tools`:
 ```ts
 await tools["tandem-control"].notification_post({
   key: "overview", title: "Session overview", message: "6 updates, 2 need you",
-  link: { dashboard: "heimdall", params: "view=needs-you" },
+  link: { dashboard: "heimdall", params: "view=needs-you" }, score: 1,
 });
 ```
+
+`score` (0–1, optional) is how much the card needs the user, on the scale of
+`triage.score`. With 1 it sorts above every finished turn; without it the card
+sits at the bottom. Reserve high scores for posts the user must act on.
 
 The same key replaces this script's card in place, across runs and daemon restarts.
 Opening or dismissing clears it until the next post. Use a pinned `dashboard` with

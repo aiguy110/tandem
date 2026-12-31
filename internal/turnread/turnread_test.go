@@ -114,6 +114,73 @@ func TestReadReturnsOnlyTheNamedTurn(t *testing.T) {
 	f.check(f.read("p2"), 0, "", "prompt:next")
 }
 
+// An agent relaunched for the prompt goes idle once it is up, then works.
+func TestReadWaitsForARelaunchedAgent(t *testing.T) {
+	for name, starting := range map[string][]string{"working first": {`{"status":"working"}`}, "idle first": nil} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.add("prompt_started", `{"promptId":"p"}`)
+			for _, status := range starting {
+				f.add("status", status)
+			}
+			f.add("user_message", `{"text":"go"}`)
+			f.add("status", `{"status":"idle"}`)
+			f.check(f.read("p"), f.ts, "", "prompt:go")
+			f.add("status", `{"status":"working"}`)
+			f.check(f.read("p"), 0, "", "prompt:go")
+			f.add("thought_chunk", `{"text":"hmm"}`)
+			f.add("message_chunk", `{"text":"Done."}`)
+			f.add("status", `{"status":"idle"}`)
+			f.check(f.read("p"), f.ts, "Done.", "prompt:go | reply:Done.")
+		})
+	}
+}
+
+func TestReadKeepsAThinkingOnlyTurnApart(t *testing.T) {
+	f := newFixture(t)
+	f.add("prompt_started", `{"promptId":"p"}`)
+	f.add("user_message", `{"text":"go"}`)
+	f.add("thought_chunk", `{"text":"nothing to say"}`)
+	f.add("status", `{"status":"idle"}`)
+	ended := f.ts
+	f.add("status", `{"status":"working"}`)
+	f.add("message_chunk", `{"text":"Background job finished."}`)
+	f.check(f.read("p"), ended, "", "prompt:go")
+}
+
+func TestReadIncludesTheVerdict(t *testing.T) {
+	f := newFixture(t)
+	f.add("prompt_started", `{"promptId":"p"}`)
+	f.add("user_message", `{"text":"go"}`)
+	f.add("message_chunk", `{"text":"Which one?"}`)
+	f.add("status", `{"status":"idle"}`)
+	if turn := f.read("p"); turn.Triage != nil {
+		t.Fatalf("unjudged turn has triage %+v", turn.Triage)
+	}
+	const seq = 4
+	if err := f.db.PutTurnVerdict(store.TurnVerdict{SessionID: "one", Seq: seq, Bin: "needs_decision", Needs: 0.9, Score: 0.8}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(bin string, score float64, needsUser bool) {
+		t.Helper()
+		got := f.read("p").Triage
+		if got == nil || got.Bin != bin || got.Score != score || got.NeedsUser == nil || *got.NeedsUser != needsUser {
+			t.Errorf("triage = %+v, want %s %v %v", got, bin, score, needsUser)
+		}
+	}
+	check("needs_decision", 0.8, true)
+	for _, c := range []struct {
+		bin, rank, wantBin string
+		score              float64
+		needsUser          bool
+	}{{"task_done", "", "task_done", 0.8, false}, {"", "higher", "needs_decision", 1, true}, {"", "lower", "needs_decision", 0, false}} {
+		if err := f.db.CorrectTurnVerdict("one", seq, c.bin, c.rank, 1); err != nil {
+			t.Fatal(err)
+		}
+		check(c.wantBin, c.score, c.needsUser)
+	}
+}
+
 func TestReadTellsRequestsFromAnswers(t *testing.T) {
 	f := newFixture(t)
 	f.add("prompt_started", `{"promptId":"p"}`)

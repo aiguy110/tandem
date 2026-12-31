@@ -135,6 +135,9 @@ letting it outrank something they must act on.
 - **Order:** cards sort by score within a bin, and bins sort by their highest score. An item
   in the wrong bin therefore still lands near the top of it. Requests stay above the bins
   and other notices below.
+- **Updates:** a script can give its card a
+  [`score`](scripting-framework.md#posting-a-notification) on the same scale. Those cards
+  sort among the bins, and come first at the same score.
 - **Folding:** cards scoring below 0.2 start folded behind "N more" and do not count in the
   badge.
 - **Holding still:** while the pointer moves, the user scrolls, or a menu is open, nothing in
@@ -148,7 +151,7 @@ letting it outrank something they must act on.
 A turn *needs the user* when `needs` is at least 0.7. The cutoff favors missing a turn over
 a false alarm: on the labelled sample it caught 79 of the 101 turns that needed the user and
 none of the 86 others. It was chosen on that same sample, so expect somewhat worse on new
-turns. The verdict is used in three places besides the rail:
+turns. The verdict is used in four places besides the rail:
 
 - **Telegram.** If the session belongs to a paddler with a connected bot, the final reply is
   sent to the owner's private chat, in the topic the session already has or a new one. What
@@ -159,6 +162,7 @@ turns. The verdict is used in three places besides the rail:
   stands for the turn: it is not closed or sent again, and a reply to it answers the turn.
 - **`attention_list`.** A judged turn carries `triage {bin, score, needsUser}`, so a briefing
   can rank turns and skip the rest. A correction by the user changes these values.
+- **`turn_read`.** Scripts get the same `triage` with the turn they read.
 - **Triggers and intents.** `turn_ended` has a `needsUser` field, `true` or `false`. The event
   is first published without it when the turn ends, and again with it once the verdict
   is in. Only a match that names `needsUser` sees the second one, so other triggers fire

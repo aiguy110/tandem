@@ -18,8 +18,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/inference"
+	"github.com/aiguy110/tandem/internal/store"
 )
 
 // Bins a turn-end can fall into.
@@ -147,6 +149,37 @@ func (v Verdict) RestatesRequest() bool { return v.Redundant >= redundantFrom }
 
 // Folded reports whether the turn's card starts folded.
 func (v Verdict) Folded() bool { return v.Score() < foldBelow }
+
+// Placement returns a stored verdict as cards show it, with the user's
+// correction applied.
+func Placement(v store.TurnVerdict) attention.TurnTriage {
+	needsUser := Verdict{Needs: v.Needs}.NeedsUser()
+	triage := attention.TurnTriage{Bin: v.Bin, Score: v.Score, Folded: v.Folded, NeedsUser: &needsUser}
+	if corrected, err := Correct(triage, v.CorrectedBin, v.CorrectedRank); err == nil {
+		return corrected
+	}
+	return triage // not corrected
+}
+
+// Correct applies the user's correction: the bin the turn belongs in, or
+// whether it should have ranked "higher" or "lower".
+func Correct(triage attention.TurnTriage, bin, rank string) (attention.TurnTriage, error) {
+	needsUser := false
+	switch {
+	case bin != "" && rank == "" && ValidBin(bin):
+		triage.Bin, triage.Folded = bin, false
+		needsUser = bin == BinBlocked || bin == BinNeedsDecision
+	case bin == "" && rank == "higher":
+		triage.Score, triage.Folded = 1, false
+		needsUser = true
+	case bin == "" && rank == "lower":
+		triage.Score, triage.Folded = 0, true
+	default:
+		return attention.TurnTriage{}, fmt.Errorf("unknown correction: bin %q, rank %q", bin, rank)
+	}
+	triage.NeedsUser, triage.Corrected = &needsUser, true
+	return triage, nil
+}
 
 // Router finds a host that serves a decision model (inference.Router).
 type Router interface {

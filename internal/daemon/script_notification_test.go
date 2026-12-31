@@ -45,9 +45,10 @@ func TestScriptNotificationLifecycle(t *testing.T) {
 		}
 		return ""
 	}, runChain: func(string) []string { return []string{"trigger"} }}
+	score := ""
 	post := func(token, run, title, link string, want int) string {
 		t.Helper()
-		body := `{"runId":"` + run + `","key":"digest","title":"` + title + `","link":` + link + `}`
+		body := `{"runId":"` + run + `","key":"digest","title":"` + title + `","link":` + link + score + `}`
 		req := httptest.NewRequest(http.MethodPost, attention.ScriptNotificationPath, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
@@ -83,16 +84,21 @@ func TestScriptNotificationLifecycle(t *testing.T) {
 	} {
 		post("token", "first", "Updates", link, http.StatusBadRequest)
 	}
+	for _, score = range []string{`,"score":1.1`, `,"score":-0.1`, `,"score":"high"`} {
+		post("token", "first", "Updates", dashboard, http.StatusBadRequest)
+	}
+	score = `,"score":0`
 	id := post("token", "first", "One update", dashboard, http.StatusOK)
+	score = ""
 	first, old := get(id)
-	if first.Blocking || old.Link.Params != "tag=first&tag=second&turn=a%2Fb" {
+	if first.Blocking || old.Score == nil || *old.Score != 0 || old.Link.Params != "tag=first&tag=second&turn=a%2Fb" {
 		t.Fatalf("wrong dashboard card: %+v %+v", first, old)
 	}
 	if got := post("token", "next", "Two updates", dashboard, http.StatusOK); got != id {
 		t.Fatalf("same script/key created another card: %s", got)
 	}
 	second, current := get(id)
-	if second.Title != "Two updates" || second.RaisedAt != first.RaisedAt || current.Version == old.Version || len(a.List("open", 0, nil)) != 1 {
+	if second.Title != "Two updates" || current.Score != nil || second.RaisedAt != first.RaisedAt || current.Version == old.Version || len(a.List("open", 0, nil)) != 1 {
 		t.Fatalf("not replaced in place: %+v", second)
 	}
 	for _, run := range []string{"other", "elsewhere"} {

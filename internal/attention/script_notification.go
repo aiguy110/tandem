@@ -26,6 +26,8 @@ type ScriptNotificationRequest struct {
 	Title   string                 `json:"title"`
 	Message string                 `json:"message,omitempty"`
 	Link    ScriptNotificationLink `json:"link"`
+	// Score places the card among judged turns, on the scale of TurnTriage.Score.
+	Score *float64 `json:"score,omitempty"`
 }
 
 type ScriptNotificationResult struct {
@@ -36,6 +38,7 @@ type ScriptNotificationDetails struct {
 	Script  string                 `json:"script"`
 	Version string                 `json:"version"`
 	Link    ScriptNotificationLink `json:"link"`
+	Score   *float64               `json:"score,omitempty"`
 }
 
 func (r *ScriptNotificationRequest) Validate() error {
@@ -45,6 +48,9 @@ func (r *ScriptNotificationRequest) Validate() error {
 	}
 	if r.Title == "" || utf8.RuneCountInString(r.Title) > 80 || utf8.RuneCountInString(r.Message) > 200 {
 		return errors.New("title must be 1–80 characters and message at most 200")
+	}
+	if r.Score != nil && (*r.Score < 0 || *r.Score > 1) {
+		return errors.New("score must be from 0 to 1")
 	}
 	link := &r.Link
 	if (link.Dashboard == "") == (link.SessionID == "") || (link.Params != "" && link.Dashboard == "") {

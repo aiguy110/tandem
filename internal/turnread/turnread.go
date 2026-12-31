@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/turntriage"
@@ -72,6 +73,9 @@ type Turn struct {
 	// FinalReply is the agent's text after its last tool call or prompt.
 	FinalReply string  `json:"finalReply"`
 	Entries    []Entry `json:"entries"`
+	// Triage is the decision model's verdict, with the user's correction. It is
+	// nil until the turn is judged, a moment after it ends, if it ever is.
+	Triage *attention.TurnTriage `json:"triage,omitempty"`
 }
 
 // Store reads sessions and their events.
@@ -80,6 +84,7 @@ type Store interface {
 	EventsBefore(sessionID string, seq int64, kinds []string, visit func(store.StoredEvent) bool) error
 	EventsAfter(sessionID string, seq int64, kinds []string, visit func(store.StoredEvent) bool) error
 	TurnRequests(sessionID, promptID string) (map[int64]bool, error)
+	TurnVerdict(sessionID string, seq int64) (*store.TurnVerdict, error)
 }
 
 // Read collects the turn promptID started. Thoughts and what subagents did
@@ -120,9 +125,19 @@ func Read(db Store, sessionID, promptID string, toolChars int) (Turn, error) {
 	if start == 0 {
 		return Turn{}, fmt.Errorf("%w: session %q never started prompt %q", ErrNotFound, sessionID, promptID)
 	}
-	err = db.EventsAfter(sessionID, start, []string{"prompt_started", "user_message", "agent_message", "paddler_flush", "message_chunk", "tool_call", "tool_call_update", "error", "status"}, r.visit)
+	err = db.EventsAfter(sessionID, start, []string{"prompt_started", "user_message", "agent_message", "paddler_flush", "thought_chunk", "message_chunk", "tool_call", "tool_call_update", "error", "status"}, r.visit)
 	if err = errors.Join(err, r.err); err != nil {
 		return Turn{}, fmt.Errorf("read turn: %w", err)
+	}
+	if r.endSeq != 0 {
+		verdict, err := db.TurnVerdict(sessionID, r.endSeq)
+		if err != nil {
+			return Turn{}, fmt.Errorf("read turn verdict: %w", err)
+		}
+		if verdict != nil {
+			triage := turntriage.Placement(*verdict)
+			r.turn.Triage = &triage
+		}
 	}
 	r.finish(toolChars)
 	return r.turn, nil
@@ -133,6 +148,9 @@ type reader struct {
 	promptID string
 	prompt   string // the queued prompt's text
 	prompted bool   // the message that starts the turn was seen
+	acted    bool   // the agent did something with it
+	waking   bool   // the turn looks ended, but the agent may only be starting up
+	endSeq   int64  // the idle status that ended the turn
 	reply    string // message ID of the reply entry being collected
 	tools    map[string]int
 	requests map[int64]bool // by event seq
@@ -169,10 +187,19 @@ func (r *reader) visit(ev store.StoredEvent) bool {
 		}
 		return false
 	case "status":
-		// Waking a stopped agent passes through idle before the message is
-		// recorded, so only a later idle ends the turn.
-		if !r.turn.Ended && r.prompted && (p.Status == string(session.Idle) || p.Status == string(session.Error)) {
+		// Waking a stopped agent passes through idle, before or after the
+		// message is recorded. An idle the agent did nothing before ends the
+		// turn only if no work follows.
+		idle := p.Status == string(session.Idle)
+		switch {
+		case r.waking && p.Status == string(session.Working):
+			r.waking, r.endSeq = false, 0
+			r.turn.Ended, r.turn.EndedAt = false, 0
+		case !r.turn.Ended && r.prompted && (idle || p.Status == string(session.Error)):
 			r.end(ev.TS)
+			if idle {
+				r.waking, r.endSeq = !r.acted, ev.Seq
+			}
 		}
 		return true
 	case "error":
@@ -189,6 +216,10 @@ func (r *reader) visit(ev store.StoredEvent) bool {
 		return false // a turn the agent started by itself
 	}
 	r.lastTS = ev.TS
+	switch ev.Kind {
+	case "thought_chunk", "message_chunk", "tool_call":
+		r.acted = true
+	}
 	switch ev.Kind {
 	case "user_message", "paddler_flush":
 		text := turntriage.PromptText(p.Blocks)

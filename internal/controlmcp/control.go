@@ -530,7 +530,7 @@ func quotaStatusDeclaration() map[string]any {
 func turnReadDeclaration() map[string]any {
 	return map[string]any{
 		"name":        TurnReadTool,
-		"description": "Read one turn of any session on this host: the prompt, the agent's replies and its tool calls. sessionId and promptId are the fields of a turn_ended event. Returns in structuredContent {sessionId, sessionName, promptId, startedAt, endedAt, ended, finalReply, entries: [{type: prompt|reply|tool_call|error, at, text, from, threadId, request, id, title, kind, status, input, output, truncated}]}, oldest first. A prompt has request: true if it asked this session for work; a message without it is an answer. Thoughts and subagents' own steps are left out.",
+		"description": "Read one turn of any session on this host: the prompt, the agent's replies and its tool calls. sessionId and promptId are the fields of a turn_ended event. Returns in structuredContent {sessionId, sessionName, promptId, startedAt, endedAt, ended, finalReply, entries: [{type: prompt|reply|tool_call|error, at, text, from, threadId, request, id, title, kind, status, input, output, truncated}], triage?: {bin: blocked|needs_decision|next_steps|question_answered|task_done|waiting, score, needsUser, folded, corrected}}, entries oldest first. triage is Tandem's own judgement of a finished turn, with the user's correction; it is missing when turns are not judged here, and for the first seconds after a turn ends. A prompt has request: true if it asked this session for work; a message without it is an answer. Thoughts and subagents' own steps are left out.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"sessionId": map[string]string{"type": "string", "description": "The session the turn belongs to."},
 			"promptId":  map[string]string{"type": "string", "description": "The prompt that started the turn."},
@@ -542,11 +542,12 @@ func turnReadDeclaration() map[string]any {
 func notificationPostDeclaration() map[string]any {
 	return map[string]any{
 		"name":        NotificationPostTool,
-		"description": "Post a non-blocking notification for the user. Reusing this script's key replaces its open card. Opening the link clears the card; the next post raises it again. Links are to a Tandem dashboard or session on this host only. Returns {id}.",
+		"description": "Post a non-blocking notification for the user. Reusing this script's key replaces its open card. Opening the link clears the card; the next post raises it again. Without a score the card sits below the judged turns in the user's notifications. Links are to a Tandem dashboard or session on this host only. Returns {id}.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"key":     map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"},
 			"title":   map[string]any{"type": "string", "maxLength": 80},
 			"message": map[string]any{"type": "string", "maxLength": 200},
+			"score":   map[string]any{"type": "number", "minimum": 0, "maximum": 1, "description": "How much the card needs the user, on the scale of turn_read's triage.score: with 1 it comes before every turn, right after requests waiting for an answer. Only used when the user sorts notifications by need."},
 			"link": map[string]any{"type": "object", "properties": map[string]any{
 				"dashboard": map[string]string{"type": "string", "description": "Slug of the paddler whose pinned dashboard to open."},
 				"params":    map[string]any{"type": "string", "maxLength": 2048, "description": "Optional URL query string, without the leading ?. Only allowed with dashboard."},

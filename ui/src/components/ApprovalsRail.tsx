@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { handledItems, holdLayout, isHidden, layoutAttention, turnHandled, turnTriage, type AttentionSection, type NotificationsOrder } from '../attentionLayout';
+import { canSortByNeed, handledItems, holdLayout, layoutAttention, turnHandled, type AttentionSection, type NotificationsOrder } from '../attentionLayout';
 import { AttentionMenu, AttentionMenuTrigger, type MenuTarget } from './AttentionMenu';
 import { attentionSeverity, DEFAULT_BROWSER_ID, FOCUS_SESSION_PREFIX, isLocalHost, LOCAL_HOST_ID, notificationsSummary, NOTIFICATION_UI_PREFIX, useStore } from '../store';
 import type { BrowserInstanceRequest, NotifSeverity, SecretRequest, Takeover } from '../store';
@@ -91,7 +91,7 @@ export function ApprovalsRail({ onResizeStart }: { onResizeStart?: (clientX: num
   const live = useMemo(() => layoutAttention(items, order), [items, order]);
   const byId = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const handled = useMemo(() => handledItems(items), [items]);
-  const sortable = useMemo(() => items.some((item) => !isHidden(item) && turnTriage(item)), [items]);
+  const sortable = useMemo(() => canSortByNeed(items), [items]);
   const { layout, touch, release } = useHeldLayout(live, menu !== null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const switchOrder = (next: NotificationsOrder) => {

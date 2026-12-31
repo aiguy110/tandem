@@ -331,28 +331,16 @@ func (a *attentionProducers) correctTurn(item attention.Item, bin, rank string) 
 	if item.Kind != attention.TurnKind || json.Unmarshal(item.Details, &detail) != nil || detail.Triage == nil {
 		return errors.New("this notification has no verdict to correct")
 	}
-	triage := *detail.Triage
-	triage.Corrected = true
-	needsUser := false
-	switch {
-	case bin != "" && rank == "" && turntriage.ValidBin(bin):
-		triage.Bin, triage.Folded = bin, false
-		needsUser = bin == turntriage.BinBlocked || bin == turntriage.BinNeedsDecision
-	case bin == "" && rank == "higher":
-		triage.Score, triage.Folded = 1, false
-		needsUser = true
-	case bin == "" && rank == "lower":
-		triage.Score, triage.Folded = 0, true
-	default:
-		return fmt.Errorf("unknown correction: bin %q, rank %q", bin, rank)
+	triage, err := turntriage.Correct(*detail.Triage, bin, rank)
+	if err != nil {
+		return err
 	}
-	triage.NeedsUser = &needsUser
 	if err := a.db.CorrectTurnVerdict(item.Subject, detail.Seq, bin, rank, time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	slog.Info("turn verdict corrected", "session_id", item.Subject, "seq", detail.Seq,
 		"from_bin", detail.Triage.Bin, "score", detail.Triage.Score, "to_bin", bin, "rank", rank)
-	_, _, err := a.placeTurn(item.Subject, detail.Seq, triage, nil)
+	_, _, err = a.placeTurn(item.Subject, detail.Seq, triage, nil)
 	return err
 }
 

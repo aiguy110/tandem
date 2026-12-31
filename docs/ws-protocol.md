@@ -645,7 +645,8 @@ takes the feed `id`. It replies with an ack.
 - `unhandle` puts a handled turn's card back in the rail.
 - `open` with `attentionVersion` resolves a `script_notification` card after the client opens
   its link, but only if the version still matches. Its `details` carry `{script, version,
-  link: {dashboard, params?} | {sessionId}}`; destinations belong to the item's host.
+  link: {dashboard, params?} | {sessionId}, score?}`; destinations belong to the item's host.
+  `score` (0–1) places the card on the scale of the turns' `triage.score`.
 
 Use the existing kind-specific commands to act. Server-side system actions
 use `sourceRef` as `notificationId`; `keep-control` and `ack-takeover` use

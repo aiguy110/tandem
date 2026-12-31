@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { coverScore, coverTurns, mergeDashboard, notifyAndHandle, replyForInference, requesterOf, turnThreads, updateRows } from "../.tandem/scripts/session-overview.ts";
+import { coverScore, coverTurns, mergeDashboard, notifyAndHandle, replyForInference, requesterOf, triageNeedsUser, turnThreads, updateRows } from "../.tandem/scripts/session-overview.ts";
 
 const row = (sessionId: string, promptId: string, endedAt: number) => ({
   sessionId, promptId, endedAt, name: sessionId, summary: "Build passed.", detail: "Two checks passed.", needsUser: false,
@@ -11,6 +11,13 @@ test("an older event cannot replace a newer turn; a late verdict can update the 
   expect(updateRows(rows, row("work", "old", 1))).toBe(rows);
   expect(updateRows(rows, { ...newest })).toBe(rows);
   expect(updateRows(rows, { ...newest, needsUser: true })).toEqual([{ ...newest, needsUser: true }, rows[1]]);
+});
+
+test("a turn sorted as blocked or needing a decision waits on the user even with an unsure verdict", () => {
+  expect(triageNeedsUser({ bin: "needs_decision", needsUser: false })).toBe(true);
+  expect(triageNeedsUser({ bin: "next_steps", needsUser: true })).toBe(true);
+  expect(triageNeedsUser({ bin: "question_answered", needsUser: false })).toBe(false);
+  expect(triageNeedsUser(undefined)).toBeUndefined();
 });
 
 test("keeps the newest rows under the collection byte limit even with multibyte data", () => {
@@ -58,12 +65,16 @@ test("notifies before handling only event turns still covered by the saved dashb
     "tandem-control.notification_post", "tandem-control.turn_mark_handled", "tandem-control.turn_mark_handled",
   ]);
   expect(calls[0].args).toMatchObject({
-    message: "2 updates · 2 waiting on you", link: { dashboard: "heimdall", params: "session=needs+user" },
+    message: "2 updates · 2 waiting on you", link: { dashboard: "heimdall", params: "session=needs+user" }, score: 1,
   });
   expect(calls.slice(1).map(c => c.args)).toMatchObject([
     { sessionId: "work", promptId: "new", coveredBy: { dashboard: "heimdall" } },
     { sessionId: "needs user", promptId: "action", coveredBy: { dashboard: "heimdall" } },
   ]);
+
+  calls.length = 0;
+  await notifyAndHandle(record, [newest], refs);
+  expect(calls[0].args).toMatchObject({ message: "1 update · 0 waiting on you", score: 0.5 });
 });
 
 test("a turn's requests and answers are told apart, and a failed turn has neither", () => {

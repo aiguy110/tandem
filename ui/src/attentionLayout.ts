@@ -14,6 +14,8 @@ export const TURN_BINS: readonly { id: TurnBin; label: string }[] = [
 // Turn-ends without a verdict: failures, no final text, or no answer (yet) from
 // the model. Failures rank with the most urgent cards, the rest mid-way.
 const UNSORTED = { id: 'turn_ended', label: 'Turn ended' };
+// Cards scripts gave a score.
+const UPDATES = { id: 'updates', label: 'Updates' };
 const FAILED_SCORE = 0.95;
 const UNSORTED_SCORE = 0.5;
 
@@ -45,27 +47,40 @@ export function handledItems(items: AttentionItem[]): AttentionItem[] {
   return items.filter((item) => !item.hiddenUntil && turnHandled(item)).sort((a, b) => turnHandled(b)!.at - turnHandled(a)!.at);
 }
 
-function turnScore(item: AttentionItem): number {
-  return turnTriage(item)?.score ?? (item.severity === 'failure' ? FAILED_SCORE : UNSORTED_SCORE);
+// The place a script asked for on the scale of turn scores.
+function scriptScore(item: AttentionItem): number | undefined {
+  return item.kind === 'script_notification' ? (item.details as { score?: number } | undefined)?.score : undefined;
 }
 
-// Sorts by need only when some host judges turns; otherwise the rail keeps its
-// plain order. Bins sort by their highest-scoring card, cards by score.
+function needScore(item: AttentionItem): number {
+  return scriptScore(item) ?? turnTriage(item)?.score ?? (item.severity === 'failure' ? FAILED_SCORE : UNSORTED_SCORE);
+}
+
+// Whether sorting by need would differ from the plain order.
+export const canSortByNeed = (items: AttentionItem[]): boolean =>
+  items.some((item) => !isHidden(item) && (turnTriage(item) || scriptScore(item) !== undefined));
+
+// Sorts by need only when some host judges turns or a script scored its card;
+// otherwise the rail keeps its plain order. Bins sort by their highest-scoring
+// card, cards by score.
 export function layoutAttention(items: AttentionItem[], order: NotificationsOrder): AttentionSection[] {
   const visible = items.filter((item) => !isHidden(item));
   const blocking: string[] = [];
   const fyi: string[] = [];
-  if (order === 'time' || !visible.some(turnTriage)) {
+  if (order === 'time' || !canSortByNeed(visible)) {
     for (const item of visible) (item.blocking ? blocking : fyi).push(item.id);
     return [
       { key: 'blocking', label: 'Blocking', shown: blocking, folded: [] },
       { key: 'fyi', label: 'FYI', shown: fyi, folded: [] },
     ].filter((section) => section.shown.length);
   }
-  const bins = new Map<string, AttentionItem[]>();
+  // Of sections with equal scores the first stays first: a script's card may
+  // stand for several turns.
+  const bins = new Map<string, AttentionItem[]>([[UPDATES.id, []]]);
   for (const item of visible) {
-    if (item.kind === 'turn_complete') {
-      const bin = turnTriage(item)?.bin ?? UNSORTED.id;
+    const scored = scriptScore(item) !== undefined;
+    if (scored || item.kind === 'turn_complete') {
+      const bin = scored ? UPDATES.id : turnTriage(item)?.bin ?? UNSORTED.id;
       const members = bins.get(bin);
       if (members) members.push(item);
       else bins.set(bin, [item]);
@@ -73,16 +88,16 @@ export function layoutAttention(items: AttentionItem[], order: NotificationsOrde
       (item.blocking ? blocking : fyi).push(item.id);
     }
   }
-  const sections = [...bins].map(([id, members]) => {
+  const sections = [...bins].filter(([, members]) => members.length).map(([id, members]) => {
     // Array sorting is stable, so equal scores stay newest first.
-    members.sort((a, b) => turnScore(b) - turnScore(a));
+    members.sort((a, b) => needScore(b) - needScore(a));
     const folded = (item: AttentionItem) => !!turnTriage(item)?.folded;
     return {
       key: id,
-      label: TURN_BINS.find((bin) => bin.id === id)?.label ?? UNSORTED.label,
+      label: [...TURN_BINS, UPDATES].find((bin) => bin.id === id)?.label ?? UNSORTED.label,
       shown: members.filter((item) => !folded(item)).map((item) => item.id),
       folded: members.filter(folded).map((item) => item.id),
-      top: turnScore(members[0]),
+      top: needScore(members[0]),
     };
   }).sort((a, b) => b.top - a.top);
   return [

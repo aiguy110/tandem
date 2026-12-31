@@ -26,6 +26,18 @@ it('orders bins by their most urgent card and cards by score', () => {
   expect(layoutAttention(items, 'time').map((s) => s.label)).toEqual(['Blocking', 'FYI']);
 });
 
+it('places a script card by its score, first among equals but below requests', () => {
+  const card = (id: string, score?: number) => item(id, { kind: 'script_notification', details: { score } });
+  const turns = [turn('blocked', 'blocked', 1), turn('done', 'task_done', 0.1), item('permission', { blocking: true }), card('plain')];
+  expect(summary(layoutAttention([...turns, card('top', 1), card('low', 0)], 'need'))).toEqual([
+    ['Requests', ['permission'], []], ['Updates', ['top', 'low'], []], ['Blocked', ['blocked'], []], ['Task done', ['done'], []], ['FYI', ['plain'], []],
+  ]);
+  expect(layoutAttention([...turns, card('middle', 0.5)], 'need').map((s) => s.label)).toEqual(['Requests', 'Blocked', 'Updates', 'Task done', 'FYI']);
+  // No host judges turns, but the script's score still counts.
+  expect(layoutAttention([turn('a'), card('top', 1)], 'need').map((s) => s.label)).toEqual(['Updates', 'Turn ended']);
+  expect(layoutAttention([...turns, card('top', 1)], 'time').map((s) => s.label)).toEqual(['Blocking', 'FYI']);
+});
+
 it('lists handled turns apart from the rail until the mark is undone', () => {
   const handled = (id: string, at: number, extra: object = {}): AttentionItem => item(id, { kind: 'turn_complete', severity: 'success',
     details: { seq: 1, triage: { bin: 'blocked', score: 1 }, handled: { by: { kind: 'script', id: 'run', name: 'digest' }, reason: 'r', at, ...extra } } });

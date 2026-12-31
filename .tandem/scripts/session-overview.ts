@@ -22,6 +22,13 @@
  * events:
  *   - kind: turn_ended
  *     scope: any
+ *   # Sent again with the triage verdict, which can come after the first run.
+ *   - kind: turn_ended
+ *     scope: any
+ *     fields: { needsUser: "true" }
+ *   - kind: turn_ended
+ *     scope: any
+ *     fields: { needsUser: "false" }
  * wake:
  *   agentProfile: paddler:heimdall
  */
@@ -44,6 +51,8 @@ interface Turn {
   endedAt: number;
   finalReply: string;
   entries: { type: string; threadId?: string; request?: boolean }[];
+  /** Tandem's own verdict, with the user's correction. Missing until judged. */
+  triage?: { bin: string; needsUser?: boolean };
 }
 interface Row extends Ref {
   name: string;
@@ -57,6 +66,12 @@ interface Row extends Ref {
   heard?: string[];
   /** The turn that already told the user everything in this one. */
   coveredBy?: Ref;
+}
+
+// Whether a judged turn goes under "Needs you". A turn sorted as blocked or
+// needing a decision does, even when the model is less sure the user must act.
+export function triageNeedsUser(triage: Turn["triage"]): boolean | undefined {
+  return triage && (!!triage.needsUser || triage.bin === "blocked" || triage.bin === "needs_decision");
 }
 
 export function updateRows(rows: Row[], row: Row): Row[] {
@@ -164,6 +179,9 @@ export async function notifyAndHandle(
     key: "session-overview",
     title: "Session overview",
     message: `${covered.length} ${covered.length === 1 ? "update" : "updates"} · ${needsUser} waiting on you`,
+    // On the scale of turn cards: above them all while a turn waits on the
+    // user, else among the middling ones.
+    score: needsUser ? 1 : 0.5,
     link: { dashboard: "heimdall", params: new URLSearchParams({ session: first.sessionId }).toString() },
   });
   for (const { sessionId, promptId, coveredBy } of covered) {
@@ -304,33 +322,49 @@ async function main() {
   }
   if (command && (command !== "--sample" || !arg1 || !arg2)) throw new Error("Expected --install ARTIFACT_ID TANDEM_URL or --sample SESSION_ID PROMPT_ID");
   const refs = new Map<string, Ref>();
-  for (const { fields } of events) {
+  // Turns this run knows only from the event that brings the verdict. A retried
+  // one may still have its notification to post.
+  const verdictOnly = new Set<string>();
+  for (const { fields, attempt } of events) {
     if (!fields.sessionId || !fields.promptId) continue;
     const id = JSON.stringify([fields.sessionId, fields.promptId]);
-    const ref = refs.get(id) ?? { sessionId: fields.sessionId, promptId: fields.promptId };
-    if (fields.needsUser === "true" || fields.needsUser === "false") ref.needsUser = fields.needsUser === "true";
+    const known = refs.get(id);
+    const ref = known ?? { sessionId: fields.sessionId, promptId: fields.promptId };
+    const judged = fields.needsUser === "true" || fields.needsUser === "false";
+    if (judged) ref.needsUser = fields.needsUser === "true";
+    if (!judged || attempt > 1) verdictOnly.delete(id);
+    else if (!known) verdictOnly.add(id);
     refs.set(id, ref);
   }
   const turns: Iterable<Ref> = command === "--sample" ? [{ sessionId: arg1!, promptId: arg2! }] : refs.values();
   if (!command && !refs.size) return;
   const failed: unknown[] = [];
   await call("tandem-paddlers.collection_configure", { collection, private: true });
-  for (const { sessionId, promptId, needsUser } of turns) {
+  for (const { sessionId, promptId, needsUser: eventNeedsUser } of turns) {
     try {
       const { doc } = await call("tandem-paddlers.collection_get", { collection, id: docId });
       const rows: Row[] = doc?.data.rows ?? [];
       const previous = rows.find(row => row.sessionId === sessionId && row.promptId === promptId);
-      if (previous && (needsUser === undefined || needsUser === previous.needsUser)) continue;
+      const turn: Turn = await call("tandem-control.turn_read", { sessionId, promptId, toolChars: 0 });
+      const needsUser = triageNeedsUser(turn.triage) ?? eventNeedsUser;
       let row: Row;
-      if (previous && needsUser !== undefined) {
+      if (previous) {
+        if (needsUser === undefined || needsUser === previous.needsUser) {
+          // The user was already told about this row, and may have read it.
+          const id = JSON.stringify([sessionId, promptId]);
+          if (verdictOnly.has(id)) refs.delete(id);
+          continue;
+        }
         row = { ...previous, needsUser };
         if (needsUser) delete row.coveredBy;
       } else {
-        const turn: Turn = await call("tandem-control.turn_read", { sessionId, promptId, toolChars: 0 });
         if (!turn.ended) throw new Error("Finished turn not yet readable");
         if (rows.some(r => r.sessionId === sessionId && r.endedAt > turn.endedAt)) continue;
         const reply = replyForInference(turn.finalReply);
-        if (!reply || reply === "NO_REPLY") continue;
+        if (!reply || reply === "NO_REPLY") {
+          console.log(`Skipped a turn without a reply: ${sessionId}/${promptId}`);
+          continue;
+        }
         row = { sessionId, promptId, name: turn.sessionName.slice(0, 160), endedAt: turn.endedAt, ...turnThreads(turn.entries), ...await summarize(reply, needsUser) };
       }
       const updated = updateRows(rows, row);

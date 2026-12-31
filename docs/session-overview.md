@@ -75,6 +75,12 @@ Posting the same key again replaces the card. The script writes its text and lin
 "6 updates, 2 need you". Opening it clears that version, and the next update raises it again
 with a fresh count. Links open Tandem dashboards or sessions, not external pages.
 
+The script also sets the card's `score`, which places it among the turn-ends. The overview
+script uses 1, above all of them, while any row waits on the user, and 0.5 otherwise. A row
+waits on the user if [triage](turn-triage.md) says so or sorted the turn as Blocked or Needs
+decision. The script asks a decision model itself only when there is no verdict yet, and
+corrects the row if a later verdict differs.
+
 ## Lineage
 
 Built. Protocol: [`ws-protocol.md`](ws-protocol.md#session-lineage).

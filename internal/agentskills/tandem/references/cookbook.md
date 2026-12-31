@@ -617,8 +617,8 @@ turn-end card until the user has reviewed the layout and real examples.
    not a guarantee that all confidential text was removed.
 2. Set `wake.agentProfile: paddler:<owner>` and subscribe to local
    `turn_ended` with `scope: any`. Use the event's turn reference to read
-   the final reply. Skip silent turns. Use the daemon's triage verdict when
-   available; otherwise ask the decision model. Require a valid short
+   the final reply. Skip silent turns. Use the daemon's verdict (`triage` of
+   `turn_read`) when available; otherwise ask the decision model. Require a valid short
    summary before writing the row.
 3. Ignore older turns, merge a later verdict for the same turn, and guard
    writes with `ifRevision`. The subscriber can see the same turn more
@@ -635,7 +635,8 @@ turn-end card until the user has reviewed the layout and real examples.
    forms open Tandem's own dialog there, and other cards link to their session.
 5. Only after approval, if the overview is to replace cards, write the
    summary first, post or replace the dashboard notification second, and
-   mark only exact event turns still in the saved overview. Ask for approval
+   mark only exact event turns still in the saved overview. Give the
+   notification `score: 1` while a row waits on the user. Ask for approval
    of `notification_post` and `turn_mark_handled` before activating this path.
    If the post fails, leave the original cards visible; on redelivery, reuse
    saved summaries. Manual sample runs should never mark turns handled.
