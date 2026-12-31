@@ -1,9 +1,12 @@
 # Artifacts
 
-An artifact is a rendered document an agent publishes for the user. The only
-type so far is free-form HTML. The user sees it in the chat as a live,
-scaled-down preview card, can open it on its own full-window page (and navigate
-back to the chat), and can download it as a single `.html` file.
+An artifact is a rendered document an agent publishes for the user: free-form
+HTML or a PDF. The user sees it in the chat as a scaled-down preview card (live
+for HTML, the first page for a PDF), can open it on its own full-window page
+(and navigate back to the chat), and can download it as a single file.
+
+The content decides the type: a file that starts with `%PDF-` is a PDF, and
+anything else must be UTF-8 HTML. An artifact keeps its type across revisions.
 
 ## Agent-facing MCP tools (`tandem-artifacts`)
 
@@ -13,10 +16,10 @@ Declared for every ACP agent (`tandem mcp-artifacts`, see
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `artifact_publish` | exactly one of `path` (file, absolute or workspace-relative) or `html` (string); `title?`, `filename?`; `artifactId?` to add a revision to an existing artifact, `baseRevision?` to refuse the update if a newer revision exists | the revision: `{artifactId, revision, revisionNumber, type, title, filename, mimeType, size, contentSha256, sessionId, sourcePath?, createdAt, status: "published", note}` |
+| `artifact_publish` | exactly one of `path` (HTML or PDF file, absolute or workspace-relative) or `html` (string); `title?`, `filename?`; `artifactId?` to add a revision to an existing artifact, `baseRevision?` to refuse the update if a newer revision exists | the revision: `{artifactId, revision, revisionNumber, type, title, filename, mimeType, size, contentSha256, sessionId, sourcePath?, createdAt, status: "published", note}` |
 | `artifact_list` | `query?`, `limit?` | `{artifacts: [revision + sessionName]}`: latest revision of every artifact on this host, newest first |
 | `artifact_revisions` | `artifactId` | `{artifactId, revisions}` newest first |
-| `artifact_read` | `artifactId`, `revision?` (default latest), `path?` | `{revision, content}`; with `path` the document is written to that workspace file and `content` omitted |
+| `artifact_read` | `artifactId`, `revision?` (default latest), `path?` | `{revision, content}`; with `path` the document is written to that workspace file and `content` omitted. A PDF needs `path` |
 | `artifact_docs` | `guide?` | Markdown guidance (`internal/artifactsmcp/docs.go`): rendering environment, sandbox limits, design advice, and the list of guides. With `guide`, a task playbook from `internal/artifactsmcp/guides.go` |
 
 Guides:
@@ -34,7 +37,8 @@ Agents only see artifacts on their own host.
 An artifact published from a [sandbox](sandboxes.md#artifacts) is marked `private`, along with its
 later revisions: only the owning paddler's sessions and scripts can list, read or revise it through
 these tools. Its document is static (`internal/artifacts/confine.go`). Browsers show it like any
-other.
+other. Sandboxed sessions cannot publish PDFs, because Tandem cannot limit what a downloaded one
+loads.
 
 ## Revisions and storage
 
@@ -46,7 +50,8 @@ other.
   `filename`, `size`, `contentSha256`, publishing `sessionId`, `createdAt`,
   …). Only plumbing (`hash-object`, `mktree`, `commit-tree`, `update-ref` with
   the expected old value) is used, so writers share no work tree and an update
-  is a compare-and-swap. Limit: 10 MB of UTF-8 per revision.
+  is a compare-and-swap. The tree entry is named `index.html` for PDFs too.
+  Limit: 10 MB per revision.
 - Session publishes normally append an `artifact` event with the revision
   metadata. A chat card previews exactly that revision; old cards don't
   change. Approved automation scripts can publish without a chat card.
@@ -80,6 +85,12 @@ other.
   `allow-same-origin`: scripts run with an opaque origin and cannot reach the
   bearer token in localStorage, cookies, or the app DOM. The preview allows
   only scripts; the full page also allows forms, modals, popups and downloads.
+- PDFs are drawn by pdf.js (`ui/src/components/PdfView.tsx`, loaded only when a
+  PDF is on screen) in the app's own page, on phones too: scrolling pages, zoom
+  (buttons, pinch, Ctrl+wheel), selectable text and links. Document scripts and
+  forms are off. A password-protected PDF can only be downloaded.
+  `ui/scripts/copy-wasm.mjs` copies the character maps, fonts and image decoders
+  pdf.js fetches into `public/pdfjs/`.
 - The full page and dashboards add `<base href="about:srcdoc">` when rendering
   (never to the stored or downloaded file), so `#anchor` links scroll instead of
   navigating the frame to Tandem. Documents with their own `<base href>` or
@@ -96,7 +107,7 @@ is busy, the normal prompt queue applies. A closed or read-only session cannot
 receive feedback. Unsent comments stay in the open view until you leave it
 or switch revisions; they are not synced across devices.
 
-Review lives in Tandem's UI, not in the artifact. The sandboxed frame can only
+Review lives in Tandem's UI, not in the artifact. An HTML artifact's sandboxed frame can only
 supply selected text on request; it cannot submit feedback or choose a session.
 Previews, downloads, and pinned dashboards do not get a review panel.
 
@@ -153,7 +164,7 @@ dashboard host's sessions, leaving out those the user hid with a reminder.
 request as it was asked, and that dialog ignores its buttons for the first half
 second. A page can therefore neither answer a request nor change what the user
 reads. Any pinned dashboard can use these.
-Pin trusted, preferably self-contained HTML: scripts run in
+Only HTML can be pinned. Pin trusted, preferably self-contained HTML: scripts run in
 the dashboard can read and transmit any collection data and requests made available to it.
 Artifacts, including the HTML of pinned dashboards, are readable independently
 of the bridge, so don't bake private collection values into published HTML.
@@ -180,7 +191,7 @@ without a new history entry, so Back still returns to the chat or gallery the
 page was opened from. A pre-revision link (no revision in the route) is
 matched to its revision by `contentSha256`.
 
-Choose **Compare** to render two revisions side by side. It starts with the
+Choose **Compare** to render two revisions side by side (PDFs have no Inline view). It starts with the
 previous revision when available; the comparison picker can choose a different
 one. Review the selected revision after leaving Compare; Download still
 downloads the revision in the main picker.

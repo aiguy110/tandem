@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ARTIFACT_SANDBOX, artifactDocument } from '../artifactDocument';
+import type { ArtifactBody } from '../artifacts';
 import { useStore } from '../store';
 import type { ArtifactRevisionInfo, PromptBlock } from '../wire';
+import { PdfFrame } from './PdfFrame';
 
 const SELECTION = 'tandem:artifact-selection';
 const QUOTE_LIMIT = 2000;
@@ -18,8 +20,8 @@ window.addEventListener('message', (event) => {
 type Comment = { id: number; quote: string; comment: string };
 const firstComment = (): Comment => ({ id: 0, quote: '', comment: '' });
 
-export function ArtifactReview({ html, title, revision, sessionId, sessionName, open, canSend, suspended }: {
-  html: string;
+export function ArtifactReview({ body, title, revision, sessionId, sessionName, open, canSend, suspended }: {
+  body: ArtifactBody;
   title: string;
   revision: ArtifactRevisionInfo;
   sessionId: string;
@@ -29,6 +31,7 @@ export function ArtifactReview({ html, title, revision, sessionId, sessionName, 
   suspended: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const layout = useRef<HTMLDivElement>(null);
   const nextId = useRef(1);
   const nextSelection = useRef(0);
   const pending = useRef<{ id: number; row: number; timer: number } | null>(null);
@@ -40,7 +43,7 @@ export function ArtifactReview({ html, title, revision, sessionId, sessionName, 
   const [rows, setRows] = useState<Comment[]>(() => [firstComment()]);
   const prompt = useStore((s) => s.prompt);
   const connected = useStore((s) => s.conn === 'connected');
-  const srcDoc = useMemo(() => artifactDocument(html, selectionReader), [html]);
+  const srcDoc = useMemo(() => body.html === undefined ? undefined : artifactDocument(body.html, selectionReader), [body.html]);
 
   useEffect(() => {
     if (!open || suspended) return;
@@ -50,9 +53,7 @@ export function ArtifactReview({ html, title, revision, sessionId, sessionName, 
           event.data?.type !== SELECTION || event.data.id !== request.id || typeof event.data.quote !== 'string') return;
       window.clearTimeout(request.timer);
       pending.current = null;
-      const quote = event.data.quote.slice(0, QUOTE_LIMIT).trim();
-      if (quote) setRows((rows) => rows.map((row) => row.id === request.row ? { ...row, quote } : row));
-      setSelectionHint(quote ? '' : 'Select text in the document first, or type a reference below.');
+      setQuote(request.row, event.data.quote);
     };
     window.addEventListener('message', receive);
     return () => {
@@ -62,7 +63,20 @@ export function ArtifactReview({ html, title, revision, sessionId, sessionName, 
     };
   }, [open, suspended]);
 
+  function setQuote(id: number, text: string) {
+    const quote = text.trim().slice(0, QUOTE_LIMIT).trim();
+    if (quote) updateRow(id, { quote });
+    setSelectionHint(quote ? '' : 'Select text in the document first, or type a reference below.');
+  }
+
   function quoteSelection(row: number) {
+    if (body.pdf) {
+      // Drawn in this page, so its selection is ours to read.
+      const selection = window.getSelection();
+      const inside = !!selection?.anchorNode && !!layout.current?.querySelector('.pdf-view')?.contains(selection.anchorNode);
+      setQuote(row, inside ? selection.toString() : '');
+      return;
+    }
     const target = frame.current?.contentWindow;
     if (!target) return;
     const id = ++nextSelection.current;
@@ -116,8 +130,8 @@ export function ArtifactReview({ html, title, revision, sessionId, sessionName, 
 
   // Keep the draft but not the ordinary (less restricted) iframe in Compare.
   if (suspended) return null;
-  return <div className="artifact-review-layout">
-    <iframe ref={frame} title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={srcDoc} />
+  return <div ref={layout} className="artifact-review-layout">
+    {body.pdf ? <PdfFrame pdf={body.pdf} title={title} /> : <iframe ref={frame} title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={srcDoc} />}
     {open && <aside className="artifact-review" aria-label="Review artifact">
       <div className="artifact-review-heading">
         <strong>Review · rev {revision.revisionNumber}</strong>

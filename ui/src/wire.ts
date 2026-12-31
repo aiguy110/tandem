@@ -258,7 +258,7 @@ export type SessionEvent =
   // revision is the git commit holding exactly this version; events logged
   // before revisions existed lack it, and their artifactId is the session
   // asset (content hash) holding the document.
-  | { kind: 'artifact'; artifactId: string; revision?: string; revisionNumber?: number; contentSha256?: string; sessionId?: string; type: 'html'; title: string; filename: string; mimeType: string; size: number; sourcePath?: string; createdAt: number }
+  | { kind: 'artifact'; artifactId: string; revision?: string; revisionNumber?: number; contentSha256?: string; sessionId?: string; type: 'html' | 'pdf'; title: string; filename: string; mimeType: string; size: number; sourcePath?: string; createdAt: number }
   | { kind: 'rate_limit'; id: string; harness: string; resetAt: number; detectedAt: number; enabled: boolean; state: 'pending' | 'sent' | 'failed' | 'superseded'; queuedMessage?: string; error?: string }
   | { kind: 'handoff_received'; sourceSessionId: string; cutoffSeq: number; mode: 'full' | 'brief'; rendererVersion: number; sourceWasActive: boolean; delegations: { completed: number; failed: number; running: number; unresolved: number } };
 

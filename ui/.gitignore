@@ -1,3 +1,4 @@
 node_modules
 dist
 public/ghostty-vt.wasm
+public/pdfjs

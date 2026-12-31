@@ -827,6 +827,47 @@ body.dock-resizing .app { transition: none; }
 }
 .artifact-page-status { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); color: var(--text-dim); }
 .artifact-page-status.error { color: var(--err); }
+/* PDF artifacts. pdf.js's own stylesheet also restyles the app (.dialog,
+   .sidebar, :root), so this holds just the rules its page, text and link
+   layers need. Its scripts set the custom properties. */
+.pdf-preview { display: block; width: 100%; background: #fff; }
+.pdf-view { display: flex; flex-direction: column; flex: 1; width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--surface-3); }
+.pdf-toolbar { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--border); background: var(--surface); color: var(--text-dim); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.pdf-toolbar > :first-child { margin-right: 12px; }
+.pdf-zoom { min-width: 3em; text-align: center; }
+.pdf-toolbar button { min-width: 32px; min-height: 28px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface-3); color: var(--text); font: inherit; cursor: pointer; }
+.pdf-toolbar button:hover { border-color: var(--agent); }
+.pdf-scroll { position: relative; flex: 1; min-height: 0; }
+.pdf-container { position: absolute; inset: 0; overflow: auto; touch-action: pan-x pan-y; }
+.pdf-container:focus { outline: none; }
+.pdf-container:focus-visible { outline: 2px solid var(--agent); outline-offset: -2px; }
+.pdfViewer { --scale-factor: 1; }
+.pdfViewer .page { --user-unit: 1; --total-scale-factor: calc(var(--scale-factor) * var(--user-unit)); --scale-round-x: 1px; --scale-round-y: 1px; position: relative; direction: ltr; margin: 0 auto 10px; overflow: visible; background: #fff; }
+.pdfViewer .canvasWrapper { width: 100%; height: 100%; overflow: hidden; }
+.pdfViewer .canvasWrapper canvas { position: absolute; top: 0; left: 0; display: block; width: 100%; height: 100%; margin: 0; contain: content; }
+.pdfViewer .canvasWrapper .detailView { image-rendering: pixelated; }
+.pdfViewer .canvasWrapper .selection { position: absolute; inset: 0; width: 100%; height: 100%; background: rgb(0 90 255 / .22); pointer-events: none; }
+.pdfViewer .canvasWrapper .selection svg { display: block; }
+.pdfViewer [data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.pdfViewer [data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.pdfViewer [data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.pdfViewer .textLayer { --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); position: absolute; inset: 0; z-index: 0; overflow: clip; color-scheme: only light; line-height: 1; letter-spacing: normal; word-spacing: normal; text-align: initial; -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; }
+.pdfViewer .textLayer :is(span, br) { position: absolute; color: transparent; white-space: pre; cursor: text; transform-origin: 0 0; -webkit-user-select: text; user-select: text; }
+.pdfViewer .textLayer > :not(.markedContent), .pdfViewer .textLayer .markedContent span:not(.markedContent) { --font-height: 0; --scale-x: 1; --rotate: 0deg; z-index: 1; font-size: calc(var(--text-scale-factor) * var(--font-height)); transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.pdfViewer .textLayer .markedContent { display: contents; }
+.pdfViewer .textLayer span[role="img"] { cursor: default; -webkit-user-select: none; user-select: none; }
+.pdfViewer .textLayer ::selection { background: rgb(0 90 255 / .25); color: transparent; }
+.pdfViewer .textLayer.selectionRendering ::selection, .pdfViewer .textLayer br::selection { background: transparent; }
+.pdfViewer .textLayer .endOfContent { position: absolute; inset: 100% 0 0; z-index: 0; display: block; cursor: default; -webkit-user-select: none; user-select: none; }
+.pdfViewer .textLayer.selecting .endOfContent { top: 0; }
+.pdfViewer .annotationLayer { position: absolute; top: 0; left: 0; color-scheme: only light; pointer-events: none; transform-origin: 0 0; }
+.pdfViewer .annotationLayer section { position: absolute; box-sizing: border-box; pointer-events: none; transform-origin: 0 0; -webkit-user-select: none; user-select: none; }
+.pdfViewer .annotationLayer .linkAnnotation { pointer-events: auto; }
+.pdfViewer .textLayer.selecting ~ .annotationLayer .linkAnnotation { pointer-events: none; }
+.pdfViewer .annotationLayer .linkAnnotation > a { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pdfViewer .annotationLayer .linkAnnotation > a:hover { background: rgb(255 255 0 / .2); }
+.pdfViewer .annotationLayer .annotationContent { position: absolute; width: 100%; height: 100%; pointer-events: none; }
+.pdfViewer .annotationLayer :is(.popupAnnotation, .overlaidText) { display: none; }
 .agent-msg-body { margin-top: 7px; color: var(--text); overflow-wrap: anywhere; }
 .agent-msg-body > :first-child { margin-top: 0; }
 .agent-msg-body > :last-child { margin-bottom: 0; }

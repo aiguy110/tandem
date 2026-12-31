@@ -117,7 +117,7 @@ function DashboardRevision({ hostId, slug, params, revision, version, offer, act
     filename={revision.filename}
     meta={host ? `Dashboard · ${slug} · ${host}` : `Dashboard · ${slug}`}
     content={content}
-    frame={content.state === 'ready' && <DashboardFrame hostId={hostId} slug={slug} params={params} revision={revision} version={version} html={content.html} offer={offer} />}
+    frame={content.state === 'ready' && content.html !== undefined && <DashboardFrame hostId={hostId} slug={slug} params={params} revision={revision} version={version} html={content.html} offer={offer} />}
   />;
 }
 

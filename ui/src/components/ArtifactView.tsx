@@ -4,6 +4,7 @@ import type { ArtifactRevisionInfo } from '../wire';
 import { ARTIFACT_SANDBOX, artifactDocument } from '../artifactDocument';
 import { controllableHosts, sessionRoute } from '../messaging';
 import { ArtifactReview } from './ArtifactReview';
+import { PdfFrame, PdfThumbnail } from './PdfFrame';
 import {
   ARTIFACT_PREVIEW_SANDBOX,
   closeArtifact,
@@ -80,7 +81,7 @@ function PreviewFrame({ title, content, preview, onOpen }: {
       }}
       aria-label={`Open ${title}`}
     >
-      {content.state === 'ready' && (
+      {content.state === 'ready' && (content.pdf ? <PdfThumbnail pdf={content.pdf} /> :
         <iframe
           title={`Preview of ${title}`}
           sandbox={ARTIFACT_PREVIEW_SANDBOX}
@@ -107,7 +108,7 @@ export function ArtifactCard({ sessionId, artifact }: { sessionId: string; artif
   return (
     <section className="artifact-card" aria-label={`Artifact: ${artifact.title}`}>
       <header className="artifact-card-head">
-        <span className="artifact-card-badge">HTML</span>
+        <span className="artifact-card-badge">{artifact.type === 'pdf' ? 'PDF' : 'HTML'}</span>
         <button type="button" className="artifact-card-title" onClick={open} title="Open artifact">{artifact.title}</button>
         {updated && <span className="artifact-card-rev" title={`Revision ${artifact.revisionNumber} of this artifact`}>rev {artifact.revisionNumber}</span>}
         <span className="artifact-card-meta">{formatBytes(artifact.size)}</span>
@@ -115,7 +116,7 @@ export function ArtifactCard({ sessionId, artifact }: { sessionId: string; artif
           type="button"
           className="artifact-card-download"
           disabled={content.state !== 'ready'}
-          onClick={() => content.state === 'ready' && downloadArtifact(content.html, artifact.filename)}
+          onClick={() => content.state === 'ready' && downloadArtifact(content, artifact.filename)}
           title={`Download ${artifact.filename}`}
         >
           Download
@@ -172,7 +173,7 @@ function ArtifactComparison({ route, primary, content, other, mode }: {
   const newerLabel = `Newer · rev ${newer.revisionNumber}`;
 
   if (mode === 'inline') {
-    if (before.state === 'ready' && after.state === 'ready') {
+    if (before.state === 'ready' && after.state === 'ready' && before.html !== undefined && after.html !== undefined) {
       return <Suspense fallback={<ArtifactPageStatus message="Loading inline comparison…" />}>
         <ArtifactInlineDiff
           before={before.html}
@@ -198,7 +199,9 @@ function ArtifactComparePane({ label, title, content }: { label: string; title: 
     <header className="artifact-compare-heading"><strong>{label}</strong><span>{title}</span></header>
     <div className="artifact-compare-document">
       {content.state === 'ready'
-        ? <iframe title={`${label}: ${title}`} sandbox={ARTIFACT_PREVIEW_SANDBOX} srcDoc={artifactDocument(content.html)} />
+        ? content.pdf
+          ? <PdfFrame pdf={content.pdf} title={`${label}: ${title}`} />
+          : <iframe title={`${label}: ${title}`} sandbox={ARTIFACT_PREVIEW_SANDBOX} srcDoc={artifactDocument(content.html)} />
         : <ArtifactPageStatus message={content.state === 'error' ? content.message : 'Loading…'} error={content.state === 'error'} />}
     </div>
   </section>;
@@ -256,8 +259,10 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
   const adjacent = selected && (revisions?.[selectedIndex + 1] ?? revisions?.[selectedIndex - 1]);
   const other = adjacent && compareMode && (revisions?.find((rev) => rev.revision === compareRevision && rev !== selected) ?? adjacent);
   const content = useArtifactContent(route.sessionId, route.artifactId, route.revision);
+  // Inline comparison reads HTML. An artifact keeps its type across revisions.
+  const isPdf = content.state === 'ready' && !!content.pdf;
   const title = selected?.title ?? event?.title ?? 'Artifact';
-  const filename = selected?.filename ?? event?.filename ?? `artifact-${route.artifactId.slice(0, 8)}.html`;
+  const filename = selected?.filename ?? event?.filename ?? `artifact-${route.artifactId.slice(0, 8)}.${isPdf ? 'pdf' : 'html'}`;
   const size = selected?.size ?? event?.size;
   const createdAt = selected?.createdAt ?? event?.createdAt;
   const by = selected ? selected.sessionName : liveName ?? known?.sessionName;
@@ -313,7 +318,7 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
             <option key={rev.revision} value={rev.revision}>{revisionOptionLabel(rev, i === 0)}</option>
           ))}
         </select>}
-        {other && <div className="artifact-compare-mode" role="group" aria-label="Comparison view">
+        {other && !isPdf && <div className="artifact-compare-mode" role="group" aria-label="Comparison view">
           <button type="button" className="artifact-page-back" aria-pressed={compareMode === 'side-by-side'} onClick={() => setCompareMode('side-by-side')}>Side by side</button>
           <button type="button" className="artifact-page-back" aria-pressed={compareMode === 'inline'} onClick={() => setCompareMode('inline')}>Inline</button>
         </div>}
@@ -321,7 +326,7 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
       </>}
       frame={selected && publisherId && content.state === 'ready' ? <ArtifactReview
         key={selected.revision}
-        html={content.html}
+        body={content}
         title={title}
         revision={selected}
         sessionId={publisherId}
@@ -335,13 +340,13 @@ export function ArtifactPage({ route }: { route: ArtifactRoute }) {
         primary={selected}
         content={content}
         other={other}
-        mode={compareMode}
+        mode={isPdf ? 'side-by-side' : compareMode}
       /> : undefined}
     />
   );
 }
 
-// Shared chrome for full-page HTML. Only dashboard frames receive a dashboard
+// Shared chrome for full-page artifacts. Only dashboard frames receive a dashboard
 // capability; previews and revision history never do.
 export function ArtifactPageSurface({ title, filename, content, meta, header, frame, comparison, active = true }: {
   active?: boolean;
@@ -394,7 +399,7 @@ export function ArtifactPageSurface({ title, filename, content, meta, header, fr
             type="button"
             className="artifact-page-download"
             disabled={content.state !== 'ready'}
-            onClick={() => content.state === 'ready' && downloadArtifact(content.html, filename)}
+            onClick={() => content.state === 'ready' && downloadArtifact(content, filename)}
             title={`Download ${filename}`}
           >
             Download
@@ -402,7 +407,9 @@ export function ArtifactPageSurface({ title, filename, content, meta, header, fr
         )}
       </header>
       <div className="artifact-page-body">
-        {content.state === 'ready' && (frame ?? (!comparison && <iframe title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={artifactDocument(content.html)} />))}
+        {content.state === 'ready' && (frame ?? (!comparison && (content.pdf
+          ? <PdfFrame pdf={content.pdf} title={title} />
+          : <iframe title={title} sandbox={ARTIFACT_SANDBOX} srcDoc={artifactDocument(content.html)} />)))}
         {comparison ?? (content.state !== 'ready' && <ArtifactPageStatus
           message={content.state === 'error' ? content.message : 'Loading…'}
           error={content.state === 'error'}

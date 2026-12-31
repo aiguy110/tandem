@@ -6,6 +6,12 @@ import { artifactDocument } from '../artifactDocument';
 import { artifactHash, parseArtifactRoute, type ArtifactEvent } from '../artifacts';
 import { ArtifactCard, ArtifactPage } from './ArtifactView';
 
+// jsdom has no canvas; the drawing itself is checked in a browser.
+vi.mock('./PdfView', () => ({
+  PdfPreview: ({ pdf }: { pdf: Blob }) => <span>thumbnail of {pdf.size} bytes</span>,
+  PdfDocument: ({ title }: { title: string }) => <div className="pdf-view" role="document" aria-label={title}><span>Pay to the order of Example</span></div>,
+}));
+
 const initialState = useStore.getState();
 const artifact: ArtifactEvent = { kind: 'artifact', artifactId: 'a'.repeat(64), type: 'html', title: 'Latency report', filename: 'latency.html', mimeType: 'text/html', size: 2048, createdAt: 1 };
 
@@ -79,6 +85,62 @@ describe('ArtifactCard', () => {
     expect(screen.getByText('rev 3')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Open Latency report' }));
     expect(parseArtifactRoute(window.location.hash)).toEqual({ sessionId: 'sess-1', artifactId: 'art-1', revision: 'beef' });
+  });
+});
+
+describe('PDF artifacts', () => {
+  const pdfBytes = '%PDF-1.7 dummy';
+  const servePdf = () => vi.mocked(fetch).mockImplementation(async () => new Response(pdfBytes, { headers: { 'Content-Type': 'application/pdf' } }));
+
+  it('previews a PDF card without a frame and downloads the original bytes', async () => {
+    servePdf();
+    const blobs: Blob[] = [];
+    URL.createObjectURL = (blob: Blob) => { blobs.push(blob); return 'blob:pdf'; };
+    URL.revokeObjectURL = () => {};
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const { container } = render(<ArtifactCard sessionId="sess-pdf" artifact={{ ...artifact, artifactId: 'pdf-card', revision: 'p1', type: 'pdf', filename: 'form.pdf', mimeType: 'application/pdf' }} />);
+    expect(await screen.findByText(`thumbnail of ${pdfBytes.length} bytes`)).toBeTruthy();
+    expect(screen.getByText('PDF')).toBeTruthy();
+    expect(container.querySelector('iframe')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    expect(blobs.map((blob) => blob.type)).toEqual(['application/pdf']);
+    expect(await blobs[0].text()).toBe(pdfBytes);
+  });
+
+  it('opens a PDF whose metadata is not loaded', async () => {
+    servePdf();
+    const { container } = render(<ArtifactPage route={{ sessionId: 'sess-pdf', artifactId: 'art-unknown' }} />);
+    await screen.findByRole('document', { name: 'Artifact' });
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Download' }).getAttribute('title')).toBe('Download artifact-art-unkn.pdf');
+  });
+
+  it('compares PDF revisions side by side only', async () => {
+    const route = comparisonHistory('compare-pdf')('r3');
+    servePdf();
+    render(<ArtifactPage route={route} />);
+    await screen.findByRole('document', { name: 'Plan v3' });
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+    expect(await screen.findByRole('document', { name: 'Older · rev 2: Plan v2' })).toBeTruthy();
+    expect(await screen.findByRole('document', { name: 'Newer · rev 3: Plan v3' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Inline' })).toBeNull();
+  });
+
+  it('quotes text selected in the PDF, and only there', async () => {
+    const route = comparisonHistory('review-pdf', 1)('r1');
+    servePdf();
+    render(<ArtifactPage route={route} />);
+    const text = await screen.findByText('Pay to the order of Example');
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+    const quote = screen.getByLabelText('Quote or section (optional)') as HTMLTextAreaElement;
+    const button = screen.getByRole('button', { name: 'Quote selection' });
+    window.getSelection()!.selectAllChildren(screen.getByText(/^Review ·/));
+    fireEvent.click(button);
+    expect(quote.value).toBe('');
+    expect(screen.getByText('Select text in the document first, or type a reference below.')).toBeTruthy();
+    window.getSelection()!.selectAllChildren(text);
+    fireEvent.click(button);
+    expect(quote.value).toBe('Pay to the order of Example');
   });
 });
 

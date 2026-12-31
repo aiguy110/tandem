@@ -163,9 +163,12 @@ function artifactUrl(sessionId: string, artifactId: string, revision?: string): 
 // reused by every preview and the full page. Bounded so a long session full
 // of large artifacts does not pin them all in memory.
 const MAX_CACHED = 24;
-const cache = new Map<string, Promise<string>>();
+const cache = new Map<string, Promise<ArtifactBody>>();
 
-export function fetchArtifact(sessionId: string, artifactId: string, revision?: string): Promise<string> {
+/** An artifact's document: HTML to run in a sandboxed frame, or a PDF. */
+export type ArtifactBody = { html: string; pdf?: undefined } | { pdf: Blob; html?: undefined };
+
+export function fetchArtifact(sessionId: string, artifactId: string, revision?: string): Promise<ArtifactBody> {
   const key = `${sessionId}\u0000${artifactId}\u0000${revision ?? ''}`;
   const hit = cache.get(key);
   if (hit) {
@@ -175,9 +178,13 @@ export function fetchArtifact(sessionId: string, artifactId: string, revision?: 
   }
   const token = storedToken();
   const pending = fetch(artifactUrl(sessionId, artifactId, revision), { headers: token ? { Authorization: `Bearer ${token}` } : {} })
-    .then((response) => {
+    .then(async (response): Promise<ArtifactBody> => {
       if (!response.ok) throw new Error(response.status === 404 ? 'Artifact not found' : `Artifact fetch failed (${response.status})`);
-      return response.text();
+      // The daemon decides the type from the content, so it also holds for
+      // links whose metadata is not loaded.
+      return response.headers.get('Content-Type')?.startsWith('application/pdf')
+        ? { pdf: await response.blob() }
+        : { html: await response.text() };
     });
   pending.catch(() => cache.delete(key));
   cache.set(key, pending);
@@ -185,7 +192,7 @@ export function fetchArtifact(sessionId: string, artifactId: string, revision?: 
   return pending;
 }
 
-export type ArtifactContent = { state: 'loading' } | { state: 'ready'; html: string } | { state: 'error'; message: string };
+export type ArtifactContent = { state: 'loading' } | ({ state: 'ready' } & ArtifactBody) | { state: 'error'; message: string };
 
 export function useArtifactContent(sessionId: string | undefined, artifactId: string, revision?: string, enabled = true): ArtifactContent {
   const key = sessionId && `${sessionId}\u0000${artifactId}\u0000${revision ?? ''}`;
@@ -194,15 +201,15 @@ export function useArtifactContent(sessionId: string | undefined, artifactId: st
     if (!sessionId || !enabled || !key) return;
     let live = true;
     fetchArtifact(sessionId, artifactId, revision)
-      .then((html) => { if (live) setLoaded({ key, content: { state: 'ready', html } }); })
+      .then((body) => { if (live) setLoaded({ key, content: { state: 'ready', ...body } }); })
       .catch((error: unknown) => { if (live) setLoaded({ key, content: { state: 'error', message: error instanceof Error ? error.message : String(error) } }); });
     return () => { live = false; };
   }, [sessionId, artifactId, revision, enabled, key]);
   return loaded && loaded.key === key ? loaded.content : { state: 'loading' };
 }
 
-export function downloadArtifact(html: string, filename: string): void {
-  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+export function downloadArtifact(body: ArtifactBody, filename: string): void {
+  const url = URL.createObjectURL(body.pdf ?? new Blob([body.html], { type: 'text/html' }));
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = filename;
