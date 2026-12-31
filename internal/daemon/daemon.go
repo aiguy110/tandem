@@ -746,7 +746,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		Transport: iroh.New(iroh.Config{
 			SecretKey: irohKey, ALPNs: []string{invites.ALPN}, PublicRelays: cfg.Relays.Public, Relays: cfg.Relays.Custom,
 			OnAddress: func(a iroh.Address) { inviteService.AddressChanged(a) },
+			OnPath:    func(peer string) { inviteService.PathChanged(peer) },
 		}),
+		SaveRelays: func(r config.RelayConfig) (config.RelayConfig, error) { return config.SaveRelays(cfg.Home, r) },
+		OnChange: func() {
+			if h := wsHandler.Load(); h != nil {
+				h.BroadcastInvitesChanged()
+			}
+		},
 	})
 	messagingService.SetPeers(inviteService)
 	agents.SetMessaging(messagingService)

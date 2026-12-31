@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/iroh"
@@ -97,6 +99,8 @@ type fakeTransport struct {
 	offline bool
 	cut     int // cut the answer of the nth dial from now; 0 is off
 	dials   int
+	paths   map[string]string
+	relays  []string
 }
 
 func (t *fakeTransport) ID() string    { return t.id }
@@ -115,6 +119,21 @@ func (t *fakeTransport) Address() iroh.Address {
 	return iroh.Address{ID: t.id, Relays: []string{"https://relay.example/"}, Direct: []string{"192.168.1.2:1"}}
 }
 func (t *fakeTransport) set(offline bool) { t.mu.Lock(); t.offline = offline; t.mu.Unlock() }
+func (t *fakeTransport) Path(peer string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.paths[peer]
+}
+func (t *fakeTransport) SetRelays(_ bool, custom []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.started, t.relays, t.paths = false, custom, nil
+}
+func (t *fakeTransport) Status() iroh.Status {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return iroh.Status{Running: t.started, Custom: t.relays}
+}
 func (t *fakeTransport) state() (started, offline bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -136,6 +155,7 @@ func (t *fakeTransport) Dial(_ context.Context, a iroh.Address, alpn string) (ne
 	}
 	t.mu.Lock()
 	t.dials++
+	t.paths = map[string]string{a.ID: iroh.PathDirect}
 	cut := t.cut == 1
 	if t.cut > 0 {
 		t.cut--
@@ -208,6 +228,8 @@ type host struct {
 	msg   *messaging.Service
 	inv   *Service
 	fleet map[string]string
+
+	changes atomic.Int32 // calls of OnChange
 }
 
 func newFabric() *fabric { return &fabric{eps: map[string]*fakeTransport{}} }
@@ -230,7 +252,9 @@ func (f *fabric) host(t *testing.T, id, endpoint string) *host {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.inv = New(Options{Store: db, Messaging: fleetView{h.msg, h.fleet}, Transport: h.tr, HostName: strings.ToUpper(id), Now: h.clock.Now})
+	h.inv = New(Options{Store: db, Messaging: fleetView{h.msg, h.fleet}, Transport: h.tr, HostName: strings.ToUpper(id), Now: h.clock.Now,
+		SaveRelays: func(r config.RelayConfig) (config.RelayConfig, error) { return config.SaveRelays(t.TempDir(), r) },
+		OnChange:   func() { h.changes.Add(1) }})
 	h.msg.SetPeers(h.inv)
 	f.mu.Lock()
 	f.eps[endpoint] = h.tr

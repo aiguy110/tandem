@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"time"
 )
@@ -59,6 +60,28 @@ type Config struct {
 	Relays       []string // more relay URLs
 	// OnAddress is called when this endpoint's address changes. It must not block.
 	OnAddress func(Address)
+	// OnPath is called when Path(peer) changes. It must not block.
+	OnPath func(peer string)
+}
+
+// How a connection to a peer runs at the moment.
+const (
+	PathDirect  = "direct"
+	PathRelayed = "relayed"
+)
+
+type connPath struct {
+	conn uint64
+	kind string
+}
+
+// Status is the endpoint's state for people to see.
+type Status struct {
+	Public  bool     // relay settings
+	Custom  []string // relay settings
+	Running bool
+	Relays  []string // relays peers can reach this endpoint through now
+	Err     error    // why it is down although it was started
 }
 
 // Transport is one Iroh endpoint. It does nothing on the network until Start.
@@ -73,7 +96,8 @@ type Transport struct {
 	helper  *helper            // nil while the helper is down
 	err     error              // why it is down
 	addr    Address
-	changed chan struct{} // closed and replaced on each change of the above
+	changed chan struct{}         // closed and replaced on each change of the above
+	paths   map[string][]connPath // open connections by peer, oldest first
 }
 
 // EndpointID derives the public endpoint ID from a secret key.
@@ -88,13 +112,103 @@ func Available() bool {
 }
 
 func New(cfg Config) *Transport {
-	return &Transport{cfg: cfg, id: EndpointID(cfg.SecretKey), streams: make(chan Stream), changed: make(chan struct{})}
+	return &Transport{cfg: cfg, id: EndpointID(cfg.SecretKey), streams: make(chan Stream), changed: make(chan struct{}), paths: map[string][]connPath{}}
 }
 
 func (t *Transport) ID() string { return t.id }
 
 // Relayed reports whether the endpoint may use a relay at all.
-func (t *Transport) Relayed() bool { return t.cfg.PublicRelays || len(t.cfg.Relays) > 0 }
+func (t *Transport) Relayed() bool {
+	public, custom := t.relays()
+	return public || len(custom) > 0
+}
+
+func (t *Transport) relays() (public bool, custom []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.cfg.PublicRelays, t.cfg.Relays
+}
+
+// SetRelays changes the relays to use. It stops the endpoint, whose next Start
+// applies them.
+func (t *Transport) SetRelays(public bool, custom []string) {
+	t.mu.Lock()
+	t.cfg.PublicRelays, t.cfg.Relays = public, slices.Clone(custom)
+	t.mu.Unlock()
+	t.Stop()
+	t.mu.Lock()
+	if t.cancel == nil {
+		t.addr = Address{} // it names the old relays
+	}
+	t.mu.Unlock()
+	slog.Info("Iroh relays changed", "public", public, "custom", custom)
+}
+
+func (t *Transport) Status() Status {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := Status{Public: t.cfg.PublicRelays, Custom: slices.Clone(t.cfg.Relays), Running: t.helper != nil}
+	switch {
+	case s.Running:
+		s.Relays = slices.Clone(t.addr.Relays)
+	case t.cancel != nil:
+		s.Err = t.err
+	}
+	return s
+}
+
+// Path says how the newest connection to peer runs, or "" without one.
+func (t *Transport) Path(peer string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.path(peer)
+}
+
+func (t *Transport) path(peer string) string {
+	if p := t.paths[peer]; len(p) > 0 {
+		return p[len(p)-1].kind
+	}
+	return ""
+}
+
+// setPath records a connection's path; kind "" means it closed.
+func (t *Transport) setPath(peer string, conn uint64, kind string) {
+	t.mu.Lock()
+	before := t.path(peer)
+	list := t.paths[peer]
+	i := slices.IndexFunc(list, func(p connPath) bool { return p.conn == conn })
+	switch {
+	case kind == "" && i >= 0:
+		list = slices.Delete(list, i, i+1)
+	case kind != "" && i >= 0:
+		list[i].kind = kind
+	case kind != "":
+		list = append(list, connPath{conn, kind})
+	}
+	if len(list) == 0 {
+		delete(t.paths, peer)
+	} else {
+		t.paths[peer] = list
+	}
+	changed := t.path(peer) != before
+	t.mu.Unlock()
+	if changed && t.cfg.OnPath != nil {
+		t.cfg.OnPath(peer)
+	}
+}
+
+// dropPaths forgets the connections of a helper that is gone.
+func (t *Transport) dropPaths() {
+	t.mu.Lock()
+	gone := t.paths
+	t.paths = map[string][]connPath{}
+	t.mu.Unlock()
+	if t.cfg.OnPath != nil {
+		for peer := range gone {
+			t.cfg.OnPath(peer)
+		}
+	}
+}
 
 // notify wakes waiters. t.mu is held.
 func (t *Transport) notify() {
@@ -163,8 +277,9 @@ func (t *Transport) Online(ctx context.Context) (Address, error) {
 	if err := t.Start(ctx); err != nil {
 		return Address{}, err
 	}
+	relayed := t.Relayed()
 	err := t.await(ctx, func() (bool, error) {
-		if t.Relayed() {
+		if relayed {
 			return len(t.addr.Relays) > 0, t.err
 		}
 		return len(t.addr.Direct) > 0, t.err
@@ -222,6 +337,7 @@ func (t *Transport) supervise(ctx context.Context, stopped chan struct{}) {
 			}
 			t.setHelper(nil, err)
 			h.close()
+			t.dropPaths()
 		}
 		if ctx.Err() != nil {
 			break

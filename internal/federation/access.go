@@ -327,6 +327,7 @@ var commandLevels = map[string]Level{
 	"invite_redeem":            LevelAdmin,
 	"invite_list":              LevelAdmin,
 	"invite_revoke":            LevelAdmin,
+	"relay_settings":           LevelAdmin,
 	"dashboard_access":         LevelAdmin,
 }
 

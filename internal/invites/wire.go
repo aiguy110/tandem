@@ -158,8 +158,12 @@ func (s *Service) call(ctx context.Context, addr iroh.Address, path string, body
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			s.mu.Lock()
+			_, wasDown := s.coolDown[addr.ID]
 			s.coolDown[addr.ID] = s.now().Add(unreachableFor)
 			s.mu.Unlock()
+			if !wasDown {
+				s.changed()
+			}
 		}
 		return fmt.Errorf("the other host does not answer: %w", err)
 	}
@@ -219,7 +223,7 @@ func (s *Service) peerEnded(link store.PeerLink) {
 	}
 	if ended {
 		slog.Info("peer link ended by the other host", "grant", link.ID, "endpoint", link.LocalAgent, "peer_host", link.PeerHost)
-		s.msg.PeerLinksChanged()
+		s.linksChanged()
 	}
 }
 
@@ -254,7 +258,7 @@ func (s *Service) heardFrom(endpointID, address string) {
 	s.mu.Unlock()
 	if wasDown {
 		slog.Info("peer answers again", "peer_endpoint", endpointID)
-		s.msg.PeerLinksChanged() // messages may be waiting for it
+		s.linksChanged() // messages may be waiting for it
 		s.Wake()
 	}
 	var a iroh.Address
@@ -393,7 +397,7 @@ func (s *Service) serveRedeem(_ context.Context, peer string, in redemption) (an
 	}
 	slog.Info("invite redeemed", "grant", l.ID, "role", l.Role, "first", first, "endpoint", l.LocalAgent, "peer_host", l.PeerHost, "peer_endpoint", peer, "budget_in", l.BudgetIn, "budget_out", l.BudgetOut)
 	if first {
-		s.msg.PeerLinksChanged()
+		s.linksChanged()
 	}
 	return s.offer(l)
 }

@@ -238,6 +238,32 @@ func resolveRelays(s RelaySettings) (RelayConfig, error) {
 	return out, nil
 }
 
+// SaveRelays writes `settings.federation.relays` to config.yml and returns the
+// settings as they will load.
+func SaveRelays(home string, r RelayConfig) (RelayConfig, error) {
+	r, err := resolveRelays(RelaySettings{Public: &r.Public, Custom: r.Custom})
+	if err != nil {
+		return RelayConfig{}, err
+	}
+	_, err = mutateConfigDoc(home, func(path string, doc map[string]any) error {
+		m := doc
+		for _, key := range []string{"settings", "federation"} {
+			switch next := m[key].(type) {
+			case nil:
+				sub := map[string]any{}
+				m[key], m = sub, sub
+			case map[string]any:
+				m = next
+			default:
+				return fmt.Errorf("parse %s: %s must be a mapping", path, key)
+			}
+		}
+		m["relays"] = RelaySettings{Public: &r.Public, Custom: r.Custom}
+		return nil
+	})
+	return r, err
+}
+
 // FederationParentSettings is the parent this daemon dials.
 type FederationParentSettings struct {
 	URL   string `yaml:"url,omitempty"`

@@ -185,13 +185,14 @@ async fn splice(sock: UnixStream, mut send: SendStream, mut recv: RecvStream) {
     tokio::join!(out, inn);
 }
 
-/// Reports the path in use whenever it changes.
+/// Reports the path in use whenever it changes. A peer can have several connections, so
+/// each event names its own.
 async fn report_paths(conn: Connection) {
-    let peer = conn.remote_id().to_string();
+    let (peer, id) = (conn.remote_id().to_string(), conn.stable_id());
     let mut last = String::new();
     loop {
         if let Some(reason) = conn.close_reason() {
-            event(json!({"event": "closed", "peer": peer, "reason": reason.to_string()}));
+            event(json!({"event": "closed", "peer": peer, "conn": id, "reason": reason.to_string()}));
             return;
         }
         let now = conn.paths().iter().find(|p| p.is_selected()).map(|p| {
@@ -201,7 +202,7 @@ async fn report_paths(conn: Connection) {
         if let Some((kind, remote, rtt)) = now
             && last != remote
         {
-            event(json!({"event": "path", "peer": peer, "kind": kind, "remote": remote, "rtt_us": rtt}));
+            event(json!({"event": "path", "peer": peer, "conn": id, "kind": kind, "remote": remote, "rtt_us": rtt}));
             last = remote;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

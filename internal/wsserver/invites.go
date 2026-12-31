@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/invites"
 )
 
@@ -17,13 +18,21 @@ type Invites interface {
 	Redeem(ctx context.Context, ticket, agent, alias string, sc invites.Scope) (invites.Info, error)
 	List(agent string) ([]invites.Info, error)
 	Revoke(id string) (invites.Info, error)
+	Relays() invites.Relays
+	SetRelays(config.RelayConfig) (invites.Relays, error)
+}
+
+// BroadcastInvitesChanged tells invite views to refresh. It says nothing about
+// the invites: a host that may only view this one hears it too.
+func (h *Handler) BroadcastInvitesChanged() {
+	h.broadcast(map[string]any{"t": "invites_changed"}, nil)
 }
 
 // inviteTimeout covers waiting for a relay and two requests to a slow peer.
 const inviteTimeout = 100 * time.Second
 
-// handleInvite serves the invite_* commands, which only people send: agents
-// have no tool for them. A ticket is a credential, so it is never logged and
+// handleInvite serves invite_* and relay_settings, which only people send:
+// agents have no tool for them. A ticket is a credential, so it is never logged and
 // only its creator's browser gets it.
 func (c *connection) handleInvite(m clientMessage) {
 	svc := c.server.opts.Invites
@@ -55,6 +64,12 @@ func (c *connection) handleInvite(m clientMessage) {
 			reply["invites"], err = svc.List(agent)
 		case "invite_revoke":
 			reply["invite"], err = svc.Revoke(m.InviteID)
+		case "relay_settings":
+			if m.Relays == nil {
+				reply["relays"] = svc.Relays()
+			} else {
+				reply["relays"], err = svc.SetRelays(*m.Relays)
+			}
 		default:
 			err = fmt.Errorf("unknown invite command %q", m.T)
 		}

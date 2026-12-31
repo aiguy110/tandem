@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/iroh"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/store"
@@ -37,6 +38,8 @@ const (
 	loopEvery  = 30 * time.Second
 	// idleStop is how long the endpoint stays up without any link or invite.
 	idleStop = 10 * time.Minute
+	// probeEvery spaces the attempts to connect to a peer whose link is shown.
+	probeEvery = 30 * time.Second
 	// keepEnded is how long ended links are listed. It covers MaxLifetime, so
 	// a peer that asks about a link before its deadline always gets an answer.
 	keepEnded = 31 * 24 * time.Hour
@@ -53,6 +56,11 @@ type Transport interface {
 	Address() iroh.Address
 	Dial(ctx context.Context, addr iroh.Address, alpn string) (net.Conn, error)
 	Accept(ctx context.Context) (iroh.Stream, error)
+	// Path says how the connection to a peer runs, "" without one.
+	Path(peer string) string
+	// SetRelays stops the endpoint; the next Start uses the new relays.
+	SetRelays(public bool, custom []string)
+	Status() iroh.Status
 }
 
 // Messaging is the part of internal/messaging that links attach to.
@@ -70,7 +78,12 @@ type Options struct {
 	Messaging Messaging
 	Transport Transport
 	HostName  string // what peers are told this host is called
-	Now       func() time.Time
+	// SaveRelays checks and keeps the relay settings, and returns them cleaned.
+	SaveRelays func(config.RelayConfig) (config.RelayConfig, error)
+	// OnChange is called when what List or Relays returns may have changed. It
+	// must not block.
+	OnChange func()
+	Now      func() time.Time
 }
 
 type Service struct {
@@ -83,22 +96,41 @@ type Service struct {
 	server *http.Server
 	wake   chan struct{}
 
+	saveRelays func(config.RelayConfig) (config.RelayConfig, error)
+	onChange   func()
+	relaysMu   sync.Mutex // one change of the relays at a time
+
 	mu       sync.Mutex
 	lastUse  time.Time
 	up       bool                 // the endpoint was started and not stopped since
 	greet    bool                 // peers have not heard this endpoint's current address
-	coolDown map[string]time.Time // endpoint ID to when it may be dialled again
+	coolDown map[string]time.Time // peers that did not answer, to when they may be dialled again
+	probed   map[string]time.Time // when List last had a peer dialled
 }
 
 func New(o Options) *Service {
 	s := &Service{st: o.Store, msg: o.Messaging, tr: o.Transport, name: cleanName(o.HostName), now: o.Now,
-		wake: make(chan struct{}, 1), coolDown: map[string]time.Time{}}
+		saveRelays: o.SaveRelays, onChange: o.OnChange,
+		wake: make(chan struct{}, 1), coolDown: map[string]time.Time{}, probed: map[string]time.Time{}}
 	if s.now == nil {
 		s.now = time.Now
 	}
 	s.client = s.newClient()
 	s.server = s.newServer()
 	return s
+}
+
+// changed tells the UI to look again.
+func (s *Service) changed() {
+	if s.onChange != nil {
+		s.onChange()
+	}
+}
+
+// linksChanged is changed for what messaging enforces too.
+func (s *Service) linksChanged() {
+	s.msg.PeerLinksChanged()
+	s.changed()
 }
 
 // Scope is what a person allows on one side. Nil fields mean the default when
@@ -145,6 +177,9 @@ type Info struct {
 	RedeemedAt   int64  `json:"redeemedAt,omitempty"`
 	ExpiresAt    int64  `json:"expiresAt"`
 	EndedAt      int64  `json:"endedAt,omitempty"`
+	// Path is how an active link's peer is reached now: "direct", "relayed",
+	// "unreachable", or "" while there is no connection.
+	Path string `json:"path,omitempty"`
 	// PeerUnaware: this host ended the link and could not tell the peer yet.
 	PeerUnaware bool `json:"peerUnaware,omitempty"`
 }
@@ -206,6 +241,7 @@ func (s *Service) Create(ctx context.Context, agent string, sc Scope) (string, I
 		return "", Info{}, err
 	}
 	slog.Info("invite created", "grant", l.ID, "endpoint", l.LocalAgent, "budget_in", in, "budget_out", out, "lifetime", sc.Lifetime, "relayed", len(addr.Relays) > 0)
+	s.changed()
 	s.Wake()
 	return text, s.info(l, nil), nil
 }
@@ -316,7 +352,7 @@ func (s *Service) Redeem(ctx context.Context, text, agent, alias string, sc Scop
 		return Info{}, err
 	}
 	slog.Info("invite redeemed", "grant", l.ID, "role", l.Role, "endpoint", l.LocalAgent, "peer_host", l.PeerHost, "peer_endpoint", l.EndpointID, "budget_in", l.BudgetIn, "budget_out", l.BudgetOut)
-	s.msg.PeerLinksChanged()
+	s.linksChanged()
 	s.Wake()
 	stored, err := s.st.PeerLink(l.ID)
 	if err != nil || stored == nil {
@@ -326,6 +362,7 @@ func (s *Service) Redeem(ctx context.Context, text, agent, alias string, sc Scop
 }
 
 // List returns the links and invites of agent, or all of them when it is "".
+// It has idle peers dialled in the background, so that Path is soon known.
 func (s *Service) List(agent string) ([]Info, error) {
 	if agent != "" {
 		local, err := s.msg.EndpointFor(agent)
@@ -345,10 +382,38 @@ func (s *Service) List(agent string) ([]Info, error) {
 	out := []Info{}
 	for _, l := range links {
 		if agent == "" || l.LocalAgent == agent {
-			out = append(out, s.info(l, peers))
+			i := s.info(l, peers)
+			if i.State == store.PeerLinkActive && i.Path != iroh.PathDirect && i.Path != iroh.PathRelayed {
+				s.probe(l.EndpointID)
+			}
+			out = append(out, i)
 		}
 	}
 	return out, nil
+}
+
+// probe dials a peer unless that was tried a moment ago.
+func (s *Service) probe(endpointID string) {
+	now := s.now()
+	s.mu.Lock()
+	skip := now.Before(s.coolDown[endpointID]) || now.Sub(s.probed[endpointID]) < probeEvery
+	if !skip {
+		s.probed[endpointID] = now
+	}
+	s.mu.Unlock()
+	if !skip {
+		go s.hello(context.Background(), endpointID)
+	}
+}
+
+func (s *Service) path(endpointID string) string {
+	s.mu.Lock()
+	_, down := s.coolDown[endpointID]
+	s.mu.Unlock()
+	if down {
+		return PathUnreachable
+	}
+	return s.tr.Path(endpointID)
 }
 
 // Revoke ends a link or withdraws an invite at once. The peer is told when it
@@ -367,7 +432,7 @@ func (s *Service) Revoke(id string) (Info, error) {
 	}
 	if ended {
 		slog.Info("invite revoked", "grant", id, "role", l.Role, "redeemed", l.EndpointID != "", "endpoint", l.LocalAgent, "peer_host", l.PeerHost)
-		s.msg.PeerLinksChanged()
+		s.linksChanged()
 		s.Wake()
 	}
 	if l, err = s.st.PeerLink(id); err != nil || l == nil {
@@ -398,6 +463,9 @@ func (s *Service) info(l store.PeerLink, peers map[string]store.IrohPeer) Info {
 		a := messaging.Address{Host: l.PeerHost, Agent: l.PeerAgent, Name: l.PeerName}
 		i.Peer = &AgentInfo{Address: a, Ref: s.msg.Ref(a)}
 		i.PeerEndpoint, i.PeerHostName = l.EndpointID, peers[l.EndpointID].Name
+		if i.State == store.PeerLinkActive {
+			i.Path = s.path(l.EndpointID)
+		}
 	}
 	return i
 }

@@ -51,8 +51,12 @@ func (s *Service) AddressChanged(iroh.Address) {
 	s.mu.Lock()
 	s.greet = true
 	s.mu.Unlock()
+	s.changed()
 	s.Wake()
 }
+
+// PathChanged is told that the path to a peer changed.
+func (s *Service) PathChanged(string) { s.changed() }
 
 func (s *Service) touch() {
 	s.mu.Lock()

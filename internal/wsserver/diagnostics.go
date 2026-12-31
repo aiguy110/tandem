@@ -115,6 +115,7 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"invite_check":              true,
 	"invite_redeem":             true,
 	"invite_revoke":             true,
+	"relay_settings":            true,
 	"dashboard_access":          true,
 	"paddler_revert":            true,
 	"paddler_promote":           true,

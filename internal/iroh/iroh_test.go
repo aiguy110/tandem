@@ -17,6 +17,26 @@ func newTestTransport(t *testing.T, seed byte) *Transport {
 	return tr
 }
 
+// An old connection that lingers must not hide the one in use, and its end must
+// not hide it either.
+func TestPathFollowsTheNewestConnection(t *testing.T) {
+	calls := 0
+	tr := New(Config{SecretKey: bytes.Repeat([]byte{3}, 32), OnPath: func(string) { calls++ }})
+	step := func(conn uint64, kind, want string, wantCalls int) {
+		t.Helper()
+		tr.setPath("p", conn, kind)
+		if got := tr.Path("p"); got != want || calls != wantCalls {
+			t.Fatalf("path = %q after %d changes, want %q after %d", got, calls, want, wantCalls)
+		}
+	}
+	step(1, PathRelayed, PathRelayed, 1)
+	step(2, PathDirect, PathDirect, 2)
+	step(1, PathDirect, PathDirect, 2)
+	step(1, "", PathDirect, 2)
+	step(1, "", PathDirect, 2)
+	step(2, "", "", 3)
+}
+
 func TestTransportStreamsAndRestart(t *testing.T) {
 	if !Available() {
 		t.Skip("the Iroh helper is not staged (scripts/stage-iroh-helper.sh)")
@@ -62,6 +82,12 @@ func TestTransportStreamsAndRestart(t *testing.T) {
 		}
 	}
 	echo(a, b, addrB, "hello")
+	for a.Path(b.ID()) != PathDirect || b.Path(a.ID()) != PathDirect {
+		if ctx.Err() != nil {
+			t.Fatalf("paths = %q, %q", a.Path(b.ID()), b.Path(a.ID()))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	// b answers over the connection a made, without knowing where a is.
 	echo(b, a, Address{ID: a.ID()}, "and back")
 
@@ -87,6 +113,16 @@ func TestTransportStreamsAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	echo(b, a, a.Address(), "after a crash")
+
+	// New relays need a new start, and nothing of the old one is left over.
+	b.SetRelays(false, nil)
+	if s := b.Status(); s.Running || s.Err != nil || b.Path(a.ID()) != "" || b.Address().ID != "" {
+		t.Fatalf("after SetRelays: %+v, path %q, address %+v", s, b.Path(a.ID()), b.Address())
+	}
+	if addrB, err = b.Online(ctx); err != nil || !b.Status().Running {
+		t.Fatalf("restart: %v, %+v", err, b.Status())
+	}
+	echo(b, a, a.Address(), "after new relays")
 
 	b.Stop()
 	short, stop := context.WithTimeout(ctx, 2*time.Second)

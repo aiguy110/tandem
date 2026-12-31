@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 type catalogGolden struct {
@@ -770,6 +772,44 @@ func TestResolveInferenceRejectsInvalidProviders(t *testing.T) {
 		if _, err := resolveInference(nil, InferenceSettings{Embeddings: p}); err == nil {
 			t.Errorf("%s: resolveInference accepted %+v", name, p)
 		}
+	}
+}
+
+func TestSaveRelaysKeepsOtherSettings(t *testing.T) {
+	home := t.TempDir()
+	path := ConfigFilePath(home)
+	if err := os.WriteFile(path, []byte("settings:\n  federation:\n    joinToken: keep\n    relays: {public: true, custom: [https://old.example]}\nother: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveRelays(home, RelayConfig{Custom: []string{"nonsense"}}); err == nil {
+		t.Error("saved a relay that is no URL")
+	}
+	if got, err := SaveRelays(home, RelayConfig{Custom: []string{" https://new.example "}}); err != nil || got.Public || len(got.Custom) != 1 || got.Custom[0] != "https://new.example" {
+		t.Fatalf("saved %+v, %v", got, err)
+	}
+	var doc struct {
+		Settings struct {
+			Federation struct {
+				JoinToken string        `yaml:"joinToken"`
+				Relays    RelaySettings `yaml:"relays"`
+			}
+		}
+		Other int
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	f := doc.Settings.Federation
+	if f.JoinToken != "keep" || doc.Other != 1 || f.Relays.Public == nil || *f.Relays.Public || len(f.Relays.Custom) != 1 || f.Relays.Custom[0] != "https://new.example" {
+		t.Errorf("config is now:\n%s", b)
+	}
+	// A host without a config file gets one.
+	if _, err := SaveRelays(t.TempDir(), RelayConfig{Public: true}); err != nil {
+		t.Error(err)
 	}
 }
 

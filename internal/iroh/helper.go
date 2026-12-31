@@ -92,13 +92,10 @@ func startHelper(ctx context.Context, t *Transport) (_ *helper, err error) {
 		}
 		close(h.done)
 	}()
-	relays := t.cfg.Relays
-	if relays == nil {
-		relays = []string{}
-	}
+	public, custom := t.relays()
 	line, err := json.Marshal(map[string]any{
 		"secret_key": hex.EncodeToString(t.cfg.SecretKey), "alpns": t.cfg.ALPNs,
-		"public_relays": t.cfg.PublicRelays, "relays": relays,
+		"public_relays": public, "relays": append([]string{}, custom...),
 		"dial_socket": filepath.Join(dir, "dial"), "accept_socket": filepath.Join(dir, "accept"),
 	})
 	if err != nil {
@@ -131,6 +128,7 @@ func (h *helper) readEvents(r io.Reader, t *Transport, ready chan struct{}) {
 			Connected bool
 			Error     string
 			Peer      string
+			Conn      uint64
 			Kind      string
 			RTT       int64 `json:"rtt_us"`
 			Reason    string
@@ -149,9 +147,15 @@ func (h *helper) readEvents(r io.Reader, t *Transport, ready chan struct{}) {
 		case "relay":
 			slog.Info("Iroh relay", "url", e.URL, "connected", e.Connected, "error", e.Error)
 		case "path":
-			slog.Info("Iroh path", "peer", e.Peer, "kind", e.Kind, "rtt_us", e.RTT)
+			slog.Info("Iroh path", "peer", e.Peer, "conn", e.Conn, "kind", e.Kind, "rtt_us", e.RTT)
+			kind := PathDirect
+			if e.Kind == "relay" {
+				kind = PathRelayed
+			}
+			t.setPath(e.Peer, e.Conn, kind)
 		case "closed":
-			slog.Info("Iroh connection closed", "peer", e.Peer, "reason", e.Reason)
+			slog.Info("Iroh connection closed", "peer", e.Peer, "conn", e.Conn, "reason", e.Reason)
+			t.setPath(e.Peer, e.Conn, "")
 		}
 	}
 	if err := sc.Err(); err != nil {

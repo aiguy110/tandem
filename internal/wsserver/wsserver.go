@@ -28,6 +28,7 @@ import (
 	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/automation"
 	"github.com/aiguy110/tandem/internal/browser"
+	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/cron"
 	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
@@ -702,8 +703,10 @@ type clientMessage struct {
 	BudgetIn    *int   `json:"budgetIn,omitempty"`
 	BudgetOut   *int   `json:"budgetOut,omitempty"`
 	LifetimeSec int64  `json:"lifetimeSec,omitempty"`
-	Listed      *bool  `json:"listed,omitempty"`
-	Paused      *bool  `json:"paused,omitempty"`
+	// Relays of relay_settings; nil only reads them.
+	Relays *config.RelayConfig `json:"relays,omitempty"`
+	Listed *bool               `json:"listed,omitempty"`
+	Paused *bool               `json:"paused,omitempty"`
 
 	// Paddler lifecycle and home files.
 	paddler.CreateRequest
@@ -2584,7 +2587,7 @@ func (c *connection) handle(m clientMessage) {
 		go c.handleTelegramAdmin(m)
 	case "people_admin":
 		c.handlePeopleAdmin(m)
-	case "invite_create", "invite_check", "invite_redeem", "invite_list", "invite_revoke":
+	case "invite_create", "invite_check", "invite_redeem", "invite_list", "invite_revoke", "relay_settings":
 		go c.handleInvite(m)
 	case "dashboard_access":
 		c.handleDashboardAccess(m)
@@ -2992,10 +2995,12 @@ func (c *connection) startSearch(m clientMessage) {
 // forwardFederation carries a host-qualified browser request over the
 // persistent child tunnel. The child's loopback bridge returns the ordinary
 // browser response unchanged, which preserves commands added after this code.
-// asyncForwards are read-only listings routed to a remote host concurrently
-// with the connection's other commands. Their replies are correlated or
-// idempotent snapshots, so reordering them is harmless.
+// asyncForwards are commands routed to a remote host concurrently with the
+// connection's other commands: read-only listings, and invite commands, which
+// may wait long for another host. Their replies are correlated or idempotent
+// snapshots, so reordering them is harmless.
 var asyncForwards = map[string]bool{
+	"invite_create": true, "invite_check": true, "invite_redeem": true, "invite_list": true, "invite_revoke": true, "relay_settings": true,
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
 	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
 	"get_messaging_state": true, "find_message_session": true, "list_agent_links": true, "new_repo_session_targets": true,
