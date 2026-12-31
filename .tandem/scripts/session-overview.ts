@@ -60,6 +60,8 @@ interface Row extends Ref {
   summary: string;
   detail: string;
   needsUser: boolean;
+  /** How triage sorted the turn; it colors the row. */
+  bin?: string;
   /** Message threads on which another agent asked for this turn's work. */
   asked?: string[];
   /** Message threads on which this turn got an answer. */
@@ -77,7 +79,7 @@ export function triageNeedsUser(triage: Turn["triage"]): boolean | undefined {
 export function updateRows(rows: Row[], row: Row): Row[] {
   const previous = rows.find(r => r.sessionId === row.sessionId);
   if (previous && (previous.endedAt > row.endedAt || (
-    previous.promptId === row.promptId && previous.needsUser === row.needsUser
+    previous.promptId === row.promptId && previous.needsUser === row.needsUser && previous.bin === row.bin
   ))) return rows;
   const fitting = fitRows([row, ...rows.filter(r => r.sessionId !== row.sessionId)]);
   return fitting.includes(row) ? fitting : rows;
@@ -347,16 +349,16 @@ async function main() {
       const previous = rows.find(row => row.sessionId === sessionId && row.promptId === promptId);
       const turn: Turn = await call("tandem-control.turn_read", { sessionId, promptId, toolChars: 0 });
       const needsUser = triageNeedsUser(turn.triage) ?? eventNeedsUser;
+      const bin = turn.triage?.bin;
       let row: Row;
       if (previous) {
-        if (needsUser === undefined || needsUser === previous.needsUser) {
-          // The user was already told about this row, and may have read it.
-          const id = JSON.stringify([sessionId, promptId]);
-          if (verdictOnly.has(id)) refs.delete(id);
-          continue;
-        }
-        row = { ...previous, needsUser };
-        if (needsUser) delete row.coveredBy;
+        const flipped = needsUser !== undefined && needsUser !== previous.needsUser;
+        // The user was already told about this row, and may have read it.
+        const id = JSON.stringify([sessionId, promptId]);
+        if (!flipped && verdictOnly.has(id)) refs.delete(id);
+        if (!flipped && (!bin || bin === previous.bin)) continue;
+        row = { ...previous, needsUser: needsUser ?? previous.needsUser, ...bin && { bin } };
+        if (row.needsUser) delete row.coveredBy;
       } else {
         if (!turn.ended) throw new Error("Finished turn not yet readable");
         if (rows.some(r => r.sessionId === sessionId && r.endedAt > turn.endedAt)) continue;
@@ -365,7 +367,7 @@ async function main() {
           console.log(`Skipped a turn without a reply: ${sessionId}/${promptId}`);
           continue;
         }
-        row = { sessionId, promptId, name: turn.sessionName.slice(0, 160), endedAt: turn.endedAt, ...turnThreads(turn.entries), ...await summarize(reply, needsUser) };
+        row = { sessionId, promptId, name: turn.sessionName.slice(0, 160), endedAt: turn.endedAt, ...turnThreads(turn.entries), ...await summarize(reply, needsUser), ...bin && { bin } };
       }
       const updated = updateRows(rows, row);
       if (updated === rows) continue;
