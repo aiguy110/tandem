@@ -292,8 +292,8 @@ be searched or resumed until it reconnects.
 
 ## Proposed Iroh federation
 
-Agreed on 2026-12-30. [Agent invites](#agent-invites) are built; host links and introductions
-are not. The preceding sections describe the federation that ships today. The work is
+Agreed on 2026-12-30. [Agent invites](#agent-invites) and [host links](#host-links) are
+built; introductions and moving existing links are not. The preceding sections describe the federation that ships today. The work is
 [roadmap §5](roadmap.md#5-iroh-federation).
 
 **Separate transport from trust.** Each daemon has one durable [Iroh endpoint](https://docs.iroh.computer/connect-two-endpoints.md)
@@ -399,11 +399,22 @@ limits. It grants no transcript, terminal, prompt, event or other host access.
 
 ### Host links
 
-Fleet View's **Add host** creates a one-time pairing ticket. The controlled host sees the
-requester and approves the same or lower access, using the existing `view`, `message`,
-`operate` and `admin` levels. One pairing can also grant the reverse direction, as a separate
-option that is off by default. Each host lists who has access and can **Revoke** it, which
-ends live subscriptions and survives reconnects and restarts.
+Fleet View's **Add host** creates a one-time pairing ticket, valid for one hour, that asks for
+access to another host. On that host, **Enter ticket** shows who asks and approves the same or
+lower access, using the `view`, `message`, `operate` and `admin` levels
+[above](#controlling-hosts-above-and-beside-you). One pairing can also grant the reverse
+direction, as a separate option that is off by default. The link has no deadline.
+
+**Paired hosts** in Fleet View lists each link with its path (`direct`, `relayed` or
+`unreachable`) and the level in each direction. Each host sets only what the other may do on
+it, at any time: a change applies at once, and a host that cannot be told now is told when it
+answers. **Unpair** ends the link on both, as does taking away its last access. Lowering or
+ending access also ends the live subscriptions it allowed, and survives reconnects and
+restarts. Pairing the same two hosts again replaces their link.
+
+A paired host appears beside the fleet with a dashed line, is neither parent nor child, and
+shows its own sessions only. A host that gives this one no access is listed under **Paired
+hosts** and nowhere else. A host already in the fleet cannot be paired.
 
 Host grants are direct and not transitive: if A can view B and B can operate C, A gets
 nothing on C. A dashboard host pairs with each worker it shows. Existing HTTP/YAML trees keep

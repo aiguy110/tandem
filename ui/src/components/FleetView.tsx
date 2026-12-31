@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { useStore, LOCAL_HOST_ID } from '../store';
 import type { FederationHost } from '../wire';
+import { HostLinksSection } from './HostLinks';
 
 const NODE_WIDTH = 260;
 const NODE_HEIGHT = 66;
@@ -23,6 +24,8 @@ export interface FleetEdge {
   parentId: string;
   // Which end opened the link's TCP connection, when the daemon reports it.
   dialer?: 'child' | 'parent';
+  // The two hosts are paired; neither is the other's parent.
+  paired?: true;
 }
 
 export interface FleetTopology {
@@ -100,6 +103,7 @@ export function projectFleet(hosts: FederationHost[]): FleetTopology {
   });
   const edges = nodes.flatMap((node): FleetEdge[] => {
     if (!node.parentId) return [];
+    if (node.host.link) return [{ childId: node.host.id, parentId: node.parentId, paired: true }];
     return [node.host.dialer ? { childId: node.host.id, parentId: node.parentId, dialer: node.host.dialer } : { childId: node.host.id, parentId: node.parentId }];
   });
   const maxDepth = Math.max(0, ...nodes.map((node) => node.depth));
@@ -124,6 +128,11 @@ function statusLabel(host: FederationHost): string {
 // Restricted access is worth saying; full (admin) access is the norm.
 function accessLabel(host: FederationHost): string {
   return host.access && host.access !== 'admin' ? ` · ${host.access} access` : '';
+}
+
+// How a paired host is reached. The status covers one that is not.
+function pathLabel(host: FederationHost): string {
+  return host.path && host.path !== 'unreachable' ? ` · ${host.path}` : '';
 }
 
 // Parent and TCP arrows share a link, so each is drawn a little to one side.
@@ -257,6 +266,10 @@ export function FleetView() {
             <svg width="26" height="10" aria-hidden="true"><line x1="1" y1="5" x2="18" y2="5" className="fleet-edge fleet-edge-tcp" markerEnd="url(#fleet-tcp-arrow)" /></svg>
             TCP source → destination
           </span>
+          <span className="fleet-legend-item">
+            <svg width="26" height="10" aria-hidden="true"><line x1="1" y1="5" x2="25" y2="5" className="fleet-edge fleet-edge-paired" /></svg>
+            Paired
+          </span>
           <span className="fleet-legend-hint">✎ or double-click a name to rename a host</span>
         </div>
         {renameError && <div className="fleet-error" role="alert">{renameError}</div>}
@@ -290,6 +303,14 @@ export function FleetView() {
                 const parent = nodeByID.get(edge.parentId)!;
                 const childY = child.y - NODE_HEIGHT / 2;
                 const parentY = parent.y + NODE_HEIGHT / 2;
+                if (edge.paired) {
+                  return (
+                    <path key={`${edge.childId}--${edge.parentId}`} className="fleet-edge fleet-edge-paired" data-paired-id={edge.childId}
+                      d={edgePath(child.x, childY, parent.x, parentY)}>
+                      <title>{`${hostName(parent.host)} and ${hostName(child.host)} are paired`}</title>
+                    </path>
+                  );
+                }
                 const shift = edge.dialer ? EDGE_OFFSET : 0;
                 const [src, dst] = edge.dialer === 'parent' ? [parent, child] : [child, parent];
                 return (
@@ -356,7 +377,7 @@ export function FleetView() {
                       >{hostName(node.host)}</text>
                     )}
                     <text className="fleet-version" x="12" y="42">{version(node.host)}</text>
-                    <text className="fleet-status" x="12" y="57">{statusLabel(node.host)}{accessLabel(node.host)}</text>
+                    <text className="fleet-status" x="12" y="57">{statusLabel(node.host)}{pathLabel(node.host)}{accessLabel(node.host)}</text>
                   </g>
                   {editing?.hostId !== node.host.id && (
                     <text
@@ -386,6 +407,7 @@ export function FleetView() {
             </svg>
           </div>
         </div>
+        <HostLinksSection />
         <div className="foot fleet-foot">
           <span>{fleet.nodes.length} {fleet.nodes.length === 1 ? 'node' : 'nodes'} · {fleet.edges.length} {fleet.edges.length === 1 ? 'link' : 'links'}</span>
           <div className="fleet-actions">

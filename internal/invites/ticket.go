@@ -13,12 +13,17 @@ import (
 )
 
 const (
-	ticketPrefix  = "tandem-invite-1:"
-	maxTicketSize = 4096
-	secretSize    = 32
+	ticketPrefix     = "tandem-invite-1:"
+	hostTicketPrefix = "tandem-host-1:"
+	maxTicketSize    = 4096
+	secretSize       = 32
 )
 
-var errBadTicket = errors.New("this is not a complete Tandem invite ticket; copy it again")
+var (
+	errBadTicket     = errors.New("this is not a complete Tandem ticket; copy it again")
+	errInviteTicket  = errors.New("this ticket invites an agent; enter it with an agent's external links")
+	errPairingTicket = errors.New("this ticket pairs hosts; enter it in Fleet View")
+)
 
 // ticket is what the issuer's user hands over. The secret proves it, so a
 // ticket never goes into a log, an error or the store.
@@ -28,25 +33,30 @@ type ticket struct {
 	Addr   iroh.Address `json:"addr"`
 }
 
-func (t ticket) encode() (string, error) {
+func (t ticket) encode(prefix string) (string, error) {
 	b, err := json.Marshal(t)
 	if err != nil {
 		return "", err
 	}
-	return ticketPrefix + base64.RawURLEncoding.EncodeToString(b), nil
+	return prefix + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// parseTicket accepts a ticket as pasted: chat apps and terminals wrap long
-// lines.
-func parseTicket(s string) (ticket, error) {
+// parseTicket accepts a ticket of one kind as pasted: chat apps and terminals
+// wrap long lines.
+func parseTicket(s, prefix string) (ticket, error) {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {
 			return -1
 		}
 		return r
 	}, s)
-	raw, ok := strings.CutPrefix(s, ticketPrefix)
-	if !ok || len(s) > maxTicketSize {
+	raw, ok := strings.CutPrefix(s, prefix)
+	switch {
+	case !ok && strings.HasPrefix(s, ticketPrefix):
+		return ticket{}, errInviteTicket
+	case !ok && strings.HasPrefix(s, hostTicketPrefix):
+		return ticket{}, errPairingTicket
+	case !ok || len(s) > maxTicketSize:
 		return ticket{}, errBadTicket
 	}
 	b, err := base64.RawURLEncoding.DecodeString(raw)

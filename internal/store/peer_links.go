@@ -64,7 +64,7 @@ const (
 var (
 	// ErrInviteUnknown covers an unknown ID and a wrong secret alike.
 	ErrInviteUnknown = errors.New("the invite is unknown or its ticket is damaged")
-	ErrInviteUsed    = errors.New("the invite was already used; ask for a new one")
+	ErrInviteUsed    = errors.New("the ticket was already used; ask for a new one")
 	ErrInviteEnded   = errors.New("the invite expired or was revoked")
 	// ErrPeerBound: a host ID belongs to the first endpoint that used it while
 	// that endpoint has a live link.
@@ -285,8 +285,9 @@ func bindIrohPeer(tx *sql.Tx, p IrohPeer, now int64) error {
 		return errors.New("invalid Iroh peer")
 	}
 	var live int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM iroh_peers p JOIN peer_links l ON l.endpointId = p.endpointId
-WHERE (p.hostId = ?1) != (p.endpointId = ?2) AND l.state = ?3 AND l.expiresAt > ?4`, p.HostID, p.EndpointID, PeerLinkActive, now).Scan(&live); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM iroh_peers p WHERE (p.hostId = ?1) != (p.endpointId = ?2) AND (
+EXISTS (SELECT 1 FROM peer_links l WHERE l.endpointId = p.endpointId AND l.state = ?3 AND l.expiresAt > ?4) OR
+EXISTS (SELECT 1 FROM host_links h WHERE h.endpointId = p.endpointId AND h.state = ?3))`, p.HostID, p.EndpointID, PeerLinkActive, now).Scan(&live); err != nil {
 		return err
 	}
 	if live > 0 {
@@ -394,6 +395,6 @@ func (s *Store) PrunePeerLinks(before int64) error {
 	if _, err := s.db.Exec(`DELETE FROM peer_links WHERE state = ? AND notify = 0 AND endedAt < ?`, PeerLinkEnded, before); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM iroh_peers WHERE endpointId NOT IN (SELECT endpointId FROM peer_links)`)
+	_, err := s.db.Exec(`DELETE FROM iroh_peers WHERE endpointId NOT IN (SELECT endpointId FROM peer_links) AND endpointId NOT IN (SELECT endpointId FROM host_links)`)
 	return err
 }

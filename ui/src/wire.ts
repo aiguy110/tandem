@@ -430,7 +430,13 @@ export interface FederationHost {
   // Which end of the link to parentId opened the TCP connection: the child
   // (the usual --parent dial) or the parent (adoption). Absent when unknown.
   dialer?: 'child' | 'parent';
+  // Set for a host paired with this one instead of being in its fleet, and
+  // how it is reached; path is absent before the first connection.
+  link?: 'iroh';
+  path?: LinkPath;
 }
+
+export type LinkPath = 'direct' | 'relayed' | 'unreachable';
 
 // One entry of the artifacts gallery: an artifact event and the session that
 // published it. sessionId is local to the host that answered list_artifacts.
@@ -1279,7 +1285,7 @@ export interface InviteInfo {
   expiresAt: number;
   endedAt?: number;
   // How the peer is reached; absent before the first connection.
-  path?: 'direct' | 'relayed' | 'unreachable';
+  path?: LinkPath;
   // The peer has not been told yet that the link ended.
   peerUnaware?: boolean;
 }
@@ -1293,6 +1299,51 @@ export interface InvitePreview {
   budgetOut: number;
   expiresAt: number;
   actsForOwner: boolean;
+}
+
+export type HostLinkLevel = 'none' | 'view' | 'message' | 'operate' | 'admin';
+
+// What a host link allows, seen from the host that was asked.
+export interface HostLinkAccess {
+  // What that host may do on the other one.
+  access: HostLinkLevel;
+  // What the other one may do on it.
+  grants: HostLinkLevel;
+}
+
+// A pairing of two hosts, or the ticket for one (docs/federation.md, "Host
+// links"). Times are Unix ms.
+export interface HostLinkInfo extends HostLinkAccess {
+  id: string;
+  role: 'issuer' | 'importer';
+  state: 'issued' | 'active' | 'ended';
+  endReason?: string;
+  // Absent until the ticket is redeemed.
+  peerHost?: string;
+  // What the asked host calls it.
+  peerName?: string;
+  // The name it gives itself; unverified.
+  peerHostName?: string;
+  peerEndpoint?: string;
+  createdAt: number;
+  // Of an unredeemed ticket; a link has no deadline.
+  expiresAt?: number;
+  pairedAt?: number;
+  endedAt?: number;
+  path?: LinkPath;
+  // The peer has not been told yet of a change made here.
+  peerUnaware?: boolean;
+}
+
+// What a pairing ticket offers: the most either host may get.
+export interface HostPreview extends HostLinkAccess {
+  id: string;
+  peerHost: string;
+  peerHostName?: string;
+  peerEndpoint: string;
+  expiresAt: number;
+  // The two hosts are paired already, and this would replace that link.
+  replaces?: boolean;
 }
 
 export interface RelaySettings {
@@ -1550,6 +1601,12 @@ export type ClientMsg =
   // Without an agent, every invite of the host.
   | { t: 'invite_list'; sessionId?: string; slug?: string; hostId?: string; corrId?: string }
   | { t: 'invite_revoke'; inviteId: string; hostId?: string; corrId?: string }
+  | ({ t: 'host_pair_create'; hostId?: string; corrId?: string } & HostLinkAccess)
+  | { t: 'host_pair_check'; ticket: string; hostId?: string; corrId?: string }
+  | ({ t: 'host_pair_redeem'; ticket: string; hostId?: string; corrId?: string } & HostLinkAccess)
+  | { t: 'host_links'; hostId?: string; corrId?: string }
+  | { t: 'host_link_access'; hostLinkId: string; grants: HostLinkLevel; hostId?: string; corrId?: string }
+  | { t: 'host_link_unpair'; hostLinkId: string; hostId?: string; corrId?: string }
   // Without relays, only reads them.
   | { t: 'relay_settings'; relays?: RelaySettings; hostId?: string; corrId?: string }
   | ({ t: 'dashboard_access'; slug: string; hostId?: string; corrId?: string } & DashboardAccessAction)
@@ -1743,6 +1800,10 @@ export type ServerMsg =
   | { t: 'invite_redeem'; corrId: string; invite: InviteInfo }
   | { t: 'invite_list'; corrId: string; invites?: InviteInfo[] }
   | { t: 'invite_revoke'; corrId: string; invite: InviteInfo }
+  | { t: 'host_pair_create'; corrId: string; ticket: string; link: HostLinkInfo }
+  | { t: 'host_pair_check'; corrId: string; preview: HostPreview }
+  | { t: 'host_pair_redeem' | 'host_link_access' | 'host_link_unpair'; corrId: string; link: HostLinkInfo }
+  | { t: 'host_links'; corrId: string; links?: HostLinkInfo[] }
   | { t: 'relay_settings'; corrId: string; relays: RelayStatus }
   // A host's invites, links or their connections changed; an open view re-lists.
   | { t: 'invites_changed'; hostId?: string }

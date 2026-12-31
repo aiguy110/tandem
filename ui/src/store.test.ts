@@ -176,6 +176,19 @@ it('deduplicates session summaries before storing rail order', () => {
 });
 
 describe('federation projections', () => {
+  it('forgets the sessions of a host that is no longer paired, history included', () => {
+    const paired = { id: 'desk', name: 'Desk', status: 'connected' as const, link: 'iroh' as const };
+    __testApplyServerMsg({ t: 'hosts', hosts: [paired] });
+    __testApplyServerMsg({ t: 'agents', agents: [summary({ id: 'mine' }), summary({ id: 'fed~desk~x', hostId: 'desk' })] });
+    __testApplyServerMsg({ t: 'event', sessionId: 'fed~desk~x', seq: 1, event: { kind: 'agent_message', text: 'theirs' } } as unknown as Parameters<typeof __testApplyServerMsg>[0]);
+    __testApplyServerMsg({ t: 'hosts', hosts: [{ ...paired, status: 'offline' }] });
+    expect(useStore.getState().sessions['fed~desk~x']).toBeDefined();
+
+    __testApplyServerMsg({ t: 'hosts', hosts: [] });
+    expect(Object.keys(useStore.getState().sessions)).toEqual(['mine']);
+    expect(useStore.getState().order).toEqual(['mine']);
+  });
+
   it('keeps host-scoped directories/catalogs separate and synthesizes local compatibility', () => {
     __testApplyServerMsg({ t: 'hosts', hosts: [{ id: 'worker-1', name: 'Build host', status: 'connected' }] });
     __testApplyServerMsg({ t: 'dirs', dirs: [{ path: '/remote/repo', name: 'repo', currentBranch: 'main', dirty: false, hasLiveAgent: false }], hostId: 'worker-1' });

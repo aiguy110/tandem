@@ -22,6 +22,7 @@ import (
 	"github.com/aiguy110/tandem/internal/promptfiles"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/gorilla/websocket"
 )
 
 // fakeAgent records prompts. Its turns end at once unless hold is set.
@@ -218,6 +219,20 @@ func (v fleetView) FleetHostNames() map[string]string {
 	return names
 }
 
+// fakeFederation accepts tunnels and echoes what comes over them, prefixed
+// with their grant.
+type fakeFederation struct{ changes atomic.Int32 }
+
+func (f *fakeFederation) PeersChanged() { f.changes.Add(1) }
+func (f *fakeFederation) ServePeer(conn *websocket.Conn, grantID string) {
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil || conn.WriteMessage(websocket.TextMessage, append([]byte(grantID+" "), data...)) != nil {
+			return
+		}
+	}
+}
+
 type host struct {
 	t     *testing.T
 	id    string
@@ -228,6 +243,7 @@ type host struct {
 	msg   *messaging.Service
 	inv   *Service
 	fleet map[string]string
+	fed   *fakeFederation
 
 	changes atomic.Int32 // calls of OnChange
 }
@@ -244,7 +260,7 @@ func (f *fabric) host(t *testing.T, id, endpoint string) *host {
 	}
 	h := &host{t: t, id: id, db: db, clock: &clock{t: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
 		tr:   &fakeTransport{f: f, id: endpoint, in: make(chan iroh.Stream)},
-		sess: &sessions{m: map[string]*session.Session{}}, fleet: map[string]string{}}
+		sess: &sessions{m: map[string]*session.Session{}}, fleet: map[string]string{}, fed: &fakeFederation{}}
 	h.msg, err = messaging.New(messaging.Options{
 		Store: db, Sessions: h.sess, SelfID: id, LocalName: strings.ToUpper(id), Now: h.clock.Now, Token: "tok", Notifications: notifications.New(),
 		FilesDir: t.TempDir(), Files: promptfiles.New(promptfiles.Options{}),
@@ -252,7 +268,7 @@ func (f *fabric) host(t *testing.T, id, endpoint string) *host {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.inv = New(Options{Store: db, Messaging: fleetView{h.msg, h.fleet}, Transport: h.tr, HostName: strings.ToUpper(id), Now: h.clock.Now,
+	h.inv = New(Options{Store: db, Messaging: fleetView{h.msg, h.fleet}, Transport: h.tr, Federation: h.fed, HostName: strings.ToUpper(id), Now: h.clock.Now,
 		SaveRelays: func(r config.RelayConfig) (config.RelayConfig, error) { return config.SaveRelays(t.TempDir(), r) },
 		OnChange:   func() { h.changes.Add(1) }})
 	h.msg.SetPeers(h.inv)

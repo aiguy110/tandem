@@ -327,6 +327,12 @@ var commandLevels = map[string]Level{
 	"invite_redeem":            LevelAdmin,
 	"invite_list":              LevelAdmin,
 	"invite_revoke":            LevelAdmin,
+	"host_pair_create":         LevelAdmin,
+	"host_pair_check":          LevelAdmin,
+	"host_pair_redeem":         LevelAdmin,
+	"host_links":               LevelAdmin,
+	"host_link_access":         LevelAdmin,
+	"host_link_unpair":         LevelAdmin,
 	"relay_settings":           LevelAdmin,
 	"dashboard_access":         LevelAdmin,
 }

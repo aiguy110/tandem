@@ -304,8 +304,9 @@ func (h *Handler) federationHosts() []federation.Host {
 }
 
 // withoutDirectoryOnlyHosts drops hosts that only share their agent directory
-// with this one: agents here can message agents there, but a browser can show
-// nothing of them. One that other listed hosts hang below is kept.
+// with this one, and paired hosts that give this one no access: agents here can
+// message agents there, but a browser can show nothing of them. One that other
+// listed hosts hang below is kept.
 func withoutDirectoryOnlyHosts(hosts []federation.Host) []federation.Host {
 	parents := map[string]bool{}
 	for _, host := range hosts {
@@ -315,7 +316,7 @@ func withoutDirectoryOnlyHosts(hosts []federation.Host) []federation.Host {
 	}
 	dropped := map[string]bool{}
 	hosts = slices.DeleteFunc(hosts, func(host federation.Host) bool {
-		drop := host.Access == federation.LevelDirectory.String() && !parents[host.ID]
+		drop := (host.Access == federation.LevelDirectory.String() || host.Link != "" && host.Access == federation.LevelNone.String()) && !parents[host.ID]
 		dropped[host.ID] = drop
 		return drop
 	})
@@ -344,16 +345,9 @@ func (h *Handler) broadcastHistoryUpdated(agent string) {
 
 // broadcastHosts sends every browser this daemon's current host list.
 func (h *Handler) broadcastHosts() {
-	h.mu.Lock()
-	connections := make([]*connection, 0, len(h.connections))
-	for c := range h.connections {
-		connections = append(connections, c)
-	}
-	h.mu.Unlock()
-	hosts := h.federationHosts()
-	for _, c := range connections {
-		c.send(map[string]any{"t": "hosts", "hosts": hosts})
-	}
+	h.broadcastVisible(func(see func(string) bool) map[string]any {
+		return map[string]any{"t": "hosts", "hosts": h.visibleHosts(see)}
+	})
 }
 
 func New(opts Options) *Handler {
@@ -478,6 +472,9 @@ func (h *Handler) broadcastFederationEvent(hostID string, payload json.RawMessag
 	}
 	h.mu.Unlock()
 	for _, c := range connections {
+		if !h.sees(c.scope)(hostID) {
+			continue
+		}
 		if remoteID != "" {
 			c.mu.Lock()
 			_, subscribed := c.remoteSubs[remoteID]
@@ -553,6 +550,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	c := newConnection(h, ws)
 	c.peer = newPeerInfo(r)
+	c.scope = r.URL.Query().Get("scope")
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -705,8 +703,13 @@ type clientMessage struct {
 	LifetimeSec int64  `json:"lifetimeSec,omitempty"`
 	// Relays of relay_settings; nil only reads them.
 	Relays *config.RelayConfig `json:"relays,omitempty"`
-	Listed *bool               `json:"listed,omitempty"`
-	Paused *bool               `json:"paused,omitempty"`
+	// host_*: hosts paired with this one. Access is what this host may do on
+	// the other, Grants what the other may do here; both are access levels.
+	HostLinkID string `json:"hostLinkId,omitempty"`
+	Access     string `json:"access,omitempty"`
+	Grants     string `json:"grants,omitempty"`
+	Listed     *bool  `json:"listed,omitempty"`
+	Paused     *bool  `json:"paused,omitempty"`
 
 	// Paddler lifecycle and home files.
 	paddler.CreateRequest
@@ -829,6 +832,7 @@ type connection struct {
 	audioFocusID            string
 	remoteSubscriptionTails map[string]chan struct{}
 	peer                    peerInfo
+	scope                   string // see Handler.sees; set before run
 }
 
 // MaxClientMessageBytes caps one browser→daemon frame. Prompts carry pasted
@@ -1770,7 +1774,7 @@ func (c *connection) handle(m clientMessage) {
 			c.send(withCorr(map[string]any{"t": "hosts", "hosts": []any{}}, m.CorrID))
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "hosts", "hosts": c.server.federationHosts()}, m.CorrID))
+		c.send(withCorr(map[string]any{"t": "hosts", "hosts": c.server.hostsFor(c.scope)}, m.CorrID))
 		return
 	}
 	// A display name belongs to this daemon's view, so it is never relayed
@@ -1893,7 +1897,7 @@ func (c *connection) handle(m clientMessage) {
 		go func() {
 			started := time.Now()
 			c.server.agentsMu.Lock()
-			sessions := c.server.sessionSummaries()
+			sessions := c.server.sessionSummaries(c.server.sees(c.scope))
 			c.send(withCorr(map[string]any{"t": "agents", "agents": sessions}, m.CorrID))
 			c.server.agentsMu.Unlock()
 			slog.Info("websocket session listing completed", "connection_id", c.id, "sessions", len(sessions), "elapsed_ms", time.Since(started).Milliseconds())
@@ -2419,7 +2423,7 @@ func (c *connection) handle(m clientMessage) {
 		}
 		c.commandAck(m, sessionID)
 		if c.server.opts.Federation != nil {
-			c.send(map[string]any{"t": "hosts", "hosts": c.server.federationHosts()})
+			c.send(map[string]any{"t": "hosts", "hosts": c.server.hostsFor(c.scope)})
 		}
 	case "get_spawn_options":
 		// The probe launches an ACP process and may first wait to provision the
@@ -2589,6 +2593,8 @@ func (c *connection) handle(m clientMessage) {
 		c.handlePeopleAdmin(m)
 	case "invite_create", "invite_check", "invite_redeem", "invite_list", "invite_revoke", "relay_settings":
 		go c.handleInvite(m)
+	case "host_pair_create", "host_pair_check", "host_pair_redeem", "host_links", "host_link_access", "host_link_unpair":
+		go c.handleHostLink(m)
 	case "dashboard_access":
 		c.handleDashboardAccess(m)
 	case "paddler_script_report":
@@ -3001,6 +3007,7 @@ func (c *connection) startSearch(m clientMessage) {
 // snapshots, so reordering them is harmless.
 var asyncForwards = map[string]bool{
 	"invite_create": true, "invite_check": true, "invite_redeem": true, "invite_list": true, "invite_revoke": true, "relay_settings": true,
+	"host_pair_create": true, "host_pair_check": true, "host_pair_redeem": true, "host_links": true,
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
 	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
 	"get_messaging_state": true, "find_message_session": true, "list_agent_links": true, "new_repo_session_targets": true,
@@ -3024,6 +3031,11 @@ var asyncForwards = map[string]bool{
 }
 
 func (c *connection) forwardFederation(m clientMessage) {
+	if !c.server.sees(c.scope)(m.HostID) {
+		slog.Warn("refused a command for a host outside the connection's scope", "connection_id", c.id, "scope", c.scope, "type", m.T, "host_id", m.HostID, "origin", m.FederationOrigin)
+		c.commandError(m, fmt.Errorf("unknown host %q", m.HostID))
+		return
+	}
 	// Reserve at the parent as well: older children may ignore requestId.
 	// A lost federation result remains uncertain rather than forwarding twice.
 	requestKey := ""
@@ -3140,7 +3152,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// Inspecting every worktree, walking a large one for its size, or
 		// removing it can each outlast the default; the child bounds them itself.
 		callTimeout = 3 * time.Minute
-	case "invite_create", "invite_check", "invite_redeem":
+	case "invite_create", "invite_check", "invite_redeem", "host_pair_create", "host_pair_check", "host_pair_redeem":
 		// The host may wait for a relay and for a slow peer.
 		callTimeout = inviteTimeout + 10*time.Second
 	case "inference_embed", "resolve_secret":
@@ -3320,8 +3332,9 @@ func SplitRemoteSessionID(id string) (hostID, sessionID string, ok bool) {
 
 // sessionSummaries combines local sessions with the current snapshots received
 // from child tunnels. Remote IDs are namespaced, avoiding collisions between
-// otherwise ordinary local agent names on different hosts.
-func (h *Handler) sessionSummaries() []any {
+// otherwise ordinary local agent names on different hosts. Only hosts see
+// allows are included.
+func (h *Handler) sessionSummaries(see func(string) bool) []any {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	local := h.opts.Registry.Summaries(ctx)
@@ -3333,7 +3346,7 @@ func (h *Handler) sessionSummaries() []any {
 		return out
 	}
 	for _, host := range h.opts.Federation.Hosts() {
-		if len(host.Snapshot) == 0 {
+		if len(host.Snapshot) == 0 || !see(host.ID) {
 			continue
 		}
 		var snapshot struct {
@@ -3362,7 +3375,7 @@ func (h *Handler) sessionSummaries() []any {
 }
 
 func (c *connection) sendSystemNotifications(corrID json.RawMessage) {
-	c.send(withCorr(map[string]any{"t": "system_notifications", "notifications": c.server.systemNotifications()}, corrID))
+	c.send(withCorr(map[string]any{"t": "system_notifications", "notifications": c.server.systemNotifications(c.server.sees(c.scope))}, corrID))
 }
 
 // systemNotifications merges this daemon's own notifications with those
@@ -3370,7 +3383,7 @@ func (c *connection) sendSystemNotifications(corrID json.RawMessage) {
 // message but carries a host-namespaced ID, so acting on it routes back over
 // the tunnel to the daemon that raised it rather than hitting the parent's own
 // update service.
-func (h *Handler) systemNotifications() []notifications.Notification {
+func (h *Handler) systemNotifications(see func(string) bool) []notifications.Notification {
 	items := []notifications.Notification{}
 	if h.opts.Notifications != nil {
 		items = h.opts.Notifications.List()
@@ -3384,7 +3397,9 @@ func (h *Handler) systemNotifications() []notifications.Notification {
 	h.mu.Lock()
 	hostIDs := make([]string, 0, len(h.remoteNotifications))
 	for hostID := range h.remoteNotifications {
-		hostIDs = append(hostIDs, hostID)
+		if see(hostID) {
+			hostIDs = append(hostIDs, hostID)
+		}
 	}
 	sort.Strings(hostIDs)
 	for _, hostID := range hostIDs {
@@ -3495,16 +3510,9 @@ func (h *Handler) fetchHostNotifications(hostID string) {
 // signature; the snapshot is recomputed here because it also folds in remote
 // hosts, which the Center itself knows nothing about.
 func (h *Handler) broadcastSystemNotifications([]notifications.Notification) {
-	message := map[string]any{"t": "system_notifications", "notifications": h.systemNotifications()}
-	h.mu.Lock()
-	connections := make([]*connection, 0, len(h.connections))
-	for c := range h.connections {
-		connections = append(connections, c)
-	}
-	h.mu.Unlock()
-	for _, c := range connections {
-		c.send(message)
-	}
+	h.broadcastVisible(func(see func(string) bool) map[string]any {
+		return map[string]any{"t": "system_notifications", "notifications": h.systemNotifications(see)}
+	})
 }
 
 func (c *connection) commandAck(m clientMessage, sessionID string) {
@@ -3728,16 +3736,9 @@ func (h *Handler) BroadcastAgents() { h.broadcastAgents() }
 func (h *Handler) broadcastAgents() {
 	h.agentsMu.Lock()
 	defer h.agentsMu.Unlock()
-	sessions := h.sessionSummaries()
-	h.mu.Lock()
-	connections := make([]*connection, 0, len(h.connections))
-	for c := range h.connections {
-		connections = append(connections, c)
-	}
-	h.mu.Unlock()
-	for _, c := range connections {
-		c.send(map[string]any{"t": "agents", "agents": sessions})
-	}
+	h.broadcastVisible(func(see func(string) bool) map[string]any {
+		return map[string]any{"t": "agents", "agents": h.sessionSummaries(see)}
+	})
 }
 
 // agentsRefreshDelay batches status-driven session-list refreshes. Every

@@ -3,7 +3,8 @@
 // children. Either end of a link may open its connection -- a child dials its
 // parent (--parent), or a parent dials and adopts a child it can reach but
 // that cannot reach it, such as a Tandem in a container. Once connected, both
-// kinds of link speak the same protocol.
+// kinds of link speak the same protocol. Beside the tree, a host can be paired
+// with others over Iroh; see peerlink.go.
 package federation
 
 import (
@@ -109,6 +110,11 @@ type Host struct {
 	// connection: DialerChild or DialerParent (adoption). Empty when unknown,
 	// e.g. reported by a daemon predating it.
 	Dialer string `json:"dialer,omitempty"`
+	// Link is LinkIroh for a host paired with this one, which is outside the
+	// tree. Path then says how it is reached: "direct", "relayed",
+	// "unreachable", or "" while there is no connection.
+	Link string `json:"link,omitempty"`
+	Path string `json:"path,omitempty"`
 	// Rules is the host's own access policy, carried so each relay can
 	// decide which hosts (and snapshots) a requester may see.
 	Rules  Policy `json:"rules,omitempty"`
@@ -200,6 +206,9 @@ type Options struct {
 	// commands, so each child's subscriptions and events stay separate. Nil
 	// disables upstream control on this daemon.
 	NewLocal func() (Local, error)
+	// NewPeerLocal opens a private command bridge for a paired host. It must
+	// show this host alone: none of its children, parents or paired hosts.
+	NewPeerLocal func() (Local, error)
 	// Children are hosts this daemon dials and adopts; see RunChildLinks.
 	Children []ChildLink
 	// JoinToken, when set, lets a parent that presents it adopt this daemon
@@ -273,6 +282,8 @@ type Service struct {
 	// keyed by adoptionKey. rejectedAdoptions are refused until restart.
 	pendingAdoptions  map[string]pendingAdoption
 	rejectedAdoptions map[string]bool
+
+	peers peerLinks
 }
 
 // pendingAdoption is a parent asking to adopt this daemon without a join token.
@@ -369,6 +380,8 @@ type tunnelMessage struct {
 	// parent reports it when registering instead, so only an adopting parent
 	// relies on this.
 	Name string `json:"name,omitempty"`
+	// Access (on the "welcome" of a paired host) is what the receiver may do.
+	Access string `json:"access,omitempty"`
 }
 
 // ErrConnectionLost reports that the tunnel carrying a command ended before
@@ -475,7 +488,7 @@ func New(opts Options) (*Service, error) {
 		child.dialer = &childDialer
 		childLinks = append(childLinks, child)
 	}
-	service := &Service{childLinks: childLinks, joinToken: strings.TrimSpace(opts.JoinToken), pendingAdoptions: map[string]pendingAdoption{}, rejectedAdoptions: map[string]bool{}, store: opts.Store, notifications: opts.Notifications, buildVersion: opts.BuildVersion, parentURL: parent, name: opts.Name, endpoint: opts.Endpoint, local: opts.Local, client: opts.HTTPClient, dialer: &dialer, poll: opts.PollInterval, snapshots: map[string]json.RawMessage{}, topologies: map[string][]Host{}, queues: map[string][]command{}, waiters: map[string]chan result{}, tunnels: map[string]*tunnel{}, subs: map[int]func(string, json.RawMessage){}, policy: opts.Policy, newLocal: opts.NewLocal, rules: map[string]Policy{}, children: map[string]*childLink{}}
+	service := &Service{childLinks: childLinks, joinToken: strings.TrimSpace(opts.JoinToken), pendingAdoptions: map[string]pendingAdoption{}, rejectedAdoptions: map[string]bool{}, store: opts.Store, notifications: opts.Notifications, buildVersion: opts.BuildVersion, parentURL: parent, name: opts.Name, endpoint: opts.Endpoint, local: opts.Local, client: opts.HTTPClient, dialer: &dialer, poll: opts.PollInterval, snapshots: map[string]json.RawMessage{}, topologies: map[string][]Host{}, queues: map[string][]command{}, waiters: map[string]chan result{}, tunnels: map[string]*tunnel{}, subs: map[int]func(string, json.RawMessage){}, policy: opts.Policy, newLocal: opts.NewLocal, rules: map[string]Policy{}, children: map[string]*childLink{}, peers: peerLinks{newLocal: opts.NewPeerLocal, out: map[string]*peerControl{}, in: map[string]*peerSession{}}}
 	// A prior process may have stopped without updating its connected peers.
 	// Until a new authenticated tunnel arrives, those durable records are
 	// offline rather than connected.
@@ -522,8 +535,9 @@ func (s *Service) HasParent() bool {
 	return err == nil && m != nil
 }
 
-// Hosts lists every host this daemon can address: its descendants, then
-// (when its parent offers a view) the hosts reached through that parent.
+// Hosts lists every host this daemon can address: its descendants, then the
+// hosts paired with it, then (when its parent offers a view) the hosts reached
+// through that parent.
 func (s *Service) Hosts() []Host {
 	self := s.selfID()
 	peers, err := s.store.FederationChildren()
@@ -534,9 +548,10 @@ func (s *Service) Hosts() []Host {
 	if err != nil {
 		slog.Warn("federation adopted host lookup failed", "error", err)
 	}
+	paired := s.pairedHosts()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]Host, 0, len(peers))
+	out := make([]Host, 0, len(peers)+len(paired))
 	for _, p := range peers {
 		h := Host{ID: p.ID, NodeID: p.ID, Route: []string{p.ID}, Depth: 1, Name: p.Name, Endpoint: p.Endpoint, Status: p.Status, LastSeen: p.LastSeenAt, ProtocolVersion: p.ProtocolVersion, BuildVersion: p.BuildVersion, nextID: p.ID}
 		if b := s.snapshots[p.ID]; len(b) != 0 {
@@ -555,16 +570,17 @@ func (s *Service) Hosts() []Host {
 	for i := range out {
 		out[i].Access = out[i].Rules.LevelFor(self, true).String()
 	}
+	out = append(out, paired...)
 	return append(out, s.upstreamHostsLocked()...)
 }
 
-// descendantHosts is Hosts without the hosts reached through the parent:
-// what this daemon advertises upstream as its subtree.
+// descendantHosts is Hosts without the paired hosts and those reached through
+// the parent: what this daemon advertises upstream as its subtree.
 func (s *Service) descendantHosts() []Host {
 	all := s.Hosts()
 	out := all[:0]
 	for _, h := range all {
-		if !h.Upstream {
+		if !h.Upstream && h.Link == "" {
 			out = append(out, h)
 		}
 	}
@@ -715,6 +731,9 @@ func (s *Service) Call(ctx context.Context, hostID string, payload json.RawMessa
 	if target.Upstream {
 		return s.callUpstream(ctx, target, origin, payload)
 	}
+	if target.Link != "" {
+		return s.callPeer(ctx, target, origin, payload)
+	}
 	directID := target.Route[0]
 	if len(target.Route) > 1 {
 		var envelope map[string]json.RawMessage
@@ -792,34 +811,39 @@ func (s *Service) callUpstream(ctx context.Context, target Host, origin string, 
 	if t == nil {
 		return nil, fmt.Errorf("federation: route to %q is offline: not connected to parent", target.ID)
 	}
+	commandType, _ := envelopeRoute(payload)
+	return s.callTunnel(ctx, t, target, origin, commandType, payload)
+}
+
+// callTunnel sends a command for target over t and waits for the response.
+func (s *Service) callTunnel(ctx context.Context, t *tunnel, target Host, origin, commandType string, payload json.RawMessage) (json.RawMessage, error) {
 	id, err := randomID()
 	if err != nil {
 		return nil, err
 	}
-	commandType, _ := envelopeRoute(payload)
 	done := make(chan result, 1)
 	s.mu.Lock()
 	s.waiters[id] = done
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.waiters, id); s.mu.Unlock() }()
-	slog.Info("sending federation command upstream", "host_id", target.ID, "host_name", target.Name, "type", commandType, "command_id", id, "origin", origin, "bytes", len(payload))
+	slog.Info("sending federation command over tunnel", "host_id", target.ID, "link", target.Link, "host_name", target.Name, "type", commandType, "command_id", id, "origin", origin, "bytes", len(payload))
 	if err := t.send(tunnelMessage{T: "command", ID: id, Payload: payload, Origin: origin}); err != nil {
-		slog.Warn("federation upstream command write failed", "host_id", target.ID, "command_id", id, "error", err)
+		slog.Warn("federation tunnel command write failed", "host_id", target.ID, "command_id", id, "error", err)
 		return nil, err
 	}
 	select {
 	case r := <-done:
 		if r.Error != "" {
-			slog.Warn("federation upstream command failed remotely", "host_id", target.ID, "type", commandType, "command_id", id, "error", r.Error)
+			slog.Warn("federation tunnel command failed remotely", "host_id", target.ID, "type", commandType, "command_id", id, "error", r.Error)
 			return nil, errors.New(r.Error)
 		}
-		slog.Info("federation upstream command completed", "host_id", target.ID, "type", commandType, "command_id", id, "bytes", len(r.Payload))
+		slog.Info("federation tunnel command completed", "host_id", target.ID, "type", commandType, "command_id", id, "bytes", len(r.Payload))
 		return r.Payload, nil
 	case <-t.closed:
-		slog.Warn("federation upstream command lost with its tunnel", "host_id", target.ID, "type", commandType, "command_id", id)
+		slog.Warn("federation tunnel command lost with its connection", "host_id", target.ID, "type", commandType, "command_id", id)
 		return nil, ErrConnectionLost
 	case <-ctx.Done():
-		slog.Warn("federation upstream command timed out", "host_id", target.ID, "type", commandType, "command_id", id, "error", ctx.Err())
+		slog.Warn("federation tunnel command timed out", "host_id", target.ID, "type", commandType, "command_id", id, "error", ctx.Err())
 		return nil, ctx.Err()
 	}
 }
@@ -917,6 +941,9 @@ func (s *Service) AccessLevelFor(hostID string) Level {
 	if peer, err := s.store.FederationChild(hostID); err == nil && trusted(peer) {
 		return s.policy.LevelForChild(hostID)
 	}
+	if peer, paired := s.peerWith(hostID); paired {
+		return peer.Granted
+	}
 	return s.policy.LevelFor(hostID, s.isAncestor(hostID))
 }
 
@@ -983,6 +1010,10 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request) {
 		// reveal that credential to an unauthenticated registration request,
 		// and do not reset an established host back to pending approval.
 		writeJSON(w, http.StatusUnauthorized, registerResponse{Status: "rejected", Error: "host is already registered; use its stored credential"})
+		return
+	}
+	if err := s.refusePaired(req.HostID); err != nil {
+		writeJSON(w, http.StatusConflict, registerResponse{Status: "rejected", Error: err.Error()})
 		return
 	}
 	rotated, err := s.rotateIdentity(req, federationToken(r))

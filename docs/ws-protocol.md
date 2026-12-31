@@ -1148,8 +1148,8 @@ carries it, and it cannot be shown again.
 | `relay_settings` | optional `relays`: `{public, custom[]}` to save and apply | `relays`: `{public, custom[], available, running, connected[], error?, endpointId}` |
 
 The daemon broadcasts `{t:'invites_changed'}` when an invite, a peer's connection or the relay
-settings change. It carries no details, because clients without admin access receive it too;
-send `invite_list` again. Expiry is not broadcast, so compare `expiresAt`.
+settings change, and likewise for [host links](#host-links). It carries no details, because
+clients without admin access receive it too; send `invite_list` again. Expiry is not broadcast, so compare `expiresAt`.
 
 An `invite` is `{id, role, state, endReason?, agent, peer?, peerHostName?, peerEndpoint?,
 budgetIn, budgetOut, createdAt, redeemedAt?, expiresAt, endedAt?, peerUnaware?, path?}`. `path` is
@@ -1161,6 +1161,32 @@ per hour as seen from this host: 0–10000, 60 by default. The lifetime is one m
 days, 24 hours by default. Times are Unix milliseconds. Errors return
 `{t:'ack', corrId, ok:false, error}`. Checking and redeeming contact the other host, so a
 reply can take up to 100 seconds.
+
+### Host links
+
+A host link pairs this host with one outside its fleet (see
+[federation.md](federation.md#host-links)). As with invites, only people send these commands,
+all take `corrId` and optional `hostId` and require admin access on a federated host, and the
+ticket appears in `host_pair_create`'s reply only.
+
+| Request `t` | Fields | Result, with the same `t` |
+|---|---|---|
+| `host_pair_create` | `access`, `grants` | `ticket`, `link` |
+| `host_pair_check` | `ticket` | `preview`: `{id, peerHost, peerHostName?, peerEndpoint, access, grants, expiresAt, replaces?}`. Does not use up the ticket |
+| `host_pair_redeem` | `ticket`, `access`, `grants` | `link`. Levels can only lower the ticket's |
+| `host_links` | | `links`, including those that ended in the last day |
+| `host_link_access` | `hostLinkId`, `grants` | `link`. `none` ends a link that gives no access the other way |
+| `host_link_unpair` | `hostLinkId` | `link`. Also withdraws an unredeemed ticket |
+
+`access` is what the asked host may do on the other one, and `grants` what the other may do on
+it: `none`, `view`, `message`, `operate` or `admin`. Both are required, and at least one is not
+`none`. A `link` is `{id, role, state, endReason?, peerHost?, peerName?, peerHostName?,
+peerEndpoint?, access, grants, createdAt, expiresAt?, pairedAt?, endedAt?, path?, peerUnaware?}`,
+with fields as in an `invite`; only an unredeemed ticket has `expiresAt`, and `endReason` can
+also be `replaced`. `invites_changed` announces changes here too.
+
+In `hosts`, a paired host has `link: 'iroh'` and, once connected, `path`, and no `parentId`. One
+that gives this host no access is absent.
 
 ## End-to-end mapping of ACP
 

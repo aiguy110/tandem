@@ -1903,6 +1903,7 @@ body.dock-resizing .app { transition: none; }
 .fleet-edge { fill: none; stroke: var(--border-strong); stroke-width: 2; }
 .fleet-edge-parent { stroke: var(--agent); }
 .fleet-edge-tcp { stroke: var(--warn); stroke-dasharray: 5 3; }
+.fleet-edge-paired { stroke: var(--ok); stroke-dasharray: 2 4; stroke-linecap: round; }
 .fleet-arrowhead { fill: var(--border-strong); }
 .fleet-arrowhead-parent { fill: var(--agent); }
 .fleet-arrowhead-tcp { fill: var(--warn); }
@@ -1922,6 +1923,9 @@ body.dock-resizing .app { transition: none; }
 .fleet-edit:hover, .fleet-edit:focus-visible { fill: var(--agent); outline: none; }
 .fleet-version { fill: var(--text-dim); font: 10px var(--font-mono); }
 .fleet-status { fill: var(--text-faint); font: 10px var(--font-ui); text-transform: uppercase; letter-spacing: .04em; }
+.fleet-links { flex: none; max-height: min(30vh, 240px); overflow-y: auto; padding: 10px 16px; border-top: 1px solid var(--border); }
+.fleet-link-levels { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; color: var(--text-dim); }
+.fleet-link-levels select { padding: 2px 4px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font: var(--fs-xs) var(--font-ui); }
 .fleet-foot { justify-content: space-between; }
 .fleet-actions { display: flex; gap: 8px; }
 @media (max-width: 560px) {
