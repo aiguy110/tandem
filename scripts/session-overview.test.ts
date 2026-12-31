@@ -46,6 +46,7 @@ test("revises only the overview and refuses broken or ambiguous dashboard anchor
 test("notifies before handling only event turns still covered by the saved dashboard", async () => {
   const newest = row("work", "new", 2);
   const pending = { ...row("needs user", "action", 1), needsUser: true };
+  const blocked = { ...row("stuck", "ask", 1), needsUser: true, bin: "blocked" };
   const refs = new Map([newest, pending, row("work", "old", 0), row("evicted", "one", 0)]
     .map(ref => [JSON.stringify([ref.sessionId, ref.promptId]), ref]));
   const snapshot = [newest, pending, { ...row("unrelated", "one", 0), needsUser: true }];
@@ -72,6 +73,12 @@ test("notifies before handling only event turns still covered by the saved dashb
     { sessionId: "work", promptId: "new", coveredBy: { dashboard: "heimdall" } },
     { sessionId: "needs user", promptId: "action", coveredBy: { dashboard: "heimdall" } },
   ]);
+
+  // A blocked turn's own card waits for the reply instead.
+  calls.length = 0;
+  await notifyAndHandle(record, [blocked], new Map([[JSON.stringify(["stuck", "ask"]), blocked]]));
+  expect(calls.slice(1)).toEqual([{ name: "tandem-control.turn_card_set",
+    args: { sessionId: "stuck", promptId: "ask", summary: "Build passed.", folded: false, clearOn: "reply" } }]);
 
   calls.length = 0;
   await notifyAndHandle(record, [newest], refs);

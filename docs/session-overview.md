@@ -63,7 +63,10 @@ sessions are refused.
   with an undo. Marking the turn again does not override the undo, and neither does it
   override a reminder the user set.
 - It is not a dismissal. The session stays unread and triage still finishes.
-- Turns that need the user can be handled too. The dashboard and its card must show them.
+- Turns that need the user can be handled too. The dashboard and its card must show them. The
+  overview script leaves turns sorted as Blocked or Needs decision in the rail instead, with
+  their summary, until the user replies or dismisses them
+  ([clearing rules](notification-policy.md#clearing-rules)).
 - Telegram pushes still go out, except for a turn already covered by another session's turn.
   A push usually goes out within seconds, so it can beat that decision.
 - The mark names one turn. The session's next turn raises a new card. A turn that says

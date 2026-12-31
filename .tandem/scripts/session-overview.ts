@@ -15,6 +15,8 @@
  *     reason: Notify the user where to find the saved summaries before moving any turn cards.
  *   - name: tandem-control.turn_mark_handled
  *     reason: Move only turn cards whose exact summaries are visible on Heimdall's dashboard.
+ *   - name: tandem-control.turn_card_set
+ *     reason: Keep Blocked and Needs decision cards, with their summary, in the notifications until the user replies or dismisses them.
  *   - name: tandem-artifacts.artifact_read
  *     reason: Read Heimdall's current dashboard before merging the overview into it.
  *   - name: tandem-artifacts.artifact_publish
@@ -78,6 +80,11 @@ interface Row extends Ref {
 // needing a decision does, even when the model is less sure the user must act.
 export function triageNeedsUser(triage: Turn["triage"]): boolean | undefined {
   return triage && (!!triage.needsUser || triage.bin === "blocked" || triage.bin === "needs_decision");
+}
+
+// Whether a turn's card stays in the notifications until the user replies.
+function waitsForReply(bin: string | undefined): boolean {
+  return bin === "blocked" || bin === "needs_decision";
 }
 
 export function updateRows(rows: Row[], row: Row): Row[] {
@@ -191,8 +198,13 @@ export async function notifyAndHandle(
     score: needsUser ? 1 : 0.5,
     link: { dashboard: "heimdall", params: new URLSearchParams({ session: first.sessionId }).toString() },
   });
-  for (const { sessionId, promptId, coveredBy } of covered) {
+  for (const { sessionId, promptId, coveredBy, bin, summary } of covered) {
     if (coveredBy) continue; // a redelivered event; coverTurns marked it
+    if (waitsForReply(bin)) {
+      // This also brings back a card marked handled before the verdict came.
+      await call("tandem-control.turn_card_set", { sessionId, promptId, summary, folded: false, clearOn: "reply" });
+      continue;
+    }
     await call("tandem-control.turn_mark_handled", {
       sessionId, promptId, reason: "Summarized on Heimdall’s session overview", coveredBy: { dashboard: "heimdall" },
     });
@@ -387,7 +399,7 @@ async function main() {
         const flipped = needsUser !== undefined && needsUser !== previous.needsUser;
         // The user was already told about this row, and may have read it.
         const id = JSON.stringify([sessionId, promptId]);
-        if (!flipped && verdictOnly.has(id)) refs.delete(id);
+        if (!flipped && verdictOnly.has(id) && (!waitsForReply(bin) || waitsForReply(previous.bin))) refs.delete(id);
         if (!flipped && (!bin || bin === previous.bin)) continue;
         row = { ...previous, needsUser: needsUser ?? previous.needsUser, ...bin && { bin } };
         if (row.needsUser) delete row.coveredBy;
