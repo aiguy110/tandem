@@ -138,6 +138,7 @@ The daemon serves the built UI (`ui/dist`) via `TANDEM_UI_DIR`; there is no sepa
 - `docs/browser.md` — shared browser (Playwright MCP + Steel, control token)
 - `docs/turn-triage.md` — sorting turn-end notifications with a decision model; the card menu
 - `docs/session-overview.md` — one dashboard for all sessions: script subscriptions, handled turn-ends, lineage, links (agreed, not built)
+- `docs/notification-policy.md` — scripts decide how notification cards are sorted, summarized and cleared; the rail replaces the overview dashboard (agreed, not built)
 - `docs/artifacts.md` — agent-published rendered artifacts (HTML): `tandem-artifacts` MCP, storage, preview + full-page UI
 - `docs/mcp-auth.md` — daemon-held OAuth sign-in + authenticating proxy for remote (HTTP) MCP servers
 - `docs/acp-notes.md` — pinned ACP protocol facts
