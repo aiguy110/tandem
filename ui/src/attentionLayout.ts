@@ -1,4 +1,4 @@
-import type { AttentionItem, TurnBin, TurnCardTriage, TurnHandled } from './wire';
+import type { AttentionItem, TurnBin, TurnCardPolicy, TurnCardTriage, TurnHandled } from './wire';
 
 export type NotificationsOrder = 'need' | 'time';
 
@@ -30,6 +30,18 @@ export function turnTriage(item: AttentionItem): TurnCardTriage | undefined {
   return item.kind === 'turn_complete' ? (item.details as { triage?: TurnCardTriage } | undefined)?.triage : undefined;
 }
 
+export function turnPolicy(item: AttentionItem): TurnCardPolicy | undefined {
+  return item.kind === 'turn_complete' ? (item.details as { policy?: TurnCardPolicy } | undefined)?.policy : undefined;
+}
+
+// Where a turn's card goes: what a script set outranks the verdict, and the
+// user's own correction outranks both.
+export function turnPlacement(item: AttentionItem): Pick<TurnCardPolicy, 'bin' | 'score' | 'folded'> {
+  const triage = turnTriage(item);
+  const policy = triage?.corrected ? undefined : turnPolicy(item);
+  return { bin: policy?.bin ?? triage?.bin, score: policy?.score ?? triage?.score, folded: policy?.folded ?? triage?.folded };
+}
+
 // The mark that keeps a turn's card in the Handled list, unless it was undone.
 export function turnHandled(item: AttentionItem): TurnHandled | undefined {
   const handled = item.kind === 'turn_complete' ? (item.details as { handled?: TurnHandled } | undefined)?.handled : undefined;
@@ -53,12 +65,12 @@ function scriptScore(item: AttentionItem): number | undefined {
 }
 
 function needScore(item: AttentionItem): number {
-  return scriptScore(item) ?? turnTriage(item)?.score ?? (item.severity === 'failure' ? FAILED_SCORE : UNSORTED_SCORE);
+  return scriptScore(item) ?? turnPlacement(item).score ?? (item.severity === 'failure' ? FAILED_SCORE : UNSORTED_SCORE);
 }
 
 // Whether sorting by need would differ from the plain order.
 export const canSortByNeed = (items: AttentionItem[]): boolean =>
-  items.some((item) => !isHidden(item) && (turnTriage(item) || scriptScore(item) !== undefined));
+  items.some((item) => !isHidden(item) && (scriptScore(item) !== undefined || Object.values(turnPlacement(item)).some((value) => value !== undefined)));
 
 // Sorts by need only when some host judges turns or a script scored its card;
 // otherwise the rail keeps its plain order. Bins sort by their highest-scoring
@@ -80,7 +92,7 @@ export function layoutAttention(items: AttentionItem[], order: NotificationsOrde
   for (const item of visible) {
     const scored = scriptScore(item) !== undefined;
     if (scored || item.kind === 'turn_complete') {
-      const bin = scored ? UPDATES.id : turnTriage(item)?.bin ?? UNSORTED.id;
+      const bin = scored ? UPDATES.id : turnPlacement(item).bin ?? UNSORTED.id;
       const members = bins.get(bin);
       if (members) members.push(item);
       else bins.set(bin, [item]);
@@ -91,7 +103,7 @@ export function layoutAttention(items: AttentionItem[], order: NotificationsOrde
   const sections = [...bins].filter(([, members]) => members.length).map(([id, members]) => {
     // Array sorting is stable, so equal scores stay newest first.
     members.sort((a, b) => needScore(b) - needScore(a));
-    const folded = (item: AttentionItem) => !!turnTriage(item)?.folded;
+    const folded = (item: AttentionItem) => !!turnPlacement(item).folded;
     return {
       key: id,
       label: [...TURN_BINS, UPDATES].find((bin) => bin.id === id)?.label ?? UNSORTED.label,

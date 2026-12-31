@@ -22,32 +22,21 @@ import (
 func (a *attentionProducers) markHandled(sessionID, promptID string, mark attention.TurnHandled, readSeq func(string) int64) (attention.HandleResult, error) {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	no := func(why string) (attention.HandleResult, error) { return attention.HandleResult{Why: why}, nil }
-	item, ok := a.Get(attention.TurnKind + ":" + sessionID)
-	if !ok || item.ResolvedAt != 0 {
-		return no("the turn has no open card: the user read or dismissed it, or it raised none")
-	}
-	var detail attention.TurnDetails
-	if err := json.Unmarshal(item.Details, &detail); err != nil {
-		return attention.HandleResult{}, err
-	}
-	match, err := a.cardShowsPrompt(item, detail.Seq, promptID, readSeq)
-	if err != nil {
-		return attention.HandleResult{}, err
-	}
+	turn, why, err := a.openTurnOf(sessionID, promptID, readSeq)
 	switch {
-	case !match:
-		return no("the session's card is for another turn")
-	case item.HiddenUntil != 0:
-		return no("the user set a reminder for this turn")
-	case detail.Handled != nil && !detail.Handled.Active():
-		return no("the user undid an earlier mark on this turn")
-	}
-	detail.Handled = &mark
-	if item.Details, err = json.Marshal(detail); err != nil {
+	case err != nil:
 		return attention.HandleResult{}, err
+	case why != "":
+	case turn.HiddenUntil != 0:
+		why = "the user set a reminder for this turn"
+	case turn.detail.Handled != nil && !turn.detail.Handled.Active():
+		why = "the user undid an earlier mark on this turn"
 	}
-	return attention.HandleResult{Handled: true}, a.Raise(item)
+	if why != "" {
+		return attention.HandleResult{Why: why}, nil
+	}
+	turn.detail.Handled = &mark
+	return attention.HandleResult{Handled: true}, a.saveTurn(turn)
 }
 
 // cardShowsPrompt reports whether the card raised at seq stands for the turn
@@ -66,13 +55,13 @@ func (a *attentionProducers) cardShowsPrompt(item attention.Item, seq int64, pro
 }
 
 // carried returns the details a silent turn takes over from the open card it
-// replaces, since that card still stands for the same reply: its handled mark
-// and the request that covers it. The caller holds turnMu.
+// replaces, since that card still stands for the same reply: its handled mark,
+// the request that covers it, and what a script set. The caller holds turnMu.
 func (a *attentionProducers) carried(sessionID string, seq int64, severity string) (kept attention.TurnDetails) {
-	item, ok := a.Get(attention.TurnKind + ":" + sessionID)
+	item, ok := a.Get(turnCardID(sessionID))
 	var detail attention.TurnDetails
 	if !ok || item.ResolvedAt != 0 || severity != "success" ||
-		json.Unmarshal(item.Details, &detail) != nil || (detail.Handled == nil && detail.CoveredByRequest == "") {
+		json.Unmarshal(item.Details, &detail) != nil || (detail.Handled == nil && detail.CoveredByRequest == "" && detail.Policy == nil) {
 		return kept
 	}
 	turn, err := turntriage.ReadTurn(a.db, sessionID, seq)
@@ -85,8 +74,8 @@ func (a *attentionProducers) carried(sessionID string, seq int64, severity strin
 		return kept
 	}
 	slog.Info("turn card marks kept across a silent turn", "session_id", sessionID, "seq", seq,
-		"handled", detail.Handled.Active(), "covered_by", detail.CoveredByRequest)
-	return attention.TurnDetails{Handled: detail.Handled, CoveredByRequest: detail.CoveredByRequest}
+		"handled", detail.Handled.Active(), "covered_by", detail.CoveredByRequest, "policy", detail.Policy != nil)
+	return attention.TurnDetails{Handled: detail.Handled, CoveredByRequest: detail.CoveredByRequest, Policy: detail.Policy}
 }
 
 // unhandle puts a handled card back in the rail.

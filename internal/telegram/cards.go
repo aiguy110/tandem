@@ -112,6 +112,9 @@ func (m *Manager) closeTurn(card store.TelegramCard) {
 		log.Error("telegram card reload failed", "error", err)
 		return
 	}
+	if current.CardID != card.CardID { // the turn's card was kept past a newer turn, under a new ID
+		return
+	}
 	current.Closed = true
 	if err := m.opts.Store.UpdateTelegramCard(*current); err != nil {
 		log.Error("telegram card update failed", "error", err)

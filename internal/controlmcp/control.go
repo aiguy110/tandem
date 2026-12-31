@@ -38,6 +38,7 @@ const (
 	TurnReadTool          = "turn_read"
 	TurnHandledTool       = "turn_mark_handled"
 	NotificationPostTool  = "notification_post"
+	TurnCardSetTool       = "turn_card_set"
 )
 
 // QuotaPath is the daemon route quota_status reads.
@@ -143,7 +144,7 @@ func (s *server) handle(ctx context.Context, line []byte) {
 			tools = append(tools, vaultListDeclaration(), vaultRequestDeclaration(), vaultCreateDeclaration(), vaultCaptureDeclaration(), vaultFileDeclaration())
 		}
 		if s.cfg.ScriptRun {
-			tools = append(tools, turnReadDeclaration(), notificationPostDeclaration())
+			tools = append(tools, turnReadDeclaration(), notificationPostDeclaration(), turnCardSetDeclaration())
 		}
 		s.result(req.ID, map[string]any{"tools": tools})
 	case "tools/call":
@@ -310,6 +311,29 @@ func (s *server) handle(ctx context.Context, line []byte) {
 				return
 			}
 			result := toolText("Notification posted.")
+			result["structuredContent"] = outcome
+			s.result(req.ID, result)
+		case TurnCardSetTool:
+			if !s.cfg.ScriptRun {
+				s.rpcError(req.ID, -32602, "turn_card_set is only available to automation scripts")
+				return
+			}
+			var args attention.TurnCardRequest
+			if err := json.Unmarshal(p.Arguments, &args); err != nil {
+				s.rpcError(req.ID, -32602, "invalid turn_card_set arguments: "+err.Error())
+				return
+			}
+			args.RunID = s.cfg.SessionID
+			var outcome attention.TurnCardResult
+			if err := s.daemonJSON(ctx, http.MethodPost, attention.TurnCardPath, "", args, &outcome); err != nil {
+				s.rpcError(req.ID, -32603, err.Error())
+				return
+			}
+			text := "The turn's card was updated."
+			if !outcome.Updated {
+				text = "Nothing was updated: " + outcome.Why + "."
+			}
+			result := toolText(text)
 			result["structuredContent"] = outcome
 			s.result(req.ID, result)
 		case TurnHandledTool:
@@ -511,7 +535,7 @@ func attentionDeclaration() map[string]any {
 func attentionListDeclaration() map[string]any {
 	return map[string]any{
 		"name":        AttentionListTool,
-		"description": "Read the attention items of this host, or of another with host, for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything. An open finished turn (kind turn_complete) has its session in subject and its promptId. One that turn triage has judged carries triage {bin, score, needsUser}: rank by score, and treat needsUser true as waiting on the user. handled {by, reason, coveredBy} means a script or paddler already dealt with the turn, so leave it out of a briefing. coveredByRequest names an open request_attention item from the same turn: report that item, not both.",
+		"description": "Read the attention items of this host, or of another with host, for a briefing or follow-up. Returns summaries only; it does not resolve, dismiss, or approve anything. An open finished turn (kind turn_complete) has its session in subject and its promptId. One that turn triage has judged carries triage {bin, score, needsUser}: rank by score, and treat needsUser true as waiting on the user. handled {by, reason, coveredBy} means a script or paddler already dealt with the turn, so leave it out of a briefing. coveredByRequest names an open request_attention item from the same turn: report that item, not both. policy {bin, score, folded, summary, clearOn} is what a script set on the card; its bin and score outrank triage unless triage.corrected is true. A session can have several open turns when clearOn is reply or dismiss.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"host":     map[string]string{"type": "string", "description": "Name of the host whose items to read; this one by default. That host must give this one view access."},
 			"state":    map[string]any{"type": "string", "enum": []string{"open", "resolved", "all"}, "default": "open"},
@@ -535,7 +559,7 @@ func quotaStatusDeclaration() map[string]any {
 func turnReadDeclaration() map[string]any {
 	return map[string]any{
 		"name":        TurnReadTool,
-		"description": "Read one turn of any session on this host, or on another with host: the prompt, the agent's replies and its tool calls. sessionId and promptId are the fields of a turn_ended event, and host is the event's host. Returns in structuredContent {sessionId, sessionName, promptId, startedAt, endedAt, ended, finalReply, entries: [{type: prompt|reply|tool_call|error, at, text, from, threadId, request, id, title, kind, status, input, output, truncated}], triage?: {bin: blocked|needs_decision|next_steps|question_answered|task_done|waiting, score, needsUser, folded, corrected}, cardOpen}, entries oldest first. cardOpen is false once the user has read, answered or dismissed the session's latest turn-end card. triage is Tandem's own judgement of a finished turn, with the user's correction; it is missing when turns are not judged here, and for the first seconds after a turn ends. A prompt has request: true if it asked this session for work; a message without it is an answer. Thoughts and subagents' own steps are left out.",
+		"description": "Read one turn of any session on this host, or on another with host: the prompt, the agent's replies and its tool calls. sessionId and promptId are the fields of a turn_ended event, and host is the event's host. Returns in structuredContent {sessionId, sessionName, promptId, startedAt, endedAt, ended, finalReply, entries: [{type: prompt|reply|tool_call|error, at, text, from, threadId, request, id, title, kind, status, input, output, truncated}], triage?: {bin: blocked|needs_decision|next_steps|question_answered|task_done|waiting, score, needsUser, folded, corrected}, cardOpen}, entries oldest first. cardOpen is false once neither this turn nor a later one has an open card in the user's notifications: they read, answered or dismissed it. triage is Tandem's own judgement of a finished turn, with the user's correction; it is missing when turns are not judged here, and for the first seconds after a turn ends. A prompt has request: true if it asked this session for work; a message without it is an answer. Thoughts and subagents' own steps are left out.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"host":      map[string]string{"type": "string", "description": "Name or ID of the session's host; this one by default. That host must give this one view access."},
 			"sessionId": map[string]string{"type": "string", "description": "The session the turn belongs to."},
@@ -563,6 +587,22 @@ func notificationPostDeclaration() map[string]any {
 				map[string]any{"required": []string{"sessionId"}},
 			}},
 		}, "required": []string{"key", "title", "link"}, "additionalProperties": false},
+	}
+}
+
+func turnCardSetDeclaration() map[string]any {
+	return map[string]any{
+		"name":        TurnCardSetTool,
+		"description": "Set how one finished turn's card looks in the user's notifications, and what clears it. Turns of sessions on this host only. Fields left out keep their value. A bin, score or folding the user corrected themselves stays as they set it. Returns in structuredContent {updated, why}: updated is false, without an error, when the turn has no open card, such as when the user already read it or a newer turn replaced it.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"sessionId": map[string]string{"type": "string", "description": "The session the turn belongs to, as in a turn_ended event."},
+			"promptId":  map[string]string{"type": "string", "description": "The prompt that started the turn, as in a turn_ended event."},
+			"bin":       map[string]any{"type": "string", "enum": []string{"blocked", "needs_decision", "next_steps", "question_answered", "task_done", "waiting"}, "description": "The group the card sorts into, instead of the one turn triage chose."},
+			"score":     map[string]any{"type": "number", "minimum": 0, "maximum": 1, "description": "The card's order, on the scale of turn_read's triage.score. Higher comes first."},
+			"folded":    map[string]any{"type": "boolean", "description": "Whether the card starts folded behind \"N more\", where it does not count in the badge."},
+			"summary":   map[string]any{"type": "string", "maxLength": attention.TurnSummaryLimit, "description": "One line shown on the card. An empty string removes it."},
+			"clearOn":   map[string]any{"type": "string", "enum": []string{attention.ClearOnRead, attention.ClearOnReply, attention.ClearOnDismiss}, "description": "What clears the card, besides dismissing it or closing the session. read, the default: the user reads the turn or replies. reply: the user replies to the session. dismiss: nothing else. With reply or dismiss the card also stays when a newer turn ends that the user did not start, and it moves back from the Handled list to the notifications."},
+		}, "required": []string{"sessionId", "promptId"}, "additionalProperties": false},
 	}
 }
 

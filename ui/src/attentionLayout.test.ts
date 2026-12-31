@@ -72,3 +72,15 @@ it('holds every card in place while the user works in the rail', () => {
     ['New', ['d'], []],
   ]);
 });
+
+it('puts a turn where a script wants it, unless the user corrected it', () => {
+  const set = (id: string, triage: object | undefined, policy: object) =>
+    item(id, { kind: 'turn_complete', severity: 'success', details: { seq: 1, triage, policy } });
+  const verdict = { bin: 'task_done', score: 0.1, folded: true };
+  expect(summary(layoutAttention([
+    set('moved', verdict, { bin: 'blocked', score: 0.9, folded: false }),
+    set('corrected', { ...verdict, corrected: true }, { bin: 'blocked', score: 0.9, folded: false }),
+    set('unjudged', undefined, { bin: 'waiting' }),
+    set('rule-only', verdict, { clearOn: 'reply' }),
+  ], 'need'))).toEqual([['Blocked', ['moved'], []], ['Waiting', ['unjudged'], []], ['Task done', [], ['corrected', 'rule-only']]]);
+});

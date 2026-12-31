@@ -472,6 +472,35 @@ func TestNotificationPostUsesActiveScriptIdentity(t *testing.T) {
 	}
 }
 
+func TestTurnCardSetIsForScripts(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req attention.TurnCardRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+			r.URL.Path != attention.TurnCardPath || req.RunID != "real-run" || req.Folded == nil || *req.Folded || req.Score != nil {
+			http.Error(w, "wrong script or card", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"updated":true}`)
+	}))
+	defer daemon.Close()
+	call := func(script bool) string {
+		t.Helper()
+		var out strings.Builder
+		in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"turn_card_set","arguments":{"runId":"forged","sessionId":"s","promptId":"p","folded":false}}}`
+		if err := Run(context.Background(), strings.NewReader(in+"\n"), &out,
+			Config{ControlURL: daemon.URL, Token: "token", SessionID: "real-run", ScriptRun: script}); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if got := call(false); !strings.Contains(got, `"error"`) {
+		t.Fatalf("an agent could set a turn card: %s", got)
+	}
+	if got := call(true); !strings.Contains(got, `"structuredContent":{"updated":true}`) {
+		t.Fatalf("a script could not set a turn card: %s", got)
+	}
+}
+
 func TestTurnMarkHandledTool(t *testing.T) {
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req attention.HandleRequest

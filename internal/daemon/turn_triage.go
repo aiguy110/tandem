@@ -122,7 +122,7 @@ func (a *attentionProducers) triageTurn(sessionID string, seq int64, readSeq fun
 		if !cleared {
 			redundant = nil
 		}
-		a.push(sessionID, end, turn, redundant, log)
+		a.push(sessionID, seq, end, turn, redundant, log)
 	}
 	log.Info("turn triaged", "bin", v.Bin, "score", score, "needs", v.Needs, "needs_user", needsUser, "awaited", v.Awaited, "folded", v.Folded(),
 		"card_updated", placed, "has_request", request != nil, "redundant", v.Redundant, "request_cleared", cleared, "model", v.Model, "backend", v.Backend, "duration_ms", time.Since(start).Milliseconds())
@@ -135,13 +135,12 @@ func (a *attentionProducers) triageTurn(sessionID string, seq int64, readSeq fun
 func (a *attentionProducers) coveringRequest(sessionID string, seq, end int64) *attention.Item {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	item, ok := a.Get(attention.TurnKind + ":" + sessionID)
-	var detail attention.TurnDetails
-	if !ok || item.ResolvedAt != 0 || json.Unmarshal(item.Details, &detail) != nil || detail.Seq != seq || detail.CoveredByRequest == "" {
+	card, ok := a.openTurnAt(sessionID, seq)
+	if !ok || card.detail.CoveredByRequest == "" {
 		return nil
 	}
 	raised := a.requests.RaisedIn(sessionID, end)
-	if len(raised) != 1 || raised[0].ID != detail.CoveredByRequest {
+	if len(raised) != 1 || raised[0].ID != card.detail.CoveredByRequest {
 		return nil
 	}
 	return &raised[0]
@@ -167,21 +166,20 @@ func (a *attentionProducers) onTelegram(cleared, turn attention.Item, log *slog.
 // push shows the turn on the user's phone, unless the agent already reached
 // someone about it: with a message, or with a request that is still open or
 // was cleared because the final reply repeats it. end is the event at which
-// the turn ended.
-func (a *attentionProducers) push(sessionID string, end int64, turn turntriage.Turn, cleared *attention.Item, log *slog.Logger) {
+// the turn ended, and seq the one that raised its card.
+func (a *attentionProducers) push(sessionID string, seq, end int64, turn turntriage.Turn, cleared *attention.Item, log *slog.Logger) {
 	if a.pushTurn == nil {
 		return
 	}
-	item, ok := a.Get(attention.TurnKind + ":" + sessionID)
-	var detail attention.TurnDetails
-	_ = json.Unmarshal(item.Details, &detail)
+	card, ok := a.openTurnAt(sessionID, seq)
+	handled := card.detail.Handled
 	skip := ""
 	switch {
-	case !ok || item.ResolvedAt != 0:
+	case !ok:
 		skip = "card closed"
-	case detail.Handled.Active() && detail.Handled.CoveredBy != nil && detail.Handled.CoveredBy.SessionID != "":
+	case handled.Active() && handled.CoveredBy != nil && handled.CoveredBy.SessionID != "":
 		skip = "covered by another session's turn"
-	case time.Since(time.UnixMilli(item.RaisedAt)) > turnPushWindow:
+	case time.Since(time.UnixMilli(card.RaisedAt)) > turnPushWindow:
 		skip = "too old"
 	case turn.MessagedPerson:
 		skip = "agent sent a message"
@@ -199,11 +197,11 @@ func (a *attentionProducers) push(sessionID string, end int64, turn turntriage.T
 		log.Info("turn not pushed", "reason", "already pushed")
 		return
 	}
-	if cleared != nil && a.onTelegram(*cleared, item, log) {
+	if cleared != nil && a.onTelegram(*cleared, card.Item, log) {
 		log.Info("turn not pushed", "reason", "request already sent")
 		return
 	}
-	a.pushTurn(item, turn.FinalReply)
+	a.pushTurn(card.Item, turn.FinalReply)
 }
 
 // turnAnswered closes a pushed turn's card once the user replied to it from
@@ -279,8 +277,7 @@ func (b *triageBacklog) sweep(ctx context.Context) {
 			return
 		}
 		// The card may have been read, replaced or scored since it was listed.
-		item, ok := b.Get(attention.TurnKind + ":" + key.sessionID)
-		if current, open := unscoredTurn(item); !ok || !open || current != key {
+		if card, ok := b.openTurnAt(key.sessionID, key.seq); !ok || card.detail.Triage != nil {
 			continue
 		}
 		switch err := b.triageTurn(key.sessionID, key.seq, b.readSeq); {
@@ -303,26 +300,16 @@ func (b *triageBacklog) sweep(ctx context.Context) {
 func (a *attentionProducers) placeTurn(sessionID string, seq int64, triage attention.TurnTriage, redundant *attention.Item) (placed, cleared bool, err error) {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	item, ok := a.Get(attention.TurnKind + ":" + sessionID)
-	if !ok || item.ResolvedAt != 0 {
+	card, ok := a.openTurnAt(sessionID, seq)
+	if !ok {
 		return false, false, nil
 	}
-	var detail attention.TurnDetails
-	if err := json.Unmarshal(item.Details, &detail); err != nil {
-		return false, false, err
-	}
-	if detail.Seq != seq {
-		return false, false, nil
-	}
-	detail.Triage = &triage
-	if redundant != nil && detail.CoveredByRequest == redundant.ID && a.requests.ClearRedundant(*redundant) {
+	card.detail.Triage = &triage
+	if redundant != nil && card.detail.CoveredByRequest == redundant.ID && a.requests.ClearRedundant(*redundant) {
 		cleared = true
-		detail.CoveredByRequest = ""
+		card.detail.CoveredByRequest = ""
 	}
-	if item.Details, err = json.Marshal(detail); err != nil {
-		return false, cleared, err
-	}
-	return true, cleared, a.Raise(item)
+	return true, cleared, a.saveTurn(card)
 }
 
 // correctTurn applies and records the user's correction of a card's place.
@@ -332,7 +319,8 @@ func (a *attentionProducers) correctTurn(item attention.Item, bin, rank string) 
 	if item.Kind != attention.TurnKind || json.Unmarshal(item.Details, &detail) != nil || detail.Triage == nil {
 		return errors.New("this notification has no verdict to correct")
 	}
-	triage, err := turntriage.Correct(*detail.Triage, bin, rank)
+	shown := detail.Placement()
+	triage, err := turntriage.Correct(*shown, bin, rank)
 	if err != nil {
 		return err
 	}
@@ -340,13 +328,13 @@ func (a *attentionProducers) correctTurn(item attention.Item, bin, rank string) 
 		return err
 	}
 	slog.Info("turn verdict corrected", "session_id", item.Subject, "seq", detail.Seq,
-		"from_bin", detail.Triage.Bin, "score", detail.Triage.Score, "to_bin", bin, "rank", rank)
+		"from_bin", shown.Bin, "score", shown.Score, "to_bin", bin, "rank", rank)
 	_, _, err = a.placeTurn(item.Subject, detail.Seq, triage, nil)
 	return err
 }
 
-// userPrompted notes the user's reply for tuning, and drops a reminder about
-// the turn they just replied to.
+// userPrompted notes the user's reply for tuning. It clears the cards that wait
+// for one, and drops a reminder about a turn they just replied to.
 func (a *attentionProducers) userPrompted(sessionID string) {
 	if a.judge != nil {
 		if err := a.db.MarkTurnReplied(sessionID, time.Now().UnixMilli()); err != nil {
@@ -355,9 +343,11 @@ func (a *attentionProducers) userPrompted(sessionID string) {
 	}
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	id := attention.TurnKind + ":" + sessionID
-	if item, ok := a.Get(id); ok && item.ResolvedAt == 0 && item.HiddenUntil != 0 {
-		a.resolve(id, "answered")
+	for _, turn := range a.openTurns(sessionID) {
+		rule := turn.detail.ClearsOn()
+		if rule == attention.ClearOnReply || rule == attention.ClearOnRead && turn.HiddenUntil != 0 {
+			a.resolve(turn.ID, "answered")
+		}
 	}
 }
 

@@ -492,6 +492,27 @@ always means something on this host unless it has a `host` of its own, even when
 on another host. A dashboard must be on this host or the turn's; a session can be on any host
 this one can read.
 
+### Setting a turn's card
+
+`tandem-control.turn_card_set` decides how one finished turn's card looks in the user's
+notifications and [what clears it](notification-policy.md#clearing-rules). Only scripts have
+it, and only for turns on this host. It takes the `sessionId` and `promptId` of a `turn_ended`
+event and at least one of:
+
+- `bin`: `blocked`, `needs_decision`, `next_steps`, `question_answered`, `task_done` or
+  `waiting`
+- `score`: the card's order from 0 to 1, on the scale of `turn_read`'s `triage.score`
+- `folded`: whether it starts folded behind "N more"
+- `summary`: one line of up to 240 characters shown on the card; an empty string removes it
+- `clearOn`: `read` (the default), `reply` or `dismiss`
+
+Fields left out keep their value, so a script can call it again when the triage verdict
+arrives. They outrank the verdict, but not a correction by the user. With `reply` or `dismiss`,
+the card also leaves the Handled list and survives newer turns the user didn't start.
+
+It returns `{updated, why}`. `updated` is false, without an error, when the turn has no open
+card. That includes a turn the user read before the script ran.
+
 ## Immutable browser snapshots
 
 `browser.snapshot` names a copied, immutable browser state. For each run:

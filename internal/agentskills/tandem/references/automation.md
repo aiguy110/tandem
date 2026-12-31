@@ -211,6 +211,30 @@ earlier mark, or a newer turn replaced it. A paddler's sessions have the tool to
 For a turn on another host add `host`; that host must give this one `operate`
 access. `coveredBy` still means something here unless it has its own `host`.
 
+### Setting a turn's card
+
+`tandem-control.turn_card_set` decides how a finished turn's card looks in the
+user's notifications, and what clears it. Only scripts have it, for turns on
+this host. Use it when the user wants turns sorted, summarized or kept
+differently:
+
+```ts
+const { structuredContent: card } = await tools["tandem-control"].turn_card_set({
+  sessionId: e.fields.sessionId, promptId: e.fields.promptId,
+  bin: "needs_decision", summary: "Pick a region for the backup", clearOn: "reply",
+});
+```
+
+Give at least one of `bin` (a `triage.bin` value), `score` (0 to 1, higher comes
+first), `folded`, `summary` (240 characters) and `clearOn`. Fields left out keep
+their value. The user's own corrections win over yours.
+
+`clearOn` is `read` by default: the card goes once the user reads the turn. With
+`reply` it stays until they reply to the session, with `dismiss` until they
+dismiss it. Those cards also survive newer turns the user didn't start, so use
+them only for something the user has to answer. `card` is `{updated, why}`;
+`updated` is false, with no error, when the turn has no open card any more.
+
 ### Calling models
 
 Every run has `TANDEM_INFERENCE_URL` and `TANDEM_INFERENCE_KEY`, with no grant

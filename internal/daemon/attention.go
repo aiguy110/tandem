@@ -222,7 +222,10 @@ func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, se
 	if seq <= readSeq(sessionID) {
 		return
 	}
-	id := attention.TurnKind + ":" + sessionID
+	if !a.makeWay(sessionID, seq, severity) {
+		return
+	}
+	id := turnCardID(sessionID)
 	detail := a.carried(sessionID, seq, severity)
 	detail.Seq = seq
 	// A failure is always shown: the request does not tell the user about it.
@@ -246,40 +249,39 @@ func (a *attentionProducers) completeTurn(sessionID string, seq int64, title, se
 func (a *attentionProducers) requestCleared(request attention.Item) {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	item, ok := a.Get(attention.TurnKind + ":" + request.Subject)
-	var detail attention.TurnDetails
-	if !ok || item.ResolvedAt != 0 || json.Unmarshal(item.Details, &detail) != nil || detail.CoveredByRequest != request.ID {
-		return
-	}
-	if request.Resolution == "answered" {
-		a.resolve(item.ID, "answered")
-		return
-	}
-	detail.CoveredByRequest = ""
-	var raised attention.RequestDetails
-	if json.Unmarshal(request.Details, &raised) == nil && raised.TurnSeq != 0 {
-		if others := a.requests.RaisedIn(request.Subject, raised.TurnSeq); len(others) > 0 {
-			detail.CoveredByRequest = others[0].ID
+	for _, turn := range a.openTurns(request.Subject) {
+		detail := &turn.detail
+		if detail.CoveredByRequest != request.ID {
+			continue
 		}
+		if request.Resolution == "answered" && detail.ClearsOn() != attention.ClearOnDismiss {
+			a.resolve(turn.ID, "answered")
+			continue
+		}
+		detail.CoveredByRequest = ""
+		var raised attention.RequestDetails
+		if json.Unmarshal(request.Details, &raised) == nil && raised.TurnSeq != 0 {
+			if others := a.requests.RaisedIn(request.Subject, raised.TurnSeq); len(others) > 0 {
+				detail.CoveredByRequest = others[0].ID
+			}
+		}
+		if err := a.saveTurn(turn); err != nil {
+			slog.Error("covered turn not updated", "session_id", request.Subject, "seq", detail.Seq, "error", err)
+			continue
+		}
+		slog.Info("covered turn updated", "session_id", request.Subject, "seq", detail.Seq, "cleared", request.ID,
+			"resolution", request.Resolution, "covered_by", detail.CoveredByRequest)
 	}
-	item.Details, _ = json.Marshal(detail)
-	a.raise(item)
-	slog.Info("covered turn updated", "session_id", request.Subject, "seq", detail.Seq, "cleared", request.ID,
-		"resolution", request.Resolution, "covered_by", detail.CoveredByRequest)
 }
 
 func (a *attentionProducers) readTurn(sessionID string, seq int64) {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	id := attention.TurnKind + ":" + sessionID
-	item, ok := a.Get(id)
-	// A card set to remind the user again comes back even if they read the turn.
-	if !ok || item.ResolvedAt != 0 || item.HiddenUntil != 0 {
-		return
-	}
-	var detail attention.TurnDetails
-	if json.Unmarshal(item.Details, &detail) == nil && detail.Seq <= seq {
-		a.resolve(id, "answered")
+	for _, turn := range a.openTurns(sessionID) {
+		// A card set to remind the user again comes back even if they read the turn.
+		if turn.HiddenUntil == 0 && turn.detail.Seq <= seq && turn.detail.ClearsOn() == attention.ClearOnRead {
+			a.resolve(turn.ID, "answered")
+		}
 	}
 }
 
