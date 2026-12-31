@@ -98,6 +98,23 @@ it('approves the script change that was reviewed, not a later one', async () => 
   await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Approve this version' })).toBeNull());
 });
 
+it('turns on a script that comes with Tandem only through its review, which lists what it may do', () => {
+  const { sent } = setup();
+  cleanup();
+  const shipped: AutomationJob = { ...job, enabled: false, pausedBy: 'setup', wakeHold: undefined, health: { state: 'off', review: {
+    path: job.scriptPath, old: '', new: 'one\n', token: 'token-1',
+    tools: [{ name: 'tandem-control.turn_read', reason: 'Read the reply' }], events: ['turn_ended, about any session'],
+  } } };
+  render(<ScriptJobRows hostId={owner} jobs={[shipped]} />);
+  expect(screen.queryByText(/Paused by/)).toBeNull();
+  expect(screen.queryByRole('button', { name: /^(Resume|Turn on)$/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Review and turn on' }));
+  expect(screen.getByText('tandem-control.turn_read')).toBeTruthy();
+  expect(screen.getByText('turn_ended, about any session')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Approve and turn on' }));
+  expect(sent.mock.lastCall?.[0]).toMatchObject({ t: 'sync_automation_job', id: job.id, reviewToken: 'token-1' });
+});
+
 it('closes the wake session holding a job and refreshes its host', async () => {
   const { sent, closeAgent } = setup();
   expect(screen.getByText('Ad triage')).toBeTruthy();

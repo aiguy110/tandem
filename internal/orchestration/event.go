@@ -28,13 +28,15 @@ const (
 	KindTurnCardChanged       = "turn_card_changed"
 	// Script job alerts: the job was paused because its script kept failing
 	// to load, its frontmatter drifted from the registered one, a wake agent
-	// kept suppressing its runs, a run could not reach the agent it wakes, or
-	// the script kept failing on an event it subscribes to.
+	// kept suppressing its runs, a run could not reach the agent it wakes, the
+	// script kept failing on an event it subscribes to, or an update of a
+	// script that comes with Tandem waits for the user.
 	KindAutomationJobBroken       = "automation_job_broken"
 	KindAutomationJobDrifted      = "automation_job_drifted"
 	KindAutomationJobSuppressed   = "automation_job_suppressed"
 	KindAutomationJobWakeFailed   = "automation_job_wake_failed"
 	KindAutomationJobEventsFailed = "automation_job_events_failed"
+	KindAutomationJobUpdate       = "automation_job_update"
 	// The user chose to update Tandem, but its source checkout has local
 	// commits the upstream branch lacks, so it needs a merge.
 	KindSourceUpdateDiverged = "source_update_diverged"
@@ -70,6 +72,7 @@ var kindFields = map[string][]string{
 	KindAutomationJobSuppressed:   {"repo", "script", "jobId"},
 	KindAutomationJobWakeFailed:   {"repo", "script", "jobId"},
 	KindAutomationJobEventsFailed: {"repo", "script", "jobId"},
+	KindAutomationJobUpdate:       {"repo", "script", "jobId"},
 	KindSourceUpdateDiverged:      {"repo", "release"},
 }
 
@@ -153,7 +156,7 @@ func (e Event) summary(owner string) string {
 		if at := f["resetAt"]; at != "" {
 			out += ", resets " + at
 		}
-	case KindAutomationJobBroken, KindAutomationJobDrifted, KindAutomationJobSuppressed, KindAutomationJobWakeFailed, KindAutomationJobEventsFailed:
+	case KindAutomationJobBroken, KindAutomationJobDrifted, KindAutomationJobSuppressed, KindAutomationJobWakeFailed, KindAutomationJobEventsFailed, KindAutomationJobUpdate:
 		out = "scheduled script " + f["script"]
 		if repo := f["repo"]; repo != "" {
 			out += " in " + filepath.Base(repo)

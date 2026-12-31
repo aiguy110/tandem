@@ -570,6 +570,7 @@ publishing the same event twice is a no-op.
 | `automation_job_suppressed` | `<jobId>:<runId>` | same | detail (skip count, since when) |
 | `automation_job_wake_failed` | `<jobId>:<runId>` | same | detail (who could not be woken, and why); once per distinct error until a wake gets through |
 | `automation_job_events_failed` | `<jobId>:<seq>:<ms>` | same | detail (how many events its script gave up on, and the last error) |
+| `automation_job_update` | opaque | same | detail (a new version of a [script that comes with Tandem](notification-policy.md#keeping-a-customized-copy-up-to-date) waits for the user, or conflicts with their changes) |
 | `source_update_diverged` | `update:<repo>:<release>:<ns>` | `repo` (the source checkout), `release` | why it cannot fast-forward |
 | `attention_raised` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking` | none |
 | `attention_resolved` | opaque | `kind`, `subject`, `itemId`, `sourceRef`, `blocking`, `resolution` | none |

@@ -552,12 +552,14 @@ cron occurrence, absent while paused or without a `cron`), `events` (the `OrchMa
 subscribes to, if any) with `pendingEvents` and `failedEvents` (how many wait for a run, and
 how many it was given up on; absent when 0), its wake target `defaultAgentProfile` (an
 agent profile, `paddler:<slug>`, or `paddler:<host>/<slug>`), `pausedBy`/`pausedAt`/
-`pausedReason` (`user` or `scheduler`), and `health: {state, detail?, review?}` with state `ok`,
-`paused`, `broken` (paused by the scheduler), `missing`, `invalid`,
+`pausedReason` (`user`, `scheduler`, or `setup` for a script that comes with Tandem and was
+never turned on), and `health: {state, detail?, review?}` with state `ok`,
+`paused`, `off` (never turned on), `broken` (paused by the scheduler), `missing`, `invalid`,
 `awaiting_approval`, `source_changed` (the script declares `approval: source` and its file
 differs from the approved version, which keeps running), or `drifted`.
-`review: {path, old?, new, token}` is the version the user has to approve, next to the
-approved one (`old` is absent if there is none). An enabled job held back by an open wake session
+`review: {path, old?, new, tools?, events?, token}` is the version the user has to approve,
+next to the approved one (`old` is absent if there is none), with the tools it is not yet
+granted (`{name, reason}`) and descriptions of the events it declares. An enabled job held back by an open wake session
 carries `wakeHold: {sessionId, since, until}` (unix ms; `until` is the 12-hour cap after
 which scheduled runs resume even if the session stays open). `runs` holds each job's 10
 most recent runs; a run with `repeatCount` > 1 stands for that many identical
@@ -574,8 +576,9 @@ again from the script's current frontmatter (clearing broken and drifted), which
 the events it declares; it fails
 if the script needs a repository MCP grant that only a session can approve, and a job
 the user paused stays paused. If the job has a `review`, `reviewToken` is that review's
-`token` and approves exactly that version; without it, or if the script changed since, the
-command fails. `run_automation_job {id}` starts one manual run now,
+`token` and approves exactly that version with its tools; without it, or if the script changed
+since, the command fails. It also turns on a job that was `off`; `set_automation_enabled`
+refuses to while its script is not approved. `run_automation_job {id}` starts one manual run now,
 regardless of pause, schedule, or wake hold; it fails without recording a run if the
 script cannot load, needs an unapproved grant, or is already running, and the reply
 snapshot shows the run as `running`. For an enabled job with failed events it queues those

@@ -44,6 +44,7 @@ at them.
 | Wake it when something happens inside Tandem (a script reports, a session ends, a message arrives) | `wake.triggers` in `paddler.md`, or `triggers_propose` later |
 | Wake it when something changes outside Tandem (Jira, GitHub, CI, mail) | A scheduled script that polls and reports; see [automation](references/automation.md) |
 | Handle every event of a kind with code, no agent turn | A script that subscribes with `events`; see [automation](references/automation.md#running-on-events) |
+| Change how notification cards are sorted, summarized or cleared | The policy script that comes with Tandem; see [automation](references/automation.md#changing-how-notifications-behave) |
 | A one-off reminder for a paddler | `timer_set` |
 | "If X happens, remind me" | `intent_create` |
 | The user must come and do something now | `request_attention` |

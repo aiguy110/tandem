@@ -877,7 +877,8 @@ export interface AutomationJob {
   concurrency: string;
   manifestHash: string;
   enabled: boolean;
-  // Who paused the job ('user' or 'scheduler'), when, and why.
+  // Who paused the job ('user', 'scheduler', or 'setup' for a script that came
+  // with Tandem and was never turned on), when, and why.
   pausedBy?: string;
   pausedAt?: number;
   pausedReason?: string;
@@ -893,11 +894,12 @@ export interface AutomationJob {
 
 // Whether a registered job can run as registered.
 export interface AutomationJobHealth {
-  state: 'ok' | 'paused' | 'broken' | 'missing' | 'invalid' | 'awaiting_approval' | 'drifted' | 'source_changed';
+  state: 'ok' | 'paused' | 'off' | 'broken' | 'missing' | 'invalid' | 'awaiting_approval' | 'drifted' | 'source_changed';
   detail?: string;
-  // The script file's version, if the user has to approve it. The token names
-  // this change in sync_automation_job.
-  review?: SourceChange & { token: string };
+  // The script file's version, if the user has to approve it, with the MCP
+  // tools and events that approving it allows as well. The token names all of
+  // this in sync_automation_job.
+  review?: SourceChange & { tools?: { name: string; reason: string }[]; events?: string[]; token: string };
 }
 
 export interface AutomationRun {
@@ -1554,7 +1556,7 @@ export interface PaddlerCreateInput {
 
 // Proactive orchestration (docs/orchestration.md, "Step 3 design").
 export type OrchEventKind = 'session_idle' | 'session_requires_action' | 'turn_ended' | 'message_received' | 'script_reported' | 'timer_fired' | 'collection_changed' | 'proposal_decided' | 'rate_limited' | 'turn_card_changed'
-  | 'automation_job_broken' | 'automation_job_drifted' | 'automation_job_suppressed' | 'automation_job_wake_failed' | 'automation_job_events_failed' | 'source_update_diverged';
+  | 'automation_job_broken' | 'automation_job_drifted' | 'automation_job_suppressed' | 'automation_job_wake_failed' | 'automation_job_events_failed' | 'automation_job_update' | 'source_update_diverged';
 
 export interface OrchMatch {
   kind: OrchEventKind;

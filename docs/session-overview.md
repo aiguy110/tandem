@@ -2,7 +2,9 @@
 
 **Status: built.** History: [`roadmap.md` § 4](roadmap.md#4-session-overview). The overview is
 to move from Heimdall's dashboard into the notifications rail:
-[`notification-policy.md`](notification-policy.md).
+[`notification-policy.md`](notification-policy.md). The
+[default policy](notification-policy.md#the-default-policy) that ships with Tandem already
+does the summaries and the marking of turn-ends covered elsewhere, once the user turns it on.
 
 When agents work for each other, one piece of work reaches the user several times: the
 session that did it ends its turn, and so does every session it reported to. Each turn-end

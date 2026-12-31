@@ -119,6 +119,7 @@ export function ScriptJobRows({ hostId, jobs }: { hostId: string; jobs: Automati
 const HEALTH_LABEL: Record<NonNullable<AutomationJob['health']>['state'], string> = {
   ok: 'enabled',
   paused: 'paused',
+  off: 'off',
   broken: 'paused: script failing',
   missing: 'script missing',
   invalid: 'script invalid',
@@ -135,7 +136,7 @@ function healthLabel(job: AutomationJob): string {
 function healthClass(job: AutomationJob): string {
   const state = job.health?.state ?? (job.enabled ? 'ok' : 'paused');
   if (state === 'ok') return 'enabled';
-  if (state === 'paused') return 'paused';
+  if (state === 'paused' || state === 'off') return 'paused';
   return 'unhealthy';
 }
 
@@ -232,6 +233,8 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
   // Re-registering helps only when the script loads but its registration is stale.
   // A source change is applied by reviewing it instead.
   const review = job.health?.review;
+  // A script that came with Tandem and was never turned on.
+  const off = !job.enabled && job.pausedBy === 'setup';
   const canSync = !review && (state === 'drifted' || state === 'broken');
   // The change as it was when opened, so what is approved is what is shown.
   const [reviewing, setReviewing] = useState<typeof review>();
@@ -261,7 +264,7 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
         {job.health && job.health.state !== 'ok' && job.health.detail && (
           <div className="automation-health-detail" title={job.health.detail}>{job.health.detail}</div>
         )}
-        {!job.enabled && job.pausedBy && <div className="automation-paused-by" title={job.pausedReason}>
+        {!job.enabled && job.pausedBy && job.pausedBy !== 'setup' && <div className="automation-paused-by" title={job.pausedReason}>
           Paused by {job.pausedBy === 'scheduler' ? 'the scheduler' : 'you'}
           {job.pausedAt ? <span title={formatTime(job.pausedAt)}> {relativeMs(job.pausedAt)}</span> : null}
           {job.pausedBy === 'scheduler' && job.pausedReason && !job.health?.detail ? `: ${job.pausedReason}` : null}
@@ -283,13 +286,19 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
         </div>
         {reviewing && <div className="automation-review">
           <SourceChangeDiff change={reviewing} />
+          {!!reviewing.events?.length && <div>It will run when:
+            <ul>{reviewing.events.map((event) => <li key={event}>{event}</li>)}</ul>
+          </div>}
+          {!!reviewing.tools?.length && <div>It needs these Tandem tools, which every script in {repositoryName(job.repositoryId)} may then use:
+            <ul>{reviewing.tools.map((tool) => <li key={tool.name}><code>{tool.name}</code>: {tool.reason}</li>)}</ul>
+          </div>}
           <div className="orch-acts">
             <button type="button" className="automation-toggle" disabled={changing}
               title="Run this version from now on, with its schedule and events"
               onClick={() => void act(async () => {
                 await jobCommand(hostId, 'sync_automation_job', job.id, reviewing.token);
                 setReviewing(undefined);
-              })}>Approve this version</button>
+              })}>{off ? 'Approve and turn on' : 'Approve this version'}</button>
             <button type="button" className="automation-toggle" disabled={changing} onClick={() => setReviewing(undefined)}>Close</button>
           </div>
         </div>}
@@ -312,7 +321,7 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
       </div>
       <div className="orch-acts">
         <button type="button" className="automation-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? 'Hide runs' : 'Runs'}</button>
-        <button type="button" className="automation-toggle" disabled={changing}
+        <button type="button" className="automation-toggle" disabled={changing || (off && !!review)}
           title={job.failedEvents && job.enabled
             ? 'Deliver the events it failed on again'
             : 'Run the script once now, outside its schedule. Runs even while paused or held.'}
@@ -321,13 +330,13 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
             setExpanded(true);
           })}>Run now</button>
         {review && !reviewing && <button type="button" className="automation-toggle" title="Compare the script file with the version you approved"
-          onClick={() => { setError(''); setReviewing(review); }}>Review change</button>}
+          onClick={() => { setError(''); setReviewing(review); }}>{off ? 'Review and turn on' : 'Review change'}</button>}
         {canSync && <button type="button" className="automation-toggle" disabled={changing}
           title="Register again from the script's current frontmatter"
           onClick={() => void act(() => jobCommand(hostId, 'sync_automation_job', job.id))}>Sync from file</button>}
-        <button type="button" className="automation-toggle" disabled={changing} onClick={() => void act(() => setEnabled(hostId, job.id, !job.enabled))}>
-          {changing ? '…' : job.enabled ? 'Pause' : 'Resume'}
-        </button>
+        {!(off && review) && <button type="button" className="automation-toggle" disabled={changing} onClick={() => void act(() => setEnabled(hostId, job.id, !job.enabled))}>
+          {changing ? '…' : job.enabled ? 'Pause' : off ? 'Turn on' : 'Resume'}
+        </button>}
         {confirmUnregister
           ? <>
             <button type="button" className="automation-toggle danger" disabled={changing}

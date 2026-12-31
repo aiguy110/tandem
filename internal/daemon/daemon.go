@@ -513,6 +513,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		RunEnv: func(runID string) []string {
 			return []string{"TANDEM_INFERENCE_URL=" + inferenceURL, "TANDEM_INFERENCE_KEY=" + inferenceKeys.RunKey(runID)}
 		},
+		StateRoot:  filepath.Join(cfg.Home, "script-state"),
 		AnswerWait: scriptApprovalWait(agents.Get),
 		Notify:     promptSession,
 	}
@@ -1545,6 +1546,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
+	installShippedScripts(ctx, cfg, automationService)
 	automationScheduler.StartEvents(ctx)
 	// Scan project roots now, not when the spawn palette first asks, so it
 	// opens populated; the result is pushed to browsers that are connected.

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -46,6 +47,9 @@ type Service struct {
 	Token          string
 	// RunEnv returns variables added to one run's script process.
 	RunEnv func(runID string) []string
+	// StateRoot holds one directory per saved script, given to its runs as
+	// TANDEM_STATE_DIR. "" leaves that out.
+	StateRoot string
 	// Reported receives every finished run (orchestration's
 	// script_reported). A wake profile written as paddler:<slug> is
 	// delivered through it to that paddler's inbox instead of spawning a
@@ -74,6 +78,8 @@ type Service struct {
 	activeRuns sync.Map
 	// failedWakes maps a job ID to the wake error last alerted; see noteWake.
 	failedWakes sync.Map
+	// shipped holds the shippedKey of every script that comes with Tandem.
+	shipped sync.Map
 	// scheduler is set by Scheduler.Start; RunJobNow goes through it.
 	scheduler *Scheduler
 }
@@ -491,12 +497,23 @@ func (s *Service) askGrants(ctx context.Context, approvalID string, p preapprova
 			return err
 		}
 	}
-	for _, tool := range missing {
+	return s.grantTools(repo, missing, approvalID)
+}
+
+func (s *Service) grantTools(repo repository, tools []ToolPermission, approvalID string) error {
+	for _, tool := range tools {
 		if err := s.Store.GrantRepositoryTool(storepkg.RepositoryToolGrant{RepositoryID: repo.ID, ToolName: tool.Name, ApprovalID: approvalID, GrantedBy: "user"}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// stateDir creates and returns the directory where a saved script keeps files
+// between runs.
+func (s *Service) stateDir(repo repository, scriptPath string) (string, error) {
+	dir := filepath.Join(s.StateRoot, sourceHash([]byte(repo.ID + "\x00" + scriptPath))[:16])
+	return dir, os.MkdirAll(dir, 0o700)
 }
 
 func (s *Service) execute(ctx context.Context, repo repository, scriptPath string, source []byte, manifest Manifest, inv invocation) (InvocationResult, error) {
@@ -544,6 +561,13 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	runner.Events = inv.events
 	if s.RunEnv != nil {
 		runner.RunEnv = s.RunEnv(runID)
+	}
+	if s.StateRoot != "" && scriptPath != "<evaluate>" {
+		dir, err := s.stateDir(repo, scriptPath)
+		if err != nil {
+			return s.failRun(ctx, repo, run, "runner_failed", fmt.Errorf("create the script's state directory: %w", err))
+		}
+		runner.RunEnv = append(runner.RunEnv[:len(runner.RunEnv):len(runner.RunEnv)], "TANDEM_STATE_DIR="+dir)
 	}
 	if inv.pinned {
 		runner.Source = source
@@ -887,6 +911,12 @@ func (s *Service) RunTriggered(ctx context.Context, repoPath, scriptPath string,
 }
 
 func (s *Service) registerJob(repo repository, script Script) (storepkg.AutomationJob, error) {
+	return s.saveJob(repo, script, "")
+}
+
+// saveJob registers a script. A pausedBy says who keeps it from running; ""
+// enables it.
+func (s *Service) saveJob(repo repository, script Script, pausedBy string) (storepkg.AutomationJob, error) {
 	events, _, err := registeredEvents(script.Manifest)
 	if err != nil {
 		return storepkg.AutomationJob{}, err
@@ -895,7 +925,7 @@ func (s *Service) registerJob(repo repository, script Script) (storepkg.Automati
 		return storepkg.AutomationJob{}, errors.New("script has no schedule or events to register")
 	}
 	job := storepkg.AutomationJob{ID: "job-" + randomID(), RepositoryID: repo.ID, ScriptPath: script.Path,
-		Name: script.Manifest.Name, Events: events, ManifestHash: registeredSpecHash(script.Manifest), Enabled: true}
+		Name: script.Manifest.Name, Events: events, ManifestHash: registeredSpecHash(script.Manifest), Enabled: pausedBy == "", PausedBy: pausedBy}
 	if schedule := script.Manifest.Schedule; schedule != nil {
 		if _, err := cron.Next(schedule.Cron, schedule.Timezone, s.now()); err != nil {
 			return storepkg.AutomationJob{}, err
@@ -931,7 +961,7 @@ func (s *Service) registerJob(repo repository, script Script) (storepkg.Automati
 		return storepkg.AutomationJob{}, err
 	}
 	s.subscriptionsChanged()
-	slog.Info("automation job registered", "job_id", job.ID, "script", job.ScriptPath, "repository", job.RepositoryID, "cron", job.Cron, "subscriptions", len(script.Manifest.Events))
+	slog.Info("automation job registered", "job_id", job.ID, "script", job.ScriptPath, "repository", job.RepositoryID, "cron", job.Cron, "subscriptions", len(script.Manifest.Events), "enabled", job.Enabled)
 	s.clearAlerts(job.ID, JobAlertBroken, JobAlertDrifted, JobAlertWakeFailed, JobAlertEventsFailed)
 	return job, nil
 }

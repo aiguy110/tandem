@@ -2,8 +2,9 @@
 
 **Status: agreed 2026-12-31, in progress.** Built: the call that sets a turn's card,
 [`turn_card_set`](scripting-framework.md#setting-a-turns-card), the clearing rules below,
-the [card events](scripting-framework.md#following-a-turns-card), and
-[approval of a script's source](scripting-framework.md#approving-a-scripts-source).
+the [card events](scripting-framework.md#following-a-turns-card),
+[approval of a script's source](scripting-framework.md#approving-a-scripts-source), and
+the [default policy](#the-default-policy). Not built: the rail changes.
 Order and progress: [`roadmap.md` § 7](roadmap.md#7-notification-policy-scripts).
 
 The [session overview](session-overview.md) copies what the notifications rail already has:
@@ -73,8 +74,27 @@ Reading turns, listing open cards, posting cards and marking turns handled alrea
 
 ## The default policy
 
-Tandem ships one policy script. It takes over summaries and spotting work another session
-already reported from `.tandem/scripts/session-overview.ts`. The user can customize it.
+Tandem puts one policy script in the home base, as
+`$TANDEM_HOME/home-base/.tandem/scripts/notification-policy.ts`. It takes over summaries and
+spotting work another session already reported from the [session overview](session-overview.md).
+
+It is off until the user turns it on: **Orchestration > Schedules > notification-policy >
+Review and turn on** shows the script and what it may do. Pausing or unregistering it there
+turns it off again. Cards then keep the presentation and rule they have, and new ones get
+Tandem's own.
+
+For each finished turn it:
+
+- **Summarizes** the reply in one or two sentences on the card. This needs a
+  [chat model](inference.md) that Tandem serves under the ID `turn-summary`. Without one,
+  cards have no summary; replies never go to a model that was not named for this.
+- **Sorts** the card once [triage](turn-triage.md) has judged the turn, with the rules above.
+- **Marks it handled** as "Already reported by …" when the session that asked for the work has
+  since told the user everything in it. This needs the decision model `elephant-1`, and never
+  applies to a turn that needs the user.
+
+It remembers names, IDs and what it did for the latest turn of up to 40 sessions, but no reply
+text. The bins' rules, the summary instructions and the model names are at the top of the file.
 
 **Changes need approval.** An edited script normally takes effect on its next run, and only new
 tools, events or schedules ask the user. The policy decides what the user gets to see, so it
@@ -84,18 +104,23 @@ accept.
 
 ### Keeping a customized copy up to date
 
-Shipped scripts live in the home base (`$TANDEM_HOME/home-base`), which is already a git
-repository. Tandem commits each version it ships to a branch of its own there, and the user's
-changes are on the main branch, so an update is an ordinary three-way merge. Merges happen in a
-separate worktree, because paddler memory is committed to the home base all the time.
+The home base (`$TANDEM_HOME/home-base`) is a git repository. When Tandem starts with a new
+version of a shipped script, it commits it to the branch `tandem/shipped` there and merges that
+into the branch that is checked out. An update is an ordinary three-way merge with the user's
+changes. If the script has uncommitted edits, Tandem commits those first. Other uncommitted
+work in the home base is left alone, and a merge with conflicts leaves everything as it was.
 
 | The user's copy | On an update |
 |---|---|
-| Not customized | The new version applies. New tools, events or schedules still ask. |
+| Not customized | The new version applies. New tools, events, schedules or wake settings still ask. |
 | Customized, merges cleanly | Their copy keeps running until they accept the diff. It never applies by itself: a merge without conflicts can still behave wrongly. |
-| Customized, conflicts | Their copy keeps running, and the [upgrade review](upgrade-review.md) offers an agent to resolve it. |
+| Customized, conflicts | Their copy keeps running. An agent can merge `tandem/shipped` in the home base and propose the result. |
 
-Without git, the shipped scripts run but can't be customized.
+An update that waits for the user raises an "Update for a Tandem script" alert, if the script
+is on. The [upgrade review](upgrade-review.md) is to offer an agent for conflicts itself.
+
+A script the user deleted is not put back. Without git on the host, no scripts are installed,
+because scripts only run in git repositories.
 
 ## Documentation for agents
 

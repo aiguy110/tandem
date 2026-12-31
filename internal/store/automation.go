@@ -40,7 +40,8 @@ type AutomationJob struct {
 	Events       json.RawMessage `json:"events,omitempty"`
 	ManifestHash string          `json:"manifestHash"`
 	Enabled      bool            `json:"enabled"`
-	// PausedBy is who disabled the job: "user", "scheduler" (it kept failing
+	// PausedBy is who disabled the job: "user", "setup" (it comes with Tandem
+	// and was never turned on), "scheduler" (it kept failing
 	// to load its script), or "" while enabled. PausedAt (unix ms) and
 	// PausedReason describe that pause.
 	PausedBy     string `json:"pausedBy,omitempty"`

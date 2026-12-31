@@ -395,7 +395,7 @@ func TestSyncJobReregistersAndKeepsUserPause(t *testing.T) {
 	if stored, err := service.Store.AutomationJob(job.ID); err != nil || stored != nil {
 		t.Fatalf("after unregister job=%+v err=%v", stored, err)
 	}
-	if len(cleared) != 5 {
+	if len(cleared) != 6 {
 		t.Fatalf("cleared=%v, want every alert kind", cleared)
 	}
 	if err := service.UnregisterJob(job.ID); err == nil {

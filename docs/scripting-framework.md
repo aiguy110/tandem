@@ -312,7 +312,8 @@ parses. If the file is deleted, the script stops.
 To change such a script, edit the file and call `preapprove`. The card shows the
 change as a diff against the approved version, or the whole script the first time. If
 the user allows it, the new version runs from then on. If they deny it, nothing
-changes. The user can also review and approve a change in the Schedules tab. An approval
+changes. The user can also review and approve a change in the Schedules tab, together with
+the tools it newly asks for and the events it declares. An approval
 applies only to the version that was shown: if another version was approved in the meantime,
 it is refused, and the change has to be proposed again.
 
@@ -332,6 +333,21 @@ it is refused, and the change has to be proposed again.
 This is a review step, not a security boundary. Scripts are trusted host programs, and
 an agent with shell access can do what a script does. It ensures that what Tandem runs on
 its own is what the user last agreed to.
+
+### Scripts that come with Tandem
+
+Tandem installs its [default notification policy](notification-policy.md#the-default-policy)
+in the home base. Such a script is registered turned off and starts when the user approves it
+in the Schedules tab. It always runs in an approved version, even if a customized copy drops
+`approval: source`. [Updates](notification-policy.md#keeping-a-customized-copy-up-to-date)
+merge into the user's copy.
+
+### Keeping state between runs
+
+A saved script gets its own directory in the environment variable `TANDEM_STATE_DIR`. It is
+outside the repository, stays between runs, and is the same for every worktree. Scripts run
+with `evaluate` don't get one. Use a paddler's collection instead for what agents or
+dashboards should read.
 
 ## Scheduling
 

@@ -71,6 +71,9 @@ until they allow the next:
 - Use it when the user wants to agree to what a script does, for example because it
   decides what they get to see. Don't add or remove it on your own.
 
+A saved script can keep files between runs in the directory `TANDEM_STATE_DIR`
+(environment variable; one per script, not set by `scripts_evaluate`).
+
 The schedule, events and wake target are copied when the job is registered. After
 editing them in the frontmatter, register again with `scripts_preapprove
 {path, registerSchedule: true}`; until then the old values apply, and the
@@ -85,12 +88,34 @@ scheduled runs resume even if the session is still open. If a run cannot reach
 the agent it wakes (its paddler was deleted, its host is offline), the job
 raises `automation_job_wake_failed` and later failing runs try again; the alert
 clears once a wake gets through. `automation_job_events_failed` is covered under
-[Running on events](#running-on-events). The user can also
+[Running on events](#running-on-events), and `automation_job_update` means an update to a
+script that comes with Tandem [waits for the user](#changing-how-notifications-behave).
+The user can also
 *Run now* from the Schedules tab, which ignores pause and suppression. Each
 alert is a bus event (fields `repo`,
 `script`, `jobId`) and an attention card. Repeated identical skips are kept as
 one run row with a count, and runs older than 30 days that woke nobody are
 pruned.
+
+## Changing how notifications behave
+
+`notification-policy.ts` in the home base (`$TANDEM_HOME/home-base/.tandem/scripts/`)
+comes with Tandem. It decides how the cards of finished turns are sorted, summarized and
+cleared. When the user wants that to work differently, change this script rather than
+writing another one:
+
+1. Check that it is on. If not, the user turns it on under **Orchestration > Schedules >
+   notification-policy > Review and turn on**.
+2. Work in a session in the home base repository. The bins' rules, the summary
+   instructions and the model names are at the top of the file.
+3. Test with `scripts_evaluate`, then propose with `scripts_preapprove {path,
+   registerSchedule: true}`. The approved version keeps running until the user allows
+   yours. Commit it.
+
+Tandem merges its own updates to the script into the user's copy and asks before a merged
+version runs. If they conflict, an alert says so and the user's copy keeps running: merge
+the branch `tandem/shipped` in the home base, resolve the conflict in favor of the user's
+changes, and propose the result the same way.
 
 ## Running on events
 

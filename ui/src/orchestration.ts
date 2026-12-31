@@ -19,6 +19,7 @@ const KIND_LABEL: Record<OrchEventKind, string> = {
   automation_job_suppressed: 'a wake session holds a scheduled script for hours',
   automation_job_wake_failed: 'a scheduled script cannot wake its agent',
   automation_job_events_failed: 'a script keeps failing on the events it subscribes to',
+  automation_job_update: 'an update of a script that comes with Tandem waits for you',
   source_update_diverged: 'a Tandem update needs its source checkout merged',
 };
 

@@ -359,6 +359,7 @@ var automationAlertTitles = map[string]string{
 	automation.JobAlertSuppressed:   "Scheduled script held by its wake session",
 	automation.JobAlertWakeFailed:   "Scheduled script could not wake its agent",
 	automation.JobAlertEventsFailed: "Script keeps failing on its events",
+	automation.JobAlertUpdate:       "Update for a Tandem script",
 }
 
 func (a *attentionProducers) automationAlert(alert automation.JobAlert, repo string) {

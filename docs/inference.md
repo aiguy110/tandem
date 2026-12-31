@@ -40,6 +40,9 @@ settings:
 - `model` is the identity every host uses to ask for the model. Vectors from
   different models (or different builds of one model) are not comparable, so
   the router never substitutes one model for another.
+  Some IDs have a use of their own: the
+  [default notification policy](notification-policy.md#the-default-policy) writes its
+  summaries with the chat model `turn-summary`.
 - `endpoint` is the full URL of an OpenAI-compatible `/v1/embeddings` route
   (`embeddings`) or `/v1/chat/completions` route (`chat`), or of a
   `/v1/systemone` route (`decisions`). Models of different kinds with the same

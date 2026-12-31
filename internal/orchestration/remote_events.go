@@ -48,7 +48,7 @@ var remoteKinds = []string{
 	KindSessionIdle, KindSessionRequiresAction, KindTurnEnded, KindRateLimited,
 	KindAttentionRaised, KindAttentionResolved, KindTurnCardChanged, KindScriptReported,
 	KindAutomationJobBroken, KindAutomationJobDrifted, KindAutomationJobSuppressed,
-	KindAutomationJobWakeFailed, KindAutomationJobEventsFailed, KindSourceUpdateDiverged,
+	KindAutomationJobWakeFailed, KindAutomationJobEventsFailed, KindAutomationJobUpdate, KindSourceUpdateDiverged,
 }
 
 // RemoteHost is a connected host whose events this one may read.

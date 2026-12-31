@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/orchestration"
 	storepkg "github.com/aiguy110/tandem/internal/store"
 )
 
@@ -41,6 +42,8 @@ type scriptVersions struct {
 	// approved and approvedScript are nil and zero before any approval.
 	approved       *storepkg.AutomationApprovedSource
 	approvedScript Script
+	// shipped scripts are always pinned.
+	shipped bool
 }
 
 // scriptVersions reads both versions. It fails when the file is missing, or
@@ -51,6 +54,7 @@ func (s *Service) scriptVersions(repo repository, path string) (scriptVersions, 
 	if v.file.Path == "" {
 		return v, v.fileErr
 	}
+	v.shipped = s.isShipped(repo.ID, v.file.Path)
 	var err error
 	if v.approved, err = s.Store.AutomationApprovedSource(repo.ID, v.file.Path); err != nil {
 		return v, err
@@ -70,9 +74,10 @@ func (s *Service) scriptVersions(repo repository, path string) (scriptVersions, 
 
 // pinned reports whether only an approved version may run. Dropping the
 // declaration is itself a change to approve: the file is free once both it and
-// the approved version no longer have it.
+// the approved version no longer have it. A script that comes with Tandem is
+// never free, since updates change its file.
 func (v scriptVersions) pinned() bool {
-	return v.approvedScript.Manifest.Approval == ApprovalSource || v.file.Manifest.Approval == ApprovalSource
+	return v.shipped || v.approvedScript.Manifest.Approval == ApprovalSource || v.file.Manifest.Approval == ApprovalSource
 }
 
 // changed reports whether the file holds a version the user must approve.
@@ -103,8 +108,9 @@ func (s *Service) runnableScript(repo repository, path string) (Script, error) {
 
 // sourceProposal is a new version of a script for the user to approve.
 type sourceProposal struct {
-	script Script
-	base   *storepkg.AutomationApprovedSource
+	script  Script
+	base    *storepkg.AutomationApprovedSource
+	shipped bool
 }
 
 // proposal returns the file's version if the user has to approve it, else nil.
@@ -118,7 +124,7 @@ func (v scriptVersions) proposal() (*sourceProposal, error) {
 	if name := localImport(v.file.Source); name != "" {
 		return nil, fmt.Errorf("%s declares approval: source but imports %q: the user approves this file alone, so it must hold all of the script's own code (packages are fine)", v.file.Path, name)
 	}
-	return &sourceProposal{script: v.file, base: v.approved}, nil
+	return &sourceProposal{script: v.file, base: v.approved, shipped: v.shipped}, nil
 }
 
 var localImportPattern = regexp.MustCompile("(?:\\bfrom|\\b(?:import|require)\\s*\\(?)\\s*[\"'`]((?:\\.{1,2}(?:/|[\"'`])|/|file:)[^\"'`\\n]*)")
@@ -157,7 +163,7 @@ func (p *sourceProposal) describe() string {
 	} else {
 		b.WriteString("The version you approved before keeps running until you allow this one.")
 	}
-	if p.script.Manifest.Approval != ApprovalSource {
+	if p.script.Manifest.Approval != ApprovalSource && !p.shipped {
 		b.WriteString("\nThis version no longer asks for approval of its source: later edits will run without asking you.")
 	}
 	return b.String()
@@ -178,17 +184,54 @@ func (s *Service) approveSource(repo repository, p *sourceProposal, approvalID s
 		log.Warn("script source approval refused: another version was approved meanwhile")
 		return errSourceMoved
 	}
-	log.Info("script source approved", "still_pinned", p.script.Manifest.Approval == ApprovalSource)
+	log.Info("script source approved", "still_pinned", p.shipped || p.script.Manifest.Approval == ApprovalSource)
+	if p.shipped {
+		if job, err := s.jobForScript(repo.ID, p.script.Path); err != nil {
+			log.Warn("update alert of an approved script not cleared", "error", err)
+		} else if job != nil {
+			s.clearAlerts(job.ID, JobAlertUpdate)
+		}
+	}
 	return nil
 }
 
-// SourceReview is a script version waiting for the user. Token names exactly
-// this change; SyncJob takes it back as proof of what was reviewed.
+// SourceReview is a script version waiting for the user, with all that
+// approving it allows. Token names exactly this; SyncJob takes it back as proof
+// of what was reviewed.
 type SourceReview struct {
 	agentadapter.SourceChange
-	Token string `json:"token"`
+	// Tools are the ones the version needs that have no grant yet.
+	Tools []ToolPermission `json:"tools,omitempty"`
+	// Events describes the events that will run it, if they are not the
+	// approved ones.
+	Events []string `json:"events,omitempty"`
+	Token  string   `json:"token"`
 }
 
-func (p *sourceProposal) review() *SourceReview {
-	return &SourceReview{SourceChange: *p.change(), Token: sourceHash([]byte(p.baseHash() + ":" + sourceHash(p.script.Source)))}
+func (s *Service) sourceReview(repo repository, p *sourceProposal) (*SourceReview, error) {
+	missing, err := s.missingGrants(repo, p.script)
+	if err != nil {
+		return nil, err
+	}
+	// A shipped script that was never approved is registered all the same.
+	var events []orchestration.Match
+	if p.base == nil {
+		_, events, err = registeredEvents(p.script.Manifest)
+	} else {
+		events, err = s.unapprovedEvents(repo, p.script)
+	}
+	if err != nil {
+		return nil, err
+	}
+	review := &SourceReview{SourceChange: *p.change(), Tools: missing}
+	owner := orchestration.SubscriptionOwner(p.script.Manifest.wakeProfile())
+	for _, match := range events {
+		review.Events = append(review.Events, match.Describe(owner))
+	}
+	token := p.baseHash() + ":" + sourceHash(p.script.Source)
+	for _, tool := range missing {
+		token += ":" + tool.Name
+	}
+	review.Token = sourceHash([]byte(token))
+	return review, nil
 }
