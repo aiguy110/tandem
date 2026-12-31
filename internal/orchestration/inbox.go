@@ -43,7 +43,7 @@ const quickSendNote = "[Tandem note — not shown to the user: the user sent thi
 // quickSendPayload is a quick-send inbox item's event payload.
 type quickSendPayload struct {
 	Text        string            `json:"text"`
-	Attachments []quickSendFile   `json:"attachments,omitempty"`
+	Attachments []StagedFile      `json:"attachments,omitempty"`
 	Session     *SessionOverrides `json:"session,omitempty"`
 }
 
@@ -56,7 +56,7 @@ func (s *Service) QuickSend(slug, id, text string, files []QuickSendAttachment, 
 	if !slugPattern.MatchString(slug) {
 		return false, ErrPaddlerUnavailable
 	}
-	p := quickSendPayload{Text: text, Session: overrides}
+	var attached []StagedFile
 	staged := false
 	if len(files) > 0 {
 		// A resend after a lost ack finds its uploads already moved into the
@@ -67,17 +67,24 @@ func (s *Service) QuickSend(slug, id, text string, files []QuickSendAttachment, 
 			slog.Info("quick send duplicate with attachments ignored", "event_id", id, "paddler", slug, "state", state)
 			return false, nil
 		}
-		if p.Attachments, staged, err = s.stageQuickSend(id, files); err != nil {
+		if attached, staged, err = s.stageQuickSend(id, files); err != nil {
 			slog.Warn("quick-send attachments not staged", "event_id", id, "paddler", slug, "files", len(files), "error", err)
 			return false, err
 		}
 	}
-	payload, _ := json.Marshal(p)
-	inserted, err = s.opts.Store.AdmitPaddlerEvent(store.PaddlerInboxItem{ID: id, Slug: slug, Kind: store.QuickSendKind, Payload: string(payload)})
+	inserted, err = s.QuickSendStaged(slug, id, text, attached, overrides)
 	if staged && (err != nil || !inserted) {
 		// Only a newly admitted item owns the files this call staged.
 		s.removeStaging(id)
 	}
+	return inserted, err
+}
+
+// QuickSendStaged is QuickSend with files that StageQuickSend staged under id.
+// They stay staged when it fails.
+func (s *Service) QuickSendStaged(slug, id, text string, files []StagedFile, overrides *SessionOverrides) (inserted bool, err error) {
+	payload, _ := json.Marshal(quickSendPayload{Text: text, Attachments: files, Session: overrides})
+	inserted, err = s.opts.Store.AdmitPaddlerEvent(store.PaddlerInboxItem{ID: id, Slug: slug, Kind: store.QuickSendKind, Payload: string(payload)})
 	if errors.Is(err, store.ErrPaddlerInboxGone) {
 		return false, ErrPaddlerUnavailable
 	}
@@ -105,7 +112,7 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 	}
 	var text string
 	var chain []string
-	var files []quickSendFile
+	var files []StagedFile
 	var overrides *SessionOverrides
 	if quick {
 		var p quickSendPayload

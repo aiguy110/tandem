@@ -671,3 +671,35 @@ func TestPeerCannotSendUnsafeNames(t *testing.T) {
 		t.Errorf("cleanName = %q", got)
 	}
 }
+
+func TestIssuerSeesThatItsInviteWasOpened(t *testing.T) {
+	f := newFabric()
+	a, b := f.host(t, "hosta", "epa"), f.host(t, "hostb", "epb")
+	a.agent("a")
+	b.agent("b")
+	text, made := a.create("a", Scope{})
+	find := func(prefix string) *Info {
+		t.Helper()
+		i, err := a.inv.Find("a", prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return i
+	}
+	if i := find(made.ID[:8]); i == nil || i.CheckedAt != 0 {
+		t.Fatalf("new invite = %+v", i)
+	}
+	if _, err := b.inv.Check(context.Background(), text); err != nil {
+		t.Fatal(err)
+	}
+	if i := find(made.ID[:8]); i.CheckedAt != a.clock.Now().UnixMilli() || i.State != store.PeerLinkIssued {
+		t.Fatalf("checked invite = %+v", i)
+	}
+	b.redeem(text, "b", Scope{})
+	if i := find(made.ID[:8]); i.CheckedAt != 0 || i.State != store.PeerLinkActive || i.Peer == nil || i.Peer.Ref == "" {
+		t.Fatalf("redeemed invite = %+v", i)
+	}
+	if i, err := a.inv.Find("other", made.ID[:8]); i != nil || err != nil {
+		t.Fatalf("found for another agent: %+v, %v", i, err)
+	}
+}

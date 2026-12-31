@@ -88,6 +88,7 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		// Endpoint columns that only ever name a local endpoint.
 		{`UPDATE agent_msg_links SET toSession = ? WHERE toSession = ?`, []any{newEP, oldEP}},
 		{`UPDATE peer_links SET localAgent = ? WHERE localAgent = ?`, []any{newEP, oldEP}},
+		{`UPDATE held_messages SET localAgent = ? WHERE localAgent = ?`, []any{newEP, oldEP}},
 		{`UPDATE agent_msg_inbound SET toSession = ? WHERE toSession = ?`, []any{newEP, oldEP}},
 		{`UPDATE agent_msg_requests SET session = ? WHERE session = ?`, []any{newEP, oldEP}},
 		{`UPDATE agent_msg_obligations SET session = ? WHERE session = ?`, []any{newEP, oldEP}},

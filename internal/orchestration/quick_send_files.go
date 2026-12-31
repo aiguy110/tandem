@@ -16,6 +16,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/promptfiles"
+	"github.com/aiguy110/tandem/internal/store"
 )
 
 // QuickSendAttachment is a file the user attached to a quick send. Its bytes
@@ -96,9 +97,9 @@ func (s *Service) WriteQuickSendUpload(uploadID string, offset int64, r io.Reade
 	return size, nil
 }
 
-// quickSendFile describes one staged attachment in a quick-send payload; its
+// StagedFile describes one staged attachment in a quick-send payload; its
 // bytes live in the item's staging directory under its index.
-type quickSendFile struct {
+type StagedFile struct {
 	Name     string `json:"name"`
 	MIMEType string `json:"mimeType,omitempty"`
 	Size     int    `json:"size"`
@@ -112,10 +113,24 @@ func (s *Service) stagingDir(id string) string {
 	return filepath.Join(s.opts.QuickSendDir, id)
 }
 
+// StageQuickSend stages the uploads of a quick send that is admitted later,
+// with QuickSendStaged. The startup sweep keeps them while a held message has
+// the id.
+func (s *Service) StageQuickSend(id string, files []QuickSendAttachment) ([]StagedFile, error) {
+	staged, created, err := s.stageQuickSend(id, files)
+	if err == nil && !created {
+		err = errors.New("a quick send with this id already has attachments")
+	}
+	return staged, err
+}
+
+// UnstageQuickSend removes the files of a quick send that will not be sent.
+func (s *Service) UnstageQuickSend(id string) { s.removeStaging(id) }
+
 // stageQuickSend moves the item's uploads into its staging directory and
 // describes them. created is false when the directory already existed: a
 // resend of an item whose files are already staged.
-func (s *Service) stageQuickSend(id string, files []QuickSendAttachment) (staged []quickSendFile, created bool, err error) {
+func (s *Service) stageQuickSend(id string, files []QuickSendAttachment) (staged []StagedFile, created bool, err error) {
 	if s.opts.QuickSendDir == "" {
 		return nil, false, errors.New("quick-send attachments are not supported on this host")
 	}
@@ -144,7 +159,7 @@ func (s *Service) stageQuickSend(id string, files []QuickSendAttachment) (staged
 			_ = os.RemoveAll(tmp)
 			return nil, false, fmt.Errorf("stage quick-send attachment: %w", err)
 		}
-		staged = append(staged, quickSendFile{Name: f.Name, MIMEType: f.MIMEType, Size: int(info.Size())})
+		staged = append(staged, StagedFile{Name: f.Name, MIMEType: f.MIMEType, Size: int(info.Size())})
 	}
 	if err := os.Rename(tmp, s.stagingDir(id)); err != nil {
 		_ = os.RemoveAll(tmp)
@@ -171,7 +186,7 @@ func (s *Service) removeStaging(id string) {
 
 // quickSendBlocks turns an item's staged attachments into prompt blocks for
 // sess.
-func (s *Service) quickSendBlocks(id, sessionID string, imageSupport bool, files []quickSendFile) ([]agentadapter.PromptBlock, error) {
+func (s *Service) quickSendBlocks(id, sessionID string, imageSupport bool, files []StagedFile) ([]agentadapter.PromptBlock, error) {
 	if s.opts.Files == nil {
 		return nil, errors.New("quick-send attachments are not supported on this host")
 	}
@@ -212,6 +227,12 @@ func (s *Service) sweepQuickSendStaging() {
 			}
 			if state == "pending" || (state == "" && young(e, s.opts.Now())) {
 				// An unknown id may be a send staged but not yet admitted.
+				continue
+			}
+			if held, err := s.opts.Store.HeldMessage(name); err != nil || state == "" && held != nil && held.State != store.HeldDone {
+				if err != nil {
+					slog.Warn("quick-send held state lookup failed", "event_id", name, "error", err)
+				}
 				continue
 			}
 		}

@@ -44,6 +44,7 @@ import (
 	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
+	"github.com/aiguy110/tandem/internal/held"
 	"github.com/aiguy110/tandem/internal/historyimport"
 	"github.com/aiguy110/tandem/internal/homebase"
 	"github.com/aiguy110/tandem/internal/hostmetrics"
@@ -769,6 +770,12 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}
 	// Nothing calls OnAddress before invites exist: only they start the endpoint.
 	var inviteService *invites.Service
+	var heldRef atomic.Pointer[held.Service]
+	invitesChanged := func() {
+		if h := wsHandler.Load(); h != nil {
+			h.BroadcastInvitesChanged()
+		}
+	}
 	inviteService = invites.New(invites.Options{
 		Store: db, Messaging: messagingService, Federation: federationService, Notifications: notificationCenter, HostName: federationName,
 		Transport: iroh.New(iroh.Config{
@@ -778,8 +785,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}),
 		SaveRelays: func(r config.RelayConfig) (config.RelayConfig, error) { return config.SaveRelays(cfg.Home, r) },
 		OnChange: func() {
-			if h := wsHandler.Load(); h != nil {
-				h.BroadcastInvitesChanged()
+			invitesChanged()
+			if s := heldRef.Load(); s != nil {
+				s.Wake()
 			}
 		},
 	})
@@ -934,6 +942,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}
 	bootAttentionEvents = nil
 	attentionEventMu.Unlock()
+	heldMessages := held.New(held.Options{
+		Store: db, Invites: inviteService, QuickSend: orchService, OnChange: invitesChanged,
+		Prompt: func(ctx context.Context, sessionID, requestID string, blocks []agentadapter.PromptBlock) error {
+			// Messages go out once sessions are restored, after the handler is set.
+			return wsHandler.Load().PromptOnce(ctx, sessionID, requestID, blocks)
+		},
+	})
+	heldRef.Store(heldMessages)
 	if err := attentionSources.restore(notificationCenter); err != nil {
 		return fmt.Errorf("reconcile restored attention items: %w", err)
 	}
@@ -1373,7 +1389,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slog.Info("ACP fork rebase profile changed", "profile", stored)
 			agentUpdateService.RebaseProfileChanged()
 			return stored, nil
-		}, Federation: federationService, Messaging: messagingService, Invites: inviteService, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Inference: inferenceRouter, InferenceSettings: func(ctx context.Context) any {
+		}, Federation: federationService, Messaging: messagingService, Invites: inviteService, Held: heldMessages, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Inference: inferenceRouter, InferenceSettings: func(ctx context.Context) any {
 			return inferenceSettings(ctx, cfg, inferenceRouter, answers)
 		}, Artifacts: artifactService, Dashboards: orchService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	wsHandler.Store(handler)
@@ -1412,16 +1428,22 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	defer messagingService.Close()
 	inviteCtx, stopInvites := context.WithCancel(ctx)
 	invitesReady, invitesRestored := context.WithCancel(inviteCtx)
-	invitesDone := make(chan struct{})
+	invitesDone, heldDone := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(invitesDone)
 		<-invitesReady.Done()
 		inviteService.Run(inviteCtx)
 	}()
+	go func() {
+		defer close(heldDone)
+		<-invitesReady.Done()
+		heldMessages.Run(inviteCtx)
+	}()
 	defer func() {
 		stopInvites()
 		invitesRestored()
 		<-invitesDone
+		<-heldDone
 	}()
 	// Script approvals open at the last shutdown are raised again too. They end
 	// before the sessions close, so a stop is not taken for a closed session.

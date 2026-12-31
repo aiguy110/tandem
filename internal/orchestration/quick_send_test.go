@@ -325,3 +325,32 @@ func TestQuickSendWithSessionSettingsStartsItsOwnSession(t *testing.T) {
 		t.Fatalf("overrides = %+v", got)
 	}
 }
+
+func TestHeldQuickSendKeepsItsFilesUntilItIsSent(t *testing.T) {
+	h := newHarness(t)
+	h.paddler("visa", "active")
+	files, err := h.svc.StageQuickSend("qs-held", []QuickSendAttachment{{Name: "a.txt", UploadID: h.upload(t, "a")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.AddHeldMessage(store.HeldMessage{ID: "qs-held", LocalAgent: "paddler:visa", Payload: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(h.stagingDir, "qs-held")
+	old := h.clock.Now().Add(-2 * staleStagingAge)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	h.newService().sweepQuickSendStaging()
+	if _, err := os.Stat(filepath.Join(dir, "0")); err != nil {
+		t.Fatalf("held message's files removed: %v", err)
+	}
+	for _, want := range []bool{true, false} {
+		if inserted, err := h.svc.QuickSendStaged("visa", "qs-held", "hi", files, nil); err != nil || inserted != want {
+			t.Fatalf("admitted = %v, %v; want %v", inserted, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "0")); err != nil {
+		t.Fatalf("admitted item's files removed: %v", err)
+	}
+}

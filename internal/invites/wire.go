@@ -392,6 +392,12 @@ func (s *Service) serveCheck(_ context.Context, peer string, in proof) (any, err
 		return nil, store.ErrInviteUsed
 	}
 	slog.Info("invite checked by a peer", "grant", l.ID, "peer_endpoint", peer)
+	if l.State == store.PeerLinkIssued {
+		s.mu.Lock()
+		s.checked[l.ID] = s.now().UnixMilli()
+		s.mu.Unlock()
+		s.changed()
+	}
 	return s.offer(l)
 }
 

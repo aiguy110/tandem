@@ -134,6 +134,7 @@ type Service struct {
 	coolDown map[string]time.Time // peers that did not answer, to when they may be dialled again
 	probed   map[string]time.Time // when List last had a peer dialled
 	moving   map[string]bool      // moves of tree links being finished, by grant
+	checked  map[string]int64     // when a peer last looked at an unredeemed invite, unix ms
 
 	asked map[string]bool // offers of a move that were asked about; tend's own
 }
@@ -142,7 +143,7 @@ func New(o Options) *Service {
 	s := &Service{st: o.Store, msg: o.Messaging, fed: o.Federation, tr: o.Transport, notes: o.Notifications, name: cleanName(o.HostName), now: o.Now,
 		saveRelays: o.SaveRelays, onChange: o.OnChange,
 		wake: make(chan struct{}, 1), coolDown: map[string]time.Time{}, probed: map[string]time.Time{},
-		moving: map[string]bool{}, asked: map[string]bool{}}
+		moving: map[string]bool{}, checked: map[string]int64{}, asked: map[string]bool{}}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -205,9 +206,12 @@ type Info struct {
 	BudgetIn     int    `json:"budgetIn"`
 	BudgetOut    int    `json:"budgetOut"`
 	CreatedAt    int64  `json:"createdAt"`
-	RedeemedAt   int64  `json:"redeemedAt,omitempty"`
-	ExpiresAt    int64  `json:"expiresAt"`
-	EndedAt      int64  `json:"endedAt,omitempty"`
+	// CheckedAt is when the other host last looked at the unredeemed invite,
+	// 0 when it has not since this daemon started.
+	CheckedAt  int64 `json:"checkedAt,omitempty"`
+	RedeemedAt int64 `json:"redeemedAt,omitempty"`
+	ExpiresAt  int64 `json:"expiresAt"`
+	EndedAt    int64 `json:"endedAt,omitempty"`
 	// Path is how an active link's peer is reached now: "direct", "relayed",
 	// "unreachable", or "" while there is no connection.
 	Path string `json:"path,omitempty"`
@@ -447,6 +451,23 @@ func (s *Service) List(agent string) ([]Info, error) {
 	return out, nil
 }
 
+// Find returns the newest link or invite of agent whose ID starts with prefix,
+// or nil. agent is a stored endpoint, as in Info.Agent. Unlike List it dials
+// nobody.
+func (s *Service) Find(agent, prefix string) (*Info, error) {
+	links, err := s.st.PeerLinks()
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range links {
+		if l.LocalAgent == agent && strings.HasPrefix(l.ID, prefix) {
+			i, err := s.describe(l)
+			return &i, err
+		}
+	}
+	return nil, nil
+}
+
 // probe dials a peer unless that was tried a moment ago.
 func (s *Service) probe(endpointID string) {
 	now := s.now()
@@ -513,6 +534,11 @@ func (s *Service) info(l store.PeerLink, peers map[string]store.IrohPeer) Info {
 		BudgetIn: l.BudgetIn, BudgetOut: l.BudgetOut, CreatedAt: l.CreatedAt, RedeemedAt: l.RedeemedAt, ExpiresAt: l.ExpiresAt, EndedAt: l.EndedAt, PeerUnaware: l.Notify}
 	if l.State != store.PeerLinkEnded && s.now().UnixMilli() >= l.ExpiresAt { // the sweep has not run yet
 		i.State, i.EndReason, i.EndedAt = store.PeerLinkEnded, store.PeerLinkExpired, l.ExpiresAt
+	}
+	if i.State == store.PeerLinkIssued {
+		s.mu.Lock()
+		i.CheckedAt = s.checked[l.ID]
+		s.mu.Unlock()
 	}
 	if l.IntroducedBy != "" {
 		i.IntroducedBy = l.IntroducedBy
