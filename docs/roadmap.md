@@ -75,7 +75,7 @@ Design: [`session-overview.md`](session-overview.md).
 | 4.8 The summarizer script and the overview, merged into Heimdall's dashboard on bifrost, for that host's sessions. Show the user the layout and some sample summaries before any turn-ends are marked handled. | 4.3, 4.5, 4.6, 4.7 | overview | v0.98.0 |
 | 4.9 Dashboard actions: open a session, answer a `request_attention` form, and respond to a permission through Tandem's own confirmation. Then use them in the overview. | 4.8 | dashboards, attention, overview | v0.100.0 |
 | 4.10 Cross-host event subscriptions and catch-up, reading turns, and marking them handled, each under an explicit permission on the host link. Agent invites never grant these. | 4.8, 5.4 | events, attention, federation | |
-| 4.11 Mark a turn handled when the session that asked for the work has already told the user everything in it. Check the decision model on past turns first, and show the user the results before turning it on. | 4.8 | overview | v0.101.0 |
+| 4.11 Mark a turn handled when the session that asked for the work has already told the user everything in it. Check the decision model on past turns first, and show the user the results before turning it on. | 4.8 | overview | v0.102.0 |
 | 4.12 A tree view of lineage. | 4.3 | lineage | v0.94.0 |
 
 Done when the user can follow every session from one dashboard, turn-ends it covers no longer
