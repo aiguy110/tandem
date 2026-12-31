@@ -191,6 +191,28 @@ it('gives the dashboard its link parameters, and later ones without reloading it
   expect(frame.srcdoc).toBe(doc);
 });
 
+it('tells every watcher of the page about changes, and catches up on those missed while hidden', async () => {
+  const page = render(<DashboardPage slug={slug} />);
+  await reply(requests[0], revision(1));
+  const { source, token } = await frameFor(1);
+  const watches = [mockPort(), mockPort()];
+  for (const { port } of watches) send(source, { tandem: protocol, token, op: 'watch' }, port);
+  send(source, { tandem: protocol, token, op: 'asks' }, mockPort().port);
+  const card = { id: 'attention:s1', kind: 'request_attention', subject: 's1', title: 'Look', severity: 'attention', blocking: true, raisedAt: 7, details: { body: 'full' } };
+
+  history.replaceState(null, '', '#/session/s1');
+  page.rerender(<DashboardPage slug={slug} active={false} />);
+  act(() => __testApplyServerMsg({ t: 'attention_feed', items: [card] as never }));
+  for (const watch of watches) expect(watch.postMessage).not.toHaveBeenCalled();
+
+  history.replaceState(null, '', '#/dashboard/releases');
+  page.rerender(<DashboardPage slug={slug} />);
+  for (const watch of watches) {
+    expect(watch.postMessage.mock.calls).toEqual([[{ tandem: protocol, type: 'changed' }], [{ tandem: protocol, type: 'asks' }]]);
+    expect(watch.close).not.toHaveBeenCalled();
+  }
+});
+
 it('forwards only allowlisted read arguments under the pinned reader, not a frame-supplied identity', async () => {
   render(<DashboardPage slug={slug} />);
   await reply(requests[0], revision(2));
@@ -503,13 +525,15 @@ it('lists only its own host\'s requests and leaves the answers to Tandem\'s dial
     return port;
   };
   const watch = ask({ op: 'watch' });
-  feed(local, form('Go?'), permission, card);
+  const turn = { id: 'fed~build-box~turn_complete:s2', kind: 'turn_complete', subject: 'fed~build-box~s2', hostId: 'build-box', title: 'Turn complete',
+    severity: 'success', blocking: false, raisedAt: 4, details: { seq: 1, handled: { by: { kind: 'script', id: 'r', name: 'overview' }, reason: 'x', at: 1 } } } as const;
+  feed(local, form('Go?'), permission, card, turn, { ...turn, id: 'turn_complete:s3', subject: 's3', hostId: undefined });
   expect(watch.postMessage).not.toHaveBeenCalled();
   expect(ask({ op: 'asks' }).postMessage).toHaveBeenCalledWith({ tandem: protocol, result: { asks: [
     { id: form('').id, kind: 'form', version: 1, sessionId: 's1', sessionName: '', title: 'deploys asks for your input', message: 'Go?', raisedAt: 5 },
     { id: permission.id, kind: 'permission', version: 1, sessionId: 's1', sessionName: '', title: 'Run rm -rf build', raisedAt: 6 },
     { id: card.id, kind: 'attention', version: 1, sessionId: 's1', sessionName: '', title: 'Look', message: 'full', raisedAt: 7 },
-  ] } });
+  ], openTurns: ['s2'] } });
 
   feed(form('Delete it?'), permission);
   expect(watch.postMessage).toHaveBeenCalledExactlyOnceWith({ tandem: protocol, type: 'asks' });

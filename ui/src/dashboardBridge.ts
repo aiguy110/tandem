@@ -7,6 +7,7 @@ import type { DashboardCollectionRead, DashboardCollectionWrite } from './wire';
 
 const PROTOCOL = 'dashboard/v1';
 const MAX_IN_FLIGHT = 8;
+const MAX_WATCHES = 8;
 const BUSY = 'Too many dashboard requests in progress';
 export const CONFIRMING = 'Another request is awaiting confirmation';
 // Mirrors the daemon's 64 KB document limit (internal/orchestration); the
@@ -41,6 +42,8 @@ export interface DashboardAsk {
 
 export interface DashboardAsks {
   list(): DashboardAsk[];
+  // Sessions with a finished turn the user has not read, answered or dismissed.
+  openTurns(): string[];
   // Shows Tandem's own dialog for a permission or form. Returns why it can't.
   confirm(id: string, kind: 'permission' | 'form', reply: DashboardReply<object>): string | undefined;
 }
@@ -64,7 +67,8 @@ export interface DashboardBridgeHost {
 export interface DashboardBridge {
   // Tells a watching dashboard to read its data again.
   changed(): void;
-  // Tells a watching dashboard that has listed asks to list them again.
+  // Tells a watching dashboard that has listed asks to list them again. Both
+  // do nothing while the dashboard is hidden: repeat them when it is back.
   asksChanged(): void;
   // Passes on the parameters of a link followed while the dashboard is open.
   setParams(params: string): void;
@@ -148,21 +152,28 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
   const controller = new AbortController();
   const { signal } = controller;
   const ports = new Set<MessagePort>();
-  let watch: MessagePort | undefined;
+  // Each with the params it has. Separate parts of one page may each watch.
+  const watches = new Map<MessagePort, string>();
   // The request waiting in one of Tandem's own dialogs, one at a time.
   let confirmPort: MessagePort | undefined;
   let listedAsks = false;
-  let sentParams = params;
+  const initialParams = params;
   const sendParams = () => {
-    if (!watch || params === sentParams) return;
-    sentParams = params;
-    watch.postMessage({ tandem: PROTOCOL, type: 'params', params });
+    for (const [watch, sent] of watches) {
+      if (params === sent) continue;
+      watches.set(watch, params);
+      watch.postMessage({ tandem: PROTOCOL, type: 'params', params });
+    }
+  };
+  const notify = (type: 'changed' | 'asks') => {
+    if (!host.current()) return;
+    for (const watch of watches.keys()) watch.postMessage({ tandem: PROTOCOL, type });
   };
   const dispose = () => {
     window.removeEventListener('message', onMessage);
     controller.abort();
-    watch?.close();
-    watch = undefined;
+    for (const watch of watches.keys()) watch.close();
+    watches.clear();
     confirmPort?.close();
     confirmPort = undefined;
     for (const port of ports) port.close();
@@ -195,8 +206,12 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
     if (event.ports.length !== 1 || !host.current()) return;
     const [port] = event.ports;
     if (message.op === 'watch') {
-      watch?.close();
-      watch = port;
+      if (watches.size >= MAX_WATCHES) {
+        const [oldest] = watches.keys();
+        oldest.close();
+        watches.delete(oldest);
+      }
+      watches.set(port, initialParams);
       sendParams();
       return;
     }
@@ -222,7 +237,7 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
       }
       if (message.op === 'asks') {
         listedAsks = true;
-        settle(port, { result: { asks: asks.list() } });
+        settle(port, { result: { asks: asks.list(), openTurns: asks.openTurns() } });
         return;
       }
       const { id } = message;
@@ -286,8 +301,8 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
   };
   window.addEventListener('message', onMessage);
   return {
-    changed: () => { if (host.current()) watch?.postMessage({ tandem: PROTOCOL, type: 'changed' }); },
-    asksChanged: () => { if (listedAsks && host.current()) watch?.postMessage({ tandem: PROTOCOL, type: 'asks' }); },
+    changed: () => notify('changed'),
+    asksChanged: () => { if (listedAsks) notify('asks'); },
     setParams: (next) => {
       params = next;
       sendParams();

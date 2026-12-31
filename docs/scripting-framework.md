@@ -423,13 +423,16 @@ for (const { fields } of events) {
 ```
 
 - `structuredContent` is `{sessionId, sessionName, promptId, startedAt, endedAt,
-  ended, finalReply, entries, triage?}`. `finalReply` is the agent's text after its last
+  ended, finalReply, entries, triage?, cardOpen}`. `finalReply` is the agent's text after its last
   tool call. `ended` is false while the turn runs.
 - `triage` is Tandem's own [judgement of the turn](turn-triage.md), `{bin, score,
   needsUser}`, with the user's correction applied (`corrected: true`). It arrives some
   seconds after the turn ends, so a script that runs on `turn_ended` may not see it yet.
   Subscribe to `turn_ended` with `fields: {needsUser: "true"}` or `"false"` as well to run
   once it is in. A host that does not judge turns never has it.
+- `cardOpen` is false once the user has read, answered or dismissed the session's latest
+  turn-end card. It can also be false in the moment after a turn ends, before its card is
+  raised.
 - `entries` lists the turn's steps, oldest first, each with a `type` and the
   time `at`: `prompt` (`text`, plus `from` and `threadId` for a message from
   someone else, and `request: true` if it asked this session for work rather than

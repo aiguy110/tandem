@@ -49,10 +49,16 @@
   };
   // Kept across refreshes, so a half-filled form is not lost.
   const askRows = new Map();
+  // Undefined until the first read.
+  let rows;
+  // Sessions whose latest turn the user has not read, answered or dismissed.
+  // Undefined where Tandem does not say.
+  let openTurns;
   const token = window.tandemDashboardToken;
   const collection = 'session-overview';
   let generation = 0;
   let params = window.tandemDashboardParams;
+  let scrollToHighlight = true;
   function element(tag, text) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -99,20 +105,18 @@
   }
   function askRow(ask) {
     const li = element('li');
+    li.dataset.sessionId = ask.sessionId;
     const title = element('p', ask.title);
     title.className = 'overview-text';
     li.append(rowHead(ask.sessionId, ask.sessionName, ask.raisedAt), title);
     if (ask.message && ask.message !== ask.title) {
       const message = element('p', ask.message);
       message.className = 'overview-text';
-      if (ask.message.length > 400) {
-        const details = element('details');
-        details.append(element('summary', 'Full message'), message);
-        li.append(details);
-      } else {
-        li.append(message);
-      }
+      li.append(ask.message.length > 400 ? expandable('Full message', message) : message);
     }
+    const latest = element('div');
+    latest.className = 'overview-latest';
+    li.append(latest);
     if (ask.kind === 'attention') {
       li.append(element('p', 'Open the session to reply.'));
       return li;
@@ -136,18 +140,25 @@
     li.append(form);
     return li;
   }
+  function expandable(label, ...content) {
+    const details = element('details');
+    details.append(element('summary', label), ...content);
+    return details;
+  }
   let asksGeneration = 0;
   async function refreshAsks() {
     const version = ++asksGeneration;
-    let asks = [];
+    let result;
     try {
       // Telegram and older Tandem versions refuse this; the list stays hidden.
-      asks = (await request('asks')).result?.asks ?? [];
+      ({ result } = await request('asks'));
     } catch {
       if (version === asksGeneration) status.textContent = 'Could not refresh the requests waiting for you.';
       return;
     }
     if (version !== asksGeneration) return;
+    const asks = result?.asks ?? [];
+    openTurns = result?.openTurns && new Set(result.openTurns);
     const open = new Set(asks.map(ask => ask.id));
     for (const [id, { li }] of askRows) {
       if (open.has(id)) continue;
@@ -164,6 +175,7 @@
     }
     asksSection.hidden = !asks.length;
     if (asks.length) root.hidden = false;
+    render();
   }
   function rowList(rows, covered) {
     const list = element('ul');
@@ -179,20 +191,15 @@
         head.lastChild.before(bin);
       }
       li.append(head, element('p', row.summary));
-      if (row.detail !== row.summary) {
-        const details = element('details');
-        details.append(element('summary', 'More detail'), element('p', row.detail));
-        li.append(details);
-      }
-      const inner = covered.get(row.sessionId);
-      if (inner) {
-        const details = element('details');
-        details.append(element('summary', `Also covers ${inner.length} ${inner.length === 1 ? 'update' : 'updates'} from sessions it asked`), rowList(inner, covered));
-        li.append(details);
-      }
+      if (row.detail !== row.summary) li.append(expandable('More detail', element('p', row.detail)));
+      li.append(...coveredRows(row, covered));
       list.append(li);
     }
     return list;
+  }
+  function coveredRows(row, covered) {
+    const inner = covered.get(row.sessionId);
+    return inner ? [expandable(`Also covers ${inner.length} ${inner.length === 1 ? 'update' : 'updates'} from sessions it asked`, rowList(inner, covered))] : [];
   }
   function group(id, title, rows, covered) {
     const section = element('section');
@@ -206,12 +213,48 @@
   }
   function highlight() {
     const selected = new URLSearchParams(params).get('session');
-    for (const row of updates.querySelectorAll('li')) {
+    for (const row of root.querySelectorAll('li')) {
       row.toggleAttribute('data-highlight', row.dataset.sessionId === selected);
-      if (!row.hasAttribute('data-highlight')) continue;
+      // Only once per link: later refreshes must not move the page.
+      if (!scrollToHighlight || !row.hasAttribute('data-highlight')) continue;
+      scrollToHighlight = false;
       for (let outer = row.parentElement.closest('details'); outer; outer = outer.parentElement.closest('details')) outer.open = true;
       row.scrollIntoView({ block: 'nearest' });
     }
+  }
+  const detailsKey = details => `${details.closest('li').dataset.sessionId} ${details.className || details.firstChild.textContent.split(' ')[0]}`;
+  function render() {
+    if (!rows) return;
+    const opened = new Set([...root.querySelectorAll('details[open]')].map(detailsKey));
+    const waiting = new Map();
+    for (const { li } of askRows.values()) {
+      li.querySelector('.overview-latest').replaceChildren();
+      if (!waiting.has(li.dataset.sessionId)) waiting.set(li.dataset.sessionId, li);
+    }
+    // A turn its requester already reported goes under the requester's row. The
+    // latest turn of a session with an open request goes under that request.
+    const shown = new Set(rows.map(row => row.sessionId));
+    const covered = new Map();
+    const own = rows.filter((row) => {
+      if (waiting.has(row.sessionId)) return false;
+      const by = row.coveredBy?.sessionId;
+      if (!shown.has(by)) return true;
+      covered.set(by, [...covered.get(by) ?? [], row]);
+      return false;
+    });
+    for (const row of rows) {
+      waiting.get(row.sessionId)?.querySelector('.overview-latest').append(
+        expandable('Latest update', element('p', row.summary), ...row.detail === row.summary ? [] : [element('p', row.detail)]),
+        ...coveredRows(row, covered),
+      );
+    }
+    const needsUser = row => row.needsUser && !row.addressed && (!openTurns || openTurns.has(row.sessionId));
+    updates.replaceChildren(
+      group('needs', 'Needs you', own.filter(needsUser), covered),
+      group('recent', 'Recent updates', own.filter(row => !needsUser(row)), covered),
+    );
+    for (const details of root.querySelectorAll('details')) if (opened.has(detailsKey(details))) details.open = true;
+    highlight();
   }
   async function refresh() {
     const version = ++generation;
@@ -219,28 +262,17 @@
       const { result, error } = await request('get', { collection, id: 'recent' });
       if (version !== generation) return;
       if (error) {
-        updates.replaceChildren();
+        // Also the answer when the data changed during the read; another
+        // change notification follows then.
+        if (rows) return;
         status.textContent = '';
         root.hidden = !askRows.size;
         return;
       }
-      const rows = result.doc?.data.rows ?? [];
+      rows = result.doc?.data.rows ?? [];
       root.hidden = false;
       status.textContent = 'Bifrost · latest summarized turn per session';
-      // A turn its requester already reported goes under the requester's row.
-      const shown = new Set(rows.map(row => row.sessionId));
-      const covered = new Map();
-      const own = rows.filter((row) => {
-        const by = row.coveredBy?.sessionId;
-        if (!shown.has(by)) return true;
-        covered.set(by, [...covered.get(by) ?? [], row]);
-        return false;
-      });
-      updates.replaceChildren(
-        group('needs', 'Needs you', own.filter(row => row.needsUser), covered),
-        group('recent', 'Recent updates', own.filter(row => !row.needsUser), covered),
-      );
-      highlight();
+      render();
     } catch {
       if (version === generation) status.textContent = 'Could not refresh session updates.';
     }
@@ -250,6 +282,7 @@
   port1.onmessage = ({ data }) => {
     if (data.type === 'params') {
       params = data.params;
+      scrollToHighlight = true;
       highlight();
     } else if (data.type === 'asks') {
       refreshAsks();

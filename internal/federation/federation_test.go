@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/gorilla/websocket"
 )
 
 type testLocal struct{}
@@ -550,6 +551,38 @@ func TestForgottenHostRegistersAgain(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A child sends its state right after its hello, before it reads the refusal.
+func TestRefusalReachesAChildThatIsStillSending(t *testing.T) {
+	parent, err := New(Options{Store: openStore(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(parent)
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+TunnelPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.WriteJSON(tunnelMessage{T: "hello", HostID: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		time.Sleep(20 * time.Millisecond)
+		if err := conn.WriteJSON(tunnelMessage{T: "snapshot", Snapshot: json.RawMessage(`{"t":"agents"}`)}); err != nil {
+			t.Fatalf("state message %d: %v", i, err)
+		}
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var msg tunnelMessage
+	if err := conn.ReadJSON(&msg); err != nil || msg.Error != unauthorizedTunnelError {
+		t.Fatalf("refusal = %+v, %v", msg, err)
+	}
+	if err := conn.ReadJSON(&msg); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
+		t.Fatalf("the link did not end: %v", err)
 	}
 }
 

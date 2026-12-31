@@ -1158,8 +1158,13 @@ func (s *Service) serveTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peer, err := s.store.FederationChild(hello.HostID)
-	if err != nil || !trusted(peer) || !secretMatches(federationToken(r), peer.Credential) {
-		_ = conn.WriteJSON(tunnelMessage{T: "error", Error: unauthorizedTunnelError})
+	if err != nil {
+		// Not a refusal: "unauthorized" would make the child register again.
+		slog.Error("federation child could not be read", "host_id", hello.HostID, "error", err)
+		return
+	}
+	if !trusted(peer) || !secretMatches(federationToken(r), peer.Credential) {
+		(&tunnel{conn: conn}).refuse(hello.HostID, unauthorizedTunnelError)
 		return
 	}
 	s.serveChild(conn, hello, peer)
@@ -1183,16 +1188,16 @@ func (s *Service) serveChild(conn *websocket.Conn, hello tunnelMessage, peer *st
 		_ = conn.SetReadDeadline(time.Now().Add(45 * time.Second))
 		return conn.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(10*time.Second))
 	})
+	t := &tunnel{conn: conn, closed: make(chan struct{})}
+	defer close(t.closed)
 	if self, _ := s.store.FederationParent(); self != nil {
 		for _, ancestor := range hello.Ancestors {
 			if ancestor == self.HostID {
-				_ = conn.WriteJSON(tunnelMessage{T: "error", Error: "federation cycle detected"})
+				t.refuse(hello.HostID, "federation cycle detected")
 				return
 			}
 		}
 	}
-	t := &tunnel{conn: conn, closed: make(chan struct{})}
-	defer close(t.closed)
 	// The welcome carries the child's ancestor chain, which it needs to
 	// authorize this daemon's commands. Send it before the tunnel is
 	// registered so no concurrent Call can put a command ahead of it.
@@ -1202,10 +1207,15 @@ func (s *Service) serveChild(conn *websocket.Conn, hello tunnelMessage, peer *st
 	s.mu.Lock()
 	// The link may have been moved to Iroh, or forgotten, since the caller
 	// authenticated the child.
-	if stored, err := s.store.FederationChild(hello.HostID); err != nil || !trusted(stored) || stored.Credential != peer.Credential {
+	stored, err := s.store.FederationChild(hello.HostID)
+	if err != nil {
 		s.mu.Unlock()
-		slog.Warn("federation child is no longer accepted", "host_id", hello.HostID, "error", err)
-		_ = t.send(tunnelMessage{T: "error", Error: unauthorizedTunnelError})
+		slog.Error("federation child could not be read", "host_id", hello.HostID, "error", err)
+		return
+	}
+	if !trusted(stored) || stored.Credential != peer.Credential {
+		s.mu.Unlock()
+		t.refuse(hello.HostID, unauthorizedTunnelError)
 		return
 	}
 	old := s.tunnels[hello.HostID]
@@ -1260,7 +1270,7 @@ func (s *Service) serveChild(conn *websocket.Conn, hello tunnelMessage, peer *st
 			s.publish(hello.HostID, msg.Snapshot)
 		case "topology":
 			if s.topologyCycles(msg.Hosts) {
-				_ = t.send(tunnelMessage{T: "error", Error: "federation cycle detected"})
+				t.refuse(hello.HostID, "federation cycle detected")
 				return
 			}
 			s.mu.Lock()
@@ -1850,6 +1860,25 @@ func (t *tunnel) send(message tunnelMessage) error {
 	err := t.conn.WriteJSON(message)
 	_ = t.conn.SetWriteDeadline(time.Time{})
 	return err
+}
+
+// refuse tells the child why its link ends, and waits for it to hang up. A
+// child sends its state right after its hello; closing with that unread resets
+// the connection, and the child can lose the reason and redial forever. Only
+// the goroutine that reads from the tunnel may call it.
+func (t *tunnel) refuse(hostID, reason string) {
+	slog.Warn("federation child refused", "host_id", hostID, "reason", reason)
+	if err := t.send(tunnelMessage{T: "error", Error: reason}); err != nil {
+		slog.Warn("federation refusal could not be sent", "host_id", hostID, "error", err)
+		return
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	// A child acts only on some reasons; the close frame ends the link for the rest.
+	_ = t.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, ""), deadline)
+	// Below the websocket, so that a ping cannot extend the deadline.
+	raw := t.conn.NetConn()
+	_ = raw.SetReadDeadline(deadline)
+	_, _ = io.Copy(io.Discard, raw)
 }
 
 // sendState sends a state message unless it is byte-identical to the last

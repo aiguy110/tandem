@@ -38,7 +38,15 @@ const ANSWERED = 'This request was already answered';
 // forms of its own host's sessions that the notifications rail shows too.
 function dashboardAskItems(items: AttentionItem[], hostId: string | undefined): AttentionItem[] {
   return items.filter((item) => (item.kind === 'request_attention' || item.kind === 'permission' || item.kind === 'elicitation') && item.subject && item.details
-    && !isHidden(item) && (hostId ? item.hostId === hostId : isLocalHost(item.hostId)));
+    && !isHidden(item) && onHost(item, hostId));
+}
+
+const onHost = (item: AttentionItem, hostId: string | undefined): boolean => (hostId ? item.hostId === hostId : isLocalHost(item.hostId));
+
+// The sessions whose finished turn still has a card, even one kept out of the rail.
+function dashboardOpenTurns(items: AttentionItem[], hostId: string | undefined): string[] {
+  return items.filter((item) => item.kind === 'turn_complete' && item.subject && !item.resolvedAt && onHost(item, hostId))
+    .map((item) => splitSessionId(item.subject!).sessionId);
 }
 
 function focusDashboardSession(route: DashboardRoute, sessionId: string) {
@@ -117,12 +125,12 @@ function DashboardRevision({ hostId, slug, params, revision, version, offer, act
     filename={revision.filename}
     meta={host ? `Dashboard · ${slug} · ${host}` : `Dashboard · ${slug}`}
     content={content}
-    frame={content.state === 'ready' && content.html !== undefined && <DashboardFrame hostId={hostId} slug={slug} params={params} revision={revision} version={version} html={content.html} offer={offer} />}
+    frame={content.state === 'ready' && content.html !== undefined && <DashboardFrame hostId={hostId} slug={slug} params={params} revision={revision} version={version} html={content.html} offer={offer} active={active} />}
   />;
 }
 
-function DashboardFrame({ hostId, slug, params, revision, version, html, offer }: {
-  hostId: string | undefined; slug: string; params: string; revision: ArtifactRevisionInfo; version: number; html: string; offer: Offer;
+function DashboardFrame({ hostId, slug, params, revision, version, html, offer, active }: {
+  hostId: string | undefined; slug: string; params: string; revision: ArtifactRevisionInfo; version: number; html: string; offer: Offer; active: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const attached = useRef<DashboardBridge | null>(null);
@@ -136,7 +144,7 @@ function DashboardFrame({ hostId, slug, params, revision, version, html, offer }
   const { artifactId, revision: revisionId } = pinned;
 
   const items = useStore((s) => s.attentionItems);
-  const askContent = useMemo(() => JSON.stringify(dashboardAskItems(items, hostId)), [items, hostId]);
+  const askContent = useMemo(() => JSON.stringify([dashboardAskItems(items, hostId), dashboardOpenTurns(items, hostId)]), [items, hostId]);
   const askVersions = useRef(new Map<string, { content: string; version: number }>());
 
   useLayoutEffect(() => {
@@ -177,6 +185,7 @@ function DashboardFrame({ hostId, slug, params, revision, version, html, offer }
             ...(message ? { message } : {}),
           };
         }),
+        openTurns: () => dashboardOpenTurns(useStore.getState().attentionItems, hostId),
         confirm: (id, kind, reply) => {
           const item = askItems().find((ask) => ask.id === id && ask.kind === (kind === 'form' ? 'elicitation' : 'permission'));
           if (!item) return ANSWERED;
@@ -191,8 +200,9 @@ function DashboardFrame({ hostId, slug, params, revision, version, html, offer }
     };
   }, [hostId, slug, pinned, artifactId, revisionId, token, offer, initialParams]);
 
-  useLayoutEffect(() => { attached.current?.changed(); }, [version]);
-  useLayoutEffect(() => { attached.current?.asksChanged(); }, [askContent]);
+  // A hidden dashboard gets no notifications, so it catches up once shown.
+  useLayoutEffect(() => { if (active) attached.current?.changed(); }, [version, active]);
+  useLayoutEffect(() => { if (active) attached.current?.asksChanged(); }, [askContent, active]);
   useLayoutEffect(() => { attached.current?.setParams(params); }, [params]);
 
   return <iframe ref={frame} title={revision.title} sandbox={ARTIFACT_SANDBOX} srcDoc={doc} />;

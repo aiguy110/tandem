@@ -76,6 +76,12 @@ func (s *Store) ResolveAttentionItem(id string, resolvedAt int64, resolution str
 	return err
 }
 
+// AttentionItemOpen reports whether the item id has an open lifetime.
+func (s *Store) AttentionItemOpen(id string) (open bool, err error) {
+	err = s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM attention_items WHERE id = ? AND resolvedAt = 0)`, id).Scan(&open)
+	return open, err
+}
+
 // AttentionItems returns open and resolved lifetimes in insertion order.
 func (s *Store) AttentionItems() ([]AttentionItem, error) {
 	rows, err := s.db.Query(`SELECT id, kind, subject, sourceRef, title, message, severity, hostId, hostName,

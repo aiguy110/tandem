@@ -391,7 +391,7 @@ func (s *Service) adoptOnce(ctx context.Context, child ChildLink) (connected boo
 	}
 	peer, err := s.claimAdoptedChild(adoption, hello, child)
 	if err != nil {
-		_ = conn.WriteJSON(tunnelMessage{T: "error", Error: err.Error()})
+		(&tunnel{conn: conn}).refuse(hello.HostID, err.Error())
 		return false, err
 	}
 	slog.Info("federation child adopted", "url", child.URL, "host_id", hello.HostID)

@@ -53,6 +53,8 @@ interface Turn {
   entries: { type: string; threadId?: string; request?: boolean }[];
   /** Tandem's own verdict, with the user's correction. Missing until judged. */
   triage?: { bin: string; needsUser?: boolean };
+  /** False once the user has read, answered or dismissed the turn. */
+  cardOpen?: boolean;
 }
 interface Row extends Ref {
   name: string;
@@ -60,6 +62,8 @@ interface Row extends Ref {
   summary: string;
   detail: string;
   needsUser: boolean;
+  /** The user has read, answered or dismissed the turn, so it no longer waits. */
+  addressed?: boolean;
   /** How triage sorted the turn; it colors the row. */
   bin?: string;
   /** Message threads on which another agent asked for this turn's work. */
@@ -175,8 +179,9 @@ export async function notifyAndHandle(
   if (!covered.length) return;
   // The card is replaced in place, so count every waiting row on the dashboard:
   // a later batch must not hide an earlier turn that still needs the user.
-  const needsUser = rows.filter(row => row.needsUser).length;
-  const first = covered.find(row => row.needsUser) ?? covered[0];
+  const waits = (row: Row) => row.needsUser && !row.addressed;
+  const needsUser = rows.filter(waits).length;
+  const first = covered.find(waits) ?? covered[0];
   await call("tandem-control.notification_post", {
     key: "session-overview",
     title: "Session overview",
@@ -192,6 +197,33 @@ export async function notifyAndHandle(
       sessionId, promptId, reason: "Summarized on Heimdall’s session overview", coveredBy: { dashboard: "heimdall" },
     });
   }
+}
+
+// Marks the waiting rows the user has dealt with since. This run's own turns are
+// left for a later one: their cards may not be raised yet.
+export async function markAddressed(
+  call: (name: string, args: object) => Promise<any>,
+  refs: ReadonlyMap<string, Ref>,
+): Promise<void> {
+  const { doc } = await call("tandem-paddlers.collection_get", { collection, id: docId });
+  const rows: Row[] = doc?.data.rows ?? [];
+  const addressed = new Set<Row>();
+  await Promise.all(rows.map(async row => {
+    const { sessionId, promptId, needsUser } = row;
+    if (!needsUser || row.addressed || refs.has(JSON.stringify([sessionId, promptId]))) return;
+    try {
+      const turn: Turn = await call("tandem-control.turn_read", { sessionId, promptId, toolChars: 0 });
+      if (turn.cardOpen === false) addressed.add(row);
+    } catch (error) {
+      console.error(`Could not check whether ${sessionId}/${promptId} still waits: ${error instanceof Error ? error.message : error}`);
+    }
+  }));
+  if (!addressed.size) return;
+  await call("tandem-paddlers.collection_put", {
+    collection, id: docId, ifRevision: doc.revision,
+    data: { rows: fitRows(rows.map(row => addressed.has(row) ? { ...row, addressed: true } : row)) },
+  });
+  console.log(`Rows no longer waiting on the user: ${addressed.size}`);
 }
 
 // Marks the turns whose requester already told the user everything in them. The
@@ -383,6 +415,12 @@ async function main() {
   }
   if (failed.length) throw new Error(`${failed.length} session overview updates failed`);
   if (!command) {
+    try {
+      await markAddressed(call, refs);
+    } catch (error) {
+      // The next run tries again.
+      console.error(`Could not update the waiting rows: ${error instanceof Error ? error.message : error}`);
+    }
     // Use the committed snapshot: later events in the same batch may have
     // replaced or evicted an earlier turn. A replay can finish a failed post
     // or mark without generating the summary again.
