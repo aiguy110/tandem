@@ -92,7 +92,7 @@ Design: [`federation.md` § Proposed Iroh federation](federation.md#proposed-iro
 | 5.3 Invite UI: **Create invite**, `@ad-hoc-peer`, **Redeem invite**, the list of invites and links with revoke, and relay settings. | 5.2 | federation, messaging | v0.104.0 |
 | 5.4 Host pairing in Fleet View with an access level for each direction, link status and revoke. Existing links keep working. | 5.2 | federation | v0.106.0 |
 | 5.5 Introductions: a mention links agents on two paired hosts that have no link to each other. | 5.3, 5.4 | federation, messaging | v0.108.0 |
-| 5.6 Move an existing link to Iroh from Fleet View, one at a time and with approval, without falling back to the old link. | 5.4, 5.5 | federation | |
+| 5.6 Move an existing link to Iroh from Fleet View, one at a time and with approval, without falling back to the old link. | 5.4, 5.5 | federation | v0.109.0 |
 
 Done when agents on two unfederated hosts can hold a conversation from one pasted ticket, and
 the user's own hosts are paired, managed and revoked in Fleet View.
