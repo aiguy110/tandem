@@ -466,10 +466,9 @@ func TestDaemonOwnedPermissionUsesSharedApprovalQueue(t *testing.T) {
 		err    error
 	}, 1)
 	go func() {
-		option, err := s.RequestPermission(context.Background(), "automation-grant-1", "Allow browser_snapshot for this repository?", []agentadapter.ApprovalOption{
-			{OptionID: "allow", Name: "Allow"},
-			{OptionID: "deny", Name: "Deny"},
-		})
+		option, err := s.RequestPermission(context.Background(), agentadapter.Approval{ReqID: "automation-grant-1", Title: "Allow browser_snapshot for this repository?",
+			Options: []agentadapter.ApprovalOption{{OptionID: "allow", Name: "Allow"}, {OptionID: "deny", Name: "Deny"}},
+			Source:  &agentadapter.SourceChange{Path: "a.ts", Old: "one", New: "two"}})
 		result <- struct {
 			option string
 			err    error
@@ -479,7 +478,7 @@ func TestDaemonOwnedPermissionUsesSharedApprovalQueue(t *testing.T) {
 	for len(s.PendingApprovals()) == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if got := s.PendingApprovals(); len(got) != 1 || got[0].ReqID != "automation-grant-1" {
+	if got := s.PendingApprovals(); len(got) != 1 || got[0].ReqID != "automation-grant-1" || got[0].Source == nil || got[0].Source.New != "two" {
 		t.Fatalf("pending=%+v", got)
 	}
 	// It is not the agent's, so stopping the agent leaves it open.

@@ -22,6 +22,7 @@ const (
 	JobStateInvalid          = "invalid"           // the script no longer parses
 	JobStateAwaitingApproval = "awaiting_approval" // a requested tool has no repository grant
 	JobStateDrifted          = "drifted"           // frontmatter differs from the registered schedule/wake
+	JobStateSourceChanged    = "source_changed"    // the file differs from the approved version, which runs
 )
 
 // Job alert kinds; each is also an orchestration event kind
@@ -47,6 +48,8 @@ const (
 type JobHealth struct {
 	State  string `json:"state"`
 	Detail string `json:"detail,omitempty"`
+	// Review is the file's version, if the user has to approve it.
+	Review *SourceReview `json:"review,omitempty"`
 }
 
 // JobAlert is a job condition the user should hear about. Key identifies the
@@ -134,22 +137,44 @@ func registeredSpecHash(manifest Manifest) string {
 
 // JobHealth reports whether a job can run as registered.
 func (s *Service) JobHealth(job storepkg.AutomationJob) JobHealth {
-	if !job.Enabled && job.PausedBy == PausedByScheduler {
-		return JobHealth{State: JobStateBroken, Detail: job.PausedReason}
-	}
+	broken := !job.Enabled && job.PausedBy == PausedByScheduler
 	root, err := repositoryRootFromID(job.RepositoryID)
-	if err != nil {
+	if err != nil && !broken {
 		return JobHealth{State: JobStateMissing, Detail: err.Error()}
 	}
-	script, err := LoadScript(root, job.ScriptPath)
+	var versions scriptVersions
+	if err == nil {
+		versions, err = s.scriptVersions(repository{ID: job.RepositoryID, Root: root}, job.ScriptPath)
+	}
 	if err != nil {
+		if broken {
+			return JobHealth{State: JobStateBroken, Detail: job.PausedReason}
+		}
 		if isMissingScript(err) {
 			return JobHealth{State: JobStateMissing, Detail: err.Error()}
 		}
 		return JobHealth{State: JobStateInvalid, Detail: err.Error()}
 	}
+	proposal, proposalErr := versions.proposal()
+	var review *SourceReview
+	if proposal != nil {
+		review = proposal.review()
+	}
+	health := JobHealth{State: JobStateBroken, Detail: job.PausedReason}
+	if !broken {
+		health = s.jobHealth(job, versions, proposalErr)
+	}
+	health.Review = review
+	return health
+}
+
+func (s *Service) jobHealth(job storepkg.AutomationJob, versions scriptVersions, proposalErr error) JobHealth {
 	if !job.Enabled {
 		return JobHealth{State: JobStatePaused, Detail: job.PausedReason}
+	}
+	script, err := versions.runnable()
+	if err != nil {
+		return JobHealth{State: JobStateAwaitingApproval, Detail: errSourceUnapproved.Error()}
 	}
 	for _, tool := range script.Manifest.Tools {
 		granted, grantErr := s.Store.RepositoryHasToolGrant(job.RepositoryID, tool.Name)
@@ -159,6 +184,13 @@ func (s *Service) JobHealth(job storepkg.AutomationJob) JobHealth {
 		if !granted {
 			return JobHealth{State: JobStateAwaitingApproval, Detail: "repository MCP grant is required for " + tool.Name}
 		}
+	}
+	if versions.changed() {
+		detail := "the script file differs from the version you approved, which keeps running"
+		if proposalErr != nil {
+			detail += "; the file cannot be approved as it is: " + proposalErr.Error()
+		}
+		return JobHealth{State: JobStateSourceChanged, Detail: detail}
 	}
 	if registeredSpecHash(script.Manifest) != job.ManifestHash {
 		return JobHealth{State: JobStateDrifted, Detail: "the script's schedule, events, browser or wake frontmatter changed since it was registered; register it again to apply"}
@@ -215,7 +247,11 @@ func (s *Service) UnregisterJob(id string) error {
 // approve repository MCP grants, so a script that needs a missing grant is
 // refused. A job the user paused stays paused; a job the scheduler paused is
 // resumed, since its script loads again.
-func (s *Service) SyncJob(id string) (storepkg.AutomationJob, error) {
+//
+// A script version that needs the user's approval is approved by reviewToken,
+// the SourceReview.Token of the change they were shown; without it, or when
+// the script changed since, nothing happens.
+func (s *Service) SyncJob(id, reviewToken string) (storepkg.AutomationJob, error) {
 	job, err := s.Store.AutomationJob(id)
 	if err != nil {
 		return storepkg.AutomationJob{}, err
@@ -227,9 +263,22 @@ func (s *Service) SyncJob(id string) (storepkg.AutomationJob, error) {
 	if err != nil {
 		return storepkg.AutomationJob{}, err
 	}
-	script, err := LoadScript(root, job.ScriptPath)
+	repo := repository{ID: job.RepositoryID, Root: root}
+	versions, err := s.scriptVersions(repo, job.ScriptPath)
 	if err != nil {
 		return storepkg.AutomationJob{}, err
+	}
+	proposal, err := versions.proposal()
+	if err != nil {
+		return storepkg.AutomationJob{}, err
+	}
+	script := versions.file
+	if proposal != nil && proposal.review().Token != reviewToken {
+		slog.Warn("automation job sync refused: its script's change was not reviewed", "job_id", id, "script", script.Path, "reviewed", reviewToken != "")
+		if reviewToken == "" {
+			return storepkg.AutomationJob{}, fmt.Errorf("%s has a change you have not approved; review it first", script.Path)
+		}
+		return storepkg.AutomationJob{}, fmt.Errorf("%s changed since the version you reviewed; review the change again", script.Path)
 	}
 	for _, tool := range script.Manifest.Tools {
 		granted, err := s.Store.RepositoryHasToolGrant(job.RepositoryID, tool.Name)
@@ -240,7 +289,12 @@ func (s *Service) SyncJob(id string) (storepkg.AutomationJob, error) {
 			return storepkg.AutomationJob{}, fmt.Errorf("%s needs the repository MCP grant for %s; approve it from a session with scripts_preapprove", script.Path, tool.Name)
 		}
 	}
-	synced, err := s.registerJob(repository{ID: job.RepositoryID, Root: root}, script)
+	if proposal != nil {
+		if err := s.approveSource(repo, proposal, ""); err != nil {
+			return storepkg.AutomationJob{}, err
+		}
+	}
+	synced, err := s.registerJob(repo, script)
 	if err != nil {
 		return storepkg.AutomationJob{}, err
 	}

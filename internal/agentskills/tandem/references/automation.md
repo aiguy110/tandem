@@ -55,6 +55,22 @@ sends plain messages from it, over the paddler's own links, to paddlers only
 request links or ask; replies go to the paddler. A script with no paddler can
 only read the directory.
 
+Edits to a script take effect on its next run, unless it declares `approval: source`.
+Then every version needs the user's approval, and the last approved one keeps running
+until they allow the next:
+
+- Test a change with `scripts_evaluate`; `scripts_run` refuses a version that is not
+  approved. Then call `scripts_preapprove`, with `registerSchedule: true` if the script
+  has a schedule or events. The user sees the diff. Denied means nothing changed.
+- You can propose from your worktree. Once allowed, the version runs at once, before you
+  merge. Merge the same text, or the main checkout's file shows up as a change to review.
+- The script must be one self-contained file: imports by path are refused, packages are
+  fine.
+- Adding the declaration to a script that already runs stops it until the first
+  approval, so get the approval before merging. Removing it needs approval too.
+- Use it when the user wants to agree to what a script does, for example because it
+  decides what they get to see. Don't add or remove it on your own.
+
 The schedule, events and wake target are copied when the job is registered. After
 editing them in the frontmatter, register again with `scripts_preapprove
 {path, registerSchedule: true}`; until then the old values apply, and the

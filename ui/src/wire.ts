@@ -205,7 +205,7 @@ export type SessionEvent =
   | { kind: 'compaction_summary_chunk'; id: string; text: string }
   | { kind: 'plan'; entries: { label: string; status: 'pending' | 'in_progress' | 'done' }[]; phases?: { name: string; tasks: { content: string; status: 'pending' | 'in_progress' | 'completed' | 'abandoned' }[] }[] }
   | { kind: 'terminal_output'; termId: string; chunk: string; truncated: boolean }
-  | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: ApprovalOption[] }
+  | { kind: 'permission_request'; reqId: string; toolCallId: string; title: string; options: ApprovalOption[]; source?: SourceChange }
   | { kind: 'permission_resolved'; reqId: string; resolution: string }
   // A form from an MCP server or the agent. It shares the pending list with
   // permission requests; `options` is always empty.
@@ -286,6 +286,15 @@ export interface Approval {
   options: ApprovalOption[];
   // Set when this is a form rather than a permission request.
   elicitation?: Elicitation;
+  // The script version the request asks to approve.
+  source?: SourceChange;
+}
+
+// A file's proposed text next to the current one (absent for a new file).
+export interface SourceChange {
+  path: string;
+  old?: string;
+  new: string;
 }
 
 export type ElicitationAction = 'accept' | 'decline' | 'cancel';
@@ -884,8 +893,11 @@ export interface AutomationJob {
 
 // Whether a registered job can run as registered.
 export interface AutomationJobHealth {
-  state: 'ok' | 'paused' | 'broken' | 'missing' | 'invalid' | 'awaiting_approval' | 'drifted';
+  state: 'ok' | 'paused' | 'broken' | 'missing' | 'invalid' | 'awaiting_approval' | 'drifted' | 'source_changed';
   detail?: string;
+  // The script file's version, if the user has to approve it. The token names
+  // this change in sync_automation_job.
+  review?: SourceChange & { token: string };
 }
 
 export interface AutomationRun {
@@ -1826,7 +1838,7 @@ export type ClientMsg =
   | { t: 'list_artifact_revisions'; artifactId: string; hostId?: string; corrId?: string }
   | { t: 'list_automation'; repositoryId?: string; hostId?: string; corrId?: string }
   | { t: 'set_automation_enabled'; id: string; enabled: boolean; hostId?: string; corrId?: string }
-  | { t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job'; id: string; hostId?: string; corrId?: string }
+  | { t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job'; id: string; reviewToken?: string; hostId?: string; corrId?: string }
   // textOnly skips the slower semantic search; searchId names the search for cancel_search.
   | { t: 'search_sessions'; query: string; limit?: number; maxHitsPerSession?: number; textOnly?: boolean; searchId?: string; hostId?: string; corrId?: string }
   | { t: 'cancel_search'; searchId: string; hostId?: string; corrId?: string }

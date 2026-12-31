@@ -365,7 +365,7 @@ func TestSyncJobReregistersAndKeepsUserPause(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleared = nil
-	synced, err := service.SyncJob(job.ID)
+	synced, err := service.SyncJob(job.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestSyncJobReregistersAndKeepsUserPause(t *testing.T) {
 	}
 
 	write("/**\n * @tandem\n * name: poll\n * schedule:\n *   cron: \"every 10m\"\n * tools:\n *   - name: tandem-playwright.browser_navigate\n *     reason: look\n */\nconsole.log('hi');\n")
-	if _, err := service.SyncJob(job.ID); err == nil || !strings.Contains(err.Error(), "scripts_preapprove") {
+	if _, err := service.SyncJob(job.ID, ""); err == nil || !strings.Contains(err.Error(), "scripts_preapprove") {
 		t.Fatalf("sync with an ungranted tool: err=%v", err)
 	}
 

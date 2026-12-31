@@ -689,8 +689,9 @@ export interface StoreState {
   /** Re-lists one host's scheduled scripts, or every reachable host's without one. */
   refreshAutomation: (hostId?: string) => Promise<void>;
   setAutomationEnabled: (hostId: string, id: string, enabled: boolean) => Promise<void>;
-  /** Unregister a scheduled script, or re-register it from its current frontmatter. */
-  automationJobCommand: (hostId: string, t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job', id: string) => Promise<void>;
+  /** Unregister a scheduled script, or re-register it from its current frontmatter,
+   * approving the source change reviewToken names. */
+  automationJobCommand: (hostId: string, t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job', id: string, reviewToken?: string) => Promise<void>;
   // Searches one host or all connected ones. onUpdate receives the growing
   // results as hosts answer; the promise resolves with the final ones, or
   // never once signal aborts the search.
@@ -1178,7 +1179,7 @@ const EMPTY_HOST_AUTOMATION: HostAutomation = { jobs: [], runs: [], loading: fal
 type AutomationCommand =
   | { t: 'list_automation' }
   | { t: 'set_automation_enabled'; id: string; enabled: boolean }
-  | { t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job'; id: string };
+  | { t: 'delete_automation_job' | 'sync_automation_job' | 'run_automation_job'; id: string; reviewToken?: string };
 
 // Never put the synthesized local ID on the wire: an older daemon sees the
 // exact commands it has always seen. Federation-aware parents may explicitly
@@ -3067,7 +3068,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       return Promise.all(targets.map((target) => sendAutomation(target, { t: 'list_automation' }))).then(() => undefined);
     },
     setAutomationEnabled: (hostId, id, enabled) => sendAutomation(hostId, { t: 'set_automation_enabled', id, enabled }),
-    automationJobCommand: (hostId, t, id) => sendAutomation(hostId, { t, id }),
+    automationJobCommand: (hostId, t, id, reviewToken) => sendAutomation(hostId, { t, id, ...(reviewToken && { reviewToken }) }),
     searchSessions: (query, hostId, { signal, onUpdate } = {}) => {
       const targets = get().hosts.filter((host) => (hostId ? host.id === hostId : host.local || host.status === 'connected' || host.status === 'accepted'));
       const results = new Map<string, SessionSearchResult[]>();
@@ -4302,7 +4303,8 @@ function applyEventToView(v: SessionView, event: WireEvent): void {
     if (!v.pendingApprovals.some((p) => p.reqId === event.reqId)) {
       const { reqId, toolCallId, title, options } = event;
       const elicitation = event.kind === 'elicitation_request' ? event.elicitation : undefined;
-      v.pendingApprovals = [...v.pendingApprovals, { reqId, toolCallId, title, options, elicitation }];
+      const source = event.kind === 'permission_request' ? event.source : undefined;
+      v.pendingApprovals = [...v.pendingApprovals, { reqId, toolCallId, title, options, elicitation, source }];
     }
   }
   if ((event.kind === 'permission_resolved' || event.kind === 'elicitation_resolved') && v.pendingApprovals.some((p) => p.reqId === event.reqId)) {

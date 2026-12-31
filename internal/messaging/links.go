@@ -582,9 +582,9 @@ func (s *Service) awaitDescendantLinkApproval(sess *session.Session, row store.A
 	ctx, cancel := context.WithTimeout(s.ctx, linkRequestMaxAge)
 	defer cancel()
 	title := fmt.Sprintf("This agent wants to exchange messages with %s: %s", s.Ref(peer), row.Reason)
-	choice, err := sess.RequestPermission(ctx, "msglink-"+row.ID, title, []agentadapter.ApprovalOption{
+	choice, err := sess.RequestPermission(ctx, agentadapter.Approval{ReqID: "msglink-" + row.ID, Title: title, Options: []agentadapter.ApprovalOption{
 		{OptionID: "allow", Name: "Allow"}, {OptionID: "deny", Name: "Deny"},
-	})
+	}})
 	if err != nil && s.ctx.Err() != nil {
 		log.Info("agent link approval interrupted by shutdown")
 		return
@@ -624,9 +624,9 @@ func (s *Service) awaitLinkApproval(sess *session.Session, row store.AgentMsgLin
 	title := fmt.Sprintf("%s wants to message this agent: %s", s.Ref(peer), row.Reason)
 	ctx, cancel := context.WithTimeout(s.ctx, linkRequestMaxAge)
 	defer cancel()
-	choice, err := sess.RequestPermission(ctx, "msglink-"+row.ID, title, []agentadapter.ApprovalOption{
+	choice, err := sess.RequestPermission(ctx, agentadapter.Approval{ReqID: "msglink-" + row.ID, Title: title, Options: []agentadapter.ApprovalOption{
 		{OptionID: "allow", Name: "Allow"}, {OptionID: "deny", Name: "Deny"},
-	})
+	}})
 	if err != nil {
 		if s.ctx.Err() != nil {
 			// The daemon is stopping; the request stays stored and is

@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { PermissionActions, parsePermissionRequest } from './PermissionRequest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { PermissionActions, PermissionRequestDetails, parsePermissionRequest } from './PermissionRequest';
+
+afterEach(cleanup);
 
 describe('PermissionActions', () => {
   it('renders grouped options as one picker and sends the picked one', () => {
@@ -21,6 +23,26 @@ describe('PermissionActions', () => {
     expect(respond).toHaveBeenCalledWith('p1');
     fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
     expect(respond).toHaveBeenLastCalledWith('deny');
+  });
+});
+
+describe('PermissionRequestDetails', () => {
+  const source = { path: '.tandem/scripts/watch.ts', old: 'const a = 1;\nconst b = 2;\n', new: 'const a = 1;\nconst b = 3;\n' };
+
+  it('shows what a script approval changes', () => {
+    render(<PermissionRequestDetails title="Approve this version of .tandem/scripts/watch.ts?" source={source} />);
+    expect(screen.getByText(/const b = 2;/)).toBeTruthy();
+    expect(screen.getByText(/const b = 3;/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Change to review/ }).textContent).toMatch(/\+1−1$/);
+  });
+
+  it('folds the change in a compact card and shows a new script whole', () => {
+    render(<PermissionRequestDetails title="Approve?" source={{ path: source.path, new: source.new }} compact />);
+    expect(screen.queryByText(/const a = 1;/)).toBeNull();
+    const toggle = screen.getByRole('button', { name: /New script to review/ });
+    expect(toggle.textContent).toMatch(/\+2$/);
+    fireEvent.click(toggle);
+    expect(screen.getByText(/const a = 1;/)).toBeTruthy();
   });
 });
 

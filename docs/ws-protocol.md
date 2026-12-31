@@ -552,9 +552,12 @@ cron occurrence, absent while paused or without a `cron`), `events` (the `OrchMa
 subscribes to, if any) with `pendingEvents` and `failedEvents` (how many wait for a run, and
 how many it was given up on; absent when 0), its wake target `defaultAgentProfile` (an
 agent profile, `paddler:<slug>`, or `paddler:<host>/<slug>`), `pausedBy`/`pausedAt`/
-`pausedReason` (`user` or `scheduler`), and `health: {state, detail?}` with state `ok`,
+`pausedReason` (`user` or `scheduler`), and `health: {state, detail?, review?}` with state `ok`,
 `paused`, `broken` (paused by the scheduler), `missing`, `invalid`,
-`awaiting_approval`, or `drifted`. An enabled job held back by an open wake session
+`awaiting_approval`, `source_changed` (the script declares `approval: source` and its file
+differs from the approved version, which keeps running), or `drifted`.
+`review: {path, old?, new, token}` is the version the user has to approve, next to the
+approved one (`old` is absent if there is none). An enabled job held back by an open wake session
 carries `wakeHold: {sessionId, since, until}` (unix ms; `until` is the 12-hour cap after
 which scheduled runs resume even if the session stays open). `runs` holds each job's 10
 most recent runs; a run with `repeatCount` > 1 stands for that many identical
@@ -566,11 +569,13 @@ The orchestration modal's Schedules tab lists both kinds.
 
 `set_automation_enabled {id, enabled}` pauses or resumes a job (a resume clears its
 broken alert; a pause drops its pending events). `delete_automation_job {id}` unregisters it; its runs stay with a
-cleared job reference and its alerts resolve. `sync_automation_job {id}` registers it
+cleared job reference and its alerts resolve. `sync_automation_job {id, reviewToken?}` registers it
 again from the script's current frontmatter (clearing broken and drifted), which approves
 the events it declares; it fails
 if the script needs a repository MCP grant that only a session can approve, and a job
-the user paused stays paused. `run_automation_job {id}` starts one manual run now,
+the user paused stays paused. If the job has a `review`, `reviewToken` is that review's
+`token` and approves exactly that version; without it, or if the script changed since, the
+command fails. `run_automation_job {id}` starts one manual run now,
 regardless of pause, schedule, or wake hold; it fails without recording a run if the
 script cannot load, needs an unapproved grant, or is already running, and the reply
 snapshot shows the run as `running`. For an enabled job with failed events it queues those
@@ -1280,7 +1285,8 @@ that gives this host no access is absent.
   approvals rail even for unfocused agents. The browser answers with `permission_response`;
   the daemon calls `adapter.respondPermission`. Options may carry `group`: consecutive
   options with the same `group` are alternatives of one choice (the UI shows a picker of
-  their `name`s and one button) and are never one-click allow/deny shortcuts.
+  their `name`s and one button) and are never one-click allow/deny shortcuts. A request to
+  approve a script's source carries `source: {path, old?, new}`, which the UI shows as a diff.
 - **`elicitation/create`** (a form from an MCP server or the agent) → an `elicitation_request`
   event `{reqId, toolCallId, title, options: [], elicitation}`, recorded in
   `pendingApprovals` with the same fields. `elicitation` is `{server?, inferred?, agent?,

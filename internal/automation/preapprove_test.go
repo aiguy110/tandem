@@ -26,6 +26,7 @@ const approvalScript = `/**
 
 type raisedCard struct {
 	id, text string
+	source   *agentadapter.SourceChange
 	answer   chan string
 }
 
@@ -36,8 +37,8 @@ type cardSession struct {
 	closed chan struct{}
 }
 
-func (c *cardSession) RequestPermission(ctx context.Context, id, text string, _ []agentadapter.ApprovalOption) (string, error) {
-	card := raisedCard{id, text, make(chan string, 1)}
+func (c *cardSession) RequestPermission(ctx context.Context, request agentadapter.Approval) (string, error) {
+	card := raisedCard{request.ReqID, request.Title, request.Source, make(chan string, 1)}
 	c.cards <- card
 	select {
 	case choice := <-card.answer:

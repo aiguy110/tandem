@@ -12,10 +12,14 @@ type Script struct {
 	FullPath string
 	Source   []byte
 	Manifest Manifest
+	// Approved marks the stored version the user approved; it runs from
+	// Source, whatever the file holds.
+	Approved bool
 }
 
 // LoadScript resolves and reads a TypeScript file below .tandem/scripts. Both
-// lexical traversal and symlinks escaping that directory are rejected.
+// lexical traversal and symlinks escaping that directory are rejected. When
+// only the frontmatter is invalid, the script is returned with the error.
 func LoadScript(repoRoot, requestedPath string) (Script, error) {
 	full, relative, err := ResolveScriptPath(repoRoot, requestedPath)
 	if err != nil {
@@ -25,11 +29,11 @@ func LoadScript(repoRoot, requestedPath string) (Script, error) {
 	if err != nil {
 		return Script{}, fmt.Errorf("read automation script: %w", err)
 	}
-	manifest, err := ParseManifest(source)
-	if err != nil {
-		return Script{}, fmt.Errorf("%s: %w", relative, err)
+	script := Script{Path: filepath.ToSlash(relative), FullPath: full, Source: source}
+	if script.Manifest, err = ParseManifest(source); err != nil {
+		return script, fmt.Errorf("%s: %w", relative, err)
 	}
-	return Script{Path: filepath.ToSlash(relative), FullPath: full, Source: source, Manifest: manifest}, nil
+	return script, nil
 }
 
 func ResolveScriptPath(repoRoot, requestedPath string) (fullPath, relativePath string, err error) {

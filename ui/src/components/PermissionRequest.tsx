@@ -1,5 +1,7 @@
-import { useState } from 'react';
-import type { ApprovalOption } from '../wire';
+import { useMemo, useState } from 'react';
+import type { ApprovalOption, SourceChange } from '../wire';
+import { createUnifiedPatch } from './diff/textDiff';
+import { UnifiedDiff } from './diff/UnifiedDiff';
 
 interface PermissionTool {
   name: string;
@@ -83,10 +85,38 @@ function GroupedPermissionOption({ options, onRespond }: { options: ApprovalOpti
   );
 }
 
-export function PermissionRequestDetails({ title }: { title: string }) {
+// The script version an approval is about: a diff against the approved one, or
+// the whole file when none is.
+export function SourceChangeDiff({ change, open = true }: { change: SourceChange; open?: boolean }) {
+  const [shown, setShown] = useState(open);
+  const { old = '', new: next, path } = change;
+  const { patch, added, removed } = useMemo(() => {
+    const text = createUnifiedPatch(path, old, next);
+    const body = text.split('\n').slice(3);
+    return { patch: text, added: body.filter((l) => l.startsWith('+')).length, removed: body.filter((l) => l.startsWith('-')).length };
+  }, [path, old, next]);
+  return (
+    <div className="source-change">
+      <button type="button" className="source-change-toggle" aria-expanded={shown}
+        onClick={(e) => { e.stopPropagation(); setShown(!shown); }}>
+        <span aria-hidden="true">{shown ? '▾' : '▸'}</span>
+        {old ? 'Change to review' : 'New script to review'}
+        <span className="source-change-added">+{added}</span>
+        {old && <span className="source-change-removed">−{removed}</span>}
+      </button>
+      {shown && <div className="source-change-diff" onClick={(e) => e.stopPropagation()}><UnifiedDiff patch={patch} /></div>}
+    </div>
+  );
+}
+
+// compact starts with the source change folded, for narrow cards.
+export function PermissionRequestDetails({ title, source, compact }: { title: string; source?: SourceChange; compact?: boolean }) {
   const request = parsePermissionRequest(title);
 
-  if (!request.actor) return <div className="permission-request-fallback">{title}</div>;
+  if (!request.actor) return <>
+    <div className="permission-request-fallback">{title}</div>
+    {source && <SourceChangeDiff change={source} open={!compact} />}
+  </>;
 
   return (
     <div className="permission-request-details">

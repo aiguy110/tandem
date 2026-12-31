@@ -1,8 +1,9 @@
 # Notification policy scripts
 
 **Status: agreed 2026-12-31, in progress.** Built: the call that sets a turn's card,
-[`turn_card_set`](scripting-framework.md#setting-a-turns-card), the clearing rules below, and
-the [card events](scripting-framework.md#following-a-turns-card).
+[`turn_card_set`](scripting-framework.md#setting-a-turns-card), the clearing rules below,
+the [card events](scripting-framework.md#following-a-turns-card), and
+[approval of a script's source](scripting-framework.md#approving-a-scripts-source).
 Order and progress: [`roadmap.md` § 7](roadmap.md#7-notification-policy-scripts).
 
 The [session overview](session-overview.md) copies what the notifications rail already has:
@@ -75,10 +76,11 @@ Reading turns, listing open cards, posting cards and marking turns handled alrea
 Tandem ships one policy script. It takes over summaries and spotting work another session
 already reported from `.tandem/scripts/session-overview.ts`. The user can customize it.
 
-**Changes need approval.** Today an edited script takes effect on its next run, and only new
-tools, events or schedules ask the user. The policy decides what the user gets to see, so its
-source needs approval too: an agent proposes a change, the user sees the diff, and the
-approved version keeps running until they accept.
+**Changes need approval.** An edited script normally takes effect on its next run, and only new
+tools, events or schedules ask the user. The policy decides what the user gets to see, so it
+declares [`approval: source`](scripting-framework.md#approving-a-scripts-source): an agent
+proposes a change, the user sees the diff, and the approved version keeps running until they
+accept.
 
 ### Keeping a customized copy up to date
 

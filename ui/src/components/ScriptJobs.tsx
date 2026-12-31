@@ -3,6 +3,7 @@ import { hostSession, LOCAL_HOST_ID, useStore } from '../store';
 import type { HostAutomation } from '../store';
 import type { AutomationJob, AutomationRun } from '../wire';
 import { matchSummary } from '../orchestration';
+import { SourceChangeDiff } from './PermissionRequest';
 
 const RECENT_RUNS = 5;
 
@@ -123,6 +124,7 @@ const HEALTH_LABEL: Record<NonNullable<AutomationJob['health']>['state'], string
   invalid: 'script invalid',
   awaiting_approval: 'awaiting approval',
   drifted: 'out of date',
+  source_changed: 'change to review',
 };
 
 function healthLabel(job: AutomationJob): string {
@@ -228,7 +230,11 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
   const subscriptions = subscriptionSummaries(job);
   const state = job.health?.state;
   // Re-registering helps only when the script loads but its registration is stale.
-  const canSync = state === 'drifted' || state === 'broken';
+  // A source change is applied by reviewing it instead.
+  const review = job.health?.review;
+  const canSync = !review && (state === 'drifted' || state === 'broken');
+  // The change as it was when opened, so what is approved is what is shown.
+  const [reviewing, setReviewing] = useState<typeof review>();
 
   const act = async (action: () => Promise<void>) => {
     setChanging(true);
@@ -275,6 +281,18 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
             : <span>never run</span>}
           {last && <span className={`automation-outcome outcome-${last.outcome}`}>{outcomeLabel(last.outcome)}</span>}
         </div>
+        {reviewing && <div className="automation-review">
+          <SourceChangeDiff change={reviewing} />
+          <div className="orch-acts">
+            <button type="button" className="automation-toggle" disabled={changing}
+              title="Run this version from now on, with its schedule and events"
+              onClick={() => void act(async () => {
+                await jobCommand(hostId, 'sync_automation_job', job.id, reviewing.token);
+                setReviewing(undefined);
+              })}>Approve this version</button>
+            <button type="button" className="automation-toggle" disabled={changing} onClick={() => setReviewing(undefined)}>Close</button>
+          </div>
+        </div>}
         {expanded && <div className="automation-runs">
           {runs.length === 0 && <div className="automation-run-facts">No recorded runs.</div>}
           {runs.slice(0, RECENT_RUNS).map((run) => <div key={run.id}>
@@ -302,6 +320,8 @@ function ScriptJobRow({ hostId, job, runs }: { hostId: string; job: AutomationJo
             await jobCommand(hostId, 'run_automation_job', job.id);
             setExpanded(true);
           })}>Run now</button>
+        {review && !reviewing && <button type="button" className="automation-toggle" title="Compare the script file with the version you approved"
+          onClick={() => { setError(''); setReviewing(review); }}>Review change</button>}
         {canSync && <button type="button" className="automation-toggle" disabled={changing}
           title="Register again from the script's current frontmatter"
           onClick={() => void act(() => jobCommand(hostId, 'sync_automation_job', job.id))}>Sync from file</button>}

@@ -822,6 +822,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{dashboardAccessSchema, "dashboard access tables"},
 		{paddlerSchema, "paddler tables"},
 		{automationPreapprovalSchema, "pending script approvals table"},
+		{automationSourceSchema, "approved script sources table"},
 		{paddlerFileGrantSchema, "paddler file grants table"},
 		{"ALTER TABLE paddler_proposals ADD COLUMN basePaddlerMd TEXT", "paddler_proposals.basePaddlerMd"},
 		{orchestrationInboxSchema, "orchestration inbox tables"},

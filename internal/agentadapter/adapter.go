@@ -59,6 +59,16 @@ type Approval struct {
 	Options    []ApprovalOption `json:"options"`
 	// Elicitation is set when the request is a form instead of options.
 	Elicitation *elicitation.Request `json:"elicitation,omitempty"`
+	// Source is the script version a daemon-owned request asks to approve.
+	Source *SourceChange `json:"source,omitempty"`
+}
+
+// SourceChange is a file's proposed text next to the current one ("" when the
+// file is new).
+type SourceChange struct {
+	Path string `json:"path"`
+	Old  string `json:"old,omitempty"`
+	New  string `json:"new"`
 }
 
 // Adapter is already started when returned by Factory. Implementations retain

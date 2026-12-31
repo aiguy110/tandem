@@ -25,6 +25,9 @@ type Manifest struct {
 	// Events subscribes the script to bus events, with the match rules of
 	// orchestration triggers.
 	Events []orchestration.Match `yaml:"events,omitempty" json:"events,omitempty"`
+	// Approval "source" has the user approve every version of the script
+	// before it runs; "" does not.
+	Approval string `yaml:"approval,omitempty" json:"approval,omitempty"`
 }
 
 type ToolPermission struct {
@@ -146,6 +149,9 @@ func ParseManifest(source []byte) (Manifest, error) {
 func (m Manifest) Validate() error {
 	if strings.TrimSpace(m.Name) == "" {
 		return errors.New("@tandem name is required")
+	}
+	if m.Approval != "" && m.Approval != ApprovalSource {
+		return fmt.Errorf("@tandem approval must be %q or left out, got %q", ApprovalSource, m.Approval)
 	}
 	seen := make(map[string]struct{}, len(m.Tools))
 	for i, tool := range m.Tools {

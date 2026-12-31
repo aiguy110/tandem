@@ -10,6 +10,8 @@ function lines(text: string): string[] {
 // Myers' algorithm keeps this fast for whole-file ACP snapshots while still
 // finding unchanged lines between multiple, unrelated edits.
 function operations(before: string[], after: string[]): Operation[] {
+  // A new file: the search below would take quadratic time to say so.
+  if (!before.length) return after.map((text, index) => ({ kind: 'add', text, oldLine: 1, newLine: index + 1 }));
   const trace: Map<number, number>[] = [];
   let frontier = new Map<number, number>([[1, 0]]);
   const limit = before.length + after.length;

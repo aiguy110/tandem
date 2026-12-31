@@ -78,6 +78,26 @@ it('shows the events a script subscribes to and how many wait or failed', () => 
   expect(screen.getByRole('button', { name: 'Run now' }).title).toBe('Deliver the events it failed on again');
 });
 
+it('approves the script change that was reviewed, not a later one', async () => {
+  const { sent } = setup();
+  cleanup();
+  const changed = (text: string, token: string): AutomationJob => ({
+    ...job, health: { state: 'source_changed', review: { path: job.scriptPath, old: 'one\n', new: `${text}\n`, token } },
+  });
+  const view = render(<ScriptJobRows hostId={owner} jobs={[changed('two', 'token-2')]} />);
+  expect(screen.queryByRole('button', { name: 'Sync from file' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Review change' }));
+  view.rerender(<ScriptJobRows hostId={owner} jobs={[changed('three', 'token-3')]} />);
+  expect(screen.getByText(/two/)).toBeTruthy();
+  expect(screen.queryByText(/three/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Approve this version' }));
+  const request = sent.mock.lastCall?.[0];
+  expect(request).toEqual({ t: 'sync_automation_job', id: job.id, reviewToken: 'token-2', hostId: owner, corrId: expect.any(String) });
+  if (request?.t !== 'sync_automation_job') throw new Error('Approve sent no sync_automation_job');
+  act(() => __testApplyServerMsg({ t: 'automation', corrId: request.corrId, jobs: [job], runs: [run] }));
+  await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Approve this version' })).toBeNull());
+});
+
 it('closes the wake session holding a job and refreshes its host', async () => {
   const { sent, closeAgent } = setup();
   expect(screen.getByText('Ad triage')).toBeTruthy();

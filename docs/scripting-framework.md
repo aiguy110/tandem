@@ -114,6 +114,9 @@ The fields are:
 
 - `name` and `description`: display metadata.
 - `tools`: MCP tool names plus script-authored reasons shown during approval.
+- `approval`: `source` makes the user approve every version of the script before it
+  runs (see [Approving a script's source](#approving-a-scripts-source)). Left out, an
+  edit takes effect on the next run.
 - `browser.snapshot`: a named immutable browser-state snapshot to clone per run.
 - `schedule`: an optional cron expression, timezone, and concurrency policy.
 - `events`: the bus events that run the script, as a list of at most 10 matches (see
@@ -299,6 +302,37 @@ without starting the script. A scheduled occurrence needing approval is
 recorded as `awaiting_approval`; it does not repeatedly create requests and does
 not run retroactively when approved.
 
+### Approving a script's source
+
+A script that declares `approval: source` runs only in a version the user has
+approved. Tandem stores that version. Scheduled, event and trigger runs use it, with
+its own frontmatter, whatever the file holds in the meantime, even if the file no longer
+parses. If the file is deleted, the script stops.
+
+To change such a script, edit the file and call `preapprove`. The card shows the
+change as a diff against the approved version, or the whole script the first time. If
+the user allows it, the new version runs from then on. If they deny it, nothing
+changes. The user can also review and approve a change in the Schedules tab. An approval
+applies only to the version that was shown: if another version was approved in the meantime,
+it is refused, and the change has to be proposed again.
+
+- `run` refuses a version that is not approved. Test it with `evaluate`.
+- Approvals are per repository and path, not per worktree. An agent can propose a
+  change from its worktree. Once allowed, it runs at once, before it is merged. Until
+  the merge, the main checkout's older file shows up as a change to review.
+- The user approves one file, so the script must hold all of its own code. `preapprove`
+  refuses a script that imports a file by path. Packages and `tandem:runtime` are
+  fine. A path computed at run time is not detected.
+- Adding the declaration to a script that already runs stops it until the first
+  approval; its scheduled runs are recorded as `awaiting_approval`. Get the approval
+  before merging.
+- Removing the declaration is a change to approve like any other. Once it is
+  approved and in the file, edits take effect without asking.
+
+This is a review step, not a security boundary. Scripts are trusted host programs, and
+an agent with shell access can do what a script does. It ensures that what Tandem runs on
+its own is what the user last agreed to.
+
 ## Scheduling
 
 Schedules are explicit durable database records. `registerSchedule: true`
@@ -306,7 +340,8 @@ imports the frontmatter schedule and events after validation and approval. Merel
 editing, or committing a script never starts a job.
 
 At each tick Tandem rereads the current script and frontmatter. Code changes
-take effect on the next run. Newly requested MCP tools require approval.
+take effect on the next run, unless the script declares
+[`approval: source`](#approving-a-scripts-source). Newly requested MCP tools require approval.
 Schedule, event, browser snapshot, or wake-configuration changes are shown as pending
 and require an explicit synchronization operation before the durable job
 changes; the last registered job specification remains authoritative until

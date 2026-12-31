@@ -265,7 +265,7 @@ function DashboardAskDialog({ item, reply, onDismiss }: AskReview & { onDismiss:
         <button type="button" className="automation-close" aria-label="Close" disabled={busy} onClick={close}>×</button>
       </div>
       <div className="paddler-form">
-        {!form && <PermissionRequestDetails title={approval.title} />}
+        {!form && <PermissionRequestDetails title={approval.title} source={approval.source} />}
         {error && <div className="paddlers-error" role="alert">{error}</div>}
         {gone
           ? <div role="status">This request was already answered.</div>

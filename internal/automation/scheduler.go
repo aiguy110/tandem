@@ -2,8 +2,6 @@ package automation
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -235,7 +233,7 @@ func (s *Scheduler) RunNow(id string) error {
 	if job == nil {
 		return fmt.Errorf("no such automation job: %s", id)
 	}
-	_, script, err := loadJobScript(*job)
+	_, script, err := s.Service.loadJobScript(*job)
 	if err != nil {
 		return err
 	}
@@ -261,13 +259,13 @@ func (s *Scheduler) RunNow(id string) error {
 	return nil
 }
 
-// loadJobScript loads a registered job's script from its repository.
-func loadJobScript(job storepkg.AutomationJob) (string, Script, error) {
+// loadJobScript loads the version of a registered job's script that runs.
+func (s *Service) loadJobScript(job storepkg.AutomationJob) (string, Script, error) {
 	repoRoot, err := repositoryRootFromID(job.RepositoryID)
 	if err != nil {
 		return "", Script{}, err
 	}
-	script, err := LoadScript(repoRoot, job.ScriptPath)
+	script, err := s.runnableScript(repository{ID: job.RepositoryID, Root: repoRoot}, job.ScriptPath)
 	return repoRoot, script, err
 }
 
@@ -290,12 +288,15 @@ func (s *Scheduler) missingGrant(job storepkg.AutomationJob, script Script) (str
 // an event delivery records skips, and a manual run (RunNow) checked the
 // script and grants before starting.
 func (s *Scheduler) runJob(ctx context.Context, job storepkg.AutomationJob, scheduled time.Time, inv invocation) (InvocationResult, error) {
-	repoRoot, script, err := loadJobScript(job)
+	repoRoot, script, err := s.Service.loadJobScript(job)
 	if err != nil {
-		switch inv.trigger {
-		case triggerScheduled:
+		switch {
+		case inv.trigger == triggerManual:
+		case errors.Is(err, errSourceUnapproved):
+			s.recordSkip(job, inv.trigger, scheduled, "awaiting_approval", errSourceUnapproved.Error(), "")
+		case inv.trigger == triggerScheduled:
 			s.scriptUnavailable(job, scheduled, err)
-		case triggerEvent:
+		case inv.trigger == triggerEvent:
 			s.recordSkip(job, inv.trigger, scheduled, "runner_failed", "script_unavailable", err.Error())
 		}
 		return InvocationResult{}, err
@@ -329,6 +330,7 @@ func (s *Scheduler) runJob(ctx context.Context, job storepkg.AutomationJob, sche
 		at := scheduled.UnixMilli()
 		inv.scheduledAt = &at
 	}
+	inv.pinned = script.Approved
 	result, err := s.Service.execute(ctx, repository{ID: job.RepositoryID, Root: repoRoot}, script.Path, script.Source, effective, inv)
 	if ctx.Err() == nil {
 		// A wake cut off by daemon shutdown says nothing about its target.
@@ -393,19 +395,16 @@ func (s *Scheduler) prune(now time.Time) {
 func (s *Scheduler) recordSkip(job storepkg.AutomationJob, trigger string, scheduled time.Time, outcome, reason, detail string) storepkg.AutomationRun {
 	when := scheduled.UnixMilli()
 	now := s.now().UnixMilli()
-	sourceHash := ""
-	if root, err := repositoryRootFromID(job.RepositoryID); err == nil {
-		if script, loadErr := LoadScript(root, job.ScriptPath); loadErr == nil {
-			sum := sha256.Sum256(script.Source)
-			sourceHash = hex.EncodeToString(sum[:])
-		}
+	hash := ""
+	if _, script, err := s.Service.loadJobScript(job); err == nil {
+		hash = sourceHash(script.Source)
 	}
 	message := reason
 	if detail != "" {
 		message = detail
 	}
 	run, err := s.Service.Store.RecordAutomationSkip(storepkg.AutomationRun{ID: "run-" + randomID(), JobID: &job.ID,
-		RepositoryID: job.RepositoryID, ScriptPath: job.ScriptPath, Trigger: trigger, SourceHash: sourceHash,
+		RepositoryID: job.RepositoryID, ScriptPath: job.ScriptPath, Trigger: trigger, SourceHash: hash,
 		BrowserSnapshotID: job.BrowserSnapshotID, ScheduledAt: &when, StartedAt: now, CompletedAt: &now,
 		Outcome: outcome, Reason: reason, Error: &message})
 	if err != nil {

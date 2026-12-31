@@ -238,7 +238,7 @@ type AutomationStore interface {
 	AutomationRuns(string, int) ([]store.AutomationRun, error)
 	SetAutomationJobEnabled(string, bool) error
 	UnregisterJob(string) error
-	SyncJob(string) (store.AutomationJob, error)
+	SyncJob(id, reviewToken string) (store.AutomationJob, error)
 	JobHealth(store.AutomationJob) automation.JobHealth
 	WakeHold(store.AutomationJob) *automation.WakeHold
 	EventCounts(jobID string) (pending, failed int, err error)
@@ -647,6 +647,8 @@ type clientMessage struct {
 	Event             browser.BrowserInputEvent `json:"event"`
 	Name              string                    `json:"name"`
 	ID                string                    `json:"id"`
+	// ReviewToken is sync_automation_job's health.review.token.
+	ReviewToken string `json:"reviewToken,omitempty"`
 	// Direction is the transcript side find_message_session looks for: "in" or "out".
 	Direction  string `json:"direction,omitempty"`
 	SnapshotID string `json:"snapshotId"`
@@ -1995,7 +1997,7 @@ func (c *connection) handle(m clientMessage) {
 		case "run_automation_job":
 			err = c.server.opts.Automation.RunJobNow(m.ID)
 		default:
-			_, err = c.server.opts.Automation.SyncJob(m.ID)
+			_, err = c.server.opts.Automation.SyncJob(m.ID, m.ReviewToken)
 		}
 		if err != nil {
 			slog.Warn("automation job command failed", "command", m.T, "job_id", m.ID, "err", err)

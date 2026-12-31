@@ -110,6 +110,9 @@ type Runner struct {
 	// Events are the bus events this run was started for, exported by
 	// tandem:runtime as events.
 	Events []orchestration.ScriptEvent
+	// Source, when set, is executed by Run in place of the script file's
+	// content.
+	Source []byte
 	// Prepare, when set, runs before each script so a managed runtime can be
 	// provisioned on first use.
 	Prepare func(context.Context) error
@@ -176,7 +179,7 @@ func (r Runner) runFile(ctx context.Context, repoRoot, script string, scriptArgs
 	if err := os.WriteFile(runtimePath, []byte(runtimeSource), 0o600); err != nil {
 		return Result{}, fmt.Errorf("write automation runtime: %w", err)
 	}
-	if err := os.WriteFile(preloadPath, []byte(preloadModule(runtimePath)), 0o600); err != nil {
+	if err := os.WriteFile(preloadPath, []byte(preloadModule(runtimePath, script, r.Source)), 0o600); err != nil {
 		return Result{}, fmt.Errorf("write automation preload: %w", err)
 	}
 	command := r.BunCommand
@@ -344,15 +347,23 @@ func startToolBridge(ctx context.Context, handler ToolHandler) (url, token strin
 
 // preloadModule registers a Bun plugin that resolves the `tandem:runtime`
 // import to the generated runtime module. Bun parses "tandem:" as a plugin
-// namespace, so the plugin matches the path within it.
-func preloadModule(runtimePath string) string {
+// namespace, so the plugin matches the path within it. A non-nil source
+// replaces the content of the script file, which keeps its path.
+func preloadModule(runtimePath, script string, source []byte) string {
 	pathJSON, _ := json.Marshal(runtimePath)
+	var override string
+	if source != nil {
+		filterJSON, _ := json.Marshal("^" + regexp.QuoteMeta(script) + "$")
+		sourceJSON, _ := json.Marshal(string(source))
+		override = fmt.Sprintf(`
+    build.onLoad({ filter: new RegExp(%s) }, () => ({ contents: %s, loader: "ts" }));`, filterJSON, sourceJSON)
+	}
 	return fmt.Sprintf(`const runtimePath = %s;
 Bun.plugin({
   name: "tandem-runtime",
   setup(build) {
-    build.onResolve({ filter: /^runtime$/, namespace: "tandem" }, () => ({ path: runtimePath }));
+    build.onResolve({ filter: /^runtime$/, namespace: "tandem" }, () => ({ path: runtimePath }));%s
   },
 });
-`, pathJSON)
+`, pathJSON, override)
 }

@@ -273,8 +273,8 @@ type fakeApprover struct {
 	texts  []string
 }
 
-func (f *fakeApprover) RequestPermission(_ context.Context, _, text string, _ []agentadapter.ApprovalOption) (string, error) {
-	f.texts = append(f.texts, text)
+func (f *fakeApprover) RequestPermission(_ context.Context, request agentadapter.Approval) (string, error) {
+	f.texts = append(f.texts, request.Title)
 	return f.choice, nil
 }
 
@@ -312,11 +312,12 @@ func TestEventsNeedApprovalWhenNewOrChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	user := &fakeApprover{choice: "deny"}
-	if _, err := s.service.ensureGrants(t.Context(), user, s.repo, script, changed); err == nil {
+	request := preapproval{repo: s.repo, sess: user, script: script, subscribe: changed}
+	if err := s.service.askGrants(t.Context(), "a", request); err == nil {
 		t.Fatal("a denied subscription was granted")
 	}
 	user.choice = "allow"
-	if _, err := s.service.ensureGrants(t.Context(), user, s.repo, script, changed); err != nil {
+	if err := s.service.askGrants(t.Context(), "b", request); err != nil {
 		t.Fatal(err)
 	}
 	if len(user.texts) != 2 || !strings.Contains(user.texts[0], "turn_ended, about builder") {

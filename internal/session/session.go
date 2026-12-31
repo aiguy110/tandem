@@ -516,6 +516,7 @@ func (s *Session) append(ev eventlog.Event) (eventlog.LoggedEvent, error) {
 			Kind, Status, ReqID, ToolCallID, Title, Text, ParentID string
 			Options                                                []agentadapter.ApprovalOption
 			Elicitation                                            *elicitation.Request
+			Source                                                 *agentadapter.SourceChange
 		}
 		if json.Unmarshal(ev.Payload, &wire) == nil {
 			s.mu.Lock()
@@ -524,7 +525,7 @@ func (s *Session) append(ev eventlog.Event) (eventlog.LoggedEvent, error) {
 				s.status = Status(wire.Status)
 			case "permission_request", "elicitation_request":
 				s.status = Blocked
-				s.approvals[wire.ReqID] = agentadapter.Approval{ReqID: wire.ReqID, ToolCallID: wire.ToolCallID, Title: wire.Title, Options: wire.Options, Elicitation: wire.Elicitation}
+				s.approvals[wire.ReqID] = agentadapter.Approval{ReqID: wire.ReqID, ToolCallID: wire.ToolCallID, Title: wire.Title, Options: wire.Options, Elicitation: wire.Elicitation, Source: wire.Source}
 			case "permission_resolved", "elicitation_resolved":
 				// The agent can withdraw a request on its own.
 				delete(s.approvals, wire.ReqID)
@@ -1305,10 +1306,11 @@ func (s *Session) expireApprovals(approvals map[string]agentadapter.Approval) {
 
 // RequestPermission presents a daemon-owned approval through the same durable
 // approvals queue used by ACP. It blocks until the user selects an option, the
-// context is canceled, or the session closes. reqID must be unique within the
-// session while the request is pending.
-func (s *Session) RequestPermission(ctx context.Context, reqID, title string, options []agentadapter.ApprovalOption) (string, error) {
-	if reqID == "" || title == "" || len(options) == 0 {
+// context is canceled, or the session closes. The request's ReqID must be
+// unique within the session while it is pending; ToolCallID is ignored.
+func (s *Session) RequestPermission(ctx context.Context, request agentadapter.Approval) (string, error) {
+	reqID, options := request.ReqID, request.Options
+	if reqID == "" || request.Title == "" || len(options) == 0 {
 		return "", errors.New("permission request requires reqID, title, and options")
 	}
 	choice := make(chan string, 1)
@@ -1327,10 +1329,11 @@ func (s *Session) RequestPermission(ctx context.Context, reqID, title string, op
 		return fmt.Errorf("unknown permission option: %s", optionID)
 	}
 	s.mu.Unlock()
-	payload, _ := json.Marshal(map[string]any{
-		"kind": "permission_request", "reqId": reqID, "toolCallId": reqID,
-		"title": title, "options": options,
-	})
+	request.ToolCallID = reqID
+	payload, _ := json.Marshal(struct {
+		Kind string `json:"kind"`
+		agentadapter.Approval
+	}{"permission_request", request})
 	s.emit(eventlog.Event{Kind: "permission_request", Payload: payload})
 
 	select {

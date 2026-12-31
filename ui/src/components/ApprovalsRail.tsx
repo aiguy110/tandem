@@ -224,7 +224,7 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
     return (
       <div className={`appr${agent?.status === 'error' ? ' err' : ''}`} onClick={() => openSession(sessionId)}>
         <div className="who"><span className={`dot ${agent?.status ?? 'blocked'}`} /> {agentName}{hostBadge}</div>
-        <div className="permission-request-rail"><PermissionRequestDetails title={approval.title} /></div>
+        <div className="permission-request-rail"><PermissionRequestDetails title={approval.title} source={approval.source} compact /></div>
         <div className="acts">
           {allow && <button className="btn-approve" onClick={(event) => {
             event.stopPropagation();

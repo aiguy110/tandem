@@ -51,7 +51,7 @@ type Item =
   | { kind: 'compaction'; key: string; status: ToolStatus; summary: string; error?: string; trigger?: string; preTokens?: number; postTokens?: number; durationMs?: number }
   | (PlanEvent & { key: string })
   | { kind: 'terminal'; key: string; termId: string; text: string; truncated: boolean }
-  | { kind: 'permission'; key: string; reqId: string; title: string; options: ApprovalOption[] }
+  | { kind: 'permission'; key: string; reqId: string; title: string; options: ApprovalOption[]; source?: Approval['source'] }
   | { kind: 'elicitation'; key: string; reqId: string; request: Elicitation; open: boolean; resolution?: ElicitationResolution; content?: ElicitationContent; via?: string }
   | { kind: 'error'; key: string; message: string; authMethods?: AuthMethod[] }
   | { kind: 'mcp-auth'; key: string; server: string; serverKey: string }
@@ -330,7 +330,7 @@ function build(events: { seq: number; ts?: number; event: WireEvent }[], pending
         break;
       }
       case 'permission_request':
-        items.push({ kind: 'permission', key: `perm${ev.reqId}`, reqId: ev.reqId, title: ev.title, options: ev.options });
+        items.push({ kind: 'permission', key: `perm${ev.reqId}`, reqId: ev.reqId, title: ev.title, options: ev.options, source: ev.source });
         break;
       case 'elicitation_request':
         items.push({ kind: 'elicitation', key: `elicit${ev.reqId}`, reqId: ev.reqId, request: ev.elicitation, open: pendingIds.has(ev.reqId) });
@@ -1818,7 +1818,7 @@ function Row({
       return (
         <div className="inline-approval">
           <div className="permission-request-label">Permission request</div>
-          <PermissionRequestDetails title={item.title} />
+          <PermissionRequestDetails title={item.title} source={item.source} />
           <PermissionActions options={item.options} onRespond={onRespond} />
         </div>
       );

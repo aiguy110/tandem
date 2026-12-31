@@ -20,12 +20,12 @@ import (
 const DefaultAnswerWait = 5 * time.Minute
 
 var (
-	errGrantDenied = errors.New("the user denied the script's tools or event subscription")
+	errGrantDenied = errors.New("the user denied the script's source, tools or event subscription")
 	errStopping    = errors.New("Tandem is restarting. The approval card comes back afterwards and this session gets the user's decision as a prompt, so do not ask again")
 )
 
 type permissionRequester interface {
-	RequestPermission(context.Context, string, string, []agentadapter.ApprovalOption) (string, error)
+	RequestPermission(context.Context, agentadapter.Approval) (string, error)
 }
 
 // preapprovals tracks the requests with a card up.
@@ -55,8 +55,14 @@ type preapproval struct {
 	repo      repository
 	sess      permissionRequester
 	script    Script
+	source    *sourceProposal // script, if its version needs approval
 	missing   []ToolPermission
 	subscribe []orchestration.Match
+}
+
+// settled reports whether nothing is left for the user to approve.
+func (p preapproval) settled() bool {
+	return p.source == nil && len(p.missing) == 0 && len(p.subscribe) == 0
 }
 
 func (p preapproval) key() preapprovalKey {
@@ -69,9 +75,14 @@ func (s *Service) preparePreapproval(ctx context.Context, req PreapproveRequest)
 	if p.repo, p.sess, err = s.repositoryAndSession(ctx, req.SessionID, req.WorkspaceCWD); err != nil {
 		return p, err
 	}
-	if p.script, err = LoadScript(p.repo.Root, req.Path); err != nil {
+	versions, err := s.scriptVersions(p.repo, req.Path)
+	if err != nil {
 		return p, err
 	}
+	if p.source, err = versions.proposal(); err != nil {
+		return p, err
+	}
+	p.script = versions.file
 	if req.RegisterSchedule {
 		if p.subscribe, err = s.unapprovedEvents(p.repo, p.script); err != nil {
 			return p, err
@@ -81,15 +92,15 @@ func (s *Service) preparePreapproval(ctx context.Context, req PreapproveRequest)
 	return p, err
 }
 
-// Preapprove asks the user to approve a script's tools and events and, if
-// asked to, registers its schedule. When the user takes longer than AnswerWait
+// Preapprove asks the user to approve a script's source (if it declares
+// that), tools and events and, if asked to, registers its schedule. When the user takes longer than AnswerWait
 // it returns "pending"; the card stays up and the session is told the outcome.
 func (s *Service) Preapprove(ctx context.Context, req PreapproveRequest) (InvocationResult, error) {
 	p, err := s.preparePreapproval(ctx, req)
 	if err != nil {
 		return InvocationResult{}, err
 	}
-	if len(p.missing) == 0 && len(p.subscribe) == 0 {
+	if p.settled() {
 		return s.registerApproved(p, "")
 	}
 	pending, joined, err := s.joinPreapproval(p)
@@ -160,7 +171,7 @@ func (s *Service) raisePreapprovalLocked(p preapproval, id string) *pendingPreap
 		s.preapprovals.pending = map[preapprovalKey]*pendingPreapproval{}
 	}
 	s.preapprovals.pending[p.key()] = pending
-	slog.Info("script approval requested", "approval_id", id, "session_id", p.req.SessionID, "script", p.script.Path, "tools", len(p.missing), "subscriptions", len(p.subscribe), "register", p.req.RegisterSchedule)
+	slog.Info("script approval requested", "approval_id", id, "session_id", p.req.SessionID, "script", p.script.Path, "source_change", p.source != nil, "tools", len(p.missing), "subscriptions", len(p.subscribe), "register", p.req.RegisterSchedule)
 	ctx := s.lifetime()
 	s.preapprovals.wg.Add(1)
 	go func() {
@@ -171,7 +182,7 @@ func (s *Service) raisePreapprovalLocked(p preapproval, id string) *pendingPreap
 }
 
 func (s *Service) awaitPreapproval(ctx context.Context, p preapproval, pending *pendingPreapproval) {
-	err := s.askGrants(ctx, p.sess, pending.id, p.repo, p.script, p.missing, p.subscribe)
+	err := s.askGrants(ctx, pending.id, p)
 	result := InvocationResult{Status: "rejected", ApprovalID: pending.id}
 	stopped := err != nil && !errors.Is(err, errGrantDenied) && ctx.Err() != nil
 	switch {
@@ -221,6 +232,8 @@ func (s *Service) notifyPreapproval(sessionID, script string, result InvocationR
 	switch {
 	case errors.Is(err, errGrantDenied):
 		text += " was denied by the user."
+	case errors.Is(err, errSourceMoved):
+		text += " was allowed but took no effect: " + err.Error()
 	case err != nil && result.Status == "approved":
 		text += " was approved, but the script could not be registered: " + err.Error()
 	case err != nil:
@@ -277,7 +290,7 @@ func (s *Service) resumePreapproval(ctx context.Context, row storepkg.Automation
 		s.notifyPreapproval(row.SessionID, row.ScriptPath, InvocationResult{Status: "rejected"}, err)
 		return
 	}
-	if len(p.missing) == 0 && len(p.subscribe) == 0 {
+	if p.settled() {
 		// Approved elsewhere meanwhile, or just before the daemon stopped.
 		result, err := s.registerApproved(p, row.ApprovalID)
 		log.Info("script approval already granted at restart", "job_id", result.JobID, "error", err)

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -106,6 +105,8 @@ type invocation struct {
 	retrying bool
 	// timeout ends the script after this long; 0 is no limit.
 	timeout time.Duration
+	// pinned runs the given source instead of the script file's content.
+	pinned bool
 }
 
 // RunChain returns a running script's causation chain.
@@ -224,15 +225,23 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (InvocationResult, er
 	if err != nil {
 		return InvocationResult{}, err
 	}
-	script, err := LoadScript(repo.Root, req.Path)
+	versions, err := s.scriptVersions(repo, req.Path)
 	if err != nil {
 		return InvocationResult{}, err
 	}
-	approvalID, err := s.ensureGrants(ctx, sess, repo, script, nil)
+	if versions.changed() {
+		slog.Info("script run refused: its source is not approved", "session_id", req.SessionID, "script", versions.file.Path, "source_hash", sourceHash(versions.file.Source))
+		return InvocationResult{Status: "rejected"}, fmt.Errorf("the user has not approved this version of %s; test it with scripts_evaluate, then propose it with scripts_preapprove", versions.file.Path)
+	}
+	script, err := versions.runnable()
+	if err != nil {
+		return InvocationResult{}, err
+	}
+	approvalID, err := s.ensureGrants(ctx, sess, repo, script)
 	if err != nil {
 		return InvocationResult{Status: "rejected", ApprovalID: approvalID}, err
 	}
-	return s.execute(ctx, repo, script.Path, script.Source, script.Manifest, invocation{args: req.Args, trigger: "direct"})
+	return s.execute(ctx, repo, script.Path, script.Source, script.Manifest, invocation{args: req.Args, trigger: "direct", pinned: script.Approved})
 }
 
 // ServeHTTP implements the authenticated contract consumed by tandem's
@@ -308,7 +317,7 @@ func (s *Service) Evaluate(ctx context.Context, req EvaluateRequest) (Invocation
 	if err := manifest.Validate(); err != nil {
 		return InvocationResult{}, err
 	}
-	if _, err := s.ensureGrants(ctx, sess, repo, Script{Path: "<evaluate>", Manifest: manifest}, nil); err != nil {
+	if _, err := s.ensureGrants(ctx, sess, repo, Script{Path: "<evaluate>", Manifest: manifest}); err != nil {
 		return InvocationResult{Status: "rejected"}, err
 	}
 	return s.execute(ctx, repo, "<evaluate>", []byte(req.Source), manifest, invocation{args: req.Args, trigger: "evaluate"})
@@ -401,14 +410,14 @@ func gitOutput(ctx context.Context, cwd string, args ...string) (string, error) 
 }
 
 // ensureGrants asks the user, in one approval, for the tools the script
-// requests without a grant and for the events in subscribe.
-func (s *Service) ensureGrants(ctx context.Context, sess permissionRequester, repo repository, script Script, subscribe []orchestration.Match) (string, error) {
+// requests without a grant.
+func (s *Service) ensureGrants(ctx context.Context, sess permissionRequester, repo repository, script Script) (string, error) {
 	missing, err := s.missingGrants(repo, script)
-	if err != nil || (len(missing) == 0 && len(subscribe) == 0) {
+	if err != nil || len(missing) == 0 {
 		return "", err
 	}
 	approvalID := "automation-grant-" + randomID()
-	return approvalID, s.askGrants(ctx, sess, approvalID, repo, script, missing, subscribe)
+	return approvalID, s.askGrants(ctx, approvalID, preapproval{repo: repo, sess: sess, script: script, missing: missing})
 }
 
 // missingGrants returns the tools the script requests without a grant, by name.
@@ -427,21 +436,34 @@ func (s *Service) missingGrants(repo repository, script Script) ([]ToolPermissio
 	return missing, nil
 }
 
-// askGrants raises the approval and, if the user allows it, grants the tools.
-func (s *Service) askGrants(ctx context.Context, sess permissionRequester, approvalID string, repo repository, script Script, missing []ToolPermission, subscribe []orchestration.Match) error {
+// askGrants raises the approval of everything p still needs and, if the user
+// allows it, approves the source and grants the tools.
+func (s *Service) askGrants(ctx context.Context, approvalID string, p preapproval) error {
 	var details strings.Builder
+	repo, script, missing := p.repo, p.script, p.missing
 	name := repo.Name()
-	if len(subscribe) > 0 {
-		owner := orchestration.SubscriptionOwner(script.Manifest.wakeProfile())
+	request := agentadapter.Approval{ReqID: approvalID, Options: []agentadapter.ApprovalOption{
+		{OptionID: "allow", Name: "Allow all"}, {OptionID: "deny", Name: "Deny"},
+	}}
+	switch {
+	case p.source != nil:
+		request.Source = p.source.change()
+		request.Options[0].Name = "Allow"
+		fmt.Fprintf(&details, "Approve this version of %s in repository %s?\n%s", script.Path, name, p.source.describe())
+		if len(p.subscribe) > 0 {
+			details.WriteString("\nIt runs whenever one of these events happens, and is given the event:")
+		}
+	case len(p.subscribe) > 0:
 		fmt.Fprintf(&details, "Run %s in repository %s whenever one of these events happens, and give it the event?", script.Path, name)
-		for _, match := range subscribe {
-			fmt.Fprintf(&details, "\n• %s", match.Describe(owner))
-		}
-		if len(missing) > 0 {
-			details.WriteString("\nIt also needs these Tandem MCP tools:")
-		}
-	} else {
+	default:
 		fmt.Fprintf(&details, "Allow %s to use Tandem MCP tools for repository %s?", script.Path, name)
+	}
+	owner := orchestration.SubscriptionOwner(script.Manifest.wakeProfile())
+	for _, match := range p.subscribe {
+		fmt.Fprintf(&details, "\n• %s", match.Describe(owner))
+	}
+	if len(missing) > 0 && (p.source != nil || len(p.subscribe) > 0) {
+		details.WriteString("\nIt also needs these Tandem MCP tools:")
 	}
 	for _, tool := range missing {
 		fmt.Fprintf(&details, "\n• %s — %s", tool.Name, tool.Reason)
@@ -451,15 +473,23 @@ func (s *Service) askGrants(ctx context.Context, sess permissionRequester, appro
 		// worktree of the repository, not only the one the request came from.
 		fmt.Fprintf(&details, "\nThe tool grant covers every script in %s, in all of its checkouts and worktrees, including scheduled runs.", name)
 	}
-	details.WriteString("\nScripts are trusted programs with the Tandem process's normal host access; a tool grant controls only brokered MCP calls.")
-	choice, err := sess.RequestPermission(ctx, approvalID, details.String(), []agentadapter.ApprovalOption{
-		{OptionID: "allow", Name: "Allow all"}, {OptionID: "deny", Name: "Deny"},
-	})
+	details.WriteString("\nScripts are trusted programs with the Tandem process's normal host access")
+	if len(missing) > 0 {
+		details.WriteString("; a tool grant controls only brokered MCP calls")
+	}
+	details.WriteString(".")
+	request.Title = details.String()
+	choice, err := p.sess.RequestPermission(ctx, request)
 	if err != nil {
 		return err
 	}
 	if choice != "allow" {
 		return errGrantDenied
+	}
+	if p.source != nil {
+		if err := s.approveSource(repo, p.source, approvalID); err != nil {
+			return err
+		}
 	}
 	for _, tool := range missing {
 		if err := s.Store.GrantRepositoryTool(storepkg.RepositoryToolGrant{RepositoryID: repo.ID, ToolName: tool.Name, ApprovalID: approvalID, GrantedBy: "user"}); err != nil {
@@ -472,9 +502,8 @@ func (s *Service) askGrants(ctx context.Context, sess permissionRequester, appro
 func (s *Service) execute(ctx context.Context, repo repository, scriptPath string, source []byte, manifest Manifest, inv invocation) (InvocationResult, error) {
 	now := s.now()
 	runID := "run-" + randomID()
-	sourceSum := sha256.Sum256(source)
 	run := storepkg.AutomationRun{ID: runID, JobID: inv.jobID, RepositoryID: repo.ID, ScriptPath: scriptPath,
-		Trigger: inv.trigger, SourceHash: hex.EncodeToString(sourceSum[:]), ScheduledAt: inv.scheduledAt, StartedAt: now.UnixMilli(), Outcome: "running"}
+		Trigger: inv.trigger, SourceHash: sourceHash(source), ScheduledAt: inv.scheduledAt, StartedAt: now.UnixMilli(), Outcome: "running"}
 	if manifest.Browser != nil {
 		run.BrowserSnapshotID = manifest.Browser.Snapshot
 		run.BrowserCloneID = runID
@@ -515,6 +544,10 @@ func (s *Service) execute(ctx context.Context, repo repository, scriptPath strin
 	runner.Events = inv.events
 	if s.RunEnv != nil {
 		runner.RunEnv = s.RunEnv(runID)
+	}
+	if inv.pinned {
+		runner.Source = source
+		slog.Info("automation run uses the approved source", "run_id", runID, "script", scriptPath, "source_hash", run.SourceHash)
 	}
 	var process Result
 	runCtx := ctx
@@ -836,7 +869,7 @@ func (s *Service) RunTriggered(ctx context.Context, repoPath, scriptPath string,
 	if err != nil {
 		return InvocationResult{}, err
 	}
-	script, err := LoadScript(repo.Root, scriptPath)
+	script, err := s.runnableScript(repo, scriptPath)
 	if err != nil {
 		return InvocationResult{}, err
 	}
@@ -850,7 +883,7 @@ func (s *Service) RunTriggered(ctx context.Context, repoPath, scriptPath string,
 		}
 	}
 	slog.Info("automation run started by trigger", "repo", repo.Root, "script", script.Path)
-	return s.execute(ctx, repo, script.Path, script.Source, script.Manifest, invocation{args: args, trigger: "trigger", chain: chain})
+	return s.execute(ctx, repo, script.Path, script.Source, script.Manifest, invocation{args: args, trigger: "trigger", chain: chain, pinned: script.Approved})
 }
 
 func (s *Service) registerJob(repo repository, script Script) (storepkg.AutomationJob, error) {
