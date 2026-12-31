@@ -52,8 +52,10 @@ const (
 	// nothing the final reply does not. It favors keeping the request.
 	redundantFrom = 0.8
 
-	attempts         = 3
-	defaultTimeout   = 20 * time.Second
+	// Attempts is how often the endpoint backend asks before giving up.
+	Attempts = 3
+	// DefaultTimeout bounds one request of the endpoint backend.
+	DefaultTimeout   = 20 * time.Second
 	maxResponseBytes = 1 << 20
 )
 
@@ -210,7 +212,7 @@ func New(cfg config.TurnTriageConfig, router Router) (*Client, error) {
 	}
 	timeout := cfg.Timeout
 	if timeout == 0 {
-		timeout = defaultTimeout
+		timeout = DefaultTimeout
 	}
 	return &Client{config: cfg, client: &http.Client{Timeout: timeout}, host: u.Host, retry: time.Second}, nil
 }
@@ -233,7 +235,7 @@ func (c *Client) Judge(ctx context.Context, turn Turn) (Verdict, error) {
 	}
 	for attempt := 1; ; attempt++ {
 		verdict, retry, err := c.ask(ctx, body)
-		if err == nil || !retry || attempt == attempts {
+		if err == nil || !retry || attempt == Attempts {
 			return verdict, err
 		}
 		select {

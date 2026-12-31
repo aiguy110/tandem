@@ -106,7 +106,7 @@ func TestVerdictNamesItsSourceWhenTheServerDoesNot(t *testing.T) {
 }
 
 func TestJudgeDoesNotRejoinAQueueItWaitedIn(t *testing.T) {
-	for timeout, want := range map[time.Duration]int32{0: attempts, 30 * time.Millisecond: 1} {
+	for timeout, want := range map[time.Duration]int32{0: Attempts, 30 * time.Millisecond: 1} {
 		var calls atomic.Int32
 		release := make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

@@ -27,6 +27,7 @@ import { TriggerProposalModal } from './components/TriggerProposalModal';
 import { ResumePalette } from './components/ResumePalette';
 import { FleetView } from './components/FleetView';
 import { HostMetricsModal } from './components/HostMetricsModal';
+import { InferenceModal } from './components/InferenceModal';
 import { LineageTreeModal } from './components/LineageTreeModal';
 import { AudioEngineRoot } from './components/audio/AudioEngineRoot';
 import { AppearanceModal } from './components/AppearanceModal';
@@ -158,6 +159,7 @@ function ModalHost({ modal }: { modal: string }) {
       {rendered === 'resume' && <ResumePalette />}
       {rendered === 'fleet' && <FleetView />}
       {rendered === 'host-metrics' && <HostMetricsModal />}
+      {rendered === 'inference' && <InferenceModal />}
       {rendered === 'lineage' && <LineageTreeModal />}
       {rendered === 'adapters' && <AdapterManagerModal />}
       {rendered === 'mcp' && <McpServersModal />}

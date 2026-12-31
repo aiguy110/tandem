@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -273,3 +274,33 @@ func TestEmbedFallsBackFromDownEndpointToHostsToBuiltin(t *testing.T) {
 }
 
 func remoteURL(r *Router) string { return r.local["gemma"][0].endpoint }
+
+func TestProvidersListsTheOrderARequestTries(t *testing.T) {
+	share := func() *Router {
+		return New(config.InferenceConfig{Embeddings: []config.ModelProvider{provider("gemma", "http://gpu/v1/embeddings", "*")}}, nil)
+	}
+	f := &fleet{self: "laptop", hosts: []federation.Host{
+		{ID: "local", Local: true, Status: "connected"},
+		{ID: "far", Name: "Far", Depth: 2, Status: "connected"},
+		{ID: "near", Name: "Near", Depth: 1, Status: "connected"},
+		{ID: "gone", Name: "Gone", Depth: 1, Status: "connected"},
+	}, routers: map[string]*Router{"near": share(), "far": share()}}
+	first := provider("gemma", "https://user:pw@one.example/secret/path?key=q")
+	first.EndpointModel = "gemma-q8"
+	builtin := &Builtin{e: &upstream{model: "gemma", tag: "cpu"}}
+	r := New(config.InferenceConfig{Embeddings: []config.ModelProvider{first, provider("gemma", "http://two:8080/v1/embeddings")}}, f, builtin)
+	r.local["gemma"][1].markDown()
+	want := []Provider{
+		{Kind: ProviderEndpoint, Name: "https://one.example", Model: "gemma-q8"},
+		{Kind: ProviderEndpoint, Name: "http://two:8080", Model: "gemma", Down: true},
+		{Kind: ProviderHost, Name: "Near", HostID: "near", Model: "gemma"},
+		{Kind: ProviderHost, Name: "Far", HostID: "far", Model: "gemma"},
+		{Kind: ProviderBuiltin, Name: "cpu", Model: "gemma"},
+	}
+	if got := r.Providers(context.Background(), KindEmbedding, "gemma"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Providers = %+v\nwant %+v", got, want)
+	}
+	if got := r.Providers(context.Background(), KindDecision, "gemma"); len(got) != 0 {
+		t.Fatalf("an embedding model is listed for decisions: %+v", got)
+	}
+}

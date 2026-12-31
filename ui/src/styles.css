@@ -1928,6 +1928,27 @@ body.dock-resizing .app { transition: none; }
 .host-metrics-foot button { flex: 0 0 auto; padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text); font-size: var(--fs-xs); cursor: pointer; }
 .host-metrics-foot button:hover { border-color: var(--agent); background: var(--agent-soft); }
 @media (max-width: 600px) { .host-metrics-grid { grid-template-columns: 1fr; } }
+.inference-modal { width: min(820px, 94vw); }
+.inference-body { max-height: 58vh; overflow-y: auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.inference-body:empty { display: none; }
+.inference-card { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.inference-card code { color: var(--text-dim); font: var(--fs-xs) var(--font-mono); }
+.inference-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.inference-title .chip { text-transform: none; }
+.inference-detail, .inference-last { margin: 6px 0 0; color: var(--text-dim); font-size: var(--fs-xs); }
+.inference-last strong { color: var(--text); font-weight: 600; }
+.inference-detail.error { color: var(--err); }
+.inference-settings { margin: 8px 0 0; }
+.inference-settings > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 16px; padding: 5px 0; border-top: 1px solid var(--border); }
+.inference-settings dt code { display: block; color: var(--text-faint); }
+.inference-settings dd { margin: 0; }
+.inference-settings small { display: block; color: var(--text-faint); font-size: var(--fs-xs); }
+.inference-unset { color: var(--text-faint); }
+.inference-route { padding-top: 8px; border-top: 1px solid var(--border); }
+.inference-label { color: var(--text-faint); font-size: var(--fs-xs); }
+.inference-route ol { margin: 4px 0 0; padding-left: 22px; }
+.inference-down { color: var(--warn); font-size: var(--fs-xs); }
+@media (max-width: 600px) { .inference-settings > div { grid-template-columns: minmax(0, 1fr); } }
 .fleet-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 16px; border-bottom: 1px solid var(--border); }
 .fleet-header .primary { font-size: var(--fs-md); font-weight: 600; }
 .fleet-header .sub { margin-top: 2px; color: var(--text-faint); font-size: var(--fs-xs); }

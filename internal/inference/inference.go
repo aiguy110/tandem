@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math"
 	"path"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -166,8 +167,10 @@ func (r *Router) Embed(ctx context.Context, model string, texts []string) ([][]f
 // share with it.
 func (r *Router) Models(ctx context.Context) []Model {
 	out := r.ownModels()
-	for _, h := range r.connectedHosts() {
-		for _, m := range r.discover(ctx, h.ID) {
+	hosts := r.connectedHosts()
+	shared := r.discoverAll(ctx, hosts)
+	for i, h := range hosts {
+		for _, m := range shared[i] {
 			m.HostID = h.ID
 			out = append(out, m)
 		}
@@ -327,30 +330,34 @@ func (r *Router) connectedHosts() []federation.Host {
 // nearest first.
 func (r *Router) hostsServing(ctx context.Context, kind, model string) []federation.Host {
 	hosts := r.connectedHosts()
-	var mu sync.Mutex
-	var wg sync.WaitGroup
 	out := []federation.Host{}
-	for _, h := range hosts {
-		wg.Add(1)
-		go func(h federation.Host) {
-			defer wg.Done()
-			for _, m := range r.discover(ctx, h.ID) {
-				if m.Kind == kind && m.ID == model {
-					mu.Lock()
-					out = append(out, h)
-					mu.Unlock()
-					return
-				}
-			}
-		}(h)
+	for i, models := range r.discoverAll(ctx, hosts) {
+		if slices.ContainsFunc(models, func(m Model) bool { return m.Kind == kind && m.ID == model }) {
+			out = append(out, hosts[i])
+		}
 	}
-	wg.Wait()
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Depth != out[j].Depth {
 			return out[i].Depth < out[j].Depth
 		}
 		return out[i].ID < out[j].ID
 	})
+	return out
+}
+
+// discoverAll returns the models each host shares with this one, asking all of
+// them at once so one slow host delays the answer only by its own timeout.
+func (r *Router) discoverAll(ctx context.Context, hosts []federation.Host) [][]Model {
+	out := make([][]Model, len(hosts))
+	var wg sync.WaitGroup
+	for i, h := range hosts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = r.discover(ctx, h.ID)
+		}()
+	}
+	wg.Wait()
 	return out
 }
 

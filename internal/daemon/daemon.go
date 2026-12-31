@@ -211,16 +211,24 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	metricsService := hostmetrics.New(db, cfg.Home, metricsMaxBytes)
 	metricsService.Start(ctx)
 	warnLowInotifyLimit("/proc/sys/fs/inotify/max_user_instances")
+	answers := &answerLog{}
 	var voiceRenderer voice.Renderer
 	if cfg.Voice.Enabled {
 		languageModel, languageErr := languagemodel.New(cfg.LanguageModel)
 		if languageErr != nil {
 			return fmt.Errorf("configure language model for voice rendering: %w", languageErr)
 		}
-		voiceRenderer, err = voice.New(cfg.Voice, languageModel)
+		languageModel.OnAnswer = func(model string) {
+			answers.record(featureVoicePreparation, endpointHost(cfg.LanguageModel.Endpoint), model)
+		}
+		speech, err := voice.New(cfg.Voice, languageModel)
 		if err != nil {
 			return fmt.Errorf("configure voice rendering: %w", err)
 		}
+		speech.OnSpoken = func() {
+			answers.record(featureSpeech, endpointHost(cfg.Voice.TTSEndpoint), cfg.Voice.TTSModel)
+		}
+		voiceRenderer = speech
 	}
 	listener, err := net.Listen("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
 	if err != nil {
@@ -447,7 +455,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return err
 	}
-	if titler := autoTitler(cfg, stdout); titler != nil {
+	if titler := autoTitler(cfg, stdout, answers); titler != nil {
 		if closer, ok := titler.Backend.(interface{ Close() }); ok {
 			defer closer.Close()
 		}
@@ -689,13 +697,17 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}
 	inferenceRouter := inference.New(cfg.Inference, federationService, builtinEmbedders...)
 	// Set before any session starts, so before anything reads it.
-	attentionSources.judge = newTurnJudge(cfg.TurnTriage, inferenceRouter)
-	inferenceHTTP := &inference.HTTP{Router: inferenceRouter, Keys: inferenceKeys}
+	if judge := newTurnJudge(cfg.TurnTriage, inferenceRouter); judge != nil {
+		attentionSources.judge = recordingJudge{judge, answers}
+	}
+	inferenceHTTP := &inference.HTTP{Router: inferenceRouter, Keys: inferenceKeys, Answered: func(provider, model string) {
+		answers.record(featureAPI, provider, model)
+	}}
 	// semanticIndex stays a nil interface when semantic search is off.
 	var semanticIndex wsserver.SemanticIndex
 	if cfg.Inference.SemanticSearch {
 		indexer := semantic.New(semantic.Options{
-			Store: db, Embedder: inferenceRouter, Model: inference.BuiltinModel,
+			Store: db, Embedder: recordingEmbedder{inferenceRouter, answers}, Model: inference.BuiltinModel,
 		})
 		agents.SetSemantic(indexer)
 		semanticIndex = indexer
@@ -1363,7 +1375,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slog.Info("ACP fork rebase profile changed", "profile", stored)
 			agentUpdateService.RebaseProfileChanged()
 			return stored, nil
-		}, Federation: federationService, Messaging: messagingService, Invites: inviteService, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Inference: inferenceRouter, Artifacts: artifactService, Dashboards: orchService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
+		}, Federation: federationService, Messaging: messagingService, Invites: inviteService, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Inference: inferenceRouter, InferenceSettings: func(ctx context.Context) any {
+			return inferenceSettings(ctx, cfg, inferenceRouter, answers)
+		}, Artifacts: artifactService, Dashboards: orchService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	wsHandler.Store(handler)
 	defer handler.Close()
 	// Agents restore in the background so the UI is served immediately; a
@@ -2497,18 +2511,23 @@ func warnLowInotifyLimit(path string) {
 
 // autoTitler builds the configured session-title backend, or nil when auto
 // titles are off or misconfigured (a bad backend must not stop the daemon).
-func autoTitler(cfg config.Config, log io.Writer) *autotitle.Service {
+func autoTitler(cfg config.Config, log io.Writer, answers *answerLog) *autotitle.Service {
 	if !cfg.AutoTitle.Enabled {
 		return nil
 	}
 	switch cfg.AutoTitle.Backend {
 	case config.AutoTitleLocal:
-		return &autotitle.Service{Backend: autotitle.NewLocal(cfg, log)}
+		local := autotitle.NewLocal(cfg, log)
+		local.OnAnswer = func() { answers.record(featureTitles, "cpu", autotitle.ModelName) }
+		return &autotitle.Service{Backend: local}
 	case config.AutoTitleLanguageModel:
 		model, err := languagemodel.New(cfg.LanguageModel)
 		if err != nil {
 			slog.Warn("auto title disabled: language model unavailable", "error", err)
 			return nil
+		}
+		model.OnAnswer = func(name string) {
+			answers.record(featureTitles, endpointHost(cfg.LanguageModel.Endpoint), name)
 		}
 		return &autotitle.Service{Backend: model}
 	default:

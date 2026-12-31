@@ -653,6 +653,50 @@ export interface SessionSearchHit {
   // than the field never set it.
   phrase?: 'exact' | 'passage';
 }
+// Which model each feature on a host uses and where each value comes from.
+// The daemon sends no key, header value, or URL path.
+export interface InferenceSettings {
+  features?: InferenceFeature[];
+  models?: InferenceModel[];
+}
+
+export interface InferenceFeature {
+  id: string;
+  name: string;
+  state: 'on' | 'off' | 'unconfigured' | 'error';
+  detail?: string;
+  settings?: InferenceSetting[];
+  routes?: { kind: string; model: string; providers?: InferenceProvider[] }[];
+  last?: { provider: string; model: string; at: number };
+}
+
+export interface InferenceSetting {
+  name?: string;
+  label: string;
+  value: string;
+  // `name` is the variable or setting that supplied the value.
+  source?: { kind: 'env' | 'config' | 'default' | 'unset'; name?: string };
+}
+
+export interface InferenceProvider {
+  kind: 'endpoint' | 'host' | 'builtin';
+  name: string;
+  hostId?: string;
+  model: string;
+  down?: boolean;
+}
+
+export interface InferenceModel {
+  name: string;
+  kind: string;
+  model: string;
+  endpoint: string;
+  endpointModel?: string;
+  apiKeySet: boolean;
+  headers?: string[];
+  shareWith?: string[];
+}
+
 // Progress of a host's semantic-search embedding backfill.
 export interface EmbeddingStatus {
   // 'disabled' when the host has semantic search off.
@@ -1705,6 +1749,7 @@ export type ClientMsg =
   | { t: 'refresh_history'; agent: string; reindex?: boolean; corrId?: string }
   | { t: 'history_status'; agent?: string; corrId?: string }
   | { t: 'embedding_status'; hostId?: string; corrId?: string }
+  | { t: 'inference_settings'; hostId?: string; corrId?: string }
   | { t: 'resume_session'; externalSessionId: string; source: ResumableSession['source']; agent: string; cwd?: string; hostId?: string; corrId?: string }
   | { t: 'enter_terminal'; sessionId: string; interrupt?: boolean; corrId?: string }
   | { t: 'leave_terminal'; sessionId: string; corrId?: string }
@@ -1783,6 +1828,7 @@ export type ServerMsg =
   | { t: 'hosts'; corrId?: string; hosts: FederationHost[] }
   | { t: 'host_metrics'; corrId?: string; hostId?: string; metrics: HostMetric[]; error?: string }
   | { t: 'embedding_status'; corrId?: string; status: EmbeddingStatus }
+  | { t: 'inference_settings'; corrId?: string; settings: InferenceSettings }
   | { t: 'artifacts'; corrId?: string; hostId?: string; artifacts?: GalleryArtifact[]; error?: string }
   | { t: 'artifact_revisions'; corrId?: string; hostId?: string; artifactId?: string; revisions?: ArtifactRevisionInfo[]; error?: string }
   | { t: 'attention_feed'; corrId?: string; items: AttentionItem[] }

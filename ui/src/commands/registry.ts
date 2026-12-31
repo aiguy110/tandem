@@ -29,6 +29,7 @@ export function buildCommands(): Command[] {
     { id: 'automation.open', title: 'Automation…', subtitle: 'Scheduled scripts on each host: health, next run, wake target, recent runs', run: () => s().openOrchestration({ tab: 'schedules' }) },
     { id: 'artifacts.gallery', title: 'Artifacts Gallery', subtitle: 'Browse HTML artifacts published by every session', run: () => s().setModal('artifacts') },
     { id: 'fleet.open', title: 'Fleet View', subtitle: 'See Tandem nodes and their child → parent links', run: () => s().setModal('fleet') },
+    { id: 'inference.open', title: 'Inference…', subtitle: 'Which model each feature uses on each host, and where the setting comes from', run: () => s().setModal('inference') },
     { id: 'adapters.manage', title: 'Manage ACP adapters…', subtitle: 'Update or roll back managed ACP bridge versions', run: () => s().setModal('adapters') },
     { id: 'mcp.manage', title: 'Manage MCP servers…', subtitle: 'Sign in to remote MCP servers that require OAuth', run: () => s().setModal('mcp') },
     { id: 'invites.open', title: 'Agent invites…', subtitle: 'Links with agents outside your fleet, and the relays they use', run: () => s().setModal('invites') },

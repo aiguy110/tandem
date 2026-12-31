@@ -5,6 +5,7 @@ package languagemodel
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,11 +21,17 @@ import (
 
 const maxResponseBytes = 2 << 20
 
+// RequestTimeout bounds one completion.
+const RequestTimeout = 2 * time.Minute
+
 type Completer interface {
 	Complete(ctx context.Context, instructions, input string) (string, error)
 }
 
 type Client struct {
+	// OnAnswer, when set, is told which model answered each completion.
+	OnAnswer func(model string)
+
 	config config.LanguageModelConfig
 	client *http.Client
 }
@@ -39,7 +46,7 @@ func New(cfg config.LanguageModelConfig) (*Client, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("language model endpoint must be an absolute HTTP(S) URL: %q", cfg.Endpoint)
 	}
-	return &Client{config: cfg, client: &http.Client{Timeout: 2 * time.Minute}}, nil
+	return &Client{config: cfg, client: &http.Client{Timeout: RequestTimeout}}, nil
 }
 
 func (c *Client) Complete(ctx context.Context, instructions, input string) (string, error) {
@@ -78,6 +85,7 @@ func (c *Client) Complete(ctx context.Context, instructions, input string) (stri
 		return "", errors.New("language model response is too large")
 	}
 	var response struct {
+		Model   string `json:"model"`
 		Choices []struct {
 			Message struct {
 				Content string `json:"content"`
@@ -89,6 +97,9 @@ func (c *Client) Complete(ctx context.Context, instructions, input string) (stri
 	}
 	if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
 		return "", errors.New("language model returned no text")
+	}
+	if c.OnAnswer != nil {
+		c.OnAnswer(cmp.Or(response.Model, c.config.Model))
 	}
 	return strings.TrimSpace(response.Choices[0].Message.Content), nil
 }

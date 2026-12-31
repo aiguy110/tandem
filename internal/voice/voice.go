@@ -38,7 +38,13 @@ type Renderer interface {
 	Render(context.Context, string) (Audio, error)
 }
 
+// RequestTimeout bounds one speech request.
+const RequestTimeout = 2 * time.Minute
+
 type Service struct {
+	// OnSpoken, when set, is called after a message was rendered as speech.
+	OnSpoken func()
+
 	config    config.VoiceConfig
 	completer languagemodel.Completer
 	client    *http.Client
@@ -67,7 +73,7 @@ func New(cfg config.VoiceConfig, completer languagemodel.Completer) (*Service, e
 	if cfg.TTSFormat == "" {
 		cfg.TTSFormat = "mp3"
 	}
-	return &Service{config: cfg, completer: completer, client: &http.Client{Timeout: 2 * time.Minute}}, nil
+	return &Service{config: cfg, completer: completer, client: &http.Client{Timeout: RequestTimeout}}, nil
 }
 
 func (s *Service) Render(ctx context.Context, source string) (Audio, error) {
@@ -87,6 +93,9 @@ func (s *Service) Render(ctx context.Context, source string) (Audio, error) {
 	audio, err := s.speakChunks(ctx, chunks)
 	if err != nil {
 		return Audio{}, err
+	}
+	if s.OnSpoken != nil {
+		s.OnSpoken()
 	}
 	audio.PreparationInstructions = instructions
 	audio.PreparedText = spoken

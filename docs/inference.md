@@ -11,7 +11,8 @@ Chat completion models are routed the same way, and the daemon serves both on
 an OpenAI-compatible `/v1` HTTP surface for agents, scripts and outside tools.
 Decision models are shared too, for [turn triage](turn-triage.md) and for scripts,
 which reach them at `/v1/systemone`.
-A page showing settings, calls and spend is [planned](#inference-dashboard-planned).
+The [Inference page](#inference-page) shows which model each feature uses on a host. Calls and
+spend on it are [planned](#inference-dashboard-planned).
 Later phases: streaming chat replies across hosts, and moving the
 `languageModel`, auto-title and voice clients onto the same router.
 
@@ -228,36 +229,39 @@ TLS or a private network such as Tailscale between hosts. The endpoint itself
 may log requests (turnstile's console keeps prompt history), so check the
 endpoint's logging before pointing transcript embeddings at it.
 
+## Inference page
+
+**Inference…** in the command palette shows, for one host, which model each feature uses: search
+embeddings, session titles, voice preparation, speech, turn triage and the `/v1` API. Each
+feature has its state (on, off, not configured, or an error), its settings, the providers it
+tries in order, and the provider and model that last answered since the daemon started. The
+last two can differ from the configured choice. Models under `settings.inference` are listed
+with the hosts they are shared with.
+
+Each value shows its setting's name and its source: an environment variable, `config.yml`,
+another setting it is inherited from (triage can reuse the language model's key), or the
+built-in default.
+
+The daemon builds the page from a list of allowed fields. API keys show only as set or not set,
+header names without values, and endpoint URLs without user info, path or query. Seeing another
+host's page needs `view` access there, and a Tandem version that has the page.
+
+The page is read-only. `config.yml` and the environment stay the only places these settings are
+changed, so a value stored in the database never overrides the file silently. Editing would need
+its own design.
+
 ## Inference dashboard (planned)
 
-Not built. The work is [roadmap §6](roadmap.md#6-tandem-inference-dashboard), after the Iroh
-federation work.
+Not built. The work is [roadmap §6](roadmap.md#6-tandem-inference-dashboard).
 
-An **Inference** page in Tandem, opened from the command palette, answers three questions for a
-host: which model each feature uses and why, where its calls went, and what they cost. It is
-part of Tandem rather than a paddler's dashboard, because it reads daemon settings. Seeing
-another host's page needs `view` access there.
+The Inference page will also answer where a host's calls went and what they cost. It is part of
+Tandem rather than a paddler's dashboard, because it reads daemon settings.
 
 **What it covers.** All inference on the host:
 
 - **Tandem's own calls**: search embeddings, session titles, voice preparation, speech, turn
   triage, and `/v1` requests from sessions, scripts, named keys and other hosts.
 - **Agent sessions**: every model call a harness makes, including subagents and compaction.
-
-### Settings
-
-One row per feature, with its state (on, off or not configured), backend, model, endpoint host,
-fallback order, timeout, and the hosts a model is shared with. Each value shows its source:
-an environment variable, `config.yml`, inherited from another setting (triage can reuse the
-language model's key), or the built-in default. Next to the configured choice, show the
-provider and model that last answered, since they can differ.
-
-The daemon builds this from a list of allowed fields. API keys show only as set or not set.
-Header names are shown without values, and endpoint URLs without user info, path or query.
-
-The page is read-only. `config.yml` stays the only place these settings are changed, so a value
-stored in the database never overrides the file silently. Each row shows the setting's name so
-the user can find it. Editing would need its own design.
 
 ### Recording Tandem's calls
 

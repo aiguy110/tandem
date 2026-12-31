@@ -235,6 +235,15 @@ indexer's progress: `state` (`idle`, `indexing`, `waiting`, or `disabled`), `mod
 `provider`, `total`, `embedded`, `entriesPerSecond`, `etaSeconds`, `error`, `retryAt`, and
 `updatedAt`.
 
+`inference_settings {hostId?}` returns `{t:"inference_settings", settings}` with the model
+settings each feature on that host uses. `settings.features[]` has `id`, `name`, `state` (`on`,
+`off`, `unconfigured`, or `error`), `detail`, `settings` (`name`, `label`, `value`, and `source`
+with its `kind` and `name`), `routes` (the `providers` tried, in order, for each `kind` and
+`model`), and `last` (the `provider`, `model`, and time of the last answer).
+`settings.models[]` lists the models declared under `settings.inference`. It never carries keys,
+header values, or URL paths. It needs `view` access, and can take several seconds while other
+hosts are asked what they share. See [`inference.md`](inference.md#inference-page).
+
 `resume_session` focuses an already-live session, restores a closed Tandem session
 (reattaching its worktree when necessary), or imports an external session. `agent` and
 `cwd` are required only for an external session. Raw PTY agents have no resumable-session

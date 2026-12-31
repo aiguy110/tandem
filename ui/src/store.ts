@@ -88,6 +88,7 @@ HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview,
   FederationHost,
   HostMetric,
   EmbeddingStatus,
+  InferenceSettings,
   GalleryArtifact,
   ArtifactRevisionInfo,
   Profile,
@@ -430,7 +431,7 @@ export interface DraftAttachment {
 // A little over the daemon's own limit for reaching the other host.
 const INVITE_TIMEOUT_MS = 110_000;
 
-export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'fleet' | 'host-metrics' | 'lineage' | 'adapters' | 'mcp' | 'invites' | 'appearance' | 'artifacts' | 'cleanup'
+export type ModalKind = 'none' | 'spawn' | 'command' | 'resume' | 'fleet' | 'host-metrics' | 'inference' | 'lineage' | 'adapters' | 'mcp' | 'invites' | 'appearance' | 'artifacts' | 'cleanup'
   | 'paddler-new' | 'paddler-details' | 'paddler-rename' | 'paddler-files' | 'paddler-history' | 'paddler-collections' | 'paddler-proposal' | 'orchestration' | 'trigger-proposal' | 'quick-send';
 
 // One host's triggers, timers, standing intents, and paddler.md schedules
@@ -657,6 +658,7 @@ export interface StoreState {
   openAdapters: (hostId?: string) => void;
   fetchHostMetrics: (hostId: string, since?: number, maxPoints?: number) => Promise<HostMetric[]>;
   fetchEmbeddingStatus: (hostId: string) => Promise<EmbeddingStatus>;
+  fetchInferenceSettings: (hostId: string) => Promise<InferenceSettings>;
   // One host's published artifacts, newest first (the artifacts gallery).
   listArtifacts: (hostId: string) => Promise<GalleryArtifact[]>;
   // One artifact's revisions, newest first, from the host owning the session.
@@ -1094,6 +1096,7 @@ const pendingMcpServers = new Map<string, { resolve: (servers: McpServerStatus[]
 const pendingMcpAuth = new Map<string, { resolve: (url: string) => void; reject: (error: Error) => void }>();
 const pendingHostMetrics = new Map<string, { resolve: (metrics: HostMetric[]) => void; reject: (error: Error) => void }>();
 const pendingEmbeddingStatus = new Map<string, { resolve: (status: EmbeddingStatus) => void; reject: (error: Error) => void }>();
+const pendingInferenceSettings = new Map<string, { resolve: (settings: InferenceSettings) => void; reject: (error: Error) => void }>();
 const pendingArtifactRevisions = new Map<string, { resolve: (revisions: ArtifactRevisionInfo[]) => void; reject: (error: Error) => void }>();
 const pendingArtifacts = new Map<string, { resolve: (artifacts: GalleryArtifact[]) => void; reject: (error: Error) => void }>();
 // Requests answered by a typed reply and needing no ack handling of their own.
@@ -1627,6 +1630,14 @@ export const useStore = create<StoreState>((set, get, api) => {
         }
         return;
       }
+      case 'inference_settings': {
+        const pending = msg.corrId ? pendingInferenceSettings.get(msg.corrId) : undefined;
+        if (pending && msg.corrId) {
+          pendingInferenceSettings.delete(msg.corrId);
+          pending.resolve(msg.settings);
+        }
+        return;
+      }
       case 'artifact_revisions': {
         const pending = msg.corrId ? pendingArtifactRevisions.get(msg.corrId) : undefined;
         if (pending && msg.corrId) {
@@ -2030,6 +2041,12 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (embeddingPending && msg.corrId) {
           pendingEmbeddingStatus.delete(msg.corrId);
           embeddingPending.reject(new Error(msg.error ?? 'embedding status unavailable'));
+          return;
+        }
+        const inferencePending = msg.corrId ? pendingInferenceSettings.get(msg.corrId) : undefined;
+        if (inferencePending && msg.corrId) {
+          pendingInferenceSettings.delete(msg.corrId);
+          inferencePending.reject(new Error(msg.error ?? 'inference settings unavailable'));
           return;
         }
         // An older host answers unknown cleanup requests with an error ack.
@@ -2831,7 +2848,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       // The spawn palette requests its host's dirs, catalog, and profiles
       // itself on mount (host-scoped), so only the host list is needed here.
       if (m === 'spawn') get().refreshHosts();
-      if (m === 'fleet') get().refreshHosts();
+      if (m === 'fleet' || m === 'inference') get().refreshHosts();
       if (m === 'resume') get().refreshSessions();
       set({ modal: m, resumeQuery: '', spawnHandoffFrom: null, spawnHostId: null, fleetFocusHostId: null, adaptersHostId: null, paddlerTarget: null, orchestrationView: null, triggerProposal: null });
     },
@@ -2897,6 +2914,11 @@ export const useStore = create<StoreState>((set, get, api) => {
       const corrId = nextCorr();
       pendingEmbeddingStatus.set(corrId, { resolve, reject });
       client.send(isLocalHost(hostId) ? { t: 'embedding_status', corrId } : { t: 'embedding_status', hostId, corrId });
+    }),
+    fetchInferenceSettings: (hostId) => new Promise((resolve, reject) => {
+      const corrId = nextCorr();
+      pendingInferenceSettings.set(corrId, { resolve, reject });
+      client.send(isLocalHost(hostId) ? { t: 'inference_settings', corrId } : { t: 'inference_settings', hostId, corrId });
     }),
     listArtifactRevisions: (sessionId, artifactId) => new Promise((resolve, reject) => {
       const corrId = nextCorr();

@@ -41,16 +41,20 @@ const (
 	// localIdleTimeout stops the sidecar (and frees its ~1 GB) after this long
 	// without a request.
 	localIdleTimeout = 10 * time.Minute
-	requestTimeout   = time.Minute
 	maxTitleTokens   = 16
+
+	// RequestTimeout bounds one title from the local model.
+	RequestTimeout = time.Minute
 )
 
 // Local runs the slug model in a Bun sidecar (runtime/slugger/server.ts) on
 // this host's CPU. The model and transformers.js are provisioned on first use;
 // the sidecar starts on demand and exits when idle or on Close.
 type Local struct {
-	mu   sync.Mutex // one generation at a time
-	proc *sidecar.Process
+	// OnAnswer, when set, is called after each completed request.
+	OnAnswer func()
+	mu       sync.Mutex // one generation at a time
+	proc     *sidecar.Process
 }
 
 // NewLocal returns a lazily provisioned local backend. log receives install
@@ -91,6 +95,9 @@ func (l *Local) Complete(ctx context.Context, instructions, input string) (strin
 		return "", err
 	}
 	slog.Debug("autotitle local request completed", "elapsed", time.Since(started))
+	if l.OnAnswer != nil {
+		l.OnAnswer()
+	}
 	return out, nil
 }
 
@@ -110,7 +117,7 @@ func (l *Local) request(ctx context.Context, instructions, input string) (string
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://slugger/v1/chat/completions", bytes.NewReader(body))
 	if err != nil {

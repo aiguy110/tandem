@@ -168,6 +168,9 @@ type Options struct {
 	// hosts (list_inference_models, inference_embed, inference_chat,
 	// inference_decide; docs/inference.md).
 	Inference Inference
+	// InferenceSettings describes, without secrets, the models this host's
+	// features use (inference_settings).
+	InferenceSettings func(context.Context) any
 	// HostRequest answers a request that a script on the federated host
 	// origin made of this one (hostRequests); request is its body.
 	HostRequest func(command, origin string, request json.RawMessage) (any, error)
@@ -1345,6 +1348,17 @@ func (c *connection) renderMessageAudio(m clientMessage) {
 		return
 	}
 	reply(map[string]any{"mimeType": audio.MIMEType, "data": base64.StdEncoding.EncodeToString(audio.Data)})
+}
+
+// inferenceSettings describes which models this host's features use.
+func (c *connection) inferenceSettings(m clientMessage) {
+	if c.server.opts.InferenceSettings == nil {
+		c.commandError(m, errors.New("inference settings are unavailable on this host"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c.send(withCorr(map[string]any{"t": "inference_settings", "settings": c.server.opts.InferenceSettings(ctx)}, m.CorrID))
 }
 
 // handleInference answers another host's (or the local user's) inference
@@ -2556,6 +2570,9 @@ func (c *connection) handle(m clientMessage) {
 		// connection, so rendering inline stalls its snapshots and playback
 		// commands until they time out.
 		go c.renderMessageAudio(m)
+	case "inference_settings":
+		// Listing fallback hosts may wait for one that does not answer.
+		go c.inferenceSettings(m)
 	case "list_inference_models", "inference_embed", "inference_chat", "inference_decide":
 		// Inference waits on a model endpoint; keep it off the read loop for
 		// the same reason as audio rendering.
@@ -3025,7 +3042,7 @@ var asyncForwards = map[string]bool{
 	"host_pair_create": true, "host_pair_check": true, "host_pair_redeem": true, "host_links": true, "host_move": true,
 	"introduction_create": true, "introduction_accept": true,
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
-	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
+	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true, "inference_settings": true,
 	"get_messaging_state": true, "find_message_session": true, "list_agent_links": true, "new_repo_session_targets": true,
 	"session_lineage": true, "sessions_started_by": true,
 	"read_events": true, "read_turn": true, "read_attention": true, "mark_turn_handled": true,

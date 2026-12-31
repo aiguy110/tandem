@@ -178,6 +178,8 @@ var commandLevels = map[string]Level{
 	"search_sessions":           LevelView,
 	"cancel_search":             LevelView,
 	"history_status":            LevelView,
+	"embedding_status":          LevelView,
+	"inference_settings":        LevelView,
 	"list_system_notifications": LevelView,
 	"list_attention":            LevelView,
 	"list_agent_distributions":  LevelView,

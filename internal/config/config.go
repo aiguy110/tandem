@@ -182,6 +182,8 @@ type Config struct {
 	// SetupAgent is the agent definition spawned by the update notification to
 	// migrate config.yml for a new release (defaults.setupAgent).
 	SetupAgent string `json:"setupAgent"`
+	// Sources tells where the inference-related values came from.
+	Sources Sources `json:"-"`
 	// ACPForkRebaseProfile is the agent profile spawned to rebase a tracked ACP
 	// server fork. Empty disables the one-click rebase offer.
 	ACPForkRebaseProfile string        `json:"acpForkRebaseProfile,omitempty"`
@@ -471,14 +473,17 @@ type InferenceConfig struct {
 	SemanticSearch bool            `json:"semanticSearch"`
 }
 
-func resolveInference(env map[string]string, s InferenceSettings) (InferenceConfig, error) {
+func resolveInference(env map[string]string, s InferenceSettings, sources Sources) (InferenceConfig, error) {
 	out := InferenceConfig{SemanticSearch: s.SemanticSearch == nil || *s.SemanticSearch}
+	sources.set("inference.semanticSearch", s.SemanticSearch != nil)
 	switch raw := strings.TrimSpace(env["TANDEM_SEMANTIC_SEARCH"]); {
 	case raw == "":
 	case strings.EqualFold(raw, "off") || raw == "0" || strings.EqualFold(raw, "false"):
 		out.SemanticSearch = false
+		sources["inference.semanticSearch"] = envSource("TANDEM_SEMANTIC_SEARCH")
 	case strings.EqualFold(raw, "on") || raw == "1" || strings.EqualFold(raw, "true"):
 		out.SemanticSearch = true
+		sources["inference.semanticSearch"] = envSource("TANDEM_SEMANTIC_SEARCH")
 	default:
 		return InferenceConfig{}, fmt.Errorf("TANDEM_SEMANTIC_SEARCH must be on or off, got %q", raw)
 	}
@@ -990,16 +995,17 @@ func LoadWithOptions(o Options) (Config, error) {
 		return Config{}, err
 	}
 
-	inference, err := resolveInference(env, settings.Inference)
+	sources := Sources{}
+	inference, err := resolveInference(env, settings.Inference, sources)
 	if err != nil {
 		return Config{}, err
 	}
-	languageModel := resolveLanguageModel(env, settings.LanguageModel, settings.Voice)
+	languageModel := resolveLanguageModel(env, settings.LanguageModel, settings.Voice, sources)
 	relays, err := resolveRelays(settings.Federation.Relays)
 	if err != nil {
 		return Config{}, err
 	}
-	turnTriage, err := resolveTurnTriage(settings.TurnTriage, languageModel)
+	turnTriage, err := resolveTurnTriage(settings.TurnTriage, languageModel, sources)
 	if err != nil {
 		return Config{}, err
 	}
@@ -1029,8 +1035,9 @@ func LoadWithOptions(o Options) (Config, error) {
 		Bun:                    bun,
 		AgentIdleTimeout:       idleTimeout,
 		LanguageModel:          languageModel,
-		Voice:                  resolveVoice(env, settings.Voice),
-		AutoTitle:              resolveAutoTitle(env, settings.AutoTitle),
+		Voice:                  resolveVoice(env, settings.Voice, sources),
+		AutoTitle:              resolveAutoTitle(env, settings.AutoTitle, sources),
+		Sources:                sources,
 		TurnTriage:             turnTriage,
 		Inference:              inference,
 		FederationAccess:       settings.Federation.Access,
@@ -1041,19 +1048,32 @@ func LoadWithOptions(o Options) (Config, error) {
 	}, nil
 }
 
-func resolveLanguageModel(env map[string]string, s LanguageModelSettings, legacy VoiceSettings) LanguageModelConfig {
+func resolveLanguageModel(env map[string]string, s LanguageModelSettings, legacy VoiceSettings, sources Sources) LanguageModelConfig {
+	pick := func(key, envPrimary, envLegacy, setting, legacyKey, legacyValue string) string {
+		return sources.first("languageModel."+key,
+			candidate{envSource(envPrimary), env[envPrimary]},
+			candidate{envSource(envLegacy), env[envLegacy]},
+			candidate{configSource("languageModel." + key), setting},
+			candidate{configSource("voice." + legacyKey), legacyValue})
+	}
 	return LanguageModelConfig{
-		Endpoint: firstValue(env, "TANDEM_LANGUAGE_MODEL_ENDPOINT", "TANDEM_VOICE_CLEANUP_ENDPOINT", s.Endpoint, legacy.LegacyCleanupEndpoint),
-		APIKey:   firstValue(env, "TANDEM_LANGUAGE_MODEL_API_KEY", "TANDEM_VOICE_CLEANUP_API_KEY", s.APIKey, legacy.LegacyCleanupAPIKey),
-		Model:    firstValue(env, "TANDEM_LANGUAGE_MODEL_MODEL", "TANDEM_VOICE_CLEANUP_MODEL", s.Model, legacy.LegacyCleanupModel),
+		Endpoint: pick("endpoint", "TANDEM_LANGUAGE_MODEL_ENDPOINT", "TANDEM_VOICE_CLEANUP_ENDPOINT", s.Endpoint, "cleanupEndpoint", legacy.LegacyCleanupEndpoint),
+		APIKey:   pick("apiKey", "TANDEM_LANGUAGE_MODEL_API_KEY", "TANDEM_VOICE_CLEANUP_API_KEY", s.APIKey, "cleanupApiKey", legacy.LegacyCleanupAPIKey),
+		Model:    pick("model", "TANDEM_LANGUAGE_MODEL_MODEL", "TANDEM_VOICE_CLEANUP_MODEL", s.Model, "cleanupModel", legacy.LegacyCleanupModel),
 	}
 }
 
 // resolveTurnTriage fills in OpenRouter's Elephant-1 for the endpoint backend.
 // Without a key of its own it uses the language model's, but only for the same
 // host.
-func resolveTurnTriage(s TurnTriageSettings, shared LanguageModelConfig) (TurnTriageConfig, error) {
+func resolveTurnTriage(s TurnTriageSettings, shared LanguageModelConfig, sources Sources) (TurnTriageConfig, error) {
 	out := TurnTriageConfig{Enabled: s.Enabled, Backend: strings.TrimSpace(s.Backend), Endpoint: s.Endpoint, APIKey: s.APIKey, Model: strings.TrimSpace(s.Model)}
+	sources.set("turnTriage.enabled", s.Enabled)
+	sources.set("turnTriage.backend", out.Backend != "")
+	sources.set("turnTriage.endpoint", out.Endpoint != "")
+	sources.set("turnTriage.model", out.Model != "")
+	sources.set("turnTriage.timeout", s.Timeout != "")
+	sources.first("turnTriage.apiKey", candidate{configSource("turnTriage.apiKey"), out.APIKey})
 	if s.Timeout != "" {
 		d, err := time.ParseDuration(s.Timeout)
 		if err != nil || d < time.Second || d > maxTurnTriageTimeout {
@@ -1090,15 +1110,24 @@ func resolveTurnTriage(s TurnTriageSettings, shared LanguageModelConfig) (TurnTr
 		other, otherErr := url.Parse(shared.Endpoint)
 		if ownErr == nil && otherErr == nil && own.Scheme == other.Scheme && own.Host == other.Host {
 			out.APIKey = shared.APIKey
+			sources["turnTriage.apiKey"] = sources["languageModel.apiKey"]
 		}
 	}
 	return out, nil
 }
 
-func resolveVoice(env map[string]string, s VoiceSettings) VoiceConfig {
+func resolveVoice(env map[string]string, s VoiceSettings, sources Sources) VoiceConfig {
 	enabled := s.Enabled
+	sources.set("voice.enabled", s.Enabled)
 	if raw, ok := env["TANDEM_VOICE_ENABLED"]; ok {
 		enabled = raw == "1" || strings.EqualFold(raw, "true") || strings.EqualFold(raw, "on")
+		sources["voice.enabled"] = envSource("TANDEM_VOICE_ENABLED")
+	}
+	pick := func(key, envName, setting, fallback string) string {
+		return sources.first("voice."+key,
+			candidate{envSource(envName), env[envName]},
+			candidate{configSource("voice." + key), setting},
+			candidate{ValueSource{Kind: SourceDefault}, fallback})
 	}
 	instructions := s.Instructions
 	if instructions == "" {
@@ -1107,30 +1136,28 @@ func resolveVoice(env map[string]string, s VoiceSettings) VoiceConfig {
 	if instructions == "" {
 		instructions = DefaultVoicePreparationInstructions
 	}
-	voice := s.TTSVoice
-	if voice == "" {
-		voice = "alloy"
-	}
-	format := s.TTSFormat
-	if format == "" {
-		format = "mp3"
-	}
 	return VoiceConfig{
 		Enabled:      enabled,
 		Instructions: firstValue(env, "TANDEM_VOICE_INSTRUCTIONS", "TANDEM_VOICE_CLEANUP_INSTRUCTIONS", instructions, ""),
-		TTSEndpoint:  value(env, "TANDEM_VOICE_TTS_ENDPOINT", s.TTSEndpoint),
-		TTSAPIKey:    value(env, "TANDEM_VOICE_TTS_API_KEY", s.TTSAPIKey),
-		TTSModel:     value(env, "TANDEM_VOICE_TTS_MODEL", s.TTSModel),
-		TTSVoice:     value(env, "TANDEM_VOICE_TTS_VOICE", voice),
-		TTSFormat:    value(env, "TANDEM_VOICE_TTS_FORMAT", format),
+		TTSEndpoint:  pick("ttsEndpoint", "TANDEM_VOICE_TTS_ENDPOINT", s.TTSEndpoint, ""),
+		TTSAPIKey:    pick("ttsApiKey", "TANDEM_VOICE_TTS_API_KEY", s.TTSAPIKey, ""),
+		TTSModel:     pick("ttsModel", "TANDEM_VOICE_TTS_MODEL", s.TTSModel, ""),
+		TTSVoice:     pick("ttsVoice", "TANDEM_VOICE_TTS_VOICE", s.TTSVoice, "alloy"),
+		TTSFormat:    pick("ttsFormat", "TANDEM_VOICE_TTS_FORMAT", s.TTSFormat, "mp3"),
 	}
 }
 
 // resolveAutoTitle applies TANDEM_AUTO_TITLE: off disables titling, on enables
 // it, and a backend name (local, languageModel) enables it with that backend.
-func resolveAutoTitle(env map[string]string, s AutoTitleSettings) AutoTitleConfig {
+func resolveAutoTitle(env map[string]string, s AutoTitleSettings, sources Sources) AutoTitleConfig {
 	out := AutoTitleConfig{Enabled: s.Enabled == nil || *s.Enabled, Backend: s.Backend, RefreshAfterPrompts: max(s.RefreshAfterPrompts, 0)}
-	switch raw := strings.TrimSpace(env["TANDEM_AUTO_TITLE"]); {
+	sources.set("autoTitle.enabled", s.Enabled != nil)
+	sources.set("autoTitle.backend", s.Backend != "")
+	raw := strings.TrimSpace(env["TANDEM_AUTO_TITLE"])
+	if raw != "" {
+		sources["autoTitle.enabled"] = envSource("TANDEM_AUTO_TITLE")
+	}
+	switch {
 	case raw == "":
 	case strings.EqualFold(raw, "off") || raw == "0" || strings.EqualFold(raw, "false"):
 		out.Enabled = false
@@ -1138,6 +1165,7 @@ func resolveAutoTitle(env map[string]string, s AutoTitleSettings) AutoTitleConfi
 		out.Enabled = true
 	default:
 		out.Enabled, out.Backend = true, raw
+		sources["autoTitle.backend"] = envSource("TANDEM_AUTO_TITLE")
 	}
 	if out.Backend == "" {
 		out.Backend = AutoTitleLocal

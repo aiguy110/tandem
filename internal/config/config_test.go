@@ -440,15 +440,15 @@ func TestEnsureTokenCreationReuseAndPermissions(t *testing.T) {
 
 func TestResolveTurnTriage(t *testing.T) {
 	shared := LanguageModelConfig{Endpoint: "https://openrouter.ai/api/v1/chat/completions", APIKey: "k"}
-	got, err := resolveTurnTriage(TurnTriageSettings{Enabled: true}, shared)
+	got, err := resolveTurnTriage(TurnTriageSettings{Enabled: true}, shared, Sources{})
 	if err != nil || got.Backend != TurnTriageEndpoint || got.APIKey != "k" || got.Model != "baseten/elephant-1" || got.Timeout != 0 {
 		t.Fatalf("default = %+v, %v", got, err)
 	}
-	got, err = resolveTurnTriage(TurnTriageSettings{Backend: "inference", Model: "elephant-1"}, shared)
+	got, err = resolveTurnTriage(TurnTriageSettings{Backend: "inference", Model: "elephant-1"}, shared, Sources{})
 	if err != nil || got.Endpoint != "" || got.APIKey != "" || got.Timeout != 5*time.Minute {
 		t.Fatalf("inference = %+v, %v", got, err)
 	}
-	if got, err = resolveTurnTriage(TurnTriageSettings{Timeout: "3m"}, shared); err != nil || got.Timeout != 3*time.Minute {
+	if got, err = resolveTurnTriage(TurnTriageSettings{Timeout: "3m"}, shared, Sources{}); err != nil || got.Timeout != 3*time.Minute {
 		t.Fatalf("timeout = %+v, %v", got, err)
 	}
 	for name, s := range map[string]TurnTriageSettings{
@@ -459,7 +459,7 @@ func TestResolveTurnTriage(t *testing.T) {
 		"timeout too short":       {Timeout: "0s"},
 		"timeout too long":        {Timeout: "11m"},
 	} {
-		if _, err := resolveTurnTriage(s, shared); err == nil {
+		if _, err := resolveTurnTriage(s, shared, Sources{}); err == nil {
 			t.Errorf("%s: accepted %+v", name, s)
 		}
 	}
@@ -752,13 +752,13 @@ func TestSaveACPForkRebaseProfilePreservesOtherSettings(t *testing.T) {
 
 func TestResolveInferenceRejectsInvalidProviders(t *testing.T) {
 	good := ModelProvider{Model: "gemma", Endpoint: "http://gpu:8080/v1/embeddings", ShareWith: []string{"ancestors", "laptop-*"}}
-	if got, err := resolveInference(nil, InferenceSettings{Embeddings: []ModelProvider{good, good}}); err != nil || len(got.Embeddings) != 2 || !got.SemanticSearch {
+	if got, err := resolveInference(nil, InferenceSettings{Embeddings: []ModelProvider{good, good}}, Sources{}); err != nil || len(got.Embeddings) != 2 || !got.SemanticSearch {
 		t.Fatalf("resolveInference(valid) = %v, %v", got, err)
 	}
-	if got, err := resolveInference(map[string]string{"TANDEM_SEMANTIC_SEARCH": "off"}, InferenceSettings{}); err != nil || got.SemanticSearch {
+	if got, err := resolveInference(map[string]string{"TANDEM_SEMANTIC_SEARCH": "off"}, InferenceSettings{}, Sources{}); err != nil || got.SemanticSearch {
 		t.Fatalf("TANDEM_SEMANTIC_SEARCH=off: %v, %v", got, err)
 	}
-	if _, err := resolveInference(map[string]string{"TANDEM_SEMANTIC_SEARCH": "maybe"}, InferenceSettings{}); err == nil {
+	if _, err := resolveInference(map[string]string{"TANDEM_SEMANTIC_SEARCH": "maybe"}, InferenceSettings{}, Sources{}); err == nil {
 		t.Fatal("TANDEM_SEMANTIC_SEARCH=maybe accepted")
 	}
 	for name, p := range map[string][]ModelProvider{
@@ -769,7 +769,7 @@ func TestResolveInferenceRejectsInvalidProviders(t *testing.T) {
 		"bad share glob":   {{Model: "gemma", Endpoint: good.Endpoint, ShareWith: []string{"laptop-["}}},
 		"blank share glob": {{Model: "gemma", Endpoint: good.Endpoint, ShareWith: []string{" "}}},
 	} {
-		if _, err := resolveInference(nil, InferenceSettings{Embeddings: p}); err == nil {
+		if _, err := resolveInference(nil, InferenceSettings{Embeddings: p}, Sources{}); err == nil {
 			t.Errorf("%s: resolveInference accepted %+v", name, p)
 		}
 	}

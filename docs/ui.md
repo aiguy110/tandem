@@ -86,7 +86,8 @@ a set of semi-autonomous sessions, and the UI's job is legibility + intervention
   one ratio or adjusted separately (`src/appearance.ts`; the app size drives `--ui-scale`,
   which every `--fs-*` token in `styles.css` is expressed against). Spawn
   mechanics and the rebindable single-key + chord keymap live in
-  [`spawn-and-workspaces.md`](spawn-and-workspaces.md).
+  [`spawn-and-workspaces.md`](spawn-and-workspaces.md). **Inference…** opens the read-only
+  [Inference page](inference.md#inference-page) (`src/components/InferenceModal.tsx`).
 - **Bottom — Inspector.** Contextual to focus: workspace and git state, lineage (who started the
   session, what it started, who asked it for work, each a link), and messaging links.
   Collapsible. **Show tree**, or **Show lineage tree** in the command palette, opens the whole
