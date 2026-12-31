@@ -31,10 +31,10 @@ const (
 	fileChannelPrefix = "telegram-file:"
 )
 
-// SendFile sends one file from a paddler to the private chat of the person it
-// is for, in the topic of its thread. It never goes anywhere else: a thread
-// shown in a group is refused. It returns the channel to record the message
-// under.
+// SendFile sends one file from a paddler to the person it is for, in the topic
+// of its thread: in the group the thread started in, else in the person's
+// private chat. A file one of them refuses is an error and never goes to the
+// other. It returns the channel to record the message under.
 func (m *Manager) SendFile(ctx context.Context, p messaging.FilePush) (string, error) {
 	log := slog.With("paddler", p.Slug, "person", p.Handle, "thread_id", p.ThreadID, "file_bytes", len(p.File.Data), "mime_type", p.File.MIMEType)
 	unavailable := func(format string, args ...any) error {
@@ -67,22 +67,27 @@ func (m *Manager) SendFile(ctx context.Context, p messaging.FilePush) (string, e
 	if err != nil {
 		return "", fmt.Errorf("telegram group topic lookup: %w", err)
 	}
-	if group != nil {
-		return "", &messaging.Rejection{Code: messaging.ErrInvalid, Message: "this thread is in a Telegram group, and files are only sent privately; omit threadId to send the file in a new thread in " + p.Handle + "'s private chat"}
-	}
 	c := m.client(*b)
-	log = log.With("chat_id", l.ChatID)
-	topic, err := m.privateTopic(ctx, c, *b, *l, p.ThreadID, p.Caption, log)
-	if err != nil {
-		return "", fmt.Errorf("telegram topic lookup: %w", err)
-	}
+	var chatID, topic int64
 	var kb *Keyboard
-	if p.Handle == messaging.OwnerHandle {
-		kb = m.sessionLink(p.SessionID)
+	if group != nil {
+		chatID, topic = group.ChatID, group.TopicID
+		log = log.With("group_chat_id", chatID)
+	} else {
+		chatID = l.ChatID
+		log = log.With("chat_id", chatID)
+		if topic, err = m.privateTopic(ctx, c, *b, *l, p.ThreadID, p.Caption, log); err != nil {
+			return "", fmt.Errorf("telegram topic lookup: %w", err)
+		}
+		if p.Handle == messaging.OwnerHandle {
+			kb = m.sessionLink(p.SessionID)
+		}
 	}
-	if err := sendFile(ctx, c, l.ChatID, topic, p.Caption, p.File, kb, log); err != nil {
+	if err := sendFile(ctx, c, chatID, topic, p.Caption, p.File, kb, log); err != nil {
 		var apiErr *APIError
 		switch {
+		case group != nil && errors.As(err, &apiErr):
+			return "", unavailable("the file was not delivered: Telegram refused it in this thread's group (%d %s). To send it to %s's private chat instead, omit threadId", apiErr.Code, apiErr.Description, p.Handle)
 		case IsAPIError(err, http.StatusForbidden):
 			return "", unavailable("the file was not delivered: %s has blocked the bot or left the chat", p.Handle)
 		case errors.As(err, &apiErr):

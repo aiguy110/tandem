@@ -487,9 +487,10 @@ The user can send and receive messages like an agent, from outside a session. A 
   `messages_send(to="@user:<host>/owner", ...)`. Existing or paused links are left as they
   are. Without a link, an agent cannot message the user.
 - **Files.** A paddler's session can attach one file with `file` (a path, at most 20 MB) to
-  a message to a person of its own host. It is sent to the person's private Telegram chat
-  while the tool call waits, and returns `status: "delivered"`. Any failure is an error to the
-  agent; nothing is queued or retried. See
+  a message to a person of its own host. It is sent on Telegram, to the
+  thread's group or else the person's private chat, while the tool call waits, and returns
+  `status: "delivered"`. Any failure is an error to the agent; nothing is queued or
+  retried. See
   [files in Telegram](channels.md#files-and-formatting).
 - **Prompt.** The agent sees the owner's message as a message from its user, sent from
   outside the session. A message from another person is marked as coming from someone the

@@ -9,7 +9,7 @@ import (
 	"github.com/aiguy110/tandem/internal/messaging"
 )
 
-func TestTelegramFileReachesOnlyItsRecipient(t *testing.T) {
+func TestTelegramFileGoesToItsThreadsChat(t *testing.T) {
 	f := newGroupFixture(t)
 	f.authorize(t)
 	f.say(ownerTg, 0, "🎄 @research_bot plan dinner")
@@ -17,6 +17,7 @@ func TestTelegramFileReachesOnlyItsRecipient(t *testing.T) {
 
 	pdf := messaging.File{Name: "Quote \"2027\" é.pdf", MIMEType: "application/pdf", Data: []byte("%PDF-1.7 dummy")}
 	photo := messaging.File{Name: "p.jpg", MIMEType: "image/jpeg", Data: []byte("jpeg")}
+	wantChat := tienTg
 	send := func(handle, thread, caption string, file messaging.File) ([]botCall, error) {
 		t.Helper()
 		before := len(f.api.calls)
@@ -26,8 +27,8 @@ func TestTelegramFileReachesOnlyItsRecipient(t *testing.T) {
 			if call.method == "sendMessage" || call.method == "sendRichMessage" {
 				t.Fatalf("a file send also sent text: %+v", call)
 			}
-			if call.ChatID != tienTg {
-				t.Fatalf("%s went to chat %d; the file is for %d", call.method, call.ChatID, tienTg)
+			if call.ChatID != wantChat {
+				t.Fatalf("%s went to chat %d; the file is for %d", call.method, call.ChatID, wantChat)
 			}
 			if strings.HasPrefix(call.method, "send") {
 				sent = append(sent, call)
@@ -73,10 +74,22 @@ func TestTelegramFileReachesOnlyItsRecipient(t *testing.T) {
 	}
 	f.api.upload = nil
 
-	if sent, err = send("tien", group.thread, "x", pdf); len(sent) != 0 {
-		t.Fatalf("a file for a group's thread was sent: %+v", sent)
+	// A group's thread keeps its files in the group, delivered or not.
+	groupTopic, err := f.store.TelegramGroupTopicForThread(testPaddler, group.thread)
+	if err != nil || groupTopic == nil {
+		t.Fatalf("group topic = %+v, %v", groupTopic, err)
 	}
-	refused("group thread", err, messaging.ErrInvalid)
+	wantChat = groupID
+	if sent, err = send("tien", group.thread, "The menu", pdf); err != nil || len(sent) != 1 || sent[0].Topic != groupTopic.TopicID || sent[0].caption != "The menu" {
+		t.Fatalf("group thread: sent %+v, %v; want topic %d", sent, err, groupTopic.TopicID)
+	}
+	for _, code := range []int{http.StatusForbidden, http.StatusBadRequest} {
+		f.api.upload = func(botCall) int { return code }
+		_, err = send("tien", group.thread, "x", pdf)
+		refused("group refuses", err, messaging.ErrRecipientUnavailable)
+	}
+	f.api.upload = nil
+	wantChat = tienTg
 	sent, err = send("tien", "thr_quote", strings.Repeat("🎄", 513), pdf)
 	refused("long caption", err, messaging.ErrInvalid)
 	sent, err = send("nobody", "thr_quote", "x", pdf)
@@ -88,4 +101,8 @@ func TestTelegramFileReachesOnlyItsRecipient(t *testing.T) {
 		t.Fatalf("a file was sent after access was revoked: %+v", sent)
 	}
 	refused("revoked", err, messaging.ErrRecipientUnavailable)
+	if sent, err = send("tien", group.thread, "x", pdf); len(sent) != 0 {
+		t.Fatalf("a file was sent to a group after access was revoked: %+v", sent)
+	}
+	refused("revoked, in a group", err, messaging.ErrRecipientUnavailable)
 }
