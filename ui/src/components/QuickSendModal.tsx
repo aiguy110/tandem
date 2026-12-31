@@ -417,7 +417,10 @@ export function QuickSendModal() {
             aria-label="Message"
             onPaste={(e) => {
               const pasted = Array.from(e.clipboardData.files);
-              if (pasted.length === 0) return;
+              if (pasted.length === 0) {
+                mention.handlePaste(e);
+                return;
+              }
               e.preventDefault();
               addFiles(pasted);
             }}

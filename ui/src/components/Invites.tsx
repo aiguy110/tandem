@@ -13,6 +13,17 @@ export interface InviteTarget {
   name: string;
 }
 
+// The start of an agent invite ticket (internal/invites/ticket.go).
+const INVITE_TICKET_PREFIX = 'tandem-invite-1:';
+
+// The invite ticket a pasted text consists of, without the line breaks that
+// chat apps and terminals add; null for any other text.
+export function pastedInviteTicket(text: string): string | null {
+  if (!text.trimStart().startsWith(INVITE_TICKET_PREFIX)) return null;
+  const ticket = text.replace(/\s+/g, '');
+  return /^[\w-]+$/.test(ticket.slice(INVITE_TICKET_PREFIX.length)) ? ticket : null;
+}
+
 const DEFAULT_BUDGET = 60;
 const MAX_BUDGET = 10_000;
 const HOUR = 3_600;
@@ -234,8 +245,9 @@ function BudgetField({ label, max = MAX_BUDGET, min = 1, value, onChange }: { la
 
 type Direction = 'both' | 'in' | 'out';
 
-// Creates an invite to one agent and shows its ticket, once.
-export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; onClose: () => void }) {
+// Creates an invite to one agent and shows its ticket, once. onClose is told
+// whether an invite was created.
+export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; onClose: (created: boolean) => void }) {
   const createInvite = useStore((s) => s.createInvite);
   const [direction, setDirection] = useState<Direction>('both');
   const [budgetIn, setBudgetIn] = useState(String(DEFAULT_BUDGET));
@@ -268,12 +280,12 @@ export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; 
   };
   const name = `@${target.name}`;
   if (created) {
-    return <TicketDialog title="Invite ticket" sub={`Links one agent on another host with ${name}`} ticket={created.ticket} holder="link their agent" onClose={onClose}>
-      On the other host, type <code>@ad-hoc-peer</code> in a prompt, or choose Redeem invite, and paste it.
+    return <TicketDialog title="Invite ticket" sub={`Links one agent on another host with ${name}`} ticket={created.ticket} holder="link their agent" onClose={() => onClose(true)}>
+      On the other host, choose Redeem invite for the agent to link or, from Tandem v0.116, paste it into a prompt to that agent.
       The ticket and the link both end {new Date(created.invite.expiresAt).toLocaleString()}.
     </TicketDialog>;
   }
-  return <Dialog title="Create invite" sub={`Lets one agent on a host outside your fleet exchange messages with ${name}`} dismissible={!busy} onClose={onClose}>
+  return <Dialog title="Create invite" sub={`Lets one agent on a host outside your fleet exchange messages with ${name}`} dismissible={!busy} onClose={() => onClose(false)}>
     <form className="invite-form" onSubmit={(e) => void submit(e)}>
       <div className="paddler-form">
         <LifetimeField onChange={setLifetime} />
@@ -296,7 +308,7 @@ export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; 
       {error && <div className="modal-err" role="alert">{error}</div>}
       <div className="foot">
         {busy && <span role="status">Creating… connecting to a relay can take a minute.</span>}
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={() => onClose(false)}>Cancel</button>
         <button type="submit" className="btn primary" disabled={busy}>Create invite</button>
       </div>
     </form>
@@ -304,15 +316,18 @@ export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; 
 }
 
 // Checks a pasted ticket, shows what it offers, and links the agent on
-// confirmation. onRedeemed is called once, before onClose.
-export function RedeemInviteDialog({ target, onRedeemed, onClose }: {
+// confirmation. onRedeemed is called once, before onClose. A ticket pasted
+// elsewhere (`initialTicket`) is filled in but not checked: that contacts its
+// issuer, which the user decides.
+export function RedeemInviteDialog({ target, initialTicket = '', onRedeemed, onClose }: {
   target: InviteTarget;
+  initialTicket?: string;
   onRedeemed?: (invite: InviteInfo) => void;
   onClose: () => void;
 }) {
   const checkInvite = useStore((s) => s.checkInvite);
   const redeemInvite = useStore((s) => s.redeemInvite);
-  const [ticket, setTicket] = useState('');
+  const [ticket, setTicket] = useState(initialTicket);
   const [preview, setPreview] = useState<InvitePreview>();
   const [redeeming, setRedeeming] = useState(false);
   const [error, setError] = useState('');
@@ -544,7 +559,7 @@ export function InvitesModal() {
   return <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
     <div className="modal adapter-modal paddler-modal" role="dialog" aria-modal="true" aria-labelledby="invites-title" tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && close()}>
       <div className="automation-header">
-        <div><div className="primary" id="invites-title">Agent invites</div><div className="sub">Links with agents on hosts outside your fleet. Create or redeem one from a session's Inspector or a paddler's Access tab, or type @ad-hoc-peer in a prompt.</div></div>
+        <div><div className="primary" id="invites-title">Agent invites</div><div className="sub">Links with agents on hosts outside your fleet. Create or redeem one from a session's Inspector or a paddler's Access tab, or type @ad-hoc-peer in a prompt. A ticket pasted into a prompt can be redeemed there.</div></div>
         <button type="button" className="automation-close" onClick={close} aria-label="Close agent invites">×</button>
       </div>
       <div className="paddler-details">

@@ -363,9 +363,11 @@ disconnect clients at expiry, because access is checked only when they connect.
 
 ### Agent invites
 
-In a session's Inspector or Paddler Details, choose **Create invite**, set the lifetime and
-scope, and copy the ticket. On another host, `@ad-hoc-peer` in the composer (or **Redeem
-invite**) opens a dialog that checks the ticket without consuming it, shows the peer, scope,
+In a session's Inspector or a paddler's **Access** tab, choose **Create invite**, set the
+lifetime and scope, and copy the ticket. `@ad-hoc-peer` in the composer or quick send offers
+the same for the agent the text is for. On another host, paste the ticket into a prompt to the
+agent to link (or choose **Redeem invite**, there or at `@ad-hoc-peer`). The ticket goes to a
+dialog, not into the text. The dialog checks it without consuming it, shows the peer, scope,
 deadline and network use, and lets the user set a local alias. Confirming consumes the ticket
 and replaces the placeholder with the named mention, without sending the draft. Neither host
 joins the other's fleet or exposes its directory.

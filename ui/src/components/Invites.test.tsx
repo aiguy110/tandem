@@ -129,9 +129,48 @@ it('redeems instead of sending while the text names @ad-hoc-peer, then puts the 
   expect(JSON.stringify(localStorage)).not.toContain('ticket');
 });
 
-it('offers @ad-hoc-peer as a completion, and Escape cancels only the dialog', () => {
+it('creates an invite from @ad-hoc-peer and takes the mention out of the text', async () => {
   const input = quickSend('hi @ad-h');
-  fireEvent.mouseDown(screen.getByText('ad-hoc-peer'));
+  fireEvent.keyDown(input, { key: 'Enter' });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(input.value).toBe('hi @ad-h');
+
+  fireEvent.change(input, { target: { value: 'hi @ad-ho', selectionStart: 9 } });
+  fireEvent.mouseDown(screen.getByText('create invite'));
+  fireEvent.click(screen.getByRole('button', { name: 'Create invite' }));
+  expect(last('invite_create')).toMatchObject({ slug: 'visa' });
+  await reply('invite_create', { ticket: 'secret-ticket', invite: link({ role: 'issuer', state: 'issued', peer: undefined }) });
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  expect(input.value).toBe('hi ');
+  expect(useStore.getState().modal).toBe('quick-send');
+  expect(last('quick_send')).toBeUndefined();
+});
+
+it.each([
+  ['at the caret', 'ask to help', 3, 'ask @session:pal/worker to help'],
+  ['in place of @ad-hoc-peer', 'ask @ad-hoc-peer to help', 0, 'ask @session:pal/worker to help'],
+])('redeems a ticket pasted into the text, %s', async (_, text, caret, want) => {
+  const input = quickSend(text);
+  input.setSelectionRange(caret, caret);
+  // Not prevented: an ordinary paste.
+  expect(fireEvent.paste(input, { clipboardData: { files: [], getData: () => 'see tandem-invite-1:abc' } })).toBe(true);
+  expect(fireEvent.paste(input, { clipboardData: { files: [], getData: () => ' tandem-invite-1:ab\r\n  c_-9\n' } })).toBe(false);
+  expect(input.value).toBe(text);
+  const dialog = screen.getByRole('dialog', { name: 'Redeem invite' });
+  expect((within(dialog).getByLabelText('Ticket') as HTMLInputElement).value).toBe('tandem-invite-1:abc_-9');
+  // Checking contacts the issuer, so it waits for the user.
+  expect(last('invite_check')).toBeUndefined();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Check ticket' }));
+  await reply('invite_check', { preview: preview() });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Redeem invite' }));
+  await reply('invite_redeem', { invite: link({ peer: { host: 'far', agent: 'sess-9', name: 'worker', ref: '@session:pal/worker' } }) });
+  await waitFor(() => expect(input.value).toBe(want));
+  expect(JSON.stringify(localStorage)).not.toContain('tandem-invite-1');
+});
+
+it('offers to redeem at @ad-hoc-peer, and Escape cancels only the dialog', () => {
+  const input = quickSend('hi @ad-h');
+  fireEvent.mouseDown(screen.getByText('redeem invite'));
   const ticket = screen.getByLabelText('Ticket');
   fireEvent.keyDown(ticket, { key: 'Escape' });
   expect(screen.queryByRole('dialog', { name: 'Redeem invite' })).toBeNull();
