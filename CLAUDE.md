@@ -55,8 +55,8 @@ For Go changes, run the relevant package tests or `go test ./...`.
 | `TANDEM_PROJECT_ROOTS` | `~/Projects` | Directories scanned for repos in the spawn palette |
 | `TANDEM_BUN_CMD` | managed Bun under `$TANDEM_HOME/bun` | Bun executable for ACP bridges, Playwright MCP, history importers, and automation scripts (forces system mode) |
 | `TANDEM_ACP_CMD` | — | JSON array overriding how **every** ACP agent launches (primarily compatibility tests) |
-| `TANDEM_ACP_CMD_CLAUDE` / `_CODEX` / `_PI` | bundled `claude-agent-acp` / `codex-acp` / `pi-acp` | Per-agent launch override, selected by `SpawnSpec.agent` |
-| `TANDEM_RESUME_CMD_CLAUDE` / `_CODEX` / `_PI` | agent-specific CLI command | JSON array or command template for Terminal handoff; `{sessionId}` is substituted |
+| `TANDEM_ACP_CMD_<AGENT>` (e.g. `_CLAUDE`, `_CODEX`, `_OMP`) | the agent's `acp` entry in the catalog | Per-agent launch override, selected by `SpawnSpec.agent` |
+| `TANDEM_RESUME_CMD_<AGENT>` | agent-specific CLI command | JSON array or command template for Terminal handoff; `{sessionId}` is substituted |
 | `TANDEM_BROWSER_DRIVER` | `local` | `local` (bundled Chromium) or `steel` (needs `STEEL_BASE_URL`) |
 | `TANDEM_BROWSER_MCP` | `on` | `off` skips registering Playwright + Tandem-control MCP at `session/new` |
 | `TANDEM_SHELL_ENV` | `on` | `off` skips importing the login shell's environment at daemon startup; `force` imports even when started from a terminal |
@@ -67,8 +67,8 @@ For Go changes, run the relevant package tests or `go test ./...`.
 | `TANDEM_VAULT_IDLE_LOCK` | `30m` | Lock the Bitwarden vault (and revoke vault grants) after this long without use; `off` disables |
 
 Agent launches are declared by the shipped `config.yml.example`, overlaid by optional
-`$TANDEM_HOME/config.yml` definitions and reusable profiles. Claude, Codex, and Pi are
-ordinary YAML entries rather than daemon-code special cases; see `docs/spawn-and-workspaces.md`.
+`$TANDEM_HOME/config.yml` definitions and reusable profiles. Claude, Codex, Oh My Pi, and
+OpenCode are ordinary YAML entries rather than daemon-code special cases; see `docs/spawn-and-workspaces.md`.
 
 ## Architecture
 

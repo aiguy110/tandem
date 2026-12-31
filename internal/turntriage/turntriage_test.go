@@ -214,3 +214,31 @@ func TestReadTurnFindsTheFinalReplyAndItsMessage(t *testing.T) {
 		t.Fatalf("silent turn from the user: %+v, %v", turn, err)
 	}
 }
+
+func TestJudgeAsksAboutARequestOnlyWhenThereIsOne(t *testing.T) {
+	var asked struct {
+		State     map[string]string
+		Questions map[string]json.RawMessage
+	}
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		asked.State, asked.Questions = nil, nil
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+		_, _ = io.WriteString(w, `{"answers":{"bin":{"choice":"blocked"},"needs":{"noul":1},"awaited":{"noul":0},"redundant":{"noul":0.8}}}`)
+	})
+	v, err := client.Judge(t.Context(), Turn{FinalReply: "Log in, please.", Request: "SSO expired"})
+	if err != nil || !v.RestatesRequest() || asked.State["attention_request"] != "SSO expired" || asked.Questions["redundant"] == nil {
+		t.Fatalf("verdict %+v, %v; asked %+v", v, err, asked)
+	}
+	if _, err = client.Judge(t.Context(), Turn{FinalReply: "Log in, please."}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := asked.State["attention_request"]; ok || asked.Questions["redundant"] != nil || len(asked.Questions) != len(questions) {
+		t.Fatalf("asked about a request there was not: %+v", asked)
+	}
+
+	// A server that leaves out the answer still gives a usable verdict.
+	client = testClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, bareAnswers) })
+	if v, err = client.Judge(t.Context(), Turn{FinalReply: "x", Request: "y"}); err != nil || v.RestatesRequest() {
+		t.Fatalf("verdict %+v, %v", v, err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/assets"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/promptfiles"
@@ -67,10 +68,11 @@ func (f *fakeAdapter) Prompt(_ context.Context, blocks []agentadapter.PromptBloc
 	f.events <- event(map[string]any{"kind": "status", "status": "idle"})
 	return "end_turn", nil
 }
-func (f *fakeAdapter) SendInput([]byte) error                 { return nil }
-func (f *fakeAdapter) Resize(uint16, uint16) error            { return nil }
-func (f *fakeAdapter) RespondPermission(string, string) error { return nil }
-func (f *fakeAdapter) Interrupt() error                       { return nil }
+func (f *fakeAdapter) SendInput([]byte) error                            { return nil }
+func (f *fakeAdapter) Resize(uint16, uint16) error                       { return nil }
+func (*fakeAdapter) RespondElicitation(string, elicitation.Answer) error { return nil }
+func (f *fakeAdapter) RespondPermission(string, string) error            { return nil }
+func (f *fakeAdapter) Interrupt() error                                  { return nil }
 func (f *fakeAdapter) Close(context.Context) error {
 	f.once.Do(func() { close(f.done) })
 	return nil

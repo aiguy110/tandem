@@ -93,7 +93,8 @@ func TestArmQuietTurnRejectsOtherPrompts(t *testing.T) {
 func TestPromptNoteSourcePrependsAgentOnlyNote(t *testing.T) {
 	s, a, _ := testSession(t)
 	notes := []string{"[note] remember the embassy\n\n"}
-	s.SetPromptNoteSource(func(*Session) string {
+	s.AddPromptNoteSource(func(*Session) string { return "" })
+	s.AddPromptNoteSource(func(*Session) string {
 		if len(notes) == 0 {
 			return ""
 		}
@@ -147,4 +148,24 @@ func toolCall() eventlog.Event {
 func statusEvent(status string) eventlog.Event {
 	data, _ := json.Marshal(map[string]any{"kind": "status", "status": status})
 	return eventlog.Event{Kind: "status", Payload: data}
+}
+
+func TestSlashCommandDefersPromptNotes(t *testing.T) {
+	s, a, _ := testSession(t)
+	calls := 0
+	s.AddPromptNoteSource(func(*Session) string { calls++; return "[note]\n\n" })
+	for _, text := range []string{"/compact", "go on"} {
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.Prompt(context.Background(), []agentadapter.PromptBlock{{Type: "text", Text: text}})
+			done <- err
+		}()
+		a.gate <- struct{}{}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 || len(a.prompts) != 3 || a.prompts[0] != "/compact" || a.prompts[1] != "[note]\n\n" {
+		t.Fatalf("notes asked for %d times, prompts %q", calls, a.prompts)
+	}
 }

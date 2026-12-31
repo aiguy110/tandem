@@ -2,7 +2,7 @@
 // binary. Each skill is written to $TANDEM_HOME/skills/<name>, which the
 // daemon owns and rewrites when a new release changes the content, and is
 // linked into the user-global skills directory (~/.agents/skills) that
-// Claude Code, Codex, Pi and omp read. The link is created only when nothing
+// Claude Code, Codex and omp read. The link is created only when nothing
 // is there yet: an existing directory or a link elsewhere is the user's.
 package agentskills
 

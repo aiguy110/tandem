@@ -810,6 +810,7 @@ CREATE TABLE IF NOT EXISTS federation_slaves (
 		{"ALTER TABLE agent_msg_user_messages ADD COLUMN sessionId TEXT NOT NULL DEFAULT ''", "agent_msg_user_messages.sessionId"},
 		{peopleSchema, "people, grant and acting-for tables"},
 		{telegramSchema, "telegram bot, link, invite, topic and card tables"},
+		{"ALTER TABLE telegram_bots ADD COLUMN approvals INTEGER NOT NULL DEFAULT 1", "telegram_bots.approvals"},
 		{"ALTER TABLE telegram_cards ADD COLUMN sessionId TEXT NOT NULL DEFAULT ''", "telegram_cards.sessionId"},
 		{"ALTER TABLE telegram_cards ADD COLUMN threadId TEXT NOT NULL DEFAULT ''", "telegram_cards.threadId"},
 		{"ALTER TABLE telegram_cards ADD COLUMN title TEXT NOT NULL DEFAULT ''", "telegram_cards.title"},
@@ -1402,7 +1403,7 @@ func (s *Store) LiveSessions() ([]Session, error) {
 // did something in a session. Bookkeeping kinds such as status, usage, and
 // session_config are re-emitted on restore and would make every session look
 // fresh after a daemon restart.
-const activityEventKinds = `'user_message','prompt_started','prompt_queued','agent_message','message_chunk','thought_chunk','tool_call','tool_call_update','terminal_output','permission_request','plan','compaction','aside_event','handoff_received','error'`
+const activityEventKinds = `'user_message','prompt_started','prompt_queued','agent_message','message_chunk','thought_chunk','tool_call','tool_call_update','terminal_output','permission_request','elicitation_request','plan','compaction','aside_event','handoff_received','error'`
 
 // LastActivity returns, per session id, the timestamp (ms) of its latest
 // activity event. Sessions without one are omitted. Each lookup walks the

@@ -577,13 +577,22 @@ other hosts.
 
 ## Asking the human for attention (`request_attention`)
 
-An agent blocked on something only the user can do or decide (an expired AWS SSO
-token, a decision that is theirs, a physical action) calls `request_attention(title,
-message?, key?)` on the `tandem-control` MCP server, which every ACP agent gets whether
-or not browser tools are enabled. It posts `{sessionId, key, title, message}` to the daemon's
-`POST /internal/attention` (bearer-token authed) and returns at once; the agent should
-carry on with independent work or end its turn rather than wait. It is not for routine
-progress, end-of-turn summaries, or questions the agent can answer itself.
+An agent calls `request_attention(title, message?, key?)` on the `tandem-control` MCP
+server in two cases:
+
+- Its work continues, but the user should know or do something now, such as renew an
+  expired AWS SSO token.
+- It ends its turn blocked, not finished, on something only the user can do or decide.
+
+It is not for routine progress, finished work, or repeating the final reply. To ask a
+question that must be answered before it goes on, an agent uses its harness's own question
+tool: Tandem shows those questions as cards too. An agent without one puts the question in
+`message` and ends its turn; the user's next prompt is the answer.
+
+Every ACP agent gets the tool, whether or not browser tools are enabled. It posts
+`{sessionId, key, title, message}` to the daemon's `POST /internal/attention`
+(bearer-token authed) and returns at once. The agent should carry on with independent
+work or end its turn rather than wait.
 
 The daemon raises a notification card with severity `attention`, *Open session*
 (`ui:focus-session:<sessionId>`) and *Dismiss*. Titles are cut to 80 characters. The
@@ -602,35 +611,40 @@ always works.
 
 Dismissing a card, in the rail or in the session's panel, clears just that card.
 Sending the session a prompt, steer, or aside from the UI (directly or through a
-federation parent), or closing it, clears all of its cards except those with questions
-(below). Agent messages and orchestration prompts do
-not clear them, except that a reply to a card on Telegram clears that card
+federation parent), or closing it, clears all of its cards. Agent messages and
+orchestration prompts do not clear them, except that a reply to a card on Telegram clears that card
 ([channels](channels.md#answering-a-card)). Open cards are saved in the daemon's database, so they come back after a
 daemon restart for sessions that were restored; cards of sessions that did not come back
 are deleted.
 
-### Questions
+### Withdrawing a request
 
-A call may add `questions`: up to 10 of `{id?, type?, prompt, options?, multiple?}`.
-`type` is `choice` (2–20 `options`, one pick, or several with `multiple`) or `text`
-(free text); it defaults to `choice` when options are given. Missing ids become `q1`,
-`q2`, …. The questions are saved in `details.questions`, and the session's attention
-panel renders them as a form with a **Submit** button. The UI sends
-`attention_answer {notificationId, answers: [{id, choices?|text?}]}` (operate level;
-routed to the owning host for a federated card); unanswered questions are reported as
-"(no answer)".
+`request_attention(withdraw: true, key?)` closes the session's own card with that key, or
+its card without a key. The item resolves as `withdrawn`. If no such card is open, the call
+fails and names the ones that are.
 
-A call with questions blocks: `POST /internal/attention` holds the request until the
-user submits (`{status:"answered", answers, text}`), dismisses the card (`dismissed`), the
-agent raises the same key again (`replaced`), or the session closes (`expired`). After
-the answer wait it returns `{status:"unanswered"}`, and the tool result is "User didn't
-answer yet. You will be notified when they do." The wait stays under the harness's own
-MCP tool-call timeout: 50 seconds for Codex (its default `tool_timeout_sec` is 60) and 5
-minutes for other agents. An abandoned call (a cancelled turn) detaches the same way.
-Answers submitted after the call stopped waiting, or after a daemon restart, are queued
-to the session as an ordinary user message that quotes the card title, each question,
-its options, and the answer. A question card is not cleared by the user's other prompts;
-only Submit, Dismiss, a replacing call, or closing the session ends it.
+When a turn starts while requests are open, the agent gets a note with their titles and
+keys, so it can withdraw what is no longer needed. The note is not in the transcript.
+With a slash command, which has to come first in the prompt, the note waits for the next
+prompt.
+
+### One card at the end of a turn
+
+A turn that raised a request also ends with a final reply, and both would ask for the user.
+Tandem shows only one card:
+
+- The request is shown, and the finished turn's card is hidden while the request is open
+  (`details.coveredByRequest`).
+- With [turn triage](turn-triage.md#turns-that-raised-a-request) on, a decision model checks
+  whether the final reply already says what the request does. If it surely does, and the turn
+  needs the user, the request resolves as `redundant` and the turn's card is shown instead.
+- Dismissing or withdrawing the request brings the turn's card back, unless the user has read
+  the turn. Answering the request clears both.
+- A failed turn's card is always shown.
+
+Once a later turn ends with the request still open, the request is `stale`: the panel in the
+session shrinks it to one line, *Still waiting: …*, which opens on click. The rail does not
+change.
 
 ## Browser protocol
 

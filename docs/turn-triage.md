@@ -91,20 +91,37 @@ settings:
 2. In the background, `internal/turntriage` reads the final reply (the text after the last
    tool call) and the message that led to it. Both are clipped to fit the model.
 3. One request asks three questions: which bin fits, whether the reply needs a response
-   (`needs`), and whether it is information the user is waiting to read (`awaited`).
+   (`needs`), and whether it is information the user is waiting to read (`awaited`). A turn
+   that raised a request gets a fourth question ([below](#turns-that-raised-a-request)).
 4. The verdict is stored in `turn_verdicts` and put on the card as `details.triage`.
 
 A turn that said nothing, such as a paddler's memory flush, replaces the card of the turn
 before it. In that case the last unread reply is judged instead.
 
 The card stays as raised if there is no unread reply to judge or the turn failed. A verdict is
-dropped if its card has been read, dismissed or replaced. Permissions, `request_attention` and
-other cards never go to the model.
+dropped if its card has been read, dismissed or replaced. Permissions and other cards never go
+to the model. A `request_attention` card goes only along with the turn that raised it.
 
 Open turn-end cards without a verdict are scored later (`triageBacklog`). The daemon looks for
 them when it starts and every 5 minutes after, so turning triage on scores the cards already in
 the rail, and an endpoint that was down catches up once it is back. It goes newest first, one
 card at a time, and stops at the first failure until the next round.
+
+## Turns that raised a request
+
+If the agent called `request_attention` during the turn, the request's card is shown and the
+turn's card is hidden ([one card](agent-messaging.md#one-card-at-the-end-of-a-turn)). The
+model also gets the request's title and message, and is asked whether the final reply already
+says everything in it (`redundant`).
+
+- If `redundant` is at least 0.8 and the turn needs the user, the request is cleared and the
+  turn's card shown.
+- Otherwise the request stays. The same goes for a verdict that fails or never comes, and
+  without triage.
+- With several requests from one turn, the question is not asked and they all stay.
+
+The 0.8 cutoff has not been measured on labelled turns. It is high because losing a request
+is worse than showing one too many. The log line `turn triaged` has the value of each turn.
 
 ## Sorting
 
@@ -138,7 +155,8 @@ turns. The verdict is used in three places besides the rail:
   they write back goes to that session. A turn is not sent if the agent messaged a person
   during it, if the session has an open `request_attention` card, if its card was already
   read, if it was marked handled by a turn in another session, or if the verdict came more
-  than an hour late.
+  than an hour late. If a request was sent there and then cleared as redundant, its message
+  stands for the turn: it is not closed or sent again, and a reply to it answers the turn.
 - **`attention_list`.** A judged turn carries `triage {bin, score, needsUser}`, so a briefing
   can rank turns and skip the rest. A correction by the user changes these values.
 - **Triggers and intents.** `turn_ended` has a `needsUser` field, `true` or `false`. The event
@@ -171,7 +189,7 @@ was reached) and question version, the user's correction, and when
 the user next replied. It points at the turn's events instead of copying the text, and rows
 go with their session.
 
-The question wording, the 0.3 weight, the 0.2 fold cutoff and the 0.7 cutoff are constants in
+The question wording, the 0.3 weight, and the 0.2, 0.7 and 0.8 cutoffs are constants in
 `internal/turntriage`. They belong to one model and backend, so changing either means
 calibrating again. Corrections only cover mistakes the user noticed, and a wrongly folded
 card is the easiest to miss, so a review also needs replies to folded cards and a random

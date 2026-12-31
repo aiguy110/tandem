@@ -18,6 +18,7 @@ import (
 	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/progress"
 	"github.com/aiguy110/tandem/internal/ptyadapter"
@@ -437,6 +438,9 @@ func (a *ptyAdapter) Capabilities() agentadapter.Capabilities { return agentadap
 func (a *ptyAdapter) ExternalSessionID() string               { return "" }
 func (a *ptyAdapter) Prompt(context.Context, []agentadapter.PromptBlock) (string, error) {
 	return "", errors.New("PTY adapter does not support structured prompts")
+}
+func (a *ptyAdapter) RespondElicitation(string, elicitation.Answer) error {
+	return errors.New("PTY adapter does not support forms")
 }
 func (a *ptyAdapter) RespondPermission(string, string) error {
 	return errors.New("PTY adapter does not support permissions")

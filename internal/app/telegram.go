@@ -21,12 +21,15 @@ const telegramUsage = `usage: tandem telegram status
        tandem telegram group-invite PADDLER
        tandem telegram group-unlink PADDLER CHAT_ID
        tandem telegram group-default PADDLER CHAT_ID on|off
+       tandem telegram approvals PADDLER on|off
 
 Connect reads a BotFather token from standard input, not from arguments.
 An invite defaults to owner and can be redeemed once within 24 hours.
 A group invite adds the bot to one group; a person linked to the bot must
 open it. The group's default paddler gets main-chat messages that mention no
-bot. Status shows each group's CHAT_ID.`
+bot. Status shows each group's CHAT_ID.
+Approvals sets whether permission requests and forms go to the owner's
+Telegram chat; it starts on.`
 
 func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	usage := func() int {
@@ -45,7 +48,7 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		req.Slug = args[1]
 	}
 	group := strings.HasPrefix(req.Action, "group-")
-	if len(args) > 2 && !group {
+	if len(args) > 2 && !group && req.Action != "approvals" {
 		req.Person = args[2]
 	}
 	if len(args) > 2 && group {
@@ -71,6 +74,11 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return usage()
 		}
 		req.Action, req.Default = "default_group", args[3] == "on"
+	case "approvals":
+		if len(args) != 3 || req.Slug == "" || args[2] != "on" && args[2] != "off" {
+			return usage()
+		}
+		req.Approvals = args[2] == "on"
 	case "status":
 		if len(args) != 1 {
 			return usage()
@@ -141,6 +149,8 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s: group %d unlinked\n", req.Slug, req.ChatID)
 	case "default_group":
 		fmt.Fprintf(stdout, "%s: default for group %d is %s\n", req.Slug, req.ChatID, args[3])
+	case "approvals":
+		fmt.Fprintf(stdout, "%s: approvals in Telegram are %s\n", req.Slug, args[2])
 	case "disconnect":
 		fmt.Fprintf(stdout, "%s: Telegram disconnected\n", req.Slug)
 	case "unlink":
@@ -151,6 +161,9 @@ func runTelegram(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		for _, b := range out.Bots {
 			fmt.Fprintf(stdout, "%s: @%s (topics: %t)\n", b.Paddler, b.Username, b.Topics)
+			if !b.Approvals {
+				fmt.Fprintln(stdout, "  approvals in Telegram: off")
+			}
 			for _, l := range b.Links {
 				fmt.Fprintf(stdout, "  %s: %s\n", l.Person, l.TelegramName)
 			}

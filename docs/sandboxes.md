@@ -148,7 +148,7 @@ arrives on identifies the session; nothing the agent sends can claim to be anoth
 | Request | Answer |
 |---|---|
 | HTTPS through the proxy (`HTTPS_PROXY` is set) | Allowed hosts only, and only if they resolve to public addresses. |
-| Remote MCP servers | Those under `mcp`, listed tools only. Global and project MCP servers are not passed on. |
+| Remote MCP servers | Those under `mcp`, listed tools only. Their [questions](#questions-from-mcp-servers) go to you, not to the agent. Global and project MCP servers are not passed on. |
 | Tandem tools | `request_attention`, messages, and the paddler's own memory, notes, timers and collections. |
 | Models (`TANDEM_INFERENCE_URL`) | The fleet's models, as in any session. |
 | Access targets | Those of the group granted to this session. |
@@ -164,6 +164,32 @@ mounted read-only. Tandem gives the agent no file or terminal service on the hos
 Git on the host in a sandbox's directory. The session's Terminal tab, the CLI switch and sign-in terminals run in
 containers with the same mounts. If a container cannot start, the session does not start; there
 is no fallback to the host.
+
+## Questions from MCP servers
+
+An MCP server can ask you something in the middle of a tool call, such as whether to really delete
+a ticket (MCP calls this elicitation). In a sandbox, Tandem answers the server itself:
+
+- You get the question as a card in the session. It names the server as it is called under `mcp`.
+- Your answer goes from Tandem straight to the server. The agent sees neither the question nor the
+  answer, only the tool's result. It cannot answer for you: its attempts are refused and logged.
+  A server can still repeat your answer in its result.
+- The call waits until you answer. Dismissing the card tells the server `cancel`. If the agent
+  stops the call or the session closes, the card goes away and the call ends.
+
+This works with servers of MCP 2025-06-18 and 2025-11-25, which ask during the call, and
+2026-07-28, which end the call with questions and get it again with the answers (at most 8 times).
+
+Limits:
+
+- Only forms work. Questions that open a web page (`url` mode), or whose form Tandem cannot show,
+  are refused, and so are the server's requests for model output or directories.
+- Tandem sets no time limit, but the server and the agent's harness may. While you are asked,
+  Tandem sends the harness a sign of life every 15 seconds, and a progress message if the harness
+  asked for progress. Oh My Pi then waits up to an hour. A harness that ignores progress stops at
+  its own tool timeout.
+- If the server closes the connection before it sends a result, the call fails. Tandem does not
+  resume it.
 
 ## Access groups
 

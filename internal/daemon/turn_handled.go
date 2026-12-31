@@ -62,27 +62,28 @@ func (a *attentionProducers) cardShowsPrompt(item attention.Item, seq int64, pro
 	return err == nil && turn.PromptID == promptID, err
 }
 
-// carriedMark returns the mark a silent turn takes over from the open card it
-// replaces, since that card still stands for the same reply. The caller holds
-// turnMu.
-func (a *attentionProducers) carriedMark(sessionID string, seq int64, severity string) *attention.TurnHandled {
+// carried returns the details a silent turn takes over from the open card it
+// replaces, since that card still stands for the same reply: its handled mark
+// and the request that covers it. The caller holds turnMu.
+func (a *attentionProducers) carried(sessionID string, seq int64, severity string) (kept attention.TurnDetails) {
 	item, ok := a.Get(attention.TurnKind + ":" + sessionID)
 	var detail attention.TurnDetails
 	if !ok || item.ResolvedAt != 0 || severity != "success" ||
-		json.Unmarshal(item.Details, &detail) != nil || detail.Handled == nil {
-		return nil
+		json.Unmarshal(item.Details, &detail) != nil || (detail.Handled == nil && detail.CoveredByRequest == "") {
+		return kept
 	}
 	turn, err := turntriage.ReadTurn(a.db, sessionID, seq)
 	if err != nil {
-		slog.Error("handled mark dropped: turn unreadable", "session_id", sessionID, "seq", seq, "error", err)
-		return nil
+		slog.Error("turn card marks dropped: turn unreadable", "session_id", sessionID, "seq", seq, "error", err)
+		return kept
 	}
 	// Without a previous end, a user's message started the turn.
 	if turn.FinalReply != "" || turn.PreviousEnd == 0 {
-		return nil
+		return kept
 	}
-	slog.Info("handled mark kept across a silent turn", "session_id", sessionID, "seq", seq, "undone", !detail.Handled.Active())
-	return detail.Handled
+	slog.Info("turn card marks kept across a silent turn", "session_id", sessionID, "seq", seq,
+		"handled", detail.Handled.Active(), "covered_by", detail.CoveredByRequest)
+	return attention.TurnDetails{Handled: detail.Handled, CoveredByRequest: detail.CoveredByRequest}
 }
 
 // unhandle puts a handled card back in the rail.

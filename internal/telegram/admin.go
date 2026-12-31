@@ -26,6 +26,8 @@ type BotStatus struct {
 	Username string       `json:"username"`
 	Topics   bool         `json:"topics"`
 	Links    []LinkStatus `json:"links"`
+	// Approvals: permission requests and forms go to the owner's chat.
+	Approvals bool `json:"approvals"`
 	// Groups are the group chats the bot serves.
 	Groups []GroupStatus `json:"groups"`
 	// GroupDashboard is set when the bot serves a group and has a dashboard.
@@ -70,7 +72,7 @@ func (m *Manager) Status(slug string) ([]BotStatus, error) {
 		if slug != "" && slug != b.Paddler {
 			continue
 		}
-		status := BotStatus{Paddler: b.Paddler, Username: b.Username, Topics: b.Topics, Links: []LinkStatus{}, Groups: []GroupStatus{}}
+		status := BotStatus{Paddler: b.Paddler, Username: b.Username, Topics: b.Topics, Approvals: b.Approvals, Links: []LinkStatus{}, Groups: []GroupStatus{}}
 		for _, l := range links {
 			if l.Paddler == b.Paddler {
 				status.Links = append(status.Links, LinkStatus{Person: l.Handle, TelegramName: l.TgName})
@@ -230,6 +232,9 @@ type AdminRequest struct {
 	// whether default_group makes the paddler the group's default.
 	ChatID  int64 `json:"chatId,omitempty"`
 	Default bool  `json:"groupDefault,omitempty"`
+	// Approvals is whether the approvals action sends permission requests and
+	// forms to the owner's chat.
+	Approvals bool `json:"approvals,omitempty"`
 }
 
 type AdminResult struct {
@@ -282,6 +287,16 @@ func (m *Manager) Admin(ctx context.Context, req AdminRequest) (AdminResult, err
 			return out, errors.New("this bot does not serve that group")
 		}
 		slog.Info("telegram group default changed", "paddler", req.Slug, "chat_id", req.ChatID, "default", req.Default)
+	case "approvals":
+		connected, err := m.opts.Store.SetTelegramApprovals(req.Slug, req.Approvals)
+		if err != nil {
+			return out, err
+		}
+		if !connected {
+			return out, errors.New("paddler has no connected Telegram bot")
+		}
+		m.AttentionChanged()
+		slog.Info("telegram approvals changed", "paddler", req.Slug, "approvals", req.Approvals)
 	case "unlink":
 		if req.Person == "" {
 			return out, errors.New("person is required")

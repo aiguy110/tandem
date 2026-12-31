@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/notifications"
@@ -69,10 +70,11 @@ func (f *fakeAdapter) Steer(_ context.Context, blocks []agentadapter.PromptBlock
 	}
 	return nil
 }
-func (f *fakeAdapter) SendInput([]byte) error                 { return nil }
-func (f *fakeAdapter) Resize(uint16, uint16) error            { return nil }
-func (f *fakeAdapter) RespondPermission(string, string) error { return nil }
-func (f *fakeAdapter) Interrupt() error                       { return nil }
+func (f *fakeAdapter) SendInput([]byte) error                            { return nil }
+func (f *fakeAdapter) Resize(uint16, uint16) error                       { return nil }
+func (*fakeAdapter) RespondElicitation(string, elicitation.Answer) error { return nil }
+func (f *fakeAdapter) RespondPermission(string, string) error            { return nil }
+func (f *fakeAdapter) Interrupt() error                                  { return nil }
 func (f *fakeAdapter) Close(context.Context) error {
 	f.close.Do(func() { close(f.events); close(f.done) })
 	return nil

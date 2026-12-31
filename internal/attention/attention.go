@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/aiguy110/tandem/internal/notifications"
@@ -58,13 +57,9 @@ type Options struct {
 	Store *store.Store
 	// SessionExists reports whether a live local session has this id.
 	SessionExists func(id string) bool
-	// AnswerWait is how long a request with questions blocks for the
-	// session's agent before returning UnansweredText; nil means
-	// DefaultAnswerWait.
-	AnswerWait func(sessionID string) time.Duration
-	// Deliver sends text to the session as a user message: the answers to
-	// questions submitted after their call stopped waiting.
-	Deliver func(ctx context.Context, sessionID, text string) error
+	// OnCleared hears about a request the user or the agent cleared while its
+	// session lives on. It runs without the service's lock held.
+	OnCleared func(request Item)
 }
 
 type Service struct {
@@ -76,8 +71,9 @@ type Service struct {
 	// sessions indexes each session's open IDs, avoiding feed access on a
 	// user prompt that has nothing to clear.
 	sessions map[string]map[string]struct{}
-	// forms holds the questions of open cards that ask any.
-	forms map[string]*cardForm
+	// replying counts the replies to a card that are on their way to its
+	// session, so that turn's reminder does not list it.
+	replying map[string]int
 }
 
 // New imports pre-feed cards and indexes saved requests. Restore reconciles
@@ -92,7 +88,7 @@ func New(opts Options) (*Service, error) {
 		// A prior startup may have saved this item without deleting the
 		// legacy row. Do not overwrite it or reopen a resolved lifetime.
 		if _, exists := opts.Feed.Get(id); !exists {
-			item := requestItem(id, c.SessionID, c.Title, c.Message, c.Message, nil, c.RaisedAt, cardActions(c.SessionID))
+			item := requestItem(id, c.SessionID, c.Title, c.Message, c.Message, c.RaisedAt, cardActions(c.SessionID))
 			if err := opts.Feed.Raise(item); err != nil {
 				return nil, fmt.Errorf("import legacy attention card %q: %w", id, err)
 			}
@@ -101,15 +97,13 @@ func New(opts Options) (*Service, error) {
 			return nil, fmt.Errorf("delete imported legacy attention card %q: %w", id, err)
 		}
 	}
-	s := &Service{opts: opts, cards: make(map[string]string), sessions: make(map[string]map[string]struct{}), forms: make(map[string]*cardForm)}
+	s := &Service{
+		opts: opts, cards: make(map[string]string), sessions: make(map[string]map[string]struct{}),
+		replying: make(map[string]int),
+	}
 	for _, item := range opts.Feed.List("open", 0, nil) {
 		if item.Kind == requestKind {
 			s.track(item.ID, item.Subject)
-			// No call survives a restart, so a saved form's answers become a
-			// user message.
-			if questions := questionsOf(item); len(questions) > 0 {
-				s.forms[item.ID] = &cardForm{title: item.Title, questions: questions}
-			}
 		}
 	}
 	return s, nil
@@ -122,9 +116,8 @@ type Request struct {
 	Key     string `json:"key,omitempty"`
 	Title   string `json:"title"`
 	Message string `json:"message,omitempty"`
-	// Questions, when present, make the card a form and the request block
-	// until the user submits it or the answer wait passes.
-	Questions []Question `json:"questions,omitempty"`
+	// Withdraw closes the card with Key instead of raising one.
+	Withdraw bool `json:"withdraw,omitempty"`
 }
 
 // IsNotification reports whether id names an attention card.
@@ -155,13 +148,19 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = respond.Encode(map[string]string{"error": "invalid attention request: " + err.Error()})
 		return
 	}
-	id, waiter, err := s.raise(req, true)
+	var id string
+	var err error
+	if req.Withdraw {
+		id, err = s.Withdraw(req.SessionID, req.Key)
+	} else {
+		id, err = s.Raise(req)
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
 		switch {
 		case errors.Is(err, errInvalid):
 			status = http.StatusBadRequest
-		case errors.Is(err, errUnknownSession):
+		case errors.Is(err, errUnknownSession), errors.Is(err, errNoRequest):
 			status = http.StatusNotFound
 		case errors.Is(err, errTooManyCards):
 			status = http.StatusConflict
@@ -170,50 +169,28 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = respond.Encode(map[string]string{"error": err.Error()})
 		return
 	}
-	if waiter == nil {
-		_ = respond.Encode(map[string]string{"notificationId": id})
-		return
-	}
-	wait := DefaultAnswerWait
-	if s.opts.AnswerWait != nil {
-		wait = s.opts.AnswerWait(req.SessionID)
-	}
-	slog.Info("attention questions awaiting answer", "session_id", req.SessionID, "id", id, "questions", len(req.Questions), "wait", wait)
-	out := s.await(r.Context(), id, waiter, wait)
-	slog.Info("attention questions wait ended", "session_id", req.SessionID, "id", id, "status", out.Status)
-	_ = respond.Encode(out)
+	_ = respond.Encode(map[string]string{"notificationId": id})
 }
 
 var (
 	errInvalid        = errors.New("invalid attention request")
 	errUnknownSession = errors.New("no such session")
-	errTooManyCards   = fmt.Errorf("this session already has %d attention cards up; raise one of their keys again to replace that card, or wait for the user to clear them", MaxCardsPerSession)
+	errTooManyCards   = fmt.Errorf("this session already has %d attention cards up; raise one of their keys again to replace that card, or withdraw one that is no longer needed", MaxCardsPerSession)
 )
 
 // Raise shows (or replaces) the session's card with req.Key and returns its
-// notification id. Answers to its questions, if any, arrive as a user message.
+// notification id.
 func (s *Service) Raise(req Request) (string, error) {
-	id, _, err := s.raise(req, false)
-	return id, err
-}
-
-// raise is Raise; with wait and questions it also returns the channel the
-// card's outcome is sent on while the caller blocks.
-func (s *Service) raise(req Request, wait bool) (string, chan Outcome, error) {
 	title := cardText(req.Title, TitleLimit)
 	if title == "" {
-		return "", nil, fmt.Errorf("%w: title is required", errInvalid)
+		return "", fmt.Errorf("%w: title is required", errInvalid)
 	}
 	if req.Key != "" && !keyPattern.MatchString(req.Key) {
-		return "", nil, fmt.Errorf("%w: key must be 1-40 lowercase letters, digits, '-' or '_', starting with a letter or digit", errInvalid)
-	}
-	questions, err := normalizeQuestions(req.Questions)
-	if err != nil {
-		return "", nil, err
+		return "", fmt.Errorf("%w: key must be 1-40 lowercase letters, digits, '-' or '_', starting with a letter or digit", errInvalid)
 	}
 	if req.SessionID == "" || s.opts.SessionExists == nil || !s.opts.SessionExists(req.SessionID) {
 		slog.Warn("attention request rejected: unknown session", "session_id", req.SessionID)
-		return "", nil, errUnknownSession
+		return "", errUnknownSession
 	}
 	id := notificationID(req.SessionID, req.Key)
 	s.mu.Lock()
@@ -221,29 +198,18 @@ func (s *Service) raise(req Request, wait bool) (string, chan Outcome, error) {
 	_, replaced := s.cards[id]
 	if !replaced && len(s.sessions[req.SessionID]) >= MaxCardsPerSession {
 		slog.Warn("attention request rejected: too many cards", "session_id", req.SessionID, "key", req.Key, "limit", MaxCardsPerSession)
-		return "", nil, errTooManyCards
+		return "", errTooManyCards
 	}
 	actions := cardActions(req.SessionID)
-	item := requestItem(id, req.SessionID, title, cardText(plainText(req.Message), MessageLimit), bodyText(req.Message), questions, 0, actions)
+	item := requestItem(id, req.SessionID, title, cardText(plainText(req.Message), MessageLimit), bodyText(req.Message), 0, actions)
 	if err := s.opts.Feed.Raise(item); err != nil {
 		slog.Warn("attention request failed: save card", "session_id", req.SessionID, "key", req.Key, "error", err)
-		return "", nil, fmt.Errorf("save attention card: %w", err)
+		return "", fmt.Errorf("save attention card: %w", err)
 	}
 	s.track(id, req.SessionID)
-	s.signalLocked(id, Outcome{Status: "replaced", Text: ReplacedText})
-	delete(s.forms, id)
-	var waiter chan Outcome
-	if len(questions) > 0 {
-		form := &cardForm{title: title, questions: questions}
-		if wait {
-			waiter = make(chan Outcome, 1)
-			form.waiter = waiter
-		}
-		s.forms[id] = form
-	}
 	s.show(item, actions)
-	slog.Info("attention raised", "session_id", req.SessionID, "key", req.Key, "title_len", utf8.RuneCountInString(title), "has_message", req.Message != "", "questions", len(questions), "replaced", replaced)
-	return id, waiter, nil
+	slog.Info("attention raised", "session_id", req.SessionID, "key", req.Key, "title_len", utf8.RuneCountInString(title), "has_message", req.Message != "", "replaced", replaced)
+	return id, nil
 }
 
 // Restore expires requests whose sessions did not come back and projects the
@@ -265,7 +231,7 @@ func (s *Service) Restore() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id := range gone {
-		s.clearLocked(id, "expired", false)
+		s.clearLocked(id, "expired")
 	}
 	if s.opts.Center == nil {
 		return
@@ -296,25 +262,40 @@ func (s *Service) HandleAction(_ context.Context, id, action string) (string, er
 		return "", errors.New("unknown attention notification action " + action)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	sessionID, ok := s.cards[id]
 	if !ok {
+		s.mu.Unlock()
 		return "", nil
 	}
 	if err := s.resolveLocked(id, sessionID, "dismissed"); err != nil {
+		s.mu.Unlock()
 		return "", err
 	}
+	cleared, _ := s.opts.Feed.Get(id)
+	s.mu.Unlock()
 	slog.Info("attention dismissed", "session_id", sessionID, "id", id)
+	s.cleared(cleared)
 	return "", nil
 }
 
+// cleared reports requests that were resolved. Call it without mu held.
+func (s *Service) cleared(requests ...Item) {
+	if s.opts.OnCleared == nil {
+		return
+	}
+	for _, request := range requests {
+		s.opts.OnCleared(request)
+	}
+}
+
 // UserPrompted clears the session's cards: the user is back in the session.
-// Cards with questions stay until the user submits or dismisses them.
 func (s *Service) UserPrompted(sessionID string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if n := s.clearLocked(sessionID, "answered", true); n > 0 {
-		slog.Info("attention cleared", "session_id", sessionID, "count", n, "reason", "user_prompt")
+	cleared := s.clearLocked(sessionID, "answered")
+	s.mu.Unlock()
+	if len(cleared) > 0 {
+		slog.Info("attention cleared", "session_id", sessionID, "count", len(cleared), "reason", "user_prompt")
+		s.cleared(cleared...)
 	}
 }
 
@@ -322,39 +303,31 @@ func (s *Service) UserPrompted(sessionID string) {
 func (s *Service) SessionClosed(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if n := s.clearLocked(sessionID, "expired", false); n > 0 {
-		slog.Info("attention cleared", "session_id", sessionID, "count", n, "reason", "session_closed")
+	if cleared := s.clearLocked(sessionID, "expired"); len(cleared) > 0 {
+		slog.Info("attention cleared", "session_id", sessionID, "count", len(cleared), "reason", "session_closed")
 	}
 }
 
-// clearLocked resolves a session's open cards, except those with questions
-// when keepForms, and counts successful writes.
-func (s *Service) clearLocked(sessionID, resolution string, keepForms bool) int {
-	n := 0
+// clearLocked resolves a session's open cards and returns the ones it
+// resolved.
+func (s *Service) clearLocked(sessionID, resolution string) []Item {
+	var cleared []Item
 	for id := range s.sessions[sessionID] {
-		if keepForms && s.forms[id] != nil {
-			continue
-		}
 		if err := s.resolveLocked(id, sessionID, resolution); err != nil {
 			slog.Warn("attention card resolution failed", "session_id", sessionID, "id", id, "error", err)
 			continue
 		}
-		n++
+		if item, ok := s.opts.Feed.Get(id); ok {
+			cleared = append(cleared, item)
+		}
 	}
-	return n
+	return cleared
 }
 
 func (s *Service) resolveLocked(id, sessionID, resolution string) error {
 	if err := s.opts.Feed.Resolve(id, resolution); err != nil {
 		return fmt.Errorf("resolve attention card %q: %w", id, err)
 	}
-	switch resolution {
-	case "dismissed":
-		s.signalLocked(id, Outcome{Status: "dismissed", Text: DismissedText})
-	default:
-		s.signalLocked(id, Outcome{Status: "expired", Text: ExpiredText})
-	}
-	delete(s.forms, id)
 	delete(s.cards, id)
 	ids := s.sessions[sessionID]
 	delete(ids, id)
@@ -377,12 +350,8 @@ func (s *Service) track(id, sessionID string) {
 	ids[id] = struct{}{}
 }
 
-func requestItem(id, sessionID, title, message, body string, questions []Question, raisedAt int64, actions []notifications.Action) Item {
-	details, _ := json.Marshal(struct {
-		Actions   []notifications.Action `json:"actions"`
-		Body      string                 `json:"body,omitempty"`
-		Questions []Question             `json:"questions,omitempty"`
-	}{Actions: actions, Body: body, Questions: questions})
+func requestItem(id, sessionID, title, message, body string, raisedAt int64, actions []notifications.Action) Item {
+	details, _ := json.Marshal(RequestDetails{Actions: actions, Body: body})
 	return Item{
 		ID: id, Kind: requestKind, Subject: sessionID, SourceRef: id,
 		Title: title, Message: message, Severity: "attention", Blocking: true,

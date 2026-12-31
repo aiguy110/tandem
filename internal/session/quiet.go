@@ -107,26 +107,33 @@ func (s *Session) observeQuietLocked(ev eventlog.Event, kind, status, text, pare
 // or "". It runs on the prompt-queue goroutine just before every prompt.
 type PromptNoteSource func(*Session) string
 
-// SetPromptNoteSource installs the source of agent-only notes that ride along
-// with this session's next prompt (orchestration's injected intent notes).
-func (s *Session) SetPromptNoteSource(source PromptNoteSource) {
+// AddPromptNoteSource adds a source of agent-only notes that ride along with
+// this session's prompts: orchestration's injected intent notes and the
+// reminder of open attention requests.
+func (s *Session) AddPromptNoteSource(source PromptNoteSource) {
 	s.mu.Lock()
-	s.promptNotes = source
+	s.promptNotes = append(s.promptNotes, source)
 	s.mu.Unlock()
 }
 
-// withPromptNotes prepends the source's note, for the agent only. The
-// transcript keeps the user's blocks.
+// withPromptNotes prepends the sources' notes, for the agent only. The
+// transcript keeps the user's blocks. A slash command must stay first for the
+// harness to see it, so its notes wait for the next prompt.
 func (s *Session) withPromptNotes(blocks []agentadapter.PromptBlock) []agentadapter.PromptBlock {
+	if len(blocks) > 0 && blocks[0].Type == "text" && strings.HasPrefix(blocks[0].Text, "/") {
+		return blocks
+	}
 	s.mu.RLock()
-	source := s.promptNotes
+	sources := s.promptNotes
 	s.mu.RUnlock()
-	if source == nil {
+	var notes []agentadapter.PromptBlock
+	for _, source := range sources {
+		if note := source(s); note != "" {
+			notes = append(notes, agentadapter.PromptBlock{Type: "text", Text: note})
+		}
+	}
+	if len(notes) == 0 {
 		return blocks
 	}
-	note := source(s)
-	if note == "" {
-		return blocks
-	}
-	return append([]agentadapter.PromptBlock{{Type: "text", Text: note}}, blocks...)
+	return append(notes, blocks...)
 }

@@ -4,7 +4,7 @@ import { LOCAL_HOST_ID, isLocalHost, subagentActive, subagentPeer, useStore } fr
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionAnswer, AttentionItem, AttentionQuestion, AuthMethod, ContextMarker, FederationHost, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionItem, AuthMethod, ContextMarker, Elicitation, ElicitationContent, ElicitationResolution, FederationHost, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressHost, addressHostLabel, addressRef, agentHostLabel, sessionRef, sessionRoute, splitSessionId, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
@@ -16,6 +16,7 @@ import type { QuickSendTarget } from '../../quickSend';
 import type { QuickSendAttachment } from '../../wire';
 import { usesSoftKeyboard } from '../../mobile';
 import { PermissionActions, PermissionRequestDetails } from '../PermissionRequest';
+import { ElicitationCard, ElicitationRecord } from '../ElicitationCard';
 import { usePresence, useUpdateFlash } from '../../transitions';
 import { AttachmentMenu } from '../AttachmentMenu';
 import { getRenderedSeqs, getState, play, prefetchClip, reconcileDaemonPosition, renderClip, restoreLocalPosition, seedDurations, setPlaylist, useEngineState } from '../../audio/engine';
@@ -48,6 +49,7 @@ type Item =
   | (PlanEvent & { key: string })
   | { kind: 'terminal'; key: string; termId: string; text: string; truncated: boolean }
   | { kind: 'permission'; key: string; reqId: string; title: string; options: ApprovalOption[] }
+  | { kind: 'elicitation'; key: string; reqId: string; request: Elicitation; open: boolean; resolution?: ElicitationResolution; content?: ElicitationContent; via?: string }
   | { kind: 'error'; key: string; message: string; authMethods?: AuthMethod[] }
   | { kind: 'mcp-auth'; key: string; server: string; serverKey: string }
   | { kind: 'workspace-rebuilt'; key: string; branch: string; from: 'saved-tip' | 'integration' | 'source'; ref: string; commit: string }
@@ -327,6 +329,14 @@ function build(events: { seq: number; ts?: number; event: WireEvent }[], pending
       case 'permission_request':
         items.push({ kind: 'permission', key: `perm${ev.reqId}`, reqId: ev.reqId, title: ev.title, options: ev.options });
         break;
+      case 'elicitation_request':
+        items.push({ kind: 'elicitation', key: `elicit${ev.reqId}`, reqId: ev.reqId, request: ev.elicitation, open: pendingIds.has(ev.reqId) });
+        break;
+      case 'elicitation_resolved': {
+        const item = items.find((it): it is Extract<Item, { kind: 'elicitation' }> => it.kind === 'elicitation' && it.reqId === ev.reqId);
+        if (item) Object.assign(item, { open: false, resolution: ev.resolution, content: ev.content, via: ev.via });
+        break;
+      }
       case 'error':
         items.push({ kind: 'error', key: `err${seq}`, message: ev.message, authMethods: ev.authRequired ? ev.authMethods ?? [] : undefined });
         break;
@@ -1469,6 +1479,7 @@ function AnnotationTray({
 // transcript. The rail card shows only a title and a short summary; this panel
 // shows the agent's full markdown message, then Tandem's note on how the
 // request clears. Collapsible like the annotation tray, expanded by default.
+// A request that a later turn has outlived shrinks to one line.
 const attentionPanelExpanded = new Map<string, boolean>();
 
 function AttentionPanel({ sessionId, requests }: { sessionId: string; requests: AttentionItem[] }) {
@@ -1477,29 +1488,42 @@ function AttentionPanel({ sessionId, requests }: { sessionId: string; requests: 
     attentionPanelExpanded.set(sessionId, !expanded);
     setExpanded(!expanded);
   };
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const detailsOf = (request: AttentionItem) => request.details as { body?: string; stale?: boolean } | undefined;
+  const isShrunk = (request: AttentionItem) => !!detailsOf(request)?.stale && !opened[request.id];
+  // Stale requests are one line each, so they need no header to fold them.
+  const allStale = requests.every((request) => detailsOf(request)?.stale);
   const label = requests.length === 1 ? 'Attention requested' : `Attention requested (${requests.length})`;
   return (
     <div className={`attention-panel${expanded ? ' open' : ''}`}>
-      <button type="button" className="attention-panel-header" aria-expanded={expanded} onClick={toggle}>
-        <span className="task-list-chevron" aria-hidden="true">›</span>
-        <span>{label}</span>
-      </button>
-      {expanded && (
+      {!allStale && (
+        <button type="button" className="attention-panel-header" aria-expanded={expanded} onClick={toggle}>
+          <span className="task-list-chevron" aria-hidden="true">›</span>
+          <span>{label}</span>
+        </button>
+      )}
+      {(expanded || allStale) && (
         <div className="attention-panel-body">
           {requests.map((request) => {
-            const details = request.details as { body?: string; questions?: AttentionQuestion[] } | undefined;
+            const details = detailsOf(request);
             const body = details?.body || request.message || '';
+            const shrunk = isShrunk(request);
             return (
               <div className="attention-request" key={request.id}>
-                <AttentionRequestHead id={request.id} title={request.title} />
-                {body && <div className="attention-request-body markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }} onClick={handleCodeCopyClick} />}
-                {details?.questions?.length ? <AttentionForm id={request.id} questions={details.questions} /> : null}
+                <AttentionRequestHead
+                  id={request.id}
+                  title={request.title}
+                  stale={details?.stale ? { open: !shrunk, toggle: () => setOpened((prev) => ({ ...prev, [request.id]: shrunk })) } : undefined}
+                />
+                <div hidden={shrunk}>
+                  {body && <div className="attention-request-body markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }} onClick={handleCodeCopyClick} />}
+                </div>
               </div>
             );
           })}
-          {requests.some((request) => !(request.details as { questions?: unknown[] } | undefined)?.questions?.length) && (
+          {requests.some((request) => !isShrunk(request)) && (
             <div className="attention-panel-note">
-              Tandem: your next message to this session (prompt, steer, or aside) clears {requests.length === 1 ? 'this request' : 'requests without questions'}. Reply below; a queued reply reaches the agent after its current turn.
+              Tandem: your next message to this session (prompt, steer, or aside) clears {requests.length === 1 ? 'this request' : 'these requests'}. Reply below; a queued reply reaches the agent after its current turn.
             </div>
           )}
         </div>
@@ -1508,7 +1532,7 @@ function AttentionPanel({ sessionId, requests }: { sessionId: string; requests: 
   );
 }
 
-function AttentionRequestHead({ id, title }: { id: string; title: string }) {
+function AttentionRequestHead({ id, title, stale }: { id: string; title: string; stale?: { open: boolean; toggle: () => void } }) {
   const act = useStore((s) => s.actOnSystemNotification);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -1525,76 +1549,15 @@ function AttentionRequestHead({ id, title }: { id: string; title: string }) {
   return (
     <>
       <div className="attention-request-head">
-        <div className="attention-request-title">{title}</div>
+        {stale ? (
+          <button type="button" className="attention-request-stale" aria-expanded={stale.open} title={title} onClick={stale.toggle}>Still waiting: {title}</button>
+        ) : (
+          <div className="attention-request-title">{title}</div>
+        )}
         <button type="button" className="btn ghost" disabled={busy} title="Clear this request without answering" aria-label={`Dismiss: ${title}`} onClick={() => void dismiss()}>Dismiss</button>
       </div>
-      {error && <div className="attention-form-error" role="alert">{error}</div>}
+      {error && <div className="attention-request-error" role="alert">{error}</div>}
     </>
-  );
-}
-
-// Inputs an agent asked for with request_attention. Submit sends the answers
-// to the agent: as the result of its still-waiting call, or else as a user
-// message quoting the questions.
-function AttentionForm({ id, questions }: { id: string; questions: AttentionQuestion[] }) {
-  const answerAttention = useStore((s) => s.answerAttention);
-  const [answers, setAnswers] = useState<Record<string, AttentionAnswer>>({});
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
-  const toggle = (q: AttentionQuestion, option: string) =>
-    setAnswers((prev) => {
-      const current = prev[q.id]?.choices ?? [];
-      const choices = q.multiple
-        ? current.includes(option) ? current.filter((c) => c !== option) : [...current, option]
-        : [option];
-      return { ...prev, [q.id]: { id: q.id, choices } };
-    });
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSending(true);
-    setError('');
-    const result = await answerAttention(id, questions.map((q) => answers[q.id] ?? { id: q.id }));
-    // On success the card resolves and this form unmounts.
-    if (result.error) {
-      setError(result.error);
-      setSending(false);
-    }
-  };
-  return (
-    <form className="attention-form" onSubmit={submit}>
-      {questions.map((q) => (
-        <fieldset key={q.id} className="attention-question" disabled={sending}>
-          <legend>{q.prompt}</legend>
-          {q.type === 'choice' ? (
-            (q.options ?? []).map((option) => (
-              <label key={option} className="attention-option">
-                <input
-                  type={q.multiple ? 'checkbox' : 'radio'}
-                  name={`${id}:${q.id}`}
-                  checked={answers[q.id]?.choices?.includes(option) ?? false}
-                  onChange={() => toggle(q, option)}
-                />
-                <span>{option}</span>
-              </label>
-            ))
-          ) : (
-            <textarea
-              aria-label={q.prompt}
-              rows={2}
-              value={answers[q.id]?.text ?? ''}
-              onChange={(e) => {
-                const text = e.target.value;
-                setAnswers((prev) => ({ ...prev, [q.id]: { id: q.id, text } }));
-              }}
-            />
-          )}
-        </fieldset>
-      ))}
-      {error && <div className="attention-form-error" role="alert">{error}</div>}
-      <div className="attention-form-actions">
-        <button type="submit" className="btn primary" disabled={sending}>{sending ? 'Sending…' : 'Submit'}</button>
-      </div>
-    </form>
   );
 }
 
@@ -1855,6 +1818,10 @@ function Row({
           <PermissionActions options={item.options} onRespond={onRespond} />
         </div>
       );
+    case 'elicitation':
+      return item.open
+        ? <div className="inline-approval"><ElicitationCard sessionId={sessionId} reqId={item.reqId} request={item.request} /></div>
+        : <ElicitationRecord request={item.request} resolution={item.resolution} content={item.content} via={item.via} />;
     case 'error':
       if (item.authMethods) return <AgentSignInNotice sessionId={sessionId} message={item.message} methods={item.authMethods} />;
       return <div className="err-banner">⛔ {item.message}</div>;
@@ -2341,7 +2308,7 @@ function formatArgs(rawInput: unknown): string | null {
 // A shell command run via the 'execute' tool kind carries its command text in
 // rawInput.command (structured) — MCP-routed calls nest their params one level
 // down under `arguments`. Fall back to the title, which agents that skip
-// rawInput (e.g. pi's generic tool name) or a bare literal title don't give us
+// rawInput (e.g. a generic tool name) or a bare literal title don't give us
 // a struct for; `fromInput` records whether the command text actually came
 // from rawInput, since a title fallback leaves the real arguments unshown.
 function terminalCommand(item: Extract<Item, { kind: 'tool' }>): { text: string; fromInput: boolean } | null {

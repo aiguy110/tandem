@@ -1132,7 +1132,7 @@
       "type": "table",
       "name": "telegram_bots",
       "tableName": "telegram_bots",
-      "sql": "CREATE TABLE telegram_bots (\n        paddler         TEXT PRIMARY KEY,\n        token           TEXT NOT NULL,\n        botId           INTEGER NOT NULL UNIQUE,\n        username        TEXT NOT NULL,\n        topics          INTEGER NOT NULL DEFAULT 0,\n        strangerNoticed INTEGER NOT NULL DEFAULT 0,\n        updateOffset    INTEGER NOT NULL DEFAULT 0,\n        createdAt       INTEGER NOT NULL\n      )"
+      "sql": "CREATE TABLE telegram_bots (\n        paddler         TEXT PRIMARY KEY,\n        token           TEXT NOT NULL,\n        botId           INTEGER NOT NULL UNIQUE,\n        username        TEXT NOT NULL,\n        topics          INTEGER NOT NULL DEFAULT 0,\n        strangerNoticed INTEGER NOT NULL DEFAULT 0,\n        updateOffset    INTEGER NOT NULL DEFAULT 0,\n        createdAt       INTEGER NOT NULL,\n        approvals       INTEGER NOT NULL DEFAULT 1\n      )"
     },
     {
       "type": "table",

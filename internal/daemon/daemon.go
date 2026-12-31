@@ -41,6 +41,7 @@ import (
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/controlmcp"
 	"github.com/aiguy110/tandem/internal/dashboardhost"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/historyimport"
@@ -401,6 +402,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	}}
 	sandboxes := sandbox.New(SandboxOptions(cfg, exe, token, sandbox.Options{
 		InferenceKey: inferenceKeys.SessionKey, Ask: sandboxCards.Ask, SignIn: sandboxCards.SignIn,
+		Elicit: func(ctx context.Context, id, reqID string, request elicitation.Request) (elicitation.Answer, error) {
+			s := agents.Get(id)
+			if s == nil {
+				return elicitation.Answer{}, errors.New("the session is not open")
+			}
+			return s.RequestElicitation(ctx, reqID, request)
+		},
 		Decided: func(id, message string) {
 			s := agents.Get(id)
 			if s == nil {
@@ -491,7 +499,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		RunEnv: func(runID string) []string {
 			return []string{"TANDEM_INFERENCE_URL=" + inferenceURL, "TANDEM_INFERENCE_KEY=" + inferenceKeys.RunKey(runID)}
 		},
-		AnswerWait: attentionAnswerWait(agents.Get),
+		AnswerWait: scriptApprovalWait(agents.Get),
 		Notify:     promptSession,
 	}
 	inferenceKeys.RunActive = func(runID string) bool {
@@ -894,15 +902,18 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// Every session, restored ones included, feeds the bus.
 	agents.OnSessionStarted(orchService.Watch)
 	agents.OnSessionStarted(func(s *session.Session) { watchRequests(db, messagingService, s) })
-	agents.OnSessionStarted(func(s *session.Session) { attentionSources.watchSession(s, agents.ReadSeq) })
-	agents.OnSessionClosed(attentionSources.sessionClosed)
 	attentionService, err := attention.New(attention.Options{Token: token, Center: notificationCenter, Store: db, Feed: attentionFeed,
-		SessionExists: func(id string) bool { return agents.Get(id) != nil },
-		AnswerWait:    attentionAnswerWait(agents.Get),
-		Deliver:       func(_ context.Context, sessionID, text string) error { return promptSession(sessionID, text) }})
+		OnCleared:     attentionSources.requestCleared,
+		SessionExists: func(id string) bool { return agents.Get(id) != nil }})
 	if err != nil {
 		return err
 	}
+	attentionSources.requests = attentionService
+	agents.OnSessionStarted(func(s *session.Session) {
+		s.AddPromptNoteSource(func(s *session.Session) string { return attentionService.OpenNote(s.ID) })
+		attentionSources.watchSession(s, agents.ReadSeq)
+	})
+	agents.OnSessionClosed(attentionSources.sessionClosed)
 	agents.OnSessionClosed(attentionService.SessionClosed)
 	dashboardURL := cfg.DashboardURL
 	if dashboardURL != "" && cfg.DashboardPort == 0 {
@@ -913,13 +924,27 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		DashboardURL: dashboardURL, PublicURL: cfg.PublicURL,
 		Store: db, Messaging: messagingService, PaddlerOfSession: paddlerService.PaddlerOfSession,
 		Card: attentionFeed.Get, OpenCards: func() []attention.Item { return attentionFeed.List("open", 0, nil) },
-		Submit: attentionService.SubmitCurrent, Replied: func(shown attention.Item) error {
+		Approve: func(shown attention.Item, optionID string) error {
+			s := agents.Get(shown.Subject)
+			if s == nil {
+				return errors.New("the session is not open")
+			}
+			return s.RespondPermission(shown.SourceRef, optionID)
+		},
+		Answer: func(shown attention.Item, answer elicitation.Answer) error {
+			s := agents.Get(shown.Subject)
+			if s == nil {
+				return errors.New("the session is not open")
+			}
+			return s.RespondElicitation(shown.SourceRef, answer, "telegram")
+		},
+		Replied: func(shown attention.Item) error {
 			if shown.Kind == attention.TurnKind {
 				attentionSources.turnAnswered(shown)
 				return nil
 			}
 			return attentionService.Replied(shown)
-		}, Raise: attentionSources.raise, SaveUpload: agents.Save, Token: token,
+		}, Replying: attentionService.Replying, Raise: attentionSources.raise, Token: token,
 	})
 	telegramRef.Store(telegramManager)
 	defer attentionFeed.Subscribe(telegramManager.AttentionChanged)()
@@ -1260,7 +1285,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		_, resolveErr := browserInstances.Resolve(resolveCtx, sessionID, requestID, granted, savedProfileID, always)
 		return resolveErr
 	}, History: historyLifecycle, Semantic: semanticIndex, HostMetrics: metricsService, Automation: automationService, Notifications: notificationCenter, NotificationAction: notificationAction,
-		Attention: attentionFeed, AnswerAttention: attentionService.Submit, UpdateAttention: func(ctx context.Context, u wsserver.AttentionUpdate) error {
+		Attention: attentionFeed, UpdateAttention: func(ctx context.Context, u wsserver.AttentionUpdate) error {
 			return attentionSources.updateCard(ctx, u, notificationAction)
 		}, Telegram: telegramManager, OnSessionRead: attentionSources.readTurn, OnUserPrompt: func(sessionID string) {
 			attentionSources.userPrompted(sessionID)
@@ -2111,7 +2136,7 @@ func isTurnStartEvent(ev eventlog.Event) bool {
 
 func messageBlockBoundary(kind string) bool {
 	switch kind {
-	case "thought_chunk", "tool_call", "tool_call_update", "compaction", "compaction_summary_chunk", "plan", "terminal_output", "permission_request", "error", "user_message", "agent_message", "session_message":
+	case "thought_chunk", "tool_call", "tool_call_update", "compaction", "compaction_summary_chunk", "plan", "terminal_output", "permission_request", "elicitation_request", "error", "user_message", "agent_message", "session_message":
 		return true
 	default:
 		return false
@@ -2439,5 +2464,21 @@ func autoTitler(cfg config.Config, log io.Writer) *autotitle.Service {
 	default:
 		slog.Warn("auto title disabled: unknown backend", "backend", cfg.AutoTitle.Backend)
 		return nil
+	}
+}
+
+// codexApprovalWait stays under Codex's default 60s MCP tool timeout
+// (tool_timeout_sec), past which Codex abandons the call itself.
+const codexApprovalWait = 50 * time.Second
+
+// scriptApprovalWait picks how long a scripts_preapprove call blocks: below the
+// harness's own MCP tool-call timeout, so the agent reads "pending" rather
+// than a timeout error.
+func scriptApprovalWait(get func(string) *session.Session) func(string) time.Duration {
+	return func(sessionID string) time.Duration {
+		if s := get(sessionID); s != nil && strings.EqualFold(strings.TrimSpace(s.Spec.Agent), "codex") {
+			return codexApprovalWait
+		}
+		return automation.DefaultAnswerWait
 	}
 }

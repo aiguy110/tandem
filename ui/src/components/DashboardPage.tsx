@@ -6,9 +6,10 @@ import { attachDashboardBridge, CONFIRMING, dashboardDocument, MAX_SESSION_NAME,
 import { splitSessionId } from '../messaging';
 import { hostLabel } from '../paddlers';
 import { sessionHash } from '../sessionLinks';
-import { hostSession, isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
-import type { Approval, ArtifactRevisionInfo, AttentionItem, AttentionQuestion, DashboardSpawnPhase } from '../wire';
+import { hostSession, isLocalHost, LOCAL_HOST_ID, useStore, type AckResult } from '../store';
+import type { Approval, ArtifactRevisionInfo, AttentionItem, DashboardSpawnPhase, ElicitationAction, ElicitationContent } from '../wire';
 import { ArtifactPageSurface } from './ArtifactView';
+import { ElicitationCard, elicitationAsker } from './ElicitationCard';
 import { PermissionActions, PermissionRequestDetails } from './PermissionRequest';
 
 // A dashboard's request to start a session, awaiting the user's confirmation.
@@ -18,23 +19,25 @@ interface SpawnRequest extends DashboardSpawnInput {
   revision: ArtifactRevisionInfo;
 }
 
-// A dashboard's request to answer a tool permission.
-interface PermissionReview {
+// A dashboard's request to answer a tool permission or a form.
+interface AskReview {
   item: AttentionItem;
   reply: DashboardReply<object>;
 }
 
-type Confirmation = { spawn: SpawnRequest } | { permission: PermissionReview };
+type Confirmation = { spawn: SpawnRequest } | { ask: AskReview };
 type Offer = (request: Confirmation) => boolean;
 
-// How long the permission dialog ignores its buttons after it opens, so a
+// How long the dialog for a permission or form ignores its buttons after it opens, so a
 // click meant for the page can't answer it.
-const PERMISSION_ARM_MS = 500;
+const ASK_ARM_MS = 500;
 
-// The requests a dashboard may show: request_attention cards and permissions
-// of its own host's sessions that the notifications rail shows too.
+const ANSWERED = 'This request was already answered';
+
+// The requests a dashboard may show: request_attention cards, permissions and
+// forms of its own host's sessions that the notifications rail shows too.
 function dashboardAskItems(items: AttentionItem[], hostId: string | undefined): AttentionItem[] {
-  return items.filter((item) => (item.kind === 'request_attention' || item.kind === 'permission') && item.subject && item.details
+  return items.filter((item) => (item.kind === 'request_attention' || item.kind === 'permission' || item.kind === 'elicitation') && item.subject && item.details
     && !isHidden(item) && (hostId ? item.hostId === hostId : isLocalHost(item.hostId)));
 }
 
@@ -97,7 +100,7 @@ export function DashboardPage({ hostId: requestedHost, slug, params = '', active
           content={conn === 'connected' && view && 'error' in view ? { state: 'error', message: view.error } : { state: 'loading' }} />}
     {active && confirm && ('spawn' in confirm
       ? <DashboardSpawnDialog hostId={hostId} slug={slug} request={confirm.spawn} onDismiss={dismiss} onOpen={openSession} />
-      : <DashboardPermissionDialog {...confirm.permission} onDismiss={dismiss} />)}
+      : <DashboardAskDialog {...confirm.ask} onDismiss={dismiss} />)}
   </div>;
 }
 
@@ -164,26 +167,20 @@ function DashboardFrame({ hostId, slug, params, revision, version, html, offer }
       asks: {
         list: () => askItems().map((item): DashboardAsk => {
           const subject = item.subject!;
-          const { body, questions } = item.details as { body?: string; questions?: AttentionQuestion[] };
-          const permission = item.kind === 'permission';
-          const message = body || item.message;
+          const approval = item.kind === 'request_attention' ? undefined : item.details as Approval;
+          const form = approval?.elicitation;
+          const message = form ? form.message : approval ? '' : (item.details as { body?: string }).body || item.message;
           return {
-            id: item.id, kind: permission ? 'permission' : 'attention', version: askVersion(item),
+            id: item.id, kind: form ? 'form' : approval ? 'permission' : 'attention', version: askVersion(item),
             sessionId: splitSessionId(subject).sessionId, sessionName: useStore.getState().sessions[subject]?.name ?? '',
-            title: permission ? (item.details as Approval).title : item.title, raisedAt: item.raisedAt,
-            ...(message && !permission ? { message } : {}), ...(questions?.length ? { questions } : {}),
+            title: form ? `${elicitationAsker(form)} asks for your input` : approval?.title ?? item.title, raisedAt: item.raisedAt,
+            ...(message ? { message } : {}),
           };
         }),
-        answer: async (id, version, answers) => {
-          const item = askItems().find((ask) => ask.id === id && ask.kind === 'request_attention');
-          if (!item || askVersion(item) !== version) throw new Error('This request changed or was already answered');
-          const { error } = await useStore.getState().answerAttention(id, answers);
-          if (error) throw new Error(error);
-        },
-        confirmPermission: (id, reply) => {
-          const item = askItems().find((ask) => ask.id === id && ask.kind === 'permission');
-          if (!item) return 'This permission request was already answered';
-          return offer({ permission: { item, reply } }) ? undefined : CONFIRMING;
+        confirm: (id, kind, reply) => {
+          const item = askItems().find((ask) => ask.id === id && ask.kind === (kind === 'form' ? 'elicitation' : 'permission'));
+          if (!item) return ANSWERED;
+          return offer({ ask: { item, reply } }) ? undefined : CONFIRMING;
         },
       },
     }, initialParams);
@@ -201,14 +198,16 @@ function DashboardFrame({ hostId, slug, params, revision, version, html, offer }
   return <iframe ref={frame} title={revision.title} sandbox={ARTIFACT_SANDBOX} srcDoc={doc} />;
 }
 
-// Tandem's own confirmation for a permission, outside the dashboard's HTML:
+// Tandem's own dialog for a permission or form, outside the dashboard's HTML:
 // the page chooses which request to show, never what it says or the answer.
-function DashboardPermissionDialog({ item, reply, onDismiss }: PermissionReview & { onDismiss: () => void }) {
+function DashboardAskDialog({ item, reply, onDismiss }: AskReview & { onDismiss: () => void }) {
   const sessionId = item.subject!;
   const approval = item.details as Approval;
+  const form = approval.elicitation;
   const sessionName = useStore((s) => s.sessions[sessionId]?.name ?? splitSessionId(sessionId).sessionId);
   const open = useStore((s) => s.attentionItems.some((current) => current.id === item.id));
   const respond = useStore((s) => s.respond);
+  const respondElicitation = useStore((s) => s.respondElicitation);
   const dialog = useRef<HTMLDialogElement>(null);
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -216,47 +215,54 @@ function DashboardPermissionDialog({ item, reply, onDismiss }: PermissionReview 
   useLayoutEffect(() => {
     const element = dialog.current!;
     if (!element.open) element.showModal();
-    const timer = window.setTimeout(() => setArmed(true), PERMISSION_ARM_MS);
+    const timer = window.setTimeout(() => setArmed(true), ASK_ARM_MS);
     return () => window.clearTimeout(timer);
   }, []);
   const gone = !open && !busy;
   const close = () => {
     if (busy) return;
-    reply({ error: gone ? 'This permission request was already answered' : error || 'cancelled' });
+    reply({ error: gone ? ANSWERED : error || 'cancelled' });
     onDismiss();
   };
-  const answer = async (optionId: string) => {
-    if (!armed || busy) return;
+  const send = async (request: () => Promise<AckResult>): Promise<AckResult> => {
+    if (!armed || busy) return {};
     setBusy(true);
     setError('');
-    const result = await respond(sessionId, approval.reqId, optionId);
-    if (result.error) {
-      setError(result.error);
-      setBusy(false);
-      return;
+    const result = await request();
+    setBusy(false);
+    if (!result.error) {
+      reply({ result: {} });
+      onDismiss();
     }
-    reply({ result: {} });
-    onDismiss();
+    return result;
   };
+  const answer = async (optionId: string) => {
+    const result = await send(() => respond(sessionId, approval.reqId, optionId));
+    if (result.error) setError(result.error);
+  };
+  const submit = (action: ElicitationAction, content?: ElicitationContent) =>
+    send(() => respondElicitation(sessionId, approval.reqId, action, content));
 
-  return <dialog ref={dialog} className="modal adapter-modal paddler-modal dashboard-dialog" aria-labelledby="dashboard-permission-title"
+  return <dialog ref={dialog} className="modal adapter-modal paddler-modal dashboard-dialog" aria-labelledby="dashboard-ask-title"
     onCancel={(e) => { e.preventDefault(); close(); }}
     onKeyDown={(e) => { e.stopPropagation(); }}>
       <div className="automation-header">
         <div>
-          <div className="primary" id="dashboard-permission-title">Permission for {sessionName}{item.hostName ? ` on ${item.hostName}` : ''}</div>
+          <div className="primary" id="dashboard-ask-title">{form ? 'Question from' : 'Permission for'} {sessionName}{item.hostName ? ` on ${item.hostName}` : ''}</div>
           <div className="sub">Opened from the dashboard. The request below comes from the session.</div>
         </div>
         {/* First in the dialog, so it takes the initial focus and Enter can't allow. */}
         <button type="button" className="automation-close" aria-label="Close" disabled={busy} onClick={close}>×</button>
       </div>
       <div className="paddler-form">
-        <PermissionRequestDetails title={approval.title} />
+        {!form && <PermissionRequestDetails title={approval.title} />}
         {error && <div className="paddlers-error" role="alert">{error}</div>}
         {gone
           ? <div role="status">This request was already answered.</div>
-          : <fieldset className="dashboard-permission-actions" disabled={!armed || busy}>
-              <PermissionActions options={approval.options} onRespond={(optionId) => void answer(optionId)} />
+          : <fieldset className="dashboard-ask-actions" disabled={!armed || busy}>
+              {form
+                ? <ElicitationCard sessionId={sessionId} reqId={approval.reqId} request={form} onAnswer={submit} />
+                : <PermissionActions options={approval.options} onRespond={(optionId) => void answer(optionId)} />}
             </fieldset>}
       </div>
   </dialog>;

@@ -47,8 +47,8 @@ clients of **one** browser; the token serializes them.
   `browser.request_takeover(reason)` (see Attention).
 - Isolation: **one Steel session per agent** (own cookies/auth/state), matching the
   worktree-per-agent model. Agents never collide on one page.
-- Agents without an MCP client (e.g. pi via a custom `agents:` entry) get no browser
-  tools; Tandem passes servers only through ACP `mcpServers`.
+- Agents without an MCP client get no browser tools; Tandem passes servers only through
+  ACP `mcpServers`.
 
 ## User → browser
 

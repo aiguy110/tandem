@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/acpadapter"
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 )
 
@@ -42,8 +43,9 @@ func (d *dormantAdapter) Done() <-chan struct{}                   { return d.don
 func (d *dormantAdapter) Prompt(context.Context, []agentadapter.PromptBlock) (string, error) {
 	return "", errDormant
 }
-func (d *dormantAdapter) SendInput([]byte) error      { return errDormant }
-func (d *dormantAdapter) Resize(uint16, uint16) error { return nil }
+func (d *dormantAdapter) SendInput([]byte) error                              { return errDormant }
+func (d *dormantAdapter) Resize(uint16, uint16) error                         { return nil }
+func (d *dormantAdapter) RespondElicitation(string, elicitation.Answer) error { return errDormant }
 func (d *dormantAdapter) RespondPermission(string, string) error {
 	return errors.New("no such pending approval: the agent is dormant")
 }

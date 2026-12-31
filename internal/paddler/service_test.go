@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/orchestration"
@@ -242,13 +243,14 @@ func (a *testAdapter) Prompt(ctx context.Context, b []agentadapter.PromptBlock) 
 	}
 	return "end_turn", nil
 }
-func (a *testAdapter) RespondPermission(string, string) error { return nil }
-func (a *testAdapter) Interrupt() error                       { return nil }
-func (a *testAdapter) SendInput([]byte) error                 { return nil }
-func (a *testAdapter) Resize(uint16, uint16) error            { return nil }
-func (a *testAdapter) ExternalSessionID() string              { return "fake" }
-func (a *testAdapter) PID() int                               { return 0 }
-func (a *testAdapter) Close(context.Context) error            { close(a.done); return nil }
+func (*testAdapter) RespondElicitation(string, elicitation.Answer) error { return nil }
+func (a *testAdapter) RespondPermission(string, string) error            { return nil }
+func (a *testAdapter) Interrupt() error                                  { return nil }
+func (a *testAdapter) SendInput([]byte) error                            { return nil }
+func (a *testAdapter) Resize(uint16, uint16) error                       { return nil }
+func (a *testAdapter) ExternalSessionID() string                         { return "fake" }
+func (a *testAdapter) PID() int                                          { return 0 }
+func (a *testAdapter) Close(context.Context) error                       { close(a.done); return nil }
 
 func testService(t *testing.T) (*Service, *fakeSessions) {
 	t.Helper()

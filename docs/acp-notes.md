@@ -197,6 +197,29 @@ or `"revived"` as the delivery. See [`subagents.md`](subagents.md).
 
 This maps 1:1 to Tandem's `permission_request` event → approvals queue → `respondPermission`.
 
+## Elicitation (forms)
+
+Tandem advertises `clientCapabilities.elicitation: {form: {}}` to every agent. Without it
+agents answer an MCP server's `elicitation/create` themselves, and omp also drops its own
+`ask` tool and plan approvals.
+
+- Agent → **request** `elicitation/create` `{ sessionId, toolCallId?, mode: "form", message,
+  requestedSchema }`. The schema is one flat object: text, number, integer, boolean, single
+  choice (`enum`, `oneOf`) and list of choices (`items.enum`, `items.anyOf`).
+- Client → **response** `{ action: "accept", content }`, `{ action: "decline" }` or
+  `{ action: "cancel" }`. An unreadable schema or `mode: "url"` gets error `-32602`.
+- Agent → **notification** `$/cancel_request` `{ requestId }` withdraws a form or a permission
+  request (the server timed out, or the turn ended). Tandem closes the card and answers
+  `-32800`.
+
+What each harness sends about the asker (`internal/acpadapter/elicitation.go`):
+
+| Harness | Asker |
+|---|---|
+| Claude, Codex | The `toolCallId` names the MCP tool call, when it is present; otherwise Tandem infers the server from the only MCP call running. Their own questions carry the id of a tool call that is not an MCP one. |
+| Codex | A form without fields arrives as `session/request_permission`. |
+| omp | Extension and server prompts start with `NAME asks:`, which Tandem moves out of the message. |
+
 ## Cancellation
 
 `session/cancel` is a **notification** `{ sessionId }` (no id). The agent halts and answers

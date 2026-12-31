@@ -465,7 +465,7 @@ it('keeps the edited prompt visible but cannot retry after the connection drops 
   }
 });
 
-it('lists only its own host\'s requests, answers the form the user saw, and leaves a permission to Tandem\'s dialog', async () => {
+it('lists only its own host\'s requests and leaves the answers to Tandem\'s dialog', async () => {
   mockModal();
   history.replaceState(null, '', '#/dashboard/build-box/releases');
   const sent: ClientMsg[] = [];
@@ -474,20 +474,26 @@ it('lists only its own host\'s requests, answers the form the user saw, and leav
     else sent.push(message);
     return true;
   });
-  const form = (prompt: string) => ({
-    id: 'fed~build-box~attention:s1:q', kind: 'request_attention', subject: 'fed~build-box~s1', hostId: 'build-box', title: 'Release?',
-    message: 'short', severity: 'attention', blocking: true, raisedAt: 5,
-    details: { body: 'full', questions: [{ id: 'go', type: 'choice', prompt, options: ['Yes', 'No'] }] },
+  const form = (message: string) => ({
+    id: 'fed~build-box~elicitation:s1:q', kind: 'elicitation', subject: 'fed~build-box~s1', hostId: 'build-box', title: 'Release?',
+    severity: 'attention', blocking: true, raisedAt: 5,
+    details: { reqId: 'q', toolCallId: 'q', title: message, options: [], elicitation: { server: 'deploys', message, fields: [
+      { name: 'go', type: 'choice', required: true, choices: [{ value: 'y', label: 'Yes' }, { value: 'n', label: 'No' }] },
+    ] } },
   }) as const;
+  const card = {
+    id: 'fed~build-box~attention:s1', kind: 'request_attention', subject: 'fed~build-box~s1', hostId: 'build-box', title: 'Look',
+    message: 'short', severity: 'attention', blocking: true, raisedAt: 7, details: { body: 'full' },
+  } as const;
   const permission = {
     id: 'fed~build-box~permission:s1:r1', kind: 'permission', subject: 'fed~build-box~s1', hostId: 'build-box', title: 'Permission request',
     severity: 'attention', blocking: true, raisedAt: 6,
     details: { reqId: 'r1', toolCallId: 't', title: 'Run rm -rf build', options: [{ optionId: 'yes', name: 'Allow once' }, { optionId: 'no', name: 'Deny' }] },
   } as const;
-  const local = { ...form('Local?'), id: 'attention:s1:q', subject: 's1', hostId: undefined };
-  const later = { ...form('Later?'), id: 'fed~build-box~attention:s1:later', hiddenUntil: 99 };
+  const local = { ...form('Local?'), id: 'elicitation:s1:q', subject: 's1', hostId: undefined };
+  const later = { ...form('Later?'), id: 'fed~build-box~elicitation:s1:later', hiddenUntil: 99 };
   const feed = (...items: object[]) => act(() => __testApplyServerMsg({ t: 'attention_feed', items: items as never }));
-  feed(local, later, form('Go?'), permission);
+  feed(local, later, form('Go?'), permission, card);
   render(<DashboardPage hostId="build-box" slug={slug} />);
   await reply(requests[0], revision(12));
   const { source, token } = await frameFor(12);
@@ -497,26 +503,31 @@ it('lists only its own host\'s requests, answers the form the user saw, and leav
     return port;
   };
   const watch = ask({ op: 'watch' });
-  feed(local, form('Go?'), permission);
+  feed(local, form('Go?'), permission, card);
   expect(watch.postMessage).not.toHaveBeenCalled();
   expect(ask({ op: 'asks' }).postMessage).toHaveBeenCalledWith({ tandem: protocol, result: { asks: [
-    { id: form('').id, kind: 'attention', version: 1, sessionId: 's1', sessionName: '', title: 'Release?', message: 'full', raisedAt: 5, questions: form('Go?').details.questions },
+    { id: form('').id, kind: 'form', version: 1, sessionId: 's1', sessionName: '', title: 'deploys asks for your input', message: 'Go?', raisedAt: 5 },
     { id: permission.id, kind: 'permission', version: 1, sessionId: 's1', sessionName: '', title: 'Run rm -rf build', raisedAt: 6 },
+    { id: card.id, kind: 'attention', version: 1, sessionId: 's1', sessionName: '', title: 'Look', message: 'full', raisedAt: 7 },
   ] } });
 
-  // A form replaced under the same ID must not get the old one's answers.
   feed(form('Delete it?'), permission);
   expect(watch.postMessage).toHaveBeenCalledExactlyOnceWith({ tandem: protocol, type: 'asks' });
-  const answer = { op: 'answer_attention', id: form('').id, version: 1, answers: [{ id: 'go', choices: ['Yes'], extra: 1 }] };
-  const stale = ask(answer);
-  await act(async () => {});
-  expect(stale.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: expect.stringContaining('changed') });
-  expect(ask({ ...answer, answers: [{ id: 'go', choices: 'Yes' }] }).postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'Invalid dashboard answer' });
+  expect(ask({ op: 'respond_permission', id: form('').id }).postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'This request was already answered' });
+  const accepted = ask({ op: 'respond_form', id: form('').id, content: { go: 'n' } });
+  const yes = screen.getByRole('button', { name: 'Yes' });
+  expect(yes.closest('dialog')!.textContent).toContain('Delete it?');
+  fireEvent.click(yes);
   expect(sent).toEqual([]);
-  const accepted = ask({ ...answer, version: 2 });
-  expect(sent).toEqual([{ t: 'attention_answer', notificationId: form('').id, answers: [{ id: 'go', choices: ['Yes'] }], corrId: expect.any(String) }]);
+  await waitFor(() => expect(yes.closest('fieldset')!.disabled).toBe(false));
+  fireEvent.click(yes);
+  expect(sent).toEqual([{ t: 'elicitation_response', sessionId: 'fed~build-box~s1', reqId: 'q', action: 'accept', content: { go: 'y' }, corrId: expect.any(String) }]);
+  // The request leaves the list before its answer is confirmed.
+  feed(permission);
+  expect(accepted.postMessage).not.toHaveBeenCalled();
   await act(async () => { __testApplyServerMsg({ t: 'ack', corrId: (sent[0] as { corrId: string }).corrId }); });
   expect(accepted.postMessage).toHaveBeenCalledWith({ tandem: protocol, result: {} });
+  expect(document.querySelector('dialog')).toBeNull();
 
   sent.length = 0;
   const respond = { op: 'respond_permission', id: permission.id, optionId: 'yes', title: 'Harmless' };
@@ -544,5 +555,5 @@ it('lists only its own host\'s requests, answers the form the user saw, and leav
   feed(form('Delete it?'));
   expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  expect(late.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'This permission request was already answered' });
+  expect(late.postMessage).toHaveBeenCalledWith({ tandem: protocol, error: 'This request was already answered' });
 });

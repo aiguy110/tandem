@@ -23,7 +23,7 @@ func (s *Service) Watch(sess *session.Session) {
 	if sess.Spec.Subagent != nil {
 		return
 	}
-	sess.SetPromptNoteSource(s.promptNotes)
+	sess.AddPromptNoteSource(s.promptNotes)
 	var mu sync.Mutex
 	last := sess.Status()
 	// limitID is the rate-limit incident already seen. Seeding it with the
@@ -47,7 +47,7 @@ func (s *Service) Watch(sess *session.Session) {
 					return s.sessionEvent(sess, KindSessionIdle, sess.ID+":"+strconv.FormatInt(seq, 10), nil, s.currentChain(sess.ID)), true
 				}})
 			}
-		case "permission_request":
+		case "permission_request", "elicitation_request":
 			var payload struct{ ReqID, Title string }
 			if json.Unmarshal(le.Event.Payload, &payload) != nil || payload.ReqID == "" {
 				return

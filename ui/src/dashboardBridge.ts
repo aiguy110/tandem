@@ -3,7 +3,7 @@
 // Keep it free of UI imports: the Telegram page must stay small.
 
 import { artifactDocument } from './artifactDocument';
-import type { AttentionAnswer, AttentionQuestion, DashboardCollectionRead, DashboardCollectionWrite } from './wire';
+import type { DashboardCollectionRead, DashboardCollectionWrite } from './wire';
 
 const PROTOCOL = 'dashboard/v1';
 const MAX_IN_FLIGHT = 8;
@@ -15,7 +15,6 @@ const MAX_WRITE_JSON = 64 << 10;
 // Mirrors the daemon's dashboard_spawn limits (internal/wsserver/dashboard.go).
 export const MAX_SPAWN_PROMPT_BYTES = 32 << 10;
 const MAX_SPAWN_TITLE = 200;
-const MAX_ANSWERS = 100;
 export const MAX_SESSION_NAME = 80;
 
 export interface DashboardSpawnInput {
@@ -27,26 +26,23 @@ export interface DashboardSpawnInput {
 export type DashboardReply<T> = (message: { result: T } | { error: string }) => void;
 export type DashboardSpawnReply = DashboardReply<{ sessionId: string; ref: string }>;
 
-// An open request_attention card or tool permission on the dashboard's host.
+// An open request_attention card, tool permission or form on the dashboard's host.
 export interface DashboardAsk {
   id: string;
-  kind: 'attention' | 'permission';
-  // Changes with the content, so answers can't go to a form that replaced the
-  // one the user saw.
+  kind: 'attention' | 'permission' | 'form';
+  // Changes with the content.
   version: number;
   sessionId: string;
   sessionName: string;
   title: string;
   message?: string;
   raisedAt: number;
-  questions?: AttentionQuestion[];
 }
 
 export interface DashboardAsks {
   list(): DashboardAsk[];
-  answer(id: string, version: number, answers: AttentionAnswer[]): Promise<void>;
-  // Shows Tandem's own confirmation for a permission. Returns why it can't.
-  confirmPermission(id: string, reply: DashboardReply<object>): string | undefined;
+  // Shows Tandem's own dialog for a permission or form. Returns why it can't.
+  confirm(id: string, kind: 'permission' | 'form', reply: DashboardReply<object>): string | undefined;
 }
 
 export interface DashboardBridgeHost {
@@ -146,20 +142,6 @@ function spawnRequest(message: Record<string, unknown>): DashboardSpawnInput | u
   return { prompt, name, autoOpen: autoOpen === true };
 }
 
-// The daemon checks answers against the form; this only bounds their shape.
-function attentionAnswers(value: unknown): AttentionAnswer[] | undefined {
-  if (!Array.isArray(value) || value.length > MAX_ANSWERS) return;
-  const answers: AttentionAnswer[] = [];
-  for (const answer of value as unknown[]) {
-    if (answer === null || typeof answer !== 'object') return;
-    const { id, choices, text } = answer as Record<string, unknown>;
-    if (!validString(id) || (text !== undefined && !validString(text))) return;
-    if (choices !== undefined && (!Array.isArray(choices) || choices.length > MAX_ANSWERS || !choices.every(validString))) return;
-    answers.push({ id, ...(choices === undefined ? {} : { choices }), ...(text === undefined ? {} : { text }) });
-  }
-  return answers;
-}
-
 // attachDashboardBridge answers the dashboard document in iframe, which was
 // built by dashboardDocument with the same token and params.
 export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, host: DashboardBridgeHost, params = ''): DashboardBridge {
@@ -232,7 +214,7 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
       port.close();
       return;
     }
-    if (message.op === 'asks' || message.op === 'answer_attention' || message.op === 'respond_permission') {
+    if (message.op === 'asks' || message.op === 'respond_permission' || message.op === 'respond_form') {
       const { asks } = host;
       if (!asks) {
         refuse(port, 'Open this dashboard in Tandem to answer requests');
@@ -243,32 +225,15 @@ export function attachDashboardBridge(iframe: HTMLIFrameElement, token: string, 
         settle(port, { result: { asks: asks.list() } });
         return;
       }
-      const { id, version } = message;
+      const { id } = message;
       if (!validString(id) || !id) {
         refuse(port, 'Invalid dashboard answer');
         return;
       }
-      if (message.op === 'respond_permission') {
-        // The page only names the request; the user decides in Tandem's dialog.
-        const error = confirmPort ? CONFIRMING : asks.confirmPermission(id, confirmReply(port));
-        if (error) refuse(port, error);
-        else confirmPort = port;
-        return;
-      }
-      const answers = attentionAnswers(message.answers);
-      if (!answers || typeof version !== 'number') {
-        refuse(port, 'Invalid dashboard answer');
-        return;
-      }
-      if (ports.size >= MAX_IN_FLIGHT) {
-        refuse(port, BUSY);
-        return;
-      }
-      ports.add(port);
-      void asks.answer(id, version, answers).then(
-        () => settle(port, { result: {} }),
-        (error: Error) => settle(port, { error: error.message }),
-      ).finally(() => ports.delete(port));
+      // The page only names the request; the user answers in Tandem's dialog.
+      const error = confirmPort ? CONFIRMING : asks.confirm(id, message.op === 'respond_form' ? 'form' : 'permission', confirmReply(port));
+      if (error) refuse(port, error);
+      else confirmPort = port;
       return;
     }
     if (message.op === 'spawn') {

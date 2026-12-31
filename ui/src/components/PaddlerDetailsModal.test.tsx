@@ -413,6 +413,34 @@ it('invites the bot to a group, sets the group default and unlinks it', async ()
   expect(telegram.getByText('Not in any group.')).toBeTruthy();
 });
 
+it('turns approvals in Telegram off, and hides the choice for an older host', async () => {
+  const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
+  __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });
+  useStore.getState().openPaddlerModal('paddler-details', { hostId: LOCAL_HOST_ID, slug: paddler.slug });
+  render(<PaddlerDetailsModal />);
+  openTab('People');
+  const telegram = within(screen.getByRole('region', { name: 'Telegram' }));
+  const last = () => sent.mock.calls.map(([msg]) => msg).filter((msg) => msg.t === 'telegram_admin').at(-1)!;
+  const answer = (approvals?: boolean) => act(async () => __testApplyServerMsg({
+    t: 'telegram_admin', corrId: last().corrId!,
+    bots: [{ paddler: paddler.slug, username: 'captain_bot', topics: true, links: [], ...(approvals === undefined ? {} : { approvals }) }],
+  }));
+  const name = 'Answer permission requests and forms in Telegram';
+
+  await answer();
+  expect(telegram.getByText('@captain_bot')).toBeTruthy();
+  expect(telegram.queryByRole('checkbox', { name })).toBeNull();
+
+  fireEvent.click(telegram.getByRole('button', { name: 'Refresh status' }));
+  await answer(true);
+  const box = telegram.getByRole('checkbox', { name }) as HTMLInputElement;
+  expect(box.checked).toBe(true);
+  fireEvent.click(box);
+  expect(last()).toMatchObject({ action: 'approvals', approvals: false, slug: paddler.slug });
+  await answer(false);
+  expect(box.checked).toBe(false);
+});
+
 it('gives the address BotFather needs for a dashboard in groups, then the link', async () => {
   const sent = vi.spyOn(WsClient.prototype, 'send').mockReturnValue(true);
   __testApplyServerMsg({ t: 'paddlers', paddlers: [paddler], available: [], proposals: [] });

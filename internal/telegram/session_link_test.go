@@ -54,7 +54,7 @@ func TestTelegramMessagesLinkToTheirSession(t *testing.T) {
 
 func TestTelegramCardsLinkToTheirSession(t *testing.T) {
 	item := attention.Item{ID: attention.TurnKind + ":s1", Kind: attention.TurnKind, Subject: "s1", RaisedAt: 10}
-	f, _, _ := cardFixture(t, true, map[string]*attention.Item{item.ID: &item})
+	f, _ := cardFixture(t, true, map[string]*attention.Item{item.ID: &item})
 	f.manager.opts.PublicURL = linkOrigin
 	f.manager.PushTurn(f.ctx, item, "Ship it", "Built. Shall I deploy?")
 	if got := linkOf(f.api.lastSent(t)); got != linkOrigin+"/#/session/s1" {

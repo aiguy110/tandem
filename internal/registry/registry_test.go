@@ -16,6 +16,7 @@ import (
 	"github.com/aiguy110/tandem/internal/acpadapter"
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
@@ -85,9 +86,10 @@ func (a *regAdapter) Prompt(ctx context.Context, _ []agentadapter.PromptBlock) (
 		return "end_turn", nil
 	}
 }
-func (a *regAdapter) SendInput([]byte) error                 { return nil }
-func (a *regAdapter) Resize(uint16, uint16) error            { return nil }
-func (a *regAdapter) RespondPermission(string, string) error { return nil }
+func (a *regAdapter) SendInput([]byte) error                            { return nil }
+func (a *regAdapter) Resize(uint16, uint16) error                       { return nil }
+func (*regAdapter) RespondElicitation(string, elicitation.Answer) error { return nil }
+func (a *regAdapter) RespondPermission(string, string) error            { return nil }
 func (a *regAdapter) Interrupt() error {
 	a.mu.Lock()
 	a.interrupts++

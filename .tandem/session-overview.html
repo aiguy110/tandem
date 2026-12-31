@@ -11,10 +11,6 @@
   #tandem-session-overview details { margin: .3rem 0; }
   #tandem-session-overview summary { cursor: pointer; }
   #tandem-session-overview .overview-text { white-space: pre-wrap; }
-  #tandem-session-overview fieldset { border: 0; margin: .5rem 0; padding: 0; min-width: 0; }
-  #tandem-session-overview legend { padding: 0; font-weight: 600; overflow-wrap: anywhere; }
-  #tandem-session-overview label { display: flex; align-items: baseline; gap: .5rem; padding: .25rem 0; overflow-wrap: anywhere; }
-  #tandem-session-overview textarea { box-sizing: border-box; width: 100%; font: inherit; }
 </style>
 <section id="tandem-session-overview" aria-labelledby="tandem-overview-title" hidden>
   <h2 id="tandem-overview-title">Session overview</h2>
@@ -46,8 +42,8 @@
     const { port1, port2 } = new MessageChannel();
     try {
       return await new Promise((resolve, reject) => {
-        // These wait for the user or the agent's session.
-        const timeout = op === 'respond_permission' || op === 'answer_attention' ? undefined
+        // These wait for the user.
+        const timeout = op === 'respond_permission' || op === 'respond_form' ? undefined
           : setTimeout(() => reject(new Error('Dashboard request timed out')), 15000);
         port1.onmessage = ({ data }) => { clearTimeout(timeout); resolve(data); };
         parent.postMessage({ ...args, tandem: 'dashboard/v1', token, op }, '*', [port2]);
@@ -81,28 +77,6 @@
     head.append(link, time);
     return head;
   }
-  function questionField(ask, question) {
-    const field = element('fieldset');
-    field.append(element('legend', question.prompt));
-    if (question.type === 'text') {
-      const input = element('textarea');
-      input.rows = 2;
-      input.setAttribute('aria-label', question.prompt);
-      field.append(input);
-      return { field, answer: () => ({ id: question.id, text: input.value }) };
-    }
-    const inputs = question.options.map((option) => {
-      const label = element('label');
-      const input = element('input');
-      input.type = question.multiple ? 'checkbox' : 'radio';
-      input.name = ask.id + ':' + question.id;
-      input.value = option;
-      label.append(input, element('span', option));
-      field.append(label);
-      return input;
-    });
-    return { field, answer: () => ({ id: question.id, choices: inputs.filter(input => input.checked).map(input => input.value) }) };
-  }
   function askRow(ask) {
     const li = element('li');
     const title = element('p', ask.title);
@@ -119,32 +93,25 @@
         li.append(message);
       }
     }
-    const permission = ask.kind === 'permission';
-    if (!permission && !ask.questions) {
+    if (ask.kind === 'attention') {
       li.append(element('p', 'Open the session to reply.'));
       return li;
     }
     const form = element('form');
-    const fields = permission ? [] : ask.questions.map(question => questionField(ask, question));
-    const button = element('button', permission ? 'Review…' : 'Submit');
+    const button = element('button', ask.kind === 'form' ? 'Answer…' : 'Review…');
     const problem = element('p');
     problem.setAttribute('role', 'alert');
-    form.append(...fields.map(({ field }) => field), button, problem);
+    form.append(button, problem);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const answers = fields.map(({ answer }) => answer());
       problem.textContent = '';
       button.disabled = true;
-      for (const { field } of fields) field.disabled = true;
-      // Tandem confirms a permission in its own dialog. On success the
-      // request disappears from the next list.
-      const { error } = permission
-        ? await request('respond_permission', { id: ask.id })
-        : await request('answer_attention', { id: ask.id, version: ask.version, answers });
+      // The user answers in Tandem's own dialog. On success the request
+      // disappears from the next list.
+      const { error } = await request(ask.kind === 'form' ? 'respond_form' : 'respond_permission', { id: ask.id });
       if (!error) return;
       if (error !== 'cancelled') problem.textContent = error;
       button.disabled = false;
-      for (const { field } of fields) field.disabled = false;
     });
     li.append(form);
     return li;

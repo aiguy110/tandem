@@ -91,30 +91,29 @@ with `settings.bun.mode: system` / `TANDEM_BUN_CMD`, a Bun from the host.
 
 An **agent definition** describes how to start the same tool through ACP and directly in a
 terminal. A **profile** gives that definition a reusable set of extra arguments. Agents
-Tandem does not ship, such as pi through a self-installed `pi-acp`, are added the same way
-(pi has no MCP client, so it gets no Tandem MCP tools):
+Tandem does not ship are added the same way; this one runs a self-installed
+`claude-agent-acp` instead of the managed one:
 
 ```yaml
 agents:
-  pi:
-    name: Pi
+  claude-local:
+    name: Claude (local)
     acp:
-      command: pi-acp
+      command: claude-agent-acp
       args: []
-      env:
-        PI_ACP_ENABLE_EMBEDDED_CONTEXT: "true"
+      env: {}
     terminal:
-      command: pi
-      startArgs: [--model, openai-codex/gpt-5.4]
-      resumeArgs: [--session, "{sessionId}"]
+      command: claude
+      startArgs: [--model, sonnet]
+      resumeArgs: [--resume, "{sessionId}"]
       env: {}
 
 profiles:
-  pi-fast:
-    agent: pi
-    name: Pi Fast
+  claude-local-fast:
+    agent: claude-local
+    name: Claude (local, fast)
     acpArgs: []
-    terminalArgs: [--model, openai-codex/gpt-5.4-mini]
+    terminalArgs: [--model, haiku]
 ```
 
 Commands and arguments are arrays rather than shell command strings, avoiding shell
@@ -129,7 +128,7 @@ configured child process.
 The spawn palette lists definitions and profiles from the normalized catalog. Selecting a
 profile retains its own display name while resolving its referenced agent's ACP or terminal
 command. Persisted specs naming `claude` or `codex` resolve through the built-ins
-exactly as before; specs naming `pi` need a `pi` entry in the user's config.
+exactly as before; specs naming any other agent need an entry with that id in the catalog.
 
 ## Surfaces
 

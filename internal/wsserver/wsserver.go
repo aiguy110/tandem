@@ -29,6 +29,7 @@ import (
 	"github.com/aiguy110/tandem/internal/automation"
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/cron"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/historyimport"
@@ -117,16 +118,13 @@ type Options struct {
 	ResolveSecret func(sessionID, requestID string, secret []byte, deny bool) error
 	History       HistoryLifecycle
 	// Semantic is nil when semantic history search is disabled.
-	Semantic           SemanticIndex
-	HostMetrics        HostMetrics
-	Automation         AutomationStore
-	Notifications      *notifications.Center
-	Attention          *attention.Feed
-	OnSessionRead      func(sessionID string, seq int64)
-	NotificationAction func(context.Context, string, string) (string, error)
-	// AnswerAttention submits the user's answers to a request_attention
-	// card's questions.
-	AnswerAttention          func(context.Context, string, []attention.Answer) error
+	Semantic                 SemanticIndex
+	HostMetrics              HostMetrics
+	Automation               AutomationStore
+	Notifications            *notifications.Center
+	Attention                *attention.Feed
+	OnSessionRead            func(sessionID string, seq int64)
+	NotificationAction       func(context.Context, string, string) (string, error)
 	UpdateAttention          func(context.Context, AttentionUpdate) error
 	AgentDistributions       func(context.Context) ([]runtimeinstall.AdapterStatus, error)
 	InstallAgentDistribution func(context.Context, string, string) error
@@ -603,6 +601,8 @@ type clientMessage struct {
 	IdleHours  float64 `json:"idleHours,omitempty"`
 	AcceptLoss string  `json:"acceptLoss,omitempty"`
 	OptionID   string  `json:"optionId"`
+	// Content holds the answers of an accepted form (elicitation_response).
+	Content map[string]any `json:"content,omitempty"`
 	// MethodID names an ACP terminal sign-in method (auth_terminal).
 	MethodID          string                    `json:"methodId,omitempty"`
 	ModeID            string                    `json:"modeId"`
@@ -657,8 +657,6 @@ type clientMessage struct {
 	Path           string `json:"path"`
 	PositionMs     int64  `json:"positionMs"`
 	NotificationID string `json:"notificationId"`
-	// attention_answer: the user's answers to a request_attention form.
-	Answers []attention.Answer `json:"answers,omitempty"`
 	// attention_update: a command from a rail card's menu.
 	Until            int64  `json:"until,omitempty"`
 	Bin              string `json:"bin,omitempty"`
@@ -715,6 +713,8 @@ type clientMessage struct {
 	// ChatID and GroupDefault are telegram_admin's group and default choice.
 	ChatID       int64 `json:"chatId,omitempty"`
 	GroupDefault bool  `json:"groupDefault,omitempty"`
+	// Approvals is telegram_admin's choice to send approvals to Telegram.
+	Approvals bool `json:"approvals,omitempty"`
 	// paddler_reorder: the paddler the moved one lands next to (After says
 	// which side).
 	TargetSlug string  `json:"targetSlug,omitempty"`
@@ -2241,6 +2241,17 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		c.commandAck(m, sess.ID)
+	case "elicitation_response":
+		sess, ok := c.requireSession(m)
+		if !ok {
+			return
+		}
+		if err := sess.RespondElicitation(m.ReqID, elicitation.Answer{Action: m.Action, Content: m.Content}, m.FederationOrigin); err != nil {
+			slog.Warn("elicitation answer refused", "session_id", sess.ID, "req_id", m.ReqID, "action", m.Action, "origin_host", m.FederationOrigin, "error", err)
+			c.commandError(m, err)
+			return
+		}
+		c.commandAck(m, sess.ID)
 	case "interrupt":
 		sess, ok := c.requireSession(m)
 		if !ok {
@@ -2357,23 +2368,6 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		if err := c.server.opts.InstallAgentDistribution(context.Background(), m.Agent, m.Version); err != nil {
-			c.commandError(m, err)
-			return
-		}
-		c.commandAck(m, "")
-	case "attention_answer":
-		// The card's own daemon holds the blocked call or the session the
-		// answers go to.
-		if hostID, localID, ok := SplitRemoteSessionID(m.NotificationID); ok {
-			m.HostID, m.NotificationID = hostID, localID
-			c.forwardFederation(m)
-			return
-		}
-		if c.server.opts.AnswerAttention == nil {
-			c.commandError(m, errors.New("attention answers are unavailable"))
-			return
-		}
-		if err := c.server.opts.AnswerAttention(context.Background(), m.NotificationID, m.Answers); err != nil {
 			c.commandError(m, err)
 			return
 		}
@@ -4069,7 +4063,7 @@ func (c *connection) subscribe(m clientMessage) {
 // lightRequestKinds pair up into open/resolved requests that the client folds
 // from the whole transcript, so a light snapshot keeps every one of them.
 var lightRequestKinds = map[string]bool{
-	"permission_request": true, "takeover_request": true, "takeover_resolved": true,
+	"permission_request": true, "elicitation_request": true, "elicitation_resolved": true, "takeover_request": true, "takeover_resolved": true,
 	"secret_request": true, "secret_resolved": true,
 	"browser_instance_request": true, "browser_instance_resolved": true,
 }

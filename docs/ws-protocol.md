@@ -158,7 +158,7 @@ with durable transcript/session history; there is currently no eager GC.
 ### Implementation status (Phase 2)
 
 Implemented and de-risked: `subscribe`/`unsubscribe` (per-agent `channels` + `sinceSeq`),
-`prompt`, `input`, `resize`, `permission_response`, `interrupt`, `set_mode`,
+`prompt`, `input`, `resize`, `permission_response`, `elicitation_response`, `interrupt`, `set_mode`,
 `set_config_option`, `spawn_agent`, `rename_agent`, `reorder_session`,
 `close_agent` (now backed by the real WorkspaceManager — see below), `list_dirs` (Phase 2,
 repo discovery for the quick-spawn palette), and — Phase 5 — the browser channel:
@@ -584,12 +584,8 @@ characters, and messages are at most two sentences and 200 characters.
 An agent's `request_attention` call (see [agent messaging](agent-messaging.md#asking-the-human-for-attention-request_attention))
 posts `attention:<sessionId>`, or `attention:<sessionId>:<key>` when the call names a
 key (up to 5 cards per session), with buttons `ui:focus-session:<sessionId>` and
-`dismiss`. Dismiss clears that card; the user's next prompt to that session clears its
-cards without questions, and closing it clears all of them. Cards are saved and shown
-again after a daemon restart. A card whose item carries `details.questions` is answered
-with `{t:'attention_answer', notificationId, answers: [{id, choices?, text?}]}` (operate
-level, acked; a host-namespaced id is routed to its host); see
-[questions](agent-messaging.md#questions).
+`dismiss`. Dismiss clears that card; the user's next prompt to that session, or closing
+it, clears all of its cards. Cards are saved and shown again after a daemon restart.
 
 A link request to a paddler with no open session posts `linkreq:<requestId>`, with buttons
 `allow` and `deny`. It clears when decided, after 24 hours, or when the paddler is archived.
@@ -632,6 +628,13 @@ handled carries `details.handled {by {kind, id, name}, reason, at, coveredBy? {d
 the item's host. Without `undoneAt`, its card belongs in the Handled list and does not count
 ([handled turn-ends](session-overview.md#handled-turn-ends)).
 
+While `details.coveredByRequest` is set on a `turn_complete` item, do not show or count its
+card: the open `request_attention` item it names already tells the user about that turn. A
+`request_attention` item gets `details.turnSeq`, the event at which the turn that raised it
+ended, and `details.stale: true` once a later turn has ended. It can also resolve as
+`withdrawn` (by the agent) or `redundant` (the turn's card is shown instead). See
+[one card at the end of a turn](agent-messaging.md#one-card-at-the-end-of-a-turn).
+
 `attention_update {notificationId, action, …}` (operate level) is the card menu's command and
 takes the feed `id`. It replies with an ack.
 
@@ -649,6 +652,8 @@ use `sourceRef` as `notificationId`; `keep-control` and `ack-takeover` use
 the feed `id`. `mark_session_read` resolves the completed turn only when its
 sequence has been seen. Permission resolution also emits
 `{kind:'permission_resolved', reqId, resolution}` to clear per-session approvals.
+An open form is an item of kind `elicitation` whose `details` is the pending
+entry including `elicitation`; `elicitation_resolved` clears it.
 
 Relayed items carry `hostId` and `hostName`. Session subjects, feed IDs, and
 system-notification action IDs are routed; browser, permission and proposal
@@ -797,6 +802,7 @@ type ClientMsg =
   | { t: 'input';       sessionId: string; bytesB64: string }            // → adapter.sendInput
   | { t: 'resize';      sessionId: string; cols: number; rows: number }  // → adapter.resize (pty)
   | { t: 'permission_response'; sessionId: string; reqId: string; optionId: string }
+  | { t: 'elicitation_response'; sessionId: string; reqId: string; action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }
   | { t: 'interrupt';   sessionId: string }                              // → session/cancel; pending perms → cancelled
   | { t: 'set_mode'; sessionId: string; modeId: string }                 // ACP session/set_mode
   | { t: 'set_config_option'; sessionId: string; configId: string; value: string | boolean }
@@ -1158,6 +1164,20 @@ reply can take up to 100 seconds.
   the daemon calls `adapter.respondPermission`. Options may carry `group`: consecutive
   options with the same `group` are alternatives of one choice (the UI shows a picker of
   their `name`s and one button) and are never one-click allow/deny shortcuts.
+- **`elicitation/create`** (a form from an MCP server or the agent) → an `elicitation_request`
+  event `{reqId, toolCallId, title, options: [], elicitation}`, recorded in
+  `pendingApprovals` with the same fields. `elicitation` is `{server?, inferred?, agent?,
+  message, fields, raisedAt}`: `server` names the asking MCP server, `inferred` marks a guess
+  from the running tool call, `agent` a question of the agent's own; with neither, the asker is
+  unknown. Each field has `name`, `type` (`string`, `number`, `integer`, `boolean`, `choice`,
+  `choices`), `required`, limits, `format`, `choices: [{value, label, description?}]`, `default`,
+  and `other`, the name of a text field that may answer a choice instead. Clients show a
+  choice's default as a hint and never preselect it.
+  The browser answers with `elicitation_response`. The daemon checks `content` against the form
+  and replies with an `ack`, or with an `error` that leaves the form open.
+  `elicitation_resolved {reqId, resolution, content?, via?}` closes it: `answered`, `declined`,
+  `dismissed` or `expired` (withdrawn, interrupted, or the agent exited). `via` is the host the
+  answer came from, or `telegram`.
 - **`terminal/*`** output → `terminal_output` events on the `terminals` channel, buffered by
   the daemon's `TerminalHost`.
 

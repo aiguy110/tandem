@@ -77,5 +77,7 @@ write to a shared directory, so an API key separates sessions better.
   proposals, triggers and intents.
 - With `artifacts: true`: publish static HTML and revise your paddler's own
   artifacts. Agents outside the paddler cannot see them. Call `artifact_docs`.
+- An MCP server's questions during a tool call go straight to the user. You only
+  see the tool's result, possibly after a long wait. You cannot answer them.
 - A refused host is not on the allowlist. Tell the user its name; do not look
   for a way around it.

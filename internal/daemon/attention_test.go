@@ -22,7 +22,13 @@ func newAttentionSources(t *testing.T) *attentionProducers {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &attentionProducers{Feed: f, db: db}
+	a := &attentionProducers{Feed: f, db: db}
+	a.requests, err = attention.New(attention.Options{Feed: f, Store: db, OnCleared: a.requestCleared,
+		SessionExists: func(string) bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func TestAttentionTurnReadDoesNotClearNewerCompletion(t *testing.T) {
