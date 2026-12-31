@@ -1,0 +1,41 @@
+name: Iroh spike
+on:
+  push:
+    branches: ["spike/iroh"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: spike/iroh/driver/go.mod }
+      - name: Build
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq musl-tools
+          rustup toolchain install stable --profile minimal --target "$(uname -m)-unknown-linux-musl"
+          rustup default stable
+          time spike/iroh/build.sh
+          file spike/iroh/driver/bin/tandem-iroh spike/iroh/driver/spike
+      - name: Loopback on this architecture
+        working-directory: spike/iroh/driver
+        run: |
+          ./spike serve -addr a.json >serve.log 2>&1 & sleep 2
+          ./spike dial -addr a.json -for 2s -mb 100
+      - name: Dial the maintainer's machine through the public relays
+        working-directory: spike/iroh/driver
+        run: |
+          test -f ../peer.json || exit 0
+          # These logs are public: keep only the address family.
+          redact() { sed -uE 's/\[[0-9a-f]*:[0-9a-f:]+\]/<v6>/g; s/([0-9]{1,3}\.){3}[0-9]{1,3}/<v4>/g'; }
+          for i in rust go; do
+            echo "::group::$i"; ./spike dial -impl $i -public -addr ../peer.json -no-direct-hints -for 15s -mb 1 2>&1 | redact; echo "::endgroup::"
+            echo "::group::$i, relay only"; ./spike dial -impl $i -public -addr ../peer.json -no-direct-hints -relay-only -for 5s -mb 1 2>&1 | redact; echo "::endgroup::"
+          done
