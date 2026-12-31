@@ -363,11 +363,13 @@ func linked(t *testing.T, sc Scope) (a, b *host, agA, agB *fakeAgent, onA, onB I
 	agA, agB = a.agent("a"), b.agent("b")
 	text, _ := a.create("a", sc)
 	onB = b.redeem(text, "b", Scope{})
-	list, err := a.inv.List("a")
-	if err != nil || len(list) != 1 {
-		t.Fatalf("issuer's list = %+v, %v", list, err)
+	// Not List: it dials the peer in the background, which would race with a
+	// test that takes a host offline.
+	onA, err := a.inv.describe(a.link(onB.ID))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return a, b, agA, agB, list[0], onB
+	return a, b, agA, agB, onA, onB
 }
 
 func ptr(n int) *int { return &n }

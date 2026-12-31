@@ -289,8 +289,9 @@ func TestExpiry(t *testing.T) {
 		a, b := f.host(t, "hosta", "epa"), f.host(t, "hostb", "epb")
 		a.agent("a")
 		b.agent("b")
-		text, _ := a.create("a", Scope{Lifetime: time.Hour})
-		a.clock.Advance(time.Hour)
+		// Shorter than idleStop, so that a is still up to answer.
+		text, _ := a.create("a", Scope{Lifetime: time.Minute})
+		a.clock.Advance(time.Minute)
 		if _, err := b.inv.Redeem(ctx, text, "b", "", Scope{}); err == nil || !strings.Contains(err.Error(), "expired") {
 			t.Fatalf("redeeming an expired invite: %v", err)
 		}
