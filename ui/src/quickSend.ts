@@ -26,8 +26,9 @@ export interface QuickSendPrefs {
   recent: Record<string, number>;
 }
 
-// queued: waiting in the inbox; pending: a session is handling it.
-export type QuickSendStatus = 'sending' | 'queued' | 'pending' | 'delivered' | 'failed' | 'removed';
+// waiting: kept until an invite is redeemed (listed as a held message, not as
+// a recent send); queued: waiting in the inbox; pending: a session is handling it.
+export type QuickSendStatus = 'waiting' | 'sending' | 'queued' | 'pending' | 'delivered' | 'failed' | 'removed';
 
 export interface QuickSendRecord {
   id: string;

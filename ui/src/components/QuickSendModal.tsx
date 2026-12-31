@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LOCAL_HOST_ID, isLocalHost, useStore } from '../store';
-import { readableHosts, sessionRef } from '../messaging';
+import { adminHosts, readableHosts, sessionRef } from '../messaging';
+import { waitsForInvite } from '../adHocPeer';
 import type { QuickSendAttachment } from '../wire';
 import { prettyBinding, loadBindings } from '../commands/keymap';
 import { useMentionCompletion } from './panes/TranscriptPane';
 import { AttachmentMenu } from './AttachmentMenu';
+import { HeldMessages, useHeldMessages } from './HeldMessages';
 import { PaddlerSettingsForm } from './PaddlerSettings';
 import {
   expandCurrentSession,
@@ -13,6 +15,7 @@ import {
   launchSummary,
   orderQuickSendTargets,
   quickSendFilesError,
+  quickSendKey,
   quickSendTargets,
   readQuickSendDraft,
   uploadQuickSendFile,
@@ -52,7 +55,7 @@ function usePreviews(files: File[]): Map<File, string> {
   return previews;
 }
 
-const STATUS_CHIP: Record<QuickSendStatus, string> = { sending: 'pending', queued: 'pending', pending: 'running', delivered: 'done', failed: 'error', removed: 'cancelled' };
+const STATUS_CHIP: Record<QuickSendStatus, string> = { waiting: 'pending', sending: 'pending', queued: 'pending', pending: 'running', delivered: 'done', failed: 'error', removed: 'cancelled' };
 // Recent sends listed before “Show more”.
 const RECENT_SENDS_SHOWN = 3;
 
@@ -64,6 +67,27 @@ function sentAgo(at: number): string {
   return new Date(at).toLocaleDateString();
 }
 
+// A host's quick sends that wait for an invite to be redeemed.
+function HeldQuickSends({ hostId, editing }: {
+  hostId: string;
+  editing: { blocked: () => string | null; fill: (text: string, key: string) => void };
+}) {
+  const route = isLocalHost(hostId) ? undefined : hostId;
+  const { messages, now, reload } = useHeldMessages(route, true);
+  const own = messages.filter((message) => message.slug);
+  const count = own.length;
+  // One that left the list may have entered the inbox.
+  useEffect(() => useStore.getState().reconcileQuickSends(), [count]);
+  return <HeldMessages
+    hostId={route}
+    messages={own}
+    now={now}
+    reload={reload}
+    targetOf={({ slug = '' }) => ({ hostId: route, agent: { slug }, name: slug })}
+    editing={{ blocked: editing.blocked, fill: (text, { slug = '' }) => editing.fill(text, quickSendKey(hostId, slug)) }}
+  />;
+}
+
 // Queues a user message in a standing paddler's inbox (docs/orchestration.md,
 // "Quick send"). The paddler's session policy picks the session it reaches.
 export function QuickSendModal() {
@@ -71,8 +95,10 @@ export function QuickSendModal() {
   const hosts = useStore((s) => s.hosts);
   const paddlersByHost = useStore((s) => s.paddlersByHost);
   const prefs = useStore((s) => s.quickSendPrefs);
-  const quickSends = useStore((s) => s.quickSends);
+  const allQuickSends = useStore((s) => s.quickSends);
+  const quickSends = useMemo(() => allQuickSends.filter((record) => record.status !== 'waiting'), [allQuickSends]);
   const quickSend = useStore((s) => s.quickSend);
+  const holdQuickSend = useStore((s) => s.holdQuickSend);
   const setQuickSendDefault = useStore((s) => s.setQuickSendDefault);
   const refreshPaddlers = useStore((s) => s.refreshPaddlers);
   const showToast = useStore((s) => s.showToast);
@@ -196,14 +222,14 @@ export function QuickSendModal() {
     setHighlightKey(targets[(index + step + targets.length) % targets.length].key);
   };
 
-  const send = async () => {
-    if (!target || !canSend || mention.redeemPending()) return;
+  const send = async (message = text) => {
+    if (!target || !canSend || mention.redeemPending(message, (next) => void sendRef.current(next))) return;
     let body: string;
     try {
       // `@current-session` means the session focused now, not at opening.
       const st = useStore.getState();
       const now = st.focusedId ? st.sessions[st.focusedId] : undefined;
-      body = expandCurrentSession(text, now ? sessionRef(now, st.hosts) : null);
+      body = expandCurrentSession(message, now ? sessionRef(now, st.hosts) : null);
     } catch (err) {
       setError((err as Error).message);
       return;
@@ -228,7 +254,8 @@ export function QuickSendModal() {
         setUploaded(null);
       }
     }
-    const result = await quickSend(target, body, attachments, launchSettings);
+    const waits = waitsForInvite(body);
+    const result = await (waits ? holdQuickSend : quickSend)(target, body, attachments, launchSettings);
     if (result.error) {
       setSending(false);
       setError(result.error);
@@ -239,9 +266,12 @@ export function QuickSendModal() {
     draft = { text: '', target: null, launch: null, files: [] };
     writeQuickSendDraft(draft);
     void writeQuickSendDraftFiles([]);
-    showToast(`Queued for ${target.name}`);
+    showToast(waits ? `Goes to ${target.name} when the invite is redeemed` : `Queued for ${target.name}`);
     close();
   };
+  // A send that an invite dialog interrupted continues with the current state.
+  const sendRef = useRef(send);
+  sendRef.current = send;
 
   const pickerKeys = (e: React.KeyboardEvent) => {
     switch (e.key) {
@@ -470,6 +500,20 @@ export function QuickSendModal() {
             {uploaded !== null ? `Uploading ${uploaded}%…` : sending ? 'Sending…' : 'Send'}
           </button>
         </div>
+        {adminHosts(hosts).map((host) => (
+          <HeldQuickSends
+            key={host.id}
+            hostId={host.local ? LOCAL_HOST_ID : host.id}
+            editing={{
+              blocked: () => (text.trim() || files.length > 0 ? 'Send or clear the current message before editing a waiting one.' : null),
+              fill: (next, key) => {
+                setText(next);
+                setSelectedKey(key);
+                inputRef.current?.focus();
+              },
+            }}
+          />
+        ))}
         {quickSends.length > 0 && (
           <div className="quick-send-recent" aria-label="Recent sends">
             {(showAllSends ? quickSends : quickSends.slice(0, RECENT_SENDS_SHOWN)).map((record) => (

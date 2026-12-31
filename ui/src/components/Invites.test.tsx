@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { __testApplyServerMsg, LOCAL_HOST_ID, useStore, type SessionView } from '../store';
 import { WsClient } from '../ws/client';
-import type { ClientMsg, InviteInfo, InvitePreview, PaddlerView, ServerMsg } from '../wire';
+import type { ClientMsg, HeldMessage, InviteInfo, InvitePreview, PaddlerView, ServerMsg } from '../wire';
 import { InviteSection, InvitesModal } from './Invites';
 import { QuickSendModal, __testForgetQuickSendDraft } from './QuickSendModal';
 
@@ -103,7 +103,7 @@ function quickSend(text: string) {
   return input;
 }
 
-it('redeems instead of sending while the text names @ad-hoc-peer, then puts the mention in its place', async () => {
+it('redeems before sending a text that names @ad-hoc-peer, then sends it with the mention in its place', async () => {
   const input = quickSend('ask @ad-hoc-peer to help');
   fireEvent.keyDown(input, { key: 'Enter' });
   const dialog = screen.getByRole('dialog', { name: 'Redeem invite' });
@@ -122,14 +122,98 @@ it('redeems instead of sending while the text names @ad-hoc-peer, then puts the 
   expect(request).toEqual({ t: 'invite_redeem', ticket: 'ticket', slug: 'visa', alias: 'pal', budgetIn: 10 });
 
   await reply('invite_redeem', { invite: link({ peer: { host: 'far', agent: 'sess-9', name: 'worker', ref: '@session:pal/worker' } }) });
-  await waitFor(() => expect(input.value).toBe('ask @session:pal/worker to help'));
+  await waitFor(() => expect(last('quick_send')).toMatchObject({ slug: 'visa', text: 'ask @session:pal/worker to help' }));
   expect(screen.queryByRole('dialog', { name: 'Redeem invite' })).toBeNull();
-  expect(document.querySelector('.slash-row')).toBeNull();
-  expect(last('quick_send')).toBeUndefined();
+  expect(last('hold_message')).toBeUndefined();
   expect(JSON.stringify(localStorage)).not.toContain('ticket');
 });
 
-it('creates an invite from @ad-hoc-peer and takes the mention out of the text', async () => {
+const issued = (over: Partial<InviteInfo> = {}) => link({ id: 'a1b2c3d4e5f6', role: 'issuer', state: 'issued', peer: undefined, ...over });
+const waiting = (over: Partial<HeldMessage> = {}): HeldMessage => ({
+  id: 'held-1', slug: 'visa', state: 'waiting', text: 'ask @ad-hoc-peer:a1b2c3d4 to help', createdAt: Date.now(),
+  invites: [{ ...issued(), token: 'a1b2c3d4' }], ...over,
+});
+
+it('creates an invite instead when sending, then has the daemon keep the message', async () => {
+  const input = quickSend('ask @ad-hoc-peer to help');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  fireEvent.click(screen.getByRole('button', { name: 'Create invite instead…' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Create invite' }));
+  await reply('invite_create', { ticket: 'secret-ticket', invite: issued() });
+  expect(last('hold_message')).toBeUndefined();
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  await waitFor(() => expect(last('hold_message')).toMatchObject({ slug: 'visa', text: 'ask @ad-hoc-peer:a1b2c3d4 to help' }));
+  expect(last('quick_send')).toBeUndefined();
+
+  // Unconfirmed: the text stays, and sending it again must not keep it twice.
+  const { id } = last('hold_message');
+  await act(async () => __testApplyServerMsg({ t: 'ack', corrId: last('hold_message').corrId!, ok: false, error: 'no answer' }));
+  expect(input.value).toBe('ask @ad-hoc-peer:a1b2c3d4 to help');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(sent.filter((m) => m.t === 'hold_message')).toHaveLength(2));
+  expect(last('hold_message').id).toBe(id);
+  await reply('hold_message', { ok: true, held: waiting({ id }) });
+  expect(useStore.getState().modal).toBe('none');
+  expect(useStore.getState().quickSends).toMatchObject([{ id, status: 'waiting' }]);
+  // Entered the inbox.
+  await act(async () => __testApplyServerMsg({ t: 'quick_send_states', states: { [id]: 'claimed' } } as ServerMsg));
+  expect(useStore.getState().quickSends).toMatchObject([{ id, status: 'pending' }]);
+  expect(JSON.stringify(localStorage)).not.toContain('secret-ticket');
+});
+
+it('shows what a waiting message waits for, and offers a new invite when it cannot come', async () => {
+  const input = quickSend('');
+  // Newest request per host: this one asked first, then builder.
+  const list = async (...messages: HeldMessage[]) => {
+    const { corrId } = sent.filter((m) => m.t === 'held_messages' && !m.hostId).at(-1) as { corrId: string };
+    await act(async () => __testApplyServerMsg({ t: 'held_messages', corrId, messages } as ServerMsg));
+  };
+  const refresh = () => act(async () => __testApplyServerMsg({ t: 'invites_changed' }));
+  await list(waiting(), waiting({ id: 'other', slug: undefined, sessionId: 'sess-1' }));
+  const group = screen.getByRole('group', { name: 'Waiting for a link' });
+  expect(within(group).getAllByRole('status')).toHaveLength(1);
+  expect(within(group).getByRole('status').textContent).toBe('Waiting for the ticket to be redeemed, ends in 24 h');
+  await refresh();
+  await list(waiting({ invites: [{ ...issued({ checkedAt: Date.now() }), token: 'a1b2c3d4' }] }));
+  expect(within(group).getByRole('status').textContent).toContain('opened the ticket');
+
+  const over = waiting({ invites: [{ ...issued({ state: 'ended', endReason: 'revoked' }), token: 'a1b2c3d4' }] });
+  await refresh();
+  await list(over);
+  expect(within(group).getByRole('status').textContent).toBe('Not sent: the invite was revoked here');
+  fireEvent.click(within(group).getByRole('button', { name: 'New invite…' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Create invite' }));
+  expect(last('invite_create')).toMatchObject({ slug: 'visa' });
+  await reply('invite_create', { ticket: 'secret-ticket', invite: issued({ id: 'ffff0000eeee' }) });
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  expect(last('held_resume')).toMatchObject({ id: 'held-1', heldToken: 'a1b2c3d4', inviteId: 'ffff0000eeee' });
+  await reply('held_resume', { ok: true, held: waiting() });
+  await list(over);
+
+  // Editing takes the message back; its dead mention asks for an invite again.
+  fireEvent.change(input, { target: { value: 'busy' } });
+  fireEvent.click(within(group).getByRole('button', { name: 'Edit' }));
+  expect(last('held_remove')).toBeUndefined();
+  fireEvent.change(input, { target: { value: '' } });
+  fireEvent.click(within(group).getByRole('button', { name: 'Edit' }));
+  expect(last('held_remove')).toMatchObject({ id: 'held-1' });
+  await reply('held_remove', { ok: true });
+  await list();
+  expect(input.value).toBe('ask @ad-hoc-peer to help');
+  expect(screen.queryByRole('group', { name: 'Waiting for a link' })).toBeNull();
+});
+
+it('retries a waiting message that failed', async () => {
+  quickSend('');
+  const { corrId } = sent.filter((m) => m.t === 'held_messages' && !m.hostId).at(-1) as { corrId: string };
+  await act(async () => __testApplyServerMsg({ t: 'held_messages', corrId, messages: [waiting({ state: 'failed', error: 'the session is not open', text: 'ask @session:pal/worker', invites: [] })] } as ServerMsg));
+  expect(screen.getByRole('status').textContent).toBe('Not sent: the session is not open');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(last('held_resume')).toMatchObject({ id: 'held-1' });
+  expect(last('held_resume').inviteId).toBeUndefined();
+});
+
+it('creates an invite from @ad-hoc-peer and ties the mention to it', async () => {
   const input = quickSend('hi @ad-h');
   fireEvent.keyDown(input, { key: 'Enter' });
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -139,10 +223,11 @@ it('creates an invite from @ad-hoc-peer and takes the mention out of the text', 
   fireEvent.mouseDown(screen.getByText('create invite'));
   fireEvent.click(screen.getByRole('button', { name: 'Create invite' }));
   expect(last('invite_create')).toMatchObject({ slug: 'visa' });
-  await reply('invite_create', { ticket: 'secret-ticket', invite: link({ role: 'issuer', state: 'issued', peer: undefined }) });
+  await reply('invite_create', { ticket: 'secret-ticket', invite: issued() });
   fireEvent.click(screen.getByRole('button', { name: 'Done' }));
-  expect(input.value).toBe('hi ');
+  expect(input.value).toBe('hi @ad-hoc-peer:a1b2c3d4 ');
   expect(useStore.getState().modal).toBe('quick-send');
+  expect(last('hold_message')).toBeUndefined();
   expect(last('quick_send')).toBeUndefined();
 });
 

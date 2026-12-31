@@ -45,7 +45,7 @@ const PATH_LABELS: Record<LinkPath, { label: string; title: string }> = {
   unreachable: { label: 'unreachable', title: 'The other host did not answer; queued messages are retried until the link ends' },
 };
 
-const END_REASONS: Record<string, string> = {
+export const END_REASONS: Record<string, string> = {
   expired: 'expired',
   revoked: 'revoked here',
   revoked_by_peer: 'revoked by the other host',
@@ -152,12 +152,13 @@ export function TicketDialog({ title, sub, ticket, holder, onClose, children }: 
 }
 
 // Takes a pasted ticket and asks its issuer what it offers.
-export function CheckTicketForm<T>({ ticket, onTicket, check, onChecked, onCancel }: {
+export function CheckTicketForm<T>({ ticket, onTicket, check, onChecked, onCancel, alternative }: {
   ticket: string;
   onTicket: (ticket: string) => void;
   check: (ticket: string, signal: AbortSignal) => Promise<T>;
   onChecked: (preview: T) => void;
   onCancel: () => void;
+  alternative?: ReactNode;
 }) {
   const [checking, setChecking] = useState<AbortController>();
   const [error, setError] = useState('');
@@ -189,7 +190,7 @@ export function CheckTicketForm<T>({ ticket, onTicket, check, onChecked, onCance
     </div>
     {error && <div className="modal-err" role="alert">{error}</div>}
     <div className="foot">
-      {checking && <span role="status">Contacting the other host…</span>}
+      {checking ? <span role="status">Contacting the other host…</span> : alternative}
       <button type="button" className="btn" onClick={onCancel}>Cancel</button>
       <button type="submit" className="btn primary" disabled={!ticket || !!checking}>Check ticket</button>
     </div>
@@ -245,9 +246,9 @@ function BudgetField({ label, max = MAX_BUDGET, min = 1, value, onChange }: { la
 
 type Direction = 'both' | 'in' | 'out';
 
-// Creates an invite to one agent and shows its ticket, once. onClose is told
-// whether an invite was created.
-export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; onClose: (created: boolean) => void }) {
+// Creates an invite to one agent and shows its ticket, once. onClose gets the
+// invite if one was created. `note` says what becomes of the text it is for.
+export function CreateInviteDialog({ target, note, onClose }: { target: InviteTarget; note?: string; onClose: (created?: InviteInfo) => void }) {
   const createInvite = useStore((s) => s.createInvite);
   const [direction, setDirection] = useState<Direction>('both');
   const [budgetIn, setBudgetIn] = useState(String(DEFAULT_BUDGET));
@@ -280,12 +281,12 @@ export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; 
   };
   const name = `@${target.name}`;
   if (created) {
-    return <TicketDialog title="Invite ticket" sub={`Links one agent on another host with ${name}`} ticket={created.ticket} holder="link their agent" onClose={() => onClose(true)}>
+    return <TicketDialog title="Invite ticket" sub={`Links one agent on another host with ${name}`} ticket={created.ticket} holder="link their agent" onClose={() => onClose(created.invite)}>
       On the other host, choose Redeem invite for the agent to link or, from Tandem v0.116, paste it into a prompt to that agent.
-      The ticket and the link both end {new Date(created.invite.expiresAt).toLocaleString()}.
+      The ticket and the link both end {new Date(created.invite.expiresAt).toLocaleString()}.{note && ` ${note}`}
     </TicketDialog>;
   }
-  return <Dialog title="Create invite" sub={`Lets one agent on a host outside your fleet exchange messages with ${name}`} dismissible={!busy} onClose={() => onClose(false)}>
+  return <Dialog title="Create invite" sub={`Lets one agent on a host outside your fleet exchange messages with ${name}`} dismissible={!busy} onClose={() => onClose()}>
     <form className="invite-form" onSubmit={(e) => void submit(e)}>
       <div className="paddler-form">
         <LifetimeField onChange={setLifetime} />
@@ -308,7 +309,7 @@ export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; 
       {error && <div className="modal-err" role="alert">{error}</div>}
       <div className="foot">
         {busy && <span role="status">Creating… connecting to a relay can take a minute.</span>}
-        <button type="button" className="btn" onClick={() => onClose(false)}>Cancel</button>
+        <button type="button" className="btn" onClick={() => onClose()}>Cancel</button>
         <button type="submit" className="btn primary" disabled={busy}>Create invite</button>
       </div>
     </form>
@@ -319,10 +320,12 @@ export function CreateInviteDialog({ target, onClose }: { target: InviteTarget; 
 // confirmation. onRedeemed is called once, before onClose. A ticket pasted
 // elsewhere (`initialTicket`) is filled in but not checked: that contacts its
 // issuer, which the user decides.
-export function RedeemInviteDialog({ target, initialTicket = '', onRedeemed, onClose }: {
+export function RedeemInviteDialog({ target, initialTicket = '', onRedeemed, onCreateInstead, onClose }: {
   target: InviteTarget;
   initialTicket?: string;
   onRedeemed?: (invite: InviteInfo) => void;
+  // Offers to create an invite, for a user who has no ticket.
+  onCreateInstead?: () => void;
   onClose: () => void;
 }) {
   const checkInvite = useStore((s) => s.checkInvite);
@@ -352,7 +355,8 @@ export function RedeemInviteDialog({ target, initialTicket = '', onRedeemed, onC
       ? <RedeemForm preview={preview} name={name} busy={redeeming} error={error} onError={setError}
         onBack={() => { setPreview(undefined); setError(''); }} onSubmit={(terms) => void redeem(terms)} />
       : <CheckTicketForm ticket={ticket} onTicket={setTicket} check={(text, signal) => checkInvite(text, target.hostId, signal)}
-        onChecked={setPreview} onCancel={onClose} />}
+        onChecked={setPreview} onCancel={onClose}
+        alternative={onCreateInstead && <button type="button" className="btn" onClick={onCreateInstead}>Create invite instead…</button>} />}
   </Dialog>;
 }
 

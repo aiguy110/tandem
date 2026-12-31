@@ -19,6 +19,8 @@ import { PermissionActions, PermissionRequestDetails } from '../PermissionReques
 import { ElicitationCard, ElicitationRecord } from '../ElicitationCard';
 import { usePresence, useUpdateFlash } from '../../transitions';
 import { AttachmentMenu } from '../AttachmentMenu';
+import { HeldMessages, useHeldMessages } from '../HeldMessages';
+import { AD_HOC_PEER_TOKEN, findBareAdHocPeer, inviteMention, waitsForInvite } from '../../adHocPeer';
 import { CreateInviteDialog, pastedInviteTicket, RedeemInviteDialog, type InviteTarget } from '../Invites';
 import { getRenderedSeqs, getState, play, prefetchClip, reconcileDaemonPosition, renderClip, restoreLocalPosition, seedDurations, setPlaylist, useEngineState } from '../../audio/engine';
 import { GlobalAudioPlayer } from '../audio/GlobalAudioPlayer';
@@ -3315,21 +3317,12 @@ function paddlerDetail(paddler: PaddlerView): string {
   return [paddler.name !== paddler.slug ? paddler.name : '', paddler.card ?? '', paddler.status === 'paused' ? 'paused' : ''].filter(Boolean).join(' · ');
 }
 
-// Stands for an agent outside the fleet until its invite is redeemed.
-const AD_HOC_PEER_TOKEN = '@ad-hoc-peer';
-
-export function findAdHocPeerToken(text: string): CompletionToken | null {
-  const match = /(?:^|\s)@ad-hoc-peer(?![\w/:-]|\.\w)/.exec(text);
-  if (!match) return null;
-  const end = match.index + match[0].length;
-  return { start: end - AD_HOC_PEER_TOKEN.length, end, query: '' };
-}
-
 // Completion for a text field's `/command`, `@file`, `@session:`, `@paddler:`,
 // `@new-repo-session:` and `@new-paddler-session:` tokens. Choosing
 // `@ad-hoc-peer` opens a dialog instead: one creates an invite to the agent the
-// text is for, the other redeems one and puts the linked agent's mention in the
-// text. Pasting an invite ticket also opens the latter. The prompt composer and
+// text is for and leaves a mention tied to it, the other redeems one and puts
+// the linked agent's mention in the text. Pasting an invite ticket also opens
+// the latter. The prompt composer and
 // annotation comments share it; comments omit `commands`, since a slash
 // command only runs from the prompt. The quick-send composer (`quickSend`) has
 // no session of its own: it completes `@file`s against the selected paddler's
@@ -3376,7 +3369,8 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
   const newRepoSessionHint = !!file && NEW_REPO_SESSION_PREFIX.slice(1).startsWith(file.query);
   const paddlerHint = !!file && PADDLER_MENTION_PREFIX.slice(1).startsWith(file.query);
   const newPaddlerSessionHint = !!file && NEW_PADDLER_SESSION_PREFIX.slice(1).startsWith(file.query);
-  const [inviteDialog, setInviteDialog] = useState<{ kind: 'create' | 'redeem'; target: InviteTarget; token: CompletionToken; ticket?: string } | null>(null);
+  // `resume` continues a send that the dialog interrupted, with the new text.
+  const [inviteDialog, setInviteDialog] = useState<{ kind: 'create' | 'redeem'; target: InviteTarget; token: { start: number; end: number }; ticket?: string; resume?: (text: string) => void } | null>(null);
   // Who an invite created or redeemed from here would link: the agent the text
   // is for, on a host this browser may administer.
   const inviteTarget = (): InviteTarget | null => {
@@ -3594,8 +3588,8 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
 
   const updateCaret = (el: HTMLTextAreaElement) => setCaret(el.selectionStart ?? 0);
 
-  // Replaces token with insertion and puts the caret after it.
-  const replaceToken = (token: CompletionToken, insertion: string) => {
+  // Replaces token with insertion and puts the caret after it. Returns the new text.
+  const replaceToken = (token: { start: number; end: number }, insertion: string): string => {
     const next = text.slice(0, token.start) + insertion + text.slice(token.end);
     setText(next);
     const pos = token.start + insertion.length;
@@ -3607,6 +3601,7 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
         el.setSelectionRange(pos, pos);
       }
     });
+    return next;
   };
 
   const applyCompletion = (completion: typeof completionMatches[number] | undefined) => {
@@ -3637,13 +3632,14 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
     replaceToken(token, completion.kind === 'agent' ? `${completion.candidate.ref} ` : completion.kind === 'agent-hint' ? completion.prefix : completion.insertion);
   };
 
-  // Before sending: true when the text still names an `@ad-hoc-peer`, which
-  // means nothing to the agent. Opens the redeem dialog; the text stays unsent.
-  const redeemPending = (): boolean => {
-    const token = findAdHocPeerToken(text);
+  // Before sending draft: true when it still names an `@ad-hoc-peer` without an
+  // invite, which means nothing to the agent. Opens the redeem dialog, and
+  // calls resume with the new text once an invite is redeemed or created.
+  const redeemPending = (draft: string, resume: (text: string) => void): boolean => {
+    const token = findBareAdHocPeer(draft);
     const target = token && inviteTarget();
     if (!token || !target) return false;
-    setInviteDialog({ kind: 'redeem', target, token });
+    setInviteDialog({ kind: 'redeem', target, token, resume });
     return true;
   };
 
@@ -3656,7 +3652,7 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
     if (!ticket || !target) return false;
     e.preventDefault();
     const { selectionStart: start, selectionEnd: end } = e.currentTarget;
-    setInviteDialog({ kind: 'redeem', target, token: findAdHocPeerToken(text) ?? { start, end, query: '' }, ticket });
+    setInviteDialog({ kind: 'redeem', target, token: findBareAdHocPeer(text) ?? { start, end }, ticket });
     return true;
   };
 
@@ -3736,19 +3732,27 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
   // Puts insertion where an invite dialog was opened from. The dialog covers
   // the field, so the text is as it was on opening. Takes in a following
   // space, to leave the caret past a mention rather than completing it.
-  const replaceInviteToken = ({ start, end, query }: CompletionToken, insertion: string) =>
-    replaceToken({ start, end: text[end] === ' ' ? end + 1 : end, query }, insertion);
+  const replaceInviteToken = ({ start, end }: { start: number; end: number }, insertion: string) =>
+    replaceToken({ start, end: text[end] === ' ' ? end + 1 : end }, insertion);
   const closeInviteDialog = () => {
     setInviteDialog(null);
     setDismissed(true);
+  };
+  // After this dialog is gone: the text may name another peer, which opens it again.
+  const resumeSend = (next: string) => {
+    const resume = inviteDialog?.resume;
+    if (resume) setTimeout(() => resume(next));
   };
   const popup = <>
     {matches}
     {inviteDialog?.kind === 'create' && <CreateInviteDialog
       target={inviteDialog.target}
+      note={inviteDialog.resume
+        ? 'Your message goes out when the ticket is redeemed.'
+        : `${AD_HOC_PEER_TOKEN} in your text stands for their agent. Send the text whenever you like: it goes out when the ticket is redeemed.`}
       onClose={(created) => {
-        // There is nobody to mention until the other side redeems the ticket.
-        if (created) replaceInviteToken(inviteDialog.token, '');
+        // The mention gets the agent's name when the ticket is redeemed.
+        if (created) resumeSend(replaceInviteToken(inviteDialog.token, `${inviteMention(created.id)} `));
         closeInviteDialog();
       }}
     />}
@@ -3759,8 +3763,9 @@ export function useMentionCompletion({ sessionId, text, setText, inputRef, comma
         const { token } = inviteDialog;
         // A ticket may be pasted right after a word; a mention needs a space.
         const gap = token.start > 0 && !/\s/.test(text[token.start - 1]) ? ' ' : '';
-        if (invite.peer?.ref) replaceInviteToken(token, `${gap}${invite.peer.ref} `);
+        if (invite.peer?.ref) resumeSend(replaceInviteToken(token, `${gap}${invite.peer.ref} `));
       }}
+      onCreateInstead={inviteDialog.resume && (() => setInviteDialog({ ...inviteDialog, kind: 'create' }))}
       onClose={closeInviteDialog}
     />}
   </>;
@@ -3839,6 +3844,7 @@ function PromptSpawnProgress({ progress }: { progress: PromptProgress }) {
 function PromptBar({ sessionId, working, subagent }: { sessionId: string; working: boolean; subagent?: SubagentInfo }) {
   const prompt = useStore((s) => s.prompt);
   const steer = useStore((s) => s.steer);
+  const holdPrompt = useStore((s) => s.holdPrompt);
   const aside = useStore((s) => s.aside);
   const setRateLimitAutoContinue = useStore((s) => s.setRateLimitAutoContinue);
   const interrupt = useStore((s) => s.interrupt);
@@ -3925,6 +3931,10 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
   const commandsWithBtw = useMemo(() => asideSupport ? [{ name: 'btw', description: 'Ask without adding to future context', input: 'question' }, ...commands.filter((c) => c.name !== 'btw')] : commands, [asideSupport, commands]);
   const mention = useMentionCompletion({ sessionId, text, setText: (next) => setDraft(sessionId, next), inputRef: textRef, commands: commandsWithBtw });
   const { setCaret, updateCaret } = mention;
+  // Prompts for this agent that wait for an invite to be redeemed.
+  const hostId = useStore((s) => (s.sessions[sessionId] ? sessionRoute(s.sessions[sessionId]).hostId : undefined));
+  const ownSessionId = splitSessionId(sessionId).sessionId;
+  const held = useHeldMessages(hostId, useStore((s) => canAdminHost(s.hosts, hostId)));
 
   useLayoutEffect(() => {
     const el = textRef.current;
@@ -4052,16 +4062,28 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     void upload(attachment);
   };
 
-  const send = async (steering = false) => {
+  const send = async (steering = false, draft = text) => {
     if (sendingRef.current) return;
-    const t = text.trim();
-    if (mention.redeemPending()) return;
+    const t = draft.trim();
+    if (mention.redeemPending(draft, (next) => void sendRef.current(steering, next))) return;
+    if (annotations.some((a) => findBareAdHocPeer(a.comment)) && canAdminHost(useStore.getState().hosts, hostId)) {
+      setAttachmentError(`A comment names ${AD_HOC_PEER_TOKEN} without an invite. Edit the comment and choose to create or redeem one.`);
+      return;
+    }
+    // The daemon keeps the message until the invites it mentions are redeemed,
+    // then sends it as an ordinary prompt.
+    const waits = waitsForInvite(t) || annotations.some((a) => waitsForInvite(a.comment));
+    if (waits && /^\/btw(?:\s|$)/i.test(t)) {
+      setAttachmentError('A /btw question cannot wait for an invite to be redeemed.');
+      return;
+    }
+    const deliver = waits ? holdPrompt : steering ? steer : prompt;
     const hasAnnotations = annotations.length > 0;
     // Steering with nothing typed injects what is already waiting: the queued
     // prompts (moved out of the queue by the daemon) behind any annotations.
     const steerQueue = steering && !t && attachments.length === 0 && turnQueuedPrompts.length > 0;
     if (!t && attachments.length === 0 && !hasAnnotations && !steerQueue) return;
-    if (scheduledRateLimit) {
+    if (scheduledRateLimit && !waits) {
       if (steering || attachments.length > 0 || hasAnnotations) {
         setAttachmentError('The scheduled wake-up accepts text from the prompt box only.');
         return;
@@ -4117,8 +4139,9 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
       setSending(true);
       try {
         const btw = t.match(/^\/btw(?:\s+|$)([\s\S]*)$/i);
-        const result = !steering && btw ? await aside(sessionId, btw[1].trim()) : await (steering ? steer : prompt)(sessionId, t);
+        const result = !steering && btw ? await aside(sessionId, btw[1].trim()) : await deliver(sessionId, t);
         if (result.error) { setAttachmentError(result.error); setPromptRecoveryId(result.recoveryId); }
+        else if (waits) setAttachmentError(null);
         if (result.disposition === 'queued') {
           setQueuedPosition(result.position ?? 1);
           window.setTimeout(() => setQueuedPosition(null), 2000);
@@ -4145,7 +4168,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     setSending(true);
     let result: AckResult;
     try {
-      result = await (steering ? steer : prompt)(sessionId, blocks);
+      result = await deliver(sessionId, blocks);
     } catch (error) {
       setAttachmentError(error instanceof Error ? error.message : 'Could not send prompt.');
       return;
@@ -4168,11 +4191,19 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
     }
   };
 
+  // A send that an invite dialog interrupted continues with the current state.
+  const sendRef = useRef(send);
+  sendRef.current = send;
+
   // Alt+Enter on a subagent child: the text goes to the parent instead,
   // waking it (SubagentParentBar's "Send text to parent").
   const sendTextToParent = async () => {
     const t = text.trim();
     if (sendingRef.current || !t) return;
+    if (waitsForInvite(t) || findBareAdHocPeer(t)) {
+      setAttachmentError(`Text for the parent cannot name ${AD_HOC_PEER_TOKEN}. Prompt the parent directly instead.`);
+      return;
+    }
     sendingRef.current = true;
     setSending(true);
     try {
@@ -4208,7 +4239,10 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
       setPromptRecoveryId(result.recoveryId);
       return;
     }
-    const draft = blocksText(blocks, '\n\n');
+    fillDraft(blocksText(blocks, '\n\n'));
+  };
+
+  const fillDraft = (draft: string) => {
     setDraft(sessionId, draft);
     setAttachmentError(null);
     requestAnimationFrame(() => {
@@ -4253,6 +4287,17 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
       )}
       {attachmentError && <div className="prompt-attachment-error">{attachmentError}</div>}
       {promptProgress && <PromptSpawnProgress progress={promptProgress} />}
+      <HeldMessages
+        hostId={hostId}
+        messages={held.messages.filter((message) => message.sessionId === ownSessionId)}
+        now={held.now}
+        reload={held.reload}
+        targetOf={() => ({ hostId, agent: { sessionId: ownSessionId }, name: agentLabel })}
+        editing={{
+          blocked: () => (text.trim() || attachments.length > 0 ? 'Send or clear the current draft before editing a waiting message.' : null),
+          fill: fillDraft,
+        }}
+      />
       {queuedPrompts.length > 0 && (
         <div className="prompt-queue">
           <div className="prompt-queue-header">
@@ -4372,6 +4417,7 @@ function PromptBar({ sessionId, working, subagent }: { sessionId: string; workin
               title="Cancel the scheduled wake-up and send the prompt (or 'continue') to the agent now, e.g. after raising your spend limit"
               disabled={sending}
               onClick={() => {
+                if (waitsForInvite(text) || findBareAdHocPeer(text)) return void send();
                 const message = text.trim() || scheduledRateLimit.queuedMessage?.trim() || 'continue';
                 setBypassedLimitId(scheduledRateLimit.id);
                 setSending(true);

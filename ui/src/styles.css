@@ -1200,6 +1200,13 @@ body.dock-resizing .app { transition: none; }
 .prompt-queue-row.agent { margin-left: -9px; padding-left: 6px; border-left: 3px solid var(--human); background: color-mix(in srgb, var(--human) 5%, transparent); }
 .prompt-queue-row .agent-msg-kind { flex: none; margin-left: 0; }
 .prompt-queue-peer { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }
+.held-message { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.held-message .prompt-queue-preview { flex: none; }
+.held-status { color: var(--text-faint); }
+.held-status.over { color: var(--warn); }
+.held-error { color: var(--err); font-size: var(--fs-xs); }
+.quick-send-modal > .held-messages { flex: none; max-height: 22vh; margin: 0 16px 8px; overflow-y: auto; }
+.quick-send-modal > .held-error { padding: 0 16px 8px; }
 .prompt-queue-row > button { padding: 0 3px; }
 .prompt-queue-row > button:last-child { font-size: calc(15px * var(--ui-scale)); }
 .stop-btn { width: 30px; padding: 0; justify-content: center; color: var(--err); }

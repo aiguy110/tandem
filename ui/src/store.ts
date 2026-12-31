@@ -55,6 +55,7 @@ import type {
   DashboardAccessAction,
   PeopleAdminAction,
   PersonInfo,
+  HeldMessage,
   InviteAgent,
   InviteInfo,
   InvitePreview,
@@ -812,6 +813,14 @@ export interface StoreState {
   // keep it in component state only.
   listInvites: (hostId?: string, agent?: InviteAgent, signal?: AbortSignal) => Promise<InviteInfo[]>;
   createInvite: (agent: InviteAgent, terms: InviteTerms, hostId?: string) => Promise<{ ticket: string; invite: InviteInfo }>;
+  // Keeps a prompt on its host until the invites it mentions are redeemed.
+  // Clears the draft it came from, like prompt.
+  holdPrompt: (sessionId: string, input: string | PromptBlock[]) => Promise<AckResult>;
+  listHeldMessages: (hostId?: string, signal?: AbortSignal) => Promise<HeldMessage[]>;
+  removeHeldMessage: (id: string, hostId?: string) => Promise<unknown>;
+  // Waits for another invite instead of the one mentioned as token; without
+  // one, retries a failed message.
+  resumeHeldMessage: (id: string, invite?: { token: string; inviteId: string }, hostId?: string) => Promise<HeldMessage>;
   // Reads what a ticket offers without using it up.
   checkInvite: (ticket: string, hostId?: string, signal?: AbortSignal) => Promise<InvitePreview>;
   redeemInvite: (ticket: string, agent: InviteAgent, terms: InviteTerms & { alias?: string }, hostId?: string) => Promise<InviteInfo>;
@@ -859,6 +868,8 @@ export interface StoreState {
   // settings start a session of its own for the message instead of using the
   // paddler's defaults.
   quickSend: (target: QuickSendTarget, text: string, attachments?: QuickSendAttachment[], settings?: PaddlerSettings) => Promise<AckResult>;
+  // The same for a text that waits for an invite.
+  holdQuickSend: (target: QuickSendTarget, text: string, attachments?: QuickSendAttachment[], settings?: PaddlerSettings) => Promise<AckResult>;
   // Asks each target host what became of unsettled sends, whose
   // quick_send_status broadcast this browser may have missed.
   reconcileQuickSends: () => void;
@@ -1910,6 +1921,16 @@ export const useStore = create<StoreState>((set, get, api) => {
       case 'invite_revoke':
         pendingAdmin.get(msg.corrId)?.(msg.invite);
         return;
+      case 'hold_message':
+      case 'held_resume':
+        pendingAdmin.get(msg.corrId)?.(msg.held);
+        return;
+      case 'held_messages':
+        pendingAdmin.get(msg.corrId)?.(msg.messages ?? []);
+        return;
+      case 'held_remove':
+        pendingAdmin.get(msg.corrId)?.(msg.ok);
+        return;
       case 'host_pair_create':
         pendingAdmin.get(msg.corrId)?.({ ticket: msg.ticket, link: msg.link });
         return;
@@ -2520,7 +2541,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     pendingDashboardReads.set(corrId, finish);
     if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
-  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'host_pair_create' | 'host_pair_check' | 'host_pair_redeem' | 'host_links' | 'host_link_access' | 'host_link_unpair' | 'host_move' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
+  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'hold_message' | 'held_messages' | 'held_remove' | 'held_resume' | 'host_pair_create' | 'host_pair_check' | 'host_pair_redeem' | 'host_links' | 'host_link_access' | 'host_link_unpair' | 'host_move' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
     signal?.throwIfAborted();
     const corrId = nextCorr();
     const finish = (result?: unknown, error?: string) => {
@@ -2536,6 +2557,27 @@ export const useStore = create<StoreState>((set, get, api) => {
     pendingAdmin.set(corrId, finish);
     if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
+  // IDs of messages whose hold was not confirmed. Sending the same message
+  // again reuses its ID, so the daemon does not keep, and send, two of them.
+  const unconfirmedHolds = new Map<string, string>();
+  const holdMessage = async (
+    agent: InviteAgent,
+    message: { text?: string; blocks?: PromptBlock[]; attachments?: QuickSendAttachment[]; settings?: PaddlerSettings },
+    hostId?: string,
+  ): Promise<HeldMessage> => {
+    const key = JSON.stringify([hostId, agent, { ...message, attachments: message.attachments?.map((file) => file.name) }]);
+    const id = unconfirmedHolds.get(key) ?? crypto.randomUUID();
+    unconfirmedHolds.set(key, id);
+    try {
+      const held = await requestAdmin<HeldMessage>('Waiting message', { t: 'hold_message', id, ...agent, ...message, ...(isLocalHost(hostId) ? {} : { hostId }) });
+      unconfirmedHolds.delete(key);
+      return held;
+    } catch (err) {
+      console.warn('Could not hold a message for an invite', { id, hostId, error: (err as Error).message });
+      if ((err as Error).message.endsWith('not implemented yet')) throw new Error('Tandem on that host is too old to keep a message until an invite is redeemed. Update it first.');
+      throw err;
+    }
+  };
   client = new WsClient({
     onMessage: apply,
     onState: (conn) => {
@@ -3412,6 +3454,17 @@ export const useStore = create<StoreState>((set, get, api) => {
           ? { t: 'prompt', sessionId, text: input, corrId }
           : { t: 'prompt', sessionId, blocks: input, corrId });
       }),
+    holdPrompt: async (sessionId, input) => {
+      const draft = get().drafts[sessionId];
+      const { hostId, sessionId: id } = routeFor(sessionId);
+      try {
+        await holdMessage({ sessionId: id }, typeof input === 'string' ? { text: input } : { blocks: input }, hostId);
+      } catch (err) {
+        return { error: (err as Error).message };
+      }
+      set((st) => (st.drafts[sessionId] === draft ? { drafts: { ...st.drafts, [sessionId]: '' } } : st));
+      return {};
+    },
     steer: (sessionId, input, opts) =>
       new Promise<AckResult>((resolve) => {
         const corrId = nextCorr();
@@ -3675,6 +3728,12 @@ export const useStore = create<StoreState>((set, get, api) => {
       requestAdmin<InviteInfo>('Invite', { t: 'invite_redeem', ticket, ...agent, ...terms, ...(isLocalHost(hostId) ? {} : { hostId }) }, undefined, INVITE_TIMEOUT_MS),
     revokeInvite: (inviteId, hostId) =>
       requestAdmin<InviteInfo>('Invite', { t: 'invite_revoke', inviteId, ...(isLocalHost(hostId) ? {} : { hostId }) }),
+    listHeldMessages: (hostId, signal) =>
+      requestAdmin<HeldMessage[]>('Waiting messages', { t: 'held_messages', ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
+    removeHeldMessage: (id, hostId) =>
+      requestAdmin('Waiting message', { t: 'held_remove', id, ...(isLocalHost(hostId) ? {} : { hostId }) }),
+    resumeHeldMessage: (id, invite, hostId) =>
+      requestAdmin<HeldMessage>('Waiting message', { t: 'held_resume', id, ...(invite ? { heldToken: invite.token, inviteId: invite.inviteId } : {}), ...(isLocalHost(hostId) ? {} : { hostId }) }),
     createHostPairing: (terms) => requestAdmin('Pairing', { t: 'host_pair_create', ...terms }, undefined, INVITE_TIMEOUT_MS),
     checkHostPairing: (ticket, signal) => requestAdmin<HostPreview>('Pairing', { t: 'host_pair_check', ticket }, signal, INVITE_TIMEOUT_MS),
     redeemHostPairing: (ticket, terms) => requestAdmin<HostLinkInfo>('Pairing', { t: 'host_pair_redeem', ticket, ...terms }, undefined, INVITE_TIMEOUT_MS),
@@ -3783,6 +3842,19 @@ export const useStore = create<StoreState>((set, get, api) => {
       });
       client.send(command);
     }),
+    holdQuickSend: async (target, text, attachments = [], settings) => {
+      let held: HeldMessage;
+      try {
+        held = await holdMessage({ slug: target.slug }, { text, ...(attachments.length ? { attachments } : {}), ...(settings ? { settings } : {}) }, target.hostId);
+      } catch (err) {
+        return { error: (err as Error).message };
+      }
+      // It enters the inbox under the same ID, which then updates the record.
+      const record: QuickSendRecord = { id: held.id, key: target.key, name: target.name, hostLabel: target.hostLabel, preview: text.trim().slice(0, 200), at: Date.now(), status: 'waiting' };
+      set((st) => ({ quickSends: saveQuickSends([record, ...st.quickSends.filter((r) => r.id !== held.id)]) }));
+      client.send({ t: 'quick_send_used', target: target.key });
+      return {};
+    },
     setQuickSendDefault: (key) => new Promise<AckResult>((resolve) => {
       const corrId = nextCorr();
       pendingAcks.set(corrId, resolve);

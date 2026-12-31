@@ -369,8 +369,23 @@ the same for the agent the text is for. On another host, paste the ticket into a
 agent to link (or choose **Redeem invite**, there or at `@ad-hoc-peer`). The ticket goes to a
 dialog, not into the text. The dialog checks it without consuming it, shows the peer, scope,
 deadline and network use, and lets the user set a local alias. Confirming consumes the ticket
-and replaces the placeholder with the named mention, without sending the draft. Neither host
-joins the other's fleet or exposes its directory.
+and replaces the placeholder with the named mention. Neither host joins the other's fleet or
+exposes its directory.
+
+**Messages that wait for a link.** A text can mention the other agent before anyone redeemed
+the ticket. Creating an invite at `@ad-hoc-peer` leaves `@ad-hoc-peer:<start of the invite's
+ID>` in the text. When the user sends that text, the agent's host keeps it, across restarts
+too, and the agent sees nothing yet. Once every invite it mentions is redeemed, the mentions
+become the peers' names and the message goes out once, as an ordinary prompt or quick send.
+Later messages do not wait for it. Agents are not told that a link came up.
+
+The composer and quick send list these messages with what each waits for. The user can edit
+one that is only text, or discard it. When the invite expires or is revoked, or sending fails
+(the session was closed, say), the message stays, and the user can make a new invite for it or
+retry. It never goes out with the placeholder in it. Messages are dropped after 60 days.
+
+Sending a text with a bare `@ad-hoc-peer` first asks for a ticket, or creates an invite
+instead. The text is then sent, or kept as above.
 
 The same places list the agent's invites and links, each with its deadline, its connection
 (direct, relayed or unreachable) and **Revoke**. **Agent invites…** in the command palette

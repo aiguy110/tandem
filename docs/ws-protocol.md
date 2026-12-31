@@ -1188,15 +1188,24 @@ carries it, and it cannot be shown again.
 | `invite_redeem` | `ticket`, `sessionId` or `slug`, optional `alias`, `budgetIn`, `budgetOut`, `lifetimeSec` | `invite`. Budgets and lifetime can only lower the issuer's |
 | `invite_list` | optional `sessionId` or `slug` | `invites`, including those that ended in the last 31 days |
 | `invite_revoke` | `inviteId` | `invite`. Takes effect at once on this host; `peerUnaware` stays set until the peer has been told |
+| `hold_message` | `id`, `sessionId` with `text` or `blocks`, or `slug` with `text` and optional `attachments`, `settings` (as `quick_send_launch`) | `held`. Keeps a message that mentions `@ad-hoc-peer:<first 8 characters of an invite's ID>` until those invites are redeemed. The invites must be the agent's own. Repeating an `id` changes nothing |
+| `held_messages` | | `messages`: every held message of the host, oldest first |
+| `held_remove` | `id` | `ok`. Fails once the message is being sent |
+| `held_resume` | `id`, optional `heldToken` and `inviteId` | `held`. Waits for `inviteId` instead of the invite mentioned as `heldToken`; without them, retries a failed message |
 | `relay_settings` | optional `relays`: `{public, custom[]}` to save and apply | `relays`: `{public, custom[], available, running, connected[], error?, endpointId}` |
 
-The daemon broadcasts `{t:'invites_changed'}` when an invite, a peer's connection or the relay
+A `held` message is `{id, sessionId?, slug?, state, error?, text?, blocks?, files?, createdAt,
+invites[]}`. `state` is `waiting`, `sending`, `failed` or, only in a reply, `done`. Each of
+`invites` is an `invite` with the `token` that the text mentions. It is empty once sending has
+started: the text then names the peers. A held quick send enters the inbox under its `id`.
+
+The daemon broadcasts `{t:'invites_changed'}` when an invite, a held message, a peer's connection or the relay
 settings change, and likewise for [host links](#host-links). It carries no details, because
 clients without admin access receive it too; send `invite_list` again. Expiry is not broadcast, so compare `expiresAt`.
 
 An `invite` is `{id, role, state, endReason?, agent, peer?, peerHostName?, peerEndpoint?,
-budgetIn, budgetOut, createdAt, redeemedAt?, expiresAt, endedAt?, peerUnaware?, path?, introducedBy?}`. `introducedBy`
-names the host whose user's mention made the link. `path` is
+budgetIn, budgetOut, createdAt, redeemedAt?, expiresAt, endedAt?, peerUnaware?, path?, introducedBy?, checkedAt?}`. `introducedBy`
+names the host whose user's mention made the link. `checkedAt` is when the other host last looked at an unredeemed ticket. `path` is
 `direct`, `relayed` or `unreachable`, and absent until the first connection; `invite_list` also
 dials idle peers in the background to refresh it. `role` is
 `issuer` or `importer`; `state` is `issued`, `active` or `ended`; `endReason` is `expired`,

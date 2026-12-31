@@ -1374,6 +1374,28 @@ export interface InviteInfo {
   peerUnaware?: boolean;
   // The host whose user's mention made the link; absent for an invite.
   introducedBy?: string;
+  // When the other host last checked an unredeemed ticket.
+  checkedAt?: number;
+}
+
+// An invite a held message waits for. token is the start of its ID, as
+// mentioned. One that is no longer stored has ended and has an empty id.
+export type HeldInvite = InviteInfo & { token: string };
+
+// A message the daemon sends once every invite it mentions is redeemed
+// (docs/federation.md, "Agent invites"): a prompt, or a quick send to slug.
+export interface HeldMessage {
+  id: string;
+  sessionId?: string;
+  slug?: string;
+  state: 'waiting' | 'sending' | 'failed' | 'done';
+  error?: string;
+  text?: string;
+  blocks?: PromptBlock[];
+  files?: { name: string; mimeType: string; size: number }[];
+  createdAt: number;
+  // Empty once delivery has started.
+  invites: HeldInvite[];
 }
 
 export interface InvitePreview {
@@ -1712,6 +1734,12 @@ export type ClientMsg =
   // Without an agent, every invite of the host.
   | { t: 'invite_list'; sessionId?: string; slug?: string; hostId?: string; corrId?: string }
   | { t: 'invite_revoke'; inviteId: string; hostId?: string; corrId?: string }
+  // id makes a repeat harmless. attachments and settings are for quick sends.
+  | ({ t: 'hold_message'; id: string; text?: string; blocks?: PromptBlock[]; attachments?: QuickSendAttachment[]; settings?: PaddlerSettings; hostId?: string; corrId?: string } & InviteAgent)
+  | { t: 'held_messages'; hostId?: string; corrId?: string }
+  | { t: 'held_remove'; id: string; hostId?: string; corrId?: string }
+  // Ties the mention heldToken to another invite, or retries a failed message.
+  | { t: 'held_resume'; id: string; heldToken?: string; inviteId?: string; hostId?: string; corrId?: string }
   | ({ t: 'host_pair_create'; hostId?: string; corrId?: string } & HostLinkAccess)
   | { t: 'host_pair_check'; ticket: string; hostId?: string; corrId?: string }
   | ({ t: 'host_pair_redeem'; ticket: string; hostId?: string; corrId?: string } & HostLinkAccess)
@@ -1918,12 +1946,16 @@ export type ServerMsg =
   | { t: 'invite_redeem'; corrId: string; invite: InviteInfo }
   | { t: 'invite_list'; corrId: string; invites?: InviteInfo[] }
   | { t: 'invite_revoke'; corrId: string; invite: InviteInfo }
+  | { t: 'hold_message' | 'held_resume'; corrId: string; held: HeldMessage }
+  | { t: 'held_messages'; corrId: string; messages?: HeldMessage[] }
+  | { t: 'held_remove'; corrId: string; ok: true }
   | { t: 'host_pair_create'; corrId: string; ticket: string; link: HostLinkInfo }
   | { t: 'host_pair_check'; corrId: string; preview: HostPreview }
   | { t: 'host_pair_redeem' | 'host_link_access' | 'host_link_unpair' | 'host_move'; corrId: string; link: HostLinkInfo }
   | { t: 'host_links'; corrId: string; links?: HostLinkInfo[]; treeLinks?: TreeLinkInfo[] }
   | { t: 'relay_settings'; corrId: string; relays: RelayStatus }
-  // A host's invites, links or their connections changed; an open view re-lists.
+  // A host's invites, links, their connections or the messages waiting for them
+  // changed; an open view re-lists.
   | { t: 'invites_changed'; hostId?: string }
   // Something this browser's user should know now; not kept.
   | { t: 'notice'; text: string }
