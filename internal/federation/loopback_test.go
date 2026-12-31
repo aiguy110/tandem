@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,7 +86,7 @@ func TestLoopbackSpawnProgressDoesNotAnswerCommand(t *testing.T) {
 
 // A command executed by the loopback (not relayed onward) still tells
 // wsserver who asked: the origin in the call's context is injected as the
-// private origin field, unless the payload already carries one.
+// private origin field. An origin the command itself claims does not count.
 func TestLoopbackCarriesCommandOriginToBrowserProtocol(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	got := make(chan map[string]any, 2)
@@ -123,5 +124,18 @@ func TestLoopbackCarriesCommandOriginToBrowserProtocol(t *testing.T) {
 	}
 	if m := <-got; m[OriginField] != nil {
 		t.Fatalf("a command with no origin must not gain one: %#v", m)
+	}
+	claim := json.RawMessage(`{"t":"list_agents","` + OriginField + `":"host-b","` + strings.ToUpper(OriginField) + `":"host-c"}`)
+	for _, want := range []any{nil, "host-a"} {
+		callCtx := ctx
+		if want != nil {
+			callCtx = WithOrigin(ctx, want.(string))
+		}
+		if _, err := l.Execute(callCtx, claim); err != nil {
+			t.Fatal(err)
+		}
+		if m := <-got; m[OriginField] != want || m[strings.ToUpper(OriginField)] != nil {
+			t.Fatalf("claimed origin got through: %#v, want %v", m, want)
+		}
 	}
 }

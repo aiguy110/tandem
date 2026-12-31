@@ -31,6 +31,11 @@ type Invites interface {
 	HostLinks() ([]invites.HostLinkInfo, error)
 	SetHostGrant(id string, level federation.Level) (invites.HostLinkInfo, error)
 	Unpair(id string) (invites.HostLinkInfo, error)
+
+	TreeLinks() []federation.TreeLink
+	Move(ctx context.Context, hostID string, want invites.HostAccess) (invites.HostLinkInfo, error)
+	OfferMove(ctx context.Context, origin, ticket string, want invites.HostAccess) (state string, err error)
+	CancelMove(origin, id string) error
 }
 
 // BroadcastInvitesChanged tells views of invites and host links to refresh. It
@@ -128,7 +133,9 @@ func (c *connection) handleIntroduction(m clientMessage) {
 }
 
 // handleHostLink serves the host_* commands, which pair this host with others.
-// Like invites, only people send them and a ticket is never logged.
+// Like invites, only people send them and a ticket is never logged. The two
+// exceptions, host_move_offer and host_move_cancel, come from the host at the
+// other end of a tree link.
 func (c *connection) handleHostLink(m clientMessage) {
 	svc := c.server.opts.Invites
 	if svc == nil {
@@ -148,11 +155,18 @@ func (c *connection) handleHostLink(m clientMessage) {
 		case "host_pair_redeem":
 			reply["link"], err = svc.PairRedeem(ctx, m.Ticket, want)
 		case "host_links":
+			reply["treeLinks"] = svc.TreeLinks()
 			reply["links"], err = svc.HostLinks()
 		case "host_link_access":
 			reply["link"], err = svc.SetHostGrant(m.HostLinkID, want.Grants)
 		case "host_link_unpair":
 			reply["link"], err = svc.Unpair(m.HostLinkID)
+		case "host_move":
+			reply["link"], err = svc.Move(ctx, m.PeerHost, want)
+		case "host_move_offer":
+			reply["state"], err = svc.OfferMove(ctx, m.FederationOrigin, m.Ticket, want)
+		case "host_move_cancel":
+			err = svc.CancelMove(m.FederationOrigin, m.HostLinkID)
 		default:
 			err = fmt.Errorf("unknown host link command %q", m.T)
 		}
@@ -169,7 +183,7 @@ func (c *connection) handleHostLink(m clientMessage) {
 // so a level left out never becomes a default.
 func hostAccess(m clientMessage) (want invites.HostAccess, err error) {
 	switch m.T {
-	case "host_pair_create", "host_pair_redeem":
+	case "host_pair_create", "host_pair_redeem", "host_move", "host_move_offer":
 		if want.Access, err = federation.ParseLevel(m.Access); err != nil {
 			return want, err
 		}

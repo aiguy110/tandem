@@ -233,7 +233,7 @@ type ChildLink struct {
 type Service struct {
 	store         *store.Store
 	notifications *notifications.Center
-	parentURL     string
+	parentURL     string // see dialledParent
 	name          string
 	endpoint      string
 	local         Local
@@ -272,6 +272,11 @@ type Service struct {
 
 	childLinks []ChildLink
 	joinToken  string
+	// The configured links that are dialled can be moved to Iroh while the
+	// daemon runs (movelink.go), under mu.
+	parentMoved bool
+	stopParent  context.CancelFunc
+	stopChild   map[string]context.CancelFunc // by URL
 	// adoptMu serializes adopted parent sessions: a parent that reconnects
 	// replaces its old session only once that session has fully wound down.
 	adoptMu sync.Mutex
@@ -466,6 +471,12 @@ func New(opts Options) (*Service, error) {
 	if parent != "" && !validLinkURL(parent) {
 		return nil, fmt.Errorf("federation: invalid parent URL %q", opts.ParentURL)
 	}
+	moved, err := opts.Store.MovedTreeLinks()
+	if err != nil {
+		return nil, err
+	}
+	parentMoved := moved[store.TreeParent][parent]
+	delete(moved[store.TreeParent], parent)
 	childLinks := make([]ChildLink, 0, len(opts.Children))
 	seen := map[string]bool{}
 	for _, child := range opts.Children {
@@ -486,9 +497,25 @@ func New(opts Options) (*Service, error) {
 			childDialer.NetDialContext, childDialer.Proxy = dial, nil
 		}
 		child.dialer = &childDialer
+		if moved[store.TreeChild][child.URL] {
+			delete(moved[store.TreeChild], child.URL)
+			slog.Info("configured child is not dialled: its link was moved to Iroh, so the setting can be removed", "url", child.URL)
+			continue
+		}
 		childLinks = append(childLinks, child)
 	}
-	service := &Service{childLinks: childLinks, joinToken: strings.TrimSpace(opts.JoinToken), pendingAdoptions: map[string]pendingAdoption{}, rejectedAdoptions: map[string]bool{}, store: opts.Store, notifications: opts.Notifications, buildVersion: opts.BuildVersion, parentURL: parent, name: opts.Name, endpoint: opts.Endpoint, local: opts.Local, client: opts.HTTPClient, dialer: &dialer, poll: opts.PollInterval, snapshots: map[string]json.RawMessage{}, topologies: map[string][]Host{}, queues: map[string][]command{}, waiters: map[string]chan result{}, tunnels: map[string]*tunnel{}, subs: map[int]func(string, json.RawMessage){}, policy: opts.Policy, newLocal: opts.NewLocal, rules: map[string]Policy{}, children: map[string]*childLink{}, peers: peerLinks{newLocal: opts.NewPeerLocal, out: map[string]*peerControl{}, in: map[string]*peerSession{}}}
+	if parentMoved {
+		slog.Info("configured parent is not dialled: its link was moved to Iroh, so the setting can be removed", "url", parent)
+	}
+	// Removing a setting and adding it again later means it.
+	for side, urls := range moved {
+		for u := range urls {
+			if err := opts.Store.ForgetMovedTreeLink(side, u); err != nil {
+				return nil, err
+			}
+		}
+	}
+	service := &Service{parentMoved: parentMoved, stopChild: map[string]context.CancelFunc{}, childLinks: childLinks, joinToken: strings.TrimSpace(opts.JoinToken), pendingAdoptions: map[string]pendingAdoption{}, rejectedAdoptions: map[string]bool{}, store: opts.Store, notifications: opts.Notifications, buildVersion: opts.BuildVersion, parentURL: parent, name: opts.Name, endpoint: opts.Endpoint, local: opts.Local, client: opts.HTTPClient, dialer: &dialer, poll: opts.PollInterval, snapshots: map[string]json.RawMessage{}, topologies: map[string][]Host{}, queues: map[string][]command{}, waiters: map[string]chan result{}, tunnels: map[string]*tunnel{}, subs: map[int]func(string, json.RawMessage){}, policy: opts.Policy, newLocal: opts.NewLocal, rules: map[string]Policy{}, children: map[string]*childLink{}, peers: peerLinks{newLocal: opts.NewPeerLocal, out: map[string]*peerControl{}, in: map[string]*peerSession{}}}
 	// A prior process may have stopped without updating its connected peers.
 	// Until a new authenticated tunnel arrives, those durable records are
 	// offline rather than connected.
@@ -528,7 +555,7 @@ func trusted(peer *store.FederationChild) bool {
 // HasParent reports whether this daemon has an upstream. It may still accept
 // children: federation is a rooted tree, not a one-hop relationship.
 func (s *Service) HasParent() bool {
-	if s.parentURL != "" {
+	if s.dialledParent() != "" {
 		return true
 	}
 	m, err := s.store.FederationParent()
@@ -857,10 +884,11 @@ func (s *Service) SelfID() string { return s.selfID() }
 // accept an ID, but its children still need to tell it apart).
 func (s *Service) selfID() string {
 	if m, err := s.store.FederationParent(); err == nil && m != nil && m.HostID != "" {
-		if s.parentURL != "" && !m.Adopted && strings.TrimRight(m.URL, "/") == s.parentURL {
+		dialled := s.dialledParent()
+		if dialled != "" && !m.Adopted && strings.TrimRight(m.URL, "/") == dialled {
 			return m.HostID
 		}
-		if s.parentURL == "" && m.Adopted {
+		if dialled == "" && m.Adopted {
 			return m.HostID
 		}
 	}
@@ -1172,6 +1200,14 @@ func (s *Service) serveChild(conn *websocket.Conn, hello tunnelMessage, peer *st
 	// this is safe to send unconditionally.
 	_ = t.send(s.welcome())
 	s.mu.Lock()
+	// The link may have been moved to Iroh, or forgotten, since the caller
+	// authenticated the child.
+	if stored, err := s.store.FederationChild(hello.HostID); err != nil || !trusted(stored) || stored.Credential != peer.Credential {
+		s.mu.Unlock()
+		slog.Warn("federation child is no longer accepted", "host_id", hello.HostID, "error", err)
+		_ = t.send(tunnelMessage{T: "error", Error: unauthorizedTunnelError})
+		return
+	}
 	old := s.tunnels[hello.HostID]
 	s.tunnels[hello.HostID] = t
 	queued := s.queues[hello.HostID]
@@ -1694,6 +1730,11 @@ func (s *Service) childOrigin(childID, claimed string) string {
 	if claimed == "" || claimed == childID {
 		return childID
 	}
+	if s.linkedDirectly(claimed) {
+		// Such a host speaks for itself; its own access is not for others.
+		slog.Warn("federation child claimed the origin of another linked host", "host_id", childID, "claimed_origin", claimed)
+		return childID
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, h := range s.topologies[childID] {
@@ -2106,7 +2147,13 @@ func (s *Service) removeNotification(id string) {
 // RunParentLink reconnects forever until ctx ends. It registers once, durably
 // saves the issued credential, then keeps one persistent outbound tunnel.
 func (s *Service) RunParentLink(ctx context.Context) error {
-	if s.parentURL == "" {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.mu.Lock()
+	s.stopParent = cancel
+	s.mu.Unlock()
+	parentURL := s.dialledParent()
+	if parentURL == "" {
 		return nil
 	}
 	parent, err := s.store.FederationParent()
@@ -2119,7 +2166,7 @@ func (s *Service) RunParentLink(ctx context.Context) error {
 	// that parent can retire the record itself instead of keeping a row no
 	// host will ever reconnect to. See rotateIdentity.
 	previousID, previousCredential := "", ""
-	if parent != nil && strings.TrimRight(parent.URL, "/") == s.parentURL {
+	if parent != nil && strings.TrimRight(parent.URL, "/") == parentURL {
 		hostID, credential = parent.HostID, parent.Credential
 	}
 	if legacyHostID(hostID) {
@@ -2141,6 +2188,9 @@ func (s *Service) RunParentLink(ctx context.Context) error {
 		}
 		if credential == "" {
 			status, e := s.registrationWithParent(ctx, hostID, previousID, previousCredential)
+			if ctx.Err() != nil {
+				return nil
+			}
 			if e == nil {
 				// The proof is good for one registration. A parent that
 				// answered at all has already decided what the new ID is:
@@ -2149,7 +2199,7 @@ func (s *Service) RunParentLink(ctx context.Context) error {
 			}
 			if e == nil && status.Credential != "" {
 				credential = status.Credential
-				if e = s.store.SaveFederationParent(store.FederationParent{URL: s.parentURL, HostID: hostID, Credential: credential}); e != nil {
+				if e = s.store.SaveFederationParent(store.FederationParent{URL: parentURL, HostID: hostID, Credential: credential}); e != nil {
 					return e
 				}
 			} else if e == nil && status.Status == "rejected" {
@@ -2388,6 +2438,11 @@ func (s *Service) serveParent(ctx context.Context, conn *websocket.Conn, hostID 
 			payload := msg.Payload
 			if s.local == nil {
 				execErr = errors.New("federation child has no command handler")
+			} else if s.isDirectChild(msg.Origin) {
+				// A child of this host has its own link, so its commands never
+				// come from above.
+				slog.Warn("federation parent claimed the origin of a child of this host", "origin", msg.Origin, "command_id", msg.ID)
+				execErr = fmt.Errorf("federation: a command from %q does not come through this host's parent", msg.Origin)
 			} else if execErr = s.authorize(msg.Origin, s.policy.LevelFor(msg.Origin, s.isAncestor(msg.Origin)), payload); execErr == nil {
 				if _, next := envelopeRoute(payload); next != "" && msg.Origin != "" {
 					payload, execErr = withEnvelopeField(payload, OriginField, msg.Origin)

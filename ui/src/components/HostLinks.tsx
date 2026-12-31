@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { LOCAL_HOST_ID, useStore } from '../store';
-import type { HostLinkAccess, HostLinkInfo, HostLinkLevel, HostPreview, LinkPath } from '../wire';
+import type { HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview, LinkPath, TreeLinkInfo } from '../wire';
 import { CheckTicketForm, Dialog, errorText, REFRESH_MS, remaining, TicketDialog } from './Invites';
 
 // Lowest first; each level includes the ones before it.
@@ -26,6 +26,22 @@ const END_REASONS: Record<string, string> = {
   revoked: 'Unpaired here',
   revoked_by_peer: 'Unpaired by the other host',
   replaced: 'Replaced by a new pairing',
+};
+
+// Of a move that ended before it was done, which leaves the old link in use.
+const MOVE_END_REASONS: Record<string, string> = {
+  expired: 'Move not answered in time',
+  revoked: 'Move given up here',
+  revoked_by_peer: 'Move given up by the other host',
+  declined: 'Move declined by the other host',
+  failed: 'Move failed',
+};
+
+// The states of a link that is not in use yet, and the button that ends each.
+const PENDING: Partial<Record<HostLinkInfo['state'], { status: string; end: string; act: string }>> = {
+  issued: { status: 'Waiting for the other host to accept the move', end: 'Withdraw move', act: 'Withdraw' },
+  offered: { status: 'Asks to move the link to Iroh: answer in the notifications', end: 'Decline move', act: 'Decline' },
+  accepted: { status: 'Moving to Iroh. This host keeps trying until the hosts connect', end: 'Cancel move', act: 'Cancel' },
 };
 
 function LevelSelect({ label, max = 'admin', autoFocus, value, onChange }: {
@@ -146,14 +162,84 @@ function RedeemPairingDialog({ onClose }: { onClose: () => void }) {
   </Dialog>;
 }
 
+// Replaces the link with a parent or child by a pairing, once the other host
+// agrees.
+function MoveLinkDialog({ link, onClose }: { link: TreeLinkInfo; onClose: () => void }) {
+  const moveHostLink = useStore((s) => s.moveHostLink);
+  const [terms, setTerms] = useState<HostLinkAccess>({
+    access: link.access === 'directory' ? 'none' : link.access,
+    grants: link.grants === 'directory' ? 'none' : link.grants,
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const name = link.peerName;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    if (terms.access === 'none' && terms.grants === 'none') return setError(NO_DIRECTION);
+    setBusy(true);
+    setError('');
+    try {
+      await moveHostLink(link.peerHost, terms);
+      onClose();
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
+    }
+  };
+  return <Dialog title={`Move the link with ${name} to Iroh`} sub="Replaces the fleet link by a pairing" dismissible={!busy} onClose={onClose}>
+    <form className="invite-form" onSubmit={(e) => void submit(e)}>
+      <div className="paddler-form">
+        <LevelSelect autoFocus label={`What this host may do on ${name}`} value={terms.access} onChange={(access) => setTerms({ ...terms, access })} />
+        <LevelSelect label={`What ${name} may do here`} value={terms.grants} onChange={(grants) => setTerms({ ...terms, grants })} />
+        {terms.grants === 'admin' && <p className="invite-warning">{ADMIN_WARNING}</p>}
+        {rank(terms.access) < rank('message') && <p className="invite-warning">Agents here can no longer message agents on {name}.</p>}
+        {rank(terms.grants) < rank('message') && <p className="invite-warning">Agents on {name} can no longer message agents here.</p>}
+        {!!link.behind?.length && <p className="invite-warning">
+          A pairing covers these two hosts only. This host no longer reaches {link.behind.join(', ')} through {name}.
+        </p>}
+        <p className="paddler-details-card">
+          {name} has to agree, unless this host has admin access there. The old link stays in use until the new one works.
+          After that neither host uses the old link again, even when Iroh cannot connect them.
+        </p>
+      </div>
+      {error && <div className="modal-err" role="alert">{error}</div>}
+      <div className="foot">
+        {busy && <span role="status">Asking… connecting to a relay can take a minute.</span>}
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button>
+        <button type="submit" className="btn primary" disabled={busy}>Move</button>
+      </div>
+    </form>
+  </Dialog>;
+}
+
+function TreeLinkRow({ link, moving, onMove }: { link: TreeLinkInfo; moving: boolean; onMove: () => void }) {
+  const blocked = moving ? 'A move is under way' : !link.connected ? 'Both hosts must be connected' : undefined;
+  return <li>
+    <div className="invite-main">
+      <div className="invite-title"><span title={link.peerHost}>{link.peerName}</span></div>
+      <div className="paddler-faint">
+        {link.side === 'parent' ? 'Parent' : 'Child'} · its access here: {link.grants === 'directory' ? 'messages only' : levelLabel(link.grants)}
+        {' '}· this host's access there: {link.access === 'directory' ? 'messages only' : levelLabel(link.access)}
+        {blocked && ` · ${blocked}`}
+      </div>
+    </div>
+    <button type="button" className="btn ghost" disabled={!!blocked} title={blocked} aria-label={`Move the link with ${link.peerName} to Iroh`} onClick={onMove}>Move to Iroh…</button>
+  </li>;
+}
+
 function HostLinkRow({ link, now, onChanged }: { link: HostLinkInfo; now: number; onChanged: () => Promise<void> }) {
   const setHostLinkGrants = useStore((s) => s.setHostLinkGrants);
   const unpairHost = useStore((s) => s.unpairHost);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const issued = link.state === 'issued';
-  const over = link.state === 'ended' || (issued && link.expiresAt !== undefined && link.expiresAt <= now);
+  const move = link.replaces ? PENDING[link.state] : undefined;
+  const unused = link.state === 'issued' && !move;
+  const over = link.state === 'ended' || ((unused || !!move) && link.expiresAt !== undefined && link.expiresAt <= now);
+  const endReasons = link.replaces && link.pairedAt === undefined ? MOVE_END_REASONS : END_REASONS;
+  const [endLabel, endAct] = move ? [move.end, move.act] : unused ? ['Withdraw ticket', 'Withdraw'] : ['Unpair', 'Unpair'];
   // A name given in Fleet View reaches the host list only.
   const shownName = useStore((s) => link.peerHost && s.hosts.find((host) => host.link && (host.nodeId ?? host.id) === link.peerHost)?.name);
   const name = shownName || link.peerName || link.peerHostName || link.peerHost || 'Unused pairing ticket';
@@ -180,11 +266,11 @@ function HostLinkRow({ link, now, onChanged }: { link: HostLinkInfo; now: number
       </div>
       {over
         ? <div className="paddler-faint">
-          {END_REASONS[link.endReason ?? 'expired'] ?? link.endReason}, {new Date(link.endedAt ?? link.expiresAt ?? link.createdAt).toLocaleString()}
+          {endReasons[link.endReason ?? 'expired'] ?? link.endReason}, {new Date(link.endedAt ?? link.expiresAt ?? link.createdAt).toLocaleString()}
           {link.peerUnaware && ' · the other host has not been told yet'}
         </div>
-        : issued
-          ? <div className="paddler-faint">Asks for {levelLabel(link.access)} there, offers {levelLabel(link.grants)} here{link.expiresAt !== undefined && ` · ends ${remaining(link.expiresAt - now)}`}</div>
+        : unused || move
+          ? <div className="paddler-faint">{move ? `${move.status} · its access here: ${levelLabel(link.grants)} · this host's access there: ${levelLabel(link.access)}` : `Asks for ${levelLabel(link.access)} there, offers ${levelLabel(link.grants)} here`}{link.expiresAt !== undefined && ` · ends ${remaining(link.expiresAt - now)}`}</div>
           : <div className="fleet-link-levels">
             <label>Its access here:{' '}
               <select aria-label={`What ${name} may do here`} value={link.grants} disabled={busy}
@@ -200,22 +286,22 @@ function HostLinkRow({ link, now, onChanged }: { link: HostLinkInfo; now: number
     </div>
     {!over && (confirming
       ? <>
-        <button type="button" className="btn danger" disabled={busy} onClick={() => void run(unpairHost(link.id))}>{issued ? 'Withdraw ticket' : 'Unpair'}</button>
+        <button type="button" className="btn danger" disabled={busy} onClick={() => void run(unpairHost(link.id))}>{endLabel}</button>
         <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirming(false)}>Keep</button>
       </>
-      : <button type="button" className="btn ghost" disabled={busy} aria-label={issued ? 'Withdraw ticket' : `Unpair ${name}`} onClick={() => setConfirming(true)}>{issued ? 'Withdraw' : 'Unpair'}</button>)}
+      : <button type="button" className="btn ghost" disabled={busy} aria-label={unused ? endLabel : `${endLabel} ${move ? 'with ' : ''}${name}`} onClick={() => setConfirming(true)}>{endAct}</button>)}
   </li>;
 }
 
-// The hosts paired with this one, and the tickets for more.
+// The hosts linked with this one, and the tickets for more.
 export function HostLinksSection() {
   const conn = useStore((s) => s.conn);
   const version = useStore((s) => s.inviteVersions[LOCAL_HOST_ID] ?? 0);
   const listHostLinks = useStore((s) => s.listHostLinks);
-  const [links, setLinks] = useState<HostLinkInfo[]>();
+  const [{ links, treeLinks }, setLinks] = useState<HostLinkList>({ links: [], treeLinks: [] });
   const [error, setError] = useState('');
   const [now, setNow] = useState(Date.now);
-  const [dialog, setDialog] = useState<'create' | 'redeem'>();
+  const [dialog, setDialog] = useState<'create' | 'redeem' | TreeLinkInfo>();
   const titleId = useId();
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -252,9 +338,20 @@ export function HostLinksSection() {
       </span>
     </div>
     {error && <div className="paddlers-error" role="alert">Could not list paired hosts: {error}</div>}
-    {links && links.length > 0 && <ul className="invite-list" aria-label="Paired hosts and tickets">
+    {links.length > 0 && <ul className="invite-list" aria-label="Paired hosts and tickets">
       {links.map((link) => <HostLinkRow key={link.id} link={link} now={now} onChanged={load} />)}
     </ul>}
+    {treeLinks.length > 0 && <>
+      <div className="invites-head fleet-tree-head">
+        <span className="insp-links-title">Fleet links</span>
+        <span className="insp-hint">This host's links with its parent and children, which can move to Iroh.</span>
+      </div>
+      <ul className="invite-list" aria-label="Fleet links">
+        {treeLinks.map((link) => <TreeLinkRow key={link.peerHost} link={link} onMove={() => setDialog(link)}
+          moving={links.some((l) => l.peerHost === link.peerHost && l.replaces && l.state in PENDING)} />)}
+      </ul>
+    </>}
+    {typeof dialog === 'object' && <MoveLinkDialog link={dialog} onClose={close} />}
     {dialog === 'create' && <PairHostDialog onClose={close} />}
     {dialog === 'redeem' && <RedeemPairingDialog onClose={close} />}
   </section>;

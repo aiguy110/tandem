@@ -231,6 +231,10 @@ var commandLevels = map[string]Level{
 	// own. Every other command about invites is left at the admin default.
 	"introduction_create": LevelOperate,
 	"introduction_accept": LevelOperate,
+	// A direct parent or child asks to move its link here to Iroh. Without
+	// admin access it only raises a question for this host's user.
+	"host_move_offer":  LevelMessage,
+	"host_move_cancel": LevelMessage,
 
 	// Pausing, resuming, or re-registering a scheduled script from its own
 	// frontmatter changes when existing code runs, not what it may do.
@@ -346,6 +350,7 @@ var commandLevels = map[string]Level{
 	"host_links":               LevelAdmin,
 	"host_link_access":         LevelAdmin,
 	"host_link_unpair":         LevelAdmin,
+	"host_move":                LevelAdmin,
 	"relay_settings":           LevelAdmin,
 	"dashboard_access":         LevelAdmin,
 }

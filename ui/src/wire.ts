@@ -1319,9 +1319,13 @@ export interface HostLinkAccess {
 export interface HostLinkInfo extends HostLinkAccess {
   id: string;
   role: 'issuer' | 'importer';
-  state: 'issued' | 'active' | 'ended';
+  // Of a move (see replaces), also: 'offered' waits for the user of the asked
+  // host, 'accepted' until the new link works.
+  state: 'issued' | 'offered' | 'accepted' | 'active' | 'ended';
   endReason?: string;
-  // Absent until the ticket is redeemed.
+  // The link takes the place of the fleet link with this parent or child.
+  replaces?: 'parent' | 'child';
+  // Absent until the ticket is redeemed, except in a move.
   peerHost?: string;
   // What the asked host calls it.
   peerName?: string;
@@ -1336,6 +1340,24 @@ export interface HostLinkInfo extends HostLinkAccess {
   path?: LinkPath;
   // The peer has not been told yet of a change made here.
   peerUnaware?: boolean;
+}
+
+// The asked host's link with its parent or a direct child. Like the hosts of
+// the fleet, it can have the level 'directory': reach agents, see nothing.
+export interface TreeLinkInfo {
+  peerHost: string;
+  peerName: string;
+  side: 'parent' | 'child';
+  connected: boolean;
+  access: HostLinkLevel | 'directory';
+  grants: HostLinkLevel | 'directory';
+  // The names of the hosts reached through it.
+  behind?: string[];
+}
+
+export interface HostLinkList {
+  links: HostLinkInfo[];
+  treeLinks: TreeLinkInfo[];
 }
 
 // What a pairing ticket offers: the most either host may get.
@@ -1613,6 +1635,7 @@ export type ClientMsg =
   | { t: 'host_links'; hostId?: string; corrId?: string }
   | { t: 'host_link_access'; hostLinkId: string; grants: HostLinkLevel; hostId?: string; corrId?: string }
   | { t: 'host_link_unpair'; hostLinkId: string; hostId?: string; corrId?: string }
+  | ({ t: 'host_move'; peerHost: string; hostId?: string; corrId?: string } & HostLinkAccess)
   // Without relays, only reads them.
   | { t: 'relay_settings'; relays?: RelaySettings; hostId?: string; corrId?: string }
   | ({ t: 'dashboard_access'; slug: string; hostId?: string; corrId?: string } & DashboardAccessAction)
@@ -1808,8 +1831,8 @@ export type ServerMsg =
   | { t: 'invite_revoke'; corrId: string; invite: InviteInfo }
   | { t: 'host_pair_create'; corrId: string; ticket: string; link: HostLinkInfo }
   | { t: 'host_pair_check'; corrId: string; preview: HostPreview }
-  | { t: 'host_pair_redeem' | 'host_link_access' | 'host_link_unpair'; corrId: string; link: HostLinkInfo }
-  | { t: 'host_links'; corrId: string; links?: HostLinkInfo[] }
+  | { t: 'host_pair_redeem' | 'host_link_access' | 'host_link_unpair' | 'host_move'; corrId: string; link: HostLinkInfo }
+  | { t: 'host_links'; corrId: string; links?: HostLinkInfo[]; treeLinks?: TreeLinkInfo[] }
   | { t: 'relay_settings'; corrId: string; relays: RelayStatus }
   // A host's invites, links or their connections changed; an open view re-lists.
   | { t: 'invites_changed'; hostId?: string }

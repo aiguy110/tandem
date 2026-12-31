@@ -715,6 +715,7 @@ type clientMessage struct {
 	// host_*: hosts paired with this one. Access is what this host may do on
 	// the other, Grants what the other may do here; both are access levels.
 	HostLinkID string `json:"hostLinkId,omitempty"`
+	PeerHost   string `json:"peerHost,omitempty"` // host_move: whose link to move
 	Access     string `json:"access,omitempty"`
 	Grants     string `json:"grants,omitempty"`
 	Listed     *bool  `json:"listed,omitempty"`
@@ -2602,7 +2603,8 @@ func (c *connection) handle(m clientMessage) {
 		c.handlePeopleAdmin(m)
 	case "invite_create", "invite_check", "invite_redeem", "invite_list", "invite_revoke", "relay_settings":
 		go c.handleInvite(m)
-	case "host_pair_create", "host_pair_check", "host_pair_redeem", "host_links", "host_link_access", "host_link_unpair":
+	case "host_pair_create", "host_pair_check", "host_pair_redeem", "host_links", "host_link_access", "host_link_unpair",
+		"host_move", "host_move_offer", "host_move_cancel":
 		go c.handleHostLink(m)
 	case "introduction_create", "introduction_accept":
 		go c.handleIntroduction(m)
@@ -3020,7 +3022,7 @@ func (c *connection) startSearch(m clientMessage) {
 // snapshots, so reordering them is harmless.
 var asyncForwards = map[string]bool{
 	"invite_create": true, "invite_check": true, "invite_redeem": true, "invite_list": true, "invite_revoke": true, "relay_settings": true,
-	"host_pair_create": true, "host_pair_check": true, "host_pair_redeem": true, "host_links": true,
+	"host_pair_create": true, "host_pair_check": true, "host_pair_redeem": true, "host_links": true, "host_move": true,
 	"introduction_create": true, "introduction_accept": true,
 	"list_dirs": true, "list_profiles": true, "list_agent_catalog": true,
 	"list_sessions": true, "search_sessions": true, "cancel_search": true, "history_status": true, "embedding_status": true,
@@ -3169,7 +3171,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// Inspecting every worktree, walking a large one for its size, or
 		// removing it can each outlast the default; the child bounds them itself.
 		callTimeout = 3 * time.Minute
-	case "invite_create", "invite_check", "invite_redeem", "host_pair_create", "host_pair_check", "host_pair_redeem", "introduction_create", "introduction_accept":
+	case "invite_create", "invite_check", "invite_redeem", "host_pair_create", "host_pair_check", "host_pair_redeem", "host_move", "introduction_create", "introduction_accept":
 		// The host may wait for a relay and for a slow peer.
 		callTimeout = inviteTimeout + 10*time.Second
 	case "inference_embed", "resolve_secret":

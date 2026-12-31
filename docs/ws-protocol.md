@@ -1210,16 +1210,28 @@ ticket appears in `host_pair_create`'s reply only.
 | `host_pair_create` | `access`, `grants` | `ticket`, `link` |
 | `host_pair_check` | `ticket` | `preview`: `{id, peerHost, peerHostName?, peerEndpoint, access, grants, expiresAt, replaces?}`. Does not use up the ticket |
 | `host_pair_redeem` | `ticket`, `access`, `grants` | `link`. Levels can only lower the ticket's |
-| `host_links` | | `links`, including those that ended in the last day |
+| `host_links` | | `links`, including those that ended in the last day, and `treeLinks` |
 | `host_link_access` | `hostLinkId`, `grants` | `link`. `none` ends a link that gives no access the other way |
-| `host_link_unpair` | `hostLinkId` | `link`. Also withdraws an unredeemed ticket |
+| `host_link_unpair` | `hostLinkId` | `link`. Also withdraws an unredeemed ticket, and gives up or declines a move |
+| `host_move` | `peerHost`, `access`, `grants` | `link`. Asks a parent or direct child to replace the fleet link by a host link |
 
 `access` is what the asked host may do on the other one, and `grants` what the other may do on
 it: `none`, `view`, `message`, `operate` or `admin`. Both are required, and at least one is not
 `none`. A `link` is `{id, role, state, endReason?, peerHost?, peerName?, peerHostName?,
-peerEndpoint?, access, grants, createdAt, expiresAt?, pairedAt?, endedAt?, path?, peerUnaware?}`,
-with fields as in an `invite`; only an unredeemed ticket has `expiresAt`, and `endReason` can
-also be `replaced`. `invites_changed` announces changes here too.
+peerEndpoint?, access, grants, createdAt, expiresAt?, pairedAt?, endedAt?, path?, peerUnaware?,
+replaces?}`, with fields as in an `invite`; only an unredeemed ticket has `expiresAt`, and
+`endReason` can also be `replaced`. `invites_changed` announces changes here too.
+
+A link that takes the place of a fleet link has `replaces`: `parent` or `child`, what the peer
+was. It knows its `peerHost` from the start. On the host that asked, it is `issued` until the
+move is done. On the other, it is `offered` while its user is asked and `accepted` until the
+hosts have connected over Iroh. `endReason` can also be `declined` or `failed`. A `treeLink` is
+`{peerHost, peerName, side, connected, access, grants, behind?}`: a link with the `parent` or a
+`child` (`side`), whose levels can also be `directory`, and the names of the hosts behind it.
+
+Two commands are sent by hosts, not by people, and only over the link that is to be moved.
+`host_move_offer` (`ticket`, `access`, `grants`) answers `{state}`: `accepted`, or `waiting` for
+the user. `host_move_cancel` (`hostLinkId`) says that the sender gave the move up.
 
 In `hosts`, a paired host has `link: 'iroh'` and, once connected, `path`, and no `parentId`. One
 that gives this host no access is absent.

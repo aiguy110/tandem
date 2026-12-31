@@ -753,7 +753,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// Nothing calls OnAddress before invites exist: only they start the endpoint.
 	var inviteService *invites.Service
 	inviteService = invites.New(invites.Options{
-		Store: db, Messaging: messagingService, Federation: federationService, HostName: federationName,
+		Store: db, Messaging: messagingService, Federation: federationService, Notifications: notificationCenter, HostName: federationName,
 		Transport: iroh.New(iroh.Config{
 			SecretKey: irohKey, ALPNs: []string{invites.ALPN, invites.HostALPN}, PublicRelays: cfg.Relays.Public, Relays: cfg.Relays.Custom,
 			OnAddress: func(a iroh.Address) { inviteService.AddressChanged(a) },
@@ -1281,6 +1281,9 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 				}
 			}
 			return "", errors.New("browser attention action is not applicable")
+		}
+		if strings.HasPrefix(id, invites.MovePrefix) {
+			return "", inviteService.HandleAction(id, action)
 		}
 		if strings.HasPrefix(id, agentupdates.Prefix) {
 			return agentUpdateService.HandleAction(actionCtx, id, action)

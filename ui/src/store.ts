@@ -58,7 +58,7 @@ import type {
   InviteAgent,
   InviteInfo,
   InvitePreview,
-HostLinkAccess, HostLinkInfo, HostLinkLevel, HostPreview,
+HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview,
   InviteTerms,
   RelaySettings,
   RelayStatus,
@@ -814,11 +814,13 @@ export interface StoreState {
   createHostPairing: (terms: HostLinkAccess) => Promise<{ ticket: string; link: HostLinkInfo }>;
   checkHostPairing: (ticket: string, signal?: AbortSignal) => Promise<HostPreview>;
   redeemHostPairing: (ticket: string, terms: HostLinkAccess) => Promise<HostLinkInfo>;
-  listHostLinks: (signal?: AbortSignal) => Promise<HostLinkInfo[]>;
+  listHostLinks: (signal?: AbortSignal) => Promise<HostLinkList>;
   // Changes what the other host may do on this one.
   setHostLinkGrants: (hostLinkId: string, grants: HostLinkLevel) => Promise<HostLinkInfo>;
-  // Ends a link, or withdraws an unredeemed ticket.
+  // Ends a link, withdraws an unredeemed ticket, or gives up a move.
   unpairHost: (hostLinkId: string) => Promise<HostLinkInfo>;
+  // Asks a parent or child to replace the fleet link with it by a pairing.
+  moveHostLink: (peerHost: string, terms: HostLinkAccess) => Promise<HostLinkInfo>;
   // Reads the host's Iroh relays, or saves and applies new ones.
   requestRelaySettings: (hostId?: string, relays?: RelaySettings, signal?: AbortSignal) => Promise<RelayStatus>;
   // Reads or changes who else may use the paddler's dashboard; resolves to
@@ -1895,10 +1897,11 @@ export const useStore = create<StoreState>((set, get, api) => {
       case 'host_pair_redeem':
       case 'host_link_access':
       case 'host_link_unpair':
+      case 'host_move':
         pendingAdmin.get(msg.corrId)?.(msg.link);
         return;
       case 'host_links':
-        pendingAdmin.get(msg.corrId)?.(msg.links ?? []);
+        pendingAdmin.get(msg.corrId)?.({ links: msg.links ?? [], treeLinks: msg.treeLinks ?? [] });
         return;
       case 'invite_list':
         pendingAdmin.get(msg.corrId)?.(msg.invites ?? []);
@@ -2489,7 +2492,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     pendingDashboardReads.set(corrId, finish);
     if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
-  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'host_pair_create' | 'host_pair_check' | 'host_pair_redeem' | 'host_links' | 'host_link_access' | 'host_link_unpair' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
+  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'host_pair_create' | 'host_pair_check' | 'host_pair_redeem' | 'host_links' | 'host_link_access' | 'host_link_unpair' | 'host_move' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
     signal?.throwIfAborted();
     const corrId = nextCorr();
     const finish = (result?: unknown, error?: string) => {
@@ -3622,9 +3625,10 @@ export const useStore = create<StoreState>((set, get, api) => {
     createHostPairing: (terms) => requestAdmin('Pairing', { t: 'host_pair_create', ...terms }, undefined, INVITE_TIMEOUT_MS),
     checkHostPairing: (ticket, signal) => requestAdmin<HostPreview>('Pairing', { t: 'host_pair_check', ticket }, signal, INVITE_TIMEOUT_MS),
     redeemHostPairing: (ticket, terms) => requestAdmin<HostLinkInfo>('Pairing', { t: 'host_pair_redeem', ticket, ...terms }, undefined, INVITE_TIMEOUT_MS),
-    listHostLinks: (signal) => requestAdmin<HostLinkInfo[]>('Paired hosts', { t: 'host_links' }, signal),
+    listHostLinks: (signal) => requestAdmin<HostLinkList>('Paired hosts', { t: 'host_links' }, signal),
     setHostLinkGrants: (hostLinkId, grants) => requestAdmin<HostLinkInfo>('Access', { t: 'host_link_access', hostLinkId, grants }),
     unpairHost: (hostLinkId) => requestAdmin<HostLinkInfo>('Unpair', { t: 'host_link_unpair', hostLinkId }),
+    moveHostLink: (peerHost, terms) => requestAdmin<HostLinkInfo>('Move', { t: 'host_move', peerHost, ...terms }, undefined, INVITE_TIMEOUT_MS),
     requestRelaySettings: (hostId, relays, signal) =>
       requestAdmin<RelayStatus>('Relay settings', { t: 'relay_settings', ...(relays ? { relays } : {}), ...(isLocalHost(hostId) ? {} : { hostId }) }, signal),
     requestDashboardAccess: (slug, action, hostId, signal) =>

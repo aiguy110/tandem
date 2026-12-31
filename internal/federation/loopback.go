@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -86,11 +87,16 @@ func (l *LoopbackLocal) Execute(ctx context.Context, payload json.RawMessage) (j
 	defer func() { l.mu.Lock(); delete(l.waiters, id); l.mu.Unlock() }()
 	message["corrId"], _ = json.Marshal(id)
 	// A command executed here (not relayed onward) still needs to know which
-	// host asked; wsserver reads it from the private origin field.
-	if origin := OriginFrom(ctx); origin != "" {
-		if _, set := message[OriginField]; !set {
-			message[OriginField], _ = json.Marshal(origin)
+	// host asked; wsserver reads it from the private origin field. The context
+	// has the origin this daemon established, so what the command itself claims
+	// (in any spelling encoding/json would match) does not count.
+	for name := range message {
+		if strings.EqualFold(name, OriginField) {
+			delete(message, name)
 		}
+	}
+	if origin := OriginFrom(ctx); origin != "" {
+		message[OriginField], _ = json.Marshal(origin)
 	}
 	data, err := json.Marshal(message)
 	if err != nil {

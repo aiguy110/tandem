@@ -113,7 +113,7 @@ func (s *Service) tend(ctx context.Context) {
 			untold = append(untold, l)
 		}
 	}
-	hostsNeeded, untoldHosts, err := s.tendHosts(now, peers)
+	hostsNeeded, untoldHosts, moves, err := s.tendHosts(now, peers)
 	if err != nil {
 		slog.Error("host links lookup failed", "error", err)
 		return
@@ -139,6 +139,9 @@ func (s *Service) tend(ctx context.Context) {
 	}
 	for _, l := range untoldHosts {
 		go s.tellGrant(ctx, l)
+	}
+	for _, l := range moves {
+		go s.finishMove(ctx, l)
 	}
 	if greet && ctx.Err() == nil {
 		s.mu.Lock()

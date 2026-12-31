@@ -23,8 +23,10 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/iroh"
 	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/gorilla/websocket"
 )
@@ -84,6 +86,12 @@ type Federation interface {
 	// ServePeer runs this host's end of a tunnel that the peer of an active
 	// link opened, until it ends.
 	ServePeer(conn *websocket.Conn, grantID string)
+	// TreeLinks lists the links with this host's parent and direct children,
+	// Call sends one of them a command, and LinkMoved is PeersChanged after
+	// the store replaced one of them with a host link.
+	TreeLinks() []federation.TreeLink
+	Call(ctx context.Context, hostID string, payload json.RawMessage) (json.RawMessage, error)
+	LinkMoved(hostID, side string)
 }
 
 type Options struct {
@@ -91,7 +99,9 @@ type Options struct {
 	Messaging  Messaging
 	Federation Federation
 	Transport  Transport
-	HostName   string // what peers are told this host is called
+	// Notifications asks this host's user about moves of tree links.
+	Notifications *notifications.Center
+	HostName      string // what peers are told this host is called
 	// SaveRelays checks and keeps the relay settings, and returns them cleaned.
 	SaveRelays func(config.RelayConfig) (config.RelayConfig, error)
 	// OnChange is called when what List, HostLinks or Relays returns may have
@@ -105,6 +115,7 @@ type Service struct {
 	msg    Messaging
 	fed    Federation
 	tr     Transport
+	notes  *notifications.Center
 	name   string
 	now    func() time.Time
 	client *http.Client
@@ -122,12 +133,16 @@ type Service struct {
 	greet    bool                 // peers have not heard this endpoint's current address
 	coolDown map[string]time.Time // peers that did not answer, to when they may be dialled again
 	probed   map[string]time.Time // when List last had a peer dialled
+	moving   map[string]bool      // moves of tree links being finished, by grant
+
+	asked map[string]bool // offers of a move that were asked about; tend's own
 }
 
 func New(o Options) *Service {
-	s := &Service{st: o.Store, msg: o.Messaging, fed: o.Federation, tr: o.Transport, name: cleanName(o.HostName), now: o.Now,
+	s := &Service{st: o.Store, msg: o.Messaging, fed: o.Federation, tr: o.Transport, notes: o.Notifications, name: cleanName(o.HostName), now: o.Now,
 		saveRelays: o.SaveRelays, onChange: o.OnChange,
-		wake: make(chan struct{}, 1), coolDown: map[string]time.Time{}, probed: map[string]time.Time{}}
+		wake: make(chan struct{}, 1), coolDown: map[string]time.Time{}, probed: map[string]time.Time{},
+		moving: map[string]bool{}, asked: map[string]bool{}}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -564,7 +579,8 @@ func (s *Service) pickAlias(chosen string, h hostInfo, endpointID string) (strin
 		taken = taken || strings.EqualFold(p.Alias, want) || strings.EqualFold(p.HostID, want)
 	}
 	for id, name := range s.msg.FleetHostNames() {
-		taken = taken || strings.EqualFold(id, want) || strings.EqualFold(name, want)
+		// h itself is in the fleet while its tree link is moved to Iroh.
+		taken = taken || id != h.ID && (strings.EqualFold(id, want) || strings.EqualFold(name, want))
 	}
 	taken = taken || strings.EqualFold(s.name, want)
 	valid := messaging.ValidHostAlias(want)

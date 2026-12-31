@@ -434,6 +434,12 @@
     },
     {
       "type": "index",
+      "name": "sqlite_autoindex_federation_moved_links_1",
+      "tableName": "federation_moved_links",
+      "sql": null
+    },
+    {
+      "type": "index",
       "name": "sqlite_autoindex_federation_slaves_1",
       "tableName": "federation_slaves",
       "sql": null
@@ -974,6 +980,12 @@
     },
     {
       "type": "table",
+      "name": "federation_moved_links",
+      "tableName": "federation_moved_links",
+      "sql": "CREATE TABLE federation_moved_links (\n        side    TEXT NOT NULL,\n        url     TEXT NOT NULL,\n        movedAt INTEGER NOT NULL,\n        PRIMARY KEY (side, url)\n      )"
+    },
+    {
+      "type": "table",
       "name": "federation_slaves",
       "tableName": "federation_slaves",
       "sql": "CREATE TABLE federation_slaves (\n        id          TEXT PRIMARY KEY,\n        name        TEXT NOT NULL DEFAULT '',\n        endpoint    TEXT NOT NULL DEFAULT '',\n        credential  TEXT NOT NULL DEFAULT '',\n        status      TEXT NOT NULL,\n        requestedAt INTEGER NOT NULL,\n        acceptedAt  INTEGER,\n        lastSeenAt  INTEGER,\n        protocolVersion INTEGER NOT NULL DEFAULT 0,\n        buildVersion    TEXT NOT NULL DEFAULT ''\n      )"
@@ -1018,7 +1030,7 @@
       "type": "table",
       "name": "host_links",
       "tableName": "host_links",
-      "sql": "CREATE TABLE host_links (\n        id         TEXT PRIMARY KEY,\n        role       TEXT NOT NULL,\n        state      TEXT NOT NULL,\n        endReason  TEXT NOT NULL DEFAULT '',\n        verifier   BLOB,\n        endpointId TEXT NOT NULL DEFAULT '',\n        peerHost   TEXT NOT NULL DEFAULT '',\n        access     TEXT NOT NULL,\n        granted    TEXT NOT NULL,\n        createdAt  INTEGER NOT NULL,\n        expiresAt  INTEGER NOT NULL DEFAULT 0,\n        pairedAt   INTEGER NOT NULL DEFAULT 0,\n        endedAt    INTEGER NOT NULL DEFAULT 0,\n        notify     INTEGER NOT NULL DEFAULT 0\n      )"
+      "sql": "CREATE TABLE host_links (\n        id         TEXT PRIMARY KEY,\n        role       TEXT NOT NULL,\n        state      TEXT NOT NULL,\n        endReason  TEXT NOT NULL DEFAULT '',\n        verifier   BLOB,\n        endpointId TEXT NOT NULL DEFAULT '',\n        peerHost   TEXT NOT NULL DEFAULT '',\n        access     TEXT NOT NULL,\n        granted    TEXT NOT NULL,\n        createdAt  INTEGER NOT NULL,\n        expiresAt  INTEGER NOT NULL DEFAULT 0,\n        pairedAt   INTEGER NOT NULL DEFAULT 0,\n        endedAt    INTEGER NOT NULL DEFAULT 0,\n        notify     INTEGER NOT NULL DEFAULT 0\n      , replaces TEXT NOT NULL DEFAULT '', ticket TEXT NOT NULL DEFAULT '')"
     },
     {
       "type": "table",
@@ -1144,7 +1156,7 @@
       "type": "table",
       "name": "peer_links",
       "tableName": "peer_links",
-      "sql": "CREATE TABLE peer_links (\n        id         TEXT PRIMARY KEY,\n        role       TEXT NOT NULL,\n        state      TEXT NOT NULL,\n        endReason  TEXT NOT NULL DEFAULT '',\n        verifier   BLOB,\n        localAgent TEXT NOT NULL,\n        endpointId TEXT NOT NULL DEFAULT '',\n        peerHost   TEXT NOT NULL DEFAULT '',\n        peerAgent  TEXT NOT NULL DEFAULT '',\n        peerName   TEXT NOT NULL DEFAULT '',\n        budgetIn   INTEGER NOT NULL,\n        budgetOut  INTEGER NOT NULL,\n        createdAt  INTEGER NOT NULL,\n        redeemedAt INTEGER NOT NULL DEFAULT 0,\n        expiresAt  INTEGER NOT NULL,\n        endedAt    INTEGER NOT NULL DEFAULT 0,\n        notify     INTEGER NOT NULL DEFAULT 0\n      )"
+      "sql": "CREATE TABLE peer_links (\n        id         TEXT PRIMARY KEY,\n        role       TEXT NOT NULL,\n        state      TEXT NOT NULL,\n        endReason  TEXT NOT NULL DEFAULT '',\n        verifier   BLOB,\n        localAgent TEXT NOT NULL,\n        endpointId TEXT NOT NULL DEFAULT '',\n        peerHost   TEXT NOT NULL DEFAULT '',\n        peerAgent  TEXT NOT NULL DEFAULT '',\n        peerName   TEXT NOT NULL DEFAULT '',\n        budgetIn   INTEGER NOT NULL,\n        budgetOut  INTEGER NOT NULL,\n        createdAt  INTEGER NOT NULL,\n        redeemedAt INTEGER NOT NULL DEFAULT 0,\n        expiresAt  INTEGER NOT NULL,\n        endedAt    INTEGER NOT NULL DEFAULT 0,\n        notify     INTEGER NOT NULL DEFAULT 0,\n        introducedBy TEXT NOT NULL DEFAULT ''\n      )"
     },
     {
       "type": "table",

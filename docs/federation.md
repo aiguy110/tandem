@@ -292,8 +292,9 @@ be searched or resumed until it reconnects.
 
 ## Proposed Iroh federation
 
-Agreed on 2026-12-30. [Agent invites](#agent-invites), [host links](#host-links) and
-introductions are built; moving existing links is not. The preceding sections describe the federation that ships today. The work is
+Agreed on 2026-12-30 and built: [agent invites](#agent-invites), [host links](#host-links),
+introductions, and [moving existing links](#moving-a-link-to-iroh). The preceding sections
+describe the parent/child links, which keep working. The work was
 [roadmap §5](roadmap.md#5-iroh-federation).
 
 **Separate transport from trust.** Each daemon has one durable [Iroh endpoint](https://docs.iroh.computer/connect-two-endpoints.md)
@@ -414,12 +415,40 @@ restarts. Pairing the same two hosts again replaces their link.
 
 A paired host appears beside the fleet with a dashed line, is neither parent nor child, and
 shows its own sessions only. A host that gives this one no access is listed under **Paired
-hosts** and nowhere else. A host already in the fleet cannot be paired.
+hosts** and nowhere else. A host already in the fleet cannot be paired; its link can be
+[moved](#moving-a-link-to-iroh).
 
 Host grants are direct and not transitive: if A can view B and B can operate C, A gets
 nothing on C. A dashboard host pairs with each worker it shows. Existing HTTP/YAML trees keep
 working until each link is explicitly moved to Iroh; a matching hostname is not proof, and a
 denied Iroh grant never falls back to the old link.
+
+#### Moving a link to Iroh
+
+Fleet View lists this host's links with its parent and direct children under **Fleet links**.
+**Move to Iroh…** replaces one of them by a host link, from either end:
+
+1. The dialog starts with the access each host has today. A host link has no level for a host
+   that can only message, so choose `message` to keep that. The dialog names what ends: a host
+   link covers two hosts, so hosts behind the other one are out of reach.
+2. The request travels over the old link, which proves who sent it. A notification on the
+   other host asks to **Move** or **Decline**. It moves at once if the asking host already has
+   `admin` access there, since that host could answer the question itself. A request expires
+   after an hour.
+3. The other host connects over Iroh. Until that works, both keep using the old link, and the
+   host keeps trying. Then each host replaces the old link in one database transaction.
+
+Both hosts must be connected and run a Tandem version with this feature. A parent that does not
+take requests from the child can only start the move itself. Host and session IDs stay the same.
+
+Neither host uses the old link again, whatever happens to the new one. The `parent` or
+`children` setting is ignored for that URL, also after a restart, and can be removed; the log
+says so at startup. Unpairing does not restore the old link. To go back, unpair, remove the
+setting, restart, add it again and restart. The hosts then register like new ones, with
+approval.
+
+A parent or child cannot act for a host that has its own link with this one. Otherwise it could
+use access that was given to that host alone.
 
 **Introductions.** Without a tree, two workers that share only a dashboard host have no path
 to each other. When the user mentions an agent on one worker in a prompt to an agent on

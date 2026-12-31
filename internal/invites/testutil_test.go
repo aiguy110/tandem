@@ -2,10 +2,12 @@ package invites
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"github.com/aiguy110/tandem/internal/config"
 	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/iroh"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
@@ -221,9 +224,58 @@ func (v fleetView) FleetHostNames() map[string]string {
 
 // fakeFederation accepts tunnels and echoes what comes over them, prefixed
 // with their grant.
-type fakeFederation struct{ changes atomic.Int32 }
+type fakeFederation struct {
+	changes atomic.Int32
+
+	mu    sync.Mutex
+	tree  []federation.TreeLink
+	peers map[string]*host // the other ends of the tree links
+	self  string
+	moved []string
+	lose  bool // lose the answers to commands
+}
 
 func (f *fakeFederation) PeersChanged() { f.changes.Add(1) }
+func (f *fakeFederation) TreeLinks() []federation.TreeLink {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]federation.TreeLink(nil), f.tree...)
+}
+func (f *fakeFederation) LinkMoved(hostID, side string) {
+	f.PeersChanged()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moved = append(f.moved, side+" "+hostID)
+	f.tree = slices.DeleteFunc(f.tree, func(l federation.TreeLink) bool { return l.HostID == hostID })
+}
+
+// Call does what the peer's wsserver does with the command.
+func (f *fakeFederation) Call(ctx context.Context, hostID string, payload json.RawMessage) (json.RawMessage, error) {
+	f.mu.Lock()
+	peer, lose := f.peers[hostID], f.lose
+	f.mu.Unlock()
+	var m struct {
+		T, Ticket, HostLinkID string
+		HostAccess
+	}
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return nil, err
+	}
+	var state string
+	var err error
+	if m.T == "host_move_offer" {
+		state, err = peer.inv.OfferMove(ctx, f.self, m.Ticket, m.HostAccess)
+	} else {
+		err = peer.inv.CancelMove(f.self, m.HostLinkID)
+	}
+	if lose {
+		return nil, federation.ErrConnectionLost
+	}
+	if err != nil {
+		return json.Marshal(map[string]string{"t": "ack", "error": err.Error()})
+	}
+	return json.Marshal(map[string]string{"t": m.T, "state": state})
+}
 func (f *fakeFederation) ServePeer(conn *websocket.Conn, grantID string) {
 	for {
 		_, data, err := conn.ReadMessage()
@@ -244,6 +296,7 @@ type host struct {
 	inv   *Service
 	fleet map[string]string
 	fed   *fakeFederation
+	notes *notifications.Center
 
 	changes atomic.Int32 // calls of OnChange
 }
@@ -260,7 +313,7 @@ func (f *fabric) host(t *testing.T, id, endpoint string) *host {
 	}
 	h := &host{t: t, id: id, db: db, clock: &clock{t: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
 		tr:   &fakeTransport{f: f, id: endpoint, in: make(chan iroh.Stream)},
-		sess: &sessions{m: map[string]*session.Session{}}, fleet: map[string]string{}, fed: &fakeFederation{}}
+		sess: &sessions{m: map[string]*session.Session{}}, fleet: map[string]string{}, fed: &fakeFederation{self: id, peers: map[string]*host{}}, notes: notifications.New()}
 	h.msg, err = messaging.New(messaging.Options{
 		Store: db, Sessions: h.sess, SelfID: id, LocalName: strings.ToUpper(id), Now: h.clock.Now, Token: "tok", Notifications: notifications.New(),
 		FilesDir: t.TempDir(), Files: promptfiles.New(promptfiles.Options{}),
@@ -268,7 +321,7 @@ func (f *fabric) host(t *testing.T, id, endpoint string) *host {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.inv = New(Options{Store: db, Messaging: fleetView{h.msg, h.fleet}, Transport: h.tr, Federation: h.fed, HostName: strings.ToUpper(id), Now: h.clock.Now,
+	h.inv = New(Options{Store: db, Messaging: fleetView{h.msg, h.fleet}, Transport: h.tr, Federation: h.fed, Notifications: h.notes, HostName: strings.ToUpper(id), Now: h.clock.Now,
 		SaveRelays: func(r config.RelayConfig) (config.RelayConfig, error) { return config.SaveRelays(t.TempDir(), r) },
 		OnChange:   func() { h.changes.Add(1) }})
 	h.msg.SetPeers(h.inv)

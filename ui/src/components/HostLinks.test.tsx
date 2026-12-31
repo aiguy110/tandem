@@ -60,6 +60,33 @@ it('redeems at levels no higher than the ticket offers', async () => {
   expect(last('host_pair_redeem')).toMatchObject({ ticket: 'ticket', access: 'view', grants: 'none' });
 });
 
+it('asks to move a fleet link, keeping the access the hosts have', async () => {
+  const child = { peerHost: 'kid', peerName: 'laptop', side: 'child', connected: true, access: 'admin', grants: 'directory', behind: ['nas'] };
+  const offline = { ...child, peerHost: 'off', peerName: 'attic', connected: false };
+  const button = (name: string) => screen.getByRole('button', { name: `Move the link with ${name} to Iroh` }) as HTMLButtonElement;
+  render(<FleetView />);
+  await reply('host_links', { treeLinks: [child, offline] });
+  expect(button('attic').disabled).toBe(true);
+  fireEvent.click(button('laptop'));
+
+  const dialog = within(screen.getByRole('dialog', { name: 'Move the link with laptop to Iroh' }));
+  expect(dialog.getByText(/no longer reaches nas/)).toBeTruthy();
+  // The messages the child may send today would end with the old link.
+  expect(dialog.getByText('Agents on laptop can no longer message agents here.')).toBeTruthy();
+  fireEvent.change(dialog.getByLabelText('What laptop may do here'), { target: { value: 'message' } });
+  expect(dialog.queryByText(/can no longer message/)).toBeNull();
+  fireEvent.click(dialog.getByRole('button', { name: 'Move' }));
+  expect(last('host_move')).toMatchObject({ peerHost: 'kid', access: 'admin', grants: 'message' });
+
+  const move = link({ peerHost: 'kid', peerName: 'laptop', replaces: 'child', state: 'issued', expiresAt: Date.now() + 3_600_000 });
+  await reply('host_move', { link: move });
+  await reply('host_links', { links: [move], treeLinks: [child] });
+  expect(button('laptop').disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Withdraw move with laptop' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Withdraw move' }));
+  expect(last('host_link_unpair')).toMatchObject({ hostLinkId: 'hl-1' });
+});
+
 it('changes what a paired host may do here, and unpairs it after confirmation', async () => {
   render(<FleetView />);
   await reply('host_links', { links: [link()] });

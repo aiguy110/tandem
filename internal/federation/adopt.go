@@ -70,8 +70,8 @@ func adoptionKey(credential string) string {
 // already has a parent.
 func (s *Service) serveAdoption(w http.ResponseWriter, r *http.Request) {
 	remote := r.RemoteAddr
-	if s.parentURL != "" {
-		slog.Warn("federation adoption refused: this host dials its own parent", "remote", remote, "parent_url", s.parentURL)
+	if parentURL := s.dialledParent(); parentURL != "" {
+		slog.Warn("federation adoption refused: this host dials its own parent", "remote", remote, "parent_url", parentURL)
 		http.Error(w, "this host dials its own parent", http.StatusConflict)
 		return
 	}
@@ -102,6 +102,10 @@ func (s *Service) serveAdoption(w http.ResponseWriter, r *http.Request) {
 	}
 	s.adoptMu.Lock()
 	defer s.adoptMu.Unlock()
+	if stored, err := s.store.FederationParent(); err != nil || stored == nil || !secretMatches(credential, stored.Credential) {
+		slog.Warn("federation adoption ended before the session began", "remote", remote, "error", err)
+		return
+	}
 	slog.Info("federation parent connected by adoption", "host_id", hostID, "remote", remote, "parent_id", r.Header.Get(parentIDHeader))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -268,10 +272,15 @@ func (s *Service) handleAdoptionAction(key, action string) error {
 func (s *Service) RunChildLinks(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, child := range s.childLinks {
+		childCtx, cancel := context.WithCancel(ctx)
+		s.mu.Lock()
+		s.stopChild[child.URL] = cancel
+		s.mu.Unlock()
 		wg.Add(1)
 		go func(child ChildLink) {
 			defer wg.Done()
-			s.runAdoption(ctx, child)
+			defer cancel()
+			s.runAdoption(childCtx, child)
 		}(child)
 	}
 	wg.Wait()
