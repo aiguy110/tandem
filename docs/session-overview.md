@@ -4,7 +4,7 @@
 to move from Heimdall's dashboard into the notifications rail:
 [`notification-policy.md`](notification-policy.md). The
 [default policy](notification-policy.md#the-default-policy) that ships with Tandem already
-does the summaries and the marking of turn-ends covered elsewhere, once the user turns it on.
+handles the turn-end cards. The overview script only keeps the dashboard's rows.
 
 When agents work for each other, one piece of work reaches the user several times: the
 session that did it ends its turn, and so does every session it reported to. Each turn-end
@@ -21,11 +21,10 @@ global dashboard and gives its owner no special treatment.
 1. A turn ends. Subscribed scripts get the event, with a reference to the turn.
 2. The summarizer reads the turn, asks a decision model and a small language model for a one-
    or two-sentence status, and saves it in a collection. A longer summary is another field.
-3. It adds or updates the dashboard's notification card.
-4. It marks the turn-end card handled.
+3. The notification policy puts a summary on the turn-end card, and marks it handled if
+   another session already reported the turn.
 
-The steps run in that order, so a script that fails partway leaves a duplicate instead of
-hiding something. No agent session starts. The collection write already publishes
+No agent session starts. The collection write already publishes
 `collection_changed`, so custom event kinds are not needed for now.
 
 ## Script subscriptions
@@ -80,18 +79,18 @@ sessions are refused.
 a fixed key through [`notification_post`](scripting-framework.md#posting-a-notification).
 Posting the same key again replaces the card. The script writes its text and link, such as
 "6 updates, 2 need you". Opening it clears that version, and the next update raises it again
-with a fresh count. Links open Tandem dashboards or sessions, not external pages.
+with a fresh count. Links open Tandem dashboards or sessions, not external pages. The script
+also sets the card's `score`, which places it among the turn-ends. The overview script no
+longer posts one.
 
-The script also sets the card's `score`, which places it among the turn-ends. The overview
-script uses 1, above all of them, while any row waits on the user, and 0.5 otherwise. A row
-waits on the user if [triage](turn-triage.md) says so or sorted the turn as Blocked or Needs
+**Rows.** A row waits on the user if [triage](turn-triage.md) says so or sorted the turn as Blocked or Needs
 decision. The script asks a decision model itself only when there is no verdict yet, and
 corrects the row if a later verdict differs. Rows are colored and labelled by the bin triage
 sorted the turn into; a turn that was not judged has no label.
 
 **When a row stops waiting.** Once the user reads, answers or dismisses a turn, its row moves
 from **Needs you** to **Recent updates**, like its card leaves the rail. The page does this at
-once; the card's count follows at the next turn-end. While a session has an open
+once. While a session has an open
 request, only the request is listed, with the session's latest update folded inside it.
 
 ## Lineage
@@ -122,20 +121,19 @@ leaves out later requests, because they can come from anywhere.
 
 ## Turns another session already reported
 
-Built, in the overview script (`.tandem/scripts/session-overview.ts`).
+Built, in the [default notification policy](notification-policy.md#the-default-policy).
 
 When a session that took a request ends its turn, the script looks for the turn in which the
 requester got the answer. Either of the two can end first. A decision model then judges
 whether the requester's turn told the user everything in the first one that they must know or
-act on. If it is confident, the first turn is marked handled, covered by the second, and
-folds under the requester's row on the dashboard.
+act on. If it is confident, the first turn is marked handled, covered by the second.
 
 - The comparison follows the request's message thread, not who started the session. `turn_read`
   marks each prompt that is a request, so a message without the mark is an answer.
 - If the requester never reports, or the model is unsure, the turn keeps its own row.
 - A turn that needs the user is never covered. Neither is one that failed, and a failed or
   silent requester covers nothing.
-- This changes only notifications and dashboard rows, never the sessions rail.
+- This changes only notifications, never the sessions rail or the dashboard's rows.
 
 **How good it is.** Tested on 50 real pairs from December 2026, before it was turned on. The
 model spotted 15 to 18 of the 39 turns the requester had fully reported. It was wrong about 1

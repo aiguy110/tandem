@@ -605,8 +605,8 @@ Keep it private and off the dashboard's shared-viewer collection allowlist.
 
 **Charter.** Preview on one host first; `host: any` in the match adds others
 ([automation](automation.md)). Put **Needs you** above recent updates
-and link both to the original sessions. Keep the existing dashboard and every
-turn-end card until the user has reviewed the layout and real examples.
+and link both to the original sessions. Keep the existing dashboard until the
+user has reviewed the layout and real examples.
 
 **Flow.**
 
@@ -628,21 +628,16 @@ turn-end card until the user has reviewed the layout and real examples.
    the dashboard bridge and render them as text. The Heimdall script uses
    `--install ARTIFACT_ID TANDEM_URL` and can seed a real finished-turn
    sample with `--sample SESSION_ID PROMPT_ID`. Check the pinned view with
-   real rows before asking the user to enable card handling.
+   real rows.
    To keep taps inside the app, use the bridge's `open_session` on plain
    clicks when `window.tandemDashboardCanOpenSession` is true. Keep the real
    URL for modified clicks and other viewers.
    List open requests with `asks` above the summaries: permissions and
    forms open Tandem's own dialog there, and other cards link to their session.
-5. Only after approval, if the overview is to replace cards, write the
-   summary first, post or replace the dashboard notification second, and
-   mark only exact event turns still in the saved overview. Leave turns
-   sorted as `blocked` or `needs_decision` in the notifications with
-   `turn_card_set` and `clearOn: "reply"` instead. Give the
-   notification `score: 1` while a row waits on the user. Ask for approval
-   of these tools before activating this path.
-   If the post fails, leave the original cards visible; on redelivery, reuse
-   saved summaries. Manual sample runs should never mark turns handled.
+5. Leave the turn-end cards themselves to the
+   [notification policy](automation.md#changing-how-notifications-behave) that
+   comes with Tandem. It puts summaries on them, and two scripts deciding
+   about the same cards get in each other's way.
 
 **Failure modes.**
 
