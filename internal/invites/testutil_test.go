@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/iroh"
 	"github.com/aiguy110/tandem/internal/messaging"
@@ -54,10 +55,11 @@ func (f *fakeAgent) Prompt(ctx context.Context, blocks []agentadapter.PromptBloc
 	}
 	return "end_turn", nil
 }
-func (f *fakeAgent) SendInput([]byte) error                 { return nil }
-func (f *fakeAgent) Resize(uint16, uint16) error            { return nil }
-func (f *fakeAgent) RespondPermission(string, string) error { return nil }
-func (f *fakeAgent) Interrupt() error                       { return nil }
+func (f *fakeAgent) SendInput([]byte) error                              { return nil }
+func (f *fakeAgent) Resize(uint16, uint16) error                         { return nil }
+func (f *fakeAgent) RespondPermission(string, string) error              { return nil }
+func (f *fakeAgent) RespondElicitation(string, elicitation.Answer) error { return nil }
+func (f *fakeAgent) Interrupt() error                                    { return nil }
 func (f *fakeAgent) Close(context.Context) error {
 	f.close.Do(func() { close(f.events); close(f.done) })
 	return nil
