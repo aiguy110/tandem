@@ -184,6 +184,10 @@ func (s *Service) LinkRelayedMentions(ctx context.Context, hostID, agentID strin
 		dest, err := s.resolveMentioned(ctx, prompted, ref)
 		if err != nil {
 			log.Info("relayed mention not resolved here; leaving it to the prompted agent's host", "error", err)
+			if why := unresolvedIntroduction(hosts, target, ref); why != nil {
+				log.Warn("mentioned agent cannot be introduced", "reason", why)
+				notices = append(notices, fmt.Sprintf("Could not link %s: %v.", ref, why))
+			}
 			continue
 		}
 		if !above[dest.Host] {

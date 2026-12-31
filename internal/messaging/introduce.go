@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/federation"
@@ -24,6 +25,48 @@ type introduction struct {
 // one: outside its fleet tree, they may have no path to each other.
 func needsIntroduction(a, b federation.Host) bool {
 	return a.Link == federation.LinkIroh || b.Link == federation.LinkIroh
+}
+
+// introducible reports why this host may not introduce agents on h, if so.
+func introducible(h federation.Host) error {
+	if level, err := federation.ParseLevel(h.Access); err != nil || level < federation.LevelOperate {
+		return fmt.Errorf("linking them needs operate access to %s, and this host has %s", hostLabel(h), firstNonEmpty(h.Access, "none"))
+	}
+	return nil
+}
+
+// unresolvedIntroduction explains why ref, which did not resolve, could not be
+// introduced to an agent on target. It is nil when ref names no host that
+// needs an introduction: the prompted agent's host handles those mentions.
+func unresolvedIntroduction(hosts map[string]federation.Host, target federation.Host, ref string) error {
+	_, hostSel, _, ok := parseRef(ref)
+	if !ok || hostSel == "" {
+		return nil
+	}
+	var named []federation.Host
+	for _, h := range hosts {
+		if h.Local || h.NodeID == "" || h.NodeID == target.NodeID {
+			continue
+		}
+		if strings.EqualFold(h.NodeID, hostSel) {
+			named = []federation.Host{h}
+			break
+		}
+		if strings.EqualFold(h.Name, hostSel) {
+			named = append(named, h)
+		}
+	}
+	if len(named) != 1 || !needsIntroduction(target, named[0]) {
+		return nil
+	}
+	h := named[0]
+	if h.Status != "connected" {
+		return fmt.Errorf("%s is not connected", hostLabel(h))
+	}
+	if err := introducible(h); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s did not list that agent; it may be closed, or the host may be unreachable", hostLabel(h))
 }
 
 // startIntroduction links prompted and dest, on two other hosts, in the
@@ -57,8 +100,8 @@ func (s *Service) startIntroduction(on, with federation.Host, prompted, dest Add
 // address dest is linked as.
 func (s *Service) introduce(ctx context.Context, on, with federation.Host, prompted, dest Address, log *slog.Logger) (Address, error) {
 	for _, h := range []federation.Host{on, with} {
-		if level, err := federation.ParseLevel(h.Access); err != nil || level < federation.LevelOperate {
-			return Address{}, fmt.Errorf("linking them needs operate access to %s, and this host has %s", hostLabel(h), firstNonEmpty(h.Access, "none"))
+		if err := introducible(h); err != nil {
+			return Address{}, err
 		}
 	}
 	// Two mentions of the same agents must not make two links.

@@ -22,13 +22,18 @@ type dashboard struct {
 	msg     *messaging.Service
 	workers map[string]*host
 	access  map[string]string
+	offline string                   // a worker that is not connected
 	delay   map[string]chan struct{} // holds a worker's answers to introduction_*
 }
 
 func (d *dashboard) SelfID() string { return "dash" }
 func (d *dashboard) Hosts() (out []federation.Host) {
 	for id := range d.workers {
-		out = append(out, federation.Host{ID: "route-" + id, NodeID: id, Name: strings.ToUpper(id), Status: "connected", Access: d.access[id], Link: federation.LinkIroh})
+		status := "connected"
+		if id == d.offline {
+			status = "offline"
+		}
+		out = append(out, federation.Host{ID: "route-" + id, NodeID: id, Name: strings.ToUpper(id), Status: status, Access: d.access[id], Link: federation.LinkIroh})
 	}
 	return out
 }
@@ -47,6 +52,9 @@ func (d *dashboard) Call(ctx context.Context, route string, payload json.RawMess
 	}
 	if err := json.Unmarshal(payload, &in); err != nil {
 		return nil, err
+	}
+	if id == d.offline {
+		return nil, errors.New("federation: host is offline")
 	}
 	if level, _ := federation.ParseLevel(d.access[id]); !level.Allows(in.T) {
 		return nil, errors.New("federation: dash may not " + in.T)
@@ -242,6 +250,27 @@ func TestIntroductionUsesFederationWithinAFleet(t *testing.T) {
 }
 
 func TestIntroductionFailuresReachTheUser(t *testing.T) {
+	// These fail before the mentioned agent is even found.
+	t.Run("view only", func(t *testing.T) {
+		d, _, _, _, _ := introducible(t)
+		d.access["hostb"] = "view"
+		if _, notices := d.mention(t, 10*time.Second); len(notices) != 1 || !strings.Contains(notices[0], "needs operate access to HOSTB, and this host has view") {
+			t.Fatal(notices)
+		}
+	})
+	t.Run("offline", func(t *testing.T) {
+		d, _, _, _, _ := introducible(t)
+		d.offline = "hostb"
+		if _, notices := d.mention(t, 10*time.Second); len(notices) != 1 || !strings.Contains(notices[0], "HOSTB is not connected") {
+			t.Fatal(notices)
+		}
+	})
+	t.Run("closed agent", func(t *testing.T) {
+		d, _, _, _, _ := introducible(t)
+		if _, notices := d.msg.LinkRelayedMentions(context.Background(), "route-hosta", "a", []string{"@session:HOSTB/gone", "@session:nowhere/x"}); len(notices) != 1 || !strings.Contains(notices[0], "HOSTB did not list that agent") {
+			t.Fatal(notices)
+		}
+	})
 	t.Run("access", func(t *testing.T) {
 		d, a, _, _, _ := introducible(t)
 		d.access["hostb"] = "message"
