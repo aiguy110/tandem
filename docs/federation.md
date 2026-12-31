@@ -302,10 +302,27 @@ authenticated Iroh endpoint, not to a name or a claim in a message. Connecting o
 Iroh grants no Tandem access by itself. Agent invites and host links use separate protocol
 handlers (ALPNs), and each checks its own grant. The browser-to-daemon connection is unchanged.
 
-**Transport helper.** The default is a small Rust helper embedded in the Tandem binary,
-since releases build with `CGO_ENABLED=0` and the updater installs one file. The
-[community Go binding](https://docs.iroh.computer/languages/go.md) needs CGO and has no
-tagged release. Authorization and durable state stay in the Go daemon.
+**Transport helper.** A small Rust helper embedded in the Tandem binary, since releases
+build with `CGO_ENABLED=0` and the updater installs one file. Authorization and durable
+state stay in the Go daemon. The user approved this on 2026-12-30 after a spike (code and
+NAT lab on branch `spike/iroh`):
+
+- The helper is a static musl build of 6–8 MB per architecture. The daemon runs it from
+  memory, configures it over stdin, and gets each Iroh stream as a Unix socket, so ordinary
+  Go `net/http` runs over it. It exits when its stdin closes.
+- Direct, forced-relay and blocked-UDP connections worked, as did strict NATs on both sides,
+  a network change, a relay outage, and a restart with the same endpoint ID. GitHub's amd64
+  and arm64 runners reached a host behind a home NAT directly in about 3 seconds.
+- Use Iroh's `Minimal` preset, because `N0` publishes the endpoint's address to public DNS.
+  Reset a stream on error, because dropping it looks like a normal end to the peer.
+- An endpoint's direct addresses include its LAN, VPN and container addresses, so decide
+  which of them a ticket carries.
+
+The [community Go binding](https://docs.iroh.computer/languages/go.md) needs CGO, has no
+tagged release and lags behind Iroh. [`tmc/go-iroh`](https://github.com/tmc/go-iroh), a pure
+Go port that talks to Rust peers, needs no helper, but it is new and mostly one person's
+work. In the spike it hung after a network change on the accepting side and did not connect
+directly from GitHub's network. It could replace the helper later.
 
 **Relays.** Use Iroh's public relays by default. The user can add their own, to use
 alongside the public ones or instead of them. Public relays are rate-limited and have no
@@ -314,6 +331,13 @@ see network metadata, not message text, and hold no offline messages. Creating o
 ticket is the opt-in, and the dialog says so; a host that has never used a ticket contacts
 no relay. Do not publish endpoint addresses to public lookup. Peers exchange address and
 relay changes while connected.
+
+In the spike a public relay carried about 0.4 Mbit/s: enough for messages, poor for a host
+link with no direct path. Tokens for private relays wait until one is needed. The stock
+relay checks either a fixed list of tokens or, through an HTTP hook, the endpoint ID alone.
+Its library does pass the client's token to custom access checks, so a small relay build of
+ours could accept signed tokens that expire with the Tandem link. It would also have to
+disconnect clients at expiry, because access is checked only when they connect.
 
 ### Agent invites
 
