@@ -108,6 +108,9 @@ const (
 	ErrUnknownRequest       = "unknown_request"
 	ErrHostUnreachable      = "host_unreachable"
 	ErrAccessDenied         = "access_denied"
+	// ErrInviteEnded: the invite link the message belongs to expired or was
+	// revoked. The message never moves to another link.
+	ErrInviteEnded = "invite_ended"
 	// ErrInvalid reports a malformed request (bad arguments, oversized body).
 	ErrInvalid = "invalid_request"
 )
@@ -176,6 +179,10 @@ type Envelope struct {
 	// also when From is the paddler it speaks for. It only names the session
 	// to link to; what the message may do rests on From.
 	FromSession string `json:"fromSession,omitempty"`
+	// Grant is the peer link the message travels on (see peers.go), "" for a
+	// message within the fleet. The receiving host sets it from the
+	// connection, never from the message.
+	Grant string `json:"grant,omitempty"`
 }
 
 // RequestRef is a request_attention card as the user saw it when replying.

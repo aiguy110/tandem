@@ -25,10 +25,16 @@ var refToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // The local host maps to its own name. A host without a name maps to "".
 type hostNameTable map[string]string
 
-// hostNames builds the table for this host and every host in the federation
-// view. It reads the federation host list once, so callers formatting many
+// hostNames builds the table for this host, every host in the federation
+// view and the hosts linked by an invite. It reads the federation host list once, so callers formatting many
 // references should build it once and use refFor.
 func (s *Service) hostNames() hostNameTable {
+	t := s.fleetHostNames()
+	s.addPeerHostNames(t)
+	return t
+}
+
+func (s *Service) fleetHostNames() hostNameTable {
 	self := s.selfID()
 	t := hostNameTable{}
 	var names map[string]string

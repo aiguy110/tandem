@@ -1,0 +1,193 @@
+package invites
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/iroh"
+	"github.com/aiguy110/tandem/internal/store"
+)
+
+// Run serves peers and keeps the endpoint up while there is a link or invite.
+// A host that never used one starts nothing and contacts no relay.
+func (s *Service) Run(ctx context.Context) {
+	l := &listener{ctx: ctx, tr: s.tr}
+	go func() {
+		if err := s.server.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
+			slog.Error("invite server stopped", "error", err)
+		}
+	}()
+	defer func() {
+		s.server.Close()
+		s.tr.Stop()
+	}()
+	t := time.NewTicker(loopEvery)
+	defer t.Stop()
+	for {
+		s.tend(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-s.wake:
+		}
+	}
+}
+
+// Wake makes Run look at the links now.
+func (s *Service) Wake() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// AddressChanged is told each address the endpoint reports.
+func (s *Service) AddressChanged(iroh.Address) {
+	s.mu.Lock()
+	s.greet = true
+	s.mu.Unlock()
+	s.Wake()
+}
+
+func (s *Service) touch() {
+	s.mu.Lock()
+	s.lastUse = s.now()
+	s.mu.Unlock()
+}
+
+// address is what peers may know of where this endpoint is.
+func (s *Service) address() iroh.Address { return shareable(s.tr.Address(), s.tr.Relayed()) }
+
+// online brings the endpoint up for a person who is waiting.
+func (s *Service) online(ctx context.Context) (iroh.Address, error) {
+	s.touch()
+	s.mu.Lock()
+	s.up = true
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, onlineWait)
+	defer cancel()
+	a, err := s.tr.Online(ctx)
+	return shareable(a, s.tr.Relayed()), err
+}
+
+// tend does one round of upkeep.
+func (s *Service) tend(ctx context.Context) {
+	now := s.now()
+	if err := s.st.PrunePeerLinks(now.Add(-keepEnded).UnixMilli()); err != nil {
+		slog.Error("old peer links could not be removed", "error", err)
+	}
+	links, err := s.st.PeerLinks()
+	if err != nil {
+		slog.Error("peer links lookup failed", "error", err)
+		return
+	}
+	peers := map[string]bool{} // endpoints with a live link
+	needed := false
+	var untold []store.PeerLink
+	for _, l := range links {
+		switch {
+		case now.UnixMilli() >= l.ExpiresAt: // messaging marks it ended
+		case l.State != store.PeerLinkEnded:
+			needed = true
+			if l.EndpointID != "" {
+				peers[l.EndpointID] = true
+			}
+		case l.Notify:
+			needed = true
+			untold = append(untold, l)
+		}
+	}
+	s.mu.Lock()
+	up, idle := s.up, now.Sub(s.lastUse) > idleStop
+	s.up = needed || up && !idle
+	greet := s.greet
+	s.mu.Unlock()
+	if !needed {
+		if up && idle {
+			s.tr.Stop()
+		}
+		return
+	}
+	if err := s.tr.Start(ctx); err != nil {
+		slog.Error("invite links are out of reach", "error", err)
+		return
+	}
+	for _, l := range untold {
+		go s.tellRevoked(ctx, l)
+	}
+	if greet && ctx.Err() == nil {
+		s.mu.Lock()
+		s.greet = false
+		s.mu.Unlock()
+		for id := range peers {
+			go s.hello(ctx, id)
+		}
+	}
+}
+
+// tellRevoked tells the peer that this host ended a link. Until then the peer
+// finds out when it next uses the link.
+func (s *Service) tellRevoked(ctx context.Context, l store.PeerLink) {
+	addr, err := s.reach(l.EndpointID)
+	if err == nil {
+		err = s.call(ctx, addr, "/v1/revoke", grantMessage{Grant: l.ID}, nil)
+	}
+	var we *wireError
+	if errors.As(err, &we) && we.Code == codeUnknown {
+		err = nil // the peer never finished redeeming it
+	}
+	if err != nil {
+		slog.Info("peer not yet told of the end of its link", "grant", l.ID, "peer_endpoint", l.EndpointID, "error", err)
+		return
+	}
+	if err := s.st.PeerLinkNotified(l.ID); err != nil {
+		slog.Error("peer notice could not be stored", "grant", l.ID, "error", err)
+		return
+	}
+	slog.Info("peer told of the end of its link", "grant", l.ID, "peer_endpoint", l.EndpointID)
+}
+
+// hello gives a peer this endpoint's address, and lets it send what waited.
+func (s *Service) hello(ctx context.Context, endpointID string) {
+	addr, err := s.reach(endpointID)
+	if err == nil {
+		err = s.call(ctx, addr, "/v1/hello", struct{}{}, nil)
+	}
+	if err != nil {
+		slog.Info("peer did not get this host's address", "peer_endpoint", endpointID, "error", err)
+	}
+}
+
+// listener feeds the invite protocol's streams to an http.Server.
+type listener struct {
+	ctx context.Context
+	tr  Transport
+}
+
+func (l *listener) Accept() (net.Conn, error) {
+	for {
+		st, err := l.tr.Accept(l.ctx)
+		if err != nil {
+			return nil, err
+		}
+		if st.ALPN == ALPN {
+			return st, nil
+		}
+		slog.Warn("Iroh stream for an unknown protocol dropped", "peer_endpoint", st.Peer)
+		st.Close()
+	}
+}
+
+func (l *listener) Close() error { return nil }
+
+type addr struct{}
+
+func (addr) Network() string { return "iroh" }
+func (addr) String() string  { return "iroh" }
+
+func (l *listener) Addr() net.Addr { return addr{} }

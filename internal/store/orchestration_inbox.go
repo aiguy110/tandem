@@ -110,7 +110,7 @@ func (s *Store) AdmitPaddlerMessage(item PaddlerInboxItem, inbound AgentMsgInbou
 	}
 	if closePeer {
 		if _, err := tx.Exec(`UPDATE agent_msg_requests SET status = 'replied', closedAt = ?
-WHERE status = 'open' AND session = ? AND toHost = ? AND toAgent = ?`, now, inbound.ToSession, inbound.FromHost, inbound.FromAgent); err != nil {
+WHERE status = 'open' AND session = ? AND toHost = ? AND toAgent = ? AND grantId = ?`, now, inbound.ToSession, inbound.FromHost, inbound.FromAgent, inbound.GrantID); err != nil {
 			return false, err
 		}
 	}

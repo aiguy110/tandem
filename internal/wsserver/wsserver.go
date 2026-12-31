@@ -140,7 +140,9 @@ type Options struct {
 	// error.
 	Messaging Messaging
 	Paddlers  Paddlers
-	Telegram  interface {
+	// Invites serves the invite_* commands; nil answers them with an error.
+	Invites  Invites
+	Telegram interface {
 		Admin(context.Context, telegram.AdminRequest) (telegram.AdminResult, error)
 	}
 	// Orchestration serves triggers, timers and intents; nil answers those
@@ -695,8 +697,15 @@ type clientMessage struct {
 	Reason    string               `json:"reason,omitempty"`
 	IDs       []string             `json:"ids,omitempty"`
 	Results   []messaging.PullAck  `json:"results,omitempty"`
-	Listed    *bool                `json:"listed,omitempty"`
-	Paused    *bool                `json:"paused,omitempty"`
+	// invite_*: links with agents outside the fleet. Ticket is a credential.
+	Ticket      string `json:"ticket,omitempty"`
+	InviteID    string `json:"inviteId,omitempty"`
+	Alias       string `json:"alias,omitempty"`
+	BudgetIn    *int   `json:"budgetIn,omitempty"`
+	BudgetOut   *int   `json:"budgetOut,omitempty"`
+	LifetimeSec int64  `json:"lifetimeSec,omitempty"`
+	Listed      *bool  `json:"listed,omitempty"`
+	Paused      *bool  `json:"paused,omitempty"`
 
 	// Paddler lifecycle and home files.
 	paddler.CreateRequest
@@ -2581,6 +2590,8 @@ func (c *connection) handle(m clientMessage) {
 		go c.handleTelegramAdmin(m)
 	case "people_admin":
 		c.handlePeopleAdmin(m)
+	case "invite_create", "invite_check", "invite_redeem", "invite_list", "invite_revoke":
+		go c.handleInvite(m)
 	case "dashboard_access":
 		c.handleDashboardAccess(m)
 	case "paddler_script_report":
@@ -3130,6 +3141,9 @@ func (c *connection) forwardFederation(m clientMessage) {
 		// Inspecting every worktree, walking a large one for its size, or
 		// removing it can each outlast the default; the child bounds them itself.
 		callTimeout = 3 * time.Minute
+	case "invite_create", "invite_check", "invite_redeem":
+		// The host may wait for a relay and for a slow peer.
+		callTimeout = inviteTimeout + 10*time.Second
 	case "inference_embed", "resolve_secret":
 		// Approving a vault request runs the Bitwarden CLI, which may sync.
 		callTimeout = 2 * time.Minute

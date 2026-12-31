@@ -203,11 +203,39 @@ type Config struct {
 	// ("<hostId-glob>/<handle>") whose messages agent messaging accepts; see
 	// docs/agent-messaging.md, "People".
 	FederationAcceptPeople []string `json:"federationAcceptPeople,omitempty"`
+	// Relays are the Iroh relays that agent invites may use.
+	Relays RelayConfig `json:"relays"`
 	// FederationChildren are hosts this daemon dials and adopts as children.
 	FederationChildren []FederationChildSettings `json:"federationChildren,omitempty"`
 	// FederationJoinToken lets a parent that presents it adopt this daemon
 	// without an operator accepting the request here.
 	FederationJoinToken string `json:"federationJoinToken,omitempty"`
+}
+
+// RelayConfig says which Iroh relays connect hosts that have no direct path.
+// Without any, invites only work between hosts that reach each other directly.
+type RelayConfig struct {
+	Public bool     `json:"public"` // Iroh's public relays
+	Custom []string `json:"custom,omitempty"`
+}
+
+// RelaySettings is `settings.federation.relays`. Public defaults to true.
+type RelaySettings struct {
+	Public *bool    `yaml:"public,omitempty"`
+	Custom []string `yaml:"custom,omitempty"`
+}
+
+func resolveRelays(s RelaySettings) (RelayConfig, error) {
+	out := RelayConfig{Public: s.Public == nil || *s.Public}
+	for _, raw := range s.Custom {
+		raw = strings.TrimSpace(raw)
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
+			return RelayConfig{}, fmt.Errorf("settings.federation.relays.custom must list http(s) URLs, got %q", raw)
+		}
+		out.Custom = append(out.Custom, raw)
+	}
+	return out, nil
 }
 
 // FederationParentSettings is the parent this daemon dials.
@@ -240,7 +268,8 @@ type FederationSettings struct {
 	JoinToken string                    `yaml:"joinToken,omitempty"`
 	Access    []FederationAccessRule    `yaml:"access,omitempty"`
 	// AcceptPeople lists "<hostId-glob>/<handle>" patterns.
-	AcceptPeople []string `yaml:"acceptPeople,omitempty"`
+	AcceptPeople []string      `yaml:"acceptPeople,omitempty"`
+	Relays       RelaySettings `yaml:"relays,omitempty"`
 }
 
 // LanguageModelConfig is the daemon-side OpenAI-compatible Chat Completions
@@ -940,6 +969,10 @@ func LoadWithOptions(o Options) (Config, error) {
 		return Config{}, err
 	}
 	languageModel := resolveLanguageModel(env, settings.LanguageModel, settings.Voice)
+	relays, err := resolveRelays(settings.Federation.Relays)
+	if err != nil {
+		return Config{}, err
+	}
 	turnTriage, err := resolveTurnTriage(settings.TurnTriage, languageModel)
 	if err != nil {
 		return Config{}, err
@@ -976,6 +1009,7 @@ func LoadWithOptions(o Options) (Config, error) {
 		Inference:              inference,
 		FederationAccess:       settings.Federation.Access,
 		FederationAcceptPeople: settings.Federation.AcceptPeople,
+		Relays:                 relays,
 		FederationChildren:     settings.Federation.Children,
 		FederationJoinToken:    strings.TrimSpace(value(env, "TANDEM_JOIN_TOKEN", settings.Federation.JoinToken)),
 	}, nil

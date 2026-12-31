@@ -82,7 +82,7 @@ func (s *Service) recordPaddlerMessage(env Envelope, slug string, log *slog.Logg
 	item := store.PaddlerInboxItem{ID: env.ID, Slug: slug, Kind: messageReceived, Payload: string(payload)}
 	inbound := store.AgentMsgInbound{
 		ID: env.ID, ToSession: to, LinkID: plan.linkID, FromHost: env.From.Host, FromAgent: env.From.Agent,
-		Kind: env.Kind, Status: StatusQueued, ReceivedAt: now,
+		Kind: env.Kind, Status: StatusQueued, ReceivedAt: now, GrantID: env.Grant,
 	}
 	inserted, err := s.st.AdmitPaddlerMessage(item, inbound, obligation, env.ThreadID, env.Hop, env.RequestID, plan.closeAs, true)
 	if errors.Is(err, store.ErrPaddlerInboxGone) {
@@ -105,7 +105,7 @@ func (s *Service) recordPaddlerMessage(env Envelope, slug string, log *slog.Logg
 func inboundObligation(env Envelope, at int64) store.AgentMsgObligation {
 	return store.AgentMsgObligation{
 		RequestID: env.RequestID, Session: env.To.Agent, AskerHost: env.From.Host, AskerAgent: env.From.Agent, AskerName: env.From.Name,
-		ThreadID: env.ThreadID, MessageID: env.ID, Hop: env.Hop, CreatedAt: at,
+		ThreadID: env.ThreadID, MessageID: env.ID, Hop: env.Hop, CreatedAt: at, GrantID: env.Grant,
 	}
 }
 
@@ -127,6 +127,9 @@ func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerI
 	}
 	if claimed, err := s.st.PaddlerInboxClaimed(item); err != nil || !claimed || ctx.Err() != nil {
 		return true, errInboxBeforeTurn
+	}
+	if s.mayStart(env, slog.With("envelope_id", env.ID, "paddler", item.Slug)) != nil {
+		return false, store.ErrPaddlerInboxRemoved
 	}
 	ids := s.paddlers()
 	if ids == nil {
@@ -156,6 +159,9 @@ func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerI
 		return true, errInboxBeforeTurn
 	}
 	if _, err := receipt.Wait(ctx); err != nil {
+		if errors.Is(err, errPeerLinkEnded) {
+			return false, store.ErrPaddlerInboxRemoved
+		}
 		if errors.Is(err, errInboxBeforeTurn) || ctx.Err() != nil {
 			return true, errInboxBeforeTurn
 		}
@@ -190,6 +196,9 @@ func (s *Service) startPaddlerTurn(ctx context.Context, item store.PaddlerInboxI
 		if err := sess.Wake(ctx); err != nil || !canStart() {
 			return errInboxBeforeTurn
 		}
+	}
+	if err := s.mayStart(env, slog.With("envelope_id", env.ID, "session_id", sess.ID)); err != nil {
+		return err
 	}
 	if env.Kind != KindAsk {
 		return nil

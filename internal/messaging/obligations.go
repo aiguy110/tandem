@@ -170,6 +170,8 @@ func (s *Service) expireObligations(now time.Time) {
 	}
 }
 
+const recipientGoneNotice = "The agent you asked was closed before it answered."
+
 // SessionClosed is called after a user closes a session (not at daemon
 // shutdown). Asks it had not answered are reported to their askers with
 // recipient_gone, and its own pending requests are dropped. A paddler's
@@ -191,9 +193,9 @@ func (s *Service) SessionClosed(sessionID string) {
 		env := Envelope{
 			ID: newID("msg_"), ThreadID: ob.ThreadID, Kind: KindSystem, RequestID: ob.RequestID,
 			From: Address{Host: s.selfID(), Agent: sessionID}, To: Address{Host: ob.AskerHost, Agent: ob.AskerAgent, Name: ob.AskerName},
-			Body:   "The agent you asked was closed before it answered.",
+			Body:   recipientGoneNotice,
 			Hop:    ob.Hop + 1,
-			SentAt: s.now().UTC().Format(time.RFC3339), System: &SystemInfo{Event: EventRecipientGone},
+			SentAt: s.now().UTC().Format(time.RFC3339), System: &SystemInfo{Event: EventRecipientGone}, Grant: ob.GrantID,
 		}
 		s.dispatchAsync(env, "")
 	}
@@ -230,30 +232,34 @@ func (s *Service) expireRequests(ctx context.Context, now time.Time) {
 		if ctx.Err() != nil {
 			return
 		}
-		// Paddler admission checks linkless answers and closes requests
-		// under this endpoint's lock. Serialize the timeout with that decision.
-		var closed bool
-		if _, paddler := paddlerSlug(r.Session); paddler {
-			lock := s.lockFor(r.Session)
-			lock.Lock()
-			closed = s.closeRequest(r.RequestID, "timeout")
-			lock.Unlock()
-		} else {
-			closed = s.closeRequest(r.RequestID, "timeout")
-		}
-		if !closed {
+		if !s.giveUpRequest(r, "timeout", "expired", now) {
 			continue
 		}
 		slog.Warn("agent ask timed out", "request_id", r.RequestID, "session_id", r.Session, "to", r.ToHost+"~"+r.ToAgent, "timeout_sec", r.TimeoutSec)
-		// The ask may still sit in the outbox (recipient host offline): it
-		// must not be delivered after the asker has been told it timed out.
-		if row, err := s.st.AgentMsgOutbox(r.MessageID); err == nil && row != nil && row.Status == "pending" {
-			if err := s.st.UpdateAgentMsgOutbox(row.ID, "failed", "", "expired", row.Attempts, ms(now)); err != nil {
-				slog.Warn("agent outbox cancel failed", "envelope_id", row.ID, "error", err)
-			}
-		}
 		peer := Address{Host: r.ToHost, Agent: r.ToAgent, Name: r.ToName}
 		body := fmt.Sprintf("No answer from %s to request %s within %s.", s.Ref(peer), r.RequestID, (time.Duration(r.TimeoutSec) * time.Second).String())
 		s.deliverSystem(r.Session, EventTimeout, body, r.RequestID, r.ThreadID, peer)
 	}
+}
+
+// giveUpRequest closes an ask nobody will answer any more and reports whether
+// it was still open. The ask may still sit in the outbox (recipient host
+// offline): it must not be delivered after the asker has been told.
+func (s *Service) giveUpRequest(r store.AgentMsgRequest, status, outboxError string, now time.Time) bool {
+	// Paddler admission checks linkless answers and closes requests
+	// under this endpoint's lock. Serialize this with that decision.
+	if _, paddler := paddlerSlug(r.Session); paddler {
+		lock := s.lockFor(r.Session)
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	if !s.closeRequest(r.RequestID, status) {
+		return false
+	}
+	if row, err := s.st.AgentMsgOutbox(r.MessageID); err == nil && row != nil && row.Status == "pending" {
+		if err := s.st.UpdateAgentMsgOutbox(row.ID, "failed", "", outboxError, row.Attempts, ms(now)); err != nil {
+			slog.Warn("agent outbox cancel failed", "envelope_id", row.ID, "error", err)
+		}
+	}
+	return true
 }

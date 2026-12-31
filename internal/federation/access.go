@@ -322,6 +322,11 @@ var commandLevels = map[string]Level{
 	"paddler_proposal_resolve": LevelAdmin,
 	"telegram_admin":           LevelAdmin,
 	"people_admin":             LevelAdmin,
+	"invite_create":            LevelAdmin,
+	"invite_check":             LevelAdmin,
+	"invite_redeem":            LevelAdmin,
+	"invite_list":              LevelAdmin,
+	"invite_revoke":            LevelAdmin,
 	"dashboard_access":         LevelAdmin,
 }
 

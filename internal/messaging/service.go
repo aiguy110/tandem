@@ -125,7 +125,10 @@ type Service struct {
 	bg       sync.WaitGroup
 	kick     chan struct{}
 	outboxMu sync.Mutex
-	pull     *pullState
+	// peerOutboxMu is held while the outbox rows on peer links are retried.
+	peerOutboxMu sync.Mutex
+	peers        PeerTransport
+	pull         *pullState
 
 	linkWaitMu sync.Mutex
 	linkWaits  map[string]map[*linkWaiter]struct{}
@@ -295,6 +298,7 @@ func (s *Service) loop() {
 // retry interval has elapsed) and prunes old rows.
 func (s *Service) RunDue(ctx context.Context, forceOutbox bool) {
 	now := s.now()
+	s.sweepPeerLinks(now)
 	s.expireRequests(ctx, now)
 	s.expireObligations(now)
 	s.expireLinkRequests(now)
@@ -316,6 +320,7 @@ func (s *Service) prune(now time.Time) {
 		"inbound": s.st.PruneAgentMsgInbound, "outbox": s.st.PruneAgentMsgOutbox,
 		"requests": s.st.PruneAgentMsgRequests, "obligations": s.st.PruneAgentMsgObligations,
 		"threads": s.st.PruneAgentMsgThreads, "thread_people": s.st.PruneActingForThreads,
+		"peer_links": s.st.PrunePeerLinks,
 	} {
 		if err := fn(cutoff); err != nil {
 			slog.Warn("agent messaging prune failed", "table", name, "error", err)

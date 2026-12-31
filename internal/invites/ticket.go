@@ -1,0 +1,90 @@
+package invites
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"strings"
+	"unicode"
+
+	"github.com/aiguy110/tandem/internal/iroh"
+)
+
+const (
+	ticketPrefix  = "tandem-invite-1:"
+	maxTicketSize = 4096
+	secretSize    = 32
+)
+
+var errBadTicket = errors.New("this is not a complete Tandem invite ticket; copy it again")
+
+// ticket is what the issuer's user hands over. The secret proves it, so a
+// ticket never goes into a log, an error or the store.
+type ticket struct {
+	ID     string       `json:"id"`
+	Secret []byte       `json:"secret"`
+	Addr   iroh.Address `json:"addr"`
+}
+
+func (t ticket) encode() (string, error) {
+	b, err := json.Marshal(t)
+	if err != nil {
+		return "", err
+	}
+	return ticketPrefix + base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// parseTicket accepts a ticket as pasted: chat apps and terminals wrap long
+// lines.
+func parseTicket(s string) (ticket, error) {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
+	raw, ok := strings.CutPrefix(s, ticketPrefix)
+	if !ok || len(s) > maxTicketSize {
+		return ticket{}, errBadTicket
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return ticket{}, errBadTicket
+	}
+	var t ticket
+	if json.Unmarshal(b, &t) != nil || t.ID == "" || len(t.Secret) != secretSize || t.Addr.ID == "" {
+		return ticket{}, errBadTicket
+	}
+	return t, nil
+}
+
+// verifier is what the issuer stores instead of the secret. The secret is
+// random, so a plain hash is enough.
+func verifier(secret []byte) []byte {
+	sum := sha256.Sum256(secret)
+	return sum[:]
+}
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// shareable drops the direct addresses a peer outside this network cannot use:
+// they would only tell it about the LAN, VPN and containers here. Peers on one
+// network still find each other through a relay. Without any relay the private
+// addresses are the only way in, so they stay.
+func shareable(a iroh.Address, relayed bool) iroh.Address {
+	out := iroh.Address{ID: a.ID, Relays: a.Relays}
+	for _, d := range a.Direct {
+		ap, err := netip.ParseAddrPort(d)
+		if err != nil {
+			continue
+		}
+		ip := ap.Addr().Unmap()
+		if !ip.IsGlobalUnicast() || relayed && (ip.IsPrivate() || cgnat.Contains(ip)) {
+			continue
+		}
+		out.Direct = append(out.Direct, d)
+	}
+	return out
+}

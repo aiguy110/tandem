@@ -115,7 +115,7 @@ func (s *Service) outstandingHosts() map[string]struct{} {
 		slog.Warn("agent pull: open requests lookup failed", "error", err)
 	}
 	for _, r := range reqs {
-		if r.ToHost != "" && r.ToHost != self {
+		if r.ToHost != "" && r.ToHost != self && r.GrantID == "" {
 			hosts[r.ToHost] = struct{}{}
 		}
 	}
@@ -374,7 +374,7 @@ func (s *Service) HandlePullAck(origin string, ids []string, results []PullAck) 
 			log.Error("agent pull ack outbox lookup failed", "envelope_id", id, "error", err)
 			continue
 		}
-		if row == nil || row.ToHost != origin || row.Status != "pending" {
+		if row == nil || row.ToHost != origin || row.GrantID != "" || row.Status != "pending" {
 			log.Debug("agent pull ack ignored", "envelope_id", id, "known", row != nil)
 			continue
 		}

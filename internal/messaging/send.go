@@ -297,11 +297,12 @@ func (s *Service) answer(ctx context.Context, sessionID, requestID, kind, body s
 	env := Envelope{
 		ThreadID: ob.ThreadID, Kind: kind, RequestID: requestID, Hop: ob.Hop + 1, Body: body, Progress: progress,
 		From: s.addressFor(sess, ob.Session), To: Address{Host: ob.AskerHost, Agent: ob.AskerAgent, Name: ob.AskerName},
+		Grant: ob.GrantID,
 	}
 	res, err := s.sendFrom(ctx, sess, env)
 	if err != nil {
 		var rej *Rejection
-		if errors.As(err, &rej) && answerRejectionFinal(rej.Code) {
+		if errors.As(err, &rej) && answerRejectionFinal(rej.Code) && !(ob.GrantID != "" && rej.Code == ErrBudgetExceeded) {
 			s.closeObligation(requestID)
 		} else {
 			slog.Info("agent answer rejected; request stays open for a retry", "session_id", sess.ID, "request_id", requestID, "error", err)
@@ -380,6 +381,9 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 	if (env.Kind == KindSend || env.Kind == KindAsk) && env.To.Host == "" {
 		return reject(ErrInvalid, "recipient host is required")
 	}
+	if rej := s.routePeer(&env); rej != nil {
+		return reject(rej.Code, rej.Message)
+	}
 	// A reply on this thread must reach this session of a per-thread
 	// paddler, and the open ask is shown on the session holding the thread;
 	// record it before the ask is summarized or can be answered.
@@ -393,7 +397,7 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 		req := store.AgentMsgRequest{
 			RequestID: env.RequestID, Session: env.From.Agent, ToHost: env.To.Host, ToAgent: env.To.Agent, ToName: env.To.Name,
 			ThreadID: env.ThreadID, MessageID: env.ID, Status: "open", TimeoutSec: env.TimeoutSec,
-			CreatedAt: ms(now), Deadline: ms(now.Add(time.Duration(env.TimeoutSec) * time.Second)),
+			CreatedAt: ms(now), Deadline: ms(now.Add(time.Duration(env.TimeoutSec) * time.Second)), GrantID: env.Grant,
 		}
 		if err := s.st.AddAgentMsgRequest(req); err != nil {
 			log.Error("agent request record failed", "error", err)
@@ -447,13 +451,16 @@ func (s *Service) dispatch(ctx context.Context, env Envelope, fromSession string
 	if env.To.Host == s.selfID() {
 		return s.Deliver(ctx, "", env)
 	}
+	if rej := s.routePeer(&env); rej != nil {
+		return rejected(env.ID, rej.Code, rej.Message)
+	}
 	raw, err := json.Marshal(env)
 	if err != nil {
 		return rejected(env.ID, ErrInvalid, err.Error())
 	}
 	row := store.AgentMsgOutbox{
 		ID: env.ID, FromSession: fromSession, ToHost: env.To.Host, ToAgent: env.To.Agent, Kind: env.Kind,
-		RequestID: env.RequestID, Envelope: string(raw), Status: "pending", CreatedAt: ms(s.now()), NextAttemptAt: ms(s.now()),
+		RequestID: env.RequestID, Envelope: string(raw), Status: "pending", CreatedAt: ms(s.now()), NextAttemptAt: ms(s.now()), GrantID: env.Grant,
 	}
 	if err := s.st.AddAgentMsgOutbox(row); err != nil {
 		slog.Error("agent outbox persist failed", "envelope_id", env.ID, "error", err)
@@ -594,6 +601,10 @@ func (s *Service) callFederation(ctx context.Context, hostID string, payload map
 // that the rejection came from federation's access policy on the way, rather
 // than from the recipient's messaging rules.
 func (s *Service) callRemote(ctx context.Context, env Envelope) (res Result, fedDenied bool, err error) {
+	if env.Grant != "" {
+		res, err = s.sendPeer(ctx, env)
+		return res, false, err
+	}
 	raw, denied, err := s.callFederation(ctx, env.To.Host, map[string]any{"t": "agent_message_deliver", "envelope": env})
 	if err != nil {
 		return Result{}, false, err
@@ -624,12 +635,28 @@ func (s *Service) callRemote(ctx context.Context, env Envelope) (res Result, fed
 
 // flushOutbox retries every pending outbox row. Rows older than 24 hours are
 // failed and their sender told. Nothing is attempted while paused.
+// Messages on peer links are retried in the background: dialing a host that
+// is offline takes long, and must not hold up the others.
 func (s *Service) flushOutbox(ctx context.Context, forced bool) {
 	if s.Paused() {
 		return
 	}
 	s.outboxMu.Lock()
-	defer s.outboxMu.Unlock()
+	s.flushRows(ctx, forced, false)
+	s.outboxMu.Unlock()
+	if s.peers == nil || !s.peerOutboxMu.TryLock() {
+		return
+	}
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		defer s.peerOutboxMu.Unlock()
+		s.flushRows(ctx, forced, true)
+	}()
+}
+
+// flushRows is flushOutbox for the rows on peer links, or for all others.
+func (s *Service) flushRows(ctx context.Context, forced, onPeerLink bool) {
 	rows, err := s.st.PendingAgentMsgOutbox()
 	if err != nil {
 		slog.Error("agent outbox scan failed", "error", err)
@@ -639,6 +666,9 @@ func (s *Service) flushOutbox(ctx context.Context, forced bool) {
 	for _, row := range rows {
 		if ctx.Err() != nil {
 			return
+		}
+		if (row.GrantID != "") != onPeerLink {
+			continue
 		}
 		var env Envelope
 		if err := json.Unmarshal([]byte(row.Envelope), &env); err != nil {

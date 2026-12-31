@@ -50,6 +50,7 @@ func (s *Service) scriptDirectory(ctx context.Context, slug, query string) []Dir
 	entries := s.LocalDirectory(requester, "")
 	if requester != nil {
 		entries = append(entries, s.remoteDirectories(ctx, *requester)...)
+		entries = append(entries, s.peerDirectory(requester.Agent)...)
 	}
 	names := s.hostNames()
 	out := entries[:0]

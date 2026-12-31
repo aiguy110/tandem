@@ -772,3 +772,18 @@ func TestResolveInferenceRejectsInvalidProviders(t *testing.T) {
 		}
 	}
 }
+
+func TestFederationRelays(t *testing.T) {
+	off := false
+	if got, err := resolveRelays(RelaySettings{}); err != nil || !got.Public || got.Custom != nil {
+		t.Errorf("default = %+v, %v", got, err)
+	}
+	if got, err := resolveRelays(RelaySettings{Public: &off, Custom: []string{" https://relay.example/ "}}); err != nil || got.Public || len(got.Custom) != 1 || got.Custom[0] != "https://relay.example/" {
+		t.Errorf("own relay = %+v, %v", got, err)
+	}
+	for _, bad := range []string{"", "relay.example", "ws://relay.example", "https://"} {
+		if _, err := resolveRelays(RelaySettings{Custom: []string{bad}}); err == nil {
+			t.Errorf("accepted relay %q", bad)
+		}
+	}
+}

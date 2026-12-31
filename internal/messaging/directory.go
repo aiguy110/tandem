@@ -215,6 +215,7 @@ func (s *Service) Directory(ctx context.Context, sessionID, query string) ([]Dir
 	requester := s.addressOf(sess)
 	entries := s.LocalDirectory(&requester, "")
 	entries = append(entries, s.remoteDirectories(ctx, requester)...)
+	entries = append(entries, s.peerDirectory(requester.Agent)...)
 	// References are viewer-relative: a remote host formatted its own, so
 	// every entry is re-rendered with the names this host uses.
 	names := s.hostNames()
@@ -400,6 +401,9 @@ func (s *Service) resolveRef(ctx context.Context, sess *session.Session, kind re
 		// Users are not listed; the recipient's host checks the handle
 		// and the link.
 		return Address{Host: hostID, Agent: UserEndpointID(agentSel), Name: agentSel}, nil
+	}
+	if addr, ok := s.resolvePeer(s.addressOf(sess).Agent, hostID, raw, names); ok {
+		return addr, nil
 	}
 	wantID := agentSel
 	if kind == refPaddler {

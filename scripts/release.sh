@@ -35,6 +35,7 @@ esac
 if [[ "${RELEASE_SKIP_UI:-0}" != "1" ]]; then
   "$repo_root/scripts/stage-go-ui.sh"
 fi
+GOARCH="$goarch" "$repo_root/scripts/stage-iroh-helper.sh"
 if [[ "${RELEASE_SKIP_TESTS:-0}" != "1" ]]; then
   go test ./...
 fi
@@ -65,7 +66,7 @@ const manifest = {
   buildTime: process.env.BUILD_TIME,
   target: { os: process.env.GOOS, arch: process.env.GOARCH },
   sha256: process.env.BINARY_SHA,
-  embedded: ["React UI", "config.yml.example agent catalog"],
+  embedded: ["React UI", "config.yml.example agent catalog", "Iroh transport helper"],
   externalDependencies: [
     { name: "Git", requiredWhen: "creating or managing Git worktree workspaces" },
     { name: "agent CLI", requiredWhen: "launching the corresponding configured Claude, Codex, or Pi agent" },

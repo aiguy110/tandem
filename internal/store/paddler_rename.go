@@ -87,6 +87,7 @@ func (s *Store) RenamePaddler(r PaddlerRename) error {
 		{`UPDATE sessions SET spec = json_set(spec, '$.paddler.slug', ?) WHERE json_valid(spec) AND json_extract(spec, '$.paddler.slug') = ?`, []any{r.To, r.From}},
 		// Endpoint columns that only ever name a local endpoint.
 		{`UPDATE agent_msg_links SET toSession = ? WHERE toSession = ?`, []any{newEP, oldEP}},
+		{`UPDATE peer_links SET localAgent = ? WHERE localAgent = ?`, []any{newEP, oldEP}},
 		{`UPDATE agent_msg_inbound SET toSession = ? WHERE toSession = ?`, []any{newEP, oldEP}},
 		{`UPDATE agent_msg_requests SET session = ? WHERE session = ?`, []any{newEP, oldEP}},
 		{`UPDATE agent_msg_obligations SET session = ? WHERE session = ?`, []any{newEP, oldEP}},
@@ -178,10 +179,10 @@ VALUES (?, 'endpoint_rename', ?, ?, 'system', 'delivered', ?) ON CONFLICT(id) DO
 func (s *Store) AgentMsgEndpointPeerHosts(self, endpoint string) (map[string]struct{}, error) {
 	hosts := make(map[string]struct{})
 	rows, err := s.db.Query(`SELECT fromHost FROM agent_msg_links WHERE toSession = ?1
-UNION SELECT toHost FROM agent_msg_requests WHERE session = ?1 AND status = 'open'
-UNION SELECT askerHost FROM agent_msg_obligations WHERE session = ?1 AND status IN ('open', 'pending')
+UNION SELECT toHost FROM agent_msg_requests WHERE session = ?1 AND status = 'open' AND grantId = ''
+UNION SELECT askerHost FROM agent_msg_obligations WHERE session = ?1 AND status IN ('open', 'pending') AND grantId = ''
 UNION SELECT peerHost FROM agent_msg_link_requests WHERE session = ?1
-UNION SELECT toHost FROM agent_msg_outbox WHERE status = 'pending' AND json_valid(envelope) AND json_extract(envelope, '$.from.agent') = ?1`, endpoint)
+UNION SELECT toHost FROM agent_msg_outbox WHERE status = 'pending' AND grantId = '' AND json_valid(envelope) AND json_extract(envelope, '$.from.agent') = ?1`, endpoint)
 	if err != nil {
 		return hosts, err
 	}

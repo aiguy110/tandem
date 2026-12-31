@@ -82,6 +82,9 @@ build_time="$(git show -s --format=%cI HEAD)"
 VERSION="$version" ./scripts/stage-go-ui.sh
 phase_done "UI install + build + stage"
 
+./scripts/stage-iroh-helper.sh --optional
+phase_done "Iroh helper"
+
 echo "==> Building native daemon"
 tmp_binary="$(mktemp ./tandem.build.XXXXXX)"
 trap 'rm -f -- "$tmp_binary"' EXIT

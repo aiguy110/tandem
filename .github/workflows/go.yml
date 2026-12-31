@@ -59,6 +59,16 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - name: Install the musl C compiler for the Iroh helper
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            iroh-helper/target
+          key: iroh-helper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('iroh-helper/Cargo.lock') }}
+      - name: Build the Iroh helper
+        run: scripts/stage-iroh-helper.sh
       - name: Stage embedded UI
         run: scripts/stage-go-ui.sh
       - run: go test ./...
@@ -117,6 +127,14 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
+      - name: Install the musl C compiler for the Iroh helper
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            iroh-helper/target
+          key: iroh-helper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('iroh-helper/Cargo.lock') }}
       - name: Build release artifact
         env:
           VERSION: 0.0.0-${{ github.run_id }}

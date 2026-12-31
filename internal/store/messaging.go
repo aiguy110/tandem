@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // Agent messaging persistence (docs/agent-messaging.md). Every table is
@@ -302,6 +303,9 @@ WHERE status = 'open' AND (session = ? OR (toHost = ? AND toAgent = ?))`, endpoi
 WHERE status = 'open' AND (session = ? OR (askerHost = ? AND askerAgent = ?))`, at, endpoint, host, endpoint); err != nil {
 		return nil, err
 	}
+	if err := endPeerLinksOf(tx, endpoint, at); err != nil {
+		return nil, err
+	}
 	// Outbox fromSession names the transcript to update, not the endpoint.
 	// Read the sender from the envelope to also catch sends/answers after a rotation.
 	if _, err := tx.Exec(`UPDATE agent_msg_outbox SET status = 'failed', error = 'recipient_gone', updatedAt = ?
@@ -325,6 +329,9 @@ type AgentMsgInbound struct {
 	Kind       string
 	Status     string
 	ReceivedAt int64
+	// GrantID is the peer link the message arrived on. It is not stored; it
+	// limits which open asks the message answers.
+	GrantID string
 }
 
 func (s *Store) AgentMsgInbound(id string) (*AgentMsgInbound, error) {
@@ -409,13 +416,16 @@ type AgentMsgOutbox struct {
 	CreatedAt     int64
 	NextAttemptAt int64
 	UpdatedAt     int64
+	// GrantID is the peer link the envelope must travel on ("" for ordinary
+	// messages).
+	GrantID string
 }
 
-const agentMsgOutboxColumns = `id, fromSession, toHost, toAgent, kind, requestId, envelope, status, result, error, attempts, createdAt, nextAttemptAt, updatedAt`
+const agentMsgOutboxColumns = `id, fromSession, toHost, toAgent, kind, requestId, envelope, status, result, error, attempts, createdAt, nextAttemptAt, updatedAt, grantId`
 
 func scanAgentMsgOutbox(row interface{ Scan(...any) error }) (AgentMsgOutbox, error) {
 	var o AgentMsgOutbox
-	err := row.Scan(&o.ID, &o.FromSession, &o.ToHost, &o.ToAgent, &o.Kind, &o.RequestID, &o.Envelope, &o.Status, &o.Result, &o.Error, &o.Attempts, &o.CreatedAt, &o.NextAttemptAt, &o.UpdatedAt)
+	err := row.Scan(&o.ID, &o.FromSession, &o.ToHost, &o.ToAgent, &o.Kind, &o.RequestID, &o.Envelope, &o.Status, &o.Result, &o.Error, &o.Attempts, &o.CreatedAt, &o.NextAttemptAt, &o.UpdatedAt, &o.GrantID)
 	return o, err
 }
 
@@ -431,8 +441,8 @@ func (s *Store) AddAgentMsgOutbox(o AgentMsgOutbox) error {
 	if o.Status == "" {
 		o.Status = "pending"
 	}
-	_, err := s.db.Exec(`INSERT INTO agent_msg_outbox (`+agentMsgOutboxColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		o.ID, o.FromSession, o.ToHost, o.ToAgent, o.Kind, o.RequestID, o.Envelope, o.Status, o.Result, o.Error, o.Attempts, o.CreatedAt, o.NextAttemptAt, o.UpdatedAt)
+	_, err := s.db.Exec(`INSERT INTO agent_msg_outbox (`+agentMsgOutboxColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		o.ID, o.FromSession, o.ToHost, o.ToAgent, o.Kind, o.RequestID, o.Envelope, o.Status, o.Result, o.Error, o.Attempts, o.CreatedAt, o.NextAttemptAt, o.UpdatedAt, o.GrantID)
 	return err
 }
 
@@ -481,8 +491,9 @@ func (s *Store) PendingAgentMsgOutbox() ([]AgentMsgOutbox, error) {
 
 // PendingAgentMsgOutboxForHost lists up to limit undelivered envelopes
 // addressed to host, oldest first: what a pull from that host is served.
+// Envelopes on a peer link are not among them; they only travel on that link.
 func (s *Store) PendingAgentMsgOutboxForHost(host string, limit int) ([]AgentMsgOutbox, error) {
-	rows, err := s.db.Query(`SELECT `+agentMsgOutboxColumns+` FROM agent_msg_outbox WHERE status = 'pending' AND toHost = ? ORDER BY createdAt, id LIMIT ?`, host, limit)
+	rows, err := s.db.Query(`SELECT `+agentMsgOutboxColumns+` FROM agent_msg_outbox WHERE status = 'pending' AND toHost = ? AND grantId = '' ORDER BY createdAt, id LIMIT ?`, host, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -528,13 +539,16 @@ type AgentMsgRequest struct {
 	CreatedAt  int64
 	Deadline   int64
 	ClosedAt   int64
+	// GrantID is the peer link the ask was sent on; only that link may
+	// answer it.
+	GrantID string
 }
 
-const agentMsgRequestColumns = `requestId, session, toHost, toAgent, toName, threadId, messageId, status, timeoutSec, createdAt, deadline, COALESCE(closedAt, 0)`
+const agentMsgRequestColumns = `requestId, session, toHost, toAgent, toName, threadId, messageId, status, timeoutSec, createdAt, deadline, COALESCE(closedAt, 0), grantId`
 
 func scanAgentMsgRequest(row interface{ Scan(...any) error }) (AgentMsgRequest, error) {
 	var r AgentMsgRequest
-	err := row.Scan(&r.RequestID, &r.Session, &r.ToHost, &r.ToAgent, &r.ToName, &r.ThreadID, &r.MessageID, &r.Status, &r.TimeoutSec, &r.CreatedAt, &r.Deadline, &r.ClosedAt)
+	err := row.Scan(&r.RequestID, &r.Session, &r.ToHost, &r.ToAgent, &r.ToName, &r.ThreadID, &r.MessageID, &r.Status, &r.TimeoutSec, &r.CreatedAt, &r.Deadline, &r.ClosedAt, &r.GrantID)
 	return r, err
 }
 
@@ -542,8 +556,8 @@ func (s *Store) AddAgentMsgRequest(r AgentMsgRequest) error {
 	if r.Status == "" {
 		r.Status = "open"
 	}
-	_, err := s.db.Exec(`INSERT INTO agent_msg_requests (requestId, session, toHost, toAgent, toName, threadId, messageId, status, timeoutSec, createdAt, deadline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.RequestID, r.Session, r.ToHost, r.ToAgent, r.ToName, r.ThreadID, r.MessageID, r.Status, r.TimeoutSec, r.CreatedAt, r.Deadline)
+	_, err := s.db.Exec(`INSERT INTO agent_msg_requests (requestId, session, toHost, toAgent, toName, threadId, messageId, status, timeoutSec, createdAt, deadline, grantId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.RequestID, r.Session, r.ToHost, r.ToAgent, r.ToName, r.ThreadID, r.MessageID, r.Status, r.TimeoutSec, r.CreatedAt, r.Deadline, r.GrantID)
 	return err
 }
 
@@ -622,14 +636,16 @@ type AgentMsgObligation struct {
 	ReminderPrompt string
 	Status         string // pending | open | closed
 	CreatedAt      int64
+	// GrantID is the peer link the ask arrived on; its answer goes back on it.
+	GrantID string
 }
 
-const agentMsgObligationColumns = `requestId, session, askerHost, askerAgent, askerName, threadId, messageId, hop, armedPrompt, reminded, reminderPrompt, status, createdAt`
+const agentMsgObligationColumns = `requestId, session, askerHost, askerAgent, askerName, threadId, messageId, hop, armedPrompt, reminded, reminderPrompt, status, createdAt, grantId`
 
 func scanAgentMsgObligation(row interface{ Scan(...any) error }) (AgentMsgObligation, error) {
 	var o AgentMsgObligation
 	var reminded int
-	err := row.Scan(&o.RequestID, &o.Session, &o.AskerHost, &o.AskerAgent, &o.AskerName, &o.ThreadID, &o.MessageID, &o.Hop, &o.ArmedPrompt, &reminded, &o.ReminderPrompt, &o.Status, &o.CreatedAt)
+	err := row.Scan(&o.RequestID, &o.Session, &o.AskerHost, &o.AskerAgent, &o.AskerName, &o.ThreadID, &o.MessageID, &o.Hop, &o.ArmedPrompt, &reminded, &o.ReminderPrompt, &o.Status, &o.CreatedAt, &o.GrantID)
 	o.Reminded = reminded != 0
 	return o, err
 }
@@ -646,8 +662,8 @@ func addAgentMsgObligation(db agentMsgWriter, o AgentMsgObligation) error {
 	if o.Reminded {
 		reminded = 1
 	}
-	_, err := db.Exec(`INSERT INTO agent_msg_obligations (`+agentMsgObligationColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		o.RequestID, o.Session, o.AskerHost, o.AskerAgent, o.AskerName, o.ThreadID, o.MessageID, o.Hop, o.ArmedPrompt, reminded, o.ReminderPrompt, o.Status, o.CreatedAt)
+	_, err := db.Exec(`INSERT INTO agent_msg_obligations (`+agentMsgObligationColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		o.RequestID, o.Session, o.AskerHost, o.AskerAgent, o.AskerName, o.ThreadID, o.MessageID, o.Hop, o.ArmedPrompt, reminded, o.ReminderPrompt, o.Status, o.CreatedAt, o.GrantID)
 	return err
 }
 
@@ -932,5 +948,5 @@ func deleteAgentMessagingForSession(tx interface {
 			return err
 		}
 	}
-	return nil
+	return endPeerLinksOf(tx, id, time.Now().UnixMilli())
 }

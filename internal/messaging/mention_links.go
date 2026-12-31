@@ -60,6 +60,10 @@ func (s *Service) linkMention(ctx context.Context, sess *session.Session, from, 
 		return nil
 	}
 	log = log.With("to", dest.String())
+	if known, err := s.peerMention(from.Agent, dest); known {
+		log.Info("agent mention of an agent linked by invite", "error", err)
+		return err
+	}
 	if dest.Host == s.selfID() {
 		back := dest
 		if slug, ok := paddlerSlug(dest.Agent); ok {

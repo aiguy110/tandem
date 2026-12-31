@@ -1147,7 +1147,7 @@ func TestLateReplyAfterAskClosedUsesLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "ask delivered", func() bool { return len(bobAd.promptTexts()) == 1 })
-	h.svc.closeRequestsTo("alice", h.addr("bob"), "replied")
+	h.svc.closeRequestsTo("alice", h.addr("bob"), "", "replied")
 	reply := Envelope{ID: "msg_late", ThreadID: "thr_x", Kind: KindReply, RequestID: ask.RequestID, From: h.addr("bob"), To: h.addr("alice"), Body: "late answer", Hop: 1, SentAt: "now"}
 	if res := h.svc.Deliver(ctx, "", reply); res.Error != ErrUnknownRequest {
 		t.Fatalf("without a link: %+v", res)

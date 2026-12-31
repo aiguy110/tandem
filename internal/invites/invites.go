@@ -1,0 +1,479 @@
+// Package invites links one local agent to one agent on a host outside the
+// fleet (docs/federation.md, "Agent invites"). A person on one host creates a
+// ticket, a person on the other redeems it, and messages then travel between
+// the two agents over Iroh until the deadline or a revocation. The store keeps
+// the links, internal/messaging enforces them, and this package runs the
+// protocol between the two hosts.
+package invites
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/aiguy110/tandem/internal/iroh"
+	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/store"
+)
+
+const (
+	DefaultBudget   = 60 // messages per hour in each direction
+	maxBudget       = 10_000
+	DefaultLifetime = 24 * time.Hour
+	MinLifetime     = time.Minute
+	MaxLifetime     = 30 * 24 * time.Hour
+
+	// onlineWait bounds how long creating a ticket waits for a relay.
+	onlineWait = 10 * time.Second
+	loopEvery  = 30 * time.Second
+	// idleStop is how long the endpoint stays up without any link or invite.
+	idleStop = 10 * time.Minute
+	// keepEnded is how long ended links are listed. It covers MaxLifetime, so
+	// a peer that asks about a link before its deadline always gets an answer.
+	keepEnded = 31 * 24 * time.Hour
+)
+
+// Transport is this host's Iroh endpoint.
+type Transport interface {
+	ID() string
+	// Relayed reports whether relays are configured.
+	Relayed() bool
+	Start(ctx context.Context) error
+	Stop()
+	Online(ctx context.Context) (iroh.Address, error)
+	Address() iroh.Address
+	Dial(ctx context.Context, addr iroh.Address, alpn string) (net.Conn, error)
+	Accept(ctx context.Context) (iroh.Stream, error)
+}
+
+// Messaging is the part of internal/messaging that links attach to.
+type Messaging interface {
+	SelfID() string
+	EndpointFor(agent string) (messaging.Address, error)
+	FleetHostNames() map[string]string
+	Ref(messaging.Address) string
+	DeliverPeer(ctx context.Context, link store.PeerLink, env messaging.Envelope) messaging.Result
+	PeerLinksChanged()
+}
+
+type Options struct {
+	Store     *store.Store
+	Messaging Messaging
+	Transport Transport
+	HostName  string // what peers are told this host is called
+	Now       func() time.Time
+}
+
+type Service struct {
+	st     *store.Store
+	msg    Messaging
+	tr     Transport
+	name   string
+	now    func() time.Time
+	client *http.Client
+	server *http.Server
+	wake   chan struct{}
+
+	mu       sync.Mutex
+	lastUse  time.Time
+	up       bool                 // the endpoint was started and not stopped since
+	greet    bool                 // peers have not heard this endpoint's current address
+	coolDown map[string]time.Time // endpoint ID to when it may be dialled again
+}
+
+func New(o Options) *Service {
+	s := &Service{st: o.Store, msg: o.Messaging, tr: o.Transport, name: cleanName(o.HostName), now: o.Now,
+		wake: make(chan struct{}, 1), coolDown: map[string]time.Time{}}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	s.client = s.newClient()
+	s.server = s.newServer()
+	return s
+}
+
+// Scope is what a person allows on one side. Nil fields mean the default when
+// creating an invite, and the issuer's maximum when redeeming one.
+type Scope struct {
+	BudgetIn  *int          // messages per hour from the peer; 0 forbids them
+	BudgetOut *int          // messages per hour to the peer
+	Lifetime  time.Duration // 0 is the default
+}
+
+func (sc Scope) check() error {
+	for _, b := range []*int{sc.BudgetIn, sc.BudgetOut} {
+		if b != nil && (*b < 0 || *b > maxBudget) {
+			return fmt.Errorf("a budget is 0 to %d messages per hour", maxBudget)
+		}
+	}
+	if sc.Lifetime != 0 && (sc.Lifetime < MinLifetime || sc.Lifetime > MaxLifetime) {
+		return errors.New("an invite lasts from 1 minute to 30 days")
+	}
+	return nil
+}
+
+// AgentInfo names an agent to people.
+type AgentInfo struct {
+	messaging.Address
+	Ref string `json:"ref,omitempty"`
+}
+
+// Info is a link or invite as the UI shows it.
+type Info struct {
+	ID        string     `json:"id"`
+	Role      string     `json:"role"`
+	State     string     `json:"state"`
+	EndReason string     `json:"endReason,omitempty"`
+	Agent     AgentInfo  `json:"agent"`
+	Peer      *AgentInfo `json:"peer,omitempty"` // nil until redeemed
+	// PeerHostName is what the peer calls itself, which proves nothing;
+	// PeerEndpoint is the key it proved.
+	PeerHostName string `json:"peerHostName,omitempty"`
+	PeerEndpoint string `json:"peerEndpoint,omitempty"`
+	BudgetIn     int    `json:"budgetIn"`
+	BudgetOut    int    `json:"budgetOut"`
+	CreatedAt    int64  `json:"createdAt"`
+	RedeemedAt   int64  `json:"redeemedAt,omitempty"`
+	ExpiresAt    int64  `json:"expiresAt"`
+	EndedAt      int64  `json:"endedAt,omitempty"`
+	// PeerUnaware: this host ended the link and could not tell the peer yet.
+	PeerUnaware bool `json:"peerUnaware,omitempty"`
+}
+
+// Preview is what a ticket offers, before it is redeemed. Budgets and deadline
+// are seen from this host.
+type Preview struct {
+	ID           string            `json:"id"`
+	Peer         messaging.Address `json:"peer"`
+	PeerHostName string            `json:"peerHostName,omitempty"`
+	PeerEndpoint string            `json:"peerEndpoint"`
+	BudgetIn     int               `json:"budgetIn"`
+	BudgetOut    int               `json:"budgetOut"`
+	ExpiresAt    int64             `json:"expiresAt"`
+	// ActsForOwner: the link accepts messages acting for the peer host's own
+	// owner, and gives that person no other access.
+	ActsForOwner bool `json:"actsForOwner"`
+}
+
+// Create makes an invite to agent and returns its ticket, which is not kept.
+func (s *Service) Create(ctx context.Context, agent string, sc Scope) (string, Info, error) {
+	if err := sc.check(); err != nil {
+		return "", Info{}, err
+	}
+	in, out := DefaultBudget, DefaultBudget
+	if sc.BudgetIn != nil {
+		in = *sc.BudgetIn
+	}
+	if sc.BudgetOut != nil {
+		out = *sc.BudgetOut
+	}
+	if in == 0 && out == 0 {
+		return "", Info{}, errors.New("the invite must allow messages in at least one direction")
+	}
+	if sc.Lifetime == 0 {
+		sc.Lifetime = DefaultLifetime
+	}
+	local, err := s.msg.EndpointFor(agent)
+	if err != nil {
+		return "", Info{}, err
+	}
+	addr, err := s.online(ctx)
+	if err != nil {
+		return "", Info{}, err
+	}
+	if len(addr.Relays) == 0 && len(addr.Direct) == 0 {
+		return "", Info{}, errors.New("no Iroh relay answers and this host has no public address, so a peer could not reach it")
+	}
+	t := ticket{ID: randomID(), Secret: make([]byte, secretSize), Addr: addr}
+	rand.Read(t.Secret)
+	text, err := t.encode()
+	if err != nil {
+		return "", Info{}, err
+	}
+	now := s.now()
+	l := store.PeerLink{ID: t.ID, Role: store.PeerLinkIssuer, State: store.PeerLinkIssued, Verifier: verifier(t.Secret), LocalAgent: local.Agent,
+		BudgetIn: in, BudgetOut: out, CreatedAt: now.UnixMilli(), ExpiresAt: now.Add(sc.Lifetime).UnixMilli()}
+	if err := s.st.AddPeerInvite(l); err != nil {
+		return "", Info{}, err
+	}
+	slog.Info("invite created", "grant", l.ID, "endpoint", l.LocalAgent, "budget_in", in, "budget_out", out, "lifetime", sc.Lifetime, "relayed", len(addr.Relays) > 0)
+	s.Wake()
+	return text, s.info(l, nil), nil
+}
+
+// Check asks the issuer what a ticket offers, without using it up.
+func (s *Service) Check(ctx context.Context, text string) (Preview, error) {
+	t, err := s.parse(text)
+	if err != nil {
+		return Preview{}, err
+	}
+	p, _, err := s.check(ctx, t)
+	return p, err
+}
+
+func (s *Service) parse(text string) (ticket, error) {
+	t, err := parseTicket(text)
+	if err == nil && t.Addr.ID == s.tr.ID() {
+		err = errors.New("this invite was created on this host; redeem it on the other one")
+	}
+	return t, err
+}
+
+func (s *Service) check(ctx context.Context, t ticket) (Preview, offer, error) {
+	if _, err := s.online(ctx); err != nil {
+		return Preview{}, offer{}, err
+	}
+	asked := s.now()
+	var o offer
+	if err := s.call(ctx, t.Addr, "/v1/check", proof{ID: t.ID, Secret: t.Secret}, &o); err != nil {
+		slog.Warn("invite check failed", "grant", t.ID, "peer_endpoint", t.Addr.ID, "error", err)
+		return Preview{}, offer{}, err
+	}
+	if err := o.clean(); err != nil {
+		return Preview{}, offer{}, err
+	}
+	if err := s.vet(o.Host.ID); err != nil {
+		return Preview{}, offer{}, err
+	}
+	slog.Info("invite checked", "grant", t.ID, "peer_endpoint", t.Addr.ID, "peer_host", o.Host.ID)
+	return Preview{ID: t.ID, Peer: o.address(), PeerHostName: o.Host.Name, PeerEndpoint: t.Addr.ID, BudgetIn: o.BudgetOut, BudgetOut: o.BudgetIn,
+		ExpiresAt: asked.UnixMilli() + o.ExpiresInMs, ActsForOwner: true}, o, nil
+}
+
+// Redeem uses up a ticket and links agent with the one that issued it. After a
+// lost confirmation, redeeming again for the same agent finishes the job.
+func (s *Service) Redeem(ctx context.Context, text, agent, alias string, sc Scope) (Info, error) {
+	if err := sc.check(); err != nil {
+		return Info{}, err
+	}
+	t, err := s.parse(text)
+	if err != nil {
+		return Info{}, err
+	}
+	local, err := s.msg.EndpointFor(agent)
+	if err != nil {
+		return Info{}, err
+	}
+	if have, err := s.st.PeerLink(t.ID); err != nil {
+		return Info{}, err
+	} else if have != nil && have.State == store.PeerLinkEnded {
+		return Info{}, store.ErrInviteEnded
+	}
+	p, o, err := s.check(ctx, t)
+	if err != nil {
+		return Info{}, err
+	}
+	alias, err = s.pickAlias(strings.TrimSpace(alias), o.Host, t.Addr.ID)
+	if err != nil {
+		return Info{}, err
+	}
+	// The issuer applies these too; it never lets a link exceed its invite.
+	in, out, life := p.BudgetIn, p.BudgetOut, time.Duration(o.ExpiresInMs)*time.Millisecond
+	if sc.BudgetIn != nil {
+		in = min(in, *sc.BudgetIn)
+	}
+	if sc.BudgetOut != nil {
+		out = min(out, *sc.BudgetOut)
+	}
+	if in == 0 && out == 0 {
+		return Info{}, errors.New("that would allow no messages in either direction")
+	}
+	if sc.Lifetime != 0 {
+		life = min(life, sc.Lifetime)
+	}
+	asked := s.now()
+	var got offer
+	if err := s.call(ctx, t.Addr, "/v1/redeem", redemption{
+		proof: proof{ID: t.ID, Secret: t.Secret}, Host: s.host(), Agent: local.Agent, AgentName: cleanName(local.Name),
+		BudgetIn: out, BudgetOut: in, ExpiresInMs: life.Milliseconds(),
+	}, &got); err != nil {
+		slog.Warn("invite redemption failed", "grant", t.ID, "peer_endpoint", t.Addr.ID, "error", err)
+		return Info{}, err
+	}
+	if err := got.clean(); err != nil {
+		return Info{}, err
+	}
+	if got.Host.ID != o.Host.ID {
+		return Info{}, errors.New("the other host changed its identity while the invite was redeemed")
+	}
+	// Counted from before the request, so this side never outlasts the other.
+	// A repeated redemption gets the terms of the first one.
+	l := store.PeerLink{ID: t.ID, Role: store.PeerLinkImporter, State: store.PeerLinkActive, LocalAgent: local.Agent, EndpointID: t.Addr.ID,
+		PeerHost: got.Host.ID, PeerAgent: got.Agent, PeerName: got.AgentName, BudgetIn: min(got.BudgetOut, p.BudgetIn), BudgetOut: min(got.BudgetIn, p.BudgetOut),
+		CreatedAt: asked.UnixMilli(), RedeemedAt: asked.UnixMilli(), ExpiresAt: min(asked.UnixMilli()+got.ExpiresInMs, p.ExpiresAt)}
+	peer := store.IrohPeer{EndpointID: t.Addr.ID, HostID: got.Host.ID, Name: got.Host.Name, Alias: alias, Address: encodeAddress(t.Addr)}
+	if err := s.st.ImportPeerLink(l, peer); err != nil {
+		slog.Error("redeemed invite could not be stored", "grant", t.ID, "peer_endpoint", t.Addr.ID, "error", err)
+		return Info{}, err
+	}
+	slog.Info("invite redeemed", "grant", l.ID, "role", l.Role, "endpoint", l.LocalAgent, "peer_host", l.PeerHost, "peer_endpoint", l.EndpointID, "budget_in", l.BudgetIn, "budget_out", l.BudgetOut)
+	s.msg.PeerLinksChanged()
+	s.Wake()
+	stored, err := s.st.PeerLink(l.ID)
+	if err != nil || stored == nil {
+		return Info{}, errors.Join(errors.New("the new link is gone"), err)
+	}
+	return s.describe(*stored)
+}
+
+// List returns the links and invites of agent, or all of them when it is "".
+func (s *Service) List(agent string) ([]Info, error) {
+	if agent != "" {
+		local, err := s.msg.EndpointFor(agent)
+		if err != nil {
+			return nil, err
+		}
+		agent = local.Agent
+	}
+	links, err := s.st.PeerLinks()
+	if err != nil {
+		return nil, err
+	}
+	peers, err := s.peers()
+	if err != nil {
+		return nil, err
+	}
+	out := []Info{}
+	for _, l := range links {
+		if agent == "" || l.LocalAgent == agent {
+			out = append(out, s.info(l, peers))
+		}
+	}
+	return out, nil
+}
+
+// Revoke ends a link or withdraws an invite at once. The peer is told when it
+// can be reached.
+func (s *Service) Revoke(id string) (Info, error) {
+	l, err := s.st.PeerLink(id)
+	if err != nil {
+		return Info{}, err
+	}
+	if l == nil {
+		return Info{}, errors.New("no such invite")
+	}
+	ended, err := s.st.EndPeerLink(id, store.PeerLinkRevoked, s.now().UnixMilli())
+	if err != nil {
+		return Info{}, err
+	}
+	if ended {
+		slog.Info("invite revoked", "grant", id, "role", l.Role, "redeemed", l.EndpointID != "", "endpoint", l.LocalAgent, "peer_host", l.PeerHost)
+		s.msg.PeerLinksChanged()
+		s.Wake()
+	}
+	if l, err = s.st.PeerLink(id); err != nil || l == nil {
+		return Info{}, errors.Join(errors.New("no such invite"), err)
+	}
+	return s.describe(*l)
+}
+
+func (s *Service) describe(l store.PeerLink) (Info, error) {
+	peers, err := s.peers()
+	if err != nil {
+		return Info{}, err
+	}
+	return s.info(l, peers), nil
+}
+
+func (s *Service) info(l store.PeerLink, peers map[string]store.IrohPeer) Info {
+	local := messaging.Address{Host: s.msg.SelfID(), Agent: l.LocalAgent}
+	if a, err := s.msg.EndpointFor(l.LocalAgent); err == nil {
+		local = a
+	}
+	i := Info{ID: l.ID, Role: l.Role, State: l.State, EndReason: l.EndReason, Agent: AgentInfo{Address: local, Ref: s.msg.Ref(local)},
+		BudgetIn: l.BudgetIn, BudgetOut: l.BudgetOut, CreatedAt: l.CreatedAt, RedeemedAt: l.RedeemedAt, ExpiresAt: l.ExpiresAt, EndedAt: l.EndedAt, PeerUnaware: l.Notify}
+	if l.State != store.PeerLinkEnded && s.now().UnixMilli() >= l.ExpiresAt { // the sweep has not run yet
+		i.State, i.EndReason, i.EndedAt = store.PeerLinkEnded, store.PeerLinkExpired, l.ExpiresAt
+	}
+	if l.EndpointID != "" {
+		a := messaging.Address{Host: l.PeerHost, Agent: l.PeerAgent, Name: l.PeerName}
+		i.Peer = &AgentInfo{Address: a, Ref: s.msg.Ref(a)}
+		i.PeerEndpoint, i.PeerHostName = l.EndpointID, peers[l.EndpointID].Name
+	}
+	return i
+}
+
+// peers maps endpoint IDs to the known peers.
+func (s *Service) peers() (map[string]store.IrohPeer, error) {
+	list, err := s.st.IrohPeers()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]store.IrohPeer, len(list))
+	for _, p := range list {
+		out[p.EndpointID] = p
+	}
+	return out, nil
+}
+
+// vet refuses hosts an invite is not for. A host of the fleet is reached
+// through federation, whose messages must not look like an outsider's.
+func (s *Service) vet(hostID string) error {
+	if hostID == s.msg.SelfID() {
+		return errors.New("the other host has the same host ID as this one; was its Tandem home copied?")
+	}
+	if _, ok := s.msg.FleetHostNames()[hostID]; ok {
+		return errors.New("that host is already in this fleet; mention its agent instead")
+	}
+	return nil
+}
+
+// pickAlias returns the name this host gives the peer's host, "" to keep what
+// there is. A name the user chose must be free; the one the peer claims is
+// only used if it is.
+func (s *Service) pickAlias(chosen string, h hostInfo, endpointID string) (string, error) {
+	want := chosen
+	if want == "" {
+		want = h.Name
+	}
+	peers, err := s.st.IrohPeers()
+	if err != nil {
+		return "", err
+	}
+	taken := false
+	for _, p := range peers {
+		if p.EndpointID == endpointID {
+			if chosen == "" && p.Alias != "" {
+				return "", nil
+			}
+			continue
+		}
+		taken = taken || strings.EqualFold(p.Alias, want) || strings.EqualFold(p.HostID, want)
+	}
+	for id, name := range s.msg.FleetHostNames() {
+		taken = taken || strings.EqualFold(id, want) || strings.EqualFold(name, want)
+	}
+	taken = taken || strings.EqualFold(s.name, want)
+	valid := messaging.ValidHostAlias(want)
+	switch {
+	case valid && !taken:
+		return want, nil
+	case chosen == "":
+		return "", nil
+	case taken:
+		return "", fmt.Errorf("another host is already called %s here", want)
+	}
+	return "", errors.New("a host name uses letters, digits, dots, dashes and underscores")
+}
+
+func (s *Service) host() hostInfo { return hostInfo{ID: s.msg.SelfID(), Name: s.name} }
+
+func randomID() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func encodeAddress(a iroh.Address) string {
+	b, _ := json.Marshal(a)
+	return string(b)
+}

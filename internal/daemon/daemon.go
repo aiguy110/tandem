@@ -49,6 +49,8 @@ import (
 	"github.com/aiguy110/tandem/internal/httpserver"
 	"github.com/aiguy110/tandem/internal/inbox"
 	"github.com/aiguy110/tandem/internal/inference"
+	"github.com/aiguy110/tandem/internal/invites"
+	"github.com/aiguy110/tandem/internal/iroh"
 	"github.com/aiguy110/tandem/internal/languagemodel"
 	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/mcpauth"
@@ -725,6 +727,20 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	if err != nil {
 		return fmt.Errorf("configure agent messaging: %w", err)
 	}
+	irohKey, err := db.IrohSecretKey()
+	if err != nil {
+		return fmt.Errorf("load the Iroh identity: %w", err)
+	}
+	// Nothing calls OnAddress before invites exist: only they start the endpoint.
+	var inviteService *invites.Service
+	inviteService = invites.New(invites.Options{
+		Store: db, Messaging: messagingService, HostName: federationName,
+		Transport: iroh.New(iroh.Config{
+			SecretKey: irohKey, ALPNs: []string{invites.ALPN}, PublicRelays: cfg.Relays.Public, Relays: cfg.Relays.Custom,
+			OnAddress: func(a iroh.Address) { inviteService.AddressChanged(a) },
+		}),
+	})
+	messagingService.SetPeers(inviteService)
 	agents.SetMessaging(messagingService)
 	msgRef.Store(messagingService)
 	var restored <-chan struct{}
@@ -1273,7 +1289,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			slog.Info("ACP fork rebase profile changed", "profile", stored)
 			agentUpdateService.RebaseProfileChanged()
 			return stored, nil
-		}, Federation: federationService, Messaging: messagingService, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Inference: inferenceRouter, Artifacts: artifactService, Dashboards: orchService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
+		}, Federation: federationService, Messaging: messagingService, Invites: inviteService, Paddlers: paddlerService, Orchestration: orchService, QuickSend: quickSend{orchService, db}, MCPAuth: mcpAuth, AudioReadySeqs: audioCache.readySeqs, AudioReady: audioCache.readyClips, RenderMessageAudio: audioCache.render, Inference: inferenceRouter, Artifacts: artifactService, Dashboards: orchService, Asset: assetStore.Get, PutAsset: assetStore.Put, SaveUpload: agents.Save, HasUploadDirectory: agents.HasConfiguredDirectory})
 	wsHandler.Store(handler)
 	defer handler.Close()
 	// Agents restore in the background so the UI is served immediately; a
@@ -1308,6 +1324,19 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	// restored sessions; timeouts and the outbox resume from the store.
 	messagingService.Start(ctx)
 	defer messagingService.Close()
+	inviteCtx, stopInvites := context.WithCancel(ctx)
+	invitesReady, invitesRestored := context.WithCancel(inviteCtx)
+	invitesDone := make(chan struct{})
+	go func() {
+		defer close(invitesDone)
+		<-invitesReady.Done()
+		inviteService.Run(inviteCtx)
+	}()
+	defer func() {
+		stopInvites()
+		invitesRestored()
+		<-invitesDone
+	}()
 	// Script approvals open at the last shutdown are raised again too. They end
 	// before the sessions close, so a stop is not taken for a closed session.
 	preapproveCtx, cancelPreapprovals := context.WithCancel(ctx)
@@ -1367,6 +1396,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		// Saved attention cards come back for the sessions that did.
 		attentionService.Restore()
 		telegramManager.AttentionChanged()
+		// Peers' messages need the restored sessions.
+		invitesRestored()
 		messagingService.RestoreUserCards()
 		if attentionSources.judge != nil {
 			go newTriageBacklog(attentionSources, agents.ReadSeq).run(ctx)

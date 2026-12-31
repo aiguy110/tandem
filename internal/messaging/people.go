@@ -211,7 +211,8 @@ func (s *Service) noteActingFor(sessionID string, env Envelope) {
 
 // unauthorizedPerson returns the first people tag on env this host does not
 // accept, or "". People of this host are always accepted. Another host's
-// owner is accepted when this host grants that host operate or more; any
+// owner is accepted when this host grants that host operate or more, or on
+// an invite link with that host; any
 // other person only when settings.federation.acceptPeople lists them.
 func (s *Service) unauthorizedPerson(env Envelope) string {
 	self := s.selfID()
@@ -224,6 +225,9 @@ func (s *Service) unauthorizedPerson(env Envelope) string {
 			continue
 		}
 		if handle == OwnerHandle {
+			if env.Grant != "" && host == env.From.Host {
+				continue // Accepting an invite accepts its host's owner.
+			}
 			if access, ok := s.opts.Federation.(federationAccess); ok && access.AccessLevelFor(host) >= federation.LevelOperate {
 				continue
 			}
