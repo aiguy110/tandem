@@ -178,8 +178,7 @@
     asksSection.hidden = !asks.length;
     if (asks.length) root.hidden = false;
   }
-  function group(title, rows) {
-    const section = element('section');
+  function rowList(rows, covered) {
     const list = element('ul');
     for (const row of rows) {
       const li = element('li');
@@ -190,16 +189,28 @@
         details.append(element('summary', 'More detail'), element('p', row.detail));
         li.append(details);
       }
+      const inner = covered.get(row.sessionId);
+      if (inner) {
+        const details = element('details');
+        details.append(element('summary', `Also covers ${inner.length} ${inner.length === 1 ? 'update' : 'updates'} from sessions it asked`), rowList(inner, covered));
+        li.append(details);
+      }
       list.append(li);
     }
-    section.append(element('h3', title), rows.length ? list : element('p', 'None yet.'));
+    return list;
+  }
+  function group(title, rows, covered) {
+    const section = element('section');
+    section.append(element('h3', title), rows.length ? rowList(rows, covered) : element('p', 'None yet.'));
     return section;
   }
   function highlight() {
     const selected = new URLSearchParams(params).get('session');
     for (const row of updates.querySelectorAll('li')) {
       row.toggleAttribute('data-highlight', row.dataset.sessionId === selected);
-      if (row.hasAttribute('data-highlight')) row.scrollIntoView({ block: 'nearest' });
+      if (!row.hasAttribute('data-highlight')) continue;
+      for (let outer = row.parentElement.closest('details'); outer; outer = outer.parentElement.closest('details')) outer.open = true;
+      row.scrollIntoView({ block: 'nearest' });
     }
   }
   async function refresh() {
@@ -216,7 +227,19 @@
       const rows = result.doc?.data.rows ?? [];
       root.hidden = false;
       status.textContent = 'Bifrost · latest summarized turn per session';
-      updates.replaceChildren(group('Needs you', rows.filter(row => row.needsUser)), group('Recent updates', rows.filter(row => !row.needsUser)));
+      // A turn its requester already reported goes under the requester's row.
+      const shown = new Set(rows.map(row => row.sessionId));
+      const covered = new Map();
+      const own = rows.filter((row) => {
+        const by = row.coveredBy?.sessionId;
+        if (!shown.has(by)) return true;
+        covered.set(by, [...covered.get(by) ?? [], row]);
+        return false;
+      });
+      updates.replaceChildren(
+        group('Needs you', own.filter(row => row.needsUser), covered),
+        group('Recent updates', own.filter(row => !row.needsUser), covered),
+      );
       highlight();
     } catch {
       if (version === generation) status.textContent = 'Could not refresh session updates.';

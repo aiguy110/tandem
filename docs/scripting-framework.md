@@ -407,7 +407,8 @@ for (const { fields } of events) {
   tool call. `ended` is false while the turn runs.
 - `entries` lists the turn's steps, oldest first, each with a `type` and the
   time `at`: `prompt` (`text`, plus `from` and `threadId` for a message from
-  someone else), `reply` (`text`), `tool_call` (`id`, `title`, `kind`, `status`,
+  someone else, and `request: true` if it asked this session for work rather than
+  answering it), `reply` (`text`), `tool_call` (`id`, `title`, `kind`, `status`,
   `input` as JSON text, `output`) and `error` (`text`). A message that arrived
   during the turn is another `prompt`.
 - Thoughts, images and the steps of subagents are left out. Each tool input and

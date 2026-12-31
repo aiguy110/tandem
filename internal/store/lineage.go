@@ -88,6 +88,24 @@ func (s *Store) AddSessionRequest(sessionID string, seq int64, promptID string, 
 	return err
 }
 
+// TurnRequests returns the event seqs of the requests one turn took.
+func (s *Store) TurnRequests(sessionID, promptID string) (map[int64]bool, error) {
+	rows, err := s.db.Query(`SELECT seq FROM session_requests WHERE sessionId = ? AND promptId = ?`, sessionID, promptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			return nil, err
+		}
+		out[seq] = true
+	}
+	return out, rows.Err()
+}
+
 // lineageSourceColumns selects a source from o (an origin or request row)
 // joined to its session, f.
 const (

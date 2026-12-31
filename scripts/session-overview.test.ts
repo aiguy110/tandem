@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mergeDashboard, notifyAndHandle, replyForInference, updateRows } from "../.tandem/scripts/session-overview.ts";
+import { coverScore, coverTurns, mergeDashboard, notifyAndHandle, replyForInference, requesterOf, turnThreads, updateRows } from "../.tandem/scripts/session-overview.ts";
 
 const row = (sessionId: string, promptId: string, endedAt: number) => ({
   sessionId, promptId, endedAt, name: sessionId, summary: "Build passed.", detail: "Two checks passed.", needsUser: false,
@@ -64,6 +64,62 @@ test("notifies before handling only event turns still covered by the saved dashb
     { sessionId: "work", promptId: "new", coveredBy: { dashboard: "heimdall" } },
     { sessionId: "needs user", promptId: "action", coveredBy: { dashboard: "heimdall" } },
   ]);
+});
+
+test("a turn's requests and answers are told apart, and a failed turn has neither", () => {
+  const entries = [
+    { type: "prompt" }, { type: "prompt", threadId: "job", request: true }, { type: "tool_call" },
+    { type: "prompt", threadId: "helper" }, { type: "prompt", threadId: "job" }, { type: "prompt", threadId: "helper" },
+  ];
+  expect(turnThreads(entries)).toEqual({ asked: ["job"], heard: ["helper"] });
+  expect(turnThreads([...entries, { type: "error" }])).toEqual({});
+});
+
+test("only a turn that got the answer can cover one, and never one that needs the user", () => {
+  const worker = { ...row("worker", "w", 2), asked: ["t"] };
+  const requester = { ...row("requester", "r", 1), heard: ["t"] };
+  const other = { ...row("other", "o", 3), asked: ["t"], heard: ["else"] };
+  expect(requesterOf([other, worker, requester], worker)).toBe(requester);
+  expect(requesterOf([other, worker], worker)).toBeUndefined();
+  expect(requesterOf([worker, requester], { ...worker, needsUser: true })).toBeUndefined();
+  const both = { ...requester, asked: ["u"], coveredBy: { sessionId: "worker", promptId: "w" } };
+  expect(requesterOf([worker, both], worker)).toBeUndefined();
+});
+
+test("coverage takes the least sure of the three answers", () => {
+  const answers = (covers: number, missing: number, covered: number) =>
+    ({ covers: { noul: covers }, missing: { noul: missing }, relation: { probabilities: { covered } } });
+  expect(coverScore(answers(0.9, 0.7, 0.8))).toBeCloseTo(0.3);
+  expect(coverScore(answers(0.6, 0.1, 0.8))).toBeCloseTo(0.6);
+  expect(() => coverScore({ covers: { noul: 1 } })).toThrow();
+});
+
+test("a covered turn is saved, then marked, whichever turn ended first; an unsure one is left alone", async () => {
+  const worker = { ...row("worker", "w", 2), asked: ["t"] };
+  const requester = { ...row("requester", "r", 1), heard: ["t"] };
+  const run = async (score: number, event: typeof worker | typeof requester | null) => {
+    let doc: { revision: number; data: unknown } = { revision: 1, data: { rows: [worker, requester] } };
+    const writes: Array<{ name: string; args: object }> = [];
+    await coverTurns(async (name, args) => {
+      if (name.endsWith("collection_get")) return { doc };
+      if (name.endsWith("turn_read") && "sessionId" in args) return { finalReply: `reply of ${args.sessionId}` };
+      writes.push({ name, args });
+      if ("data" in args) doc = { revision: 2, data: args.data };
+    }, async (w, r) => {
+      expect([w, r]).toEqual(["reply of worker", "reply of requester"]);
+      return score;
+    }, new Map(event ? [[JSON.stringify([event.sessionId, event.promptId]), event]] : []));
+    return writes;
+  };
+  for (const event of [worker, requester]) {
+    const coveredBy = { sessionId: "requester", promptId: "r" };
+    expect(await run(0.5, event)).toEqual([
+      { name: "tandem-paddlers.collection_put", args: { collection: "session-overview", id: "recent", ifRevision: 1, data: { rows: [{ ...worker, coveredBy }, requester] } } },
+      { name: "tandem-control.turn_mark_handled", args: { sessionId: "worker", promptId: "w", reason: "Already reported by requester", coveredBy } },
+    ]);
+    expect(await run(0.49, event)).toEqual([]);
+  }
+  expect(await run(1, null)).toEqual([]);
 });
 
 test("strips common credentials before truncating the final reply", () => {
