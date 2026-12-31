@@ -11,6 +11,7 @@ test("an older event cannot replace a newer turn; a late verdict can update the 
   expect(updateRows(rows, row("work", "old", 1))).toBe(rows);
   expect(updateRows(rows, { ...newest })).toBe(rows);
   expect(updateRows(rows, { ...newest, needsUser: true })).toEqual([{ ...newest, needsUser: true }, rows[1]]);
+  expect(updateRows(rows, { ...newest, bin: "task_done" })).toEqual([{ ...newest, bin: "task_done" }, rows[1]]);
 });
 
 test("a turn sorted as blocked or needing a decision waits on the user even with an unsure verdict", () => {

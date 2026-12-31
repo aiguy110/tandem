@@ -79,7 +79,8 @@ The script also sets the card's `score`, which places it among the turn-ends. Th
 script uses 1, above all of them, while any row waits on the user, and 0.5 otherwise. A row
 waits on the user if [triage](turn-triage.md) says so or sorted the turn as Blocked or Needs
 decision. The script asks a decision model itself only when there is no verdict yet, and
-corrects the row if a later verdict differs.
+corrects the row if a later verdict differs. Rows are colored and labelled by the bin triage
+sorted the turn into; a turn that was not judged has no label.
 
 ## Lineage
 
