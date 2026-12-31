@@ -40,6 +40,12 @@ dashboard. An expanded, full-page view may come later.
 
 Closing the session clears its cards under every rule.
 
+**Newer turns.** Today a session's newer turn replaces its card. A card with the `reply` or
+`dismiss` rule instead survives a newer turn that the user's own prompt didn't start, such as
+one from a timer or another agent. Otherwise a decision still waiting on the user would drop
+out of the rail. Such a card can go stale; that is accepted until it proves a problem in
+practice.
+
 In the default policy, Blocked and Needs decision use `reply` and start open. The other bins
 use `read` and start folded.
 
@@ -58,14 +64,27 @@ Reading turns, listing open cards, posting cards and marking turns handled alrea
 ## The default policy
 
 Tandem ships one policy script. It takes over summaries and spotting work another session
-already reported from `.tandem/scripts/session-overview.ts`. The user can replace it with
-their own copy. A copy doesn't pick up later changes to the default, so Tandem says when the
-default has changed since the copy was made.
+already reported from `.tandem/scripts/session-overview.ts`. The user can customize it.
 
 **Changes need approval.** Today an edited script takes effect on its next run, and only new
 tools, events or schedules ask the user. The policy decides what the user gets to see, so its
 source needs approval too: an agent proposes a change, the user sees the diff, and the
 approved version keeps running until they accept.
+
+### Keeping a customized copy up to date
+
+Shipped scripts live in the home base (`$TANDEM_HOME/home-base`), which is already a git
+repository. Tandem commits each version it ships to a branch of its own there, and the user's
+changes are on the main branch, so an update is an ordinary three-way merge. Merges happen in a
+separate worktree, because paddler memory is committed to the home base all the time.
+
+| The user's copy | On an update |
+|---|---|
+| Not customized | The new version applies. New tools, events or schedules still ask. |
+| Customized, merges cleanly | Their copy keeps running until they accept the diff. It never applies by itself: a merge without conflicts can still behave wrongly. |
+| Customized, conflicts | Their copy keeps running, and the [upgrade review](upgrade-review.md) offers an agent to resolve it. |
+
+Without git, the shipped scripts run but can't be customized.
 
 ## Documentation for agents
 
@@ -75,9 +94,5 @@ able to find this and propose the edit. Each step below updates the skill with w
 
 ## Open questions
 
-- **A newer turn replaces a session's card.** If a timer or another agent wakes a session that
-  still waits on a decision, the new turn's card replaces the old one and the decision drops
-  out of the rail. Proposed: a card with the `reply` rule survives a newer turn the user did
-  not start, unless the policy says otherwise.
 - **Cards from other hosts.** Proposed: each host's policy handles that host's cards, as triage
   does today, and a parent shows the result.

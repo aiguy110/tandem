@@ -117,15 +117,27 @@ Design: [`notification-policy.md`](notification-policy.md).
 
 | Item | Needs | Touches | Done |
 |---|---|---|---|
-| 7.1 A call that lets an approved script set a turn card's bin, summary, order, folding and clearing rule, enforced by the daemon. Use it so Blocked and Needs decision cards stay in the rail until the user replies or dismisses them. Settle what a newer turn does to such a card. | | attention, overview | |
+| 7.1 A call that lets an approved script set a turn card's bin, summary, order, folding and clearing rule, enforced by the daemon. Use it so Blocked and Needs decision cards stay in the rail until the user replies or dismisses them, even when a newer turn they didn't start ends. | | attention, overview | |
 | 7.2 Events for when a card is read, replied to, dismissed or replaced. | 7.1 | attention, events | |
 | 7.3 Approval of a script's source: an agent proposes a change, the user sees the diff, and the approved version runs until then. | 7.1 | automation | |
-| 7.4 A default policy script shipped with Tandem, which the user can replace with a copy. It takes over the overview script's summaries and its check for work already reported. | 7.2, 7.3 | attention, overview | |
+| 7.4 A default policy script shipped with Tandem, which the user can customize. Shipped versions get their own branch in the home base's git repository, so updates merge into the user's copy; they accept the diff, and on a conflict their copy keeps running. It takes over the overview script's summaries and its check for work already reported. | 7.2, 7.3 | attention, overview | |
 | 7.5 The rail shows summaries, details and covered cards, with the bins folded as the policy says. The overview and its card leave Heimdall's dashboard. | 7.4 | attention, overview, ui | |
 
 Done when the rail alone shows everything waiting on the user until they deal with it, and an
 agent asked to change how notifications behave can find the policy in the Tandem skill and
 propose the edit.
+
+## 8. Release notes and upgrade review
+
+Design: [`upgrade-review.md`](upgrade-review.md).
+
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 8.1 Written notes for each release, shipped in the binary and used for the GitHub release, with a flag for whether to suggest a review and what the release affects. Add writing them to the release procedure in `AGENTS.md`. | | release, updater | |
+| 8.2 One upgrade review in place of the configuration-only one. Its card lists the reasons: a configuration change, a shipped script that conflicts with the user's changes, or release notes since the host's last version that affect something it uses. One agent handles them all, started only by the user. | 7.4, 8.1 | updater, attention | |
+
+Done when an upgrade that affects the user's setup offers one review covering everything since
+their last version, and any other upgrade asks nothing.
 
 ## Working through it
 
