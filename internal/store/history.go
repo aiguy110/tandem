@@ -250,18 +250,30 @@ func (s *Store) replaceHistorySessionAndCheckpoint(session HistorySession, entri
 		}
 	}
 	if importerID != "" {
-		now := s.now().UnixMilli()
-		if _, err := tx.Exec(`INSERT INTO history_import_state
+		if err := s.saveHistoryCheckpoint(tx, session.Agent, importerID, importerVersion, session.SourceKey, checkpoint); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SaveHistoryCheckpoint records that a source was imported without a session of
+// its own to index.
+func (s *Store) SaveHistoryCheckpoint(agent, importerID string, importerVersion int, sourceKey string, checkpoint json.RawMessage) error {
+	return s.saveHistoryCheckpoint(s.db, agent, importerID, importerVersion, sourceKey, checkpoint)
+}
+
+func (s *Store) saveHistoryCheckpoint(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, agent, importerID string, importerVersion int, sourceKey string, checkpoint json.RawMessage) error {
+	_, err := db.Exec(`INSERT INTO history_import_state
 (agent, importerId, importerVersion, sourceKey, checkpoint, lastSuccessAt, lastError)
 VALUES (?, ?, ?, ?, ?, ?, '')
 ON CONFLICT(agent, importerId, sourceKey) DO UPDATE SET
 importerVersion=excluded.importerVersion, checkpoint=excluded.checkpoint,
 lastSuccessAt=excluded.lastSuccessAt, lastError=''`,
-			session.Agent, importerID, importerVersion, session.SourceKey, string(checkpoint), now); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+		agent, importerID, importerVersion, sourceKey, string(checkpoint), s.now().UnixMilli())
+	return err
 }
 
 func (s *Store) HistoryImportCheckpoints(agent string) ([]HistoryImportCheckpoint, error) {

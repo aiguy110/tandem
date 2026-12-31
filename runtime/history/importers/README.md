@@ -48,8 +48,16 @@ Subagent transcripts are emitted as child sessions (`parentId`, see
 `docs/history-importers.md`). oh-my-pi writes them beside their root session,
 `<root>/<agentId>.jsonl` (a nested subagent as `<parent>.<child>.jsonl`), and
 they get the ID omp announces live, `<root id>/<agentId>`, titled by agent ID;
-advisor transcripts (`__advisor*.jsonl`) and other artifacts are skipped.
+advisor transcripts (`__advisor*.jsonl`) are read only for their model calls,
+and other artifacts are skipped.
 Claude writes `<session>/subagents/agent-<agentId>.jsonl` with a `.meta.json`;
 they get the ID `<session id>/<agentId>`, titled by the Task description, and
 follow spilled tool results into the parent session's `tool-results`. Pi has no
 subagents; a transcript nested under a Pi session is indexed on its own.
+
+Claude, Codex, Pi and oh-my-pi also emit the model calls each transcript
+records (`usage.ts`; rules in `docs/inference.md`, Agent sessions). Their
+`--billing <provider>=<billing>,...` argument says how a provider bills, for
+calls whose transcript doesn't. Claude and Codex costs come from `prices.json`;
+refresh it with `scripts/export-model-prices.ts <omp checkout>`. Raise the
+importer's version when it should read past transcripts again.

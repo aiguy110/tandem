@@ -61,10 +61,58 @@ export interface HistoryEntry {
   truncated?: boolean;
 }
 
+/** `extraUsage` is use past a subscription's allowance, charged by the token. */
+export type HistoryCallBilling = "local" | "subscription" | "extraUsage" | "payPerUse";
+
+/**
+ * One model call the harness made. Leave out whatever the transcript doesn't
+ * say: a missing token count is unknown, not zero, and a call without
+ * `billing` is unclassified, so never guess it.
+ */
+export interface HistoryCall {
+  /**
+   * Identifies the call in every copy of its record, so that a fork or a
+   * resumed session doesn't count it again. The first copy imported is kept,
+   * with its billing.
+   */
+  key: string;
+  startedAt: number;
+  provider: string;
+  model: string;
+  billing?: HistoryCallBilling;
+  /** Defaults to `ok`. */
+  outcome?: "ok" | "error" | "canceled";
+  durationMs?: number;
+  /** The provider's ID, which also finds a call Tandem's own `/v1` recorded. */
+  responseId?: string;
+  /** Leaves out cached tokens. */
+  inputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  /** Includes reasoning. */
+  outputTokens?: number;
+  reasoningTokens?: number;
+  costUsd?: number;
+  /** `reported` by the provider, or `estimated` from a list price. Required with `costUsd`. */
+  costSource?: "reported" | "estimated";
+}
+
+export interface CallsImport {
+  /** The external ID of the session that made the calls. */
+  callerId: string;
+  sourceKey: string;
+  calls: Iterable<HistoryCall>;
+  checkpoint: JSONValue;
+}
+
 export interface SessionImport {
   session: HistorySession;
   sourceKey: string;
   entries: AsyncIterable<HistoryEntry> | Iterable<HistoryEntry>;
+  /** The model calls the transcript records. */
+  calls?: Iterable<HistoryCall>;
+  /** Who made `calls`, when that isn't the session's own ID. */
+  callerId?: string;
   checkpoint: JSONValue;
 }
 
@@ -75,6 +123,8 @@ export interface HistoryImportContext {
   /** Reports a discovered source even when its checkpoint is unchanged. */
   source(sourceKey: string): void;
   session(value: SessionImport): Promise<void>;
+  /** Records a source's model calls without indexing it as a session. */
+  calls(value: CallsImport): Promise<void>;
 }
 
 export interface HistoryImporter {
@@ -147,15 +197,23 @@ export async function runHistoryImporter(
         mode: "replace",
         sourceKey: value.sourceKey,
         session: value.session,
+        callerId: value.callerId,
       });
       for await (const entry of value.entries) {
         await write({ type: "entry", entry });
       }
+      for (const call of value.calls ?? []) await write({ type: "call", call });
       await write({
         type: "end_session",
         sourceKey: value.sourceKey,
         checkpoint: value.checkpoint,
       });
+    },
+    async calls(value) {
+      sources.add(value.sourceKey);
+      await write({ type: "begin_calls", sourceKey: value.sourceKey, callerId: value.callerId });
+      for (const call of value.calls) await write({ type: "call", call });
+      await write({ type: "end_calls", sourceKey: value.sourceKey, checkpoint: value.checkpoint });
     },
   });
   await write({ type: "complete", sourceKeys: [...sources].sort() });

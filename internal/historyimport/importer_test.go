@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -255,5 +256,66 @@ printf '%s\n' \
 	})
 	if err == nil || !strings.Contains(err.Error(), "invalid begin_session") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestCallsAreRecordedOnceWithAndWithoutASession(t *testing.T) {
+	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	runner, db, root := testRunner(t, `
+printf '%s\n' \
+'{"type":"hello","protocolVersion":1,"importer":{"id":"fixture","version":1}}' \
+'{"type":"begin_session","mode":"replace","sourceKey":"s","session":{"id":"s1"}}' \
+'{"type":"entry","entry":{"id":"m1","ordinal":1,"text":"hello"}}' \
+'{"type":"call","call":{"key":"a","startedAt":`+now+`,"provider":"p","model":"m","billing":"subscription","inputTokens":3}}' \
+'{"type":"end_session","sourceKey":"s","checkpoint":{"offset":1}}' \
+'{"type":"begin_calls","sourceKey":"advisor","callerId":"s1/advisor"}' \
+'{"type":"call","call":{"key":"a","startedAt":`+now+`,"provider":"p","model":"m"}}' \
+'{"type":"call","call":{"key":"b","startedAt":`+now+`,"provider":"p","model":"m"}}' \
+'{"type":"end_calls","sourceKey":"advisor","checkpoint":{"offset":2}}' \
+'{"type":"complete","sourceKeys":["advisor","s"]}'
+`)
+	history := config.History{Parser: filepath.Join(root, "parser.ts"), Enabled: true}
+	result, err := runner.Import(context.Background(), "custom", history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Sessions != 1 || result.Calls != (store.AgentCallCounts{Recorded: 2, Known: 1}) {
+		t.Fatalf("result=%+v", result)
+	}
+	checkpoints, err := db.HistoryImportCheckpoints("custom")
+	if err != nil || len(checkpoints) != 2 {
+		t.Fatalf("checkpoints=%+v err=%v", checkpoints, err)
+	}
+	if result, err = runner.Reindex(context.Background(), "custom", history); err != nil || result.Calls != (store.AgentCallCounts{Known: 3}) {
+		t.Fatalf("second import: %+v err=%v", result.Calls, err)
+	}
+}
+
+func TestInvalidCallsAreRejected(t *testing.T) {
+	const good = `"key":"a","startedAt":1,"provider":"p","model":"m"`
+	for name, call := range map[string]string{
+		"billing": good + `,"billing":"free"`, "outcome": good + `,"outcome":"maybe"`, "tokens": good + `,"inputTokens":-1`,
+		"cost without source": good + `,"costUsd":1`, "source without cost": good + `,"costSource":"estimated"`,
+		"no key": `"startedAt":1,"provider":"p","model":"m"`, "unknown field": good + `,"prompt":"x"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			runner, _, root := testRunner(t, `
+printf '%s\n' \
+'{"type":"hello","protocolVersion":1,"importer":{"id":"fixture","version":1}}' \
+'{"type":"begin_calls","sourceKey":"s","callerId":"s1"}' \
+'{"type":"call","call":{`+call+`}}'
+`)
+			_, err := runner.Import(context.Background(), "custom", config.History{Parser: filepath.Join(root, "parser.ts"), Enabled: true})
+			if err == nil || !strings.Contains(err.Error(), "line 3") {
+				t.Fatalf("error=%v", err)
+			}
+		})
+	}
+}
+
+func TestImporterLearnsAccountVariablesByNameOnly(t *testing.T) {
+	env := strings.Join(importerEnv([]string{"HOME=/h", "ANTHROPIC_API_KEY=hush", "ANTHROPIC_BASE_URL=", "OTHER=hush"}, nil), "\n")
+	if !strings.Contains(env, "TANDEM_ENV_NAMES=ANTHROPIC_API_KEY") || strings.Contains(env, "BASE_URL") || strings.Contains(env, "hush") {
+		t.Fatalf("env:\n%s", env)
 	}
 }

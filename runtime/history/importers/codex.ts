@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { defineHistoryImporter, type HistoryEntry, type HistoryEntryClass } from "../sdk.ts";
+import { defineHistoryImporter, type HistoryCall, type HistoryCallBilling, type HistoryEntry, type HistoryEntryClass } from "../sdk.ts";
+import { billingArg, callKey, listCost, tokens } from "../usage.ts";
 import {
   argValue, entries as normalize, filenameSessionId, homePath, object, readJSONLines,
   roleClass, sameCheckpoint, sourceCheckpoint, string, timestamp, walk,
@@ -50,11 +51,70 @@ function recordClass(kind: string, role: string): HistoryEntryClass {
   return "meta";
 }
 
+/**
+ * How a plan's rate limits say a call was billed. Credits are spent only once
+ * a limit is used up, so past that point an account that has them may have
+ * paid with either.
+ */
+function limitsBilling(limits: Record<string, unknown> | undefined): HistoryCallBilling | undefined {
+  if (!string(limits?.plan_type)) return undefined;
+  if (object(limits?.credits)?.has_credits !== true) return "subscription";
+  const usedUp = [limits?.primary, limits?.secondary]
+    .some((window) => Number(object(window)?.used_percent ?? 0) >= 100);
+  return usedUp ? undefined : "subscription";
+}
+
+/**
+ * A rollout's model calls. Codex logs a `token_count` after each one, with the
+ * call's usage and the thread's running total, and repeats it when only the
+ * rate limits changed. A forked thread copies its parent's records with new
+ * timestamps; the turn ID and running total still match.
+ */
+function modelCalls(
+  records: Array<{ value: unknown }>, provider: string, configured: Map<string, HistoryCallBilling>,
+): HistoryCall[] {
+  const calls = new Map<string, HistoryCall>();
+  let turn: string | undefined;
+  let model: string | undefined;
+  for (const { value } of records) {
+    const row = object(value);
+    const payload = object(row?.payload);
+    if (!row || !payload) continue;
+    if (row.type === "turn_context" || payload.type === "task_started") {
+      turn = string(payload.turn_id) ?? turn;
+      model = string(payload.model) ?? model;
+      continue;
+    }
+    if (payload.type !== "token_count") continue;
+    const info = object(payload.info);
+    const usage = object(info?.last_token_usage);
+    const startedAt = timestamp(row.timestamp);
+    const prompt = tokens(usage?.input_tokens);
+    if (!model || !usage || startedAt === undefined || prompt === undefined) continue;
+    const key = callKey("codex", turn, JSON.stringify(info?.total_token_usage));
+    if (calls.has(key)) continue;
+    const cacheRead = tokens(usage.cached_input_tokens) ?? 0;
+    const cacheWrite = tokens(usage.cache_write_input_tokens) ?? 0;
+    const call: HistoryCall = {
+      key, startedAt, provider, model,
+      billing: (provider === "openai" ? limitsBilling(object(payload.rate_limits)) : undefined) ?? configured.get(provider),
+      inputTokens: Math.max(0, prompt - cacheRead - cacheWrite), cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite,
+      outputTokens: tokens(usage.output_tokens), reasoningTokens: tokens(usage.reasoning_output_tokens),
+    };
+    const cost = listCost(provider, model, call);
+    if (cost !== undefined) Object.assign(call, { costUsd: cost, costSource: "estimated" });
+    calls.set(key, call);
+  }
+  return [...calls.values()];
+}
+
 export default defineHistoryImporter({
   id: "codex",
   // 2: entries carry a class.
-  version: 2,
+  // 3: model calls.
+  version: 3,
   async scan(ctx) {
+    const configured = billingArg(ctx.args);
     const root = argValue(ctx.args, "--root") ?? process.env.CODEX_HOME ?? homePath(".codex");
     for (const path of [...await rolloutPaths(root)].sort()) {
       const checkpoint = await sourceCheckpoint(path);
@@ -87,9 +147,14 @@ export default defineHistoryImporter({
       }
       if (!entries.length && !meta) continue;
       const times = entries.map((v) => v.timestamp).filter((v): v is number => v !== undefined);
+      const id = string(meta?.id) ?? string(meta?.session_id) ?? filenameSessionId(path);
+      const rootThread = string(meta?.session_id);
       await ctx.session({
+        // A subagent's thread names its root session.
+        callerId: string(meta?.parent_thread_id) && rootThread && rootThread !== id ? `${rootThread}/${id}` : undefined,
+        calls: modelCalls(records, string(meta?.model_provider) ?? "openai", configured),
         session: {
-          id: string(meta?.id) ?? string(meta?.session_id) ?? filenameSessionId(path),
+          id,
           cwd: string(meta?.cwd),
           title: entries.find((v) => v.class === "user")?.text.slice(0, 120),
           createdAt: timestamp(meta?.timestamp) ?? times[0],

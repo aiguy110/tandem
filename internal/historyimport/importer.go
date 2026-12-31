@@ -31,6 +31,7 @@ const (
 	maxOutputBytes       = 256 << 20
 	maxStderrBytes       = 64 << 10
 	maxEntriesPerSession = 100_000
+	maxCallsPerSource    = 100_000
 )
 
 type Options struct {
@@ -52,6 +53,7 @@ type Runner struct {
 type Result struct {
 	Sessions        int
 	Entries         int
+	Calls           store.AgentCallCounts
 	ImporterID      string
 	ImporterVersion int
 	SourceKeys      []string
@@ -111,6 +113,74 @@ type beginRecord struct {
 	Mode      string          `json:"mode"`
 	SourceKey string          `json:"sourceKey"`
 	Session   protocolSession `json:"session"`
+	// CallerID names who made the session's calls when that isn't Session.ID.
+	CallerID string `json:"callerId,omitempty"`
+}
+
+type beginCallsRecord struct {
+	Type      string `json:"type"`
+	SourceKey string `json:"sourceKey"`
+	CallerID  string `json:"callerId"`
+}
+
+type callRecord struct {
+	Type string `json:"type"`
+	Call struct {
+		Key              string   `json:"key"`
+		StartedAt        int64    `json:"startedAt"`
+		Provider         string   `json:"provider"`
+		Model            string   `json:"model"`
+		Billing          string   `json:"billing,omitempty"`
+		Outcome          string   `json:"outcome,omitempty"`
+		DurationMs       int64    `json:"durationMs,omitempty"`
+		ResponseID       string   `json:"responseId,omitempty"`
+		InputTokens      *int64   `json:"inputTokens,omitempty"`
+		CacheReadTokens  *int64   `json:"cacheReadTokens,omitempty"`
+		CacheWriteTokens *int64   `json:"cacheWriteTokens,omitempty"`
+		OutputTokens     *int64   `json:"outputTokens,omitempty"`
+		ReasoningTokens  *int64   `json:"reasoningTokens,omitempty"`
+		CostUSD          *float64 `json:"costUsd,omitempty"`
+		CostSource       string   `json:"costSource,omitempty"`
+	} `json:"call"`
+}
+
+// inferenceCall validates the record and returns it as a call by the agent's
+// session callerID.
+func (r callRecord) inferenceCall(agent, callerID string) (store.InferenceCall, error) {
+	c := r.Call
+	if c.Key == "" || c.StartedAt <= 0 || c.Provider == "" || c.Model == "" || c.DurationMs < 0 {
+		return store.InferenceCall{}, errors.New("call needs a key, start time, provider and model")
+	}
+	switch c.Billing {
+	case "", "local", "subscription", "extraUsage", "payPerUse":
+	default:
+		return store.InferenceCall{}, fmt.Errorf("call has unknown billing %q", c.Billing)
+	}
+	switch c.Outcome {
+	case "":
+		c.Outcome = store.InferenceOK
+	case store.InferenceOK, "error", "canceled":
+	default:
+		return store.InferenceCall{}, fmt.Errorf("call has unknown outcome %q", c.Outcome)
+	}
+	for _, count := range []*int64{c.InputTokens, c.CacheReadTokens, c.CacheWriteTokens, c.OutputTokens, c.ReasoningTokens} {
+		if count != nil && *count < 0 {
+			return store.InferenceCall{}, errors.New("call has a negative token count")
+		}
+	}
+	if (c.CostUSD != nil) != (c.CostSource == "reported" || c.CostSource == "estimated") || (c.CostUSD != nil && *c.CostUSD < 0) {
+		return store.InferenceCall{}, errors.New("call needs both a cost and its source, or neither")
+	}
+	if c.Billing == "local" {
+		c.CostUSD, c.CostSource = nil, ""
+	}
+	return store.InferenceCall{
+		StartedAt: c.StartedAt, RequestID: c.Key, CallerKind: agent, CallerID: callerID, Kind: "chat",
+		RequestedModel: c.Model, Provider: c.Provider, Billing: c.Billing, DurationMs: c.DurationMs, Outcome: c.Outcome,
+		ResponseID: c.ResponseID, InputTokens: c.InputTokens, CacheReadTokens: c.CacheReadTokens,
+		CacheWriteTokens: c.CacheWriteTokens, OutputTokens: c.OutputTokens, ReasoningTokens: c.ReasoningTokens,
+		CostUSD: c.CostUSD, CostSource: c.CostSource,
+	}, nil
 }
 
 type entryRecord struct {
@@ -253,6 +323,9 @@ func (r *Runner) consume(reader io.Reader, agent string, importerID *string, res
 	helloSeen := false
 	var active *beginRecord
 	var entries []store.HistoryEntry
+	// activeCalls is a source with calls but no session to index.
+	var activeCalls *beginCallsRecord
+	var calls []store.InferenceCall
 	// entryIDs and duplicates track repeated entry IDs within the active
 	// session; the store requires them to be unique, so repeats are dropped.
 	var entryIDs map[string]struct{}
@@ -298,7 +371,7 @@ func (r *Runner) consume(reader io.Reader, agent string, importerID *string, res
 				importerVersion = record.Importer.Version
 				result.ImporterVersion = importerVersion
 			case "begin_session":
-				if !helloSeen || active != nil {
+				if !helloSeen || active != nil || activeCalls != nil {
 					return fmt.Errorf("history importer line %d has misplaced begin_session", lineNumber)
 				}
 				var record beginRecord
@@ -308,7 +381,7 @@ func (r *Runner) consume(reader io.Reader, agent string, importerID *string, res
 				if record.Mode != "replace" || record.SourceKey == "" || record.Session.ID == "" || record.Session.ParentID == record.Session.ID {
 					return fmt.Errorf("history importer line %d has invalid begin_session", lineNumber)
 				}
-				active, entries = &record, nil
+				active, entries, calls = &record, nil, nil
 				entryIDs, duplicates = map[string]struct{}{}, 0
 			case "entry":
 				if active == nil {
@@ -337,6 +410,60 @@ func (r *Runner) consume(reader io.Reader, agent string, importerID *string, res
 					Role: record.Entry.Role, Kind: record.Entry.Kind, Class: record.Entry.Class, Timestamp: record.Entry.Timestamp,
 					Text: record.Entry.Text, Truncated: record.Entry.Truncated,
 				})
+			case "begin_calls":
+				if !helloSeen || active != nil || activeCalls != nil {
+					return fmt.Errorf("history importer line %d has misplaced begin_calls", lineNumber)
+				}
+				var record beginCallsRecord
+				if err := decodeStrict(line, &record); err != nil {
+					return lineError(lineNumber, err)
+				}
+				if record.SourceKey == "" || record.CallerID == "" {
+					return fmt.Errorf("history importer line %d has invalid begin_calls", lineNumber)
+				}
+				activeCalls, calls = &record, nil
+			case "call":
+				var callerID string
+				switch {
+				case activeCalls != nil:
+					callerID = activeCalls.CallerID
+				case active != nil && active.CallerID != "":
+					callerID = active.CallerID
+				case active != nil:
+					callerID = active.Session.ID
+				default:
+					return fmt.Errorf("history importer line %d has call outside a source", lineNumber)
+				}
+				var record callRecord
+				if err := decodeStrict(line, &record); err != nil {
+					return lineError(lineNumber, err)
+				}
+				call, err := record.inferenceCall(agent, callerID)
+				if err != nil {
+					return lineError(lineNumber, err)
+				}
+				if len(calls) >= maxCallsPerSource {
+					return errors.New("history importer source exceeds call limit")
+				}
+				calls = append(calls, call)
+			case "end_calls":
+				if activeCalls == nil {
+					return fmt.Errorf("history importer line %d has misplaced end_calls", lineNumber)
+				}
+				var record endRecord
+				if err := decodeStrict(line, &record); err != nil {
+					return lineError(lineNumber, err)
+				}
+				if record.SourceKey != activeCalls.SourceKey || len(record.Checkpoint) == 0 {
+					return fmt.Errorf("history importer line %d has invalid end_calls", lineNumber)
+				}
+				if err := r.saveCalls(calls, result); err != nil {
+					return fmt.Errorf("store calls of %q: %w", activeCalls.CallerID, err)
+				}
+				if err := r.store.SaveHistoryCheckpoint(agent, *importerID, importerVersion, record.SourceKey, record.Checkpoint); err != nil {
+					return fmt.Errorf("store checkpoint of %q: %w", activeCalls.CallerID, err)
+				}
+				activeCalls, calls = nil, nil
 			case "end_session":
 				if active == nil {
 					return fmt.Errorf("history importer line %d has end_session outside a session", lineNumber)
@@ -367,14 +494,19 @@ func (r *Runner) consume(reader io.Reader, agent string, importerID *string, res
 					slog.Warn("history importer repeated entry IDs; kept the first of each",
 						"agent", agent, "importer", *importerID, "session", active.Session.ID, "duplicates", duplicates)
 				}
+				// Saving calls twice counts them once, so an import that stops
+				// between the two is simply repeated.
+				if err := r.saveCalls(calls, result); err != nil {
+					return fmt.Errorf("store calls of session %q: %w", active.Session.ID, err)
+				}
 				if err := r.store.ImportHistorySession(session, entries, *importerID, importerVersion, record.Checkpoint); err != nil {
 					return fmt.Errorf("store imported session %q: %w", active.Session.ID, err)
 				}
 				result.Sessions++
 				result.Entries += len(entries)
-				active, entries = nil, nil
+				active, entries, calls = nil, nil, nil
 			case "complete":
-				if !helloSeen || active != nil || completeSeen {
+				if !helloSeen || active != nil || activeCalls != nil || completeSeen {
 					return fmt.Errorf("history importer line %d has misplaced complete", lineNumber)
 				}
 				var record struct {
@@ -407,9 +539,21 @@ func (r *Runner) consume(reader io.Reader, agent string, importerID *string, res
 	if !helloSeen {
 		return errors.New("history importer did not send a handshake")
 	}
-	if active != nil {
+	if active != nil || activeCalls != nil {
 		return errors.New("history importer ended during a session")
 	}
+	return nil
+}
+
+func (r *Runner) saveCalls(calls []store.InferenceCall, result *Result) error {
+	counts, err := r.store.SaveAgentCalls(calls)
+	if err != nil {
+		return err
+	}
+	result.Calls.Recorded += counts.Recorded
+	result.Calls.Known += counts.Known
+	result.Calls.Routed += counts.Routed
+	result.Calls.Expired += counts.Expired
 	return nil
 }
 
@@ -450,6 +594,14 @@ func readLimitedLine(reader *bufio.Reader, limit int) ([]byte, error) {
 	}
 }
 
+// accountVariables change which account an agent's calls are billed to. An
+// importer learns that Tandem's environment, which agents inherit, has them, but
+// not their values.
+var accountVariables = map[string]bool{
+	"ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true, "ANTHROPIC_BASE_URL": true,
+	"CLAUDE_CODE_USE_BEDROCK": true, "CLAUDE_CODE_USE_VERTEX": true, "CLAUDE_CODE_USE_FOUNDRY": true,
+}
+
 func importerEnv(base []string, overlay map[string]string) []string {
 	if base == nil {
 		base = os.Environ()
@@ -460,11 +612,19 @@ func importerEnv(base []string, overlay map[string]string) []string {
 		"XDG_CONFIG_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 	}
 	values := map[string]string{}
+	var present []string
 	for _, item := range base {
 		key, value, ok := strings.Cut(item, "=")
 		if ok && allowed[key] {
 			values[key] = value
 		}
+		if ok && value != "" && accountVariables[key] {
+			present = append(present, key)
+		}
+	}
+	if len(present) > 0 {
+		sort.Strings(present)
+		values["TANDEM_ENV_NAMES"] = strings.Join(present, ",")
 	}
 	for key, value := range overlay {
 		values[key] = value

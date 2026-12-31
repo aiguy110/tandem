@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -83,7 +83,7 @@ test("Pi imports all branch nodes, summaries, and ignores corrupt/base64 records
 
   const end = records.find((v) => v.type === "end_session")!;
   const unchanged = await run("pi.ts", ["--root", root], [{
-    importerId: "pi", importerVersion: 2, sourceKey: end.sourceKey, checkpoint: end.checkpoint,
+    importerId: "pi", importerVersion: 3, sourceKey: end.sourceKey, checkpoint: end.checkpoint,
   }]);
   assert.deepEqual(unchanged.map((v) => v.type), ["hello", "complete"]);
   assert.deepEqual((unchanged[1].sourceKeys as string[]), [path]);
@@ -298,4 +298,157 @@ test("OpenCode conservatively imports legacy session-shaped JSON", async () => {
   assert.equal((records.find((v) => v.type === "begin_session")!.session as RecordValue).id, "legacy-1");
   assert.deepEqual(records.filter((v) => v.type === "entry").map((v) =>
     ((v.entry as RecordValue).text)), ["legacy needle"]);
+});
+
+/** Each imported call with who made it, in the order written. */
+function callsOf(records: RecordValue[]): RecordValue[] {
+  const calls: RecordValue[] = [];
+  let callerId: unknown;
+  for (const record of records) {
+    if (record.type === "begin_session") callerId = record.callerId ?? (record.session as RecordValue).id;
+    if (record.type === "begin_calls") callerId = record.callerId;
+    if (record.type === "call") calls.push({ callerId, ...record.call as RecordValue });
+  }
+  return calls;
+}
+
+const lines = (...rows: unknown[]) => rows.map((row) => JSON.stringify(row)).join("\n");
+
+test("oh-my-pi records calls with their billing, from advisors too", async () => {
+  const root = await fixture("omp-calls");
+  const artifacts = join(root, "-work", "root");
+  await mkdir(artifacts, { recursive: true });
+  const at = Date.parse("2026-12-01T10:00:00Z");
+  const usage = { input: 10, output: 5, cacheRead: 100, cacheWrite: 0, cost: { total: 0.5 } };
+  const reply = (id: string, provider: string, extra: RecordValue = {}) => ({
+    type: "message", id, message: {
+      role: "assistant", content: "ok", provider, model: "m", responseId: `resp-${id}`, usage,
+      stopReason: "stop", timestamp: at, duration: 1200.4, ...extra,
+    },
+  });
+  const header = (id: string) => ({ type: "session", id, cwd: "/work", timestamp: "2026-12-01T10:00:00Z" });
+  await writeFile(`${artifacts}.jsonl`, lines(
+    header("root"),
+    { type: "credential_pin", provider: "pinned", id: "p" },
+    reply("own", "pinned", { billing: "extraUsage" }),
+    reply("pin", "pinned"),
+    reply("arg", "llama.cpp"),
+    reply("open", "somewhere"),
+    reply("failed", "somewhere", { stopReason: "error", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } } }),
+    reply("fleet", "tandem"),
+    { type: "model_usage", id: "title", timestamp: "2026-12-01T10:00:01Z", provider: "somewhere", model: "small", usage, billing: "payPerUse" },
+  ));
+  await writeFile(join(artifacts, "__advisor.jsonl"), lines(header("advisor"), reply("advice", "pinned", { billing: "subscription" })));
+
+  const records = await run("omp.ts", ["--root", root, "--billing", "llama.cpp=local,other=payPerUse"]);
+  const calls = callsOf(records);
+  assert.deepEqual(calls.map((v) => [v.callerId, v.responseId, v.model, v.billing, v.outcome, v.inputTokens, v.costUsd]), [
+    ["root/__advisor", "resp-advice", "m", "subscription", "ok", 10, 0.5],
+    ["root", "resp-own", "m", "extraUsage", "ok", 10, 0.5],
+    ["root", "resp-pin", "m", "subscription", "ok", 10, 0.5],
+    ["root", "resp-arg", "m", "local", "ok", 10, 0.5],
+    ["root", "resp-open", "m", undefined, "ok", 10, 0.5],
+    ["root", "resp-failed", "m", undefined, "error", undefined, undefined],
+    ["root", undefined, "small", "payPerUse", "ok", 10, 0.5],
+  ]);
+  assert.equal(calls[0].durationMs, 1200);
+
+  // The advisor's transcript is no session, but isn't read again unchanged.
+  const checkpoints = records.filter((v) => v.type === "end_session" || v.type === "end_calls").map((v) => ({
+    importerId: "omp", importerVersion: 3, sourceKey: v.sourceKey, checkpoint: v.checkpoint,
+  }));
+  assert.equal(checkpoints.length, 2);
+  assert.deepEqual((await run("omp.ts", ["--root", root], checkpoints)).map((v) => v.type), ["hello", "complete"]);
+});
+
+test("Claude records each reply once, billed as its evidence allows", async () => {
+  const root = await fixture("claude-calls");
+  await mkdir(join(root, "projects", "-work"), { recursive: true });
+  const usage = (output: number) => ({
+    input_tokens: 1000, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 1000,
+    cache_creation: { ephemeral_1h_input_tokens: 1000, ephemeral_5m_input_tokens: 0 },
+  });
+  const reply = (id: string, time: string, output: number, stop: string | null = "end_turn") => ({
+    type: "assistant", uuid: `${id}-${output}`, sessionId: "c", timestamp: time,
+    message: { id, role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "hi" }], stop_reason: stop, usage: usage(output) },
+  });
+  const recent = new Date(Date.now() - 60_000).toISOString();
+  await writeFile(join(root, "projects", "-work", "c.jsonl"), lines(
+    { type: "user", uuid: "u", sessionId: "c", timestamp: "2026-11-01T00:00:00Z", message: { role: "user", content: "go" } },
+    reply("msg_1", "2026-11-01T00:00:01Z", 1, null),
+    reply("msg_1", "2026-11-01T00:00:03Z", 1000),
+    { type: "assistant", uuid: "limit", timestamp: "2026-11-01T00:01:00Z", apiErrorParams: { rate_limit_info: { isUsingOverage: false } },
+      message: { id: "err", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "limit reached" }] } },
+    reply("msg_2", "2026-11-02T00:00:00Z", 1000),
+    reply("msg_3", recent, 1000),
+    reply("msg_4", recent, 1, null),
+  ));
+  const billing = async (args: string[] = []) =>
+    callsOf(await run("claude.ts", ["--root", root, ...args])).map((v) => [v.responseId, v.billing]);
+
+  const calls = callsOf(await run("claude.ts", ["--root", root]));
+  assert.deepEqual(calls.map((v) => [v.responseId, v.startedAt, v.outputTokens]), [
+    ["msg_1", Date.parse("2026-11-01T00:00:01Z"), 1000],
+    ["msg_2", Date.parse("2026-11-02T00:00:00Z"), 1000],
+    ["msg_3", Date.parse(recent), 1000],
+  ]);
+  // An hour's cache write costs twice the input price.
+  const { providers } = JSON.parse(await readFile(join(historyRoot, "prices.json"), "utf8"));
+  const price = providers.anthropic["claude-opus-5-5"];
+  assert.ok(Math.abs(calls[0].costUsd as number - (price.input * 3 + price.output) / 1000) < 1e-9);
+  assert.equal(calls[0].costSource, "estimated");
+
+  assert.deepEqual(await billing(), [["msg_1", "subscription"], ["msg_2", undefined], ["msg_3", undefined]]);
+  assert.deepEqual(await billing(["--billing", "anthropic=payPerUse"]),
+    [["msg_1", "subscription"], ["msg_2", "payPerUse"], ["msg_3", "payPerUse"]]);
+  const login = (extra: boolean) => writeFile(join(root, ".claude.json"), JSON.stringify({
+    oauthAccount: { organizationType: "claude_max", hasExtraUsageEnabled: extra },
+  }));
+  await login(false);
+  assert.deepEqual(await billing(), [["msg_1", "subscription"], ["msg_2", undefined], ["msg_3", "subscription"]]);
+  await writeFile(join(root, "settings.json"), JSON.stringify({ env: { ANTHROPIC_API_KEY: "x" } }));
+  assert.equal((await billing())[2][1], undefined);
+  await writeFile(join(root, "settings.json"), "{}");
+  await login(true);
+  assert.equal((await billing())[2][1], undefined);
+});
+
+test("Codex records each call once across repeats and forks", async () => {
+  const root = await fixture("codex-calls");
+  await mkdir(join(root, "sessions"), { recursive: true });
+  const count = (time: string, total: number, limits: unknown) => ({
+    timestamp: time, type: "event_msg", payload: {
+      type: "token_count", rate_limits: limits, info: {
+        total_token_usage: { total_tokens: total },
+        last_token_usage: { input_tokens: 100, cached_input_tokens: 60, output_tokens: 20, reasoning_output_tokens: 8 },
+      },
+    },
+  });
+  const plan = (used: number, credits: boolean) => ({ plan_type: "plus", credits: { has_credits: credits }, primary: { used_percent: used } });
+  const turn = { timestamp: "2026-11-01T00:00:00Z", type: "turn_context", payload: { turn_id: "t1", model: "gpt-6.1-sol" } };
+  await writeFile(join(root, "sessions", "rollout-a.jsonl"), lines(
+    { timestamp: "2026-11-01T00:00:00Z", type: "session_meta", payload: { id: "a", session_id: "a", cwd: "/repo" } },
+    turn,
+    count("2026-11-01T00:00:01Z", 120, plan(100, false)),
+    count("2026-11-01T00:00:02Z", 120, plan(100, false)),
+    count("2026-11-01T00:00:03Z", 240, plan(40, true)),
+    count("2026-11-01T00:00:04Z", 360, plan(100, true)),
+    count("2026-11-01T00:00:05Z", 480, null),
+  ));
+  await writeFile(join(root, "sessions", "rollout-b.jsonl"), lines(
+    { timestamp: "2026-11-02T00:00:00Z", type: "session_meta", payload: { id: "b", session_id: "a", parent_thread_id: "a", cwd: "/repo" } },
+    { ...turn, timestamp: "2026-11-02T00:00:00Z" },
+    count("2026-11-02T00:00:00Z", 120, plan(100, false)),
+    { timestamp: "2026-11-02T00:00:01Z", type: "turn_context", payload: { turn_id: "t2", model: "gpt-6.1-sol" } },
+    count("2026-11-02T00:00:02Z", 240, plan(1, false)),
+  ));
+  const calls = callsOf(await run("codex.ts", ["--root", root]));
+  assert.deepEqual(calls.map((v) => [v.callerId, v.billing]), [
+    ["a", "subscription"], ["a", "subscription"], ["a", undefined], ["a", undefined],
+    ["a/b", "subscription"], ["a/b", "subscription"],
+  ]);
+  assert.deepEqual([calls[0].inputTokens, calls[0].cacheReadTokens, calls[0].outputTokens, calls[0].reasoningTokens], [40, 60, 20, 8]);
+  assert.equal(calls[0].costSource, "estimated");
+  assert.equal(calls[4].key, calls[0].key);
+  assert.equal(new Set(calls.map((v) => v.key)).size, 5);
 });

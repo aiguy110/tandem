@@ -844,6 +844,8 @@ func EnsureHistory(ctx context.Context, cfg config.Config, log io.Writer) error 
 	}
 	files := map[string][]byte{
 		filepath.Join("history", "sdk.ts"):                   tandem.RuntimeHistorySDK,
+		filepath.Join("history", "usage.ts"):                 tandem.RuntimeHistoryUsage,
+		filepath.Join("history", "prices.json"):              tandem.RuntimeHistoryPrices,
 		filepath.Join("history", "runner.ts"):                tandem.RuntimeHistoryRunner,
 		filepath.Join("history", "importers", "common.ts"):   tandem.RuntimeHistoryImporterCommon,
 		filepath.Join("history", "importers", "claude.ts"):   tandem.RuntimeHistoryImporterClaude,

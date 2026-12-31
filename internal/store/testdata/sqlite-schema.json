@@ -86,6 +86,12 @@
     },
     {
       "type": "index",
+      "name": "inference_calls_routed",
+      "tableName": "inference_calls",
+      "sql": "CREATE INDEX inference_calls_routed ON inference_calls(responseId) WHERE responseId != '' AND feature != 'agent'"
+    },
+    {
+      "type": "index",
       "name": "inference_calls_started",
       "tableName": "inference_calls",
       "sql": "CREATE INDEX inference_calls_started ON inference_calls(startedAt)"
@@ -1043,6 +1049,12 @@
       "name": "host_metrics",
       "tableName": "host_metrics",
       "sql": "CREATE TABLE host_metrics (\n        ts              INTEGER PRIMARY KEY,\n        cpuPercent      REAL NOT NULL,\n        memoryUsed      INTEGER NOT NULL,\n        memoryTotal     INTEGER NOT NULL,\n        diskUsed        INTEGER NOT NULL,\n        diskTotal       INTEGER NOT NULL,\n        vramUsed        INTEGER,\n        vramTotal       INTEGER\n      )"
+    },
+    {
+      "type": "table",
+      "name": "inference_agent_calls",
+      "tableName": "inference_agent_calls",
+      "sql": "CREATE TABLE inference_agent_calls (\n        callerKind TEXT NOT NULL,\n        key        TEXT NOT NULL,\n        startedAt  INTEGER NOT NULL,\n        PRIMARY KEY (callerKind, key)\n      ) WITHOUT ROWID"
     },
     {
       "type": "table",

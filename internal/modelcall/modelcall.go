@@ -21,9 +21,7 @@ import (
 )
 
 const (
-	callRetention = 30 * 24 * time.Hour
-	hourRetention = 365 * 24 * time.Hour
-	pruneEvery    = time.Hour
+	pruneEvery = time.Hour
 
 	// queued calls wait for the writer; past that they are dropped, so a slow
 	// disk never holds up a model call.
@@ -123,7 +121,7 @@ func (r *Recorder) save(first store.InferenceCall) {
 
 func (r *Recorder) prune() {
 	now := time.Now()
-	calls, hours, err := r.store.PruneInferenceCalls(now.Add(-callRetention).UnixMilli(), now.Add(-hourRetention).UnixMilli())
+	calls, hours, err := r.store.PruneInferenceCalls(now.Add(-store.InferenceCallRetention).UnixMilli(), now.Add(-store.InferenceHourRetention).UnixMilli())
 	if err != nil {
 		slog.Error("old inference calls not deleted", "error", err)
 	} else if calls+hours > 0 {

@@ -23,6 +23,15 @@ var RuntimePackageLock []byte
 //go:embed runtime/history/sdk.ts
 var RuntimeHistorySDK []byte
 
+//go:embed runtime/history/usage.ts
+var RuntimeHistoryUsage []byte
+
+// RuntimeHistoryPrices is the price list usage.ts estimates call costs from
+// (scripts/export-model-prices.ts).
+//
+//go:embed runtime/history/prices.json
+var RuntimeHistoryPrices []byte
+
 //go:embed runtime/history/runner.ts
 var RuntimeHistoryRunner []byte
 

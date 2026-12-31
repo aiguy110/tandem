@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, relative } from "node:path";
-import { defineHistoryImporter, type HistoryEntry, type HistoryEntryClass, type HistorySession } from "../sdk.ts";
+import { defineHistoryImporter, type HistoryCall, type HistoryCallBilling, type HistoryEntry, type HistoryEntryClass, type HistorySession } from "../sdk.ts";
+import { billingArg, callKey, knownBilling, tokens } from "../usage.ts";
 import {
   argValue, entries as normalize, homePath, object, readJSONLines, readLeadingRecord,
   roleClass, sameCheckpoint, sourceCheckpoint, stableId, string, timestamp, walk,
@@ -30,14 +31,66 @@ function recordClass(kind: string, role: string): HistoryEntryClass {
   return kind === "custom_message" ? "system" : "meta";
 }
 
+// The provider omp sessions reach the fleet's models under. Those calls go
+// through Tandem's own /v1, which records them.
+const TANDEM_PROVIDER = "tandem";
+
+/**
+ * The model calls in a transcript: assistant turns, and the `model_usage`
+ * records oh-my-pi writes for calls outside the conversation (titles,
+ * compaction, judgments). A record without its own billing was made with a
+ * subscription when the file pins an account for the provider, because only
+ * accounts signed in with OAuth are pinned.
+ */
+function modelCalls(records: Array<Record<string, unknown>>, configured: Map<string, HistoryCallBilling>): HistoryCall[] {
+  const pinned = new Set(records.filter((row) => row.type === "credential_pin").map((row) => string(row.provider)));
+  const calls: HistoryCall[] = [];
+  for (const row of records) {
+    const message = object(row.message);
+    const call = row.type === "model_usage" ? row
+      : row.type === "message" && message?.role === "assistant" ? message : undefined;
+    const provider = string(call?.provider);
+    const model = string(call?.model);
+    const startedAt = timestamp(message?.timestamp ?? row.timestamp);
+    const usage = object(call?.usage);
+    if (!call || !provider || !model || startedAt === undefined || !usage || provider === TANDEM_PROVIDER) continue;
+    const input = tokens(usage.input);
+    const output = tokens(usage.output);
+    const cacheRead = tokens(usage.cacheRead);
+    const cacheWrite = tokens(usage.cacheWrite);
+    // Usage starts at zero and stays there when the reply never reported any.
+    const reported = Boolean(input || output || cacheRead || cacheWrite);
+    // Zero is what a model without a price costs.
+    const cost = object(usage.cost)?.total;
+    const priced = reported && typeof cost === "number" && Number.isFinite(cost) && cost > 0;
+    const responseId = string(call.responseId);
+    calls.push({
+      key: responseId ? callKey(provider, responseId, startedAt)
+        : callKey(provider, model, string(row.id), startedAt, input, output, cacheRead, cacheWrite),
+      startedAt, provider, model, responseId,
+      billing: knownBilling(call.billing) ?? (pinned.has(provider) ? "subscription" : configured.get(provider)),
+      outcome: call.stopReason === "error" ? "error" : call.stopReason === "aborted" ? "canceled" : "ok",
+      durationMs: typeof call.duration === "number" && call.duration > 0 ? Math.round(call.duration) : undefined,
+      ...(reported ? {
+        inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite,
+        reasoningTokens: tokens(usage.reasoningTokens),
+      } : {}),
+      ...(priced ? { costUsd: cost, costSource: "estimated" as const } : {}),
+    });
+  }
+  return calls;
+}
+
 // Pi's JSONL session tree is shared by harnesses built on its runtime
 // (oh-my-pi), so the scanner is parameterized by store location.
 export function piSessionImporter(options: PiSessionImporterOptions) {
   return defineHistoryImporter({
     id: options.id,
     // 2: entries carry a class; tool calls are split from assistant prose.
-    version: 2,
+    // 3: model calls, from advisor transcripts too.
+    version: 3,
     async scan(ctx) {
+      const configured = billingArg(ctx.args);
       const root = argValue(ctx.args, "--root") ??
         (options.rootEnv ? process.env[options.rootEnv] : undefined) ?? options.defaultRoot;
       // Root session IDs by root transcript path, read once per scan.
@@ -46,7 +99,7 @@ export function piSessionImporter(options: PiSessionImporterOptions) {
         const rootPath = `${dirname(path)}.jsonl`;
         const nested = options.nestedSubagents && existsSync(rootPath);
         const agentId = basename(path, ".jsonl");
-        if (nested && (agentId === ADVISOR_STEM || agentId.startsWith(`${ADVISOR_STEM}.`))) continue;
+        const advisor = nested && (agentId === ADVISOR_STEM || agentId.startsWith(`${ADVISOR_STEM}.`));
         const checkpoint = await sourceCheckpoint(path);
         const sourceKey = path;
         ctx.source(sourceKey);
@@ -69,6 +122,12 @@ export function piSessionImporter(options: PiSessionImporterOptions) {
             id: `${rootId}/${agentId}`,
             parentId: dot > 0 ? `${rootId}/${agentId.slice(0, dot)}` : rootId,
           };
+        }
+        const rows = records.map(({ value }) => object(value)).filter((row) => row !== undefined);
+        const calls = modelCalls(rows, configured);
+        if (advisor && subagent) {
+          await ctx.calls({ callerId: subagent.id, sourceKey, calls, checkpoint });
+          continue;
         }
         const sessionId = subagent?.id ?? string(header.id) ?? stableId(path);
         const entries: HistoryEntry[] = [];
@@ -100,7 +159,7 @@ export function piSessionImporter(options: PiSessionImporterOptions) {
           // remain in the vendor source, while entry IDs preserve stable nodes.
           sourceMeta: { path: relative(root, path), branches: "all", ...(subagent ? { agentId } : {}) },
         };
-        await ctx.session({ session, sourceKey, entries, checkpoint });
+        await ctx.session({ session, sourceKey, entries, calls, checkpoint });
       }
     },
   });

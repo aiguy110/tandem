@@ -257,11 +257,12 @@ func (l *Lifecycle) schedule(agent string, reindex, rerunIfBusy bool) (bool, err
 			}
 		}
 		attrs := []any{"agent", agent, "reindex", reindex, "sessions", result.Sessions, "entries", result.Entries,
+			"calls_recorded", result.Calls.Recorded, "calls_known", result.Calls.Known, "calls_routed", result.Calls.Routed, "calls_expired", result.Calls.Expired,
 			"purged", purged, "complete", result.Complete, "duration_ms", time.Since(started).Milliseconds()}
 		switch {
 		case err != nil && l.ctx.Err() == nil:
 			slog.Warn("history scan failed", append(attrs, "error", err)...)
-		case result.Sessions > 0 || purged > 0:
+		case result.Sessions > 0 || purged > 0 || result.Calls.Recorded > 0:
 			slog.Info("history scan updated index", attrs...)
 		default:
 			slog.Debug("history scan found no changes", attrs...)

@@ -113,6 +113,9 @@ agents:
 #    history:
 #      parser: "{home}/importers/custom-history.ts" # must resolve absolute
 #      args: [--include-tools]
+#      # For the claude, codex and omp importers: how a provider bills you, for
+#      # calls whose transcript does not say (docs/inference.md).
+#      # args: [--billing, "llama.cpp=local,openrouter=payPerUse"]
 #      env: {CUSTOM_HISTORY_ROOT: "{home}/.custom/history"}
 #      resume: terminal  # auto | acp | terminal
 #      enabled: true

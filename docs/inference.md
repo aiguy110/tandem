@@ -256,8 +256,9 @@ its own design.
 
 Every model call Tandem makes is recorded on the host that calls the endpoint, by
 `internal/modelcall`: search embeddings, session titles, voice preparation, speech, turn triage,
-and `/v1` requests from sessions, scripts, named keys and other hosts. The page doesn't show them
-yet. Calls that agent sessions make themselves are not recorded yet either.
+and `/v1` requests from sessions, scripts, named keys and other hosts. The calls agent sessions
+make themselves are [read from their transcripts](#agent-sessions). The page doesn't show any of
+them yet.
 
 Each call is a row in the `inference_calls` table: time, feature, caller (session, script run,
 named key or other host), requested and served model, provider, billing, duration, outcome, HTTP
@@ -271,6 +272,7 @@ request or response content or an error's text. Calls are kept for 30 days, and 
   reply has it only if the caller asked (`stream_options.include_usage`) or the endpoint always
   sends it.
 - **Cost** is recorded only when the provider reports it in `usage.cost`, as OpenRouter does.
+  Agent calls also have costs estimated from list prices. `costSource` says which.
 - **Retries and fallbacks** are separate calls with the same `requestId` and a rising `attempt`.
 - **Requests served by another host** are counted there, under the feature name sent with the
   request. The requesting host keeps a link: a row with that host in `servedOn` and the same
@@ -282,7 +284,8 @@ rather than delay one.
 
 ### Billing
 
-`billing` is `local`, `subscription`, `payPerUse`, or empty for unclassified. In order:
+`billing` is `local`, `subscription`, `extraUsage` (use past a plan's allowance, charged by the
+token), `payPerUse`, or empty for unclassified. For Tandem's own calls, in order:
 
 1. turnstile's `X-Turnstile-Served-By` on the reply: `cluster` is `local`, any other provider is
    `payPerUse`.
@@ -292,6 +295,48 @@ rather than delay one.
 
 Tandem's built-in models are always `local`. Any other endpoint is unclassified, so mark your own
 model servers `billing: local`.
+
+### Agent sessions
+
+Harnesses call their providers directly, so the [history importers](history-importers.md) read the
+calls from each harness's transcripts, and the host that has the transcripts records them.
+Subagents, compaction and oh-my-pi's advisors are included. The feature is `agent`, the caller
+kind is the agent's ID in the catalog, and the caller is the session's external ID, for a
+subagent `<root session>/<agent>`. Other harnesses are recorded if their importer emits calls;
+OpenCode's doesn't yet.
+
+- **A call counts once.** Resumed, forked and re-imported transcripts repeat earlier calls, so
+  each call has a key that is the same in every copy. `inference_agent_calls` keeps the keys as
+  long as the hourly totals.
+- **Past calls** are imported with the first scan. Calls older than 30 days go only into the
+  hourly totals, and calls older than a year are left out.
+- **The first recorded billing stays**, so a later login or plan change doesn't rewrite history.
+- **Calls through this host's `/v1`** are recorded there. When the transcript has the same
+  response ID, the `/v1` record is credited to the session instead of being stored twice.
+- **Durations** are known only for oh-my-pi. For Claude Code and Codex they are 0.
+- **Times** are when a reply was logged, for Claude Code and Codex.
+
+| Harness | Cost | Billing |
+|---|---|---|
+| oh-my-pi | its own figure, at list price | what the call's record says (Tandem's fork writes it, including Anthropic's extra usage). Without that: `subscription` if the session pinned an account for the provider, since only OAuth accounts are pinned. |
+| Claude Code | list price | `subscription` for calls before a usage-limit error that says extra usage wasn't in use, and for calls less than a day old when today's login is a Pro, Max or Team plan with extra usage off and no API key or other endpoint is configured. |
+| Codex | OpenAI's list price | `subscription` when the rate limits logged with the call name a plan, unless a limit was used up and the account has credits, which may then have paid. |
+
+A call the evidence doesn't settle is unclassified, never guessed. If you know how a provider
+bills you, say so in the agent's `history.args`; it applies where the transcript has no answer:
+
+```yaml
+agents:
+  omp:
+    history:
+      args: [--billing, "llama.cpp=local,openrouter=payPerUse"]
+```
+
+It affects only calls recorded after the change.
+
+List prices are in `runtime/history/prices.json`, exported with their date from oh-my-pi's catalog
+by `scripts/export-model-prices.ts <omp checkout>`. The cost is stored with the call, so a new list
+doesn't change past costs. A model that isn't listed has no cost.
 
 ## Inference dashboard (planned)
 
@@ -303,29 +348,8 @@ Tandem rather than a paddler's dashboard, because it reads daemon settings.
 **What it covers.** All inference on the host:
 
 - **Tandem's own calls**, [recorded](#call-records) since roadmap item 6.2.
-- **Agent sessions**: every model call a harness makes, including subagents and compaction.
-
-### Recording agent sessions
-
-Harnesses call their providers directly, so Tandem reads the calls from each harness's
-transcript files. The host that ran the session records them. The running total in ACP's
-`usage_update` is not enough: it has no per-call model or tokens, and it mixes billing kinds
-when a session changes account or model.
-
-| Harness | Tokens and model | Cost | Billing |
-|---|---|---|---|
-| omp | per call | per call, at list price | `usingSubscription` covers only the current model. The fork must store billing on each call, including Anthropic's extra-usage response header. |
-| Claude Code | per call | session total over ACP; per call needs a price | `rate_limit_event` has `isUsingOverage`; the account kind says subscription or API key |
-| Codex | per call | needs a price | account kind, plus the credits in its rate-limit data. Whether one call can be tied to credits is unverified. |
-
-Other harnesses appear with whatever they report. Rules for counting:
-
-- Count a response once, by its provider response ID. Resumed, forked and re-imported
-  transcripts repeat earlier calls.
-- A harness pointed at Tandem's `/v1` is already recorded there. Attribute that record to the
-  session and skip the transcript's copy.
-- Store billing at the time of the call. A later login or plan change must not rewrite history.
-- Import past transcripts once. Calls whose billing can't be determined stay **unclassified**.
+- **Agent sessions**: every model call a harness makes, including subagents and compaction,
+  [recorded](#agent-sessions) since roadmap item 6.3.
 
 ### Three sections
 
@@ -355,7 +379,6 @@ A cost is one of these, and the page says which:
   subscription figures are estimates.
 - **Unknown**: neither. The section shows how many of its calls have no known cost.
 
-omp already ships a price list and prices its own calls, so use its figure for those. For other
-calls, use the `price` on the model's config entry if set, then prices exported from omp's list
-with their date. Store the price used with each call, so a later price change doesn't alter past
-costs. Missing usage is not zero.
+Agent calls have estimates already. For Tandem's own calls without a reported cost, use the `price`
+on the model's config entry if set (a new setting), then the exported list. Store the cost with
+each call, so a later price change doesn't alter past costs. Missing usage is not zero.
