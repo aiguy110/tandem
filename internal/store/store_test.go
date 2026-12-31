@@ -131,9 +131,26 @@ func TestFreshSchemaPragmasAndAgentLifecycle(t *testing.T) {
 }
 
 func TestHostMetricsHistoryAndRetention(t *testing.T) {
-	s, _ := openTestStore(t)
-	for i := int64(1); i <= 4; i++ {
-		if _, err := s.AddHostMetric(HostMetric{Timestamp: i, CPUPercent: float64(i), MemoryUsed: i, MemoryTotal: 10, DiskUsed: i, DiskTotal: 20}, 128*3); err != nil {
+	s, path := openTestStore(t)
+	if _, err := s.db.Exec(`ALTER TABLE host_metrics DROP COLUMN disks;
+		INSERT INTO host_metrics (ts,cpuPercent,memoryUsed,memoryTotal,diskUsed,diskTotal) VALUES
+		(1, 1, 1, 10, 1, 20), (2, 2, 2, 10, 2, 20)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i := int64(3); i <= 4; i++ {
+		m := HostMetric{Timestamp: i, DiskUsed: i, DiskTotal: 20, Disks: []HostDisk{
+			{ID: "root", Used: i + 20, Total: 100},
+			{ID: "home", Used: i, Total: 20},
+		}}
+		if _, err := s.AddHostMetric(m, 256*3); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -141,8 +158,12 @@ func TestHostMetricsHistoryAndRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(metrics) != 3 || metrics[0].Timestamp != 2 || metrics[2].Timestamp != 4 {
+	if len(metrics) != 3 || metrics[0].Timestamp != 2 || metrics[0].DiskUsed != 2 || metrics[0].Disks != nil || metrics[2].Timestamp != 4 {
 		t.Fatalf("metrics=%#v", metrics)
+	}
+	want := []HostDisk{{ID: "root", Used: 24, Total: 100}, {ID: "home", Used: 4, Total: 20}}
+	if !reflect.DeepEqual(metrics[2].Disks, want) || metrics[2].DiskUsed != 4 {
+		t.Fatalf("new metric=%#v", metrics[2])
 	}
 }
 

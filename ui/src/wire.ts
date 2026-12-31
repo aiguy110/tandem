@@ -469,6 +469,7 @@ export interface HostMetric {
   memoryTotal: number;
   diskUsed: number;
   diskTotal: number;
+  disks?: { id: string; used: number; total: number }[];
   vramUsed?: number;
   vramTotal?: number;
 }
