@@ -101,7 +101,7 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 	to := env.To.Agent
 
 	if handle, isUser := userHandle(to); isUser {
-		return s.admitUserMessage(env, handle, log)
+		return s.admitUserMessage(ctx, env, handle, log)
 	}
 	slug, isPaddler := paddlerSlug(to)
 	if isPaddler {

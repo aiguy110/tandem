@@ -85,7 +85,7 @@ func (w *userWaiters) signal(handle string) {
 // admitUserMessage stores a message addressed to a user endpoint. It needs a
 // link like any other recipient; links to a user are granted when the user
 // messages an agent (see UserSend).
-func (s *Service) admitUserMessage(env Envelope, handle string, log *slog.Logger) Result {
+func (s *Service) admitUserMessage(ctx context.Context, env Envelope, handle string, log *slog.Logger) Result {
 	log = log.With("user", handle)
 	if known, err := s.userKnown(handle); err != nil {
 		log.Error("user endpoint lookup failed", "error", err)
@@ -108,6 +108,11 @@ func (s *Service) admitUserMessage(env Envelope, handle string, log *slog.Logger
 	if rej != nil {
 		lock.Unlock()
 		return *rej
+	}
+	if env.file != nil {
+		// An upload takes a while; other messages need not wait for it.
+		lock.Unlock()
+		return s.pushFile(ctx, env, handle, plan.linkID, log)
 	}
 	now := ms(s.now())
 	fromSession := ""

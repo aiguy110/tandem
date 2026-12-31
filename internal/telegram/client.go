@@ -228,8 +228,13 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 	if err != nil {
 		return err
 	}
+	return c.send(ctx, method, "application/json", body, out)
+}
+
+// send is call for an encoded body.
+func (c *Client) send(ctx context.Context, method, contentType string, body []byte, out any) error {
 	for attempt := 0; ; attempt++ {
-		err := c.post(ctx, method, body, out)
+		err := c.post(ctx, method, contentType, body, out)
 		var apiErr *APIError
 		if attempt == 0 && errors.As(err, &apiErr) && apiErr.Code == http.StatusTooManyRequests && apiErr.RetryAfter > 0 && apiErr.RetryAfter <= 60 {
 			select {
@@ -243,12 +248,12 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 	}
 }
 
-func (c *Client) post(ctx context.Context, method string, body []byte, out any) error {
+func (c *Client) post(ctx context.Context, method, contentType string, body []byte, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.token+"/"+method, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("telegram %s: build request failed", method)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

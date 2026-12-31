@@ -706,33 +706,9 @@ func (m *Manager) deliver(ctx context.Context, c *Client, b store.TelegramBot, l
 	if done, err := m.deliverGroup(ctx, c, b, l.Handle, msg.ThreadID, msg.Body, log); done || err != nil {
 		return err
 	}
-	topic := int64(0)
-	if b.Topics {
-		if msg.ThreadID != "" {
-			t, err := m.opts.Store.TelegramTopicForThread(b.Paddler, l.ChatID, msg.ThreadID)
-			if err != nil {
-				return err
-			}
-			if t != nil {
-				topic = t.TopicID
-			}
-		}
-		if topic == 0 {
-			t, err := c.CreateForumTopic(ctx, l.ChatID, topicName(msg.Body))
-			if err != nil {
-				log.Warn("telegram topic creation failed; sending to the main chat", "error", err)
-			} else {
-				topic = t.MessageThreadID
-				if err := m.opts.Store.PutTelegramTopic(store.TelegramTopic{Paddler: b.Paddler, ChatID: l.ChatID, TopicID: topic, ThreadID: msg.ThreadID}); err != nil {
-					log.Error("telegram topic map failed", "topic_id", topic, "error", err)
-				}
-			}
-		}
-	} else if msg.ThreadID != "" {
-		// Without topics the chat continues the paddler's latest thread.
-		if err := m.opts.Store.PutTelegramTopic(store.TelegramTopic{Paddler: b.Paddler, ChatID: l.ChatID, ThreadID: msg.ThreadID}); err != nil {
-			log.Error("telegram chat thread map failed", "error", err)
-		}
+	topic, err := m.privateTopic(ctx, c, b, l, msg.ThreadID, msg.Body, log)
+	if err != nil {
+		return err
 	}
 	var link *Keyboard
 	if l.Handle == messaging.OwnerHandle {

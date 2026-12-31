@@ -105,6 +105,10 @@ type Options struct {
 	// PushChannel names the channel that notifies a person of messages from a
 	// local paddler ("" for none); see reply_channel.go.
 	PushChannel func(handle, slug string) (string, error)
+	// PushFile sends a message with a file to a person on their push channel
+	// and nowhere else, and returns the channel to record it under. A
+	// *Rejection explains to the agent why the person did not get it.
+	PushFile func(ctx context.Context, p FilePush) (channel string, err error)
 	// FilesDir holds files people attached until their message is delivered,
 	// and Files gives them to the receiving session. Without them, messages
 	// with attachments are refused.

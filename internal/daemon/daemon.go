@@ -717,6 +717,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		Store: db, Sessions: agents, Federation: federationService, LocalName: federationName, Token: token, Notifications: notificationCenter,
 		ScriptRun: automationService.ActiveRun, AcceptPeople: cfg.FederationAcceptPeople,
 		PushChannel: telegram.PushChannel(db),
+		PushFile: func(ctx context.Context, p messaging.FilePush) (string, error) {
+			m := telegramRef.Load()
+			if m == nil {
+				return "", &messaging.Rejection{Code: messaging.ErrRecipientUnavailable, Message: "Telegram is still starting; try again in a moment"}
+			}
+			return m.SendFile(ctx, p)
+		},
 		ScriptSending: func(runID, messageID string) func() {
 			chain, orch := automationService.RunChain(runID), orchRef.Load()
 			if len(chain) == 0 || orch == nil {

@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,38 @@ type botCall struct {
 	} `json:"menu_button"`
 	FileID    string `json:"file_id"`
 	messageID int64
+	// caption, fileName and file are those of an upload.
+	caption, fileName, file string
+}
+
+// readUpload fills call from an upload's form.
+func (call *botCall) readUpload(r *http.Request) error {
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		return err
+	}
+	call.ChatID, _ = strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
+	call.Topic, _ = strconv.ParseInt(r.FormValue("message_thread_id"), 10, 64)
+	call.caption = r.FormValue("caption")
+	if kb := r.FormValue("reply_markup"); kb != "" {
+		if err := json.Unmarshal([]byte(kb), &call.Keyboard); err != nil {
+			return err
+		}
+	}
+	for field, files := range r.MultipartForm.File {
+		if want := strings.ToLower(strings.TrimPrefix(call.method, "send")); field != want {
+			return fmt.Errorf("%s got its file as %s", call.method, field)
+		}
+		f, err := files[0].Open()
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(f)
+		if err != nil {
+			return err
+		}
+		call.fileName, call.file = files[0].Filename, string(data)
+	}
+	return nil
 }
 
 type fakeBotAPI struct {
@@ -54,6 +87,9 @@ type fakeBotAPI struct {
 	refuseRich bool
 	// refuseLinks makes Telegram reject messages with a link button.
 	refuseLinks bool
+	// upload answers each upload: an error code, 0 for success, or -1 for a
+	// connection that breaks.
+	upload func(botCall) int
 	// updates are the answers to successive getUpdates calls.
 	updates [][]Update
 }
@@ -64,7 +100,11 @@ func (f *fakeBotAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	defer r.Body.Close()
 	call := botCall{method: path.Base(r.URL.Path)}
-	if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		if err := call.readUpload(r); err != nil {
+			return nil, err
+		}
+	} else if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
 		return nil, err
 	}
 	if f.refuseChat != 0 && call.ChatID == f.refuseChat {
@@ -95,6 +135,19 @@ func (f *fakeBotAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		call.messageID = int64(len(f.calls) + 1)
 		result = Message{MessageID: call.messageID, Chat: Chat{ID: call.ChatID, Type: "private"}, MessageThreadID: call.Topic, IsTopicMessage: call.Topic != 0}
+	case "sendPhoto", "sendDocument":
+		f.calls = append(f.calls, call)
+		code := 0
+		if f.upload != nil {
+			code = f.upload(call)
+		}
+		if code < 0 {
+			return nil, fmt.Errorf("connection to %s broke", r.URL)
+		}
+		if code > 0 {
+			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"ok":false,"error_code":%d,"description":"refused"}`, code)))}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{}}`))}, nil
 	case "createForumTopic":
 		f.topic++
 		result = ForumTopic{MessageThreadID: f.topic}

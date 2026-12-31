@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/artifacts"
+	"github.com/aiguy110/tandem/internal/messaging"
 )
 
 const (
@@ -118,7 +119,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out.Header = http.Header{"Authorization": {"Bearer " + g.InferenceKey}, "Content-Type": {"application/json"}}
 		g.Inference.ServeHTTP(w, out)
 	case g.API != nil && apiRoutes[r.URL.Path] && r.Method == http.MethodPost:
-		g.api(w, r, maxAPIBody)
+		limit := int64(maxAPIBody)
+		if r.URL.Path == messaging.Path+"send" {
+			limit = messaging.MaxSendBytes // it can carry a file
+		}
+		g.api(w, r, limit)
 	case g.API != nil && g.Artifacts && artifactRoutes[r.URL.Path] && r.Method == http.MethodPost:
 		g.api(w, r, maxArtifactBody)
 	default:

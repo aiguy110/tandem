@@ -77,8 +77,11 @@ func TestArtifactsAreOptIn(t *testing.T) {
 			t.Errorf("%s: status %d, want %d", path, w.Code, want)
 		}
 	}
-	if w := post(t, g, "/internal/messages/send", large); w.Code != http.StatusBadRequest {
+	if w := post(t, g, "/internal/messages/directory", large); w.Code != http.StatusBadRequest {
 		t.Errorf("other routes accept large bodies: %d", w.Code)
+	}
+	if w := post(t, g, "/internal/messages/send", large); w.Code != http.StatusOK {
+		t.Errorf("a message with a file is refused: %d", w.Code)
 	}
 }
 
