@@ -83,6 +83,7 @@ again after being idle.
 
 With `artifacts: true` the paddler's sessions get the [artifact](artifacts.md) tools, with limits:
 
+- They can publish HTML only, not PDF.
 - They list, read and revise only artifacts their own paddler owns. One published on its behalf by
   another agent belongs to that agent; the paddler has to publish its own.
 - What they publish is private: agents outside the paddler cannot list, read or revise it with the

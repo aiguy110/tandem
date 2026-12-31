@@ -14,7 +14,7 @@ import (
 	"github.com/aiguy110/tandem/internal/store"
 )
 
-// DashboardArtifacts resolves the current revision without reading its HTML.
+// DashboardArtifacts resolves the current revision without reading its document.
 type DashboardArtifacts interface {
 	Latest(context.Context, string) (artifacts.Revision, error)
 }
@@ -67,6 +67,10 @@ func (s *Service) setDashboard(ctx context.Context, req toolRequest) (any, error
 		}
 		if !owns {
 			return nil, errors.New("only an artifact published by your own paddler can be pinned; publish a new artifact to pin it")
+		}
+		// An artifact keeps its type, so the pin needs no later check.
+		if rev.Type != artifacts.TypeHTML {
+			return nil, errors.New("only an HTML artifact can be pinned as a dashboard")
 		}
 	}
 	if err := s.opts.Store.SetPaddlerDashboard(owner, row.CreatedAt, id); err != nil {

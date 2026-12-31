@@ -3,6 +3,7 @@ package artifactsmcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -96,6 +97,48 @@ func TestPublishSendsInlineAndFileContent(t *testing.T) {
 	}
 	if bodies[1]["content"] != "<h1>file</h1>" || bodies[1]["sourcePath"] != filepath.Join(dir, "r.html") {
 		t.Fatalf("file body=%v", bodies[1])
+	}
+}
+
+func TestPDFsArePublishedAndReadAsFiles(t *testing.T) {
+	pdf := []byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+	var published map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/read") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"revision": map[string]any{"type": "pdf"}, "contentBase64": pdf})
+			return
+		}
+		published = nil
+		_ = json.NewDecoder(r.Body).Decode(&published)
+		_ = json.NewEncoder(w).Encode(map[string]any{"artifactId": "abc"})
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	cfg := Config{ControlURL: srv.URL, WorkspaceCWD: dir}
+	structured := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		result := runMCP(t, cfg, call(1, name, args))[1]["result"].(map[string]any)
+		if result["isError"] == true {
+			t.Fatalf("%s: %v", name, result)
+		}
+		return result["structuredContent"].(map[string]any)
+	}
+	// The content decides, not the name.
+	if err := os.WriteFile(filepath.Join(dir, "export"), pdf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	structured(ToolPublish, map[string]any{"path": "export"})
+	if published["type"] != "pdf" || published["contentBase64"] != base64.StdEncoding.EncodeToString(pdf) || published["content"] != nil {
+		t.Fatalf("published=%v", published)
+	}
+	if inline := structured(ToolRead, map[string]any{"artifactId": "abc"}); inline["contentBase64"] != nil || !strings.Contains(inline["note"].(string), "path") {
+		t.Fatalf("inline read=%v", inline)
+	}
+	if out := structured(ToolRead, map[string]any{"artifactId": "abc", "path": "copy.pdf"}); out["contentBase64"] != nil {
+		t.Fatalf("read=%v", out)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "copy.pdf")); err != nil || !bytes.Equal(data, pdf) {
+		t.Fatalf("copy=%q err=%v", data, err)
 	}
 }
 

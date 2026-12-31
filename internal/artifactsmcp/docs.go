@@ -4,6 +4,7 @@ package artifactsmcp
 // limits are enforced by internal/artifacts/confine.go.
 const SandboxDocs = `# You are in a sandbox: these rules override what follows
 
+- Only HTML can be published, not PDF.
 - Documents are static. Scripts, <link>, http-equiv meta tags, forms, frames
   and anything loaded from the network do not work, and <script>, <link> and
   http-equiv are refused. Put CSS in <style>, images in data: URIs or inline
@@ -21,14 +22,15 @@ const SandboxDocs = `# You are in a sandbox: these rules override what follows
 const Docs = `# Tandem artifacts
 
 An artifact is a rendered document you publish for the user with artifact_publish.
-The only type today is free-form HTML.
+It is free-form HTML or a PDF. Prefer HTML unless the user wants a PDF or the
+document already is one: HTML adapts to phones and can be interactive.
 
 ## What the user sees
 
 - In the chat: a card with the title and a live, scaled-down preview of the page
   (rendered at a 1280px-wide desktop viewport, shrunk to fit the card, and
   non-interactive). Clicking it opens the artifact.
-- Full page: Back returns to Tandem, Download saves an .html file, and Review
+- Full page: Back returns to Tandem, Download saves the file, and Review
   collects comments (including selected quotes) on the displayed revision.
   Send feedback delivers them as one prompt to the session that published that
   revision. Do not put a feedback form or sending code in the artifact.
@@ -38,16 +40,31 @@ The only type today is free-form HTML.
 ## Publishing
 
 - Pass exactly one of:
-  - path: an HTML file (absolute, or relative to your workspace). Best for large
-    or iteratively edited documents: write the file, then publish it.
+  - path: an HTML or PDF file (absolute, or relative to your workspace). Best for
+    large or iteratively edited documents: write the file, then publish it.
   - html: the complete document as a string. Fine for small one-offs.
 - title: short and specific ("Q3 latency report", not "Report").
-- filename: optional download name; .html is appended when missing.
+- filename: optional download name; .html or .pdf is appended when missing.
 - Without artifactId, each call creates a new artifact (a new artifactId).
-- Limit: 10 MB of UTF-8 HTML.
+- Limit: 10 MB. HTML must be UTF-8.
 - Approved automation scripts can publish to the Artifacts gallery without
   posting a chat card. For a session publish, tell the user briefly what it is
   rather than pasting the HTML into your reply.
+
+## PDFs
+
+- artifact_publish({path: "report.pdf", title}) publishes a PDF. The content
+  decides the type, not the name.
+- The chat card shows the first page. The full page is a scrolling viewer with
+  zoom, selectable text and working links, on phones too. Scripts and form
+  fields in the PDF do not work.
+- Review works as for HTML; quoting needs a PDF with a text layer, not a scan.
+  Compare shows two revisions side by side only.
+- An artifact keeps its type: a PDF artifact only takes PDF revisions. To
+  offer both formats, publish two artifacts.
+- artifact_read returns only a PDF's metadata unless you pass path.
+- Password-protected PDFs can only be downloaded, not viewed.
+- A PDF cannot be pinned as a dashboard.
 
 ## Revisions: finding and updating artifacts
 
@@ -56,7 +73,7 @@ across sessions. Only its owning paddler can revise a paddler-owned artifact.
 
 - artifact_list({query?}) finds artifacts (latest revision of each).
 - artifact_revisions({artifactId}) lists an artifact's history.
-- artifact_read({artifactId, revision?, path?}) fetches a revision's HTML;
+- artifact_read({artifactId, revision?, path?}) fetches a revision's document;
   with path it writes the file into your workspace instead of returning it.
 - To revise: artifact_read({artifactId, path}) → edit the file →
   artifact_publish({path, artifactId, baseRevision}) where baseRevision is the
@@ -68,7 +85,7 @@ across sessions. Only its owning paddler can revise a paddler-owned artifact.
 - The gallery shows the latest revision; the full-page artifact view has a
   revision picker. Existing chat cards keep showing the revision they announced.
 
-## Rendering environment
+## Rendering environment (HTML)
 
 - The page runs in a sandboxed iframe with an opaque origin: scripts run, but
   the page cannot read Tandem's cookies, storage, or DOM, and same-origin

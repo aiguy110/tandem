@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/aiguy110/tandem/internal/artifacts"
 )
 
 // Tool names exposed to agents.
@@ -198,9 +201,13 @@ func (s *server) workspacePath(p string) (string, error) {
 
 func (s *server) publish(ctx context.Context, args toolArgs) (any, error) {
 	if (args.Path == "") == (args.HTML == "") {
-		return nil, errors.New("provide exactly one of `path` (an HTML file) or `html` (the document as a string)")
+		return nil, errors.New("provide exactly one of `path` (an HTML or PDF file) or `html` (the document as a string)")
 	}
-	content, source := args.HTML, ""
+	body := map[string]any{
+		"type": artifacts.TypeHTML, "title": args.Title, "filename": args.Filename, "content": args.HTML, "sourcePath": "",
+		"artifactId": args.ArtifactID, "baseRevision": args.BaseRevision,
+	}
+	reply := "Do not paste the HTML into your reply."
 	if args.Path != "" {
 		file, err := s.workspacePath(args.Path)
 		if err != nil {
@@ -211,7 +218,7 @@ func (s *server) publish(ctx context.Context, args toolArgs) (any, error) {
 			return nil, fmt.Errorf("read artifact file: %w", err)
 		}
 		if info.IsDir() {
-			return nil, fmt.Errorf("%s is a directory; pass an HTML file", file)
+			return nil, fmt.Errorf("%s is a directory; pass an HTML or PDF file", file)
 		}
 		if info.Size() > MaxBytes {
 			return nil, fmt.Errorf("%s is %d bytes; artifacts are limited to %d", file, info.Size(), MaxBytes)
@@ -220,18 +227,22 @@ func (s *server) publish(ctx context.Context, args toolArgs) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read artifact file: %w", err)
 		}
-		content, source = string(data), file
+		body["sourcePath"] = file
+		if artifacts.IsPDF(data) || strings.EqualFold(filepath.Ext(file), ".pdf") {
+			delete(body, "content")
+			body["type"], body["contentBase64"] = artifacts.TypePDF, data
+			reply = "The user can read and download the PDF there."
+		} else {
+			body["content"] = string(data)
+		}
 	}
-	value, err := s.call(ctx, "publish", map[string]any{
-		"type": "html", "title": args.Title, "filename": args.Filename, "content": content, "sourcePath": source,
-		"artifactId": args.ArtifactID, "baseRevision": args.BaseRevision,
-	})
+	value, err := s.call(ctx, "publish", body)
 	if err != nil {
 		return nil, err
 	}
 	delete(value, "kind")
 	value["status"] = "published"
-	value["note"] = "Published to the Artifacts gallery. Session publishes normally also show a preview card in the chat; scripts do not post one. Do not paste the HTML into your reply."
+	value["note"] = "Published to the Artifacts gallery. Session publishes normally also show a preview card in the chat; scripts do not post one. " + reply
 	return value, nil
 }
 
@@ -245,23 +256,35 @@ func (s *server) read(ctx context.Context, args toolArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	encoded, isPDF := value["contentBase64"].(string)
 	if args.Path == "" {
+		if isPDF {
+			delete(value, "contentBase64")
+			value["note"] = "This artifact is a PDF. Pass `path` to write it to a workspace file."
+		}
 		return value, nil
 	}
 	file, err := s.workspacePath(args.Path)
 	if err != nil {
 		return nil, err
 	}
-	content, _ := value["content"].(string)
+	text, _ := value["content"].(string)
+	content := []byte(text)
+	if isPDF {
+		if content, err = base64.StdEncoding.DecodeString(encoded); err != nil {
+			return nil, errors.New("artifacts service returned an unreadable PDF")
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return nil, fmt.Errorf("write artifact file: %w", err)
 	}
-	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(file, content, 0o644); err != nil {
 		return nil, fmt.Errorf("write artifact file: %w", err)
 	}
 	delete(value, "content")
+	delete(value, "contentBase64")
 	value["path"] = file
-	value["note"] = "Edit the file, then publish it with artifact_publish({path, artifactId, baseRevision}) using this revision as baseRevision."
+	value["note"] = "To revise it, change the file, then publish it with artifact_publish({path, artifactId, baseRevision}) using this revision as baseRevision."
 	return value, nil
 }
 
@@ -329,15 +352,15 @@ func toolDeclarations() []any {
 	return []any{
 		map[string]any{
 			"name": ToolPublish,
-			"description": "Publish a rendered HTML artifact, or a new revision of an existing one, to the gallery. Session publishes normally also show a chat preview. Only the owning paddler may revise a paddler-owned artifact. " +
-				"Pass exactly one of `path` (an HTML file, absolute or relative to your workspace) or `html` (the complete document as a string). " +
+			"description": "Publish a rendered HTML or PDF artifact, or a new revision of an existing one, to the gallery. Session publishes normally also show a chat preview. Only the owning paddler may revise a paddler-owned artifact. " +
+				"Pass exactly one of `path` (an HTML or PDF file, absolute or relative to your workspace) or `html` (the complete document as a string). " +
 				"Without `artifactId` this creates a new artifact; with `artifactId` (from artifact_list or an earlier publish) it adds a revision to that artifact, keeping its history. " +
 				"Call artifact_docs first if you have not used artifacts in this session.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
-				"path":         str("HTML file to publish, absolute or relative to your workspace. Prefer this for large documents."),
+				"path":         str("HTML or PDF file to publish (at most 10 MB), absolute or relative to your workspace. Prefer this for large documents."),
 				"html":         str("A complete, self-contained HTML document."),
 				"title":        str("Short human-readable title shown on the preview card (defaults to the file name, or the artifact's current title when updating)."),
-				"filename":     str("Download file name (optional; .html is appended if missing; kept from the previous revision when updating)."),
+				"filename":     str("Download file name (optional; .html or .pdf is appended if missing; kept from the previous revision when updating)."),
 				"artifactId":   str("Update this existing artifact with a new revision instead of creating a new artifact."),
 				"baseRevision": str("Optional with artifactId: the revision your change is based on. The update is refused if someone published a newer revision meanwhile, instead of overwriting it."),
 			}},
@@ -359,7 +382,7 @@ func toolDeclarations() []any {
 		},
 		map[string]any{
 			"name":        ToolRead,
-			"description": "Read an artifact's HTML (latest revision unless `revision` is given). With `path`, writes the document to that workspace file instead of returning it inline; edit the file, then publish it back with artifact_publish({path, artifactId, baseRevision}).",
+			"description": "Read an artifact's document (latest revision unless `revision` is given). With `path`, writes it to that workspace file instead of returning it inline; a PDF is only available this way. To revise, change the file, then publish it back with artifact_publish({path, artifactId, baseRevision}).",
 			"inputSchema": map[string]any{"type": "object", "required": []string{"artifactId"}, "properties": map[string]any{
 				"artifactId": str("The artifact to read."),
 				"revision":   str("Optional revision hash; defaults to the latest."),

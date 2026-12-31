@@ -168,6 +168,9 @@ func TestArtifactRevisionFetchDoesNotRequireAPublishingSession(t *testing.T) {
 			if publisher == "run-one" && id == "art-one" && revision == "rev-one" {
 				return []byte("<p>dashboard</p>"), nil
 			}
+			if revision == "rev-pdf" {
+				return []byte("%PDF-1.7"), nil
+			}
 			return nil, errors.New("no such revision")
 		},
 	})
@@ -178,6 +181,10 @@ func TestArtifactRevisionFetchDoesNotRequireAPublishingSession(t *testing.T) {
 	w := request(t, h, http.MethodGet, path, nil, map[string]string{"Authorization": "Bearer token"})
 	if w.Code != http.StatusOK || w.Body.String() != "<p>dashboard</p>" || w.Header().Get("Content-Security-Policy") != "sandbox" {
 		t.Fatalf("artifact read = %d %s %v", w.Code, w.Body.String(), w.Header())
+	}
+	w = request(t, h, http.MethodGet, "/api/agents/run-one/artifacts/art-one/rev-pdf", nil, map[string]string{"Authorization": "Bearer token"})
+	if w.Header().Get("Content-Type") != "application/pdf" || w.Header().Get("Content-Security-Policy") != "sandbox" || w.Header().Get("Content-Disposition") != "attachment" {
+		t.Fatalf("PDF artifact read = %d %v", w.Code, w.Header())
 	}
 }
 

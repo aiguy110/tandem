@@ -71,6 +71,11 @@ func TestDashboardPinAndReadPermissions(t *testing.T) {
 	pin("plain-session", rev.ArtifactID, 400)
 	pin("other-session", rev.ArtifactID, 400)
 	pin("run-dashboard", unowned.ArtifactID, 400)
+	pdf, err := artifactService.Publish(ctx, artifacts.PublishRequest{SessionID: "run-dashboard", Type: artifacts.TypePDF, Data: []byte("%PDF-1.7")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin("run-dashboard", pdf.ArtifactID, 400)
 	pin("run-dashboard", rev.ArtifactID, 200)
 
 	// A service recreated on the same store can resolve the pin without a live session.

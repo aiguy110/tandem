@@ -2,6 +2,7 @@ package artifacts
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -160,11 +161,49 @@ func TestPublishRejectsBadRequests(t *testing.T) {
 	if rec, _ := call(t, s, "wrong", "publish", `{}`); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("bad token status=%d", rec.Code)
 	}
-	for _, body := range []string{`{"sessionId":"a-1","content":""}`, `{"sessionId":"a-1","type":"pdf","content":"x"}`, `{"content":"x"}`, `{"sessionId":"a-1","content":"x","baseRevision":"abc"}`, `not json`} {
+	for _, body := range []string{`{"sessionId":"a-1","content":""}`, `{"sessionId":"a-1","type":"pdf","content":"%PDF-1.7"}`, `{"sessionId":"a-1","type":"pdf","contentBase64":"PHA+"}`, `{"sessionId":"a-1","type":"docx","content":"x"}`, `{"content":"x"}`, `{"sessionId":"a-1","content":"x","baseRevision":"abc"}`, `not json`} {
 		rec, out := call(t, s, "tok", "publish", body)
 		if rec.Code != http.StatusBadRequest || !strings.HasPrefix(out["error"].(string), "invalid: ") {
 			t.Fatalf("%s: status=%d out=%v", body, rec.Code, out)
 		}
+	}
+}
+
+func TestPDFRevisionsRoundTripAndKeepTheirType(t *testing.T) {
+	s, ss, _ := newService(t)
+	// Not valid UTF-8, like any real PDF.
+	pdf := func(version string) string {
+		return base64.StdEncoding.EncodeToString([]byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + version))
+	}
+	rec, first := call(t, s, "tok", "publish", `{"sessionId":"a-1","type":"pdf","contentBase64":"`+pdf("v1")+`","sourcePath":"/w/Report.pdf"}`)
+	if rec.Code != http.StatusOK || first["type"] != "pdf" || first["mimeType"] != "application/pdf" || first["filename"] != "Report.pdf" {
+		t.Fatalf("publish=%d %v", rec.Code, first)
+	}
+	if rev := eventRevision(t, ss.events["a-1"][0]); rev.Type != TypePDF || rev.Size != 17 {
+		t.Fatalf("event=%#v", rev)
+	}
+	id := first["artifactId"].(string)
+	rec, second := call(t, s, "tok", "publish", `{"sessionId":"a-1","type":"pdf","artifactId":"`+id+`","contentBase64":"`+pdf("v2")+`"}`)
+	if rec.Code != http.StatusOK || second["revisionNumber"] != float64(2) || second["filename"] != "Report.pdf" {
+		t.Fatalf("revise=%d %v", rec.Code, second)
+	}
+	for revision, want := range map[string]string{"": pdf("v2"), first["revision"].(string): pdf("v1")} {
+		if _, out := call(t, s, "tok", "read", `{"sessionId":"a-1","artifactId":"`+id+`","revision":"`+revision+`"}`); out["contentBase64"] != want || out["content"] != nil {
+			t.Fatalf("read %q=%v", revision, out)
+		}
+	}
+	if rec, out := call(t, s, "tok", "publish", `{"sessionId":"a-1","artifactId":"`+id+`","content":"<p>html</p>"}`); rec.Code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "is pdf") {
+		t.Fatalf("html revision of a pdf=%d %v", rec.Code, out)
+	}
+	big := base64.StdEncoding.EncodeToString(append([]byte("%PDF-"), make([]byte, MaxBytes)...))
+	if rec, _ := call(t, s, "tok", "publish", `{"sessionId":"a-1","type":"pdf","contentBase64":"`+big+`"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized pdf=%d", rec.Code)
+	}
+	s.opts.ResolvePublisher = func(id string) (Publisher, error) {
+		return Publisher{Owner: PaddlerOwner("support", 1), Transcript: id, Sandboxed: true}, nil
+	}
+	if rec, out := call(t, s, "tok", "publish", `{"sessionId":"boxed","type":"pdf","contentBase64":"`+pdf("v1")+`"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("pdf from a sandbox=%d %v", rec.Code, out)
 	}
 }
 
@@ -318,14 +357,16 @@ func TestImportLegacyGivesOldArtifactsOneRevision(t *testing.T) {
 }
 
 func TestDownloadName(t *testing.T) {
-	for _, tc := range []struct{ filename, source, title, want string }{
-		{"", "", "Q3 report", "Q3 report.html"},
-		{"../../etc/passwd", "", "t", "etc-passwd.html"},
-		{"page.HTM", "", "t", "page.HTM"},
-		{"", "/w/a/b.html", "t", "b.html"},
-		{"", "", "...", "artifact.html"},
+	for _, tc := range []struct{ filename, source, title, artifactType, want string }{
+		{"", "", "Q3 report", TypeHTML, "Q3 report.html"},
+		{"../../etc/passwd", "", "t", TypeHTML, "etc-passwd.html"},
+		{"page.HTM", "", "t", TypeHTML, "page.HTM"},
+		{"", "/w/a/b.html", "t", TypeHTML, "b.html"},
+		{"", "", "...", TypeHTML, "artifact.html"},
+		{"", "/w/a/b.PDF", "t", TypePDF, "b.PDF"},
+		{"notes.html", "", "t", TypePDF, "notes.html.pdf"},
 	} {
-		if got := downloadName(tc.filename, tc.source, tc.title); got != tc.want {
+		if got := downloadName(tc.filename, tc.source, tc.title, tc.artifactType); got != tc.want {
 			t.Errorf("downloadName(%q,%q,%q)=%q want %q", tc.filename, tc.source, tc.title, got, tc.want)
 		}
 	}

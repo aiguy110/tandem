@@ -30,11 +30,24 @@ const Path = "/internal/artifacts/"
 // EventKind is the transcript event announcing a published revision.
 const EventKind = "artifact"
 
-// TypeHTML is the only artifact type so far: a free-form HTML document.
-const TypeHTML = "html"
+// Artifact types. An artifact keeps its type across revisions.
+const (
+	TypeHTML = "html" // a free-form HTML document
+	TypePDF  = "pdf"
+)
 
-// MIMEType is the stored content type of HTML artifacts.
-const MIMEType = "text/html"
+const pdfMIMEType = "application/pdf"
+
+// IsPDF reports whether an artifact's document is a PDF. Publish holds PDFs to
+// this, so it also tells the type of a document fetched without its metadata.
+func IsPDF(content []byte) bool { return bytes.HasPrefix(content, []byte("%PDF-")) }
+
+func mimeType(artifactType string) string {
+	if artifactType == TypePDF {
+		return pdfMIMEType
+	}
+	return "text/html"
+}
 
 // MaxBytes caps one revision's document.
 const MaxBytes = assets.MaxAssetBytes
@@ -114,6 +127,8 @@ type PublishRequest struct {
 	Title        string `json:"title"`
 	Filename     string `json:"filename"`
 	Content      string `json:"content"`
+	// Data is the document of a TypePDF artifact, base64 in JSON.
+	Data []byte `json:"contentBase64"`
 	// SourcePath is the file the content was read from, if any. It is shown
 	// for provenance only; the daemon never reads it.
 	SourcePath string `json:"sourcePath"`
@@ -135,17 +150,24 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 	if req.Type == "" {
 		req.Type = TypeHTML
 	}
-	if req.Type != TypeHTML {
-		return Revision{}, invalid("unsupported artifact type " + req.Type + " (supported: html)")
-	}
 	content := []byte(req.Content)
-	switch {
-	case int64(len(content)) > MaxBytes:
+	switch req.Type {
+	case TypeHTML:
+		if len(bytes.TrimSpace(content)) == 0 {
+			return Revision{}, invalid("HTML artifact is empty")
+		}
+		if !utf8.Valid(content) {
+			return Revision{}, invalid("HTML artifact must be UTF-8 text")
+		}
+	case TypePDF:
+		if content = req.Data; !IsPDF(content) {
+			return Revision{}, invalid("not a PDF: the file does not start with %PDF-")
+		}
+	default:
+		return Revision{}, invalid("unsupported artifact type " + req.Type + " (supported: html, pdf)")
+	}
+	if int64(len(content)) > MaxBytes {
 		return Revision{}, invalid((&assets.TooLargeError{Limit: MaxBytes}).Error())
-	case len(bytes.TrimSpace(content)) == 0:
-		return Revision{}, invalid("HTML artifact is empty")
-	case !utf8.Valid(content):
-		return Revision{}, invalid("HTML artifact must be UTF-8 text")
 	}
 	if req.BaseRevision != "" && req.ArtifactID == "" {
 		return Revision{}, invalid("baseRevision needs artifactId")
@@ -157,6 +179,10 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 	if publisher.Sandboxed {
 		if publisher.Owner == "" {
 			return Revision{}, invalid("only a paddler's sessions can publish artifacts from a sandbox")
+		}
+		// confine cannot restrict what a downloaded PDF may load.
+		if req.Type != TypeHTML {
+			return Revision{}, invalid("only HTML artifacts can be published from a sandbox")
 		}
 		if content, err = confine(content); err != nil {
 			return Revision{}, err
@@ -189,6 +215,9 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 		if previous.PaddlerOwner != "" && !publisher.owns(*previous) {
 			return Revision{}, ErrNotOwner
 		}
+		if previous.Type != req.Type {
+			return Revision{}, invalid("artifact " + id + " is " + previous.Type + " and cannot get a " + req.Type + " revision; publish a new artifact")
+		}
 		owner, private = previous.PaddlerOwner, private || previous.Private
 		if strings.TrimSpace(title) == "" {
 			title = previous.Title
@@ -199,8 +228,8 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 	}
 	title = cleanTitle(title, req.SourcePath)
 	rev, err := s.opts.Repo.Commit(ctx, req.BaseRevision, content, Revision{
-		ArtifactID: id, Type: req.Type, Title: title, Filename: downloadName(filename, req.SourcePath, title),
-		MIMEType: MIMEType, SessionID: req.SessionID, PaddlerOwner: owner, Private: private, SourcePath: req.SourcePath, CreatedAt: s.opts.Now().UnixMilli(),
+		ArtifactID: id, Type: req.Type, Title: title, Filename: downloadName(filename, req.SourcePath, title, req.Type),
+		MIMEType: mimeType(req.Type), SessionID: req.SessionID, PaddlerOwner: owner, Private: private, SourcePath: req.SourcePath, CreatedAt: s.opts.Now().UnixMilli(),
 	})
 	if err != nil {
 		if errors.Is(err, ErrConflict) {
@@ -250,7 +279,7 @@ func (s *Service) checkVisible(ctx context.Context, callerID, artifactID string)
 	return nil
 }
 
-// Latest returns current artifact metadata without reading its HTML.
+// Latest returns current artifact metadata without reading its document.
 func (s *Service) Latest(ctx context.Context, id string) (Revision, error) {
 	if s.opts.Repo == nil {
 		return Revision{}, ErrUnavailable
@@ -366,7 +395,7 @@ func (s *Service) ImportLegacy(ctx context.Context, events []LegacyEvent, read f
 			old.Type = TypeHTML
 		}
 		if old.MIMEType == "" {
-			old.MIMEType = MIMEType
+			old.MIMEType = mimeType(old.Type)
 		}
 		if _, err := s.opts.Repo.Commit(ctx, "", data, old); err != nil {
 			slog.Warn("legacy artifact import failed", "session_id", ev.SessionID, "artifact_id", old.ArtifactID, "error", err)
@@ -399,7 +428,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Query    string `json:"query"`
 		Limit    int    `json:"limit"`
 	}
-	// Content is capped by MaxBytes; leave headroom for JSON escaping.
+	// Content is capped by MaxBytes; leave headroom for JSON escaping or base64.
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*MaxBytes)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid: request body is not valid JSON or is too large"})
 		return
@@ -411,7 +440,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 	switch op {
 	case "publish":
-		log = log.With("bytes", len(req.Content), "from_file", req.SourcePath != "", "base_revision", req.BaseRevision)
+		log = log.With("type", req.Type, "bytes", len(req.Content)+len(req.Data), "from_file", req.SourcePath != "", "base_revision", req.BaseRevision)
 		var rev Revision
 		rev, err = s.Publish(r.Context(), req.PublishRequest)
 		if err == nil {
@@ -442,7 +471,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err = s.checkVisible(r.Context(), req.SessionID, req.ArtifactID); err == nil {
 			data, rev, err = s.Content(r.Context(), req.ArtifactID, req.Revision)
 		}
-		value = map[string]any{"revision": s.listed(rev), "content": string(data)}
+		if rev.Type == TypePDF {
+			value = map[string]any{"revision": s.listed(rev), "contentBase64": data}
+		} else {
+			value = map[string]any{"revision": s.listed(rev), "content": string(data)}
+		}
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown artifacts operation"})
 		return
@@ -480,8 +513,8 @@ func cleanTitle(title, sourcePath string) string {
 	return title
 }
 
-// downloadName picks a safe single-component filename ending in .html.
-func downloadName(filename, sourcePath, title string) string {
+// downloadName picks a safe single-component filename with the type's extension.
+func downloadName(filename, sourcePath, title, artifactType string) string {
 	name := filename
 	if name == "" && sourcePath != "" {
 		name = path.Base(strings.ReplaceAll(sourcePath, "\\", "/"))
@@ -503,11 +536,11 @@ func downloadName(filename, sourcePath, title string) string {
 	if name == "" {
 		name = "artifact"
 	}
-	lower := strings.ToLower(name)
-	if !strings.HasSuffix(lower, ".html") && !strings.HasSuffix(lower, ".htm") {
-		name += ".html"
+	ext := strings.ToLower(path.Ext(name))
+	if ext == "."+artifactType || artifactType == TypeHTML && ext == ".htm" {
+		return name
 	}
-	return name
+	return name + "." + artifactType
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
