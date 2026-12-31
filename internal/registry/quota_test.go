@@ -56,6 +56,16 @@ func TestQuotaHandler(t *testing.T) {
 	if err != nil || launchQuota.Model != "mock-large" || launchQuota.Harness != "named" {
 		t.Fatalf("default harness quota = %+v (%v)", launchQuota, err)
 	}
+	// An old cached default model is probed again before it is reported.
+	r.spawnOptions.mu.Lock()
+	for _, e := range r.spawnOptions.entries {
+		e.options.ConfigOptions = []json.RawMessage{json.RawMessage(`{"category":"model","currentValue":"old-default"}`)}
+		e.fetchedAt = e.fetchedAt.Add(-2 * spawnOptionsRevalidateAfter)
+	}
+	r.spawnOptions.mu.Unlock()
+	if again, err := r.PaddlerQuota(context.Background(), repo, ""); err != nil || again.Model != "mock-large" {
+		t.Fatalf("quota with a stale default model = %+v (%v)", again, err)
+	}
 	profile := store.Profile{ID: "roadmap", Name: "Roadmap", Agent: "fake", Harness: "named"}
 	for _, model := range []string{"anthropic/opus", "openai-codex/gpt-6.2-sol"} {
 		profile.Model = model

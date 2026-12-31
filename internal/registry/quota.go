@@ -88,7 +88,9 @@ func (r *Registry) PaddlerQuota(ctx context.Context, repo, ref string) (AgentQuo
 		return AgentQuota{}, err
 	}
 	if model == "" {
-		options, err := r.SpawnOptions(ctx, spec.Agent, spec.Harness, nil, repo)
+		// Callers may poll rarely, so a stale answer would name a default the
+		// user changed long ago.
+		options, err := r.cachedSpawnOptions(ctx, spec.Agent, spec.Harness, nil, repo, true)
 		if err != nil {
 			return AgentQuota{}, err
 		}

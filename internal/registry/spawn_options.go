@@ -49,6 +49,12 @@ type spawnOptionsFlight struct {
 // ACP session of this agent offers, for the spawn palette and profile
 // resolution. It never registers an agent or provisions a workspace.
 func (r *Registry) SpawnOptions(ctx context.Context, agent, harness string, acpArgs []string, cwd string) (SpawnOptions, error) {
+	return r.cachedSpawnOptions(ctx, agent, harness, acpArgs, cwd, false)
+}
+
+// cachedSpawnOptions implements SpawnOptions. With waitStale, a cached answer
+// due for revalidation is not served: the caller waits for the new probe.
+func (r *Registry) cachedSpawnOptions(ctx context.Context, agent, harness string, acpArgs []string, cwd string, waitStale bool) (SpawnOptions, error) {
 	spec, err := r.resolve(agentadapter.Spec{Adapter: "acp", Agent: agent, Harness: harness, ACPArgs: acpArgs, Workspace: workspace.Workspace{Kind: workspace.KindExisting, CWD: cwd}})
 	if err != nil {
 		return SpawnOptions{}, err
@@ -72,13 +78,17 @@ func (r *Registry) SpawnOptions(ctx context.Context, agent, harness string, acpA
 	e := c.entries[key]
 	if e != nil && !e.fetchedAt.IsZero() {
 		options, age := e.options, time.Since(e.fetchedAt)
-		revalidate := age >= spawnOptionsRevalidateAfter && e.flight == nil
-		if revalidate {
-			r.startSpawnOptionsProbeLocked(key, e, spec)
+		stale := age >= spawnOptionsRevalidateAfter
+		if !stale || !waitStale {
+			revalidate := stale && e.flight == nil
+			if revalidate {
+				r.startSpawnOptionsProbeLocked(key, e, spec)
+			}
+			c.mu.Unlock()
+			slog.Info("spawn options served from cache", "agent", spec.Agent, "harness", spec.Harness, "cwd", cwd, "age_ms", age.Milliseconds(), "revalidating", revalidate)
+			return options, nil
 		}
-		c.mu.Unlock()
-		slog.Info("spawn options served from cache", "agent", spec.Agent, "harness", spec.Harness, "cwd", cwd, "age_ms", age.Milliseconds(), "revalidating", revalidate)
-		return options, nil
+		slog.Info("spawn options waiting for revalidation", "agent", spec.Agent, "harness", spec.Harness, "cwd", cwd, "age_ms", age.Milliseconds())
 	}
 	if e == nil {
 		e = &spawnOptionsEntry{}
