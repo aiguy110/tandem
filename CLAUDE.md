@@ -143,6 +143,7 @@ The daemon serves the built UI (`ui/dist`) via `TANDEM_UI_DIR`; there is no sepa
 - `docs/ws-protocol.md` — browser ↔ daemon WebSocket protocol
 - `docs/ui.md` — UI structure and state model
 - `docs/spawn-and-workspaces.md` — spawn mechanics, keymap, worktrees
+- `docs/minions.md` — temporary agents on machines without Tandem, started with a phrase (agreed, not built)
 - `docs/sandboxes.md` — running a paddler's sessions in containers: config, access groups, limits
 - `docs/terminal.md` — terminal pane (ghostty-web) + spike findings
 - `docs/browser.md` — shared browser (Playwright MCP + Steel, control token)
