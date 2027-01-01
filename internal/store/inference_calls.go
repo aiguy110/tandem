@@ -145,8 +145,8 @@ func newInferenceWriter(tx *sql.Tx) (*inferenceWriter, error) {
 	total, err := tx.Prepare(`INSERT INTO inference_hours (hour, feature, callerHost, callerKind, callerId, kind, requestedModel,
 		servedModel, provider, billing, costSource, calls, failures, withoutUsage, durationMs,
 		inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, reasoningTokens, characters, costUsd)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0))
-		ON CONFLICT DO UPDATE SET calls = calls + 1, failures = failures + excluded.failures,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0), IFNULL(?, 0))
+		ON CONFLICT DO UPDATE SET calls = calls + excluded.calls, failures = failures + excluded.failures,
 			withoutUsage = withoutUsage + excluded.withoutUsage, durationMs = durationMs + excluded.durationMs,
 			inputTokens = inputTokens + excluded.inputTokens, cacheReadTokens = cacheReadTokens + excluded.cacheReadTokens,
 			cacheWriteTokens = cacheWriteTokens + excluded.cacheWriteTokens, outputTokens = outputTokens + excluded.outputTokens,
@@ -174,10 +174,12 @@ func (w *inferenceWriter) call(c InferenceCall) error {
 }
 
 func (w *inferenceWriter) addToHour(c InferenceCall) error {
-	failed := c.Outcome != InferenceOK
-	withoutUsage := c.InputTokens == nil && c.OutputTokens == nil && c.Characters == nil
+	return w.addUsage(c, 1, c.Outcome != InferenceOK, c.InputTokens == nil && c.OutputTokens == nil && c.Characters == nil)
+}
+
+func (w *inferenceWriter) addUsage(c InferenceCall, count int64, failed, withoutUsage bool) error {
 	if _, err := w.total.Exec(inferenceHour(c.StartedAt), c.Feature, c.CallerHost, c.CallerKind, c.CallerID,
-		c.Kind, c.RequestedModel, c.ServedModel, c.Provider, c.Billing, c.CostSource, failed, withoutUsage, c.DurationMs,
+		c.Kind, c.RequestedModel, c.ServedModel, c.Provider, c.Billing, c.CostSource, count, failed, withoutUsage, c.DurationMs,
 		c.InputTokens, c.CacheReadTokens, c.CacheWriteTokens, c.OutputTokens, c.ReasoningTokens, c.Characters, c.CostUSD); err != nil {
 		return fmt.Errorf("total inference call: %w", err)
 	}
@@ -206,6 +208,33 @@ func (s *Store) SaveInferenceCalls(calls []InferenceCall) error {
 			continue
 		}
 		if err := w.addToHour(c); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ObservedInferenceUsage is a batch from a gateway that reports usage but does
+// not provide individual call identifiers or outcomes.
+type ObservedInferenceUsage struct {
+	InferenceCall
+	Requests int64
+}
+
+// SaveObservedInferenceUsage updates the hourly totals without inventing per-call rows.
+func (s *Store) SaveObservedInferenceUsage(batch []ObservedInferenceUsage) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	w, err := newInferenceWriter(tx)
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	for _, entry := range batch {
+		if err := w.addUsage(entry.InferenceCall, entry.Requests, false, false); err != nil {
 			return err
 		}
 	}

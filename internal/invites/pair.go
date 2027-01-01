@@ -485,6 +485,9 @@ func (s *Service) Unpair(id string) (HostLinkInfo, error) {
 
 // hostsChanged applies a change of the host links.
 func (s *Service) hostsChanged() {
+	if s.onHostChange != nil {
+		s.onHostChange()
+	}
 	s.fed.PeersChanged()
 	s.msg.PeerLinksChanged() // messages may be waiting for the access
 	s.changed()

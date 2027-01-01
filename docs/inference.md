@@ -192,6 +192,55 @@ tandem` refetches it). Context windows default to 128K tokens and output to
 16K, because `/v1/models` does not report limits. A `config.yml` that
 overrides `agents.omp.acp.args` must add the two arguments itself.
 
+## Iroh peer inference
+
+This is separate from the fleet inference router above. On the home host, grant an
+active [Iroh host link](federation.md#host-links) the exact omp chat models it can use:
+
+```yaml
+settings:
+  inference:
+    peerModels:
+      "<host-link-id>": [anthropic/claude-sonnet-4-6]
+    ompCommand: omp
+```
+
+Use the pair's link ID, not the host name. The `host_links` browser command reports it
+(as `links[].id`), or read it from the home database:
+
+```sh
+sqlite3 -readonly "${TANDEM_HOME:-$HOME/.tandem}/tandem.db" 'SELECT id, peerHost, state FROM host_links;'
+```
+
+With no `peerModels` entry the link has no inference access, regardless of its
+federation permission level. `ompCommand` defaults to `omp` on the daemon's PATH;
+it must support `auth-gateway serve --clients` and `auth-broker`. Restart the home
+daemon after changing the grant. Unpairing shuts down the link's in-flight streams
+and tunnels without a daemon restart.
+
+On the linked host, an omp provider can point at that host's **own** daemon. For example,
+add this to a private omp `models.yml`, and set `TANDEM_INFERENCE_KEY` in the client
+environment to a local session key or named inference key:
+
+```yaml
+providers:
+  home:
+    transport: pi-native
+    baseUrl: http://127.0.0.1:7717/peer-inference/<host-link-id>
+    apiKey: TANDEM_INFERENCE_KEY
+```
+
+The link uses the same ID at both ends. Only the home's daemon holds the scoped gateway
+token and provider credentials. The home gateway lists only granted models it can serve
+with credentials in its broker; an unavailable model is not replaced by another model.
+The connection streams replies and supports omp's delta tunnel for repeated turns.
+
+The home records accepted omp broker usage reports in hourly Usage totals as
+`peer-inference`, grouped by peer and model. The reports are already aggregated, so they
+do not create individual rows in **Call records**. Use a private `OMP_CODING_AGENT_DIR`
+on the linked host for these sessions; importing that transcript as an ordinary local omp
+session would count its usage again.
+
 ## Builtin CPU embedder
 
 When semantic search is on, each daemon registers a builtin provider for
