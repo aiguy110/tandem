@@ -43,7 +43,7 @@ it('groups by the feed blocking flag and counts only feed items', () => {
 it.each([
   { screen: 'phone', phone: true },
   { screen: 'desktop', phone: false },
-])('opens the sessions rail from a card on a $screen, folding notifications only on a phone', ({ phone }) => {
+])('keeps the sessions rail collapsed when opening a card on a $screen', ({ phone }) => {
   vi.stubGlobal('matchMedia', () => ({ matches: phone }));
   try {
     useStore.setState({ approvalsRailCollapsed: false, sessionsRailCollapsed: true });
@@ -55,8 +55,8 @@ it.each([
     const state = useStore.getState();
     expect(state.focusedId).toBe('session-1');
     expect(state.railReveal?.id).toBe('session-1');
-    expect(state.sessionsRailCollapsed).toBe(false);
-    expect(state.approvalsRailCollapsed).toBe(phone);
+    expect(state.sessionsRailCollapsed).toBe(true);
+    expect(state.approvalsRailCollapsed).toBe(false);
   } finally {
     vi.unstubAllGlobals();
   }

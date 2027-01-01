@@ -150,7 +150,7 @@ export function createAttentionStore({ get, set, send, nextCorr, pendingAcks }: 
         if (!session) return { error: 'That session is no longer open.' };
         get().focus(session.id);
         get().setPane('chat');
-        get().revealInRail(session.id, true);
+        get().revealInRail(session.id);
         return {};
       }
       console.warn('Unsupported notification action', { action });
