@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aiguy110/tandem/internal/browser"
+	"github.com/aiguy110/tandem/internal/store"
 )
 
 type instanceDriver struct {
@@ -67,9 +69,7 @@ func TestBrowserInstancesOpenPersistAndClose(t *testing.T) {
 		t.Fatalf("second = %+v, %v", second, err)
 	}
 	// A restart reloads the list from the durable event log.
-	r.instMu.Lock()
-	r.browserInstances = map[string]*browserInstanceList{}
-	r.instMu.Unlock()
+	r.instances = newBrowserInstances(r.store)
 	instances, err := r.ListInstances(s.ID)
 	if err != nil || len(instances) != 3 || instances[0].ID != browser.DefaultBrowserID || instances[2].ID != "b3" {
 		t.Fatalf("instances = %+v, %v", instances, err)
@@ -92,5 +92,43 @@ func TestBrowserInstancesOpenPersistAndClose(t *testing.T) {
 	}
 	if driver.IsProvisioned(browser.InstanceKey(s.ID, "b3")) || driver.IsProvisioned(browser.InstanceKey(s.ID, "b4")) {
 		t.Fatalf("closing the session left instances running: %v", driver.running)
+	}
+}
+
+// Closing a browser of a session that is still restoring waits for that
+// session, and must not hold up every other session's browsers meanwhile.
+func TestRestoringSessionDoesNotBlockOtherSessionsBrowsers(t *testing.T) {
+	r, _, _ := setup(t, &fakeFactory{})
+	spawn := func() string {
+		s, err := r.Spawn(context.Background(), existing(t.TempDir()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	restoring, other := spawn(), spawn()
+	r.instances.add(r.browserOwner(restoring), browser.Instance{Name: "Docs"})
+	entry := restoringAgent{rec: store.Session{ID: restoring}, done: make(chan struct{})}
+	r.roster.beginRestore([]restoringAgent{entry}, nil)
+	closed := make(chan error, 1)
+	go func() { closed <- r.CloseInstance(context.Background(), restoring, "b2") }()
+	time.Sleep(50 * time.Millisecond) // let the close reach its wait
+
+	listed := make(chan error, 1)
+	go func() {
+		_, err := r.ListInstances(other)
+		listed <- err
+	}()
+	select {
+	case err := <-listed:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("listing another session's browsers waited for the restore")
+	}
+	r.roster.endRestore(entry)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
 	}
 }

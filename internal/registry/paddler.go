@@ -13,42 +13,6 @@ import (
 	"github.com/aiguy110/tandem/internal/workspace"
 )
 
-// OnSessionClosed registers cb to run after a session is closed by a user (not
-// when the daemon merely shuts down). It runs synchronously on the closing
-// goroutine and must not block.
-func (r *Registry) OnSessionClosed(cb func(sessionID string)) {
-	r.messagingMu.Lock()
-	r.closeHooks = append(r.closeHooks, cb)
-	r.messagingMu.Unlock()
-}
-
-// OnSessionStarted registers cb to run for every session as it starts,
-// including restores and subagent sessions. Register before restoring agents
-// so every session is observed. It runs synchronously and must not block.
-func (r *Registry) OnSessionStarted(cb func(*session.Session)) {
-	r.messagingMu.Lock()
-	r.startHooks = append(r.startHooks, cb)
-	r.messagingMu.Unlock()
-}
-
-func (r *Registry) runStartHooks(s *session.Session) {
-	r.messagingMu.RLock()
-	hooks := append([]func(*session.Session){}, r.startHooks...)
-	r.messagingMu.RUnlock()
-	for _, hook := range hooks {
-		hook(s)
-	}
-}
-
-func (r *Registry) runCloseHooks(sessionID string) {
-	r.messagingMu.RLock()
-	hooks := append([]func(string){}, r.closeHooks...)
-	r.messagingMu.RUnlock()
-	for _, hook := range hooks {
-		hook(sessionID)
-	}
-}
-
 // PaddlerSpawn describes a session of a standing paddler
 // (docs/orchestration.md). Repo is the repository the session gets a fresh
 // worktree of. Profile is a launch profile reference (id or unique name); ""

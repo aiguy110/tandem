@@ -271,7 +271,7 @@ func (r *Registry) RestartBrowser(ctx context.Context, sessionID, browserID, sna
 		}
 		kind, ref, name = snap.Kind, snap.Ref, snap.Name
 	}
-	r.setInstanceSource(sessionID, browserID, snapshotID, name)
+	r.instances.setSource(r.browserOwner(sessionID), browserID, snapshotID, name)
 	slog.Info("browser restart requested", "session_id", sessionID, "browser_id", browserID, "saved_profile_id", snapshotID)
 	return r.browser.Restart(ctx, browser.InstanceKey(sessionID, browserID), kind, ref)
 }

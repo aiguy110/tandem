@@ -87,10 +87,7 @@ func TestBrowserWindowModePersistsAndRelaunches(t *testing.T) {
 		t.Fatalf("state = %+v", state)
 	}
 	// The choice is durable: a restart reloads it from the event log.
-	r.instMu.Lock()
-	r.browserInstances = map[string]*browserInstanceList{}
-	r.defaultSources = map[string]*browser.Instance{}
-	r.instMu.Unlock()
+	r.instances = newBrowserInstances(r.store)
 	if !r.BrowserWindowNative(key) {
 		t.Fatal("native window mode lost on reload")
 	}
@@ -156,9 +153,7 @@ func TestBrowserGrantsAutoApprove(t *testing.T) {
 		t.Fatal("granted an unknown profile")
 	}
 	// Grants are durable.
-	r.instMu.Lock()
-	r.browserGrants = map[string][]browser.InstanceGrant{}
-	r.instMu.Unlock()
+	r.instances = newBrowserInstances(r.store)
 	if grants := r.BrowserGrants(s.ID); len(grants) != 2 || grants[0].ProfileName != "Work" {
 		t.Fatalf("grants after reload = %+v", grants)
 	}

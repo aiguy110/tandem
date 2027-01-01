@@ -190,9 +190,7 @@ func TestSummariesPreferLiveSessionDuringRestoreOverlap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.mu.Lock()
-	r.restoring[s.ID] = restoringAgent{}
-	r.mu.Unlock()
+	r.roster.beginRestore([]restoringAgent{{rec: store.Session{ID: s.ID}}}, nil)
 	summaries := r.Summaries(context.Background())
 	if len(summaries) != 1 || summaries[0].ID != s.ID {
 		t.Fatalf("expected one live summary during restore overlap, got %+v", summaries)

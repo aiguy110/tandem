@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
-	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/workspace"
 )
@@ -71,7 +70,7 @@ func newCleanupFixture(t *testing.T) cleanupFixture {
 	}
 	t.Cleanup(func() { db.Close() })
 	m := workspace.New(workspace.Config{WorktreesDir: filepath.Join(root, "worktrees")})
-	r := &Registry{store: db, workspace: m, sessions: map[string]*session.Session{}, browserInstances: map[string]*browserInstanceList{}}
+	r := &Registry{store: db, workspace: m, roster: newRoster(map[string]bool{}, 0), subagents: newSubagentTree(nil), instances: newBrowserInstances(db)}
 	f := cleanupFixture{repo: repo, ws: map[string]workspace.ProvisionResult{}}
 	ctx := context.Background()
 	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {

@@ -150,7 +150,7 @@ func (r *Registry) CleanupList(ctx context.Context, idleAfter time.Duration) (*C
 		if path != "" {
 			openPaths[path] = true
 		}
-		if r.isSubagent(sr.rec.ID) {
+		if r.subagents.has(sr.rec.ID) {
 			continue
 		}
 		last := lastActivity(sr)
@@ -331,7 +331,7 @@ func (r *Registry) cleanupApply(ctx context.Context, a CleanupAction) error {
 }
 
 func (r *Registry) openCleanupSession(id string) (sessionRecord, error) {
-	if r.isSubagent(id) {
+	if r.subagents.has(id) {
 		return sessionRecord{}, errSubagentClose
 	}
 	rec, err := r.store.Session(id)
@@ -476,8 +476,11 @@ type diskUsageCache struct {
 // measurement from cache. Walks are bounded and time-limited because a large
 // tree (node_modules, build output) can take seconds.
 func (r *Registry) CleanupDiskUsage(ctx context.Context, path string) (DiskUsage, error) {
-	c := &r.cleanupDisk
-	key := cleanPath(path)
+	return r.cleanupDisk.get(ctx, cleanPath(path), r.workspace.DiskUsage)
+}
+
+// get returns key's recent measurement, calling measure when there is none.
+func (c *diskUsageCache) get(ctx context.Context, key string, measure func(context.Context, string) (int64, int, error)) (DiskUsage, error) {
 	c.mu.Lock()
 	if c.sem == nil {
 		c.sem = make(chan struct{}, 2)
@@ -497,7 +500,7 @@ func (r *Registry) CleanupDiskUsage(ctx context.Context, path string) (DiskUsage
 	defer func() { <-sem }()
 	ctx, cancel := context.WithTimeout(ctx, diskUsageTimeout)
 	defer cancel()
-	bytes, files, err := r.workspace.DiskUsage(ctx, key)
+	bytes, files, err := measure(ctx, key)
 	if err != nil {
 		return DiskUsage{}, err
 	}

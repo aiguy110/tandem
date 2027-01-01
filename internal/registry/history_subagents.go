@@ -49,7 +49,7 @@ func historyRoot(item store.HistorySession, indexed []store.HistorySession) (sto
 // (omp: `<root id>/<agentId>`), so a later live announce of the same child
 // reuses its session. Nothing happens when parentID already has subagents.
 func (r *Registry) materializeHistorySubagents(parentID string, root store.HistorySession, indexed []store.HistorySession) {
-	if len(r.subagentChildren(parentID)) > 0 {
+	if len(r.subagents.children(parentID)) > 0 {
 		return
 	}
 	children := map[string][]store.HistorySession{}
@@ -102,10 +102,7 @@ func historyCreated(item store.HistorySession) int64 {
 // materializeHistorySubagent hosts one indexed child under parentID and
 // replays its transcript, returning the new session's id.
 func (r *Registry) materializeHistorySubagent(parentID string, item store.HistorySession) (string, error) {
-	r.subMu.RLock()
-	existing := r.subIndex.ids[item.ExternalID]
-	r.subMu.RUnlock()
-	if existing != "" {
+	if existing, _ := r.subagents.find(item.ExternalID); existing != "" {
 		// Replaying into it would duplicate the transcript it already holds.
 		return "", fmt.Errorf("subagent already hosted as session %s", existing)
 	}
@@ -121,16 +118,13 @@ func (r *Registry) materializeHistorySubagent(parentID string, item store.Histor
 	if err := r.applySubagentUpdate(parentID, agentadapter.SubagentUpdate{ExternalID: item.ExternalID, Title: &title, Description: &meta.Description}, nil); err != nil {
 		return "", err
 	}
-	r.subMu.RLock()
-	id := r.subIndex.ids[item.ExternalID]
-	child := r.subagents[id]
-	r.subMu.RUnlock()
+	id, child := r.subagents.find(item.ExternalID)
 	if child == nil {
 		return "", fmt.Errorf("subagent session %s closed while materialising", id)
 	}
 	events := historyTranscriptEvents(entries)
 	for _, ev := range events {
-		if !child.adapter.deliver(ev) {
+		if !child.deliver(ev) {
 			return "", fmt.Errorf("subagent session %s closed while replaying its transcript", id)
 		}
 	}

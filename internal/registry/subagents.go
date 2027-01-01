@@ -59,89 +59,15 @@ type SubagentSummary struct {
 	CanSendToParent bool `json:"canSendToParent" ts:"optional"`
 }
 
-// subagentChild is the runtime state of one live subagent session.
-type subagentChild struct {
-	parentID, externalID string
-	title, description   string
-	state, stopReason    string
-	adapter              *subagentAdapter
-	// conn is the router of the live connection that last announced the
-	// child, nil once that connection ended or when none has since the
-	// child was restored; caps is what conn allows.
-	conn *subagentRouter
-	caps subagentCapabilities
-}
-
 type subagentCapabilities struct {
 	agentadapter.SubagentCapabilities
 	sendToParent bool
 }
 
-// subagentIndex records every subagent row in the store, closed ones
-// included, so a re-announced ACP child id reuses its Tandem session.
-type subagentIndex struct {
-	// ids maps an ACP child session id to its Tandem session id; parents maps
-	// a subagent's Tandem session id to its immediate parent's.
-	ids, parents map[string]string
-}
-
-func newSubagentIndex(rows []store.Session) subagentIndex {
-	idx := subagentIndex{ids: map[string]string{}, parents: map[string]string{}}
-	for _, rec := range rows {
-		var spec struct {
-			Subagent *agentadapter.SubagentSpec `json:"subagent"`
-		}
-		if json.Unmarshal(rec.Spec, &spec) != nil || spec.Subagent == nil {
-			continue
-		}
-		if _, seen := idx.ids[spec.Subagent.ExternalID]; !seen {
-			idx.ids[spec.Subagent.ExternalID] = rec.ID // rows are newest first
-		}
-		idx.parents[rec.ID] = spec.Subagent.ParentID
-	}
-	return idx
-}
-
-// isSubagent reports whether id is a subagent session (live or closed).
-func (r *Registry) isSubagent(id string) bool {
-	r.subMu.RLock()
-	defer r.subMu.RUnlock()
-	_, ok := r.subIndex.parents[id]
-	return ok
-}
-
-// subagentRoot returns the top-level session id of id's subagent tree (id
-// itself for an ordinary session).
-func (r *Registry) subagentRoot(id string) string {
-	r.subMu.RLock()
-	defer r.subMu.RUnlock()
-	for range len(r.subIndex.parents) + 1 {
-		parent, ok := r.subIndex.parents[id]
-		if !ok {
-			return id
-		}
-		id = parent
-	}
-	return id
-}
-
-// subagentChildren lists the immediate subagent sessions of parentID.
-func (r *Registry) subagentChildren(parentID string) []string {
-	r.subMu.RLock()
-	defer r.subMu.RUnlock()
-	var out []string
-	for id, parent := range r.subIndex.parents {
-		if parent == parentID {
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
 // SubagentIDs lists every subagent session below parentID, deepest last.
 func (r *Registry) SubagentIDs(parentID string) []string {
 	var out []string
-	for _, id := range r.subagentChildren(parentID) {
+	for _, id := range r.subagents.children(parentID) {
 		out = append(out, id)
 		out = append(out, r.SubagentIDs(id)...)
 	}
@@ -153,11 +79,9 @@ func (r *Registry) SubagentIDs(parentID string) []string {
 // the agent's process must stay up.
 func (r *Registry) hasRunningSubagents(id string) bool {
 	for _, child := range r.SubagentIDs(id) {
-		r.subMu.RLock()
-		c := r.subagents[child]
-		active := c != nil && (subagentActive(c.state) || c.adapter.inflight.Load() > 0)
-		r.subMu.RUnlock()
-		if active {
+		a := r.subagents.adapter(child)
+		state, _ := r.subagents.state(child)
+		if a != nil && (subagentActive(state.state) || a.inflight.Load() > 0) {
 			return true
 		}
 	}
@@ -192,19 +116,16 @@ func (r *Registry) notifySubagentsChanged() {
 // link and, when live, its runtime state.
 func (r *Registry) subagentSummary(id string, spec *agentadapter.SubagentSpec) *SubagentSummary {
 	out := &SubagentSummary{ExternalID: spec.ExternalID, Title: spec.Title, Description: spec.Description, State: "idle", StopReason: spec.StopReason}
-	var conn *subagentRouter
-	var caps subagentCapabilities
-	r.subMu.RLock()
-	if c := r.subagents[id]; c != nil {
-		out.Title, out.Description, out.StopReason = c.title, c.description, c.stopReason
-		if c.state != "" {
-			out.State = c.state
-		}
-		conn, caps = c.conn, c.caps
+	child, live := r.subagents.state(id)
+	if !live {
+		return out
 	}
-	r.subMu.RUnlock()
-	if conn != nil && conn.rootAwake() {
-		out.CanPrompt, out.CanCancel, out.CanSendToParent = caps.Prompt, caps.Cancel, caps.sendToParent
+	out.Title, out.Description, out.StopReason = child.title, child.description, child.stopReason
+	if child.state != "" {
+		out.State = child.state
+	}
+	if child.conn != nil && child.conn.rootAwake() {
+		out.CanPrompt, out.CanCancel, out.CanSendToParent = child.caps.Prompt, child.caps.Cancel, child.caps.sendToParent
 	}
 	return out
 }
@@ -239,11 +160,8 @@ func (rt *subagentRouter) controller() agentadapter.SubagentController {
 func (rt *subagentRouter) SubagentUpdate(u agentadapter.SubagentUpdate) bool {
 	parentID := rt.rootID
 	if u.ParentExternalID != "" {
-		rt.r.subMu.RLock()
-		parentID = rt.r.subIndex.ids[u.ParentExternalID]
-		live := rt.r.subagents[parentID] != nil
-		rt.r.subMu.RUnlock()
-		if !live {
+		var parent *subagentAdapter
+		if parentID, parent = rt.r.subagents.find(u.ParentExternalID); parent == nil {
 			slog.Warn("subagent announced under an unknown parent", "root_session_id", rt.rootID, "parent_external_id", u.ParentExternalID, "external_id", u.ExternalID)
 			return false
 		}
@@ -259,13 +177,8 @@ func (rt *subagentRouter) SubagentUpdate(u agentadapter.SubagentUpdate) bool {
 }
 
 func (rt *subagentRouter) SubagentEvent(externalID string, ev eventlog.Event) bool {
-	rt.r.subMu.RLock()
-	child := rt.r.subagents[rt.r.subIndex.ids[externalID]]
-	rt.r.subMu.RUnlock()
-	if child == nil {
-		return false
-	}
-	return child.adapter.deliver(ev)
+	_, child := rt.r.subagents.find(externalID)
+	return child != nil && child.deliver(ev)
 }
 
 // SubagentsDetached settles the children the ended connection announced:
@@ -281,32 +194,20 @@ func (rt *subagentRouter) SubagentsDetached() {
 	// Serialize detach with announcements so a closing connection cannot
 	// settle work already taken over by a replacement connection.
 	r := rt.r
-	r.subCreateMu.Lock()
-	defer r.subCreateMu.Unlock()
+	defer r.subagents.exclusive()()
 	changed := false
 	for _, externalID := range seen {
-		r.subMu.Lock()
-		id := r.subIndex.ids[externalID]
-		child := r.subagents[id]
-		if child == nil || child.conn != rt {
-			r.subMu.Unlock()
+		child, before, settled := r.subagents.detach(externalID, rt)
+		if child == nil {
 			continue
 		}
-		lost := child.caps != (subagentCapabilities{})
-		state := child.state
-		settle := state != "idle" && state != ""
-		child.conn, child.caps = nil, subagentCapabilities{}
-		if settle {
-			child.state, child.stopReason = "idle", "cancelled"
-		}
-		r.subMu.Unlock()
-		if lost || settle {
+		if settled || before.caps != (subagentCapabilities{}) {
 			changed = true
-			slog.Info("subagent session detached", "session_id", id, "root_session_id", rt.rootID, "external_id", externalID, "state", state)
+			slog.Info("subagent session detached", "session_id", child.id, "root_session_id", rt.rootID, "external_id", externalID, "state", before.state)
 		}
-		if settle {
-			child.adapter.report(agentadapter.StatusEvent{Status: session.Idle})
-			r.persistSubagentSpec(id)
+		if settled {
+			child.report(agentadapter.StatusEvent{Status: session.Idle})
+			r.persistSubagentSpec(child.id)
 		}
 	}
 	if changed {
@@ -318,69 +219,31 @@ func (rt *subagentRouter) SubagentsDetached() {
 // subagent session for u.ExternalID under parentID. conn is the router of
 // the connection that announced the update, nil for one Tandem made itself.
 func (r *Registry) applySubagentUpdate(parentID string, u agentadapter.SubagentUpdate, conn *subagentRouter) error {
-	r.subCreateMu.Lock()
-	defer r.subCreateMu.Unlock()
-	r.subMu.RLock()
-	id := r.subIndex.ids[u.ExternalID]
-	child := r.subagents[id]
-	r.subMu.RUnlock()
+	defer r.subagents.exclusive()()
+	id, child := r.subagents.find(u.ExternalID)
 	created := false
 	if child == nil {
 		var err error
-		if child, id, err = r.hostSubagent(parentID, id, u); err != nil {
+		if child, err = r.hostSubagent(parentID, id, u); err != nil {
 			return err
 		}
-		created = true
+		id, created = child.id, true
 	} else if child.parentID != parentID {
 		slog.Warn("subagent re-announced under a different parent; keeping the original", "session_id", id, "external_id", u.ExternalID, "parent_session_id", child.parentID, "announced_parent_session_id", parentID)
 	}
-	r.subMu.Lock()
-	persist, stateChanged := false, false
-	if u.Title != nil && *u.Title != child.title {
-		child.title, persist = *u.Title, true
+	change := r.subagents.apply(id, u, conn)
+	if change.state {
+		slog.Info("subagent session state changed", "session_id", id, "parent_session_id", child.parentID, "external_id", u.ExternalID, "state", change.now.state, "stop_reason", change.now.stopReason)
+		child.report(agentadapter.StatusEvent{Status: subagentStatus(change.now.state)})
 	}
-	if u.Description != nil && *u.Description != child.description {
-		child.description, persist = *u.Description, true
-	}
-	if u.State != "" {
-		stopReason := ""
-		if u.State == "idle" {
-			stopReason = u.StopReason
-		}
-		if u.State != child.state || stopReason != child.stopReason {
-			stateChanged = true
-			persist = persist || stopReason != child.stopReason
-			child.state, child.stopReason = u.State, stopReason
-		}
-	}
-	before := child.caps
-	if conn != nil {
-		if child.conn != conn {
-			// A new connection announces the child; what an earlier one
-			// allowed no longer holds.
-			child.conn, child.caps = conn, subagentCapabilities{}
-		}
-		child.caps.sendToParent = u.SendToParent
-		if u.Capabilities != nil {
-			child.caps.SubagentCapabilities = *u.Capabilities
-		}
-	}
-	caps := child.caps
-	capsChanged := caps != before
-	state, stopReason, adapter := child.state, child.stopReason, child.adapter
-	r.subMu.Unlock()
-	if stateChanged {
-		status := subagentStatus(state)
-		slog.Info("subagent session state changed", "session_id", id, "parent_session_id", child.parentID, "external_id", u.ExternalID, "state", state, "stop_reason", stopReason)
-		adapter.report(agentadapter.StatusEvent{Status: status})
-	}
-	if capsChanged {
+	if change.caps {
+		caps := change.now.caps
 		slog.Info("subagent session capabilities changed", "session_id", id, "external_id", u.ExternalID, "can_prompt", caps.Prompt, "can_cancel", caps.Cancel, "can_send_to_parent", caps.sendToParent)
 	}
-	if persist {
+	if change.persist {
 		r.persistSubagentSpec(id)
 	}
-	if created || persist || stateChanged || capsChanged {
+	if created || change.persist || change.state || change.caps {
 		r.notifySubagentsChanged()
 	}
 	return nil
@@ -388,40 +251,37 @@ func (r *Registry) applySubagentUpdate(parentID string, u agentadapter.SubagentU
 
 // hostSubagent starts the Tandem session for an announced child: the
 // existing row when the ACP id was seen before (reopened if it was closed),
-// otherwise a new row in the parent's workspace. Caller holds subCreateMu.
-func (r *Registry) hostSubagent(parentID, existingID string, u agentadapter.SubagentUpdate) (*subagentChild, string, error) {
-	r.mu.RLock()
-	parent := r.sessions[parentID]
-	cwd := r.cwds[parentID]
-	r.mu.RUnlock()
+// otherwise a new row in the parent's workspace. Caller holds subagents.exclusive.
+func (r *Registry) hostSubagent(parentID, existingID string, u agentadapter.SubagentUpdate) (*subagentAdapter, error) {
+	parent, cwd := r.roster.lookup(parentID)
 	if parent == nil {
-		return nil, "", fmt.Errorf("parent session %s is not live", parentID)
+		return nil, fmt.Errorf("parent session %s is not live", parentID)
 	}
 	if existingID != "" {
 		rec, err := r.store.Session(existingID)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		if rec != nil {
 			var spec agentadapter.Spec
 			if err := json.Unmarshal(rec.Spec, &spec); err != nil || spec.Subagent == nil {
-				return nil, "", fmt.Errorf("decode subagent session %s: %v", rec.ID, err)
+				return nil, fmt.Errorf("decode subagent session %s: %v", rec.ID, err)
 			}
 			if rec.ClosedAt != nil {
 				if err := r.store.ReopenSession(rec.ID); err != nil {
-					return nil, "", err
+					return nil, err
 				}
 				rec.ClosedAt, rec.Status = nil, "idle"
 			}
 			child, err := r.startSubagent(*rec, spec)
 			if err != nil {
-				return nil, "", err
+				return nil, err
 			}
 			slog.Info("subagent session reused", "session_id", rec.ID, "parent_session_id", spec.Subagent.ParentID, "external_id", u.ExternalID)
-			return child, rec.ID, nil
+			return child, nil
 		}
 	}
-	name := r.nextName(subagentName(parentID, u.ExternalID))
+	name := r.roster.claimName(subagentName(parentID, u.ExternalID))
 	link := &agentadapter.SubagentSpec{ParentID: parentID, ExternalID: u.ExternalID}
 	if u.Title != nil {
 		link.Title = *u.Title
@@ -436,23 +296,23 @@ func (r *Registry) hostSubagent(parentID, existingID string, u agentadapter.Suba
 	}
 	raw, err := json.Marshal(spec)
 	if err != nil {
-		r.releaseKnown(name)
-		return nil, "", err
+		r.roster.releaseName(name)
+		return nil, err
 	}
 	external := u.ExternalID
 	rec := store.Session{ID: name, Name: name, NameSource: store.NameFixed, Spec: raw, CWD: cwd, ExternalSessionID: &external, Status: "idle", CreatedAt: time.Now().UnixMilli()}
 	if err := r.store.UpsertSession(rec); err != nil {
-		r.releaseKnown(name)
-		return nil, "", err
+		r.roster.releaseName(name)
+		return nil, err
 	}
 	child, err := r.startSubagent(rec, spec)
 	if err != nil {
 		_ = r.store.DeleteSession(name)
-		r.releaseKnown(name)
-		return nil, "", err
+		r.roster.releaseName(name)
+		return nil, err
 	}
 	slog.Info("subagent session created", "session_id", name, "parent_session_id", parentID, "external_id", u.ExternalID, "title", link.Title)
-	return child, name, nil
+	return child, nil
 }
 
 // subagentName derives a readable session id from the parent's id and the
@@ -477,8 +337,8 @@ func subagentName(parentID, externalID string) string {
 
 // startSubagent registers rec as a live, idle subagent session. Its event
 // log replays from the store; live events arrive through its adapter.
-// Caller holds subCreateMu.
-func (r *Registry) startSubagent(rec store.Session, spec agentadapter.Spec) (*subagentChild, error) {
+// Caller holds subagents.exclusive.
+func (r *Registry) startSubagent(rec store.Session, spec agentadapter.Spec) (*subagentAdapter, error) {
 	log, err := eventlog.New(rec.ID, r.store, r.ring)
 	if err != nil {
 		return nil, err
@@ -489,21 +349,14 @@ func (r *Registry) startSubagent(rec store.Session, spec agentadapter.Spec) (*su
 	if err != nil {
 		return nil, err
 	}
-	child := &subagentChild{parentID: link.ParentID, externalID: link.ExternalID, title: link.Title, description: link.Description, state: "idle", stopReason: link.StopReason, adapter: adapter}
 	// Indexed before registration so a summary computed in between already
 	// nests the session under its parent.
-	r.subMu.Lock()
-	r.subagents[rec.ID] = child
-	r.subIndex.ids[link.ExternalID] = rec.ID
-	r.subIndex.parents[rec.ID] = link.ParentID
-	r.subMu.Unlock()
+	r.subagents.add(adapter, subagentState{title: link.Title, description: link.Description, state: "idle", stopReason: link.StopReason})
 	if err := r.register(context.Background(), rec, s); err != nil {
-		r.subMu.Lock()
-		delete(r.subagents, rec.ID)
-		r.subMu.Unlock()
+		r.subagents.drop(rec.ID)
 		return nil, err
 	}
-	return child, nil
+	return adapter, nil
 }
 
 // restoreSubagent brings back a subagent row after a daemon restart (or with
@@ -518,12 +371,8 @@ func (r *Registry) restoreSubagent(rec store.Session, spec agentadapter.Spec) er
 		slog.Info("closing subagent session whose parent is closed", "session_id", rec.ID, "parent_session_id", spec.Subagent.ParentID)
 		return r.store.CloseSession(rec.ID)
 	}
-	r.subCreateMu.Lock()
-	defer r.subCreateMu.Unlock()
-	r.subMu.RLock()
-	live := r.subagents[rec.ID] != nil
-	r.subMu.RUnlock()
-	if live {
+	defer r.subagents.exclusive()()
+	if r.subagents.adapter(rec.ID) != nil {
 		return nil
 	}
 	previous := session.Status(rec.Status)
@@ -533,7 +382,7 @@ func (r *Registry) restoreSubagent(rec store.Session, spec agentadapter.Spec) er
 	}
 	// Running, blocked, or errored work died with the previous process.
 	if previous == session.Working || previous == session.Blocked || previous == session.Error {
-		child.adapter.report(agentadapter.StatusEvent{Status: session.Idle})
+		child.report(agentadapter.StatusEvent{Status: session.Idle})
 	}
 	slog.Info("restored subagent session", "session_id", rec.ID, "parent_session_id", spec.Subagent.ParentID, "external_id", spec.Subagent.ExternalID, "previous_status", rec.Status)
 	return nil
@@ -550,7 +399,7 @@ func (r *Registry) reopenSubagents(parentID string) {
 
 func (r *Registry) reopenSubagentTree(parentID string) int {
 	reopened := 0
-	for _, id := range r.subagentChildren(parentID) {
+	for _, id := range r.subagents.children(parentID) {
 		rec, err := r.store.Session(id)
 		if err != nil || rec == nil {
 			slog.Warn("reopen subagent session failed", "session_id", id, "parent_session_id", parentID, "error", err)
@@ -580,19 +429,13 @@ func (r *Registry) reopenSubagentTree(parentID string) int {
 // closeSubagents closes every subagent session below parentID, deepest
 // first. They share the parent's workspace, so no worktree is touched.
 func (r *Registry) closeSubagents(ctx context.Context, parentID string) {
-	for _, id := range r.subagentChildren(parentID) {
+	for _, id := range r.subagents.children(parentID) {
 		r.closeSubagents(ctx, id)
 		r.awaitRestore(id)
-		r.mu.Lock()
-		s := r.sessions[id]
-		delete(r.sessions, id)
+		s := r.roster.remove(id)
 		r.read.forget(id)
-		delete(r.cwds, id)
-		delete(r.ranks, id)
-		r.mu.Unlock()
-		r.subMu.Lock()
-		delete(r.subagents, id)
-		r.subMu.Unlock()
+		r.rail.forget(id)
+		r.subagents.drop(id)
 		if s != nil {
 			if err := disposeSession(ctx, s); err != nil {
 				slog.Warn("dispose subagent session failed", "session_id", id, "error", err)
@@ -605,7 +448,7 @@ func (r *Registry) closeSubagents(ctx context.Context, parentID string) {
 		if err != nil {
 			slog.Warn("close subagent session row failed", "session_id", id, "error", err)
 		}
-		if m := r.messagingHooks(); m != nil {
+		if m := r.hooks.messagingHooks(); m != nil {
 			m.SessionClosed(id)
 		}
 		slog.Info("closed subagent session with its parent", "session_id", id, "parent_session_id", parentID, "was_live", s != nil)
@@ -625,12 +468,9 @@ func (r *Registry) persistSubagentSpec(id string) {
 		slog.Warn("persist subagent spec: malformed spec", "session_id", id, "error", err)
 		return
 	}
-	r.subMu.RLock()
-	child := r.subagents[id]
-	if child != nil {
+	if child, live := r.subagents.state(id); live {
 		spec.Subagent.Title, spec.Subagent.Description, spec.Subagent.StopReason = child.title, child.description, child.stopReason
 	}
-	r.subMu.RUnlock()
 	raw, err := json.Marshal(spec)
 	if err == nil {
 		err = r.store.SetSessionSpec(id, raw)
@@ -690,13 +530,7 @@ func (a *subagentAdapter) report(payload wire.Event) {
 // live returns the connection that announced the child, its controller,
 // and what the agent allows right now.
 func (a *subagentAdapter) live() (*subagentRouter, agentadapter.SubagentController, subagentCapabilities) {
-	a.r.subMu.RLock()
-	var conn *subagentRouter
-	var caps subagentCapabilities
-	if child := a.r.subagents[a.id]; child != nil && child.adapter == a {
-		conn, caps = child.conn, child.caps
-	}
-	a.r.subMu.RUnlock()
+	conn, caps := a.r.subagents.connection(a)
 	if conn != nil && conn.rootAwake() {
 		if ctl := conn.controller(); ctl != nil {
 			return conn, ctl, caps
@@ -716,12 +550,7 @@ func (a *subagentAdapter) promptable() (*subagentRouter, agentadapter.SubagentCo
 	return conn, ctl, nil
 }
 
-func (rt *subagentRouter) rootSession() *session.Session {
-	rt.r.mu.RLock()
-	root := rt.r.sessions[rt.rootID]
-	rt.r.mu.RUnlock()
-	return root
-}
+func (rt *subagentRouter) rootSession() *session.Session { return rt.r.roster.get(rt.rootID) }
 
 func (rt *subagentRouter) rootAwake() bool {
 	root := rt.rootSession()
@@ -834,9 +663,7 @@ func (a *subagentAdapter) PID() int                  { return 0 }
 // RespondPermission forwards to the parent session; the request is pending
 // on the root session's ACP connection.
 func (a *subagentAdapter) RespondPermission(reqID, optionID string) error {
-	a.r.mu.RLock()
-	parent := a.r.sessions[a.parentID]
-	a.r.mu.RUnlock()
+	parent := a.r.roster.get(a.parentID)
 	if parent == nil {
 		return fmt.Errorf("subagent parent session %s is not live", a.parentID)
 	}
@@ -845,9 +672,7 @@ func (a *subagentAdapter) RespondPermission(reqID, optionID string) error {
 
 // RespondElicitation forwards to the parent session, as RespondPermission does.
 func (a *subagentAdapter) RespondElicitation(reqID string, answer elicitation.Answer) error {
-	a.r.mu.RLock()
-	parent := a.r.sessions[a.parentID]
-	a.r.mu.RUnlock()
+	parent := a.r.roster.get(a.parentID)
 	if parent == nil {
 		return fmt.Errorf("subagent parent session %s is not live", a.parentID)
 	}
@@ -869,15 +694,8 @@ func (a *subagentAdapter) Close(context.Context) error {
 // child it can no longer revive, so the child stops offering prompts until
 // the agent re-advertises it.
 func (r *Registry) subagentUnavailable(id string, conn *subagentRouter) {
-	r.subMu.Lock()
-	child := r.subagents[id]
-	changed := child != nil && child.conn == conn && child.caps.Prompt
-	if changed {
-		child.caps.Prompt = false
-	}
-	r.subMu.Unlock()
-	if changed {
-		slog.Info("subagent session can no longer take messages", "session_id", id, "external_id", child.externalID)
+	if r.subagents.refusePrompts(id, conn) {
+		slog.Info("subagent session can no longer take messages", "session_id", id)
 		r.notifySubagentsChanged()
 	}
 }
@@ -890,20 +708,18 @@ func (r *Registry) subagentUnavailable(id string, conn *subagentRouter) {
 // "revived". The delivery shows in the parent's transcript through its
 // normal updates.
 func (r *Registry) SubagentSendToParent(ctx context.Context, id, text string) (string, error) {
-	r.subMu.RLock()
-	child := r.subagents[id]
-	r.subMu.RUnlock()
+	child := r.subagents.adapter(id)
 	if child == nil {
 		return "", fmt.Errorf("%s is not a live subagent session", id)
 	}
-	conn, ctl, caps := child.adapter.live()
+	conn, ctl, caps := child.live()
 	switch {
 	case ctl == nil:
 		return "", fmt.Errorf("%w: %w", errSubagentSendToParent, errSubagentNotLive)
 	case !caps.sendToParent:
 		return "", fmt.Errorf("%w: its agent does not support it", errSubagentSendToParent)
 	}
-	release, ok := child.adapter.retainRoot(conn)
+	release, ok := child.retainRoot(conn)
 	if !ok {
 		return "", fmt.Errorf("%w: %w", errSubagentSendToParent, errSubagentNotLive)
 	}

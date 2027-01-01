@@ -104,9 +104,7 @@ type handoffSnapshot struct {
 // per-source handoff lock also excludes ACP/terminal adapter swaps while the
 // cutoff is selected and the durable history is read.
 func (r *Registry) prepareHandoff(ctx context.Context, sourceID, mode string) (handoffSnapshot, error) {
-	lock := r.handoffLock(sourceID)
-	lock.Lock()
-	defer lock.Unlock()
+	defer r.handoffs.lock(sourceID)()
 
 	rec, srcSpec, err := r.sourceAgent(sourceID)
 	if err != nil {
@@ -165,7 +163,7 @@ func (r *Registry) Cohabitants(dir, excludeID string) []string {
 	for _, rec := range rows {
 		// Subagent sessions share their parent's workspace and close with it,
 		// so they never keep a worktree alive on their own.
-		if rec.ID == excludeID || rec.ClosedAt != nil || rec.CWD == "" || r.isSubagent(rec.ID) {
+		if rec.ID == excludeID || rec.ClosedAt != nil || rec.CWD == "" || r.subagents.has(rec.ID) {
 			continue
 		}
 		if abs, err := filepath.Abs(rec.CWD); err == nil && abs == target {

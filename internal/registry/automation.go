@@ -63,10 +63,7 @@ func (r *Registry) SpawnNewRepoSession(ctx context.Context, repo, profileID, nam
 // nameTaken reports whether an open or restorable agent already uses name as
 // its ID or display name.
 func (r *Registry) nameTaken(name string) bool {
-	r.mu.Lock()
-	taken := r.known[name]
-	r.mu.Unlock()
-	if taken {
+	if r.roster.nameKnown(name) {
 		return true
 	}
 	for _, s := range r.List() {

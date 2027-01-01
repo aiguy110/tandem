@@ -8,10 +8,13 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/session"
+	"github.com/aiguy110/tandem/internal/store"
 )
 
 // BrowserInstancesEvent is the durable session event carrying a session's full
@@ -30,15 +33,48 @@ type browserInstanceList struct {
 
 func (browserInstanceList) EventKind() string { return BrowserInstancesEvent }
 
-// instanceList returns the session's additional (non-default) browser
-// instances, loading them from the event log on first use. r.instMu must be
+// browserInstances is each session's additional browsers, where its default
+// browser starts from, and its standing approvals, all loaded lazily from the
+// event log. Changes are appended to that log under the lock, so the newest
+// event always carries the newest list.
+type browserInstances struct {
+	store *store.Store
+	mu    sync.Mutex
+	lists map[string]*browserInstanceList
+	// defaults holds the sources of restarted default browsers.
+	defaults map[string]*browser.Instance
+	grants   map[string][]browser.InstanceGrant
+}
+
+func newBrowserInstances(st *store.Store) *browserInstances {
+	return &browserInstances{store: st, lists: map[string]*browserInstanceList{}, defaults: map[string]*browser.Instance{}, grants: map[string][]browser.InstanceGrant{}}
+}
+
+// browserOwner is the session whose browsers a browserInstances method
+// changes. It is looked up first, because that can wait for the session's
+// startup restore.
+type browserOwner struct {
+	id string
+	// s is nil once the session is gone; its changes are then not recorded.
+	s *session.Session
+	// initial is the default browser as the session was spawned with it.
+	initial browser.Instance
+}
+
+func (r *Registry) browserOwner(sessionID string) browserOwner {
+	s := r.Get(sessionID)
+	return browserOwner{id: sessionID, s: s, initial: r.defaultInstance(s)}
+}
+
+// list returns the session's additional (non-default) browser
+// instances, loading them from the event log on first use. b.mu must be
 // held.
-func (r *Registry) instanceList(sessionID string) *browserInstanceList {
-	if list := r.browserInstances[sessionID]; list != nil {
+func (b *browserInstances) list(sessionID string) *browserInstanceList {
+	if list := b.lists[sessionID]; list != nil {
 		return list
 	}
 	list := &browserInstanceList{Next: 2}
-	if event, err := r.store.LatestEventOfKind(sessionID, BrowserInstancesEvent); err != nil {
+	if event, err := b.store.LatestEventOfKind(sessionID, BrowserInstancesEvent); err != nil {
 		slog.Warn("load browser instances failed", "session_id", sessionID, "error", err)
 	} else if event != nil {
 		var stored browserInstanceList
@@ -48,7 +84,7 @@ func (r *Registry) instanceList(sessionID string) *browserInstanceList {
 			for _, instance := range stored.Instances {
 				if instance.ID == browser.DefaultBrowserID {
 					source := instance
-					r.defaultSources[sessionID] = &source
+					b.defaults[sessionID] = &source
 					continue
 				}
 				if browser.ValidBrowserID(instance.ID) {
@@ -60,15 +96,14 @@ func (r *Registry) instanceList(sessionID string) *browserInstanceList {
 			}
 		}
 	}
-	r.browserInstances[sessionID] = list
+	b.lists[sessionID] = list
 	return list
 }
 
 // defaultInstance describes the browser every session starts with, seeded
 // from the spawn-time saved profile when there was one.
-func (r *Registry) defaultInstance(sessionID string) browser.Instance {
+func (r *Registry) defaultInstance(s *session.Session) browser.Instance {
 	instance := browser.Instance{ID: browser.DefaultBrowserID, Name: "Default"}
-	s := r.Get(sessionID)
 	switch {
 	case s == nil:
 	case s.Spec.Paddler != nil && s.Spec.Paddler.Browser != "":
@@ -87,18 +122,39 @@ func (r *Registry) defaultInstance(sessionID string) browser.Instance {
 // ListInstances returns the default browser followed by every approved
 // additional browser of a live session.
 func (r *Registry) ListInstances(sessionID string) ([]browser.Instance, error) {
-	if r.Get(sessionID) == nil {
+	owner := r.browserOwner(sessionID)
+	if owner.s == nil {
 		return nil, fmt.Errorf("no such agent: %s", sessionID)
 	}
-	defaultInstance := r.defaultInstance(sessionID)
-	r.instMu.Lock()
-	defer r.instMu.Unlock()
-	list := r.instanceList(sessionID)
-	if override := r.defaultSources[sessionID]; override != nil {
-		defaultInstance.SourceProfileID, defaultInstance.SourceProfileName = override.SourceProfileID, override.SourceProfileName
-		defaultInstance.Window = override.Window
+	return r.instances.all(owner), nil
+}
+
+// all returns the default browser followed by the additional ones.
+func (b *browserInstances) all(owner browserOwner) []browser.Instance {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.allLocked(owner, b.list(owner.id))
+}
+
+func (b *browserInstances) allLocked(owner browserOwner, list *browserInstanceList) []browser.Instance {
+	first := owner.initial
+	if override := b.defaults[owner.id]; override != nil {
+		first.SourceProfileID, first.SourceProfileName = override.SourceProfileID, override.SourceProfileName
+		first.Window = override.Window
 	}
-	return append([]browser.Instance{defaultInstance}, list.Instances...), nil
+	return append([]browser.Instance{first}, list.Instances...)
+}
+
+// find returns one additional browser of a session.
+func (b *browserInstances) find(sessionID, browserID string) (browser.Instance, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, instance := range b.list(sessionID).Instances {
+		if instance.ID == browserID {
+			return instance, true
+		}
+	}
+	return browser.Instance{}, false
 }
 
 // HasBrowserInstance reports whether browserID names an existing browser of
@@ -107,14 +163,8 @@ func (r *Registry) HasBrowserInstance(sessionID, browserID string) bool {
 	if browserID == "" || browserID == browser.DefaultBrowserID {
 		return r.Get(sessionID) != nil
 	}
-	r.instMu.Lock()
-	defer r.instMu.Unlock()
-	for _, instance := range r.instanceList(sessionID).Instances {
-		if instance.ID == browserID {
-			return true
-		}
-	}
-	return false
+	_, ok := r.instances.find(sessionID, browserID)
+	return ok
 }
 
 // AuthorizeBrowserKey is the broker's provisioning gate. Default browsers keep
@@ -152,8 +202,8 @@ func (r *Registry) ListSavedProfiles() ([]browser.SavedProfileInfo, error) {
 // OpenInstance launches an additional browser for a session. It must only be
 // called once a human approved the request; the caller enforces that.
 func (r *Registry) OpenInstance(ctx context.Context, sessionID, profileID, name, window string) (browser.Instance, error) {
-	s := r.Get(sessionID)
-	if s == nil {
+	owner := r.browserOwner(sessionID)
+	if owner.s == nil {
 		return browser.Instance{}, fmt.Errorf("no such agent: %s", sessionID)
 	}
 	if r.browser == nil {
@@ -182,18 +232,11 @@ func (r *Registry) OpenInstance(ctx context.Context, sessionID, profileID, name,
 		}
 		kind, ref, profileName = snap.Kind, snap.Ref, snap.Name
 	}
-	r.instMu.Lock()
-	list := r.instanceList(sessionID)
-	instance := browser.Instance{
-		ID:              "b" + strconv.Itoa(list.Next),
+	instance := r.instances.add(owner, browser.Instance{
+		Name:            firstNonEmpty(strings.TrimSpace(name), profileName, "Fresh browser"),
 		SourceProfileID: profileID, SourceProfileName: profileName,
 		CreatedAt: time.Now().UnixMilli(), Window: window,
-	}
-	list.Next++
-	instance.Name = uniqueInstanceName(list.Instances, firstNonEmpty(strings.TrimSpace(name), profileName, "Fresh browser"))
-	list.Instances = append(list.Instances, instance)
-	r.persistInstancesLocked(s.ID, list)
-	r.instMu.Unlock()
+	})
 
 	key := browser.InstanceKey(sessionID, instance.ID)
 	// A never-reused ID has no prior profile, but clear any leftover directory
@@ -202,7 +245,7 @@ func (r *Registry) OpenInstance(ctx context.Context, sessionID, profileID, name,
 	r.browser.SeedSnapshot(key, kind, ref)
 	if err := r.browser.EnsureProvisioned(ctx, key); err != nil {
 		slog.Warn("browser instance launch failed", "session_id", sessionID, "browser_id", instance.ID, "saved_profile_id", profileID, "error", err)
-		r.removeInstance(sessionID, instance.ID)
+		r.instances.remove(owner, instance.ID)
 		_ = r.browser.Teardown(context.Background(), key)
 		return browser.Instance{}, fmt.Errorf("launch browser: %w", err)
 	}
@@ -215,7 +258,7 @@ func (r *Registry) CloseInstance(ctx context.Context, sessionID, browserID strin
 	if browserID == "" || browserID == browser.DefaultBrowserID {
 		return errors.New("the default browser cannot be closed; restart it instead")
 	}
-	if !r.removeInstance(sessionID, browserID) {
+	if !r.instances.remove(r.browserOwner(sessionID), browserID) {
 		return fmt.Errorf("no such browser instance: %s", browserID)
 	}
 	if r.browser != nil {
@@ -227,31 +270,44 @@ func (r *Registry) CloseInstance(ctx context.Context, sessionID, browserID strin
 	return nil
 }
 
-func (r *Registry) removeInstance(sessionID, browserID string) bool {
-	r.instMu.Lock()
-	defer r.instMu.Unlock()
-	list := r.instanceList(sessionID)
+// add records a new browser under an unused ID and a unique name.
+func (b *browserInstances) add(owner browserOwner, instance browser.Instance) browser.Instance {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	list := b.list(owner.id)
+	instance.ID = "b" + strconv.Itoa(list.Next)
+	instance.Name = uniqueInstanceName(list.Instances, instance.Name)
+	list.Next++
+	list.Instances = append(list.Instances, instance)
+	b.recordLocked(owner, list)
+	return instance
+}
+
+func (b *browserInstances) remove(owner browserOwner, browserID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	list := b.list(owner.id)
 	for i, instance := range list.Instances {
 		if instance.ID == browserID {
 			list.Instances = append(list.Instances[:i:i], list.Instances[i+1:]...)
-			r.persistInstancesLocked(sessionID, list)
+			b.recordLocked(owner, list)
 			return true
 		}
 	}
 	return false
 }
 
-// setInstanceSource records the saved profile a browser was restarted from.
-func (r *Registry) setInstanceSource(sessionID, browserID, profileID, profileName string) {
-	r.instMu.Lock()
-	defer r.instMu.Unlock()
-	list := r.instanceList(sessionID)
+// setSource records the saved profile a browser was restarted from.
+func (b *browserInstances) setSource(owner browserOwner, browserID, profileID, profileName string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	list := b.list(owner.id)
 	if browserID == browser.DefaultBrowserID {
 		window := ""
-		if prior := r.defaultSources[sessionID]; prior != nil {
+		if prior := b.defaults[owner.id]; prior != nil {
 			window = prior.Window
 		}
-		r.defaultSources[sessionID] = &browser.Instance{SourceProfileID: profileID, SourceProfileName: profileName, Window: window}
+		b.defaults[owner.id] = &browser.Instance{SourceProfileID: profileID, SourceProfileName: profileName, Window: window}
 	} else {
 		for i := range list.Instances {
 			if list.Instances[i].ID == browserID {
@@ -259,24 +315,18 @@ func (r *Registry) setInstanceSource(sessionID, browserID, profileID, profileNam
 			}
 		}
 	}
-	r.persistInstancesLocked(sessionID, list)
+	b.recordLocked(owner, list)
 }
 
 // BrowserWindowNative is the broker's WindowMode hook: whether the browser
 // behind key should open as a native desktop window.
 func (r *Registry) BrowserWindowNative(key string) bool {
 	sessionID, browserID := browser.SplitInstanceKey(key)
-	if r.Get(sessionID) == nil {
+	owner := r.browserOwner(sessionID)
+	if owner.s == nil {
 		return false
 	}
-	r.instMu.Lock()
-	defer r.instMu.Unlock()
-	list := r.instanceList(sessionID)
-	if browserID == browser.DefaultBrowserID {
-		override := r.defaultSources[sessionID]
-		return override != nil && override.Window == browser.WindowNative
-	}
-	for _, instance := range list.Instances {
+	for _, instance := range r.instances.all(owner) {
 		if instance.ID == browserID {
 			return instance.Window == browser.WindowNative
 		}
@@ -287,7 +337,8 @@ func (r *Registry) BrowserWindowNative(key string) bool {
 // SetBrowserWindow moves one browser of a session between a mirrored and a
 // native desktop window, relaunching it on its own profile if it is running.
 func (r *Registry) SetBrowserWindow(ctx context.Context, sessionID, browserID, window string) error {
-	if r.Get(sessionID) == nil {
+	owner := r.browserOwner(sessionID)
+	if owner.s == nil {
 		return fmt.Errorf("no such agent: %s", sessionID)
 	}
 	if r.browser == nil {
@@ -305,28 +356,27 @@ func (r *Registry) SetBrowserWindow(ctx context.Context, sessionID, browserID, w
 	if !r.HasBrowserInstance(sessionID, browserID) {
 		return fmt.Errorf("no such browser instance: %s", browserID)
 	}
-	previous := r.setInstanceWindow(sessionID, browserID, window)
+	previous := r.instances.setWindow(owner, browserID, window)
 	slog.Info("browser window change requested", "session_id", sessionID, "browser_id", browserID, "window", firstNonEmpty(window, browser.WindowMirrored))
 	if err := r.browser.SwitchWindow(ctx, browser.InstanceKey(sessionID, browserID), window == browser.WindowNative); err != nil {
-		r.setInstanceWindow(sessionID, browserID, previous)
+		r.instances.setWindow(owner, browserID, previous)
 		slog.Warn("browser window change failed", "session_id", sessionID, "browser_id", browserID, "error", err)
 		return err
 	}
 	return nil
 }
 
-// setInstanceWindow records a browser's window mode and returns the previous one.
-func (r *Registry) setInstanceWindow(sessionID, browserID, window string) string {
-	r.instMu.Lock()
-	defer r.instMu.Unlock()
-	list := r.instanceList(sessionID)
+// setWindow records a browser's window mode and returns the previous one.
+func (b *browserInstances) setWindow(owner browserOwner, browserID, window string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	list := b.list(owner.id)
 	previous := ""
 	if browserID == browser.DefaultBrowserID {
-		override := r.defaultSources[sessionID]
+		override := b.defaults[owner.id]
 		if override == nil {
-			source := r.defaultInstance(sessionID)
-			override = &browser.Instance{SourceProfileID: source.SourceProfileID, SourceProfileName: source.SourceProfileName}
-			r.defaultSources[sessionID] = override
+			override = &browser.Instance{SourceProfileID: owner.initial.SourceProfileID, SourceProfileName: owner.initial.SourceProfileName}
+			b.defaults[owner.id] = override
 		}
 		previous, override.Window = override.Window, window
 	} else {
@@ -336,19 +386,24 @@ func (r *Registry) setInstanceWindow(sessionID, browserID, window string) string
 			}
 		}
 	}
-	r.persistInstancesLocked(sessionID, list)
+	b.recordLocked(owner, list)
 	return previous
+}
+
+// forget drops a closing session's state and returns its additional browsers.
+func (b *browserInstances) forget(sessionID string) []browser.Instance {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	instances := b.list(sessionID).Instances
+	delete(b.lists, sessionID)
+	delete(b.defaults, sessionID)
+	delete(b.grants, sessionID)
+	return instances
 }
 
 // teardownInstances ends every additional browser of a closing session.
 func (r *Registry) teardownInstances(ctx context.Context, sessionID string) {
-	r.instMu.Lock()
-	list := r.instanceList(sessionID)
-	instances := append([]browser.Instance(nil), list.Instances...)
-	delete(r.browserInstances, sessionID)
-	delete(r.defaultSources, sessionID)
-	delete(r.browserGrants, sessionID)
-	r.instMu.Unlock()
+	instances := r.instances.forget(sessionID)
 	if r.browser == nil {
 		return
 	}
@@ -357,24 +412,18 @@ func (r *Registry) teardownInstances(ctx context.Context, sessionID string) {
 	}
 }
 
-// persistInstancesLocked appends the full instance list to the session's event
-// log. r.instMu must be held.
-func (r *Registry) persistInstancesLocked(sessionID string, list *browserInstanceList) {
-	s := r.Get(sessionID)
-	if s == nil {
+// recordLocked appends the full instance list to the session's event log.
+// b.mu must be held.
+func (b *browserInstances) recordLocked(owner browserOwner, list *browserInstanceList) {
+	if owner.s == nil {
 		return
 	}
-	defaultInstance := r.defaultInstance(sessionID)
-	if override := r.defaultSources[sessionID]; override != nil {
-		defaultInstance.SourceProfileID, defaultInstance.SourceProfileName = override.SourceProfileID, override.SourceProfileName
-		defaultInstance.Window = override.Window
-	}
-	event, err := eventlog.Encode(browserInstanceList{Instances: append([]browser.Instance{defaultInstance}, list.Instances...), Next: list.Next})
+	event, err := eventlog.Encode(browserInstanceList{Instances: b.allLocked(owner, list), Next: list.Next})
 	if err == nil {
-		_, err = s.AppendEvent(event)
+		_, err = owner.s.AppendEvent(event)
 	}
 	if err != nil {
-		slog.Warn("persist browser instances failed", "session_id", sessionID, "error", err)
+		slog.Warn("persist browser instances failed", "session_id", owner.id, "error", err)
 	}
 }
 

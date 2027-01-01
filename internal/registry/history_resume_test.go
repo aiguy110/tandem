@@ -229,7 +229,7 @@ func TestSearchSessionsFindsSessionsIndexedAfterTheCatalogWithoutProbing(t *test
 			}
 		}
 	}
-	if r.external != nil {
+	if r.external.current() != nil {
 		t.Fatal("search launched agents to list their sessions")
 	}
 }

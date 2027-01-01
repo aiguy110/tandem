@@ -8,6 +8,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/browser"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/session"
 )
 
 // BrowserGrantsEvent is the durable session event carrying a session's full
@@ -29,13 +30,13 @@ type browserGrantList struct {
 func (browserGrantList) EventKind() string { return BrowserGrantsEvent }
 
 // grantList returns the session's grants, loading them from the event log on
-// first use. r.instMu must be held.
-func (r *Registry) grantList(sessionID string) []browser.InstanceGrant {
-	if grants, ok := r.browserGrants[sessionID]; ok {
+// first use. b.mu must be held.
+func (b *browserInstances) grantList(sessionID string) []browser.InstanceGrant {
+	if grants, ok := b.grants[sessionID]; ok {
 		return grants
 	}
 	var grants []browser.InstanceGrant
-	if event, err := r.store.LatestEventOfKind(sessionID, BrowserGrantsEvent); err != nil {
+	if event, err := b.store.LatestEventOfKind(sessionID, BrowserGrantsEvent); err != nil {
 		slog.Warn("load browser grants failed", "session_id", sessionID, "error", err)
 	} else if event != nil {
 		var stored browserGrantList
@@ -45,15 +46,15 @@ func (r *Registry) grantList(sessionID string) []browser.InstanceGrant {
 			grants = stored.Grants
 		}
 	}
-	r.browserGrants[sessionID] = grants
+	b.grants[sessionID] = grants
 	return grants
 }
 
 // BrowserGrants lists a session's standing browser-instance approvals.
 func (r *Registry) BrowserGrants(sessionID string) []browser.InstanceGrant {
-	r.instMu.Lock()
-	defer r.instMu.Unlock()
-	return append([]browser.InstanceGrant(nil), r.grantList(sessionID)...)
+	r.instances.mu.Lock()
+	defer r.instances.mu.Unlock()
+	return append([]browser.InstanceGrant(nil), r.instances.grantList(sessionID)...)
 }
 
 // SetBrowserGrant adds (allow) or removes a standing approval for browser
@@ -77,25 +78,32 @@ func (r *Registry) SetBrowserGrant(sessionID, profileID string, allow bool) erro
 		}
 		name = snap.Name
 	}
-	r.instMu.Lock()
-	defer r.instMu.Unlock()
-	grants := r.grantList(sessionID)
+	return r.instances.setGrant(s, browser.InstanceGrant{ProfileID: profileID, ProfileName: name}, allow)
+}
+
+// setGrant adds (allow) or removes the grant for grant's profile.
+func (b *browserInstances) setGrant(s *session.Session, grant browser.InstanceGrant, allow bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	sessionID, profileID := s.ID, grant.ProfileID
+	grants := b.grantList(sessionID)
 	next := make([]browser.InstanceGrant, 0, len(grants)+1)
-	for _, grant := range grants {
-		if grant.ProfileID == profileID {
+	for _, existing := range grants {
+		if existing.ProfileID == profileID {
 			if allow {
 				return nil
 			}
 			continue
 		}
-		next = append(next, grant)
+		next = append(next, existing)
 	}
 	if allow {
-		next = append(next, browser.InstanceGrant{ProfileID: profileID, ProfileName: name, CreatedAt: time.Now().UnixMilli()})
+		grant.CreatedAt = time.Now().UnixMilli()
+		next = append(next, grant)
 	} else if len(next) == len(grants) {
 		return nil
 	}
-	r.browserGrants[sessionID] = next
+	b.grants[sessionID] = next
 	event, err := eventlog.Encode(browserGrantList{Grants: next})
 	if err != nil {
 		return err
@@ -114,13 +122,17 @@ func (r *Registry) SetBrowserGrant(sessionID, profileID string, allow bool) erro
 // request is answered only when the session has a single grant, which is then
 // unambiguous.
 func (r *Registry) AutoApproveBrowser(sessionID string, source browser.InstanceSource) (string, bool) {
-	r.instMu.Lock()
-	defer r.instMu.Unlock()
-	grants := r.grantList(sessionID)
+	return r.instances.autoApprove(sessionID, source)
+}
+
+func (b *browserInstances) autoApprove(sessionID string, source browser.InstanceSource) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	grants := b.grantList(sessionID)
 	if len(grants) == 0 {
 		return "", false
 	}
-	if open := len(r.instanceList(sessionID).Instances); open >= maxAutoApprovedInstances {
+	if open := len(b.list(sessionID).Instances); open >= maxAutoApprovedInstances {
 		slog.Info("browser auto-approval skipped: too many open browsers", "session_id", sessionID, "open", open, "limit", maxAutoApprovedInstances)
 		return "", false
 	}

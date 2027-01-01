@@ -24,9 +24,12 @@ type Titler interface {
 
 const titleTimeout = 10 * time.Minute
 
-// titles is the auto-title state of live top-level sessions. Lock order:
-// titles.mu before Registry.mu.
+// titles is the auto-title state of live top-level sessions. Session names
+// change only under its lock, so an auto title cannot land after a rename and
+// two auto titles cannot pick the same name.
 type titles struct {
+	store        *store.Store
+	roster       *roster
 	mu           sync.Mutex
 	titler       Titler
 	refreshAfter int
@@ -79,15 +82,12 @@ func (r *Registry) trackTitle(rec store.Session, s *session.Session) {
 		}
 		st.prompted = had
 	}
-	r.titles.mu.Lock()
-	if r.titles.sessions == nil {
-		r.titles.sessions = map[string]*titleState{}
-	}
-	r.titles.sessions[rec.ID] = st
-	r.titles.mu.Unlock()
+	r.titles.track(rec.ID, st)
 	s.OnEvent(func(le eventlog.LoggedEvent) {
 		if text, ok := promptOf(le.Event.Kind, le.Event.Payload); ok {
-			r.onPrompt(s, text)
+			if refresh, due := r.titles.prompted(s.ID, text); due {
+				go r.runTitle(s, text, refresh)
+			}
 		}
 	})
 }
@@ -118,52 +118,72 @@ func promptOf(kind string, payload []byte) (string, bool) {
 	return "", false
 }
 
-func (r *Registry) onPrompt(s *session.Session, text string) {
-	r.titles.mu.Lock()
-	defer r.titles.mu.Unlock()
-	st := r.titles.sessions[s.ID]
-	if st == nil || r.titles.titler == nil {
-		return
+func (t *titles) track(id string, st *titleState) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.sessions == nil {
+		t.sessions = map[string]*titleState{}
+	}
+	t.sessions[id] = st
+}
+
+// prompted counts a prompt to session id and reports whether to title the
+// session from it now: for the first time, or to refresh a model's name. The
+// caller must then end the title with apply.
+func (t *titles) prompted(id, text string) (refresh, due bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.sessions[id]
+	if st == nil || t.titler == nil {
+		return false, false
 	}
 	first := !st.prompted
 	st.prompted = true
 	st.prompts++
 	if st.pending {
-		return
+		return false, false
 	}
-	refresh := st.source == store.NameModel && r.titles.refreshAfter > 0 && st.prompts%r.titles.refreshAfter == 0 && st.suggestion == ""
+	refresh = st.source == store.NameModel && t.refreshAfter > 0 && st.prompts%t.refreshAfter == 0 && st.suggestion == ""
 	if !(first && st.source == store.NameGenerated) && !refresh {
-		return
+		return false, false
 	}
 	if strings.TrimSpace(text) == "" {
-		return
+		return false, false
 	}
 	st.pending = true
-	go r.runTitle(s, text, refresh)
+	return refresh, true
+}
+
+func (t *titles) currentTitler() Titler {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.titler
 }
 
 // runTitle asks the titler for a slug and applies it as the session's name
 // (first prompt) or as a suggestion (refresh).
 func (r *Registry) runTitle(s *session.Session, prompt string, refresh bool) {
-	r.titles.mu.Lock()
-	titler := r.titles.titler
-	r.titles.mu.Unlock()
-	project := autotitle.Project(s.Spec.Workspace.Repo, r.cwd(s.ID))
+	titler := r.titles.currentTitler()
+	project := autotitle.Project(s.Spec.Workspace.Repo, r.CWD(s.ID))
 	ctx, cancel := context.WithTimeout(modelcall.WithCaller(context.Background(), modelcall.CallerSession, s.ID), titleTimeout)
 	defer cancel()
 	started := time.Now()
 	slug, err := titler.Title(ctx, project, prompt)
+	r.titles.apply(s, slug, err, refresh, started)
+}
 
-	r.titles.mu.Lock()
+// apply ends a title begun by prompted with the titler's answer.
+func (t *titles) apply(s *session.Session, slug string, err error, refresh bool, started time.Time) {
+	t.mu.Lock()
 	changed := false
 	defer func() {
-		onChanged := r.titles.onChanged
-		r.titles.mu.Unlock()
+		onChanged := t.onChanged
+		t.mu.Unlock()
 		if changed && onChanged != nil {
 			onChanged()
 		}
 	}()
-	st := r.titles.sessions[s.ID]
+	st := t.sessions[s.ID]
 	if st == nil {
 		return
 	}
@@ -179,12 +199,12 @@ func (r *Registry) runTitle(s *session.Session, prompt string, refresh bool) {
 			slog.Info("auto title refresh kept name", "session_id", s.ID, "name", current, "candidate", slug, "elapsed", time.Since(started))
 			return
 		}
-		st.suggestion = r.uniqueName(s.ID, slug)
+		st.suggestion = t.roster.uniqueName(s.ID, slug)
 		changed = true
 		slog.Info("auto title suggested rename", "session_id", s.ID, "name", current, "suggestion", st.suggestion, "elapsed", time.Since(started))
 	case st.source == store.NameGenerated:
-		name := r.uniqueName(s.ID, slug)
-		ok, err := r.store.SetAutoSessionName(s.ID, name)
+		name := t.roster.uniqueName(s.ID, slug)
+		ok, err := t.store.SetAutoSessionName(s.ID, name)
 		if err != nil {
 			slog.Warn("auto title could not persist name", "session_id", s.ID, "error", err)
 			return
@@ -200,37 +220,6 @@ func (r *Registry) runTitle(s *session.Session, prompt string, refresh bool) {
 	}
 }
 
-// uniqueName suffixes slug until it names no other agent.
-func (r *Registry) uniqueName(id, slug string) string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	taken := func(name string) bool {
-		if name == id {
-			return false
-		}
-		if r.known[name] {
-			return true
-		}
-		for other, s := range r.sessions {
-			if other != id && s.DisplayName() == name {
-				return true
-			}
-		}
-		return false
-	}
-	candidate := slug
-	for i := 2; taken(candidate); i++ {
-		candidate = fmt.Sprintf("%s-%d", slug, i)
-	}
-	return candidate
-}
-
-func (r *Registry) cwd(id string) string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.cwds[id]
-}
-
 // GenerateName titles a session on request from its newest prompt with text
 // and renames it to the result. Text-less prompts (quote replies, images) are
 // skipped. The name counts as model-chosen, so later refreshes may still
@@ -240,26 +229,11 @@ func (r *Registry) GenerateName(ctx context.Context, sessionID string) (string, 
 	if s == nil {
 		return "", errors.New("no such agent")
 	}
-	r.titles.mu.Lock()
-	titler, st := r.titles.titler, r.titles.sessions[sessionID]
-	switch {
-	case titler == nil:
-		r.titles.mu.Unlock()
-		return "", errors.New("automatic session titles are disabled (autoTitle in config.yml)")
-	case st == nil:
-		r.titles.mu.Unlock()
-		return "", errors.New("this session cannot be named automatically")
-	case st.pending:
-		r.titles.mu.Unlock()
-		return "", errors.New("a name is already being generated for this session")
+	titler, st, err := r.titles.begin(sessionID)
+	if err != nil {
+		return "", err
 	}
-	st.pending = true
-	r.titles.mu.Unlock()
-	release := func() {
-		r.titles.mu.Lock()
-		st.pending = false
-		r.titles.mu.Unlock()
-	}
+	release := func() { r.titles.release(st) }
 
 	prompts, err := r.store.EventsOfKinds(sessionID, "user_message", "agent_message")
 	if err != nil {
@@ -277,7 +251,7 @@ func (r *Registry) GenerateName(ctx context.Context, sessionID string) (string, 
 		release()
 		return "", errors.New("this session has no prompt to name it from yet")
 	}
-	project := autotitle.Project(s.Spec.Workspace.Repo, r.cwd(sessionID))
+	project := autotitle.Project(s.Spec.Workspace.Repo, r.CWD(sessionID))
 	ctx, cancel := context.WithTimeout(modelcall.WithCaller(ctx, modelcall.CallerSession, sessionID), titleTimeout)
 	defer cancel()
 	started := time.Now()
@@ -288,31 +262,69 @@ func (r *Registry) GenerateName(ctx context.Context, sessionID string) (string, 
 		slog.Warn("generate session name failed", "session_id", sessionID, "elapsed", time.Since(started), "error", err)
 		return "", err
 	}
-	name := r.uniqueName(sessionID, slug)
-
-	r.titles.mu.Lock()
-	st.pending = false
-	if err := r.store.SetSessionName(sessionID, name, store.NameModel); err != nil {
-		r.titles.mu.Unlock()
+	from, name, err := r.titles.applyRequested(s, st, slug)
+	if err != nil {
 		return "", err
 	}
-	from := s.DisplayName()
-	s.SetDisplayName(name)
-	st.source, st.suggestion = store.NameModel, ""
-	onChanged := r.titles.onChanged
-	r.titles.mu.Unlock()
 	slog.Info("generated session name", "session_id", sessionID, "from", from, "name", name, "elapsed", time.Since(started))
-	if onChanged != nil {
-		onChanged()
-	}
+	r.titles.changed()
 	return name, nil
 }
 
-// nameInfo returns a live session's name provenance and pending suggestion.
-func (r *Registry) nameInfo(id string) (source, suggestion string) {
-	r.titles.mu.Lock()
-	defer r.titles.mu.Unlock()
-	if st := r.titles.sessions[id]; st != nil {
+// begin starts titling session id on request. End it with release or
+// applyRequested.
+func (t *titles) begin(id string) (Titler, *titleState, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.sessions[id]
+	switch {
+	case t.titler == nil:
+		return nil, nil, errors.New("automatic session titles are disabled (autoTitle in config.yml)")
+	case st == nil:
+		return nil, nil, errors.New("this session cannot be named automatically")
+	case st.pending:
+		return nil, nil, errors.New("a name is already being generated for this session")
+	}
+	st.pending = true
+	return t.titler, st, nil
+}
+
+func (t *titles) release(st *titleState) {
+	t.mu.Lock()
+	st.pending = false
+	t.mu.Unlock()
+}
+
+// applyRequested ends a title begun by begin, naming s after slug.
+func (t *titles) applyRequested(s *session.Session, st *titleState, slug string) (from, name string, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st.pending = false
+	name = t.roster.uniqueName(s.ID, slug)
+	if err := t.store.SetSessionName(s.ID, name, store.NameModel); err != nil {
+		return "", "", err
+	}
+	from = s.DisplayName()
+	s.SetDisplayName(name)
+	st.source, st.suggestion = store.NameModel, ""
+	return from, name, nil
+}
+
+// changed tells the listener that a name or suggestion changed.
+func (t *titles) changed() {
+	t.mu.Lock()
+	onChanged := t.onChanged
+	t.mu.Unlock()
+	if onChanged != nil {
+		onChanged()
+	}
+}
+
+// info returns a live session's name provenance and pending suggestion.
+func (t *titles) info(id string) (source, suggestion string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if st := t.sessions[id]; st != nil {
 		return st.source, st.suggestion
 	}
 	return "", ""
@@ -322,14 +334,10 @@ func (r *Registry) nameInfo(id string) (source, suggestion string) {
 // name suggestion. Either way the resulting name is the user's: it is never
 // auto-titled again.
 func (r *Registry) ResolveNameSuggestion(sessionID string, accept bool) error {
-	r.titles.mu.Lock()
-	st := r.titles.sessions[sessionID]
-	if st == nil || st.suggestion == "" {
-		r.titles.mu.Unlock()
+	_, suggestion := r.titles.info(sessionID)
+	if suggestion == "" {
 		return errors.New("no name suggestion for this agent")
 	}
-	suggestion := st.suggestion
-	r.titles.mu.Unlock()
 	if accept {
 		return r.Rename(sessionID, suggestion)
 	}
@@ -355,4 +363,34 @@ func handoffName(h handoffSnapshot, agent string) (name, source string) {
 		source = store.NameFixed
 	}
 	return base + "-" + agent, source
+}
+
+func (r *Registry) Rename(sessionID, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("agent name cannot be empty")
+	}
+	if len([]rune(name)) > 80 {
+		return errors.New("agent name cannot exceed 80 characters")
+	}
+	s := r.Get(sessionID)
+	if s == nil {
+		return errors.New("no such agent")
+	}
+	return r.titles.rename(s, name)
+}
+
+// rename gives s the name a user chose.
+func (t *titles) rename(s *session.Session, name string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := t.store.SetSessionName(s.ID, name, store.NameUser); err != nil {
+		return err
+	}
+	s.SetDisplayName(name)
+	if st := t.sessions[s.ID]; st != nil {
+		st.source, st.suggestion = store.NameUser, ""
+	}
+	slog.Info("agent renamed", "session_id", s.ID)
+	return nil
 }

@@ -296,7 +296,7 @@ func TestAgentsShareAWorktreeUntilTheLastOneLeaves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cwd := r.cwds[first.ID]
+	cwd := r.CWD(first.ID)
 	if cwd == "" {
 		t.Fatal("first agent has no working directory")
 	}

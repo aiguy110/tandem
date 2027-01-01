@@ -167,7 +167,7 @@ func TestSubagentAnnouncementHostsNestedReadOnlyChildSessions(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("subagent rows = %d, want 2", len(rows))
 	}
-	grandID := r.subIndex.ids[grandExt]
+	grandID := r.subagents.ids[grandExt]
 	if g := summaryOf(t, r, grandID); g.ParentID != childID {
 		t.Fatalf("grandchild parent = %q, want %q", g.ParentID, childID)
 	}
@@ -243,7 +243,7 @@ func TestSubagentsRestoreIdleUnderTheirParentAndCloseWithIt(t *testing.T) {
 	grandExt := parent.ExternalSessionID() + "/1-Sub"
 	router.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, Title: strPtr("0-Task"), State: "running"})
 	router.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: grandExt, ParentExternalID: ext, State: "running"})
-	childID, grandID := r.subIndex.ids[ext], r.subIndex.ids[grandExt]
+	childID, grandID := r.subagents.ids[ext], r.subagents.ids[grandExt]
 	router.SubagentEvent(ext, chunk("before restart"))
 	child := r.Get(childID)
 	waitUntil(t, "child persisted working", func() bool {
@@ -291,7 +291,7 @@ func TestSubagentsRestoreIdleUnderTheirParentAndCloseWithIt(t *testing.T) {
 	f2.mu.Lock()
 	router2 := f2.requests[parentID].Subagents
 	f2.mu.Unlock()
-	if !router2.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, State: "running"}) || r2.subIndex.ids[ext] != childID || len(subagentRows(t, db)) != 2 {
+	if !router2.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, State: "running"}) || r2.subagents.ids[ext] != childID || len(subagentRows(t, db)) != 2 {
 		t.Fatal("re-announcement after restart did not reuse the child session")
 	}
 
@@ -434,7 +434,7 @@ func TestSubagentCapabilitiesAreLiveConnectionState(t *testing.T) {
 	ext := parent.ExternalSessionID() + "/0-Task"
 	all := &agentadapter.SubagentCapabilities{Prompt: true, Cancel: true}
 	router.SubagentUpdate(agentadapter.SubagentUpdate{ExternalID: ext, Title: strPtr("0-Task"), State: "idle", Capabilities: all, SendToParent: true})
-	childID := r.subIndex.ids[ext]
+	childID := r.subagents.ids[ext]
 	child := r.Get(childID)
 	if s := summaryOf(t, r, childID).Subagent; !s.CanPrompt || !s.CanCancel || !s.CanSendToParent {
 		t.Fatalf("live child summary = %+v", s)

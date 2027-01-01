@@ -3,11 +3,13 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
+	"github.com/aiguy110/tandem/internal/acpadapter"
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/workspace"
 )
@@ -62,6 +64,16 @@ func (r *Registry) cachedSpawnOptions(ctx context.Context, agent, harness string
 	if err := r.resolveManagedDistribution(ctx, &spec); err != nil {
 		return SpawnOptions{}, fmt.Errorf("provision agent %s for spawn options: %w", spec.Agent, err)
 	}
+	return r.spawnOptions.get(ctx, spec, waitStale, r.probeSpawnOptions)
+}
+
+type spawnOptionsProbe func(context.Context, agentadapter.Spec) (SpawnOptions, error)
+
+// get returns the options of spec's launch, from the cache or a probe shared
+// with every caller asking meanwhile. With waitStale, a cached answer due for
+// revalidation is not served.
+func (c *spawnOptionsCache) get(ctx context.Context, spec agentadapter.Spec, waitStale bool, probe spawnOptionsProbe) (SpawnOptions, error) {
+	cwd := spec.Workspace.CWD
 	// The resolved spec names the exact launch (command, args, env, pinned
 	// distribution) and cwd, so an agent update or config change misses.
 	keyBytes, err := json.Marshal(spec)
@@ -70,7 +82,6 @@ func (r *Registry) cachedSpawnOptions(ctx context.Context, agent, harness string
 	}
 	key := string(keyBytes)
 
-	c := &r.spawnOptions
 	c.mu.Lock()
 	if c.entries == nil {
 		c.entries = map[string]*spawnOptionsEntry{}
@@ -82,7 +93,7 @@ func (r *Registry) cachedSpawnOptions(ctx context.Context, agent, harness string
 		if !stale || !waitStale {
 			revalidate := stale && e.flight == nil
 			if revalidate {
-				r.startSpawnOptionsProbeLocked(key, e, spec)
+				c.startProbeLocked(key, e, spec, probe)
 			}
 			c.mu.Unlock()
 			slog.Info("spawn options served from cache", "agent", spec.Agent, "harness", spec.Harness, "cwd", cwd, "age_ms", age.Milliseconds(), "revalidating", revalidate)
@@ -96,7 +107,7 @@ func (r *Registry) cachedSpawnOptions(ctx context.Context, agent, harness string
 	}
 	f := e.flight
 	if f == nil {
-		f = r.startSpawnOptionsProbeLocked(key, e, spec)
+		f = c.startProbeLocked(key, e, spec, probe)
 	}
 	// After the probe starts, so the new entry is not the eviction candidate.
 	c.evictLocked()
@@ -109,18 +120,17 @@ func (r *Registry) cachedSpawnOptions(ctx context.Context, agent, harness string
 	}
 }
 
-// startSpawnOptionsProbeLocked probes in the background, detached from any
+// startProbeLocked probes in the background, detached from any
 // caller's context: a waiter that gives up must not cancel the probe others
 // share. Callers hold c.mu.
-func (r *Registry) startSpawnOptionsProbeLocked(key string, e *spawnOptionsEntry, spec agentadapter.Spec) *spawnOptionsFlight {
-	c := &r.spawnOptions
+func (c *spawnOptionsCache) startProbeLocked(key string, e *spawnOptionsEntry, spec agentadapter.Spec, probe spawnOptionsProbe) *spawnOptionsFlight {
 	f := &spawnOptionsFlight{done: make(chan struct{})}
 	e.flight = f
 	cached := !e.fetchedAt.IsZero()
 	go func() {
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), spawnOptionsProbeTimeout)
-		options, err := r.probeSpawnOptions(ctx, spec)
+		options, err := probe(ctx, spec)
 		cancel()
 		elapsed := time.Since(start)
 		c.mu.Lock()
@@ -160,4 +170,36 @@ func (c *spawnOptionsCache) evictLocked() {
 		}
 		delete(c.entries, oldestKey)
 	}
+}
+
+type SpawnOptions struct {
+	Modes         json.RawMessage   `json:"modes" ts:"SessionModeState | null"`
+	ConfigOptions []json.RawMessage `json:"configOptions" ts:"SessionConfigOption[]"`
+}
+
+// probeSpawnOptions starts an ACP session without registering an agent or
+// provisioning a workspace, reads its modes and config options, and always
+// tears the probe process down. SpawnOptions caches its results.
+func (r *Registry) probeSpawnOptions(ctx context.Context, spec agentadapter.Spec) (SpawnOptions, error) {
+	a, err := r.factory.Start(ctx, agentadapter.StartRequest{SessionID: "spawn-options-" + spec.Agent, CWD: spec.Workspace.CWD, Spec: spec})
+	if err != nil {
+		return SpawnOptions{}, err
+	}
+	defer a.Close(context.Background())
+	provider, ok := a.(interface {
+		SessionState() acpadapter.SessionState
+	})
+	if !ok {
+		return SpawnOptions{}, errors.New("adapter does not expose spawn options")
+	}
+	state := provider.SessionState()
+	modes := state.Modes
+	if len(modes) == 0 {
+		modes = json.RawMessage("null")
+	}
+	options := state.ConfigOptions
+	if options == nil {
+		options = []json.RawMessage{}
+	}
+	return SpawnOptions{Modes: modes, ConfigOptions: options}, nil
 }

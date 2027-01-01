@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/acp"
@@ -115,14 +116,44 @@ func (r *Registry) PaddlerQuota(ctx context.Context, repo, ref string) (AgentQuo
 	return quota, err
 }
 
-func (r *Registry) readQuota(ctx context.Context, target quotaTarget, launch acp.Config) (AgentQuota, error) {
-	agent := target.agent
-	// Serializing reads lets concurrent callers share the one that ran.
-	r.quotaMu.Lock()
-	defer r.quotaMu.Unlock()
-	if cached, ok := r.quota[target]; ok && time.Since(time.UnixMilli(cached.ReadAt)) < quotaTTL {
+// quotaCache holds the last quota answer per launch target.
+type quotaCache struct {
+	// mu is held while a quota is read, so concurrent callers share the one
+	// read that ran.
+	mu   sync.Mutex
+	last map[quotaTarget]AgentQuota
+}
+
+// get returns a recent answer for target, calling read when there is none.
+// read must not use the cache.
+func (c *quotaCache) get(target quotaTarget, read func() (AgentQuota, error)) (AgentQuota, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cached, ok := c.last[target]; ok && time.Since(time.UnixMilli(cached.ReadAt)) < quotaTTL {
 		return cached, nil
 	}
+	quota, err := read()
+	if err != nil {
+		return AgentQuota{}, err
+	}
+	if c.last == nil {
+		c.last = map[quotaTarget]AgentQuota{}
+	}
+	for key, cached := range c.last {
+		if quota.ReadAt-cached.ReadAt >= quotaTTL.Milliseconds() {
+			delete(c.last, key)
+		}
+	}
+	c.last[target] = quota
+	return quota, nil
+}
+
+func (r *Registry) readQuota(ctx context.Context, target quotaTarget, launch acp.Config) (AgentQuota, error) {
+	return r.quota.get(target, func() (AgentQuota, error) { return r.askQuota(ctx, target, launch) })
+}
+
+func (r *Registry) askQuota(ctx context.Context, target quotaTarget, launch acp.Config) (AgentQuota, error) {
+	agent := target.agent
 	ctx, cancel := context.WithTimeout(ctx, quotaReadTimeout)
 	defer cancel()
 	started := time.Now()
@@ -141,15 +172,6 @@ func (r *Registry) readQuota(ctx context.Context, target quotaTarget, launch acp
 	if quota.Pools == nil {
 		quota.Pools = []json.RawMessage{}
 	}
-	if r.quota == nil {
-		r.quota = map[quotaTarget]AgentQuota{}
-	}
-	for key, cached := range r.quota {
-		if quota.ReadAt-cached.ReadAt >= quotaTTL.Milliseconds() {
-			delete(r.quota, key)
-		}
-	}
-	r.quota[target] = quota
 	slog.Info("agent quota read", "agent", agent, "harness", target.harness, "source", source, "pools", len(quota.Pools), "elapsed_ms", time.Since(started).Milliseconds())
 	return quota, nil
 }

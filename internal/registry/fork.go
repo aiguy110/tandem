@@ -110,11 +110,11 @@ func (r *Registry) Fork(ctx context.Context, req ForkRequest) (*session.Session,
 		forked.Paddler = &ident
 	}
 	forked.Name, forked.Task, forked.HandoffFrom, forked.HandoffMode = "", "", "", ""
-	name := r.nextName(rec.Name + "-fork")
+	name := r.roster.claimName(rec.Name + "-fork")
 	forked.Name = name
 	raw, err := json.Marshal(forked)
 	if err != nil {
-		r.releaseKnown(name)
+		r.roster.releaseName(name)
 		return nil, err
 	}
 	// The fork joins the source's checkout and inherits its workspace
@@ -126,7 +126,7 @@ func (r *Registry) Fork(ctx context.Context, req ForkRequest) (*session.Session,
 	newRec := store.Session{ID: name, Name: name, NameSource: nameSource, Spec: raw, CWD: rec.CWD, Status: "idle", CreatedAt: time.Now().UnixMilli()}
 	fail := func(err error) (*session.Session, error) {
 		_ = r.store.DeleteSession(name)
-		r.releaseKnown(name)
+		r.roster.releaseName(name)
 		slog.Warn("fork failed", "source_session", rec.ID, "fork_session", name, "at_seq", req.AtSeq, "edit", req.Edit, "error", err)
 		return nil, err
 	}
