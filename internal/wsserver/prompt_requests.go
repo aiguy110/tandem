@@ -12,10 +12,122 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/progress"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/wire"
 )
+
+var promptCommands = commands{
+	"prompt":                       {run: (*connection).handlePromptRequest},
+	"steer":                        {run: (*connection).handlePromptRequest},
+	"aside":                        {run: (*connection).handlePromptRequest},
+	"remove_queued_prompt":         {run: (*connection).removeQueuedPrompt},
+	"clear_prompt_queue":           {run: (*connection).clearPromptQueue},
+	"interrupt_and_clear_queue":    {run: (*connection).interruptAndClearQueue},
+	"interrupt":                    {run: (*connection).interrupt},
+	"set_rate_limit_auto_continue": {run: (*connection).setRateLimitAutoContinue},
+	// Waits for the parent agent to take the subagent's result.
+	"subagent_send_to_parent": {run: (*connection).subagentSendToParent, lane: laneOwn},
+	"permission_response":     {run: (*connection).respondPermission},
+	"elicitation_response":    {run: (*connection).respondElicitation},
+	// Approving a vault request runs the Bitwarden CLI, which may sync.
+	"resolve_secret": {run: (*connection).resolveSecret, lane: laneOwn, remoteTimeout: within(2 * time.Minute)},
+}
+
+type promptFields struct {
+	// Secret is the value a human entered for resolve_secret. Never log it.
+	Secret   string `json:"secret,omitempty"`
+	PromptID string `json:"promptId"`
+	// IncludeQueue on steer appends the session's queued prompts.
+	IncludeQueue bool   `json:"includeQueue,omitempty"`
+	OptionID     string `json:"optionId"`
+	// Content holds the answers of an accepted form (elicitation_response).
+	Content map[string]any `json:"content,omitempty"`
+	Message string         `json:"message"`
+}
+
+//wire:command prompt
+type promptCommand struct {
+	SessionID string                     `json:"sessionId"`
+	RequestID string                     `json:"requestId,omitempty"`
+	Text      string                     `json:"text,omitempty"`
+	Blocks    []agentadapter.PromptBlock `json:"blocks,omitempty"`
+	anyCommand
+}
+
+//wire:command steer
+type steerCommand struct {
+	SessionID string                     `json:"sessionId"`
+	RequestID string                     `json:"requestId,omitempty"`
+	Text      string                     `json:"text,omitempty"`
+	Blocks    []agentadapter.PromptBlock `json:"blocks,omitempty"`
+	// IncludeQueue appends the session's queued prompts.
+	IncludeQueue bool `json:"includeQueue,omitempty"`
+	anyCommand
+}
+
+//wire:command aside
+type asideCommand struct {
+	SessionID string `json:"sessionId"`
+	RequestID string `json:"requestId,omitempty"`
+	Text      string `json:"text"`
+	anyCommand
+}
+
+//wire:command remove_queued_prompt
+type removeQueuedPromptCommand struct {
+	SessionID string `json:"sessionId"`
+	PromptID  string `json:"promptId"`
+	anyCommand
+}
+
+// Delivers text (or, without it, the child's latest reply) from a subagent
+// child session to its parent and wakes the parent.
+//
+//wire:command subagent_send_to_parent
+type subagentSendToParentCommand struct {
+	SessionID string `json:"sessionId"`
+	Text      string `json:"text,omitempty"`
+	anyCommand
+}
+
+//wire:command set_rate_limit_auto_continue
+type setRateLimitAutoContinueCommand struct {
+	SessionID string `json:"sessionId"`
+	Enabled   bool   `json:"enabled"`
+	Message   string `json:"message,omitempty"`
+	anyCommand
+}
+
+//wire:command permission_response
+type permissionResponseCommand struct {
+	SessionID string `json:"sessionId"`
+	ReqID     string `json:"reqId"`
+	OptionID  string `json:"optionId"`
+	anyCommand
+}
+
+//wire:command elicitation_response
+type elicitationResponseCommand struct {
+	SessionID string         `json:"sessionId"`
+	ReqID     string         `json:"reqId"`
+	Action    string         `json:"action" ts:"'accept' | 'decline' | 'cancel'"`
+	Content   map[string]any `json:"content,omitempty" ts:"Record<string, string | number | boolean | string[]>"`
+	anyCommand
+}
+
+// Answers a secret_request.
+//
+//wire:command resolve_secret
+type resolveSecretCommand struct {
+	SessionID string `json:"sessionId"`
+	ReqID     string `json:"reqId"`
+	Action    string `json:"action" ts:"'approve' | 'deny'"`
+	// Secret is the typed value, when the usage needs one.
+	Secret string `json:"secret,omitempty"`
+	anyCommand
+}
 
 func (c *connection) handlePromptRequest(m clientMessage) {
 	sess, ok := c.requireSession(m)
@@ -183,4 +295,122 @@ func (p *promptProgress) finish() {
 	if p.stop != nil {
 		close(p.stop)
 	}
+}
+
+func (c *connection) removeQueuedPrompt(m clientMessage) {
+	sess, ok := c.requireSession(m)
+	if !ok {
+		return
+	}
+	if m.PromptID == "" || !sess.RemoveQueuedPrompt(m.PromptID) {
+		c.commandError(m, errors.New("queued prompt not found"))
+		return
+	}
+	c.commandAck(m, sess.ID)
+}
+
+func (c *connection) clearPromptQueue(m clientMessage) {
+	sess, ok := c.requireSession(m)
+	if !ok {
+		return
+	}
+	count := sess.ClearPromptQueue()
+	c.send(ackMessage{reply: replyTo(m), SessionID: &sess.ID, Cleared: &count})
+}
+
+func (c *connection) interruptAndClearQueue(m clientMessage) {
+	sess, ok := c.requireSession(m)
+	if !ok {
+		return
+	}
+	count := sess.ClearPromptQueue()
+	if err := sess.Interrupt(); err != nil {
+		c.commandError(m, err)
+		return
+	}
+	c.send(ackMessage{reply: replyTo(m), SessionID: &sess.ID, Cleared: &count})
+}
+
+func (c *connection) interrupt(m clientMessage) {
+	sess, ok := c.requireSession(m)
+	if !ok {
+		return
+	}
+	if err := sess.Interrupt(); err != nil {
+		c.commandError(m, err)
+		return
+	}
+	c.commandAck(m, sess.ID)
+}
+
+func (c *connection) setRateLimitAutoContinue(m clientMessage) {
+	sess, ok := c.requireSession(m)
+	if !ok {
+		return
+	}
+	if err := sess.SetRateLimitAutoContinue(m.Enabled, m.Message); err != nil {
+		slog.Warn("browser wake-up request rejected", "session_id", sess.ID, "enabled", m.Enabled, "error", err)
+		c.commandError(m, err)
+		return
+	}
+	c.commandAck(m, sess.ID)
+	slog.Debug("browser wake-up request acknowledged", "session_id", sess.ID, "enabled", m.Enabled, "has_queued_message", m.Message != "")
+}
+
+func (c *connection) subagentSendToParent(m clientMessage) {
+	if _, ok := c.requireSession(m); !ok {
+		return
+	}
+	delivery, err := c.server.opts.Registry.SubagentSendToParent(context.Background(), m.SessionID, m.Text)
+	if err != nil {
+		c.commandError(m, err)
+		return
+	}
+	c.send(ackMessage{reply: replyTo(m), OK: ptr(true), SessionID: &m.SessionID, Delivery: &delivery})
+}
+
+func (c *connection) respondPermission(m clientMessage) {
+	sess, ok := c.requireSession(m)
+	if !ok {
+		return
+	}
+	if err := sess.RespondPermission(m.ReqID, m.OptionID); err != nil {
+		c.commandError(m, err)
+		return
+	}
+	c.commandAck(m, sess.ID)
+}
+
+func (c *connection) respondElicitation(m clientMessage) {
+	sess, ok := c.requireSession(m)
+	if !ok {
+		return
+	}
+	if err := sess.RespondElicitation(m.ReqID, elicitation.Answer{Action: m.Action, Content: m.Content}, m.FederationOrigin); err != nil {
+		slog.Warn("elicitation answer refused", "session_id", sess.ID, "req_id", m.ReqID, "action", m.Action, "origin_host", m.FederationOrigin, "error", err)
+		c.commandError(m, err)
+		return
+	}
+	c.commandAck(m, sess.ID)
+}
+
+func (c *connection) resolveSecret(m clientMessage) {
+	if _, ok := c.requireSession(m); !ok {
+		return
+	}
+	if c.server.opts.ResolveSecret == nil {
+		c.commandError(m, errors.New("secret requests are unavailable"))
+		return
+	}
+	if m.Action != "approve" && m.Action != "deny" {
+		c.commandError(m, errors.New("action must be approve or deny"))
+		return
+	}
+	if err := c.server.opts.ResolveSecret(m.SessionID, m.ReqID, []byte(m.Secret), m.Action == "deny"); err != nil {
+		slog.Warn("resolve secret request failed", "session_id", m.SessionID, "request_id", m.ReqID, "action", m.Action, "origin_host", m.FederationOrigin, "err", err)
+		c.commandError(m, err)
+		return
+	}
+	slog.Info("secret request resolved by user", "session_id", m.SessionID, "request_id", m.ReqID, "action", m.Action, "origin_host", m.FederationOrigin)
+	c.commandAck(m, m.SessionID)
 }

@@ -13,8 +13,60 @@ import (
 	"github.com/aiguy110/tandem/internal/assets"
 	"github.com/aiguy110/tandem/internal/newreposession"
 	"github.com/aiguy110/tandem/internal/orchestration"
+	"github.com/aiguy110/tandem/internal/paddler"
 	"github.com/aiguy110/tandem/internal/store"
 )
+
+var quickSendCommands = commands{
+	"quick_send":             {run: (*connection).handleQuickSend},
+	"quick_send_launch":      {run: (*connection).handleQuickSend},
+	"quick_send_states":      {run: (*connection).handleQuickSend, parallelForward: true},
+	"quick_send_upload":      {run: (*connection).handleQuickSend},
+	"get_quick_send":         {run: (*connection).handleQuickSend},
+	"set_quick_send_default": {run: (*connection).handleQuickSend},
+	"quick_send_used":        {run: (*connection).handleQuickSend},
+}
+
+type quickSendFields struct {
+	// Target is a quick-send target key, "<hostId>/<slug>".
+	Target string `json:"target,omitempty"`
+	// quick_send_upload: a chunk (BytesB64) of upload UploadID at Offset.
+	UploadID string `json:"uploadId,omitempty"`
+	Offset   int64  `json:"offset,omitempty"`
+}
+
+//wire:command quick_send
+type quickSendCommand struct {
+	ID          string                `json:"id"`
+	Slug        string                `json:"slug"`
+	Text        string                `json:"text"`
+	Attachments []quickSendAttachment `json:"attachments,omitempty"`
+	hostCommand
+}
+
+// A quick_send that starts a session of its own with these settings.
+//
+//wire:command quick_send_launch
+type quickSendLaunchCommand struct {
+	ID          string                `json:"id"`
+	Slug        string                `json:"slug"`
+	Text        string                `json:"text"`
+	Settings    paddler.Settings      `json:"settings"`
+	Attachments []quickSendAttachment `json:"attachments,omitempty"`
+	hostCommand
+}
+
+//wire:command quick_send_states
+type quickSendStatesCommand struct {
+	IDs []string `json:"ids" ts:"nonnull"`
+	hostCommand
+}
+
+//wire:command set_quick_send_default quick_send_used
+type quickSendTargetCommand struct {
+	Target string `json:"target"`
+	anyCommand
+}
 
 // QuickSend serves the quick-send commands (docs/ws-protocol.md, "Quick
 // send"): queueing a user message in a local paddler's inbox, and this

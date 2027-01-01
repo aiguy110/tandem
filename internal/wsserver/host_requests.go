@@ -6,6 +6,14 @@ import (
 	"time"
 )
 
+// Only other hosts send these.
+var hostRequestCommands = commands{
+	"read_events":       {run: (*connection).handleHostRequest, background: true, parallelForward: true},
+	"read_turn":         {run: (*connection).handleHostRequest, background: true, parallelForward: true},
+	"read_attention":    {run: (*connection).handleHostRequest, background: true, parallelForward: true},
+	"mark_turn_handled": {run: (*connection).handleHostRequest, background: true, parallelForward: true},
+}
+
 // HostResult is the reply to the commands with which scripts on another host
 // read this one's events, turns and cards, and mark turns handled.
 const HostResult = "host_result"

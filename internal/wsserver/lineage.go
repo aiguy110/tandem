@@ -3,7 +3,22 @@ package wsserver
 import (
 	"errors"
 	"log/slog"
+
+	"github.com/aiguy110/tandem/internal/messaging"
 )
+
+var lineageCommands = commands{
+	"session_lineage":     {run: (*connection).handleLineage, parallelForward: true, logReceipt: true},
+	"sessions_started_by": {run: (*connection).handleLineage, parallelForward: true},
+}
+
+// The sessions on a host that session `from` (possibly on another) started.
+//
+//wire:command sessions_started_by
+type sessionsStartedByCommand struct {
+	From messaging.Address `json:"from"`
+	hostCommand
+}
 
 // lineageRequestLimit is how many of a session's latest requests are sent.
 const lineageRequestLimit = 200

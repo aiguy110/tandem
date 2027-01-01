@@ -819,8 +819,10 @@ instead of hard-coding agent names. Launch commands and environment values stay 
 
 ## Messages
 
-The Go structs of the messages are the definition: `internal/wsserver/commands.go` for browser →
-daemon, `internal/wsserver/messages*.go` and the event payload structs for daemon → browser.
+The Go structs of the messages are the definition: the `//wire:command` structs in
+`internal/wsserver` for browser → daemon, `internal/wsserver/messages*.go` and the event payload
+structs for daemon → browser. A command's struct, fields, handler and entry in the command table
+(`command.go`) are in its feature's file.
 `go generate ./internal/wire` writes the UI's types from them to `ui/src/wire.gen.ts`, and CI
 fails when that file is out of date. `internal/wire` documents the `//ts:` comments and `ts`
 tags that say what Go's types cannot.

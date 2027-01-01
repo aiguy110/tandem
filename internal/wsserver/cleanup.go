@@ -9,6 +9,44 @@ import (
 	"github.com/aiguy110/tandem/internal/registry"
 )
 
+// Inspecting every worktree, walking a large one for its size, or removing it
+// can each outlast the default remote timeout; the child bounds them itself.
+var cleanupCommands = commands{
+	"list_cleanup":       {run: (*connection).listCleanup, background: true, parallelForward: true, remoteTimeout: within(3 * time.Minute)},
+	"cleanup_disk_usage": {run: (*connection).cleanupDiskUsage, background: true, parallelForward: true, remoteTimeout: within(3 * time.Minute)},
+	"cleanup_action":     {run: (*connection).cleanupAction, remoteTimeout: within(3 * time.Minute)},
+}
+
+type cleanupFields struct {
+	// IdleHours (list_cleanup) is how long an open session must be idle to be
+	// listed; AcceptLoss (cleanup_action) is the loss digest the user confirmed.
+	IdleHours  float64 `json:"idleHours,omitempty"`
+	AcceptLoss string  `json:"acceptLoss,omitempty"`
+}
+
+//wire:command list_cleanup
+type listCleanupCommand struct {
+	// IdleHours is how long an open session must be idle to be listed.
+	IdleHours float64 `json:"idleHours,omitempty"`
+	hostCommand
+}
+
+//wire:command cleanup_disk_usage
+type cleanupDiskUsageCommand struct {
+	Path string `json:"path"`
+	hostCommand
+}
+
+//wire:command cleanup_action
+type cleanupActionCommand struct {
+	Action    string `json:"action" ts:"'archive' | 'delete'"`
+	SessionID string `json:"sessionId,omitempty"`
+	Path      string `json:"path,omitempty"`
+	// AcceptLoss is the loss digest the user confirmed.
+	AcceptLoss string `json:"acceptLoss,omitempty"`
+	hostCommand
+}
+
 // listCleanupTimeout bounds one cleanup listing; inspecting a slow or hung
 // repository must not hold the reply forever.
 const listCleanupTimeout = 2 * time.Minute

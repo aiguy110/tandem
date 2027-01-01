@@ -10,6 +10,58 @@ import (
 	"github.com/aiguy110/tandem/internal/orchestration"
 )
 
+var orchestrationCommands = commands{
+	"list_orchestration": {run: (*connection).handleOrchestration, parallelForward: true},
+	"trigger_resolve": {run: (*connection).handleOrchestration, logReceipt: true, remoteRequest: func(m clientMessage, request map[string]any) {
+		// "spec" is the user's trigger edit here, not the spawn spec the
+		// marshalled message carries under the same key.
+		delete(request, "spec")
+		if len(m.TriggerSpec) > 0 {
+			request["spec"] = m.TriggerSpec
+		}
+	}},
+	"trigger_action":        {run: (*connection).handleOrchestration, logReceipt: true},
+	"timer_cancel":          {run: (*connection).handleOrchestration, logReceipt: true},
+	"intent_cancel":         {run: (*connection).handleOrchestration, logReceipt: true},
+	"list_collections":      {run: (*connection).handleOrchestration},
+	"paddler_script_report": {run: (*connection).handleRemoteScriptReport, background: true},
+}
+
+type orchestrationFields struct {
+	// paddler_script_report: a scheduled script on another host woke one of
+	// this host's paddlers.
+	ScriptReport *orchestration.ScriptReport `json:"scriptReport,omitempty"`
+	// TriggerSpec is trigger_resolve's "spec" (the user's edit), which
+	// shares its key with spawn_agent's Spec; see UnmarshalJSON.
+	TriggerSpec json.RawMessage `json:"-"`
+}
+
+// Triggers and collections (docs/orchestration.md).
+
+//wire:command trigger_resolve
+type triggerResolveCommand struct {
+	ID      string `json:"id"`
+	Approve bool   `json:"approve"`
+	// Spec replaces the proposed spec when approving (the user's edit).
+	Spec *orchestration.TriggerSpec `json:"spec,omitempty" ts:"unchecked"`
+	hostCommand
+}
+
+//wire:command trigger_action
+type triggerActionCommand struct {
+	ID     string `json:"id"`
+	Action string `json:"action" ts:"'pause' | 'resume' | 'delete'"`
+	hostCommand
+}
+
+//wire:command list_collections
+type listCollectionsCommand struct {
+	Slug       string `json:"slug"`
+	Collection string `json:"collection,omitempty"`
+	Cursor     string `json:"cursor,omitempty"`
+	anyCommand
+}
+
 // Orchestration serves the triggers, timers and intents browser commands
 // (docs/ws-protocol.md, "Orchestration").
 type Orchestration interface {

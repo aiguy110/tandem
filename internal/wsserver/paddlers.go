@@ -13,6 +13,130 @@ import (
 	"github.com/aiguy110/tandem/internal/session"
 )
 
+var paddlerCommands = commands{
+	"list_paddlers":    {run: (*connection).handlePaddlers, background: true, parallelForward: true, logReceipt: true},
+	"paddler_files":    {run: (*connection).handlePaddlers, background: true, parallelForward: true, logReceipt: true},
+	"paddler_history":  {run: (*connection).handlePaddlers, background: true, parallelForward: true, logReceipt: true},
+	"paddler_details":  {run: (*connection).handlePaddlers, background: true, parallelForward: true, logReceipt: true},
+	"paddler_create":   {run: (*connection).handlePaddlers, logReceipt: true},
+	"paddler_register": {run: (*connection).handlePaddlers, logReceipt: true},
+	"paddler_action": {run: (*connection).handlePaddlers, lane: laneOwn, logReceipt: true, remoteTimeout: func(m clientMessage) time.Duration {
+		if m.Action == "new_session" {
+			return paddlerLaunchTimeout + time.Minute
+		}
+		return defaultRemoteTimeout
+	}},
+	"paddler_rename":            {run: (*connection).handlePaddlers, logReceipt: true},
+	"paddler_reorder":           {run: (*connection).handlePaddlers, logReceipt: true},
+	"paddler_update":            {run: (*connection).handlePaddlers, logReceipt: true},
+	"paddler_settings":          {run: (*connection).handlePaddlers, logReceipt: true},
+	"paddler_revert":            {run: (*connection).handlePaddlers, logReceipt: true},
+	"paddler_promote":           {run: (*connection).handlePaddlers, logReceipt: true},
+	"paddler_proposal_resolve":  {run: (*connection).handlePaddlers, logReceipt: true},
+	"paddler_inbox_dismiss":     {run: (*connection).handlePaddlers, logReceipt: true},
+	"paddler_file_grant_revoke": {run: (*connection).handlePaddlers, logReceipt: true},
+}
+
+type paddlerFields struct {
+	// InboxKind is the kind of the inbox item paddler_inbox_dismiss names by id.
+	InboxKind string `json:"inboxKind,omitempty"`
+	NewSlug   string `json:"newSlug,omitempty"`
+	// paddler_reorder: the paddler the moved one lands next to (After says
+	// which side).
+	TargetSlug string  `json:"targetSlug,omitempty"`
+	PaddlerMd  *string `json:"paddlerMd,omitempty"`
+	MemoryMd   *string `json:"memoryMd,omitempty"`
+	SHA        string  `json:"sha,omitempty"`
+}
+
+//wire:command paddler_files paddler_history paddler_details
+type paddlerCommand struct {
+	Slug string `json:"slug"`
+	hostCommand
+}
+
+//wire:command paddler_create
+type paddlerCreateCommand struct {
+	paddler.CreateRequest
+	hostCommand
+}
+
+//wire:command paddler_register
+type paddlerRegisterCommand struct {
+	Home string `json:"home"`
+	hostCommand
+}
+
+//wire:command paddler_action
+type paddlerActionCommand struct {
+	Slug   string `json:"slug"`
+	Action string `json:"action" ts:"'pause' | 'resume' | 'reset_memory' | 'archive' | 'delete'"`
+	hostCommand
+}
+
+//wire:command paddler_rename
+type paddlerRenameCommand struct {
+	Slug    string `json:"slug"`
+	NewSlug string `json:"newSlug"`
+	hostCommand
+}
+
+//wire:command paddler_reorder
+type paddlerReorderCommand struct {
+	Slug       string `json:"slug"`
+	TargetSlug string `json:"targetSlug"`
+	After      bool   `json:"after"`
+	hostCommand
+}
+
+//wire:command paddler_update
+type paddlerUpdateCommand struct {
+	Slug      string  `json:"slug"`
+	PaddlerMd *string `json:"paddlerMd,omitempty"`
+	MemoryMd  *string `json:"memoryMd,omitempty"`
+	hostCommand
+}
+
+//wire:command paddler_settings
+type paddlerSettingsCommand struct {
+	Slug     string           `json:"slug"`
+	Settings paddler.Settings `json:"settings"`
+	hostCommand
+}
+
+//wire:command paddler_revert
+type paddlerRevertCommand struct {
+	Slug string `json:"slug"`
+	SHA  string `json:"sha"`
+	hostCommand
+}
+
+//wire:command paddler_proposal_resolve
+type paddlerProposalResolveCommand struct {
+	ID        string  `json:"id"`
+	Approve   bool    `json:"approve"`
+	PaddlerMd *string `json:"paddlerMd,omitempty"`
+	MemoryMd  *string `json:"memoryMd,omitempty"`
+	hostCommand
+}
+
+// Without id, dismisses every failed inbox item of the paddler.
+//
+//wire:command paddler_inbox_dismiss
+type paddlerInboxDismissCommand struct {
+	Slug      string `json:"slug"`
+	InboxKind string `json:"inboxKind,omitempty"`
+	ID        string `json:"id,omitempty"`
+	hostCommand
+}
+
+//wire:command paddler_file_grant_revoke
+type paddlerFileGrantRevokeCommand struct {
+	Slug string `json:"slug"`
+	Path string `json:"path"`
+	hostCommand
+}
+
 type Paddlers interface {
 	List(context.Context) (paddler.Roster, error)
 	Create(context.Context, paddler.CreateRequest) error

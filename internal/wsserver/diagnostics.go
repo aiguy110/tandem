@@ -10,6 +10,27 @@ import (
 	"time"
 )
 
+// Answered by the reader itself so the link probe measures the link, not
+// whatever command happens to be running on this connection.
+var diagnosticCommands = commands{
+	"ping":        {run: (*connection).pong, lane: laneReader, local: true},
+	"client_diag": {run: (*connection).logClientDiag, lane: laneReader, local: true},
+}
+
+type diagnosticFields struct {
+	Diag *clientDiag `json:"diag,omitempty"`
+}
+
+//wire:command ping
+type pingCommand struct {
+	CorrID string `json:"corrId"`
+}
+
+//wire:command client_diag
+type clientDiagCommand struct {
+	Diag clientDiag `json:"diag"`
+}
+
 // peerInfo describes where a browser socket came from. It is logged once per
 // connection so a slow-link report can be tied to the network path (a tailnet
 // peer, a `tailscale serve` proxy, loopback) without guessing.
@@ -82,67 +103,6 @@ type clientDiag struct {
 	Detail        string `json:"detail,omitempty"`
 }
 
-// commandsLoggedOnReceipt are the user-initiated actions whose arrival time is
-// worth recording: when one feels stuck, comparing the browser's send time with
-// this log line separates a late send from a late daemon.
-var commandsLoggedOnReceipt = map[string]bool{
-	"spawn_agent":               true,
-	"spawn_new_repo_session":    true,
-	"spawn_new_paddler_session": true,
-	"dashboard_spawn":           true,
-	"dashboard_read":            true,
-	"dashboard_write":           true,
-	"close_agent":               true,
-	"get_close_preview":         true,
-	"get_spawn_options":         true,
-	"fork_session":              true,
-	"resume_session":            true,
-	"session_lineage":           true,
-	"list_paddlers":             true,
-	"paddler_create":            true,
-	"paddler_register":          true,
-	"paddler_action":            true,
-	"paddler_rename":            true,
-	"paddler_reorder":           true,
-	"paddler_files":             true,
-	"paddler_update":            true,
-	"paddler_settings":          true,
-	"paddler_history":           true,
-	"paddler_details":           true,
-	"telegram_admin":            true,
-	"people_admin":              true,
-	"invite_create":             true,
-	"invite_check":              true,
-	"invite_redeem":             true,
-	"invite_revoke":             true,
-	"hold_message":              true,
-	"held_remove":               true,
-	"held_resume":               true,
-	"introduction_create":       true,
-	"introduction_accept":       true,
-	"host_pair_create":          true,
-	"host_pair_check":           true,
-	"host_pair_redeem":          true,
-	"host_pair_confirm":         true,
-	"host_link_access":          true,
-	"host_link_unpair":          true,
-	"host_move":                 true,
-	"host_move_offer":           true,
-	"host_move_cancel":          true,
-	"host_remove":               true,
-	"relay_settings":            true,
-	"dashboard_access":          true,
-	"paddler_revert":            true,
-	"paddler_promote":           true,
-	"paddler_proposal_resolve":  true,
-	"paddler_inbox_dismiss":     true,
-	"paddler_file_grant_revoke": true,
-	"trigger_resolve":           true,
-	"trigger_action":            true,
-	"timer_cancel":              true,
-	"intent_cancel":             true,
-}
-
 // clientSkewMS is receipt time minus the browser's send stamp. It folds in any
 // clock offset between the two machines, so read it relative to the baseline
 // from other commands on the same connection rather than as an absolute.
@@ -154,7 +114,7 @@ func clientSkewMS(m clientMessage) any {
 }
 
 func (c *connection) logCommandReceived(m clientMessage) {
-	if !commandsLoggedOnReceipt[m.T] {
+	if !commandTable[m.T].logReceipt {
 		return
 	}
 	args := []any{"connection_id", c.id, "type", m.T, "session_id", m.SessionID, "corr_id", rawCorr(m.CorrID), "client_sent_skew_ms", clientSkewMS(m)}
@@ -187,4 +147,20 @@ func (c *connection) logClientDiag(m clientMessage) {
 
 func rawCorr(raw json.RawMessage) string {
 	return strings.Trim(string(raw), `"`)
+}
+
+func (c *connection) pong(m clientMessage) {
+	data := encodeMessage(pongMessage{replyTo(m)})
+	if data == nil {
+		return
+	}
+	c.queuedBytes.Add(int64(len(data)))
+	select {
+	case c.priority <- data:
+	case <-c.done:
+		c.queuedBytes.Add(-int64(len(data)))
+	default:
+		c.queuedBytes.Add(-int64(len(data)))
+		c.closeWithReason("priority_queue_full", nil)
+	}
 }

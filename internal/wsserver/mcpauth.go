@@ -8,6 +8,21 @@ import (
 	"github.com/aiguy110/tandem/internal/mcpauth"
 )
 
+var mcpAuthCommands = commands{
+	"list_mcp_servers":    {run: (*connection).handleMCPAuth},
+	"begin_mcp_auth":      {run: (*connection).handleMCPAuth},
+	"sign_out_mcp_server": {run: (*connection).handleMCPAuth},
+	"recheck_mcp_server":  {run: (*connection).handleMCPAuth},
+}
+
+//wire:command begin_mcp_auth
+type beginMCPAuthCommand struct {
+	ID string `json:"id"`
+	// Origin is where the sign-in returns to.
+	Origin string `json:"origin"`
+	anyCommand
+}
+
 // MCPAuth is the daemon's OAuth holder for remote MCP servers; see
 // internal/mcpauth and docs/mcp-auth.md.
 type MCPAuth interface {

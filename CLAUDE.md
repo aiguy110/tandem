@@ -115,7 +115,7 @@ Self-hosted Daemon
 ### Native daemon (`cmd/`, `internal/`)
 
 - `internal/registry/` + `internal/session/` — agent lifecycle, restore, handoff, and durable session state.
-- `internal/wsserver/` + `internal/httpserver/` — browser protocol, auth, subscriptions, and static UI serving.
+- `internal/wsserver/` + `internal/httpserver/` — browser protocol, auth, subscriptions, and static UI serving. A browser command lives in its feature's file, with its entry in that feature's `commands`; `command.go` says what an entry can set. Its access level for other hosts is in `internal/federation/access.go`.
 - `internal/acpadapter/` + `internal/ptyadapter/` — structured ACP and raw terminal adapters.
 - `internal/store/` + `internal/eventlog/` — SQLite persistence and replay.
 - `internal/workspace/` + `internal/workspacefs/` — isolated worktrees and ACP filesystem sandboxing.

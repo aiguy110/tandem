@@ -14,6 +14,161 @@ import (
 	"github.com/aiguy110/tandem/internal/wire"
 )
 
+// A command that may wait for a relay and a slow peer has peerTimeout.
+var inviteCommands = commands{
+	"invite_create":       {run: (*connection).handleInvite, background: true, parallelForward: true, remoteTimeout: peerTimeout, logReceipt: true},
+	"invite_check":        {run: (*connection).handleInvite, background: true, parallelForward: true, remoteTimeout: peerTimeout, logReceipt: true},
+	"invite_redeem":       {run: (*connection).handleInvite, background: true, parallelForward: true, remoteTimeout: peerTimeout, logReceipt: true},
+	"invite_list":         {run: (*connection).handleInvite, background: true, parallelForward: true},
+	"invite_revoke":       {run: (*connection).handleInvite, background: true, parallelForward: true, logReceipt: true},
+	"relay_settings":      {run: (*connection).handleInvite, background: true, parallelForward: true, logReceipt: true},
+	"introduction_create": {run: (*connection).handleIntroduction, background: true, parallelForward: true, remoteTimeout: peerTimeout, logReceipt: true},
+	"introduction_accept": {run: (*connection).handleIntroduction, background: true, parallelForward: true, remoteTimeout: peerTimeout, logReceipt: true},
+	"host_pair_create":    {run: (*connection).handleHostLink, background: true, parallelForward: true, remoteTimeout: peerTimeout, logReceipt: true},
+	"host_pair_check":     {run: (*connection).handleHostLink, background: true, parallelForward: true, remoteTimeout: peerTimeout, logReceipt: true},
+	"host_pair_redeem":    {run: (*connection).handleHostLink, background: true, parallelForward: true, remoteTimeout: peerTimeout, logReceipt: true},
+	"host_pair_confirm":   {run: (*connection).handleHostLink, background: true, logReceipt: true},
+	"host_links":          {run: (*connection).handleHostLink, background: true, parallelForward: true},
+	"host_link_access":    {run: (*connection).handleHostLink, background: true, logReceipt: true},
+	"host_link_unpair":    {run: (*connection).handleHostLink, background: true, logReceipt: true},
+	"host_move":           {run: (*connection).handleHostLink, background: true, parallelForward: true, remoteTimeout: peerTimeout, logReceipt: true},
+	"host_move_offer":     {run: (*connection).handleHostLink, background: true, logReceipt: true},
+	"host_move_cancel":    {run: (*connection).handleHostLink, background: true, logReceipt: true},
+	"host_remove":         {run: (*connection).handleHostLink, background: true, parallelForward: true, logReceipt: true},
+}
+
+type inviteFields struct {
+	// invite_*: links with agents outside the fleet. Ticket is a credential; it
+	// may be a phrase. Phrase asks invite_create for one.
+	Ticket      string `json:"ticket,omitempty"`
+	Phrase      bool   `json:"phrase,omitempty"`
+	Alias       string `json:"alias,omitempty"`
+	BudgetIn    *int   `json:"budgetIn,omitempty"`
+	BudgetOut   *int   `json:"budgetOut,omitempty"`
+	LifetimeSec int64  `json:"lifetimeSec,omitempty"`
+	// Relays of relay_settings; nil only reads them.
+	Relays *config.RelayConfig `json:"relays,omitempty"`
+	// host_*: hosts paired with this one. Access is what this host may do on
+	// the other, Grants what the other may do here; both are access levels.
+	HostLinkID string `json:"hostLinkId,omitempty"`
+	PeerHost   string `json:"peerHost,omitempty"` // host_move: whose link to move
+	Access     string `json:"access,omitempty"`
+	Grants     string `json:"grants,omitempty"`
+}
+
+// Without relays, only reads them.
+//
+//wire:command relay_settings
+type relaySettingsCommand struct {
+	Relays *config.RelayConfig `json:"relays,omitempty"`
+	hostCommand
+}
+
+// Invites and messages held for them. An invite's agent is a session or a
+// paddler.
+
+type inviteAgent struct {
+	SessionID string `json:"sessionId,omitempty"`
+	Slug      string `json:"slug,omitempty"`
+}
+
+// inviteTerms are an invite's limits; omitted ones take their defaults.
+type inviteTerms struct {
+	BudgetIn    *int  `json:"budgetIn,omitempty"`
+	BudgetOut   *int  `json:"budgetOut,omitempty"`
+	LifetimeSec int64 `json:"lifetimeSec,omitempty"`
+}
+
+//wire:command invite_create
+type inviteCreateCommand struct {
+	inviteAgent
+	inviteTerms
+	// Phrase asks for a phrase instead of a ticket.
+	Phrase bool `json:"phrase,omitempty"`
+	hostCommand
+}
+
+// ticket may be a phrase.
+//
+//wire:command invite_check host_pair_check
+type ticketCommand struct {
+	Ticket string `json:"ticket"`
+	hostCommand
+}
+
+//wire:command invite_redeem
+type inviteRedeemCommand struct {
+	// Ticket may be a phrase.
+	Ticket string `json:"ticket"`
+	Alias  string `json:"alias,omitempty"`
+	inviteAgent
+	inviteTerms
+	hostCommand
+}
+
+// Without an agent, every invite of the host.
+//
+//wire:command invite_list
+type inviteListCommand struct {
+	inviteAgent
+	hostCommand
+}
+
+//wire:command invite_revoke
+type inviteRevokeCommand struct {
+	InviteID string `json:"inviteId"`
+	hostCommand
+}
+
+type hostLinkTerms struct {
+	// Access is what this host may do on the other one.
+	Access string `json:"access" ts:"HostLinkLevel"`
+	// Grants is what the other one may do here.
+	Grants string `json:"grants" ts:"HostLinkLevel"`
+}
+
+//wire:command host_pair_create
+type hostPairCreateCommand struct {
+	hostLinkTerms
+	Phrase bool `json:"phrase,omitempty"`
+	hostCommand
+}
+
+//wire:command host_pair_redeem
+type hostPairRedeemCommand struct {
+	Ticket string `json:"ticket"`
+	hostLinkTerms
+	hostCommand
+}
+
+//wire:command host_pair_confirm host_link_unpair
+type hostLinkCommand struct {
+	HostLinkID string `json:"hostLinkId"`
+	hostCommand
+}
+
+//wire:command host_link_access
+type hostLinkAccessCommand struct {
+	HostLinkID string `json:"hostLinkId"`
+	Grants     string `json:"grants" ts:"HostLinkLevel"`
+	hostCommand
+}
+
+//wire:command host_move
+type hostMoveCommand struct {
+	PeerHost string `json:"peerHost"`
+	hostLinkTerms
+	hostCommand
+}
+
+// Forgets a direct child.
+//
+//wire:command host_remove
+type hostRemoveCommand struct {
+	PeerHost string `json:"peerHost"`
+	hostCommand
+}
+
 // Invites links agents with agents on hosts outside the fleet, and pairs hosts.
 type Invites interface {
 	Create(ctx context.Context, agent string, sc invites.Scope) (ticket string, info invites.Info, err error)
@@ -59,6 +214,10 @@ func (h *Handler) BroadcastInvitesChanged() {
 // inviteTimeout covers looking up a phrase, waiting for a relay, and two
 // requests to a peer, or one slow one.
 const inviteTimeout = 100 * time.Second
+
+// peerTimeout is how long another host may take for a command in which it waits
+// for a relay and for a slow peer.
+var peerTimeout = within(inviteTimeout + 10*time.Second)
 
 // handleInvite serves invite_* and relay_settings, which only people send:
 // agents have no tool for them. A ticket or phrase is a credential, so it is

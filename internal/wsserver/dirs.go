@@ -12,6 +12,11 @@ import (
 	"github.com/aiguy110/tandem/internal/workspace"
 )
 
+var dirCommands = commands{
+	// Scanning every project root can take seconds.
+	"list_dirs": {run: (*connection).listDirs, background: true, parallelForward: true},
+}
+
 // dirsFreshFor is how long a completed repository scan satisfies list_dirs
 // without starting another; reopening the spawn palette in quick succession
 // should not rescan every project root.

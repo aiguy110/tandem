@@ -14,8 +14,44 @@ import (
 	"github.com/aiguy110/tandem/internal/held"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/orchestration"
+	"github.com/aiguy110/tandem/internal/paddler"
 	"github.com/aiguy110/tandem/internal/wire"
 )
+
+var heldCommands = commands{
+	"hold_message":  {run: (*connection).handleHeld, background: true, parallelForward: true, logReceipt: true},
+	"held_messages": {run: (*connection).handleHeld, background: true, parallelForward: true},
+	"held_remove":   {run: (*connection).handleHeld, background: true, parallelForward: true, logReceipt: true},
+	"held_resume":   {run: (*connection).handleHeld, background: true, parallelForward: true, logReceipt: true},
+}
+
+type heldFields struct {
+	// HeldToken says which mention of a held message InviteID replaces.
+	HeldToken string `json:"heldToken,omitempty"`
+}
+
+// id makes a repeat harmless. attachments and settings are for quick sends.
+//
+//wire:command hold_message
+type holdMessageCommand struct {
+	ID string `json:"id"`
+	inviteAgent
+	Text        string                     `json:"text,omitempty"`
+	Blocks      []agentadapter.PromptBlock `json:"blocks,omitempty"`
+	Attachments []quickSendAttachment      `json:"attachments,omitempty"`
+	Settings    *paddler.Settings          `json:"settings,omitempty"`
+	hostCommand
+}
+
+// Ties the mention heldToken to another invite, or retries a failed message.
+//
+//wire:command held_resume
+type heldResumeCommand struct {
+	ID        string `json:"id"`
+	HeldToken string `json:"heldToken,omitempty"`
+	InviteID  string `json:"inviteId,omitempty"`
+	hostCommand
+}
 
 // Held keeps messages until the agent invites they mention are redeemed.
 type Held interface {

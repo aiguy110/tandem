@@ -2,6 +2,7 @@ package wsserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,106 @@ import (
 	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/registry"
 )
+
+var dashboardCommands = commands{
+	"dashboard_read":  {run: (*connection).handleDashboardRead, parallelForward: true, logReceipt: true},
+	"dashboard_write": {run: (*connection).handleDashboardWrite, logReceipt: true},
+	// The owning host checks its own pin, so a remote dashboard's prompt goes
+	// to its host.
+	"dashboard_spawn":  {run: (*connection).handleDashboardSpawn, background: true, parallelForward: true, remoteTimeout: spawnTimeout, logReceipt: true},
+	"dashboard_access": {run: (*connection).handleDashboardAccess, logReceipt: true},
+}
+
+type dashboardFields struct {
+	// dashboard_read uses the collection query DSL.
+	Op string `json:"op,omitempty"`
+	// dashboard_access: a person's level, or whether a collection is allowed.
+	DashboardLevel string          `json:"dashboardLevel,omitempty"`
+	Allowed        bool            `json:"allowed,omitempty"`
+	Where          json.RawMessage `json:"where,omitempty"`
+	OrderBy        string          `json:"orderBy,omitempty"`
+	// dashboard_write: the document (put) or fields to set (patch), and the
+	// optional optimistic-concurrency revision.
+	Data       json.RawMessage `json:"data,omitempty"`
+	Merge      json.RawMessage `json:"merge,omitempty"`
+	IfRevision *int64          `json:"ifRevision,omitempty"`
+}
+
+//wire:command dashboard_access
+type dashboardAccessCommand struct {
+	Slug   string `json:"slug"`
+	Action string `json:"action" ts:"'status' | 'set_level' | 'set_collection'"`
+	// Person and DashboardLevel are for set_level.
+	Person         string `json:"person,omitempty"`
+	DashboardLevel string `json:"dashboardLevel,omitempty" ts:"'none' | 'view' | 'edit'"`
+	// Paddler, Collection and Allowed are for set_collection.
+	Paddler    string `json:"paddler,omitempty"`
+	Collection string `json:"collection,omitempty"`
+	Allowed    bool   `json:"allowed,omitempty"`
+	hostCommand
+}
+
+// Dashboards. hostId routes a request to the paddler's host, which checks the
+// pin and applies its federation access policy.
+
+// dashboardRevision names the pinned artifact a request comes from.
+type dashboardRevision struct {
+	ArtifactID string `json:"artifactId"`
+	Revision   string `json:"revision"`
+}
+
+// A dashboard reads as its pinned paddler (slug). paddler selects a collection
+// owner, and does not change the authenticated reader.
+//
+//wire:command dashboard_read
+type dashboardReadCommand struct {
+	CorrID string `json:"corrId"`
+	HostID string `json:"hostId,omitempty"`
+	Slug   string `json:"slug"`
+	Op     string `json:"op" ts:"'view' | 'list' | 'get' | 'query'"`
+	// Everything but view needs the revision that asks.
+	ArtifactID string          `json:"artifactId,omitempty"`
+	Revision   string          `json:"revision,omitempty"`
+	Paddler    string          `json:"paddler,omitempty"`
+	Collection string          `json:"collection,omitempty"`
+	ID         string          `json:"id,omitempty"`
+	Where      json.RawMessage `json:"where,omitempty" ts:"Record<string, unknown>"`
+	OrderBy    string          `json:"orderBy,omitempty"`
+	Limit      int             `json:"limit,omitempty"`
+	Cursor     string          `json:"cursor,omitempty"`
+}
+
+// A pinned dashboard's change to one of its own paddler's collection
+// documents, mirroring collection_put / collection_patch / collection_delete.
+//
+//wire:command dashboard_write
+type dashboardWriteCommand struct {
+	CorrID string `json:"corrId"`
+	HostID string `json:"hostId,omitempty"`
+	Slug   string `json:"slug"`
+	dashboardRevision
+	Op         string `json:"op" ts:"'put' | 'patch' | 'delete'"`
+	Collection string `json:"collection"`
+	// ID is optional for put only.
+	ID string `json:"id,omitempty"`
+	// Data is for put, Merge for patch.
+	Data       json.RawMessage `json:"data,omitempty" ts:"Record<string, unknown>"`
+	Merge      json.RawMessage `json:"merge,omitempty" ts:"Record<string, unknown>"`
+	IfRevision *int64          `json:"ifRevision,omitempty"`
+}
+
+// A user-confirmed request from a pinned dashboard to start a session of its
+// paddler. text is the prompt; name optionally names the session.
+//
+//wire:command dashboard_spawn
+type dashboardSpawnCommand struct {
+	CorrID string `json:"corrId"`
+	HostID string `json:"hostId,omitempty"`
+	Slug   string `json:"slug"`
+	dashboardRevision
+	Text string `json:"text"`
+	Name string `json:"name,omitempty"`
+}
 
 // DashboardReader handles local dashboard metadata, collection queries and
 // writes, and checks that a dashboard's request comes from the current pin.

@@ -8,6 +8,84 @@ import (
 	"github.com/aiguy110/tandem/internal/messaging"
 )
 
+var messagingCommands = commands{
+	"list_agent_links":     {run: (*connection).handleMessaging, parallelForward: true},
+	"set_agent_link":       {run: (*connection).handleMessaging},
+	"delete_agent_link":    {run: (*connection).handleMessaging},
+	"delete_session_link":  {run: (*connection).handleMessaging},
+	"set_agent_listed":     {run: (*connection).handleMessaging},
+	"get_messaging_state":  {run: (*connection).handleMessaging, parallelForward: true},
+	"find_message_session": {run: (*connection).handleMessaging, parallelForward: true},
+	"set_messaging_paused": {run: (*connection).handleMessaging},
+	// Delivery steers or queues into an agent and a link request raises an
+	// approval.
+	"agent_directory":        {run: (*connection).handleMessaging, background: true},
+	"agent_message_deliver":  {run: (*connection).handleMessaging, background: true},
+	"agent_link_request":     {run: (*connection).handleMessaging, background: true},
+	"agent_message_pull":     {run: (*connection).handleMessaging, background: true},
+	"agent_message_pull_ack": {run: (*connection).handleMessaging, background: true},
+	"people_admin":           {run: (*connection).handlePeopleAdmin, logReceipt: true},
+}
+
+type messagingFields struct {
+	// Direction is the transcript side find_message_session looks for: "in" or "out".
+	Direction string               `json:"direction,omitempty"`
+	Envelope  *messaging.Envelope  `json:"envelope,omitempty"`
+	Link      *messaging.LinkInput `json:"link,omitempty"`
+	Requester *messaging.Address   `json:"requester,omitempty"`
+	Reason    string               `json:"reason,omitempty"`
+	Results   []messaging.PullAck  `json:"results,omitempty"`
+	Listed    *bool                `json:"listed,omitempty"`
+	Paused    *bool                `json:"paused,omitempty"`
+}
+
+//wire:command people_admin
+type peopleAdminCommand struct {
+	Slug   string `json:"slug"`
+	Action string `json:"action" ts:"'list' | 'add' | 'grant' | 'revoke' | 'remove'"`
+	// Person is for every action but list.
+	Person string `json:"person,omitempty"`
+	// Name is for add.
+	Name string `json:"name,omitempty"`
+	hostCommand
+}
+
+//wire:command set_agent_link
+type setAgentLinkCommand struct {
+	SessionID string              `json:"sessionId"`
+	Link      messaging.LinkInput `json:"link"`
+	hostCommand
+}
+
+//wire:command delete_agent_link delete_session_link
+type deleteAgentLinkCommand struct {
+	SessionID string            `json:"sessionId"`
+	From      messaging.Address `json:"from"`
+	hostCommand
+}
+
+//wire:command set_agent_listed
+type setAgentListedCommand struct {
+	SessionID string `json:"sessionId"`
+	Listed    bool   `json:"listed"`
+	hostCommand
+}
+
+// Which session sent ("out") or was given ("in") a message; acks its sessionId.
+//
+//wire:command find_message_session
+type findMessageSessionCommand struct {
+	ID        string `json:"id"`
+	Direction string `json:"direction" ts:"'in' | 'out'"`
+	hostCommand
+}
+
+//wire:command set_messaging_paused
+type setMessagingPausedCommand struct {
+	Paused bool `json:"paused"`
+	hostCommand
+}
+
 // Messaging is the agent-messaging service the browser protocol drives
 // (docs/agent-messaging.md). Federation carries these commands like any other;
 // origin is the federation origin of a relayed command ("" for this host's own

@@ -21,6 +21,13 @@ import (
 	"github.com/aiguy110/tandem/internal/store"
 )
 
+var newSessionCommands = commands{
+	// Answering may scan the project roots.
+	"new_repo_session_targets":  {run: (*connection).sendNewRepoSessionTargets, background: true, parallelForward: true},
+	"spawn_new_repo_session":    {run: (*connection).handleSpawnNewRepoSession, remoteTimeout: spawnTimeout, logReceipt: true},
+	"spawn_new_paddler_session": {run: (*connection).handleSpawnNewPaddlerSession, remoteTimeout: spawnTimeout, logReceipt: true},
+}
+
 // `@new-repo-session:<host>/<repo>[:<profile>][/<name>]` in a user prompt spawns a
 // fresh worktree agent before the prompt is recorded, and
 // `@new-paddler-session:<host>/<paddler>[/<name>]` a fresh session of a

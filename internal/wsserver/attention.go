@@ -3,6 +3,7 @@ package wsserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"sort"
 	"time"
@@ -12,6 +13,35 @@ import (
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/wire"
 )
+
+var attentionCommands = commands{
+	"list_attention":   {run: func(c *connection, m clientMessage) { c.sendAttention(m.CorrID) }, parallelForward: true},
+	"attention_update": {run: (*connection).updateAttention},
+}
+
+type attentionFields struct {
+	// attention_update: a command from a rail card's menu.
+	Until            int64  `json:"until,omitempty"`
+	Bin              string `json:"bin,omitempty"`
+	Rank             string `json:"rank,omitempty"`
+	AttentionVersion string `json:"attentionVersion,omitempty"`
+}
+
+// A command from a rail card's menu.
+//
+//wire:command attention_update
+type attentionUpdateCommand struct {
+	NotificationID string `json:"notificationId"`
+	Action         string `json:"action" ts:"'dismiss' | 'remind' | 'correct' | 'unhandle' | 'open'"`
+	// Until is for remind, in ms since the epoch.
+	Until int64 `json:"until,omitempty"`
+	// Bin or Rank is for correct.
+	Bin  string `json:"bin,omitempty" ts:"TurnBin"`
+	Rank string `json:"rank,omitempty" ts:"'higher' | 'lower'"`
+	// AttentionVersion is for open.
+	AttentionVersion string `json:"attentionVersion,omitempty"`
+	anyCommand
+}
 
 // AttentionUpdate is a command from a rail card's menu.
 type AttentionUpdate struct {
@@ -229,4 +259,22 @@ func (h *Handler) setRemoteAttentionLocked(hostID, name string, items []attentio
 	if (old == nil && len(own) != 0) || (old != nil && !reflect.DeepEqual(old.items, own)) {
 		h.broadcastAttentionLocked()
 	}
+}
+
+func (c *connection) updateAttention(m clientMessage) {
+	if hostID, localID, ok := SplitRemoteSessionID(m.NotificationID); ok {
+		m.HostID, m.NotificationID = hostID, localID
+		c.forwardFederation(m)
+		return
+	}
+	if c.server.opts.UpdateAttention == nil {
+		c.commandError(m, errors.New("notification menus are unavailable"))
+		return
+	}
+	if err := c.server.opts.UpdateAttention(context.Background(), AttentionUpdate{ID: m.NotificationID,
+		Action: m.Action, Until: m.Until, Bin: m.Bin, Rank: m.Rank, Version: m.AttentionVersion}); err != nil {
+		c.commandError(m, err)
+		return
+	}
+	c.commandAck(m, "")
 }
