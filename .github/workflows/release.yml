@@ -97,13 +97,19 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - name: Build the matching native addon and standalone omp
+      - run: bun install --frozen-lockfile
+      # The fork does not change the native code. Its fetcher verifies the exact
+      # workspace version's published glibc addon; npm does not ship musl addons.
+      - name: Install published glibc addon
+        if: matrix.libc == 'glibc'
+        run: bun scripts/tandem-fetch-natives.ts
+      - name: Build musl addon
+        if: matrix.libc == 'musl'
+        run: bun scripts/bazel-natives.ts "$OMP_TARGET" -- --config=ci --jobs=4
+      - name: Build standalone omp
         env:
           RELEASE_TARGETS: ${{ matrix.target }}
-        run: |
-          bun install --frozen-lockfile
-          bun scripts/bazel-natives.ts "$OMP_TARGET" -- --config=ci --jobs=4
-          bun run ci:release:build-binaries
+        run: bun run ci:release:build-binaries
       - name: Compress and checksum
         run: |
           gzip -n -9 -c "packages/coding-agent/binaries/omp-$OMP_TARGET" > "$OMP_ASSET"
