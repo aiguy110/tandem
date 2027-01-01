@@ -4,7 +4,7 @@ import { adminHosts, readableHosts, sessionRef } from '../messaging';
 import { waitsForInvite } from '../adHocPeer';
 import type { QuickSendAttachment } from '../wire';
 import { prettyBinding, loadBindings } from '../commands/keymap';
-import { useMentionCompletion } from './panes/TranscriptPane';
+import { useMentionCompletion } from './panes/TranscriptMentionCompletion';
 import { AttachmentMenu } from './AttachmentMenu';
 import { HeldMessages, useHeldMessages } from './HeldMessages';
 import { PaddlerSettingsForm } from './PaddlerSettings';

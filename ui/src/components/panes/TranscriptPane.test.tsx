@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../../store';
 import type { AgentEnvelope, NewRepoSessionTargets, PaddlerView } from '../../wire';
 import type { SessionView, StoreState } from '../../store';
-import { findSessionToken, findFileToken, findNewRepoSessionToken, findNewPaddlerSessionToken, findPaddlerToken, findSlashToken, TranscriptPane } from './TranscriptPane';
+import { TranscriptPane } from './TranscriptPane';
+import { findSessionToken, findFileToken, findNewRepoSessionToken, findNewPaddlerSessionToken, findPaddlerToken, findSlashToken } from './transcriptMentionTokens';
 import { __resetForTests } from '../../audio/engine';
 import { AudioEngineRoot } from '../audio/AudioEngineRoot';
 

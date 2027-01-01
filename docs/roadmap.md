@@ -169,7 +169,7 @@ them. Report bugs found on the way separately instead of fixing them silently.
 | 10.1 Generate the UI's protocol types from the Go types, so `wire.ts` no longer copies them by hand. CI fails when the generated file is out of date. Where the two disagree today, match what the daemon really sends. | | protocol, ui | v0.130.1 |
 | 10.2 Split the browser message handler and daemon startup by feature, so that adding a message or a service means changing that feature's code and one registration. Keep the order in which services start and stop. | 10.1 | protocol, daemon | v0.130.2 |
 | 10.3 Break up the session registry: each part, such as subagents, browser instances, quotas and caches, owns its state and its lock, and no caller has to know a lock order. Run the affected tests with the race detector. | 10.2 | registry, daemon | v0.130.3 |
-| 10.4 Split `TranscriptPane.tsx` and `store.ts` by feature. Check the transcript, reconnecting and replay in a browser, and that long transcripts render no slower. | 10.3 | ui | |
+| 10.4 Split `TranscriptPane.tsx` and `store.ts` by feature. Check the transcript, reconnecting and replay in a browser, and that long transcripts render no slower. | 10.3 | ui | v0.131.0 |
 
 Done when the UI's types can't drift from the daemon's, and a typical feature no longer has to
 edit the same few large files.
