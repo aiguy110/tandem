@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -195,6 +196,24 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintln(stdout, needsReview)
+		return 0
+	}
+	// --upgrade-review is the same kind of probe for everything the upgrade
+	// review covers, as JSON.
+	if len(args) == 2 && args[0] == "setup" && args[1] == "--upgrade-review" {
+		home, err := setupHome()
+		if err != nil {
+			fmt.Fprintf(stderr, "setup: resolve TANDEM_HOME: %v\n", err)
+			return 1
+		}
+		found, err := daemon.UpgradeFindings(context.Background(), home)
+		if err == nil {
+			err = json.NewEncoder(stdout).Encode(found)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "setup: check upgrade: %v\n", err)
+			return 1
+		}
 		return 0
 	}
 	if len(args) == 2 && args[0] == "setup" && args[1] == "--agent" {

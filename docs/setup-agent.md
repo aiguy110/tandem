@@ -1,7 +1,8 @@
 # Tandem setup guide for coding agents
 
 Use this guide when a user launches `tandem setup --agent`, or when Tandem asks
-you to help with a configuration compatibility upgrade.
+you to help with a configuration compatibility upgrade, which is one part of an
+[upgrade review](upgrade-review.md).
 
 ## Safety and completion
 

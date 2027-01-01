@@ -437,7 +437,7 @@ function AttentionCard({ item, severity, openSecret }: { item: AttentionItem; se
     ? [{ id: 'dismiss', label: 'Dismiss' }]
     : (details as Pick<SystemNotification, 'actions'> | undefined)?.actions;
   return (
-    <div className={`appr notification system-notification ${SEVERITY_CLASS[severity]}`}>
+    <div className={`appr notification system-notification ${kind === 'upgrade_review' ? 'upgrade-review ' : ''}${SEVERITY_CLASS[severity]}`}>
       <div className="who"><span className={`dot ${SEVERITY_DOT[severity]}`} /> Tandem{hostBadge}</div>
       <div className="what">{title}</div>
       {message && <div className="notification-message" title={message}>{message}</div>}

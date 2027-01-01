@@ -35,27 +35,28 @@ func TestSetupAgentAuthFailureOffersRetryAndDismiss(t *testing.T) {
 		},
 		Update:      func(context.Context, Options) (bool, error) { return true, nil },
 		NeedsReview: func() (bool, error) { return true, nil },
+		Findings:    func() (Findings, error) { return Findings{}, nil },
 		PromptSetup: func(context.Context, *session.Session, string) error { return <-turns },
 	})
 	service.poll(context.Background())
 	if _, err := service.HandleAction(context.Background(), notificationID, "install"); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := service.HandleAction(context.Background(), notificationID, "configure"); err != nil || id != "setup-1" {
+	if id, err := service.HandleAction(context.Background(), reviewID, "review"); err != nil || id != "setup-1" {
 		t.Fatalf("configure = %q, %v", id, err)
 	}
 	turns <- &agentadapter.AuthRequiredError{Err: errors.New("Authentication required")}
-	item := waitForTitle(t, center, "Setup agent could not run the configuration review")
-	if len(item.Actions) != 2 || item.Actions[0].ID != "configure" || item.Actions[1].ID != "dismiss" {
+	item := waitForTitle(t, center, "The agent could not run the upgrade review")
+	if len(item.Actions) != 2 || item.Actions[0].ID != "review" || item.Actions[1].ID != "dismiss" {
 		t.Fatalf("failure notification = %#v", item)
 	}
-	if id, err := service.HandleAction(context.Background(), notificationID, "configure"); err != nil || id != "setup-2" {
+	if id, err := service.HandleAction(context.Background(), reviewID, "review"); err != nil || id != "setup-2" {
 		t.Fatalf("retry = %q, %v", id, err)
 	}
-	if item := onlyNotification(t, center); item.Title != "Configuration review in progress" || len(item.Actions) == 0 {
+	if item := onlyNotification(t, center); item.Title != "Upgrade review in progress" || len(item.Actions) == 0 {
 		t.Fatalf("in-progress notification = %#v", item)
 	}
-	if _, err := service.HandleAction(context.Background(), notificationID, "dismiss"); err != nil {
+	if _, err := service.HandleAction(context.Background(), reviewID, "dismiss"); err != nil {
 		t.Fatal(err)
 	}
 	if items := center.List(); len(items) != 0 {
@@ -78,6 +79,7 @@ func TestClosedSetupAgentReoffersReview(t *testing.T) {
 		},
 		Update:      func(context.Context, Options) (bool, error) { return true, nil },
 		NeedsReview: func() (bool, error) { return true, nil },
+		Findings:    func() (Findings, error) { return Findings{}, nil },
 		PromptSetup: func(context.Context, *session.Session, string) error { return nil },
 		SessionOpen: func(string) bool { return open },
 	})
@@ -85,16 +87,16 @@ func TestClosedSetupAgentReoffersReview(t *testing.T) {
 	if _, err := service.HandleAction(context.Background(), notificationID, "install"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.HandleAction(context.Background(), notificationID, "configure"); err != nil {
+	if _, err := service.HandleAction(context.Background(), reviewID, "review"); err != nil {
 		t.Fatal(err)
 	}
 	service.poll(context.Background())
-	if got := onlyNotification(t, center).Title; got != "Configuration review in progress" {
+	if got := onlyNotification(t, center).Title; got != "Upgrade review in progress" {
 		t.Fatalf("title with open setup agent = %q", got)
 	}
 	open = false
 	service.poll(context.Background())
-	if item := onlyNotification(t, center); item.Title != "Configuration review needed" || item.Actions[0].ID != "configure" {
+	if item := onlyNotification(t, center); item.Title != "Upgrade review needed" || item.Actions[0].ID != "review" {
 		t.Fatalf("notification after setup agent closed = %#v", item)
 	}
 }
@@ -176,6 +178,7 @@ func TestServiceOffersUpdateThenRestart(t *testing.T) {
 		},
 		Update:      func(context.Context, Options) (bool, error) { return true, nil },
 		NeedsReview: func() (bool, error) { return false, nil },
+		Findings:    func() (Findings, error) { return Findings{}, nil },
 		Restart:     func() { restarted = true },
 	})
 	service.poll(context.Background())
@@ -209,13 +212,14 @@ func TestServiceWaitsForConfigReview(t *testing.T) {
 		},
 		Update:      func(context.Context, Options) (bool, error) { return true, nil },
 		NeedsReview: func() (bool, error) { return needsReview, nil },
+		Findings:    func() (Findings, error) { return Findings{}, nil },
 	})
 	service.poll(context.Background())
 	if _, err := service.HandleAction(context.Background(), notificationID, "install"); err != nil {
 		t.Fatal(err)
 	}
 	item := onlyNotification(t, center)
-	if item.Title != "Configuration review needed" || item.Actions[0].ID != "configure" {
+	if item.Title != "Upgrade review needed" || item.Actions[0].ID != "review" {
 		t.Fatalf("review notification = %#v", item)
 	}
 	needsReview = false
@@ -232,4 +236,13 @@ func onlyNotification(t *testing.T, center *notifications.Center) notifications.
 		t.Fatalf("notifications = %#v", items)
 	}
 	return items[0]
+}
+
+func waitForNoCards(t *testing.T, center *notifications.Center) {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); len(center.List()) > 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("cards = %#v", center.List())
+		}
+	}
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/buildinfo"
 	"github.com/aiguy110/tandem/internal/config"
+	"github.com/aiguy110/tandem/internal/updater"
 )
 
 func TestDebugConfigCommand(t *testing.T) {
@@ -188,6 +190,20 @@ func TestSetupNeedsReviewStatus(t *testing.T) {
 	stdout.Reset()
 	if code := Run([]string{"setup", "--needs-review"}, &stdout, &stderr); code != 0 || stdout.String() != "false\n" {
 		t.Fatalf("current review status: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestUpgradeReviewProbePrintsOnlyJSON(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("TANDEM_HOME", home)
+	if err := config.SaveSettings(home, config.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"setup", "--upgrade-review"}, &stdout, &stderr)
+	var found updater.Findings
+	if err := json.Unmarshal(stdout.Bytes(), &found); code != 0 || err != nil || !found.Configuration || found.Through == "" {
+		t.Fatalf("code=%d err=%v found=%+v stderr=%q", code, err, found, stderr.String())
 	}
 }
 

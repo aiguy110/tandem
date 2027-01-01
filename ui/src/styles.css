@@ -1503,6 +1503,8 @@ body.dock-resizing .app { transition: none; }
   margin-top: 5px; color: var(--muted); font-size: calc(12px * var(--ui-scale)); line-height: 1.35;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
 }
+/* One line per reason, and the user decides by them. */
+.appr.upgrade-review .notification-message { display: block; white-space: pre-line; }
 .appr.trigger-proposal .notification-message { margin: 0 0 8px; color: var(--text-dim); font-size: var(--fs-xs); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .appr.system-notification .notification-error, .handled-note .notification-error { color: var(--err); }
 .turn-summary, .turn-detail { font-size: var(--fs-sm); line-height: 1.4; overflow-wrap: anywhere; }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
+	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/workspace"
@@ -31,39 +32,51 @@ type ServiceOptions struct {
 	Home    string
 	Center  *notifications.Center
 	Agents  AgentSpawner
-	// SetupAgent is the agent definition id the configuration-review
-	// session runs on; empty uses the catalog's default agent.
+	// HomeBase is the repository the shipped scripts are installed in.
+	HomeBase string
+	// SetupAgent is the agent definition id the upgrade review session runs on;
+	// empty uses the catalog's default agent.
 	SetupAgent string
-	// PromptSetup runs the setup agent's task as its first turn and returns
+	// PromptSetup runs the review agent's task as its first turn and returns
 	// that turn's error; nil uses the session's own Prompt.
 	PromptSetup func(context.Context, *session.Session, string) error
 	// SessionOpen reports whether a session still exists and is not closed;
-	// nil treats the setup agent as open until it records the configuration.
+	// nil treats the review agent as open until it records the configuration.
 	SessionOpen func(id string) bool
 	Restart     func()
 	// Diverged is told when an update finds the source checkout has local
 	// commits its upstream lacks, so something (e.g. a paddler woken by a
 	// trigger) can merge it; nil does nothing beyond the notification.
-	Diverged    func(*DivergedError)
-	Log         io.Writer
-	Interval    time.Duration
-	Check       func(context.Context, Options) (CheckResult, error)
-	Update      func(context.Context, Options) (bool, error)
+	Diverged func(*DivergedError)
+	Log      io.Writer
+	Interval time.Duration
+	Check    func(context.Context, Options) (CheckResult, error)
+	Update   func(context.Context, Options) (bool, error)
+	// NeedsReview reports whether the installed executable needs config.yml
+	// reviewed before it runs, and Findings all it would have reviewed.
 	NeedsReview func() (bool, error)
+	Findings    func() (Findings, error)
+	// AreaInUse and ScriptInUse report whether this host uses a part of Tandem
+	// or a shipped script (by path in the home base); nil means it does.
+	AreaInUse   func(Area) (bool, error)
+	ScriptInUse func(path string) (bool, error)
 }
 
 // Service runs the daemon's periodic update check and handles actions from the
 // notifications panel.
 type Service struct {
-	opts         ServiceOptions
-	mu           sync.Mutex
-	installed    bool
-	configReview bool
+	opts      ServiceOptions
+	mu        sync.Mutex
+	installed bool
+	// review is what the review card asks for, empty without one.
+	review Findings
+	// holdsRestart means the restart waits for the review's configuration.
+	holdsRestart bool
 	latest       string
 	// dismissedVersion is the release whose failed install the user dismissed;
 	// polls do not re-offer it.
 	dismissedVersion string
-	// setupSession is the setup agent currently doing the configuration review.
+	// setupSession is the agent currently doing the review.
 	setupSession string
 }
 
@@ -90,6 +103,9 @@ func NewService(opts ServiceOptions) *Service {
 	}
 	if opts.NeedsReview == nil {
 		opts.NeedsReview = func() (bool, error) { return UpdatedBinaryNeedsReview(opts.Updater.Executable) }
+	}
+	if opts.Findings == nil {
+		opts.Findings = func() (Findings, error) { return UpdatedBinaryFindings(opts.Updater.Executable) }
 	}
 	if opts.PromptSetup == nil {
 		opts.PromptSetup = func(ctx context.Context, sess *session.Session, text string) error {
@@ -118,10 +134,10 @@ func (s *Service) Start(ctx context.Context) {
 
 func (s *Service) poll(ctx context.Context) {
 	s.mu.Lock()
-	installed, review, setup := s.installed, s.configReview, s.setupSession
+	installed, holds, setup := s.installed, s.holdsRestart, s.setupSession
 	s.mu.Unlock()
 	if installed {
-		if review {
+		if holds {
 			needs, err := s.opts.NeedsReview()
 			if err != nil {
 				fmt.Fprintf(s.opts.Log, "tandem: check updated configuration: %v\n", err)
@@ -129,9 +145,11 @@ func (s *Service) poll(ctx context.Context) {
 			}
 			if !needs {
 				s.mu.Lock()
-				s.configReview, s.setupSession = false, ""
+				s.holdsRestart = false
+				s.settleReviewLocked()
 				s.mu.Unlock()
 				slog.Info("tandem update configuration review complete", "setup_session", setup)
+				s.opts.Center.Resolve(reviewID, "resolved")
 				s.showRestart()
 				return
 			}
@@ -141,8 +159,8 @@ func (s *Service) poll(ctx context.Context) {
 					s.setupSession = ""
 				}
 				s.mu.Unlock()
-				slog.Warn("tandem update setup agent closed before completing the configuration review", "setup_session", setup)
-				s.showReviewNeeded("The setup agent closed before recording the new configuration version. Start another to finish the review.")
+				slog.Warn("upgrade review agent closed before recording the configuration version", "setup_session", setup)
+				s.showReview("The last agent closed before recording the new configuration version.")
 			}
 		}
 		return
@@ -170,9 +188,9 @@ func (s *Service) poll(ctx context.Context) {
 }
 
 // HandleAction applies an update notification action. A non-empty returned ID
-// is the in-instance setup agent the UI should focus.
+// is the in-instance review agent the UI should focus.
 func (s *Service) HandleAction(ctx context.Context, id, action string) (string, error) {
-	if id != notificationID {
+	if id != notificationID && id != reviewID {
 		return "", fmt.Errorf("unknown notification: %s", id)
 	}
 	allowed := false
@@ -190,6 +208,16 @@ func (s *Service) HandleAction(ctx context.Context, id, action string) (string, 
 	if !allowed {
 		return "", fmt.Errorf("notification action %q is not currently available", action)
 	}
+	if id == reviewID {
+		switch action {
+		case "review":
+			return s.spawnReviewAgent(ctx)
+		case "dismiss":
+			s.dismissReview()
+			return "", nil
+		}
+		return "", fmt.Errorf("unknown notification action: %s", action)
+	}
 	switch action {
 	case "install":
 		return "", s.install(ctx)
@@ -200,8 +228,6 @@ func (s *Service) HandleAction(ctx context.Context, id, action string) (string, 
 		s.opts.Center.Upsert(notifications.Notification{ID: notificationID, Severity: "success", Title: "Restart requested", Message: "Tandem will restart after active agent turns finish."})
 		s.opts.Restart()
 		return "", nil
-	case "configure":
-		return s.spawnSetupAgent(ctx)
 	case "check_config":
 		return "", s.finishInstall()
 	case "dismiss":
@@ -273,84 +299,169 @@ func (s *Service) finishInstall() error {
 			Actions: []notifications.Action{{ID: "check_config", Label: "Retry check", Primary: true}, {ID: "dismiss", Label: "Dismiss"}}})
 		return err
 	}
-	if needsReview {
-		s.mu.Lock()
-		s.configReview = true
-		s.mu.Unlock()
-		s.showReviewNeeded("The new Tandem release has a newer configuration version. Start a setup agent before restarting.")
+	if !needsReview {
+		s.showRestart()
 		return nil
 	}
-	s.showRestart()
+	found, err := s.opts.Findings()
+	if err != nil {
+		// What is missing here gets its review after the restart.
+		slog.Warn("upgrade review covers only the configuration", "error", err)
+		found = Findings{}
+	}
+	found.Configuration = true
+	found = s.relevant(found)
+	s.mu.Lock()
+	// This takes the place of a review still open from an earlier upgrade: the
+	// findings cover everything since the last one settled.
+	s.holdsRestart, s.review, s.setupSession = true, found, ""
+	s.mu.Unlock()
+	s.opts.Center.Resolve(notificationID, "resolved")
+	s.showReview("")
 	return nil
+}
+
+// OfferReview raises the review for what the version now running found. On a
+// fresh installation there is no upgrade to review.
+func (s *Service) OfferReview(found Findings, fresh bool) {
+	found = s.relevant(found)
+	s.mu.Lock()
+	s.review = found
+	if fresh || found.empty() {
+		s.settleReviewLocked()
+		s.mu.Unlock()
+		slog.Info("upgrade needs no review", "fresh", fresh, "notes_through", found.Through)
+		return
+	}
+	s.mu.Unlock()
+	s.showReview("")
 }
 
 func (s *Service) showRestart() {
 	s.opts.Center.Upsert(notifications.Notification{ID: notificationID, Severity: "success", Title: "Tandem update complete", Message: "The installed configuration is compatible. Restart to run the new version.", Actions: []notifications.Action{{ID: "restart", Label: "Restart when idle", Primary: true}}})
 }
 
-func (s *Service) showReviewNeeded(message string) {
-	s.opts.Center.Upsert(notifications.Notification{ID: notificationID, Severity: "attention", Title: "Configuration review needed", Message: message,
-		Actions: []notifications.Action{{ID: "configure", Label: "Start setup agent", Primary: true}}})
+// showReview raises the review card with its reasons, after note if that is
+// not empty.
+func (s *Service) showReview(note string) {
+	s.mu.Lock()
+	found, holds := s.review, s.holdsRestart
+	s.mu.Unlock()
+	title := "Upgrade review suggested"
+	actions := []notifications.Action{{ID: "review", Label: "Start review agent", Primary: true}}
+	if holds {
+		title = "Upgrade review needed"
+	}
+	if !holds || len(found.Scripts)+len(found.Notes) > 0 {
+		actions = append(actions, notifications.Action{ID: "dismiss", Label: "Dismiss"})
+	}
+	lines := found.reasons(holds)
+	if note != "" {
+		lines = append([]string{note}, lines...)
+	}
+	slog.Info("upgrade review offered", "holds_restart", holds, "configuration", found.Configuration, "scripts", len(found.Scripts), "notes", len(found.Notes))
+	s.opts.Center.Upsert(notifications.Notification{ID: reviewID, Severity: "attention", Title: title, Message: strings.Join(lines, "\n"), Actions: actions})
 }
 
-func (s *Service) spawnSetupAgent(ctx context.Context) (string, error) {
+// settleReviewLocked ends the review: what it covered is not raised again.
+// s.mu must be held.
+func (s *Service) settleReviewLocked() {
+	if s.opts.Home != "" {
+		if err := settle(s.opts.Home, s.review); err != nil {
+			slog.Error("upgrade review not recorded; it will be offered again", "error", err)
+		}
+	}
+	s.review, s.setupSession = Findings{}, ""
+}
+
+// dismissReview settles the review, except that a restart it holds keeps
+// waiting for the configuration.
+func (s *Service) dismissReview() {
+	s.mu.Lock()
+	holds, setup := s.holdsRestart, s.setupSession
+	s.review.Configuration = s.review.Configuration && !holds
+	s.settleReviewLocked()
+	if holds {
+		s.review, s.setupSession = Findings{Configuration: true}, setup
+	}
+	s.mu.Unlock()
+	slog.Info("upgrade review dismissed", "holds_restart", holds, "setup_session", setup)
+	if holds && setup == "" {
+		s.showReview("")
+		return
+	}
+	// With an agent at work, poll offers the restart when it is done and the
+	// review again if it closes first.
+	s.opts.Center.Remove(reviewID)
+}
+
+func (s *Service) spawnReviewAgent(ctx context.Context) (string, error) {
 	if s.opts.Agents == nil {
 		return "", fmt.Errorf("agent spawning is unavailable")
 	}
 	s.mu.Lock()
-	latest := s.latest
-	s.mu.Unlock()
-	guide := "https://github.com/aiguy110/tandem/blob/master/docs/setup-agent.md"
-	if latest != "" {
-		guide = "https://github.com/aiguy110/tandem/blob/" + latest + "/docs/setup-agent.md"
+	found, holds, version := s.review, s.holdsRestart, s.opts.Updater.CurrentVersion
+	if holds && s.latest != "" {
+		version = s.latest
 	}
-	prompt := fmt.Sprintf(`Help the user update this Tandem installation's configuration for the newly installed release. Read the release-specific guide at %s and inspect the config.yml in your current directory. Explain changes before making them and preserve unrelated agent and harness settings. When the configuration is complete, run "tandem setup --complete" so Tandem can offer the restart.`, guide)
+	s.mu.Unlock()
+	prompt := found.prompt(s.opts.Home, s.opts.HomeBase, s.opts.Updater.Executable, version, holds)
 	// The task is prompted here rather than through Spec.Task so a first turn
 	// the harness refuses (an expired sign-in, say) reaches the notification
 	// instead of leaving it claiming a review is in progress.
-	sess, err := s.opts.Agents.Spawn(ctx, agentadapter.Spec{Adapter: "acp", Agent: s.opts.SetupAgent, Workspace: workspace.Workspace{Kind: workspace.KindExisting, CWD: s.opts.Home}, Name: "setup-update"})
+	sess, err := s.opts.Agents.Spawn(lineage.With(ctx, lineage.Source{Kind: lineage.User}), agentadapter.Spec{Adapter: "acp", Agent: s.opts.SetupAgent,
+		Workspace: workspace.Workspace{Kind: workspace.KindExisting, CWD: found.cwd(s.opts.Home, s.opts.HomeBase)}, Name: "upgrade-review"})
 	if err != nil {
-		slog.Error("tandem update setup agent spawn failed", "agent", s.opts.SetupAgent, "error", err)
-		s.showSetupFailed(err)
+		slog.Error("upgrade review agent spawn failed", "agent", s.opts.SetupAgent, "error", err)
+		s.showReviewFailed(err)
 		return "", err
 	}
 	s.mu.Lock()
 	s.setupSession = sess.ID
 	s.mu.Unlock()
-	slog.Info("tandem update setup agent spawned", "session_id", sess.ID, "agent", sess.Spec.Agent)
-	s.opts.Center.Upsert(notifications.Notification{ID: notificationID, Severity: "attention", Title: "Configuration review in progress", Message: "The setup agent is working in this Tandem instance. A restart will be offered after it records the new configuration version.",
-		Actions: []notifications.Action{{ID: "configure", Label: "Start new setup agent"}, {ID: "dismiss", Label: "Dismiss"}}})
+	slog.Info("upgrade review agent spawned", "session_id", sess.ID, "agent", sess.Spec.Agent, "holds_restart", holds)
+	message := "An agent is working on it in this Tandem instance."
+	if holds {
+		message += " A restart will be offered after it records the new configuration version."
+	}
+	s.opts.Center.Upsert(notifications.Notification{ID: reviewID, Severity: "attention", Title: "Upgrade review in progress", Message: message,
+		Actions: []notifications.Action{{ID: "review", Label: "Start new review agent"}, {ID: "dismiss", Label: "Dismiss"}}})
 	go func() {
-		if err := s.opts.PromptSetup(context.Background(), sess, prompt); err != nil {
-			s.setupTurnFailed(sess.ID, err)
-		}
+		s.reviewTurnEnded(sess.ID, s.opts.PromptSetup(context.Background(), sess, prompt))
 	}()
 	return sess.ID, nil
 }
 
-// setupTurnFailed reports a setup agent whose first turn failed, unless a
-// newer setup agent or a completed review has superseded it.
-func (s *Service) setupTurnFailed(sessionID string, err error) {
+// reviewTurnEnded takes the result of a review agent's first turn, unless a
+// newer agent or a finished review has superseded it. From then on the user has
+// the agent's answer in its session, so only a held restart still needs a card.
+func (s *Service) reviewTurnEnded(sessionID string, err error) {
 	s.mu.Lock()
-	current := s.configReview && s.setupSession == sessionID
-	if current {
+	current, holds := s.setupSession == sessionID, s.holdsRestart
+	switch {
+	case current && err != nil:
 		s.setupSession = ""
+	case current && !holds:
+		s.settleReviewLocked()
 	}
 	s.mu.Unlock()
-	slog.Warn("tandem update setup agent turn failed", "session_id", sessionID, "superseded", !current, "error", err)
-	if current {
-		s.showSetupFailed(err)
+	slog.Info("upgrade review agent's first turn ended", "session_id", sessionID, "superseded", !current, "holds_restart", holds, "error", err)
+	switch {
+	case current && err != nil:
+		s.showReviewFailed(err)
+	case current && !holds:
+		s.opts.Center.Resolve(reviewID, "resolved")
 	}
 }
 
-func (s *Service) showSetupFailed(err error) {
+func (s *Service) showReviewFailed(err error) {
 	message := err.Error()
 	var auth *agentadapter.AuthRequiredError
 	if errors.As(err, &auth) {
 		message = "The agent harness needs you to sign in again (" + message + "). Sign in, then retry."
 	}
-	s.opts.Center.Upsert(notifications.Notification{ID: notificationID, Severity: "failure", Title: "Setup agent could not run the configuration review", Message: message,
-		Actions: []notifications.Action{{ID: "configure", Label: "Retry", Primary: true}, {ID: "dismiss", Label: "Dismiss"}}})
+	s.opts.Center.Upsert(notifications.Notification{ID: reviewID, Severity: "failure", Title: "The agent could not run the upgrade review", Message: message,
+		Actions: []notifications.Action{{ID: "review", Label: "Retry", Primary: true}, {ID: "dismiss", Label: "Dismiss"}}})
 }
 
 // UpdatedBinaryNeedsReview asks the replacement executable, rather than the

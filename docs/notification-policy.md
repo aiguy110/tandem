@@ -117,10 +117,10 @@ work in the home base is left alone, and a merge with conflicts leaves everythin
 |---|---|
 | Not customized | The new version applies. New tools, events, schedules or wake settings still ask. |
 | Customized, merges cleanly | Their copy keeps running until they accept the diff. It never applies by itself: a merge without conflicts can still behave wrongly. |
-| Customized, conflicts | Their copy keeps running. An agent can merge `tandem/shipped` in the home base and propose the result. |
+| Customized, conflicts | Their copy keeps running. The [upgrade review](upgrade-review.md) offers an agent that merges `tandem/shipped` in the home base and proposes the result. |
 
-An update that waits for the user raises an "Update for a Tandem script" alert, if the script
-is on. The [upgrade review](upgrade-review.md) is to offer an agent for conflicts itself.
+A merged update that waits for the user raises an "Update for a Tandem script" alert, if the script
+is on.
 
 A script the user deleted is not put back. Without git on the host, no scripts are installed,
 because scripts only run in git repositories.

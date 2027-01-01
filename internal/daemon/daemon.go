@@ -149,6 +149,8 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		slog.Warn("agent skill install incomplete", "error", err)
 	}
 	boot.phase("home_base")
+	_, statErr := os.Stat(cfg.DBPath)
+	freshInstall := errors.Is(statErr, os.ErrNotExist)
 	if err := protectDatabase(cfg.DBPath); err != nil {
 		return fmt.Errorf("protect Tandem database: %w", err)
 	}
@@ -1076,10 +1078,14 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	})
 	updateService := updater.NewService(updater.ServiceOptions{
 		Updater: updater.Options{CurrentVersion: buildinfo.Version, Log: stdout},
-		Home:    cfg.Home, Center: notificationCenter, Agents: agents, SetupAgent: cfg.SetupAgent, Log: stdout,
+		Home:    cfg.Home, HomeBase: cfg.HomeBaseDir, Center: notificationCenter, Agents: agents, SetupAgent: cfg.SetupAgent, Log: stdout,
 		Restart: func() { deferred.Request() },
 		Diverged: func(d *updater.DivergedError) {
 			orchService.PublishSourceUpdateDiverged(d.Checkout, d.Release, d.Detail)
+		},
+		AreaInUse: func(area updater.Area) (bool, error) { return areaInUse(cfg.Home, db, automationService, area) },
+		ScriptInUse: func(path string) (bool, error) {
+			return automationService.ShippedInUse(ctx, cfg.HomeBaseDir, path)
 		},
 		SessionOpen: func(id string) bool {
 			rec, err := db.Session(id)
@@ -1546,7 +1552,12 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
-	installShippedScripts(ctx, cfg, automationService)
+	conflicts := installShippedScripts(ctx, cfg, automationService)
+	if found, err := upgradeFindings(cfg.Home, conflicts); err != nil {
+		slog.Error("upgrade not checked for a review", "error", err)
+	} else {
+		updateService.OfferReview(found, freshInstall)
+	}
 	automationScheduler.StartEvents(ctx)
 	// Scan project roots now, not when the spawn palette first asks, so it
 	// opens populated; the result is pushed to browsers that are connected.

@@ -324,6 +324,28 @@ func (s *Store) RecordAutomationSkip(run AutomationRun) (AutomationRun, error) {
 	return run, s.SaveAutomationRun(run)
 }
 
+// ScriptRef names a script file.
+type ScriptRef struct{ RepositoryID, ScriptPath string }
+
+// ScriptsInUse returns the scripts that are on or have a run on record.
+func (s *Store) ScriptsInUse() ([]ScriptRef, error) {
+	rows, err := s.db.Query(`SELECT repositoryId, scriptPath FROM automation_jobs WHERE enabled = 1
+UNION SELECT repositoryId, scriptPath FROM automation_runs WHERE scriptPath != '<evaluate>'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ScriptRef
+	for rows.Next() {
+		var ref ScriptRef
+		if err := rows.Scan(&ref.RepositoryID, &ref.ScriptPath); err != nil {
+			return nil, err
+		}
+		out = append(out, ref)
+	}
+	return out, rows.Err()
+}
+
 // PruneAutomationRuns deletes finished runs that completed before the cutoff
 // (unix ms), keeping runs that woke an agent: wake suppression and the
 // wakeup history read them. Tool calls go with their run.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	storepkg "github.com/aiguy110/tandem/internal/store"
 )
@@ -14,12 +15,15 @@ type ShippedScript struct {
 	// Root is the home base's checkout, Path the script's path in it.
 	Root, Path string
 	Version    string
-	// Updated means the version Tandem ships was just merged into the file;
-	// Conflict, that a new one could not be.
-	Updated, Conflict bool
+	// Updated means the version Tandem ships was just merged into the file.
+	Updated bool
 	// IsShipped reports whether a source is one Tandem shipped, unchanged.
 	IsShipped func(source []byte) bool
 }
+
+// shippedApproval starts the approval ID of a version that Tandem approved
+// itself.
+const shippedApproval = "shipped:"
 
 type shippedKey struct{ repositoryID, path string }
 
@@ -64,7 +68,7 @@ func (s *Service) InstallShipped(ctx context.Context, script ShippedScript) erro
 			return err
 		}
 		log.Info("shipped script turned on", "job_id", saved.ID)
-		return s.approveSource(repo, proposal, "shipped:"+script.Version)
+		return s.approveSource(repo, proposal, shippedApproval+script.Version)
 	}
 	if job == nil || (versions.approved == nil && job.PausedBy == PausedBySetup) {
 		listed := versions.file
@@ -90,22 +94,50 @@ func (s *Service) InstallShipped(ctx context.Context, script ShippedScript) erro
 			if err != nil {
 				return err
 			}
-			return s.approveSource(repo, proposal, "shipped:"+script.Version)
+			return s.approveSource(repo, proposal, shippedApproval+script.Version)
 		}
 		log.Info("shipped script's new version needs the user's approval", "missing_tools", len(missing))
 	}
 	if !job.Enabled {
 		return nil
 	}
-	switch {
-	case script.Conflict:
-		s.alert(JobAlert{Kind: JobAlertUpdate, Job: *job, Key: script.Version, Detail: fmt.Sprintf(
-			"Tandem %s changes this script in places you changed too. Your version keeps running. To take the update, have an agent merge the branch tandem/shipped into the home base and propose the result with scripts_preapprove.", script.Version)})
-	case script.Updated && versions.changed():
+	if script.Updated && versions.changed() {
 		s.alert(JobAlert{Kind: JobAlertUpdate, Job: *job, Key: script.Version, Detail: fmt.Sprintf(
 			"Tandem %s changes this script. The update is in the script file, merged with any changes you made; the version you approved runs until you review and approve it.", script.Version)})
 	}
 	return nil
+}
+
+// ShippedInUse reports whether a shipped script is on.
+func (s *Service) ShippedInUse(ctx context.Context, root, path string) (bool, error) {
+	repo, err := resolveRepository(ctx, root)
+	if err != nil {
+		return false, err
+	}
+	job, err := s.jobForScript(repo.ID, path)
+	return job != nil && job.Enabled, err
+}
+
+// UserScriptsInUse reports whether the user has scripts of their own, or
+// customized shipped ones, that are on or ran lately.
+func (s *Service) UserScriptsInUse() (bool, error) {
+	scripts, err := s.Store.ScriptsInUse()
+	if err != nil {
+		return false, err
+	}
+	for _, script := range scripts {
+		if !s.isShipped(script.RepositoryID, script.ScriptPath) {
+			return true, nil
+		}
+		approved, err := s.Store.AutomationApprovedSource(script.RepositoryID, script.ScriptPath)
+		if err != nil {
+			return false, err
+		}
+		if approved != nil && !strings.HasPrefix(approved.ApprovalID, shippedApproval) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // checkApproved refuses to turn on a script no version of which may run yet.

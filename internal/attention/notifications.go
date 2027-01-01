@@ -24,6 +24,8 @@ func FromNotification(n notifications.Notification) Item {
 		item.Kind = "agent_update"
 	case n.ID == "tandem-update":
 		item.Kind = "tandem_update"
+	case n.ID == "tandem-upgrade-review":
+		item.Kind = "upgrade_review"
 	case strings.HasPrefix(n.ID, "federation-"):
 		item.Kind = "federation"
 	case strings.HasPrefix(n.ID, "orch-notify:"):

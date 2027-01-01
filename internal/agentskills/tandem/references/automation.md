@@ -113,7 +113,8 @@ writing another one:
    yours. Commit it.
 
 Tandem merges its own updates to the script into the user's copy and asks before a merged
-version runs. If they conflict, an alert says so and the user's copy keeps running: merge
+version runs. If they conflict, the user's copy keeps running and a card offers an
+agent to review the upgrade. To resolve a conflict, merge
 the branch `tandem/shipped` in the home base, resolve the conflict in favor of the user's
 changes, and propose the result the same way.
 

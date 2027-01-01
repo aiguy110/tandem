@@ -128,3 +128,37 @@ func TestInstallShippedKeepsADeletedScriptDeleted(t *testing.T) {
 		t.Fatalf("the script came back: %v", err)
 	}
 }
+
+func TestShippedConflictsLeavesTheHomeBaseAlone(t *testing.T) {
+	h := newShippedHome(t)
+	h.install("v1", lines("one", "end"))
+	mine := lines("my one", "end")
+	h.write(policyPath, mine)
+	head := h.git("rev-parse", "HEAD")
+	check := func(version, source string) []string {
+		t.Helper()
+		conflicts, err := ShippedConflicts(t.Context(), h.dir, version, map[string][]byte{policyPath: []byte(source)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.want(policyPath, mine)
+		if h.git("rev-parse", "HEAD") != head {
+			t.Fatal("the home base moved")
+		}
+		return conflicts
+	}
+	two, three := lines("one", "new end"), lines("three", "end")
+	if conflicts := check("v2", two); len(conflicts) != 0 {
+		t.Fatalf("conflicts = %v", conflicts)
+	}
+	if conflicts := check("v3", three); len(conflicts) != 1 || conflicts[0] != policyPath {
+		t.Fatalf("conflicts = %v", conflicts)
+	}
+	// The version is there to merge, and starting it still finds the conflict.
+	if got := h.git("show", shippedBranch+":"+policyPath); got != strings.TrimSpace(three) {
+		t.Fatalf("shipped = %q", got)
+	}
+	if result := h.install("v3", three); result.Published || len(result.Conflicts) != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+}

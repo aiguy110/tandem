@@ -71,6 +71,17 @@ func (i ShippedInstall) IsShipped(source []byte) bool {
 // branch and merges it into the branch checked out in dir. Everything else in
 // the checkout, committed or not, stays as it is.
 func InstallShipped(ctx context.Context, dir, version string, files map[string][]byte) (ShippedInstall, error) {
+	return installShipped(ctx, dir, version, files, true)
+}
+
+// ShippedConflicts commits files to the shipped branch without merging them,
+// and returns those the user changed in the same places.
+func ShippedConflicts(ctx context.Context, dir, version string, files map[string][]byte) ([]string, error) {
+	result, err := installShipped(ctx, dir, version, files, false)
+	return result.Conflicts, err
+}
+
+func installShipped(ctx context.Context, dir, version string, files map[string][]byte, apply bool) (ShippedInstall, error) {
 	var result ShippedInstall
 	if !isGitInstalled() || !isGitRepo(dir) {
 		return result, errors.New("the home base is not a Git repository")
@@ -108,7 +119,7 @@ func InstallShipped(ctx context.Context, dir, version string, files map[string][
 
 	// An agent may commit to the home base at the same moment.
 	for attempt := 1; ; attempt++ {
-		result.Merged, result.Conflicts, err = r.merge(tip, version, theirs)
+		result.Merged, result.Conflicts, err = r.merge(tip, version, theirs, apply)
 		if err == nil || attempt == 3 || ctx.Err() != nil {
 			break
 		}
@@ -235,11 +246,14 @@ func (r shippedRepo) versions() (map[string]bool, error) {
 }
 
 // merge merges the shipped commit into the checked-out branch, unless it is
-// already in there or a file conflicts.
-func (r shippedRepo) merge(shipped, version string, theirs map[string]string) (merged bool, conflicts []string, err error) {
+// already in there, a file conflicts, or apply is false.
+func (r shippedRepo) merge(shipped, version string, theirs map[string]string, apply bool) (merged bool, conflicts []string, err error) {
 	head, err := r.git("rev-parse", "--verify", "--quiet", "HEAD")
 	if err != nil {
 		// No commit yet, so nothing to merge with.
+		if !apply {
+			return false, nil, nil
+		}
 		_, err = r.git("merge", "--ff-only", "--quiet", shipped)
 		return err == nil, nil, err
 	}
@@ -293,7 +307,7 @@ func (r shippedRepo) merge(shipped, version string, theirs map[string]string) (m
 		}
 		result[name] = blob
 	}
-	if len(conflicts) > 0 {
+	if len(conflicts) > 0 || !apply {
 		return false, conflicts, nil
 	}
 	if len(uncommitted) > 0 {
