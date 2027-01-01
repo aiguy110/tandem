@@ -46,10 +46,10 @@ it('creates a ticket with each level in its own direction, and shows it once', a
 
 it('redeems at levels no higher than the ticket offers', async () => {
   render(<FleetView />);
-  fireEvent.click(screen.getByRole('button', { name: 'Enter ticket…' }));
-  fireEvent.change(screen.getByLabelText('Ticket'), { target: { value: ' tic\nket ' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Check ticket' }));
-  expect(last('host_pair_check')).toMatchObject({ ticket: 'ticket' });
+  fireEvent.click(screen.getByRole('button', { name: 'Enter ticket or phrase…' }));
+  fireEvent.change(screen.getByLabelText('Ticket or phrase'), { target: { value: ' tandem-tic\nket ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+  expect(last('host_pair_check')).toMatchObject({ ticket: 'tandem-ticket' });
   await reply('host_pair_check', { preview: { id: 'hl-1', peerHost: 'far', peerEndpoint: 'key', access: 'view', grants: 'operate', expiresAt: Date.now() + 1000 } });
 
   const values = (label: string) => within(screen.getByLabelText(label)).getAllByRole('option').map((o) => (o as HTMLOptionElement).value);
@@ -57,7 +57,48 @@ it('redeems at levels no higher than the ticket offers', async () => {
   expect(values('What the other host may do here')).toEqual(['none', 'view', 'message', 'operate']);
   fireEvent.change(screen.getByLabelText('What the other host may do here'), { target: { value: 'none' } });
   fireEvent.click(screen.getByRole('button', { name: 'Pair' }));
-  expect(last('host_pair_redeem')).toMatchObject({ ticket: 'ticket', access: 'view', grants: 'none' });
+  expect(last('host_pair_redeem')).toMatchObject({ ticket: 'tandem-ticket', access: 'view', grants: 'none' });
+});
+
+it('pairs by phrase once the issuer confirms the key of the other host', async () => {
+  const here = 'aaaabbbbccccdddd1111', there = '0123456789abcdef2222';
+  render(<FleetView />);
+  // As the host that makes the phrase.
+  fireEvent.click(screen.getByRole('button', { name: 'Add host…' }));
+  fireEvent.change(screen.getByLabelText('Hand it over as'), { target: { value: 'phrase' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create phrase' }));
+  expect(last('host_pair_create')).toMatchObject({ phrase: true });
+  await reply('host_pair_create', { phrase: 'one two three four', link: link({ state: 'issued', endpoint: here, peerHost: undefined, peerName: undefined, expiresAt: Date.now() + 3_600_000 }) });
+  expect((screen.getByLabelText('Phrase') as HTMLTextAreaElement).value).toBe('one two three four');
+  expect(screen.getByText('aaaa bbbb cccc dddd')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+  const claim = link({ state: 'claimed', endpoint: here, peerEndpoint: there, peerName: 'far', peerHostName: 'Laptop', expiresAt: Date.now() + 3_600_000 });
+  await reply('host_links', { links: [claim] });
+  expect(screen.getByText(/its key starts with 0123 4567 89ab cdef/)).toBeTruthy();
+  expect(screen.queryByLabelText('What Laptop may do here')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Keys match, pair with Laptop' }));
+  expect(last('host_pair_confirm')).toMatchObject({ hostLinkId: 'hl-1' });
+  await reply('host_pair_confirm', { link: { ...claim, state: 'confirmed' } });
+  await reply('host_links', { links: [{ ...claim, state: 'confirmed' }] });
+  expect(screen.queryByRole('button', { name: /Keys match/ })).toBeNull();
+
+  // As the host that uses one.
+  fireEvent.click(screen.getByRole('button', { name: 'Enter ticket or phrase…' }));
+  fireEvent.change(screen.getByLabelText('Ticket or phrase'), { target: { value: 'one two three four' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+  await reply('host_pair_check', { preview: { id: 'hl-2', peerHost: 'far', peerEndpoint: there, access: 'view', grants: 'none', expiresAt: Date.now() + 1000, confirm: true } });
+  expect(screen.getByText('0123 4567 89ab cdef')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Pair' }));
+  const mine = link({ id: 'hl-2', role: 'importer', state: 'claimed', endpoint: here, peerEndpoint: there });
+  await reply('host_pair_redeem', { link: mine });
+  const waiting = () => screen.queryByRole('dialog', { name: 'Waiting for the other host' });
+  expect(waiting()?.textContent).toContain('aaaa bbbb cccc dddd');
+  for (const state of ['claimed', 'active'] as const) {
+    act(() => __testApplyServerMsg({ t: 'invites_changed', hostId: LOCAL_HOST_ID } as ServerMsg));
+    await reply('host_links', { links: [{ ...mine, state }] });
+    expect(!!waiting()).toBe(state === 'claimed');
+  }
 });
 
 it('asks to move a fleet link, keeping the access the hosts have', async () => {

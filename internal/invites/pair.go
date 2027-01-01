@@ -3,11 +3,14 @@ package invites
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/iroh"
+	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/store"
 )
 
@@ -17,6 +20,8 @@ const (
 	pairLifetime = time.Hour
 	// showEnded is how long an ended host link is listed.
 	showEnded = 24 * time.Hour
+	// claimEvery is how often a host asks whether its claim was confirmed.
+	claimEvery = 5 * time.Second
 )
 
 // HostAccess is what a host link allows, seen from this host.
@@ -55,7 +60,9 @@ func storedLevel(raw string) federation.Level {
 
 // HostLinkInfo is a host link or pairing ticket as the UI shows it.
 type HostLinkInfo struct {
-	ID        string `json:"id"`
+	ID string `json:"id"`
+	// Endpoint is this host's own key, which the peer's user sees.
+	Endpoint  string `json:"endpoint"`
 	Role      string `json:"role"`
 	State     string `json:"state"`
 	EndReason string `json:"endReason,omitempty"`
@@ -71,7 +78,7 @@ type HostLinkInfo struct {
 	PeerEndpoint string `json:"peerEndpoint,omitempty"`
 	HostAccess
 	CreatedAt int64 `json:"createdAt"`
-	ExpiresAt int64 `json:"expiresAt,omitempty"` // of an unredeemed ticket
+	ExpiresAt int64 `json:"expiresAt,omitempty"` // until the link is active
 	PairedAt  int64 `json:"pairedAt,omitempty"`
 	EndedAt   int64 `json:"endedAt,omitempty"`
 	// Path is as in Info.
@@ -91,34 +98,50 @@ type HostPreview struct {
 	ExpiresAt int64 `json:"expiresAt"`
 	// Replaces: the two hosts are paired already, and this would replace it.
 	Replaces bool `json:"replaces,omitempty"`
+	// Confirm: the other host's user has to agree before the link starts.
+	Confirm bool `json:"confirm,omitempty"`
 }
 
 // PairCreate makes a ticket that pairs this host with whichever host redeems
 // it, and returns the ticket, which is not kept. want is the most either host
 // gets; the redeemer may lower it.
 func (s *Service) PairCreate(ctx context.Context, want HostAccess) (string, HostLinkInfo, error) {
+	return s.pairCreate(ctx, want, func(ctx context.Context) (ticket, string, []byte, error) {
+		t, text, err := s.newTicket(ctx, hostTicketPrefix)
+		return t, text, nil, err
+	})
+}
+
+// PairCreatePhrase is PairCreate for a phrase instead of a ticket. A person
+// here has to confirm the host that redeems it.
+func (s *Service) PairCreatePhrase(ctx context.Context, want HostAccess) (string, HostLinkInfo, error) {
+	return s.pairCreate(ctx, want, func(ctx context.Context) (ticket, string, []byte, error) { return s.newPhrase(ctx, kindHost) })
+}
+
+func (s *Service) pairCreate(ctx context.Context, want HostAccess, issue func(context.Context) (ticket, string, []byte, error)) (string, HostLinkInfo, error) {
 	if err := want.check(); err != nil {
 		return "", HostLinkInfo{}, err
 	}
-	t, text, err := s.newTicket(ctx, hostTicketPrefix)
+	t, text, record, err := issue(ctx)
 	if err != nil {
 		return "", HostLinkInfo{}, err
 	}
 	now := s.now()
 	l := store.HostLink{ID: t.ID, Role: store.PeerLinkIssuer, State: store.PeerLinkIssued, Verifier: verifier(t.Secret),
-		Access: want.Access.String(), Granted: want.Grants.String(), CreatedAt: now.UnixMilli(), ExpiresAt: now.Add(pairLifetime).UnixMilli()}
+		Access: want.Access.String(), Granted: want.Grants.String(), CreatedAt: now.UnixMilli(), ExpiresAt: now.Add(pairLifetime).UnixMilli(), PhraseRecord: record}
 	if err := s.st.AddHostTicket(l); err != nil {
 		return "", HostLinkInfo{}, err
 	}
-	slog.Info("host pairing ticket created", "grant", l.ID, "access", l.Access, "granted", l.Granted, "relayed", len(t.Addr.Relays) > 0)
+	slog.Info("host pairing ticket created", "grant", l.ID, "access", l.Access, "granted", l.Granted, "relayed", len(t.Addr.Relays) > 0, "phrase", record != nil)
 	s.changed()
 	s.Wake()
 	return text, s.hostInfo(l, nil), nil
 }
 
-// PairCheck asks the issuer what a pairing ticket offers, without using it up.
+// PairCheck asks the issuer what a pairing ticket or phrase offers, without
+// using it up.
 func (s *Service) PairCheck(ctx context.Context, text string) (HostPreview, error) {
-	t, err := s.parse(text, hostTicketPrefix)
+	t, err := s.resolve(ctx, text, kindHost, true)
 	if err != nil {
 		return HostPreview{}, err
 	}
@@ -150,22 +173,24 @@ func (s *Service) pairCheck(ctx context.Context, t ticket, moving string) (HostP
 	}
 	slog.Info("host pairing ticket checked", "grant", t.ID, "peer_endpoint", t.Addr.ID, "peer_host", o.Host.ID)
 	return HostPreview{ID: t.ID, PeerHost: o.Host.ID, PeerHostName: o.Host.Name, PeerEndpoint: t.Addr.ID, HostAccess: o.HostAccess.mirrored(),
-		ExpiresAt: asked.UnixMilli() + o.ExpiresInMs, Replaces: replaces}, nil
+		ExpiresAt: asked.UnixMilli() + o.ExpiresInMs, Replaces: replaces, Confirm: o.Confirm}, nil
 }
 
-// PairRedeem uses up a ticket and pairs this host with the one that issued it.
-// After a lost confirmation, redeeming again finishes the job.
+// PairRedeem uses up a ticket or phrase and pairs this host with the one that
+// issued it. A phrase only claims the pairing: tend finishes it once the other
+// host's user has confirmed this host. After a lost reply, redeeming again
+// finishes the job.
 func (s *Service) PairRedeem(ctx context.Context, text string, want HostAccess) (HostLinkInfo, error) {
 	if err := want.check(); err != nil {
 		return HostLinkInfo{}, err
 	}
-	t, err := s.parse(text, hostTicketPrefix)
+	t, err := s.resolve(ctx, text, kindHost, false)
 	if err != nil {
 		return HostLinkInfo{}, err
 	}
 	if have, err := s.st.HostLink(t.ID); err != nil {
 		return HostLinkInfo{}, err
-	} else if have != nil && have.State != store.PeerLinkActive {
+	} else if have != nil && have.State != store.PeerLinkActive && have.State != store.HostLinkClaimed {
 		return HostLinkInfo{}, store.ErrInviteEnded
 	}
 	if err := s.redeemHost(ctx, t, want, nil); err != nil {
@@ -174,8 +199,8 @@ func (s *Service) PairRedeem(ctx context.Context, text string, want HostAccess) 
 	return s.hostLink(t.ID)
 }
 
-// redeemHost redeems a ticket and stores the link. move is the accepted move
-// that it finishes, if any.
+// redeemHost redeems a ticket and stores the link, or the claim to it. move is
+// the accepted move that it finishes, if any.
 func (s *Service) redeemHost(ctx context.Context, t ticket, want HostAccess, move *store.HostLink) error {
 	moving := ""
 	if move != nil {
@@ -190,23 +215,51 @@ func (s *Service) redeemHost(ctx context.Context, t ticket, want HostAccess, mov
 		return refused("%s", err)
 	}
 	host := hostInfo{ID: p.PeerHost, Name: p.PeerHostName}
-	alias, err := s.pickAlias("", host, t.Addr.ID)
+	got, err := s.callRedeem(ctx, t, host, want)
+	if err != nil {
+		slog.Warn("host pairing failed", "grant", t.ID, "peer_endpoint", t.Addr.ID, "error", err)
+		return err
+	}
+	if !got.Confirm {
+		return s.storePaired(t, host, want, got, move)
+	}
+	text, err := t.encode(hostTicketPrefix)
 	if err != nil {
 		return err
 	}
 	now := s.now().UnixMilli()
+	l := store.HostLink{ID: t.ID, EndpointID: t.Addr.ID, PeerHost: host.ID, PeerName: host.Name, Ticket: text,
+		Access: got.Grants.String(), Granted: want.Grants.String(), CreatedAt: now, ExpiresAt: now + got.ExpiresInMs}
+	if err := s.st.AddHostClaim(l); err != nil {
+		slog.Error("host pairing claim could not be stored", "grant", t.ID, "peer_endpoint", t.Addr.ID, "error", err)
+		return err
+	}
+	slog.Info("host pairing waits for the other host's user", "grant", t.ID, "peer_host", host.ID, "peer_endpoint", t.Addr.ID, "access", l.Access, "granted", l.Granted)
+	s.changed()
+	s.Wake()
+	return nil
+}
+
+// callRedeem asks host to redeem its ticket t. want is seen from this host.
+func (s *Service) callRedeem(ctx context.Context, t ticket, host hostInfo, want HostAccess) (hostOffer, error) {
 	var got hostOffer
-	err = s.callHost(ctx, t.Addr, "/v1/redeem", hostRedemption{proof: proof{ID: t.ID, Secret: t.Secret}, Host: s.host(), HostAccess: want.mirrored()}, &got)
+	err := s.callHost(ctx, t.Addr, "/v1/redeem", hostRedemption{proof: proof{ID: t.ID, Secret: t.Secret}, Host: s.host(), HostAccess: want.mirrored()}, &got)
 	if err == nil {
 		err = got.clean()
 	}
 	if err == nil && got.Host.ID != host.ID {
 		err = errors.New("the other host changed its identity while the ticket was redeemed")
 	}
+	return got, err
+}
+
+// storePaired stores the link that redeeming t gave.
+func (s *Service) storePaired(t ticket, host hostInfo, want HostAccess, got hostOffer, move *store.HostLink) error {
+	alias, err := s.pickAlias("", host, t.Addr.ID)
 	if err != nil {
-		slog.Warn("host pairing failed", "grant", t.ID, "peer_endpoint", t.Addr.ID, "error", err)
 		return err
 	}
+	now := s.now().UnixMilli()
 	// A repeated redemption gets the levels of the first one, until the other
 	// host hears of want.Grants below.
 	has := got.HostAccess.mirrored()
@@ -229,10 +282,118 @@ func (s *Service) redeemHost(ctx context.Context, t ticket, want HostAccess, mov
 	if err != nil {
 		return err
 	}
-	slog.Info("hosts paired", "grant", t.ID, "role", store.PeerLinkImporter, "peer_host", host.ID, "peer_endpoint", t.Addr.ID, "access", l.Access, "granted", want.Grants.String(), "moved", moving != "")
+	slog.Info("hosts paired", "grant", t.ID, "role", store.PeerLinkImporter, "peer_host", host.ID, "peer_endpoint", t.Addr.ID, "access", l.Access, "granted", want.Grants.String(), "moved", move != nil)
 	s.hostsChanged()
 	s.Wake()
 	return nil
+}
+
+// finishPairing asks whether the other host's user confirmed a claim of this
+// host, and then stores the link.
+func (s *Service) finishPairing(ctx context.Context, l store.HostLink) {
+	done := s.finishing(l.ID)
+	if done == nil {
+		return
+	}
+	defer done()
+	waiting, err := s.redeemClaim(ctx, l)
+	var we *wireError
+	switch {
+	case ctx.Err() != nil || err == nil && !waiting:
+		return
+	case waiting:
+		time.AfterFunc(claimEvery, s.Wake)
+		return
+	case !errors.As(err, &we) || we.Code == codeFailed:
+		slog.Warn("host pairing claim not answered; trying again", "grant", l.ID, "peer_host", l.PeerHost, "error", err)
+		return
+	}
+	reason := store.HostLinkFailed
+	if we.Code == codeEnded {
+		reason = store.HostLinkDeclined
+	}
+	ended, err := s.st.EndHostLink(l.ID, reason, s.now().UnixMilli())
+	if err != nil {
+		slog.Error("end of a host pairing claim could not be stored", "grant", l.ID, "error", err)
+		return
+	}
+	if ended {
+		slog.Warn("host pairing claim failed", "grant", l.ID, "peer_host", l.PeerHost, "code", we.Code, "error", we)
+		s.changed()
+	}
+}
+
+func (s *Service) redeemClaim(ctx context.Context, l store.HostLink) (waiting bool, err error) {
+	t, err := s.parse(l.Ticket, hostTicketPrefix)
+	if err != nil {
+		return false, refused("%s", err)
+	}
+	if _, err := s.vetHost(l.PeerHost, l.EndpointID, false); err != nil {
+		return false, err
+	}
+	host := hostInfo{ID: l.PeerHost, Name: l.PeerName}
+	got, err := s.callRedeem(ctx, t, host, accessOf(l))
+	if err != nil || got.Confirm {
+		return err == nil, err
+	}
+	return false, s.storePaired(t, host, accessOf(l), got, nil)
+}
+
+// ConfirmPairing agrees to pair with the host that claimed a phrase. The link
+// starts when that host next asks.
+func (s *Service) ConfirmPairing(id string) (HostLinkInfo, error) {
+	ok, err := s.st.ConfirmHostPairing(id, s.now().UnixMilli())
+	if err != nil {
+		return HostLinkInfo{}, err
+	}
+	if !ok {
+		return HostLinkInfo{}, errors.New("that host no longer waits to be confirmed")
+	}
+	l, err := s.hostLink(id)
+	if err != nil {
+		return HostLinkInfo{}, err
+	}
+	slog.Info("host pairing confirmed by a person here", "grant", id, "peer_host", l.PeerHost, "peer_endpoint", l.PeerEndpoint)
+	s.changed()
+	s.Wake()
+	return l, nil
+}
+
+// askPairing has this host's user confirm the host that claimed a phrase.
+func (s *Service) askPairing(l store.HostLink) {
+	name := l.PeerName
+	if name == "" {
+		name = l.PeerHost
+	}
+	s.notes.Upsert(notifications.Notification{
+		ID: PairPrefix + l.ID, Severity: "attention",
+		Title: "Pair with " + name + "?",
+		// The collapsed card shows two lines, which have to include the key.
+		Message: fmt.Sprintf("Only if that host shows that its key starts with %s. It used this host's pairing phrase and calls itself %s (%s), but the phrase could have been overheard, and the name proves nothing. %s",
+			shortKey(l.EndpointID), name, l.PeerHost, accessOf(l).terms()),
+		Actions: []notifications.Action{{ID: "confirm", Label: "Keys match, pair", Primary: true}, {ID: "decline", Label: "Decline"}},
+	})
+}
+
+// shortKey is the part of an endpoint's key that people compare: 64 bits, far
+// more than anyone can search for.
+func shortKey(endpointID string) string {
+	groups := []string{}
+	for i := 0; i < 16 && i < len(endpointID); i += 4 {
+		groups = append(groups, endpointID[i:min(i+4, len(endpointID))])
+	}
+	return strings.Join(groups, " ")
+}
+
+// tellPairingCancelled spares the other host's user a claim that has no effect.
+func (s *Service) tellPairingCancelled(l store.HostLink) {
+	t, err := s.parse(l.Ticket, hostTicketPrefix)
+	if err == nil {
+		err = s.callHost(context.Background(), t.Addr, "/v1/grant", hostGrant{Grant: l.ID, Ended: true}, nil)
+	}
+	if err != nil {
+		slog.Info("peer not told of a cancelled pairing", "grant", l.ID, "peer_host", l.PeerHost, "error", err)
+	}
 }
 
 // HostLinks lists the host links and pairing tickets. Like List, it has idle
@@ -291,8 +452,8 @@ func (s *Service) SetHostGrant(id string, level federation.Level) (HostLinkInfo,
 }
 
 // Unpair ends a host link in both directions, or withdraws a pairing ticket,
-// or gives up a move that is not finished. The peer is told when it can be
-// reached.
+// or gives up a move or claim that is not finished, or declines the host that
+// made a claim. The peer is told when it can be reached.
 func (s *Service) Unpair(id string) (HostLinkInfo, error) {
 	l, err := s.st.HostLink(id)
 	if err != nil {
@@ -306,6 +467,9 @@ func (s *Service) Unpair(id string) (HostLinkInfo, error) {
 		slog.Info("host link ended", "grant", id, "before", l.State)
 		if l.Replaces != "" && l.State != store.PeerLinkActive {
 			go s.tellMoveCancelled(*l)
+		}
+		if l.Role == store.PeerLinkImporter && l.State == store.HostLinkClaimed {
+			go s.tellPairingCancelled(*l)
 		}
 		s.hostsChanged()
 		s.Wake()
@@ -336,9 +500,10 @@ func (s *Service) hostLink(id string) (HostLinkInfo, error) {
 }
 
 func (s *Service) hostInfo(l store.HostLink, peers map[string]store.IrohPeer) HostLinkInfo {
-	i := HostLinkInfo{ID: l.ID, Role: l.Role, State: l.State, EndReason: l.EndReason, HostAccess: accessOf(l),
+	i := HostLinkInfo{ID: l.ID, Endpoint: s.tr.ID(), Role: l.Role, State: l.State, EndReason: l.EndReason, HostAccess: accessOf(l),
 		CreatedAt: l.CreatedAt, PairedAt: l.PairedAt, EndedAt: l.EndedAt, PeerUnaware: l.Notify, Replaces: l.Replaces}
-	if l.State == store.PeerLinkIssued || l.State == store.HostLinkOffered {
+	switch l.State {
+	case store.PeerLinkIssued, store.HostLinkOffered, store.HostLinkClaimed, store.HostLinkConfirmed:
 		i.ExpiresAt = l.ExpiresAt
 		if s.now().UnixMilli() >= l.ExpiresAt { // pruned soon
 			i.State, i.EndReason, i.EndedAt = store.PeerLinkEnded, store.PeerLinkExpired, l.ExpiresAt
@@ -346,6 +511,9 @@ func (s *Service) hostInfo(l store.HostLink, peers map[string]store.IrohPeer) Ho
 	}
 	if l.PeerHost != "" {
 		i.PeerHost, i.PeerName, i.PeerHostName, i.PeerEndpoint = l.PeerHost, hostLabel(l, peers), peers[l.EndpointID].Name, l.EndpointID
+		if l.PeerName != "" && l.PairedAt == 0 {
+			i.PeerHostName = l.PeerName
+		}
 		if l.Replaces != "" && l.PairedAt == 0 {
 			if tree, ok := s.treeLink(l.PeerHost); ok {
 				i.PeerName = tree.Name
@@ -387,37 +555,49 @@ func (s *Service) vetHost(hostID, endpointID string, moving bool) (paired bool, 
 	return false, nil
 }
 
-// tendHosts does the upkeep of the host links. It adds the peers of live ones
-// to peers, and returns whether the endpoint is needed, which links the peer
-// has to be told about, and which moves are to be finished.
-func (s *Service) tendHosts(now time.Time, peers map[string]bool) (needed bool, untold, moves []store.HostLink, err error) {
+// hostUpkeep is what the host links need done.
+type hostUpkeep struct {
+	links  []store.HostLink
+	needed bool             // the endpoint has to run
+	untold []store.HostLink // the peer has to be told about these
+	moves  []store.HostLink // to be finished
+	claims []store.HostLink // of this host, to be finished
+}
+
+// tendHosts does the upkeep of the host links that needs no endpoint. It adds
+// the peers of live ones to peers.
+func (s *Service) tendHosts(now time.Time, peers map[string]bool) (u hostUpkeep, err error) {
 	pruned, err := s.st.PruneHostLinks(now.Add(-keepEnded).UnixMilli(), now.UnixMilli())
 	if err != nil {
-		return false, nil, nil, err
+		return u, err
 	}
 	if pruned {
 		s.changed()
 	}
-	links, err := s.st.HostLinks()
-	if err != nil {
-		return false, nil, nil, err
+	if u.links, err = s.st.HostLinks(); err != nil {
+		return u, err
 	}
-	s.tendMoves(links)
-	for _, l := range links {
+	s.tendQuestions(u.links)
+	for _, l := range u.links {
 		switch l.State {
-		case store.PeerLinkIssued:
-			needed = true
+		case store.PeerLinkIssued, store.HostLinkConfirmed:
+			u.needed = true
 		case store.PeerLinkActive:
-			needed = true
+			u.needed = true
 			peers[l.EndpointID] = true
 		case store.HostLinkAccepted:
-			needed = true
-			moves = append(moves, l)
+			u.needed = true
+			u.moves = append(u.moves, l)
+		case store.HostLinkClaimed:
+			u.needed = true
+			if l.Role == store.PeerLinkImporter {
+				u.claims = append(u.claims, l)
+			}
 		}
 		if l.Notify {
-			needed = true
-			untold = append(untold, l)
+			u.needed = true
+			u.untold = append(u.untold, l)
 		}
 	}
-	return needed, untold, moves, nil
+	return u, nil
 }

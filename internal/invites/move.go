@@ -21,8 +21,11 @@ import (
 // one goes. Each host then replaces the old link in one store transaction, and
 // never uses it again.
 
-// MovePrefix starts the IDs of this package's notifications.
-const MovePrefix = "host-move-"
+// The IDs of this package's notifications start with one of these.
+const (
+	MovePrefix = "host-move-" // a move of a tree link
+	PairPrefix = "host-pair-" // a host that claimed a phrase
+)
 
 const moveCallTimeout = 30 * time.Second
 
@@ -228,8 +231,12 @@ func (s *Service) tellMoveCancelled(l store.HostLink) {
 
 // HandleAction answers one of this package's notifications.
 func (s *Service) HandleAction(id, action string) error {
-	grant := strings.TrimPrefix(id, MovePrefix)
+	grant := strings.TrimPrefix(strings.TrimPrefix(id, MovePrefix), PairPrefix)
 	switch action {
+	case "confirm":
+		s.notes.Remove(id)
+		_, err := s.ConfirmPairing(grant)
+		return err
 	case "accept":
 		ok, err := s.st.AcceptHostMove(grant, s.now().UnixMilli())
 		if err != nil {
@@ -254,27 +261,38 @@ func (s *Service) HandleAction(id, action string) error {
 	return fmt.Errorf("unknown host link action %q", action)
 }
 
-// tendMoves asks about the offers that wait for a person, each once, and takes
-// away the questions that are settled. It runs only in tend.
-func (s *Service) tendMoves(links []store.HostLink) {
+// tendQuestions asks about the moves and claims that wait for a person, each
+// once, and takes away the questions that are settled. It runs only in tend.
+func (s *Service) tendQuestions(links []store.HostLink) {
 	open := map[string]bool{}
 	for _, l := range links {
-		if l.State != store.HostLinkOffered {
+		var id string
+		var ask func(store.HostLink)
+		switch {
+		case l.State == store.HostLinkOffered:
+			id, ask = MovePrefix+l.ID, s.askMove
+		case l.State == store.HostLinkClaimed && l.Role == store.PeerLinkIssuer:
+			id, ask = PairPrefix+l.ID, s.askPairing
+		default:
 			continue
 		}
-		open[l.ID] = true
-		if s.asked[l.ID] {
-			continue
+		open[id] = true
+		if !s.asked[id] {
+			s.asked[id] = true
+			ask(l)
 		}
-		s.asked[l.ID] = true
-		s.askMove(l)
 	}
 	for id := range s.asked {
 		if !open[id] {
 			delete(s.asked, id)
-			s.notes.Remove(MovePrefix + id)
+			s.notes.Remove(id)
 		}
 	}
+}
+
+// terms says what a link gives, to people.
+func (a HostAccess) terms() string {
+	return strings.ReplaceAll(fmt.Sprintf("It gets %s access here, and this host gets %s access there.", a.Grants, a.Access), "none", "no")
 }
 
 func (s *Service) askMove(l store.HostLink) {
@@ -285,29 +303,36 @@ func (s *Service) askMove(l store.HostLink) {
 			behind = fmt.Sprintf(" This host then no longer reaches %s.", strings.Join(tree.Behind, ", "))
 		}
 	}
-	a := accessOf(l)
-	terms := fmt.Sprintf("It gets %s access here, and this host gets %s access there.", a.Grants, a.Access)
 	s.notes.Upsert(notifications.Notification{
 		ID: MovePrefix + l.ID, Severity: "attention",
 		Title: "Move the link with " + name + " to Iroh?",
 		Message: fmt.Sprintf("%s (%s) asks to replace the federation link between the two hosts with an Iroh link. %s The old link is not used again.%s",
-			name, l.PeerHost, strings.ReplaceAll(terms, "none", "no"), behind),
+			name, l.PeerHost, accessOf(l).terms(), behind),
 		Actions: []notifications.Action{{ID: "accept", Label: "Move", Primary: true}, {ID: "decline", Label: "Decline"}},
 	})
+}
+
+// finishing keeps two goroutines from finishing one link. done is nil while
+// another one does.
+func (s *Service) finishing(id string) (done func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.moving[id] {
+		return nil
+	}
+	s.moving[id] = true
+	return func() { s.mu.Lock(); delete(s.moving, id); s.mu.Unlock() }
 }
 
 // finishMove redeems the ticket of an accepted move. Without an answer the
 // move stays accepted and tend tries again; until it is done, this host keeps
 // using the old link.
 func (s *Service) finishMove(ctx context.Context, l store.HostLink) {
-	s.mu.Lock()
-	running := s.moving[l.ID]
-	s.moving[l.ID] = true
-	s.mu.Unlock()
-	if running {
+	done := s.finishing(l.ID)
+	if done == nil {
 		return
 	}
-	defer func() { s.mu.Lock(); delete(s.moving, l.ID); s.mu.Unlock() }()
+	defer done()
 	err := s.redeemMove(ctx, l)
 	var we *wireError
 	switch {

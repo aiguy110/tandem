@@ -1249,25 +1249,33 @@ gets `{t:'notice', text}`, a message to show once.
 A host link pairs this host with one outside its fleet (see
 [federation.md](federation.md#host-links)). As with invites, only people send these commands,
 all take `corrId` and optional `hostId` and require admin access on a federated host, and the
-ticket appears in `host_pair_create`'s reply only.
+ticket or [phrase](federation.md#invite-phrases) appears in `host_pair_create`'s reply only.
+`host_pair_check` and `host_pair_redeem` take either in `ticket`.
 
 | Request `t` | Fields | Result, with the same `t` |
 |---|---|---|
-| `host_pair_create` | `access`, `grants` | `ticket`, `link` |
-| `host_pair_check` | `ticket` | `preview`: `{id, peerHost, peerHostName?, peerEndpoint, access, grants, expiresAt, replaces?}`. Does not use up the ticket |
-| `host_pair_redeem` | `ticket`, `access`, `grants` | `link`. Levels can only lower the ticket's |
+| `host_pair_create` | `access`, `grants`, optional `phrase` (true for a phrase instead of a ticket) | `ticket` or `phrase`, `link` |
+| `host_pair_check` | `ticket` | `preview`: `{id, peerHost, peerHostName?, peerEndpoint, access, grants, expiresAt, replaces?, confirm?}`. Does not use up the ticket. `confirm`: the other host's user will have to agree |
+| `host_pair_redeem` | `ticket`, `access`, `grants` | `link`. Levels can only lower the ticket's. With a phrase, the link is `claimed` |
+| `host_pair_confirm` | `hostLinkId` | `link`. Agrees to pair with the host that claimed a phrase made here |
 | `host_links` | | `links`, including those that ended in the last day, and `treeLinks` |
 | `host_link_access` | `hostLinkId`, `grants` | `link`. `none` ends a link that gives no access the other way |
-| `host_link_unpair` | `hostLinkId` | `link`. Also withdraws an unredeemed ticket, and gives up or declines a move |
+| `host_link_unpair` | `hostLinkId` | `link`. Also withdraws an unredeemed ticket, and gives up or declines a move or claim |
 | `host_move` | `peerHost`, `access`, `grants` | `link`. Asks a parent or direct child to replace the fleet link by a host link |
 | `host_remove` | `peerHost` | `peerHost`. [Removes](federation.md#removing-a-host) a direct child that the configuration does not name |
 
 `access` is what the asked host may do on the other one, and `grants` what the other may do on
 it: `none`, `view`, `message`, `operate` or `admin`. Both are required, and at least one is not
-`none`. A `link` is `{id, role, state, endReason?, peerHost?, peerName?, peerHostName?,
+`none`. A `link` is `{id, endpoint, role, state, endReason?, peerHost?, peerName?, peerHostName?,
 peerEndpoint?, access, grants, createdAt, expiresAt?, pairedAt?, endedAt?, path?, peerUnaware?,
-replaces?}`, with fields as in an `invite`; only an unredeemed ticket has `expiresAt`, and
-`endReason` can also be `replaced`. `invites_changed` announces changes here too.
+replaces?}`, with fields as in an `invite`; only a link that is not active yet has `expiresAt`, and
+`endReason` can also be `replaced`. `endpoint` is the asked host's own key. `invites_changed`
+announces changes here too.
+
+A pairing phrase that was used is `claimed` on both hosts until the issuer's user confirms the
+other host, and gives no access. It is then `confirmed` on the issuer until the other host has
+heard of it, and `active` after that. If the user declines, `endReason` is `declined` on the
+other host.
 
 A link that takes the place of a fleet link has `replaces`: `parent` or `child`, what the peer
 was. It knows its `peerHost` from the start. On the host that asked, it is `issued` until the

@@ -1336,7 +1336,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			}
 			return "", errors.New("browser attention action is not applicable")
 		}
-		if strings.HasPrefix(id, invites.MovePrefix) {
+		if strings.HasPrefix(id, invites.MovePrefix) || strings.HasPrefix(id, invites.PairPrefix) {
 			return "", inviteService.HandleAction(id, action)
 		}
 		if strings.HasPrefix(id, agentupdates.Prefix) {

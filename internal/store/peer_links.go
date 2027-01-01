@@ -305,10 +305,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, l.ID, PeerLinkImporter, Peer
 	return tx.Commit()
 }
 
-// bindIrohPeer records which endpoint speaks for a host ID. A claimed host ID
-// proves nothing, so it never moves to another endpoint while the first one
-// has a live link.
-func bindIrohPeer(tx *sql.Tx, p IrohPeer, now int64) error {
+// checkIrohPeer refuses a peer whose host ID another endpoint speaks for. A
+// claimed host ID proves nothing, so it never moves to another endpoint while
+// the first one has a live link.
+func checkIrohPeer(tx *sql.Tx, p IrohPeer, now int64) error {
 	if p.EndpointID == "" || p.HostID == "" {
 		return errors.New("invalid Iroh peer")
 	}
@@ -320,6 +320,14 @@ EXISTS (SELECT 1 FROM host_links h WHERE h.endpointId = p.endpointId AND h.state
 	}
 	if live > 0 {
 		return ErrPeerBound
+	}
+	return nil
+}
+
+// bindIrohPeer records which endpoint speaks for a host ID.
+func bindIrohPeer(tx *sql.Tx, p IrohPeer, now int64) error {
+	if err := checkIrohPeer(tx, p, now); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM iroh_peers WHERE (hostId = ?1) != (endpointId = ?2)`, p.HostID, p.EndpointID); err != nil {
 		return err

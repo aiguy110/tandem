@@ -112,7 +112,8 @@ type Options struct {
 	Federation Federation
 	Transport  Transport
 	Rendezvous Rendezvous
-	// Notifications asks this host's user about moves of tree links.
+	// Notifications asks this host's user about moves of tree links, and about
+	// hosts that claimed a phrase.
 	Notifications *notifications.Center
 	HostName      string // what peers are told this host is called
 	// SaveRelays checks and keeps the relay settings, and returns them cleaned.
@@ -147,12 +148,12 @@ type Service struct {
 	greet    bool                 // peers have not heard this endpoint's current address
 	coolDown map[string]time.Time // peers that did not answer, to when they may be dialled again
 	probed   map[string]time.Time // when List last had a peer dialled
-	moving   map[string]bool      // moves of tree links being finished, by grant
+	moving   map[string]bool      // moves of tree links and claims being finished, by grant
 	checked  map[string]int64     // when a peer last looked at an unredeemed invite, unix ms
 	publish  map[string]time.Time // when to publish the record of a phrase again, by grant
 	found    map[[32]byte]found   // tickets that phrases led to, by phraseKey
 
-	asked map[string]bool // offers of a move that were asked about; tend's own
+	asked map[string]bool // questions for this host's user, by notification; tend's own
 }
 
 func New(o Options) *Service {
@@ -266,7 +267,7 @@ func (s *Service) Create(ctx context.Context, agent string, sc Scope) (string, I
 
 // CreatePhrase is Create for a phrase instead of a ticket.
 func (s *Service) CreatePhrase(ctx context.Context, agent string, sc Scope) (string, Info, error) {
-	return s.create(ctx, agent, sc, s.newPhrase)
+	return s.create(ctx, agent, sc, func(ctx context.Context) (ticket, string, []byte, error) { return s.newPhrase(ctx, kindAgent) })
 }
 
 // create makes an invite. issue returns its ticket, the text to hand over, and
@@ -334,7 +335,7 @@ func (s *Service) newTicket(ctx context.Context, prefix string) (ticket, string,
 
 // Check asks the issuer what a ticket or phrase offers, without using it up.
 func (s *Service) Check(ctx context.Context, text string) (Preview, error) {
-	t, err := s.resolve(ctx, text, true)
+	t, err := s.resolve(ctx, text, kindAgent, true)
 	if err != nil {
 		return Preview{}, err
 	}
@@ -383,7 +384,7 @@ func (s *Service) redeem(ctx context.Context, text, agent, alias string, sc Scop
 	if err := sc.check(); err != nil {
 		return Info{}, err
 	}
-	t, err := s.resolve(ctx, text, false)
+	t, err := s.resolve(ctx, text, kindAgent, false)
 	if err != nil {
 		return Info{}, err
 	}

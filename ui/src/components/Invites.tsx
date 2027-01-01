@@ -160,11 +160,10 @@ export function TicketDialog({ title, sub, ticket, isPhrase = false, holder, onC
   </Dialog>;
 }
 
-// Takes a pasted ticket, or with `phrases` also a typed phrase, and asks its
-// issuer what it offers.
-export function CheckTicketForm<T>({ ticket, phrases = false, onTicket, check, onChecked, onCancel, alternative }: {
+// Takes a pasted ticket or a typed phrase, and asks its issuer what it offers.
+export function CheckTicketForm<T>({ ticket, submitLabel, onTicket, check, onChecked, onCancel, alternative }: {
   ticket: string;
-  phrases?: boolean;
+  submitLabel: string;
   onTicket: (ticket: string) => void;
   check: (ticket: string, signal: AbortSignal) => Promise<T>;
   onChecked: (preview: T) => void;
@@ -174,7 +173,7 @@ export function CheckTicketForm<T>({ ticket, phrases = false, onTicket, check, o
   const [checking, setChecking] = useState<AbortController>();
   const [error, setError] = useState('');
   // Only a phrase has spaces; chat apps and terminals break tickets into lines.
-  const isPhrase = (text: string) => phrases && !text.trimStart().startsWith('tandem-');
+  const isPhrase = (text: string) => !text.trimStart().startsWith('tandem-');
   useEffect(() => () => checking?.abort(), [checking]);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -193,20 +192,20 @@ export function CheckTicketForm<T>({ ticket, phrases = false, onTicket, check, o
   };
   return <form className="invite-form" onSubmit={(e) => void submit(e)}>
     <div className="paddler-form">
-      <label>{phrases ? 'Ticket or phrase' : 'Ticket'}
+      <label>Ticket or phrase
         <input autoFocus required autoComplete="off" autoCapitalize="none" spellCheck={false} value={ticket} disabled={!!checking}
           onChange={(e) => onTicket(isPhrase(e.target.value) ? e.target.value : e.target.value.replace(/\s+/g, ''))} />
       </label>
       <p className="paddler-details-card">
-        {phrases ? 'Checking does not use it up.' : 'Checking the ticket does not use it up.'} It contacts the host that issued it over Iroh, directly or through a relay that cannot read the traffic.
-        {phrases && ' A phrase is first looked up in the BitTorrent network and two public relays for it, which see the IP address of the host that looks.'}
+        Checking does not use it up. It contacts the host that issued it over Iroh, directly or through a relay that cannot read the traffic.
+        A phrase is first looked up in the BitTorrent network and two public relays for it, which see the IP address of the host that looks.
       </p>
     </div>
     {error && <div className="modal-err" role="alert">{error}</div>}
     <div className="foot">
       {checking ? <span role="status">{isPhrase(ticket) ? 'Looking up the phrase and contacting the other host…' : 'Contacting the other host…'}</span> : alternative}
       <button type="button" className="btn" onClick={onCancel}>Cancel</button>
-      <button type="submit" className="btn primary" disabled={!ticket.trim() || !!checking}>{phrases ? 'Check invite' : 'Check ticket'}</button>
+      <button type="submit" className="btn primary" disabled={!ticket.trim() || !!checking}>{submitLabel}</button>
     </div>
   </form>;
 }
@@ -256,6 +255,22 @@ function BudgetField({ label, max = MAX_BUDGET, min = 1, value, onChange }: { la
   return <label>{label}
     <input type="number" min={min} max={max} step={1} required value={value} onChange={(e) => onChange(e.target.value)} />
   </label>;
+}
+
+// Chooses between a ticket and a phrase.
+export function HandOverField({ asPhrase, onChange }: { asPhrase: boolean; onChange: (asPhrase: boolean) => void }) {
+  return <>
+    <label>Hand it over as
+      <select value={asPhrase ? 'phrase' : 'ticket'} onChange={(e) => onChange(e.target.value === 'phrase')}>
+        <option value="ticket">A ticket to copy and paste</option>
+        <option value="phrase">A phrase of four words to read out or type</option>
+      </select>
+    </label>
+    {asPhrase && <p className="paddler-details-card">
+      The phrase works for up to an hour. Until it is used, this host publishes its address, encrypted with the phrase, in the public BitTorrent network and through two relays for it.
+      They see this host's IP address, but not what the record says.
+    </p>}
+  </>;
 }
 
 type Direction = 'both' | 'in' | 'out';
@@ -330,16 +345,7 @@ export function CreateInviteDialog({ target, note, onClose }: { target: InviteTa
           {direction !== 'out' && <BudgetField label={`Messages per hour to ${name}`} value={budgetIn} onChange={setBudgetIn} />}
           {direction !== 'in' && <BudgetField label={`Messages per hour from ${name}`} value={budgetOut} onChange={setBudgetOut} />}
         </div>
-        <label>Hand it over as
-          <select value={asPhrase ? 'phrase' : 'ticket'} onChange={(e) => setAsPhrase(e.target.value === 'phrase')}>
-            <option value="ticket">A ticket to copy and paste</option>
-            <option value="phrase">A phrase of four words to read out or type</option>
-          </select>
-        </label>
-        {asPhrase && <p className="paddler-details-card">
-          The phrase works for up to an hour. Until it is used, this host publishes its address, encrypted with the phrase, in the public BitTorrent network and through two relays for it.
-          They see this host's IP address, but not what the record says.
-        </p>}
+        <HandOverField asPhrase={asPhrase} onChange={setAsPhrase} />
         <p className="paddler-details-card">
           The invite carries messages only. The other host sees nothing else here and does not join your fleet.
           While an invite or link exists, this host stays reachable over Iroh, directly or through a relay that cannot read the messages.
@@ -393,7 +399,7 @@ export function RedeemInviteDialog({ target, initialTicket = '', onRedeemed, onC
     {preview
       ? <RedeemForm preview={preview} name={name} busy={redeeming} error={error} onError={setError}
         onBack={() => { setPreview(undefined); setError(''); }} onSubmit={(terms) => void redeem(terms)} />
-      : <CheckTicketForm phrases ticket={ticket} onTicket={setTicket} check={(text, signal) => checkInvite(text, target.hostId, signal)}
+      : <CheckTicketForm submitLabel="Check invite" ticket={ticket} onTicket={setTicket} check={(text, signal) => checkInvite(text, target.hostId, signal)}
         onChecked={setPreview} onCancel={onClose}
         alternative={onCreateInstead && <button type="button" className="btn" onClick={onCreateInstead}>Create invite instead…</button>} />}
   </Dialog>;

@@ -123,6 +123,7 @@ var commandsLoggedOnReceipt = map[string]bool{
 	"host_pair_create":          true,
 	"host_pair_check":           true,
 	"host_pair_redeem":          true,
+	"host_pair_confirm":         true,
 	"host_link_access":          true,
 	"host_link_unpair":          true,
 	"host_move":                 true,

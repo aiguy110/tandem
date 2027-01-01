@@ -859,6 +859,8 @@ CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_i
 		{hostLinkSchema, "Iroh host link table"},
 		{"ALTER TABLE host_links ADD COLUMN replaces TEXT NOT NULL DEFAULT ''", "host_links.replaces"},
 		{"ALTER TABLE host_links ADD COLUMN ticket TEXT NOT NULL DEFAULT ''", "host_links.ticket"},
+		{"ALTER TABLE host_links ADD COLUMN peerName TEXT NOT NULL DEFAULT ''", "host_links.peerName"},
+		{"ALTER TABLE host_links ADD COLUMN phraseRecord BLOB", "host_links.phraseRecord"},
 		{movedLinksSchema, "moved federation links table"},
 		{heldMessageSchema, "held messages table"},
 		{"ALTER TABLE peer_links ADD COLUMN introducedBy TEXT NOT NULL DEFAULT ''", "peer_links.introducedBy"},

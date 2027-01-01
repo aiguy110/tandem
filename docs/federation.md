@@ -444,10 +444,21 @@ limits. It grants no transcript, terminal, prompt, event or other host access.
 ### Host links
 
 Fleet View's **Add host** creates a one-time pairing ticket, valid for one hour, that asks for
-access to another host. On that host, **Enter ticket** shows who asks and approves the same or
-lower access, using the `view`, `message`, `operate` and `admin` levels
+access to another host. On that host, **Enter ticket or phrase** shows who asks and approves the
+same or lower access, using the `view`, `message`, `operate` and `admin` levels
 [above](#controlling-hosts-above-and-beside-you). One pairing can also grant the reverse
 direction, as a separate option that is off by default. The link has no deadline.
+
+From Tandem v0.130 on both hosts, **Add host** can show a [phrase](#invite-phrases) instead of a
+ticket. Using it does not pair the hosts yet: the host that made it asks its user to confirm the
+other one. Until then neither host gets any access or appears in the other's fleet. A claim that
+is not confirmed within an hour lapses.
+
+Before each step, the user compares the start of a key that both hosts show: first that of the
+host that made the phrase, then that of the host that used it. Host names prove nothing, and
+someone who overheard the phrase could claim it first, or publish a record of their own under it
+and pose as the host that made it. The hosts show 16 characters (64 bits), too many to find
+another key that starts the same.
 
 **Paired hosts** in Fleet View lists each link with its path (`direct`, `relayed` or
 `unreachable`) and the level in each direction. Each host sets only what the other may do on
@@ -513,10 +524,9 @@ a Tandem version with introductions.
 
 ### Invite phrases
 
-For when the user cannot copy a ticket between the hosts, **Create invite** can show a short
-phrase to read out or type instead. It is a choice for each invite; the ticket stays the default.
-Both hosts need Tandem v0.129 or later. Phrases for **Add host** are agreed but not built
-([roadmap 8.3](roadmap.md#8-invite-phrases)).
+For when the user cannot copy a ticket between the hosts, **Create invite** and **Add host** can
+show a short phrase to read out or type instead. It is a choice for each invite; the ticket stays
+the default. Both hosts need Tandem v0.129 or later, and v0.130 for **Add host**.
 
 **Derivation.** The phrase is four random words from a list of 7,776 (about 52 bits).
 Tandem always generates it. Everything else comes from it:
@@ -541,13 +551,14 @@ HKDF(root, "redeem")  -> the ticket's one-time secret
 
 **Record.** A [BEP 44](https://www.bittorrent.org/beps/bep_0044.html) mutable item on the
 BitTorrent Mainline DHT, in the [pkarr](https://github.com/pubky/pkarr) format so that it can
-also go through HTTPS relays where a network blocks the DHT. It holds the encrypted ticket ID
-and endpoint address, without the secret. The signed value may be at most 996 bytes: DHT nodes
-count its length prefix towards BEP 44's 1,000. A typical record takes 316, and one with 14
-direct addresses 956, so the issuer leaves out direct addresses beyond what fits. Nodes come and
-go, and drop the record after about two hours, so the issuer republishes it every 20 minutes. For
-that it stores the signed record, never the phrase or the keys. A record keeps the address it was
-made with: after a change of relays, create a new phrase, as with a ticket.
+also go through HTTPS relays where a network blocks the DHT. It holds, encrypted, whether it is
+for an agent or a host, the ticket ID and the endpoint address, without the secret. The signed
+value may be at most 996 bytes: DHT nodes count its length prefix towards BEP 44's 1,000. A
+typical record takes 316, and one with 14 direct addresses 956, so the issuer leaves out direct
+addresses beyond what fits. Nodes come and go, and drop the record after about two hours, so the
+issuer republishes it every 20 minutes. For that it stores the signed record, never the phrase or
+the keys. A record keeps the address it was made with: after a change of relays, create a new
+phrase, as with a ticket.
 
 **Publishing and lookup.** Both sides use the DHT and the relays `https://pkarr.pubky.org` and
 `https://relay.pkarr.org` at the same time. These relays read from and write to the same DHT, so
@@ -569,7 +580,10 @@ for the invite.
 **Redeeming.** The user types the phrase where a ticket is entered; capitals, commas and hyphens
 between the words do not matter. After the lookup, the usual check, preview, confirmation and
 single use apply. A phrase is easier to overhear than a ticket and the first to redeem it wins,
-so for host pairing the issuer will also confirm the other host before it gets any access.
+so for host pairing the issuer also [confirms the other host](#host-links) before it gets any
+access. Redeeming a pairing phrase only claims it. The host that claimed it asks every five
+seconds whether it was confirmed, and the link starts when it learns that it was, with the access
+that the issuer's user confirmed.
 
 **Privacy.** This is the one exception to not publishing endpoint addresses, and only the
 encrypted form is published. DHT nodes and relays still see the IP address of the publisher

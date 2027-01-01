@@ -1457,10 +1457,13 @@ export interface HostLinkAccess {
 // links"). Times are Unix ms.
 export interface HostLinkInfo extends HostLinkAccess {
   id: string;
+  // The asked host's own key, which the peer's user sees.
+  endpoint?: string;
   role: 'issuer' | 'importer';
   // Of a move (see replaces), also: 'offered' waits for the user of the asked
-  // host, 'accepted' until the new link works.
-  state: 'issued' | 'offered' | 'accepted' | 'active' | 'ended';
+  // host, 'accepted' until the new link works. Of a pairing by phrase, also:
+  // 'claimed' waits for the issuer's user, 'confirmed' for the other host.
+  state: 'issued' | 'offered' | 'accepted' | 'claimed' | 'confirmed' | 'active' | 'ended';
   endReason?: string;
   // The link takes the place of the fleet link with this parent or child.
   replaces?: 'parent' | 'child';
@@ -1472,7 +1475,7 @@ export interface HostLinkInfo extends HostLinkAccess {
   peerHostName?: string;
   peerEndpoint?: string;
   createdAt: number;
-  // Of an unredeemed ticket; a link has no deadline.
+  // Until the link is active; it then has no deadline.
   expiresAt?: number;
   pairedAt?: number;
   endedAt?: number;
@@ -1512,6 +1515,15 @@ export interface HostPreview extends HostLinkAccess {
   expiresAt: number;
   // The two hosts are paired already, and this would replace that link.
   replaces?: boolean;
+  // The other host's user has to agree before the link starts.
+  confirm?: boolean;
+}
+
+// A new pairing ticket, or the phrase that was asked for instead.
+export interface CreatedPairing {
+  ticket?: string;
+  phrase?: string;
+  link: HostLinkInfo;
 }
 
 export interface RelaySettings {
@@ -1780,9 +1792,10 @@ export type ClientMsg =
   | { t: 'held_remove'; id: string; hostId?: string; corrId?: string }
   // Ties the mention heldToken to another invite, or retries a failed message.
   | { t: 'held_resume'; id: string; heldToken?: string; inviteId?: string; hostId?: string; corrId?: string }
-  | ({ t: 'host_pair_create'; hostId?: string; corrId?: string } & HostLinkAccess)
+  | ({ t: 'host_pair_create'; phrase?: boolean; hostId?: string; corrId?: string } & HostLinkAccess)
   | { t: 'host_pair_check'; ticket: string; hostId?: string; corrId?: string }
   | ({ t: 'host_pair_redeem'; ticket: string; hostId?: string; corrId?: string } & HostLinkAccess)
+  | { t: 'host_pair_confirm'; hostLinkId: string; hostId?: string; corrId?: string }
   | { t: 'host_links'; hostId?: string; corrId?: string }
   | { t: 'host_link_access'; hostLinkId: string; grants: HostLinkLevel; hostId?: string; corrId?: string }
   | { t: 'host_link_unpair'; hostLinkId: string; hostId?: string; corrId?: string }
@@ -1991,9 +2004,9 @@ export type ServerMsg =
   | { t: 'hold_message' | 'held_resume'; corrId: string; held: HeldMessage }
   | { t: 'held_messages'; corrId: string; messages?: HeldMessage[] }
   | { t: 'held_remove'; corrId: string; ok: true }
-  | { t: 'host_pair_create'; corrId: string; ticket: string; link: HostLinkInfo }
+  | ({ t: 'host_pair_create'; corrId: string } & CreatedPairing)
   | { t: 'host_pair_check'; corrId: string; preview: HostPreview }
-  | { t: 'host_pair_redeem' | 'host_link_access' | 'host_link_unpair' | 'host_move'; corrId: string; link: HostLinkInfo }
+  | { t: 'host_pair_redeem' | 'host_pair_confirm' | 'host_link_access' | 'host_link_unpair' | 'host_move'; corrId: string; link: HostLinkInfo }
   | { t: 'host_links'; corrId: string; links?: HostLinkInfo[]; treeLinks?: TreeLinkInfo[] }
   | { t: 'host_remove'; corrId: string; peerHost: string }
   | { t: 'relay_settings'; corrId: string; relays: RelayStatus }

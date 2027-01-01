@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { LOCAL_HOST_ID, useStore } from '../store';
-import type { HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview, LinkPath, TreeLinkInfo } from '../wire';
-import { CheckTicketForm, Dialog, errorText, REFRESH_MS, remaining, TicketDialog } from './Invites';
+import type { CreatedPairing, HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview, LinkPath, TreeLinkInfo } from '../wire';
+import { CheckTicketForm, Dialog, errorText, HandOverField, REFRESH_MS, remaining, TicketDialog } from './Invites';
 
 // Lowest first; each level includes the ones before it.
 const LEVELS: { level: HostLinkLevel; label: string; allows: string }[] = [
@@ -22,10 +22,18 @@ const PATHS: Record<LinkPath, { label: string; title: string }> = {
 };
 
 const END_REASONS: Record<string, string> = {
-  expired: 'Ticket expired',
   revoked: 'Unpaired here',
   revoked_by_peer: 'Unpaired by the other host',
   replaced: 'Replaced by a new pairing',
+};
+
+// Of a pairing that ended before the hosts were paired.
+const PAIRING_END_REASONS: Record<string, string> = {
+  expired: 'Not used in time',
+  revoked: 'Given up here',
+  revoked_by_peer: 'Given up by the other host',
+  declined: 'Not confirmed by the other host',
+  failed: 'Pairing failed',
 };
 
 // Of a move that ended before it was done, which leaves the old link in use.
@@ -37,12 +45,28 @@ const MOVE_END_REASONS: Record<string, string> = {
   failed: 'Move failed',
 };
 
-// The states of a link that is not in use yet, and the button that ends each.
-const PENDING: Partial<Record<HostLinkInfo['state'], { status: string; end: string; act: string }>> = {
+// What a link that is not in use yet waits for, and the button that ends it.
+interface Pending { status: string; end: string; act: string }
+
+// The states of a move.
+const PENDING: Partial<Record<HostLinkInfo['state'], Pending>> = {
   issued: { status: 'Waiting for the other host to accept the move', end: 'Withdraw move', act: 'Withdraw' },
   offered: { status: 'Asks to move the link to Iroh: answer in the notifications', end: 'Decline move', act: 'Decline' },
   accepted: { status: 'Moving to Iroh. This host keeps trying until the hosts connect', end: 'Cancel move', act: 'Cancel' },
 };
+
+// The part of a host's key that people compare. Searching for another key that
+// starts the same is out of reach.
+const shortKey = (endpoint = '') => endpoint.slice(0, 16).replace(/(.{4})(?=.)/g, '$1 ');
+
+function pendingOf({ replaces, state, role, endpoint, peerEndpoint }: HostLinkInfo): Pending | undefined {
+  if (replaces) return PENDING[state];
+  if (state === 'confirmed') return { status: 'Confirmed. Waiting for the other host to connect', end: 'Cancel pairing', act: 'Cancel' };
+  if (state !== 'claimed') return undefined;
+  return role === 'issuer'
+    ? { status: `Used this host's phrase, and waits for you. Confirm only if that host shows that its key starts with ${shortKey(peerEndpoint)}`, end: 'Decline pairing', act: 'Decline' }
+    : { status: `Waiting for the other host to confirm this one, whose key starts with ${shortKey(endpoint)}`, end: 'Cancel pairing', act: 'Cancel' };
+}
 
 function LevelSelect({ label, max = 'admin', autoFocus, value, onChange }: {
   label: string;
@@ -61,13 +85,14 @@ function LevelSelect({ label, max = 'admin', autoFocus, value, onChange }: {
 const NO_DIRECTION = 'Give access in at least one direction.';
 const ADMIN_WARNING = 'Its owner can start agents and run commands here, as you can.';
 
-// Creates a pairing ticket and shows it, once.
+// Creates a pairing ticket or phrase and shows it, once.
 function PairHostDialog({ onClose }: { onClose: () => void }) {
   const createHostPairing = useStore((s) => s.createHostPairing);
   const [terms, setTerms] = useState<HostLinkAccess>({ access: 'operate', grants: 'none' });
+  const [asPhrase, setAsPhrase] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [created, setCreated] = useState<{ ticket: string; link: HostLinkInfo }>();
+  const [created, setCreated] = useState<CreatedPairing>();
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -76,16 +101,23 @@ function PairHostDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError('');
     try {
-      setCreated(await createHostPairing(terms));
+      setCreated(await createHostPairing({ ...terms, ...(asPhrase ? { phrase: true } : {}) }));
     } catch (err) {
       setError(errorText(err));
     } finally {
       setBusy(false);
     }
   };
+  if (created?.phrase) {
+    return <TicketDialog title="Pairing phrase" sub="Pairs one other host with this one" ticket={created.phrase} isPhrase holder="ask to pair their host with this one" onClose={onClose}>
+      On the other host, which needs Tandem v0.130 or later, open Fleet View, choose Enter ticket or phrase, and type the four words.
+      It then shows a key. Go on only if it starts with <code>{shortKey(created.link.endpoint)}</code>, which is this host's.
+      After that, this host asks you to confirm the other one, which gets no access before. The phrase works for an hour; the pairing lasts until either host ends it.
+    </TicketDialog>;
+  }
   if (created) {
-    return <TicketDialog title="Pairing ticket" sub="Pairs one other host with this one" ticket={created.ticket} holder="pair their host with this one" onClose={onClose}>
-      On the other host, open Fleet View, choose Enter ticket, and paste it.
+    return <TicketDialog title="Pairing ticket" sub="Pairs one other host with this one" ticket={created.ticket ?? ''} holder="pair their host with this one" onClose={onClose}>
+      On the other host, open Fleet View, choose Enter ticket or phrase, and paste it.
       {created.link.expiresAt !== undefined && ` The ticket ends ${remaining(created.link.expiresAt - Date.now())}; the pairing lasts until either host ends it.`}
     </TicketDialog>;
   }
@@ -95,6 +127,7 @@ function PairHostDialog({ onClose }: { onClose: () => void }) {
         <LevelSelect autoFocus label="What this host asks to do there" value={terms.access} onChange={(access) => setTerms({ ...terms, access })} />
         <LevelSelect label="What the other host may do here" value={terms.grants} onChange={(grants) => setTerms({ ...terms, grants })} />
         {terms.grants === 'admin' && <p className="invite-warning">{ADMIN_WARNING}</p>}
+        <HandOverField asPhrase={asPhrase} onChange={setAsPhrase} />
         <p className="paddler-details-card">
           The other host can lower either level when it pairs. The pairing covers these two hosts only: neither sees the hosts behind the other.
           While it exists, this host stays reachable over Iroh, directly or through a relay that cannot read the traffic.
@@ -102,20 +135,23 @@ function PairHostDialog({ onClose }: { onClose: () => void }) {
       </div>
       {error && <div className="modal-err" role="alert">{error}</div>}
       <div className="foot">
-        {busy && <span role="status">Creating… connecting to a relay can take a minute.</span>}
+        {busy && <span role="status">{asPhrase ? 'Creating and publishing… this can take a minute.' : 'Creating… connecting to a relay can take a minute.'}</span>}
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
-        <button type="submit" className="btn primary" disabled={busy}>Create ticket</button>
+        <button type="submit" className="btn primary" disabled={busy}>{asPhrase ? 'Create phrase' : 'Create ticket'}</button>
       </div>
     </form>
   </Dialog>;
 }
 
-// Checks a pasted pairing ticket, shows what it offers, and pairs on confirmation.
-function RedeemPairingDialog({ onClose }: { onClose: () => void }) {
+// Checks a pairing ticket or phrase, shows what it offers, and pairs on
+// confirmation. With a phrase the other host's user has to confirm too, and the
+// dialog closes once links says that they answered.
+function RedeemPairingDialog({ links, onClose }: { links: HostLinkInfo[]; onClose: () => void }) {
   const checkHostPairing = useStore((s) => s.checkHostPairing);
   const redeemHostPairing = useStore((s) => s.redeemHostPairing);
   const [ticket, setTicket] = useState('');
   const [preview, setPreview] = useState<HostPreview>();
+  const [claimed, setClaimed] = useState<HostLinkInfo>();
   const [terms, setTerms] = useState<HostLinkAccess>({ access: 'none', grants: 'none' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -127,14 +163,33 @@ function RedeemPairingDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError('');
     try {
-      await redeemHostPairing(ticket, terms);
-      onClose();
+      const link = await redeemHostPairing(ticket, terms);
+      if (link.state === 'claimed') setClaimed(link);
+      else onClose();
     } catch (err) {
       setError(errorText(err));
       setBusy(false);
     }
   };
-  return <Dialog title="Enter pairing ticket" sub="Links this host with the one that made the ticket" dismissible={!ticket} onClose={() => { if (!busy) onClose(); }}>
+  const answered = links.some((l) => l.id === claimed?.id && l.state !== 'claimed');
+  useEffect(() => {
+    if (answered) onClose();
+  }, [answered]);
+  if (claimed) {
+    return <Dialog title="Waiting for the other host" sub="Its user has to confirm this host" dismissible={false} onClose={onClose}>
+      <div className="paddler-form">
+        <dl className="invite-preview">
+          <dt>This host's key starts with</dt><dd><code>{shortKey(claimed.endpoint)}</code></dd>
+        </dl>
+        <p className="paddler-details-card">
+          The other host now shows the key of the host that used the phrase. Its user confirms it if it starts the same.
+          The hosts are then paired within seconds. You can close this; Paired hosts shows how it went.
+        </p>
+      </div>
+      <div className="foot"><button type="button" className="btn primary" autoFocus onClick={onClose}>Done</button></div>
+    </Dialog>;
+  }
+  return <Dialog title="Enter pairing ticket or phrase" sub="Links this host with the one that made it" dismissible={!ticket} onClose={() => { if (!busy) onClose(); }}>
     {preview
       ? <form className="invite-form" onSubmit={(e) => void redeem(e)}>
         <div className="paddler-form">
@@ -142,12 +197,13 @@ function RedeemPairingDialog({ onClose }: { onClose: () => void }) {
             <dt>Host</dt><dd>{preview.peerHostName || 'unnamed'} <span className="paddler-faint">(the name it gives itself)</span></dd>
             <dt>Key</dt><dd><code>{preview.peerEndpoint}</code></dd>
           </dl>
+          {preview.confirm && <p className="invite-warning">Go on only if the other host shows, below its phrase, that its key starts with <code>{shortKey(preview.peerEndpoint)}</code>. Otherwise this may be someone else's host.</p>}
           {preview.replaces && <p className="invite-warning">These hosts are paired already. This replaces that pairing and its access levels.</p>}
           <LevelSelect autoFocus label="What the other host may do here" max={preview.grants} value={terms.grants} onChange={(grants) => setTerms({ ...terms, grants })} />
           {terms.grants === 'admin' && <p className="invite-warning">{ADMIN_WARNING}</p>}
           <LevelSelect label="What this host may do there" max={preview.access} value={terms.access} onChange={(access) => setTerms({ ...terms, access })} />
           <p className="paddler-details-card">
-            The ticket sets the highest levels. The pairing covers these two hosts only, and lasts until either one ends it.
+            The other host set the highest levels{preview.confirm && ', and has to confirm this host'}. The pairing covers these two hosts only, and lasts until either one ends it.
           </p>
         </div>
         {error && <div className="modal-err" role="alert">{error}</div>}
@@ -157,7 +213,7 @@ function RedeemPairingDialog({ onClose }: { onClose: () => void }) {
           <button type="submit" className="btn primary" disabled={busy}>Pair</button>
         </div>
       </form>
-      : <CheckTicketForm ticket={ticket} onTicket={setTicket} check={checkHostPairing} onCancel={onClose}
+      : <CheckTicketForm submitLabel="Check" ticket={ticket} onTicket={setTicket} check={checkHostPairing} onCancel={onClose}
         onChecked={(next) => { setPreview(next); setTerms({ access: next.access, grants: next.grants }); }} />}
   </Dialog>;
 }
@@ -270,17 +326,19 @@ function TreeLinkRow({ link, moving, onMove, removing, setRemoving }: {
 function HostLinkRow({ link, now, onChanged }: { link: HostLinkInfo; now: number; onChanged: () => Promise<void> }) {
   const setHostLinkGrants = useStore((s) => s.setHostLinkGrants);
   const unpairHost = useStore((s) => s.unpairHost);
+  const confirmHostPairing = useStore((s) => s.confirmHostPairing);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const move = link.replaces ? PENDING[link.state] : undefined;
-  const unused = link.state === 'issued' && !move;
-  const over = link.state === 'ended' || ((unused || !!move) && link.expiresAt !== undefined && link.expiresAt <= now);
-  const endReasons = link.replaces && link.pairedAt === undefined ? MOVE_END_REASONS : END_REASONS;
-  const [endLabel, endAct] = move ? [move.end, move.act] : unused ? ['Withdraw ticket', 'Withdraw'] : ['Unpair', 'Unpair'];
+  const pending = pendingOf(link);
+  const unused = link.state === 'issued' && !pending;
+  const over = link.state === 'ended' || ((unused || !!pending) && link.expiresAt !== undefined && link.expiresAt <= now);
+  const endReasons = link.pairedAt !== undefined ? END_REASONS : link.replaces ? MOVE_END_REASONS : PAIRING_END_REASONS;
+  const [endLabel, endAct] = pending ? [pending.end, pending.act] : unused ? ['Withdraw', 'Withdraw'] : ['Unpair', 'Unpair'];
   // A name given in Fleet View reaches the host list only.
   const shownName = useStore((s) => link.peerHost && s.hosts.find((host) => host.link && (host.nodeId ?? host.id) === link.peerHost)?.name);
-  const name = shownName || link.peerName || link.peerHostName || link.peerHost || 'Unused pairing ticket';
+  // Of a host that is not paired yet, only the name it gives itself is known.
+  const name = shownName || (!link.replaces && pending && link.peerHostName) || link.peerName || link.peerHostName || link.peerHost || 'Unused ticket or phrase';
   const path = link.state === 'active' && link.path ? PATHS[link.path] : undefined;
 
   const run = async (change: Promise<HostLinkInfo>) => {
@@ -307,8 +365,8 @@ function HostLinkRow({ link, now, onChanged }: { link: HostLinkInfo; now: number
           {endReasons[link.endReason ?? 'expired'] ?? link.endReason}, {new Date(link.endedAt ?? link.expiresAt ?? link.createdAt).toLocaleString()}
           {link.peerUnaware && ' · the other host has not been told yet'}
         </div>
-        : unused || move
-          ? <div className="paddler-faint">{move ? `${move.status} · its access here: ${levelLabel(link.grants)} · this host's access there: ${levelLabel(link.access)}` : `Asks for ${levelLabel(link.access)} there, offers ${levelLabel(link.grants)} here`}{link.expiresAt !== undefined && ` · ends ${remaining(link.expiresAt - now)}`}</div>
+        : unused || pending
+          ? <div className="paddler-faint">{pending ? `${pending.status} · its access here: ${levelLabel(link.grants)} · this host's access there: ${levelLabel(link.access)}` : `Asks for ${levelLabel(link.access)} there, offers ${levelLabel(link.grants)} here`}{link.expiresAt !== undefined && ` · ends ${remaining(link.expiresAt - now)}`}</div>
           : <div className="fleet-link-levels">
             <label>Its access here:{' '}
               <select aria-label={`What ${name} may do here`} value={link.grants} disabled={busy}
@@ -322,12 +380,14 @@ function HostLinkRow({ link, now, onChanged }: { link: HostLinkInfo; now: number
           </div>}
       {error && <div className="paddlers-error" role="alert">{error}</div>}
     </div>
+    {!over && !confirming && !link.replaces && link.state === 'claimed' && link.role === 'issuer'
+      && <button type="button" className="btn primary" disabled={busy} aria-label={`Keys match, pair with ${name}`} onClick={() => void run(confirmHostPairing(link.id))}>Keys match, pair</button>}
     {!over && (confirming
       ? <>
         <button type="button" className="btn danger" disabled={busy} onClick={() => void run(unpairHost(link.id))}>{endLabel}</button>
         <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirming(false)}>Keep</button>
       </>
-      : <button type="button" className="btn ghost" disabled={busy} aria-label={unused ? endLabel : `${endLabel} ${move ? 'with ' : ''}${name}`} onClick={() => setConfirming(true)}>{endAct}</button>)}
+      : <button type="button" className="btn ghost" disabled={busy} aria-label={unused ? 'Withdraw ticket or phrase' : `${endLabel} ${pending ? 'with ' : ''}${name}`} onClick={() => setConfirming(true)}>{endAct}</button>)}
   </li>;
 }
 
@@ -374,7 +434,7 @@ export function HostLinksSection({ removing, setRemoving }: { removing?: string;
       <span className="insp-hint">Link a host outside this fleet, with an access level for each direction.</span>
       <span className="invites-acts">
         <button type="button" className="btn ghost" onClick={() => setDialog('create')}>Add host…</button>
-        <button type="button" className="btn ghost" onClick={() => setDialog('redeem')}>Enter ticket…</button>
+        <button type="button" className="btn ghost" onClick={() => setDialog('redeem')}>Enter ticket or phrase…</button>
       </span>
     </div>
     {error && <div className="paddlers-error" role="alert">Could not list paired hosts: {error}</div>}
@@ -394,6 +454,6 @@ export function HostLinksSection({ removing, setRemoving }: { removing?: string;
     </>}
     {typeof dialog === 'object' && <MoveLinkDialog link={dialog} onClose={close} />}
     {dialog === 'create' && <PairHostDialog onClose={close} />}
-    {dialog === 'redeem' && <RedeemPairingDialog onClose={close} />}
+    {dialog === 'redeem' && <RedeemPairingDialog links={links} onClose={close} />}
   </section>;
 }

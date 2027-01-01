@@ -60,7 +60,7 @@ import type {
   CreatedInvite,
   InviteInfo,
   InvitePreview,
-HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview,
+CreatedPairing, HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview,
   InviteTerms,
   RelaySettings,
   RelayStatus,
@@ -828,9 +828,11 @@ export interface StoreState {
   redeemInvite: (ticket: string, agent: InviteAgent, terms: InviteTerms & { alias?: string }, hostId?: string) => Promise<InviteInfo>;
   revokeInvite: (inviteId: string, hostId?: string) => Promise<InviteInfo>;
   // Pairs this host with one outside its fleet. The ticket is a credential, as above.
-  createHostPairing: (terms: HostLinkAccess) => Promise<{ ticket: string; link: HostLinkInfo }>;
+  createHostPairing: (terms: HostLinkAccess & { phrase?: boolean }) => Promise<CreatedPairing>;
   checkHostPairing: (ticket: string, signal?: AbortSignal) => Promise<HostPreview>;
   redeemHostPairing: (ticket: string, terms: HostLinkAccess) => Promise<HostLinkInfo>;
+  // Agrees to pair with the host that used a phrase made here.
+  confirmHostPairing: (hostLinkId: string) => Promise<HostLinkInfo>;
   listHostLinks: (signal?: AbortSignal) => Promise<HostLinkList>;
   // Changes what the other host may do on this one.
   setHostLinkGrants: (hostLinkId: string, grants: HostLinkLevel) => Promise<HostLinkInfo>;
@@ -1945,12 +1947,13 @@ export const useStore = create<StoreState>((set, get, api) => {
         pendingAdmin.get(msg.corrId)?.(msg.ok);
         return;
       case 'host_pair_create':
-        pendingAdmin.get(msg.corrId)?.({ ticket: msg.ticket, link: msg.link });
+        pendingAdmin.get(msg.corrId)?.({ ticket: msg.ticket, phrase: msg.phrase, link: msg.link });
         return;
       case 'host_pair_check':
         pendingAdmin.get(msg.corrId)?.(msg.preview);
         return;
       case 'host_pair_redeem':
+      case 'host_pair_confirm':
       case 'host_link_access':
       case 'host_link_unpair':
       case 'host_move':
@@ -2557,7 +2560,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     pendingDashboardReads.set(corrId, finish);
     if (!client.send({ ...request, corrId })) finish(undefined, 'Not connected to Tandem');
   });
-  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'hold_message' | 'held_messages' | 'held_remove' | 'held_resume' | 'host_pair_create' | 'host_pair_check' | 'host_pair_redeem' | 'host_links' | 'host_link_access' | 'host_link_unpair' | 'host_move' | 'host_remove' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
+  const requestAdmin = <T,>(label: string, request: Extract<ClientMsg, { t: 'telegram_admin' | 'people_admin' | 'dashboard_access' | 'session_lineage' | 'sessions_started_by' | 'invite_create' | 'invite_check' | 'invite_redeem' | 'invite_list' | 'invite_revoke' | 'hold_message' | 'held_messages' | 'held_remove' | 'held_resume' | 'host_pair_create' | 'host_pair_check' | 'host_pair_redeem' | 'host_pair_confirm' | 'host_links' | 'host_link_access' | 'host_link_unpair' | 'host_move' | 'host_remove' | 'relay_settings' }>, signal?: AbortSignal, timeoutMs = 30_000) => new Promise<T>((resolve, reject) => {
     signal?.throwIfAborted();
     const corrId = nextCorr();
     const finish = (result?: unknown, error?: string) => {
@@ -3752,9 +3755,10 @@ export const useStore = create<StoreState>((set, get, api) => {
       requestAdmin('Waiting message', { t: 'held_remove', id, ...(isLocalHost(hostId) ? {} : { hostId }) }),
     resumeHeldMessage: (id, invite, hostId) =>
       requestAdmin<HeldMessage>('Waiting message', { t: 'held_resume', id, ...(invite ? { heldToken: invite.token, inviteId: invite.inviteId } : {}), ...(isLocalHost(hostId) ? {} : { hostId }) }),
-    createHostPairing: (terms) => requestAdmin('Pairing', { t: 'host_pair_create', ...terms }, undefined, INVITE_TIMEOUT_MS),
+    createHostPairing: (terms) => requestAdmin<CreatedPairing>('Pairing', { t: 'host_pair_create', ...terms }, undefined, INVITE_TIMEOUT_MS),
     checkHostPairing: (ticket, signal) => requestAdmin<HostPreview>('Pairing', { t: 'host_pair_check', ticket }, signal, INVITE_TIMEOUT_MS),
     redeemHostPairing: (ticket, terms) => requestAdmin<HostLinkInfo>('Pairing', { t: 'host_pair_redeem', ticket, ...terms }, undefined, INVITE_TIMEOUT_MS),
+    confirmHostPairing: (hostLinkId) => requestAdmin<HostLinkInfo>('Pairing', { t: 'host_pair_confirm', hostLinkId }),
     listHostLinks: (signal) => requestAdmin<HostLinkList>('Paired hosts', { t: 'host_links' }, signal),
     setHostLinkGrants: (hostLinkId, grants) => requestAdmin<HostLinkInfo>('Access', { t: 'host_link_access', hostLinkId, grants }),
     unpairHost: (hostLinkId) => requestAdmin<HostLinkInfo>('Unpair', { t: 'host_link_unpair', hostLinkId }),

@@ -27,8 +27,10 @@ type Invites interface {
 	SetRelays(config.RelayConfig) (invites.Relays, error)
 
 	PairCreate(ctx context.Context, want invites.HostAccess) (ticket string, info invites.HostLinkInfo, err error)
+	PairCreatePhrase(ctx context.Context, want invites.HostAccess) (phrase string, info invites.HostLinkInfo, err error)
 	PairCheck(ctx context.Context, ticket string) (invites.HostPreview, error)
 	PairRedeem(ctx context.Context, ticket string, want invites.HostAccess) (invites.HostLinkInfo, error)
+	ConfirmPairing(id string) (invites.HostLinkInfo, error)
 	HostLinks() ([]invites.HostLinkInfo, error)
 	SetHostGrant(id string, level federation.Level) (invites.HostLinkInfo, error)
 	Unpair(id string) (invites.HostLinkInfo, error)
@@ -140,9 +142,9 @@ func (c *connection) handleIntroduction(m clientMessage) {
 }
 
 // handleHostLink serves the host_* commands, which pair this host with others.
-// Like invites, only people send them and a ticket is never logged. The two
-// exceptions, host_move_offer and host_move_cancel, come from the host at the
-// other end of a tree link.
+// Like invites, only people send them, and a ticket or phrase is never logged.
+// The two exceptions, host_move_offer and host_move_cancel, come from the host
+// at the other end of a tree link.
 func (c *connection) handleHostLink(m clientMessage) {
 	svc := c.server.opts.Invites
 	if svc == nil {
@@ -156,11 +158,17 @@ func (c *connection) handleHostLink(m clientMessage) {
 	if err == nil {
 		switch m.T {
 		case "host_pair_create":
-			reply["ticket"], reply["link"], err = svc.PairCreate(ctx, want)
+			if m.Phrase {
+				reply["phrase"], reply["link"], err = svc.PairCreatePhrase(ctx, want)
+			} else {
+				reply["ticket"], reply["link"], err = svc.PairCreate(ctx, want)
+			}
 		case "host_pair_check":
 			reply["preview"], err = svc.PairCheck(ctx, m.Ticket)
 		case "host_pair_redeem":
 			reply["link"], err = svc.PairRedeem(ctx, m.Ticket, want)
+		case "host_pair_confirm":
+			reply["link"], err = svc.ConfirmPairing(m.HostLinkID)
 		case "host_links":
 			reply["treeLinks"] = svc.TreeLinks()
 			reply["links"], err = svc.HostLinks()

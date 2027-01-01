@@ -168,7 +168,7 @@ func TestPhraseIsPublishedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted := New(Options{Store: a.db, Messaging: a.msg, Transport: a.tr, Federation: a.fed, Rendezvous: a.inv.rdv, Notifications: a.notes, Now: a.clock.Now})
-	if due := restarted.toPublish(a.clock.Now(), links); len(due) != 1 || due[0].ID != well.ID {
+	if due := restarted.toPublish(a.clock.Now(), openPhrases(a.clock.Now(), links, nil)); len(due) != 1 || due[0].id != well.ID {
 		t.Fatalf("due after a restart = %+v", due)
 	}
 }
@@ -195,7 +195,7 @@ func TestPhraseRecordDropsExcessAddresses(t *testing.T) {
 		addr.Direct = append(addr.Direct, fmt.Sprintf("198.51.100.%d:40000", 100+i))
 	}
 	keys := rendezvous.Derive("any")
-	record, err := sealTicket(keys, ticket{ID: "grant", Secret: keys.Redeem, Addr: addr})
+	record, err := sealTicket(keys, ticket{ID: "grant", Secret: keys.Redeem, Addr: addr}, kindAgent)
 	if err != nil {
 		t.Fatal(err)
 	}

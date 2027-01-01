@@ -61,6 +61,18 @@ const (
 	TreeChild  = "child"
 )
 
+// A phrase can be overheard, so redeeming one only claims the pairing. Both
+// hosts keep a claimed row, which gives neither any access. The issuer's user
+// confirms the host that claimed it, and the link starts when that host redeems
+// again.
+const (
+	HostLinkClaimed   = "claimed"
+	HostLinkConfirmed = "confirmed" // issuer only
+
+	// claimLifetime is how long a claim waits for the issuer's user.
+	claimLifetime = int64(60 * 60 * 1000)
+)
+
 // ErrMoveRunning refuses a second move of one tree link.
 var ErrMoveRunning = errors.New("a move of the link with that host is already under way")
 
@@ -74,6 +86,7 @@ type HostLink struct {
 	Verifier   []byte // issuer only: hash of the ticket's secret
 	EndpointID string // the peer's authenticated Iroh endpoint
 	PeerHost   string
+	PeerName   string // what the peer of a claimed link calls itself
 	// Access is what this host may do on the peer, as the peer last said;
 	// Granted is what the peer may do here. A ticket holds the most each may be.
 	Access    string
@@ -87,16 +100,20 @@ type HostLink struct {
 	// Replaces is TreeParent or TreeChild when the link takes the place of a
 	// tree link. PeerHost is then known from the start.
 	Replaces string
-	// Ticket is what a host that was offered a move has to redeem.
+	// Ticket is what a host that was offered a move, or that claimed a pairing,
+	// has to redeem.
 	Ticket string
+	// PhraseRecord is the published record of a ticket that was handed over as a
+	// phrase and is still unused.
+	PhraseRecord []byte
 }
 
-const hostLinkColumns = `id, role, state, endReason, verifier, endpointId, peerHost, access, granted, createdAt, expiresAt, pairedAt, endedAt, notify, replaces, ticket`
+const hostLinkColumns = `id, role, state, endReason, verifier, endpointId, peerHost, access, granted, createdAt, expiresAt, pairedAt, endedAt, notify, replaces, ticket, peerName, phraseRecord`
 
 func scanHostLink(row interface{ Scan(...any) error }) (HostLink, error) {
 	var l HostLink
 	err := row.Scan(&l.ID, &l.Role, &l.State, &l.EndReason, &l.Verifier, &l.EndpointID, &l.PeerHost, &l.Access, &l.Granted,
-		&l.CreatedAt, &l.ExpiresAt, &l.PairedAt, &l.EndedAt, &l.Notify, &l.Replaces, &l.Ticket)
+		&l.CreatedAt, &l.ExpiresAt, &l.PairedAt, &l.EndedAt, &l.Notify, &l.Replaces, &l.Ticket, &l.PeerName, &l.PhraseRecord)
 	return l, err
 }
 
@@ -148,8 +165,8 @@ func (s *Store) AddHostTicket(l HostLink) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`INSERT INTO host_links (id, role, state, verifier, peerHost, access, granted, createdAt, expiresAt, replaces) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		l.ID, PeerLinkIssuer, PeerLinkIssued, l.Verifier, l.PeerHost, l.Access, l.Granted, l.CreatedAt, l.ExpiresAt, l.Replaces); err != nil {
+	if _, err := tx.Exec(`INSERT INTO host_links (id, role, state, verifier, peerHost, access, granted, createdAt, expiresAt, replaces, phraseRecord) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.ID, PeerLinkIssuer, PeerLinkIssued, l.Verifier, l.PeerHost, l.Access, l.Granted, l.CreatedAt, l.ExpiresAt, l.Replaces, l.PhraseRecord); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -272,7 +289,7 @@ func hostTicket(db peerLinkQuerier, id string, verifier []byte, now int64) (*Hos
 	if l == nil || l.Role != PeerLinkIssuer || subtle.ConstantTimeCompare(l.Verifier, verifier) != 1 {
 		return nil, ErrInviteUnknown
 	}
-	if l.State == PeerLinkEnded || l.State == PeerLinkIssued && now >= l.ExpiresAt {
+	if l.State == PeerLinkEnded || l.State != PeerLinkActive && now >= l.ExpiresAt {
 		return nil, ErrInviteEnded
 	}
 	return l, nil
@@ -280,8 +297,11 @@ func hostTicket(db peerLinkQuerier, id string, verifier []byte, now int64) (*Hos
 
 // RedeemHostTicket turns a ticket into an active link with peer, at the access
 // levels given. Redeeming it again from the same endpoint returns the link as
-// it stands, so a peer that lost the confirmation can recover it.
-func (s *Store) RedeemHostTicket(id string, verifier []byte, access, granted string, peer IrohPeer, now int64) (l *HostLink, first bool, err error) {
+// it stands, so a peer that lost the confirmation can recover it. A ticket that
+// was handed over as a phrase is only claimed, and becomes active when it is
+// redeemed again after ConfirmHostPairing, at the levels that were confirmed.
+// changed says whether this call changed the state.
+func (s *Store) RedeemHostTicket(id string, verifier []byte, access, granted string, peer IrohPeer, now int64) (l *HostLink, changed bool, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, false, err
@@ -290,14 +310,30 @@ func (s *Store) RedeemHostTicket(id string, verifier []byte, access, granted str
 	if l, err = hostTicket(tx, id, verifier, now); err != nil {
 		return nil, false, err
 	}
-	if l.State == PeerLinkActive {
+	if l.State != PeerLinkIssued {
 		if l.EndpointID != peer.EndpointID || l.PeerHost != peer.HostID {
 			return nil, false, ErrInviteUsed
 		}
-		return l, false, nil
+		if l.State != HostLinkConfirmed {
+			return l, false, nil
+		}
+		access, granted = l.Access, l.Granted
 	}
 	if l.PeerHost != "" && l.PeerHost != peer.HostID {
 		return nil, false, ErrInviteUnknown
+	}
+	if len(l.PhraseRecord) > 0 {
+		if err := checkIrohPeer(tx, peer, now); err != nil {
+			return nil, false, err
+		}
+		if _, err := tx.Exec(`UPDATE host_links SET state = ?, endpointId = ?, peerHost = ?, peerName = ?, access = ?, granted = ?, expiresAt = ?, phraseRecord = NULL WHERE id = ?`,
+			HostLinkClaimed, peer.EndpointID, peer.HostID, peer.Name, access, granted, now+claimLifetime, id); err != nil {
+			return nil, false, err
+		}
+		if l, err = hostLinkByID(tx, id); err != nil {
+			return nil, false, err
+		}
+		return l, true, tx.Commit()
 	}
 	if err := bindIrohPeer(tx, peer, now); err != nil {
 		return nil, false, err
@@ -318,9 +354,27 @@ func (s *Store) RedeemHostTicket(id string, verifier []byte, access, granted str
 	return l, true, tx.Commit()
 }
 
-// ImportHostLink stores a pairing this host redeemed, or completes a move it
-// accepted. Importing it again changes nothing, and a link ended here stays
-// ended.
+// ConfirmHostPairing notes that a person here agreed to pair with the host that
+// claimed a phrase.
+func (s *Store) ConfirmHostPairing(id string, now int64) (bool, error) {
+	return changed(s.db.Exec(`UPDATE host_links SET state = ? WHERE id = ? AND role = ? AND state = ? AND expiresAt > ?`,
+		HostLinkConfirmed, id, PeerLinkIssuer, HostLinkClaimed, now))
+}
+
+// AddHostClaim stores a pairing this host claimed with a phrase. Claiming it
+// again changes nothing.
+func (s *Store) AddHostClaim(l HostLink) error {
+	if l.ID == "" || l.Ticket == "" || l.EndpointID == "" || l.PeerHost == "" || l.ExpiresAt <= 0 {
+		return errors.New("invalid host pairing claim")
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO host_links (id, role, state, endpointId, peerHost, peerName, access, granted, createdAt, expiresAt, ticket) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.ID, PeerLinkImporter, HostLinkClaimed, l.EndpointID, l.PeerHost, l.PeerName, l.Access, l.Granted, l.CreatedAt, l.ExpiresAt, l.Ticket)
+	return err
+}
+
+// ImportHostLink stores a pairing this host redeemed, or completes a claim or
+// an accepted move. Importing it again changes nothing, and a link ended here
+// stays ended.
 func (s *Store) ImportHostLink(l HostLink, peer IrohPeer) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -328,7 +382,7 @@ func (s *Store) ImportHostLink(l HostLink, peer IrohPeer) error {
 	}
 	defer tx.Rollback()
 	have, err := hostLinkByID(tx, l.ID)
-	if err != nil || have != nil && have.State != HostLinkAccepted {
+	if err != nil || have != nil && have.State != HostLinkAccepted && have.State != HostLinkClaimed {
 		return err
 	}
 	if have != nil && (have.PeerHost != peer.HostID || have.EndpointID != peer.EndpointID) {
@@ -379,7 +433,7 @@ func (s *Store) SetHostLinkAccess(id, level string) (bool, error) {
 // EndHostLink ends a link, or withdraws a ticket or offer, and reports whether
 // it was live. The peer is to be told when this host ended a link.
 func (s *Store) EndHostLink(id, reason string, at int64) (bool, error) {
-	return changed(s.db.Exec(`UPDATE host_links SET state = ?, endReason = ?, endedAt = ?, notify = (? AND state = ?), ticket = '' WHERE id = ? AND state != ?`,
+	return changed(s.db.Exec(`UPDATE host_links SET state = ?, endReason = ?, endedAt = ?, notify = (? AND state = ?), ticket = '', phraseRecord = NULL WHERE id = ? AND state != ?`,
 		PeerLinkEnded, reason, at, reason == PeerLinkRevoked, PeerLinkActive, id, PeerLinkEnded))
 }
 
@@ -391,10 +445,10 @@ func (s *Store) HostLinkNotified(l HostLink) error {
 }
 
 // PruneHostLinks drops links that ended before before and whose peer knows,
-// and tickets and offers nobody used in time.
+// and tickets, offers and claims nobody took up in time.
 func (s *Store) PruneHostLinks(before, now int64) (bool, error) {
-	return changed(s.db.Exec(`DELETE FROM host_links WHERE state = ?1 AND notify = 0 AND endedAt < ?2 OR state IN (?3, ?5) AND expiresAt <= ?4`,
-		PeerLinkEnded, before, PeerLinkIssued, now, HostLinkOffered))
+	return changed(s.db.Exec(`DELETE FROM host_links WHERE state = ?1 AND notify = 0 AND endedAt < ?2 OR state IN (?3, ?5, ?6, ?7) AND expiresAt <= ?4`,
+		PeerLinkEnded, before, PeerLinkIssued, now, HostLinkOffered, HostLinkClaimed, HostLinkConfirmed))
 }
 
 func changed(res sql.Result, err error) (bool, error) {

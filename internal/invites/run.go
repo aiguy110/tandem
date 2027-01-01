@@ -113,12 +113,12 @@ func (s *Service) tend(ctx context.Context) {
 			untold = append(untold, l)
 		}
 	}
-	hostsNeeded, untoldHosts, moves, err := s.tendHosts(now, peers)
+	hosts, err := s.tendHosts(now, peers)
 	if err != nil {
 		slog.Error("host links lookup failed", "error", err)
 		return
 	}
-	needed = needed || hostsNeeded
+	needed = needed || hosts.needed
 	s.mu.Lock()
 	up, idle := s.up, now.Sub(s.lastUse) > idleStop
 	s.up = needed || up && !idle
@@ -134,17 +134,20 @@ func (s *Service) tend(ctx context.Context) {
 		slog.Error("Iroh peers are out of reach", "error", err)
 		return
 	}
-	for _, l := range s.toPublish(now, links) {
-		go s.republish(ctx, l)
+	for _, p := range s.toPublish(now, openPhrases(now, links, hosts.links)) {
+		go s.republish(ctx, p)
 	}
 	for _, l := range untold {
 		go s.tellRevoked(ctx, l)
 	}
-	for _, l := range untoldHosts {
+	for _, l := range hosts.untold {
 		go s.tellGrant(ctx, l)
 	}
-	for _, l := range moves {
+	for _, l := range hosts.moves {
 		go s.finishMove(ctx, l)
+	}
+	for _, l := range hosts.claims {
+		go s.finishPairing(ctx, l)
 	}
 	if greet && ctx.Err() == nil {
 		s.mu.Lock()

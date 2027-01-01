@@ -2658,7 +2658,7 @@ func (c *connection) handle(m clientMessage) {
 		go c.handleInvite(m)
 	case "hold_message", "held_messages", "held_remove", "held_resume":
 		go c.handleHeld(m)
-	case "host_pair_create", "host_pair_check", "host_pair_redeem", "host_links", "host_link_access", "host_link_unpair",
+	case "host_pair_create", "host_pair_check", "host_pair_redeem", "host_pair_confirm", "host_links", "host_link_access", "host_link_unpair",
 		"host_move", "host_move_offer", "host_move_cancel", "host_remove":
 		go c.handleHostLink(m)
 	case "introduction_create", "introduction_accept":

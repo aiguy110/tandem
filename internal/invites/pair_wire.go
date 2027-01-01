@@ -31,6 +31,9 @@ type hostOffer struct {
 	Host hostInfo `json:"host"`
 	HostAccess
 	ExpiresInMs int64 `json:"expiresInMs"`
+	// Confirm: the issuer's user still has to agree to the host that redeems,
+	// so a redemption only claims the pairing.
+	Confirm bool `json:"confirm,omitempty"`
 }
 
 // hostRedemption carries the levels its user agreed to, again seen from the
@@ -199,7 +202,8 @@ func (s *Service) hostRoutes() http.Handler {
 }
 
 func (s *Service) hostOffer(l *store.HostLink) hostOffer {
-	return hostOffer{Host: s.host(), HostAccess: accessOf(*l), ExpiresInMs: l.ExpiresAt - s.now().UnixMilli()}
+	return hostOffer{Host: s.host(), HostAccess: accessOf(*l), ExpiresInMs: l.ExpiresAt - s.now().UnixMilli(),
+		Confirm: len(l.PhraseRecord) > 0 || l.State == store.HostLinkClaimed}
 }
 
 func (s *Service) serveHostCheck(_ context.Context, peer string, in proof) (any, error) {
@@ -207,7 +211,7 @@ func (s *Service) serveHostCheck(_ context.Context, peer string, in proof) (any,
 	if err != nil {
 		return nil, err
 	}
-	if l.State == store.PeerLinkActive && l.EndpointID != peer {
+	if l.State != store.PeerLinkIssued && l.EndpointID != peer {
 		return nil, store.ErrInviteUsed
 	}
 	slog.Info("host pairing ticket checked by a peer", "grant", l.ID, "peer_endpoint", peer)
@@ -239,13 +243,21 @@ func (s *Service) serveHostRedeem(_ context.Context, peer string, in hostRedempt
 	if err != nil {
 		return nil, err
 	}
-	l, first, err := s.st.RedeemHostTicket(in.ID, verifier(in.Secret), want.Access.String(), want.Grants.String(),
+	l, changed, err := s.st.RedeemHostTicket(in.ID, verifier(in.Secret), want.Access.String(), want.Grants.String(),
 		store.IrohPeer{EndpointID: peer, HostID: host.ID, Name: host.Name, Alias: alias}, now)
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("hosts paired", "grant", l.ID, "role", l.Role, "first", first, "peer_host", l.PeerHost, "peer_endpoint", peer, "access", l.Access, "granted", l.Granted)
-	if first {
+	if l.State == store.HostLinkClaimed {
+		if changed {
+			slog.Info("host pairing claimed; waiting for a person here", "grant", l.ID, "peer_host", l.PeerHost, "peer_endpoint", peer, "access", l.Access, "granted", l.Granted)
+			s.changed()
+			s.Wake()
+		}
+		return s.hostOffer(l), nil
+	}
+	slog.Info("hosts paired", "grant", l.ID, "role", l.Role, "first", changed, "peer_host", l.PeerHost, "peer_endpoint", peer, "access", l.Access, "granted", l.Granted)
+	if changed {
 		if l.Replaces != "" {
 			s.fed.LinkMoved(l.PeerHost, l.Replaces)
 		}
@@ -274,8 +286,8 @@ func (s *Service) serveHostGrant(_ context.Context, peer string, in hostGrant) (
 	switch {
 	case in.Ended:
 		s.hostLinkGone(*l)
-	case l.State == store.HostLinkAccepted:
-		return nil, errMoveUnfinished
+	case unfinished(l):
+		return nil, errUnfinished
 	case l.State != store.PeerLinkActive:
 		return nil, &wireError{codeEnded, "the host link ended"}
 	case in.Access == federation.LevelDirectory:
@@ -288,10 +300,14 @@ func (s *Service) serveHostGrant(_ context.Context, peer string, in hostGrant) (
 	return struct{}{}, nil
 }
 
-// errMoveUnfinished answers a peer that already moved its link while this host
+// errUnfinished answers a peer whose link is active already while this host
 // waits for the reply to its redemption. The peer tries again; codeEnded would
 // make it end the new link.
-var errMoveUnfinished = &wireError{codeFailed, "the move of the link is not finished here yet"}
+var errUnfinished = &wireError{codeFailed, "the link is not finished here yet"}
+
+func unfinished(l *store.HostLink) bool {
+	return l.State == store.HostLinkAccepted || l.State == store.HostLinkClaimed || l.State == store.HostLinkConfirmed
+}
 
 // mayTunnel returns the link a tunnel is for, if it gives the caller access.
 func (s *Service) mayTunnel(peer string, h http.Header) (*store.HostLink, error) {
@@ -299,8 +315,8 @@ func (s *Service) mayTunnel(peer string, h http.Header) (*store.HostLink, error)
 	switch {
 	case err != nil:
 		return nil, err
-	case l.State == store.HostLinkAccepted:
-		return nil, errMoveUnfinished
+	case unfinished(l):
+		return nil, errUnfinished
 	case l.State != store.PeerLinkActive:
 		return nil, &wireError{codeEnded, "the host link ended"}
 	case h.Get(hostHeader) != l.PeerHost:

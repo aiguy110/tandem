@@ -356,6 +356,7 @@ var commandLevels = map[string]Level{
 	"host_pair_create":         LevelAdmin,
 	"host_pair_check":          LevelAdmin,
 	"host_pair_redeem":         LevelAdmin,
+	"host_pair_confirm":        LevelAdmin,
 	"host_links":               LevelAdmin,
 	"host_link_access":         LevelAdmin,
 	"host_link_unpair":         LevelAdmin,
