@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2343,6 +2344,40 @@ func TestDescendantNotificationsRefreshWhenIntermediatePushes(t *testing.T) {
 			t.Fatalf("stale descendant notification remained: %#v", handler.systemNotifications(seeAll))
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Two hosts paired in both directions receive each other's broadcasts. One
+// that changes nothing must not cause another, or they would go on forever.
+func TestUnchangedRemoteNotificationsAreNotBroadcast(t *testing.T) {
+	db, backend, _, _, _ := setupWS(t, 0)
+	fed := &testFederation{}
+	handler := New(Options{Token: "secret", Registry: backend, Automation: &automation.Service{Store: db}, Notifications: notifications.New(), Federation: fed})
+	t.Cleanup(handler.Close)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	c := dial(t, "ws"+strings.TrimPrefix(server.URL, "http"))
+	send(t, c, map[string]any{"t": "list_system_notifications", "corrId": "ready"})
+	for recv(t, c)["corrId"] != "ready" {
+	}
+	one := `{"t":"system_notifications","notifications":[{"id":"n","title":"News","actions":[{"id":"ok","label":"OK"}]}]}`
+	none := `{"t":"system_notifications","notifications":[]}`
+	for _, list := range []string{none, one, one, none, none} {
+		handler.broadcastFederationEvent("peer", json.RawMessage(list))
+	}
+	send(t, c, map[string]any{"t": "list_system_notifications", "corrId": "end"})
+	var sizes []int
+	for {
+		got := recv(t, c)
+		if got["corrId"] == "end" {
+			break
+		}
+		if got["t"] == "system_notifications" {
+			sizes = append(sizes, len(got["notifications"].([]any)))
+		}
+	}
+	if !slices.Equal(sizes, []int{1, 0}) {
+		t.Errorf("broadcast lists of sizes %v, want one for each change", sizes)
 	}
 }
 

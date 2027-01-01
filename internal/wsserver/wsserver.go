@@ -15,6 +15,7 @@ import (
 	"github.com/aiguy110/tandem/internal/progress"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -431,7 +432,6 @@ func (h *Handler) broadcastFederationEvent(hostID string, payload json.RawMessag
 			return
 		}
 		h.setRemoteNotifications(hostID, relayed.Notifications)
-		h.broadcastSystemNotifications(nil)
 		// A host folds its own descendants' notifications into the list it
 		// pushes, so a change there is the only signal that one of theirs
 		// changed. Those hosts are tracked under their own route IDs; re-read
@@ -3489,10 +3489,14 @@ func (h *Handler) systemNotifications(see func(string) bool) []notifications.Not
 	return items
 }
 
-// setRemoteNotifications records a host's own notifications. Entries the host
-// relays for its descendants are dropped: this daemon reaches each descendant
-// under its route ID and tracks its list there, so keeping the relayed copy
-// would show the same notification twice, once with a stale snapshot.
+// setRemoteNotifications records a host's own notifications, and broadcasts a
+// change. Two hosts that are paired in both directions receive each other's
+// broadcasts, so answering a list that changed nothing would never end.
+//
+// Entries the host relays for its descendants are dropped: this daemon reaches
+// each descendant under its route ID and tracks its list there, so keeping the
+// relayed copy would show the same notification twice, once with a stale
+// snapshot.
 func (h *Handler) setRemoteNotifications(hostID string, items []notifications.Notification) {
 	own := make([]notifications.Notification, 0, len(items))
 	for _, item := range items {
@@ -3502,9 +3506,13 @@ func (h *Handler) setRemoteNotifications(hostID string, items []notifications.No
 		own = append(own, item)
 	}
 	h.mu.Lock()
+	changed := !slices.EqualFunc(h.remoteNotifications[hostID], own, func(a, b notifications.Notification) bool { return reflect.DeepEqual(a, b) })
 	h.remoteNotifications[hostID] = own
 	h.mu.Unlock()
 	h.updateLegacyAttention(hostID, own)
+	if changed {
+		h.broadcastSystemNotifications(nil)
+	}
 }
 
 // refreshDescendantNotifications re-reads the notifications of every connected
@@ -3579,7 +3587,6 @@ func (h *Handler) fetchHostNotifications(hostID string) {
 	}
 	slog.Debug("remote notification list refreshed", "host_id", hostID, "count", len(envelope.Notifications))
 	h.setRemoteNotifications(hostID, envelope.Notifications)
-	h.broadcastSystemNotifications(nil)
 }
 
 // broadcastSystemNotifications matches the notifications.Center subscriber
