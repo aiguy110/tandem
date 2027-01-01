@@ -532,9 +532,23 @@ HKDF(root, "redeem")  -> the ticket's one-time secret
 **Record.** A [BEP 44](https://www.bittorrent.org/beps/bep_0044.html) mutable item on the
 BitTorrent Mainline DHT, in the [pkarr](https://github.com/pubky/pkarr) format so that it can
 also go through HTTPS relays where a network blocks the DHT. It holds the encrypted ticket ID
-and endpoint address, without the secret, and must fit in 1,000 bytes. Nodes drop it after
-about two hours, so the issuer republishes it every hour. For that it stores the signed
+and endpoint address, without the secret. The signed value may be at most 996 bytes: DHT nodes
+count its length prefix towards BEP 44's 1,000. A typical record takes 316, and one with 14
+direct addresses 956, so the issuer leaves out direct addresses beyond what fits. Nodes drop it
+after about two hours, so the issuer republishes it every hour. For that it stores the signed
 record, never the phrase or the keys.
+
+**Publishing and lookup.** Both sides use the DHT and the relays `https://pkarr.pubky.org` and
+`https://relay.pkarr.org` at the same time. These relays read from and write to the same DHT, so
+a record published one way is found the other way.
+
+- Publishing counts as done once at least ten DHT nodes have the record, and is repeated
+  otherwise. pkarr.pubky.org reports the number too; relay.pkarr.org does not.
+- The first valid answer to a lookup wins. "Not found" is only final after a few tries over about
+  15 seconds. A `429` from a relay means try again later, not that the record is missing.
+- Go builds, signs and encrypts the record and talks to the relays. Only the DHT part is in the
+  Iroh helper. It starts a DHT node for each operation and stops it afterwards, because one that
+  keeps running on a public address starts serving the DHT to others.
 
 **Lifetime.** An unused phrase expires after an hour, or with the invite if that is sooner.
 Publishing stops when it is redeemed, revoked or expired. The link keeps the lifetime chosen
@@ -548,3 +562,30 @@ host before it gets any access.
 **Privacy.** This is the one exception to not publishing endpoint addresses, and only the
 encrypted form is published. DHT nodes and relays still see the IP address of the publisher
 and of whoever looks the record up, and when. The dialog says so.
+
+**Measured on 2026-12-31** ([roadmap 8.1](roadmap.md#8-invite-phrases); code on the branch
+`spike/phrase-lookup`), between a home network behind NAT and an AWS host. Every DHT operation
+started a new node, and lookups did not use the bootstrap node that pkarr.org runs.
+
+| Operation | Worked | Median | 95th percentile |
+|---|---|---|---|
+| Publish to the DHT | 100 of 100, one on a single node | 3.4–4.4 s | 5.5 s |
+| Look up on the DHT, home to AWS | 49 of 50 | 0.4 s | 0.5 s |
+| Look up on the DHT, AWS to home | 50 of 50 | 0.5 s | 0.8 s |
+| Publish through pkarr.pubky.org, find on the DHT | 20 of 20 | 3.3 s, 0.3 s | 5.5 s, 1.1 s |
+| Publish through relay.pkarr.org, find on the DHT | 20 of 20 | 8.5 s, 0.4 s | 38 s, 0.7 s |
+| Look up a DHT record through pkarr.pubky.org | 99 of 100 | 0.4–0.6 s | 0.4–1.6 s |
+| Look up on the DHT 15, 30 and 60 minutes after the only publication | 30, 30 and 29 of 30 | 0.3 s | 0.6 s |
+
+- **Misses:** the record that reached a single node was the one not found, by any route. Apart
+  from it, 3 of about 300 single lookups missed a record that was there. Two of those were tried
+  again, and every later try found them.
+- **UDP blocked** (all but DNS): the DHT fails after 2.2 s. Publishing through pkarr.pubky.org
+  worked 10 of 10 times, and both relays found the records published on the DHT (3 of 3 each, at
+  most 1.1 s).
+- **Relays:** relay.pkarr.org answers `429` after a few requests in a row, which one lookup does
+  not reach. pkarr.pubky.app is the same server as pkarr.pubky.org. `https://dns.iroh.link/pkarr`
+  accepts the records too, but keeps them to itself instead of using the DHT, so it is not used.
+- **Helper size:** 7.81 MB to 8.23 MB (5% more) with the `mainline` crate, on amd64.
+- **Key derivation:** Argon2id with 256 MiB and three passes takes 0.3 s on a desktop and 0.8 s on
+  a small cloud host.
