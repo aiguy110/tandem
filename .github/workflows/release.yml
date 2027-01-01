@@ -4,13 +4,19 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - "**"
+      - "!master"
+    paths:
+      - ".github/workflows/release.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    if: github.ref_type == 'tag'
     strategy:
       fail-fast: false
       matrix:
@@ -66,9 +72,77 @@ jobs:
             tandem_${{ matrix.goos }}_${{ matrix.goarch }}.sha256
           if-no-files-found: error
 
+  omp:
+    name: Build and smoke omp linux/${{ matrix.arch }}/${{ matrix.libc }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, arch: amd64, libc: glibc, target: linux-x64, image: "ubuntu:22.04" }
+          - { runner: ubuntu-24.04-arm, arch: arm64, libc: glibc, target: linux-arm64, image: "ubuntu:22.04" }
+          - { runner: ubuntu-22.04, arch: amd64, libc: musl, target: linux-musl-x64, image: "alpine:3.22" }
+          - { runner: ubuntu-24.04-arm, arch: arm64, libc: musl, target: linux-musl-arm64, image: "alpine:3.22" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      OMP_TARGET: ${{ matrix.target }}
+      OMP_ASSET: omp_linux_${{ matrix.arch }}_${{ matrix.libc }}.gz
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: aiguy110/oh-my-pi
+          # An immutable source pin, not the moving tandem branch or the host's ACP pin.
+          ref: 25a753bfc23b7901e0757e01a0e25435da45ef1c
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      # The fork does not change the native code. Its fetcher verifies the exact
+      # workspace version's published glibc addon; npm does not ship musl addons.
+      - name: Install published glibc addon
+        if: matrix.libc == 'glibc'
+        run: bun scripts/tandem-fetch-natives.ts
+      - name: Build musl addon
+        if: matrix.libc == 'musl'
+        run: bun scripts/bazel-natives.ts "$OMP_TARGET" -- --config=ci --jobs=4
+      - name: Build standalone omp
+        env:
+          RELEASE_TARGETS: ${{ matrix.target }}
+        run: bun run ci:release:build-binaries
+      - name: Compress and checksum
+        run: |
+          gzip -n -9 -c "packages/coding-agent/binaries/omp-$OMP_TARGET" > "$OMP_ASSET"
+          sha256sum "$OMP_ASSET" > "$OMP_ASSET.sha256"
+      - name: Smoke the packaged binary without Bun
+        env:
+          SMOKE_IMAGE: ${{ matrix.image }}
+          LIBC: ${{ matrix.libc }}
+        run: |
+          sha256sum -c "$OMP_ASSET.sha256"
+          gzip -dc "$OMP_ASSET" > "$RUNNER_TEMP/omp"
+          chmod +x "$RUNNER_TEMP/omp"
+          docker run --rm -e LIBC -v "$RUNNER_TEMP/omp:/usr/local/bin/omp:ro" "$SMOKE_IMAGE" sh -ec '
+            if [ "$LIBC" = musl ]; then apk add --no-cache libstdc++ libgcc; fi
+            export HOME="$(mktemp -d)"
+            omp --version
+            omp --smoke-test
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omp-linux-${{ matrix.arch }}-${{ matrix.libc }}
+          path: |
+            ${{ env.OMP_ASSET }}
+            ${{ env.OMP_ASSET }}.sha256
+          compression-level: 0
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub release
-    needs: build
+    if: github.ref_type == 'tag'
+    needs: [build, omp]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
