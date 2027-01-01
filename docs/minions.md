@@ -53,6 +53,10 @@ the user to take along.
   architecture and libc, checks their checksums, and puts them in one private directory. It
   changes no shell profile, service or existing omp or Tandem configuration. An existing
   Tandem on the machine is left alone. Linux only, like Tandem.
+  Starting with the first release that includes prebuilt omp, the matching Tandem tag has
+  `omp_linux_<amd64|arm64>_<glibc|musl>.gz` and a sibling `.gz.sha256` for each variant.
+  The checksum is for the gzip file, which decompresses to the executable. The musl build
+  needs the system `libstdc++` and `libgcc` packages; neither build needs Bun installed.
 - **Run.** `tandem minion` starts a daemon with its own `TANDEM_HOME` in that directory, on a
   free loopback port, and one omp session in the directory where the script was started. It
   connects outward only, over Iroh.
