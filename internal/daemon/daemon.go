@@ -79,6 +79,7 @@ import (
 	"github.com/aiguy110/tandem/internal/uploads"
 	"github.com/aiguy110/tandem/internal/vault"
 	"github.com/aiguy110/tandem/internal/voice"
+	"github.com/aiguy110/tandem/internal/wire"
 	"github.com/aiguy110/tandem/internal/workspace"
 	"github.com/aiguy110/tandem/internal/wsserver"
 )
@@ -298,7 +299,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		AgentExists: func(id string) bool { return agents != nil && agents.Get(id) != nil },
 		OnRequest: func(id, browserID, reqID, reason string) {
 			takeoverReconcile.track(id, reqID)
-			pushAgentEvent(agents, id, map[string]any{"kind": "takeover_request", "reqId": reqID, "reason": reason, "browserId": browserID})
+			pushAgentEvent(agents, id, takeoverRequestEvent{ReqID: reqID, Reason: reason, BrowserID: browserID})
 			blockForRequest(agents.Get(id))
 			attentionSources.request(attentionTakeover, id, reqID, "Browser takeover requested", reason,
 				attentionTakeoverDetails{ReqID: reqID, BrowserID: browserID, Reason: reason})
@@ -309,7 +310,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			// Persist the resolution as well as broadcasting browser_state. A
 			// transcript snapshot must be able to distinguish an old, completed
 			// takeover from one that is still waiting for the human.
-			pushAgentEvent(agents, id, map[string]any{"kind": "takeover_resolved", "reqId": reqID})
+			pushAgentEvent(agents, id, takeoverResolvedEvent{ReqID: reqID})
 			unblockAfterRequest(agents.Get(id), false)
 		},
 	})
@@ -362,23 +363,19 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			return agents.CWD(id)
 		},
 		OnRequest: func(req secretbroker.Request) {
-			details := map[string]any{"kind": "secret_request", "requestId": req.RequestID, "service": req.Service, "reason": req.Reason, "usage": req.Usage, "origin": req.Origin, "path": req.Path, "headerName": req.HeaderName}
-			if req.Usage == "vault" {
-				details["itemId"], details["itemName"], details["username"], details["hosts"], details["fields"], details["hasTotp"], details["hasHidden"] = req.ItemID, req.ItemName, req.Username, req.Hosts, req.Fields, req.HasTOTP, req.HasHidden
-			}
-			if req.Usage == "vault_create" {
-				details["itemName"], details["username"], details["passwordPolicy"], details["existing"] = req.ItemName, req.Username, req.PasswordPolicy, req.Existing
-			}
-			if req.Usage == "vault_capture" || req.Usage == "vault_file" {
-				details["itemId"], details["itemName"], details["username"], details["hosts"], details["field"], details["selector"], details["copy"] = req.ItemID, req.ItemName, req.Username, req.Hosts, req.Field, req.Selector, req.Copy
-			}
-			pushAgentEvent(agents, req.SessionID, details)
+			event := newSecretRequestEvent(req)
+			pushAgentEvent(agents, req.SessionID, event)
 			blockForRequest(agents.Get(req.SessionID))
-			attentionSources.request(attentionSecret, req.SessionID, req.RequestID, secretAttentionTitle(req.Usage), "", details)
+			details, err := wire.Encode(event, "kind", event.EventKind())
+			if err != nil {
+				slog.Error("secret request card not raised", "session_id", req.SessionID, "request_id", req.RequestID, "error", err)
+				return
+			}
+			attentionSources.request(attentionSecret, req.SessionID, req.RequestID, secretAttentionTitle(req.Usage), "", json.RawMessage(details))
 		},
 		OnResolved: func(sessionID, requestID string, granted bool) {
 			attentionSources.resolve(sessionAttentionID(attentionSecret, sessionID, requestID), attentionDecision(granted))
-			pushAgentEvent(agents, sessionID, map[string]any{"kind": "secret_resolved", "requestId": requestID, "granted": granted})
+			pushAgentEvent(agents, sessionID, secretResolvedEvent{RequestID: requestID, Granted: granted})
 			unblockAfterRequest(agents.Get(sessionID), false)
 		},
 	})
@@ -484,13 +481,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		},
 		NativeAvailable: func() bool { return broker != nil && broker.NativeWindowAvailable() },
 		OnRequest: func(req browser.InstanceRequest) {
-			pushAgentEvent(agents, req.SessionID, map[string]any{"kind": "browser_instance_request", "requestId": req.RequestID, "source": req.Source, "reason": req.Reason, "name": req.Name, "window": req.Window})
+			pushAgentEvent(agents, req.SessionID, browserInstanceRequestEvent{RequestID: req.RequestID, Source: req.Source, Reason: req.Reason, Name: req.Name, Window: req.Window})
 			blockForRequest(agents.Get(req.SessionID))
 			attentionSources.request(attentionInstance, req.SessionID, req.RequestID, "Additional browser requested", req.Reason, req)
 		},
 		OnResolved: func(sessionID, requestID string, granted bool, browserID string, auto bool) {
 			attentionSources.resolve(sessionAttentionID(attentionInstance, sessionID, requestID), attentionDecision(granted))
-			pushAgentEvent(agents, sessionID, map[string]any{"kind": "browser_instance_resolved", "requestId": requestID, "granted": granted, "browserId": browserID, "autoApproved": auto})
+			pushAgentEvent(agents, sessionID, browserInstanceResolvedEvent{RequestID: requestID, Granted: granted, BrowserID: &browserID, AutoApproved: &auto})
 			unblockAfterRequest(agents.Get(sessionID), false)
 		},
 	})
@@ -1505,7 +1502,7 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 	takeoverReconcile.abandon = takeovers.Abandon
 	takeoverReconcile.resolve = func(id, reqID string) {
 		attentionSources.resolve(sessionAttentionID(attentionTakeover, id, reqID), "expired")
-		pushAgentEvent(agents, id, map[string]any{"kind": "takeover_resolved", "reqId": reqID})
+		pushAgentEvent(agents, id, takeoverResolvedEvent{ReqID: reqID})
 		unblockAfterRequest(agents.Get(id), takeovers.HasLive(id))
 	}
 	go takeoverReconcile.run(ctx, restored, func() []string {
@@ -1533,13 +1530,13 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 		}
 		for _, summary := range agents.List() {
 			reconcileOrphanedSecrets(summary.ID, db.EventsOfKinds, func(sessionID, requestID string) {
-				pushAgentEvent(agents, sessionID, map[string]any{"kind": "secret_resolved", "requestId": requestID, "granted": false})
+				pushAgentEvent(agents, sessionID, secretResolvedEvent{RequestID: requestID})
 			})
 			reconcileOrphanedRequests(summary.ID, "browser_instance_request", "browser_instance_resolved", db.EventsOfKinds, func(sessionID, requestID string) {
 				if browserInstances.Pending(requestID) {
 					return
 				}
-				pushAgentEvent(agents, sessionID, map[string]any{"kind": "browser_instance_resolved", "requestId": requestID, "granted": false})
+				pushAgentEvent(agents, sessionID, browserInstanceResolvedEvent{RequestID: requestID})
 			})
 		}
 	}()
@@ -2443,12 +2440,7 @@ func messageBlockContinuation(kind string) bool {
 }
 
 func emitAudioState(s *session.Session, state string, seq int64, message string, durationMs int64) {
-	fields := map[string]any{"kind": "audio_state", "state": state, "seq": seq, "message": message}
-	if durationMs > 0 {
-		fields["durationMs"] = durationMs
-	}
-	payload, _ := json.Marshal(fields)
-	s.PushEvent(eventlog.Event{Kind: "audio_state", Payload: payload})
+	s.Record(audioStateEvent{State: state, Seq: seq, Message: message, DurationMs: max(durationMs, 0)})
 }
 
 // reattachBrowsers re-connects to externalized (Steel) browser sessions that
@@ -2531,21 +2523,12 @@ func reattachBrowsers(ctx context.Context, db *store.Store, broker *browser.Brok
 	}
 }
 
-func pushAgentEvent(agents *registry.Registry, id string, value any) {
+func pushAgentEvent(agents *registry.Registry, id string, payload wire.Event) {
 	if agents == nil {
 		return
 	}
-	s := agents.Get(id)
-	if s == nil {
-		return
-	}
-	payload, err := json.Marshal(value)
-	kind := ""
-	if object, ok := value.(map[string]any); ok {
-		kind, _ = object["kind"].(string)
-	}
-	if err == nil {
-		s.PushEvent(eventlog.Event{Kind: kind, Payload: payload})
+	if s := agents.Get(id); s != nil {
+		s.Record(payload)
 	}
 }
 

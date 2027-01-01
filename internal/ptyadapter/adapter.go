@@ -5,18 +5,20 @@ package ptyadapter
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"runtime"
 	"sync"
 	"time"
 
+	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	processx "github.com/aiguy110/tandem/internal/process"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // Capabilities describes the structured features a raw PTY can provide.
@@ -124,7 +126,7 @@ func (a *Adapter) Spawn(ctx context.Context, opts SpawnOptions) error {
 	a.terminal = terminal
 	a.cancel = cancel
 	a.mu.Unlock()
-	a.emit(statusEvent("working"))
+	a.report(agentadapter.StatusEvent{Status: agentadapter.StatusWorking})
 	go a.pump(terminal)
 	return nil
 }
@@ -133,24 +135,24 @@ func (a *Adapter) pump(terminal *processx.PTY) {
 	readErr := stream(terminal, a.emit)
 	exit, waitErr := terminal.Wait(context.Background())
 	if waitErr != nil {
-		a.emit(errorEvent(waitErr))
+		a.report(agentadapter.ErrorEvent{Message: waitErr.Error()})
 	}
 	if readErr != nil {
-		a.emit(errorEvent(fmt.Errorf("read PTY: %w", readErr)))
+		a.report(agentadapter.ErrorEvent{Message: "read PTY: " + readErr.Error()})
 	}
 	disposeErr := terminal.Dispose(context.Background())
 	if disposeErr != nil {
-		a.emit(errorEvent(fmt.Errorf("close PTY: %w", disposeErr)))
+		a.report(agentadapter.ErrorEvent{Message: "close PTY: " + disposeErr.Error()})
 	}
 	a.mu.Lock()
 	a.exit = exit
 	a.closed = true
 	a.mu.Unlock()
-	status := "idle"
+	status := agentadapter.StatusIdle
 	if waitErr != nil || readErr != nil || disposeErr != nil || exit.Code != 0 || exit.Signal != "" {
-		status = "error"
+		status = agentadapter.StatusError
 	}
-	a.emit(statusEvent(status))
+	a.report(agentadapter.StatusEvent{Status: status})
 	close(a.events)
 	close(a.done)
 }
@@ -189,6 +191,15 @@ func (a *Adapter) emit(event eventlog.Event) bool {
 	case <-a.stopping:
 		return false
 	}
+}
+
+func (a *Adapter) report(payload wire.Event) {
+	event, err := eventlog.Encode(payload)
+	if err != nil {
+		slog.Error("pty event not recorded", "session", a.id, "error", err)
+		return
+	}
+	a.emit(event)
 }
 
 // SendInput writes bytes without converting them through UTF-8 strings.
@@ -336,20 +347,4 @@ func defaultShell() string {
 		return shell
 	}
 	return "/bin/sh"
-}
-
-func statusEvent(status string) eventlog.Event {
-	payload, _ := json.Marshal(struct {
-		Kind   string `json:"kind"`
-		Status string `json:"status"`
-	}{"status", status})
-	return eventlog.Event{Kind: "status", Payload: payload}
-}
-
-func errorEvent(err error) eventlog.Event {
-	payload, _ := json.Marshal(struct {
-		Kind    string `json:"kind"`
-		Message string `json:"message"`
-	}{"error", err.Error()})
-	return eventlog.Event{Kind: "error", Payload: payload}
 }

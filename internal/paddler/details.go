@@ -17,10 +17,12 @@ const (
 )
 
 // InboxEntry is one inbox item in a paddler's details view.
+//
+//ts:name PaddlerInboxEntry
 type InboxEntry struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`
-	State    string `json:"state"` // pending | done | failed | discarded
+	State    string `json:"state" ts:"'pending' | 'done' | 'failed' | 'discarded'"`
 	Claimed  bool   `json:"claimed,omitempty"`
 	Attempts int    `json:"attempts,omitempty"`
 	Lane     string `json:"lane"`
@@ -39,6 +41,8 @@ type InboxEntry struct {
 
 // Thread is a conversation a paddler's session holds; replies on it come
 // back to that session (or a revival of it).
+//
+//ts:name PaddlerThread
 type Thread struct {
 	Thread       string `json:"thread"`
 	SessionID    string `json:"sessionId"`
@@ -49,6 +53,8 @@ type Thread struct {
 
 // FileGrant is a directory every session of the paddler may read and write
 // below, though it lies outside the session's workspace.
+//
+//ts:name PaddlerFileGrant
 type FileGrant struct {
 	Path      string `json:"path"`
 	CreatedAt string `json:"createdAt"`
@@ -56,13 +62,18 @@ type FileGrant struct {
 
 // Details is what the list view leaves out: recent inbox items, threads, file
 // grants and when each live session last had a message.
+//
+//ts:name PaddlerDetails
+//ts:export
 type Details struct {
-	Slug       string       `json:"slug"`
-	Inbox      []InboxEntry `json:"inbox"`
-	Threads    []Thread     `json:"threads"`
-	FileGrants []FileGrant  `json:"fileGrants"`
+	Slug    string       `json:"slug"`
+	Inbox   []InboxEntry `json:"inbox" ts:"nonnull"`
+	Threads []Thread     `json:"threads" ts:"nonnull"`
+	// Absent from hosts older than file grants.
+	FileGrants []FileGrant `json:"fileGrants" ts:"nonnull,optional"`
 	// Session id to RFC3339 time; sessions without a message are absent.
-	LastMessages map[string]string `json:"lastMessages"`
+	// Older hosts omit it.
+	LastMessages map[string]string `json:"lastMessages" ts:"nonnull,optional"`
 }
 
 func (s *Service) Details(ctx context.Context, slug string) (Details, error) {

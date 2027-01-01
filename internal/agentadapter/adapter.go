@@ -27,6 +27,11 @@ type AsideAdapter interface {
 	Aside(context.Context, string, []PromptBlock) (string, error)
 }
 
+// PromptBlock is one part of a prompt. Only the fields of its Type apply.
+//
+//ts:type { type: 'text'; text: string }
+//ts:type | { type: 'image'; assetId: string; mimeType: string; name?: string }
+//ts:type | { type: 'quote'; refSeq: number; role: string; quote: string; comment: string }
 type PromptBlock struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
@@ -56,7 +61,7 @@ type Approval struct {
 	ReqID      string           `json:"reqId"`
 	ToolCallID string           `json:"toolCallId"`
 	Title      string           `json:"title"`
-	Options    []ApprovalOption `json:"options"`
+	Options    []ApprovalOption `json:"options" ts:"nonnull"`
 	// Elicitation is set when the request is a form instead of options.
 	Elicitation *elicitation.Request `json:"elicitation,omitempty"`
 	// Source is the script version a daemon-owned request asks to approve.
@@ -127,11 +132,15 @@ type Distribution struct {
 	Integrity string `json:"integrity,omitempty"`
 	Path      string `json:"path"`
 }
+
+// Spec is what to start, and how.
+//
+//ts:name SpawnSpec
 type Spec struct {
 	// HostID selects a registered federation host at the browser boundary. It
 	// is consumed by wsserver and ignored by the local registry.
 	HostID        string              `json:"hostId,omitempty"`
-	Adapter       string              `json:"adapter"`
+	Adapter       string              `json:"adapter" ts:"'acp' | 'pty'"`
 	Agent         string              `json:"agent,omitempty"`
 	Harness       string              `json:"harness,omitempty"`
 	ACPArgs       []string            `json:"acpArgs,omitempty"`
@@ -139,24 +148,24 @@ type Spec struct {
 	Workspace     workspace.Workspace `json:"workspace"`
 	Name          string              `json:"name,omitempty"`
 	Task          string              `json:"task,omitempty"`
-	SessionConfig json.RawMessage     `json:"sessionConfig,omitempty"`
+	SessionConfig json.RawMessage     `json:"sessionConfig,omitempty" ts:"{ modeId?: string; configOptions?: Record<string, string | boolean> }"`
 	Preset        string              `json:"preset,omitempty"`
 	// HandoffFrom is the agent id whose transcript should be rendered into this
 	// agent's first user message (see internal/handoff). It is recorded on the
 	// spec so a restored agent still shows where it came from.
 	HandoffFrom string `json:"handoffFrom,omitempty"`
 	// HandoffMode is "full" (default) or "brief"; see internal/handoff.Mode.
-	HandoffMode    string          `json:"handoffMode,omitempty"`
+	HandoffMode    string          `json:"handoffMode,omitempty" ts:"'full' | 'brief'"`
 	Profile        *ProfileSpec    `json:"profile,omitempty"`
-	ResolvedLaunch *ResolvedLaunch `json:"resolvedLaunch,omitempty"`
+	ResolvedLaunch *ResolvedLaunch `json:"resolvedLaunch,omitempty" ts:"-"`
 	// Subagent marks a harness-owned child session (an ACP subagent) of
 	// another Tandem session. Such a session has no process of its own: its
 	// events arrive through its root session's adapter (docs/subagents.md).
-	Subagent *SubagentSpec `json:"subagent,omitempty"`
+	Subagent *SubagentSpec `json:"subagent,omitempty" ts:"-"`
 	// Paddler marks a session of a standing paddler (docs/orchestration.md).
 	// Its Context is fixed at spawn so the injected charter and memory
 	// snapshot stay stable for the session's lifetime.
-	Paddler *PaddlerSpec `json:"paddler,omitempty"`
+	Paddler *PaddlerSpec `json:"paddler,omitempty" ts:"{ slug: string }"`
 }
 
 // PaddlerSpec ties a session to a paddler. Primary marks the paddler's

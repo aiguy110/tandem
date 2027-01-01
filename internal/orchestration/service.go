@@ -600,8 +600,8 @@ func (s *Service) promptSession(log *slog.Logger, fire *store.OrchTriggerFire, a
 	}
 	text := a.Prompt + "\n\n[Tandem trigger " + quote(fire.Trigger.Name) + " fired for " + strconv.Itoa(fire.Total) + " event(s):]\n" + renderSummaries(fire.Summaries, fire.Total)
 	blocks := []agentadapter.PromptBlock{{Type: "text", Text: text}}
-	marker := map[string]any{"source": "trigger", "id": fire.Trigger.ID, "name": fire.Trigger.Name,
-		"lineage": lineage.Source{Kind: lineage.Trigger, Name: fire.Trigger.Name, MessageID: fire.Trigger.ID + ":" + strconv.Itoa(fire.N)}}
+	marker := agentadapter.OrchestrationMarker{Source: "trigger", ID: fire.Trigger.ID, Name: fire.Trigger.Name,
+		Lineage: lineage.Source{Kind: lineage.Trigger, Name: fire.Trigger.Name, MessageID: fire.Trigger.ID + ":" + strconv.Itoa(fire.N)}}
 	receipt, err := sess.EnqueuePromptWithStart(context.WithoutCancel(s.context()), blocks, promptEvent(text, blocks, marker), func(promptID string) error {
 		s.startChain(sess.ID, promptID, chain)
 		return nil

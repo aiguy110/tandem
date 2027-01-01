@@ -51,7 +51,7 @@ func (h *Handler) BroadcastAgentLinks(sessionID string) {
 		_, subscribed := c.subs[sessionID]
 		c.mu.Unlock()
 		if subscribed {
-			c.send(agentLinksEnvelope(view))
+			c.send(newAgentLinksMessage(view))
 		}
 	}
 }
@@ -62,20 +62,7 @@ func (h *Handler) BroadcastMessagingState() {
 	if h.opts.Messaging == nil {
 		return
 	}
-	state := h.opts.Messaging.State()
-	h.mu.Lock()
-	connections := make([]*connection, 0, len(h.connections))
-	for c := range h.connections {
-		connections = append(connections, c)
-	}
-	h.mu.Unlock()
-	for _, c := range connections {
-		c.send(messagingStateEnvelope(state))
-	}
-}
-
-func agentLinksEnvelope(view messaging.LinksView) map[string]any {
-	return map[string]any{"t": "agent_links", "sessionId": view.SessionID, "endpoint": view.Endpoint, "links": view.Links, "listed": view.Listed, "card": view.Card}
+	h.broadcast(messagingStateMessage{Paused: h.opts.Messaging.State().Paused}, nil)
 }
 
 // handlePeopleAdmin lists or changes the people who may message this host's
@@ -96,7 +83,7 @@ func (c *connection) handlePeopleAdmin(m clientMessage) {
 	if m.Action != "list" {
 		slog.Info("people browser action applied", "action", m.Action, "person", m.Person, "paddler", m.Slug, "origin", m.FederationOrigin)
 	}
-	c.send(withCorr(map[string]any{"t": "people_admin", "people": people}, m.CorrID))
+	c.send(peopleAdminMessage{reply: replyTo(m), People: people})
 }
 
 // handleMessaging serves the agent-messaging commands. Browser-originated
@@ -116,7 +103,9 @@ func (c *connection) handleMessaging(m clientMessage) {
 			c.commandError(m, err)
 			return
 		}
-		c.send(withCorr(agentLinksEnvelope(view), m.CorrID))
+		links := newAgentLinksMessage(view)
+		links.CorrID = m.CorrID
+		c.send(links)
 	case "set_agent_link":
 		if m.Link == nil {
 			c.commandError(m, errors.New("link is required"))
@@ -164,8 +153,7 @@ func (c *connection) handleMessaging(m clientMessage) {
 		}
 		c.commandAck(m, sessionID)
 	case "get_messaging_state":
-		state := svc.State()
-		c.send(withCorr(messagingStateEnvelope(state), m.CorrID))
+		c.send(messagingStateMessage{reply: replyTo(m), Paused: svc.State().Paused})
 	case "set_messaging_paused":
 		if m.Paused == nil {
 			c.commandError(m, errors.New("paused is required"))
@@ -175,25 +163,25 @@ func (c *connection) handleMessaging(m clientMessage) {
 			c.commandError(m, err)
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "ack"}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m)})
 		c.server.BroadcastMessagingState()
 	case "agent_directory":
 		entries := svc.LocalDirectory(m.Requester, m.Query)
-		c.send(withCorr(map[string]any{"t": "agent_directory", "entries": entries}, m.CorrID))
+		c.sendHost(hostMessage{"t": "agent_directory", "entries": entries}.answering(m.CorrID))
 	case "agent_message_deliver":
 		if m.Envelope == nil {
 			c.commandError(m, errors.New("envelope is required"))
 			return
 		}
 		res := svc.Deliver(context.Background(), m.FederationOrigin, *m.Envelope)
-		reply := map[string]any{"t": "agent_message_result", "id": res.ID, "status": res.Status}
+		reply := hostMessage{"t": "agent_message_result", "id": res.ID, "status": res.Status}
 		if res.Error != "" {
 			reply["error"] = res.Error
 			if res.Message != "" {
 				reply["message"] = res.Message
 			}
 		}
-		c.send(withCorr(reply, m.CorrID))
+		c.sendHost(reply.answering(m.CorrID))
 	case "agent_message_pull":
 		// The caller's identity is the federation origin and nothing else;
 		// requester is only checked against it.
@@ -207,34 +195,27 @@ func (c *connection) handleMessaging(m clientMessage) {
 			c.commandError(m, err)
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "agent_message_pull_result", "envelopes": envelopes}, m.CorrID))
+		c.sendHost(hostMessage{"t": "agent_message_pull_result", "envelopes": envelopes}.answering(m.CorrID))
 	case "agent_message_pull_ack":
 		changed, err := svc.HandlePullAck(m.FederationOrigin, m.IDs, m.Results)
 		if err != nil {
 			c.commandError(m, err)
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "agent_message_pull_ack_result", "applied": changed}, m.CorrID))
+		c.sendHost(hostMessage{"t": "agent_message_pull_ack_result", "applied": changed}.answering(m.CorrID))
 	case "agent_link_request":
 		if m.From == nil || m.To == nil {
 			c.commandError(m, errors.New("from and to are required"))
 			return
 		}
 		res := svc.HandleLinkRequest(context.Background(), m.FederationOrigin, *m.From, *m.To, m.Reason)
-		reply := map[string]any{"t": "agent_link_request_result", "status": res.Status}
+		reply := hostMessage{"t": "agent_link_request_result", "status": res.Status}
 		if res.Error != "" {
 			reply["error"] = res.Error
 			if res.Message != "" {
 				reply["message"] = res.Message
 			}
 		}
-		c.send(withCorr(reply, m.CorrID))
+		c.sendHost(reply.answering(m.CorrID))
 	}
-}
-
-// messagingStateEnvelope omits hostId: browsers key host state by their own
-// route ID, which a relaying parent stamps on the way through; an unstamped
-// message is this daemon's own.
-func messagingStateEnvelope(state messaging.State) map[string]any {
-	return map[string]any{"t": "messaging_state", "paused": state.Paused}
 }

@@ -28,7 +28,7 @@ func (c *connection) handleHostRequest(m clientMessage) {
 		return
 	}
 	log.Info("host request answered", "duration_ms", time.Since(started).Milliseconds())
-	c.send(withCorr(map[string]any{"t": HostResult, "result": result}, m.CorrID))
+	c.sendHost(hostMessage{"t": HostResult, "result": result}.answering(m.CorrID))
 }
 
 // BroadcastEventsLogged tells the other hosts that this one logged an event.
@@ -37,7 +37,7 @@ func (h *Handler) BroadcastEventsLogged() { h.sendEventsLogged("") }
 // sendEventsLogged tells every federation connection that may see hostID that
 // it logged an event. Browsers have no use for it.
 func (h *Handler) sendEventsLogged(hostID string) {
-	message := map[string]any{"t": EventsLogged}
+	message := hostMessage{"t": EventsLogged}
 	if hostID != "" {
 		message["hostId"] = hostID
 	}
@@ -51,7 +51,7 @@ func (h *Handler) sendEventsLogged(hostID string) {
 	h.mu.Unlock()
 	for _, c := range connections {
 		if h.sees(c.scope)(hostID) {
-			c.send(message)
+			c.sendHost(message)
 		}
 	}
 }

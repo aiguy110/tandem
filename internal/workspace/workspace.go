@@ -18,6 +18,7 @@ import (
 	"sync"
 )
 
+//ts:name WorkspaceKind
 type Kind string
 
 const (
@@ -29,6 +30,7 @@ const (
 	KindSandbox Kind = "sandbox"
 )
 
+//ts:name GitRefKind
 type RefKind string
 
 const (
@@ -38,10 +40,13 @@ const (
 	RefDetached     RefKind = "detached"
 )
 
+//ts:name WorkspaceSource
 type Source struct {
 	Ref    string `json:"ref"`
 	Commit string `json:"commit,omitempty"`
 }
+
+//ts:name WorkspaceIntegration
 type Integration struct {
 	Kind RefKind `json:"kind"`
 	Ref  string  `json:"ref"`
@@ -54,7 +59,7 @@ type Workspace struct {
 	CWD         string       `json:"cwd,omitempty"`
 	Repo        string       `json:"repo,omitempty"`
 	Branch      string       `json:"branch,omitempty"`
-	BranchMode  string       `json:"branchMode,omitempty"`
+	BranchMode  string       `json:"branchMode,omitempty" ts:"'create' | 'attach'"`
 	Source      *Source      `json:"source,omitempty"`
 	Integration *Integration `json:"integration,omitempty"`
 	BaseRef     string       `json:"baseRef,omitempty"`
@@ -447,6 +452,8 @@ type LeftoverModule struct {
 
 // Diff separates work that still needs committing from commits that have not
 // reached the workspace's integration target. Both fields are unified patches.
+//
+//ts:name WorkspaceDiff
 type Diff struct {
 	Uncommitted string `json:"uncommitted"`
 	Committed   string `json:"committed"`
@@ -942,7 +949,7 @@ type RebuiltBranch struct {
 	// the worktree had when it was removed, so nothing was lost),
 	// "integration" (the branch it merges into) or "source" (the commit the
 	// session started from).
-	From string `json:"from"`
+	From string `json:"from" ts:"'saved-tip' | 'integration' | 'source'"`
 	// Ref is the ref the commit was resolved from.
 	Ref    string `json:"ref"`
 	Commit string `json:"commit"`

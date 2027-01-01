@@ -11,6 +11,7 @@ import (
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/invites"
 	"github.com/aiguy110/tandem/internal/messaging"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // Invites links agents with agents on hosts outside the fleet, and pairs hosts.
@@ -45,7 +46,7 @@ type Invites interface {
 // BroadcastInvitesChanged tells views of invites and host links to refresh. It
 // says nothing about them: a host that may only view this one hears it too.
 func (h *Handler) BroadcastInvitesChanged() {
-	h.broadcast(map[string]any{"t": "invites_changed"}, nil)
+	h.broadcast(invitesChangedMessage{}, nil)
 	// The host list says how each paired host is reached.
 	for _, host := range h.federationHosts() {
 		if host.Link != "" {
@@ -75,7 +76,7 @@ func (c *connection) handleInvite(m clientMessage) {
 		agent = "paddler:" + m.Slug
 	}
 	scope := invites.Scope{BudgetIn: m.BudgetIn, BudgetOut: m.BudgetOut, Lifetime: time.Duration(m.LifetimeSec) * time.Second}
-	reply := map[string]any{"t": m.T}
+	var out wire.Message
 	var err error
 	if (m.T == "invite_create" || m.T == "invite_redeem") && agent == "" {
 		err = errors.New("name the session or paddler to link")
@@ -83,25 +84,37 @@ func (c *connection) handleInvite(m clientMessage) {
 	if err == nil {
 		switch m.T {
 		case "invite_create":
+			created := inviteCreateMessage{reply: replyTo(m)}
 			if m.Phrase {
-				reply["phrase"], reply["invite"], err = svc.CreatePhrase(ctx, agent, scope)
+				created.Phrase, created.Invite, err = svc.CreatePhrase(ctx, agent, scope)
 			} else {
-				reply["ticket"], reply["invite"], err = svc.Create(ctx, agent, scope)
+				created.Ticket, created.Invite, err = svc.Create(ctx, agent, scope)
 			}
+			out = created
 		case "invite_check":
-			reply["preview"], err = svc.Check(ctx, m.Ticket)
+			var preview invites.Preview
+			preview, err = svc.Check(ctx, m.Ticket)
+			out = inviteCheckMessage{reply: replyTo(m), Preview: preview}
 		case "invite_redeem":
-			reply["invite"], err = svc.Redeem(ctx, m.Ticket, agent, m.Alias, scope)
+			var invite invites.Info
+			invite, err = svc.Redeem(ctx, m.Ticket, agent, m.Alias, scope)
+			out = inviteMessage{T: m.T, reply: replyTo(m), Invite: invite}
 		case "invite_list":
-			reply["invites"], err = svc.List(agent)
+			var list []invites.Info
+			list, err = svc.List(agent)
+			out = inviteListMessage{reply: replyTo(m), Invites: list}
 		case "invite_revoke":
-			reply["invite"], err = svc.Revoke(m.InviteID)
+			var invite invites.Info
+			invite, err = svc.Revoke(m.InviteID)
+			out = inviteMessage{T: m.T, reply: replyTo(m), Invite: invite}
 		case "relay_settings":
+			var relays invites.Relays
 			if m.Relays == nil {
-				reply["relays"] = svc.Relays()
+				relays = svc.Relays()
 			} else {
-				reply["relays"], err = svc.SetRelays(*m.Relays)
+				relays, err = svc.SetRelays(*m.Relays)
 			}
+			out = relaySettingsMessage{reply: replyTo(m), Relays: relays}
 		default:
 			err = fmt.Errorf("unknown invite command %q", m.T)
 		}
@@ -111,7 +124,7 @@ func (c *connection) handleInvite(m clientMessage) {
 		c.commandError(m, err)
 		return
 	}
-	c.send(withCorr(reply, m.CorrID))
+	c.send(out)
 }
 
 // handleIntroduction serves introduction_*, which a host paired with this one
@@ -138,7 +151,7 @@ func (c *connection) handleIntroduction(m clientMessage) {
 		c.commandError(m, err)
 		return
 	}
-	c.send(withCorr(map[string]any{"t": m.T, "introduction": intro}, m.CorrID))
+	c.sendHost(hostMessage{"t": m.T, "introduction": intro}.answering(m.CorrID))
 }
 
 // handleHostLink serves the host_* commands, which pair this host with others.
@@ -153,37 +166,52 @@ func (c *connection) handleHostLink(m clientMessage) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), inviteTimeout)
 	defer cancel()
-	reply := map[string]any{"t": m.T}
+	var out wire.Message
+	var hostReply hostMessage // instead of out, for what only another host sends
 	want, err := hostAccess(m)
 	if err == nil {
 		switch m.T {
 		case "host_pair_create":
+			created := hostPairCreateMessage{reply: replyTo(m)}
 			if m.Phrase {
-				reply["phrase"], reply["link"], err = svc.PairCreatePhrase(ctx, want)
+				created.Phrase, created.Link, err = svc.PairCreatePhrase(ctx, want)
 			} else {
-				reply["ticket"], reply["link"], err = svc.PairCreate(ctx, want)
+				created.Ticket, created.Link, err = svc.PairCreate(ctx, want)
 			}
+			out = created
 		case "host_pair_check":
-			reply["preview"], err = svc.PairCheck(ctx, m.Ticket)
-		case "host_pair_redeem":
-			reply["link"], err = svc.PairRedeem(ctx, m.Ticket, want)
-		case "host_pair_confirm":
-			reply["link"], err = svc.ConfirmPairing(m.HostLinkID)
+			var preview invites.HostPreview
+			preview, err = svc.PairCheck(ctx, m.Ticket)
+			out = hostPairCheckMessage{reply: replyTo(m), Preview: preview}
+		case "host_pair_redeem", "host_pair_confirm", "host_link_access", "host_link_unpair", "host_move":
+			var link invites.HostLinkInfo
+			switch m.T {
+			case "host_pair_redeem":
+				link, err = svc.PairRedeem(ctx, m.Ticket, want)
+			case "host_pair_confirm":
+				link, err = svc.ConfirmPairing(m.HostLinkID)
+			case "host_link_access":
+				link, err = svc.SetHostGrant(m.HostLinkID, want.Grants)
+			case "host_link_unpair":
+				link, err = svc.Unpair(m.HostLinkID)
+			case "host_move":
+				link, err = svc.Move(ctx, m.PeerHost, want)
+			}
+			out = hostLinkMessage{T: m.T, reply: replyTo(m), Link: link}
 		case "host_links":
-			reply["treeLinks"] = svc.TreeLinks()
-			reply["links"], err = svc.HostLinks()
-		case "host_link_access":
-			reply["link"], err = svc.SetHostGrant(m.HostLinkID, want.Grants)
-		case "host_link_unpair":
-			reply["link"], err = svc.Unpair(m.HostLinkID)
-		case "host_move":
-			reply["link"], err = svc.Move(ctx, m.PeerHost, want)
+			links := hostLinksMessage{reply: replyTo(m), TreeLinks: svc.TreeLinks()}
+			links.Links, err = svc.HostLinks()
+			out = links
 		case "host_move_offer":
-			reply["state"], err = svc.OfferMove(ctx, m.FederationOrigin, m.Ticket, want)
+			var state string
+			state, err = svc.OfferMove(ctx, m.FederationOrigin, m.Ticket, want)
+			hostReply = hostMessage{"t": m.T, "state": state}
 		case "host_move_cancel":
 			err = svc.CancelMove(m.FederationOrigin, m.HostLinkID)
+			hostReply = hostMessage{"t": m.T}
 		case "host_remove":
-			reply["peerHost"], err = m.PeerHost, svc.RemoveChild(m.PeerHost)
+			err = svc.RemoveChild(m.PeerHost)
+			out = hostRemoveMessage{reply: replyTo(m), PeerHost: m.PeerHost}
 		default:
 			err = fmt.Errorf("unknown host link command %q", m.T)
 		}
@@ -193,7 +221,11 @@ func (c *connection) handleHostLink(m clientMessage) {
 		c.commandError(m, err)
 		return
 	}
-	c.send(withCorr(reply, m.CorrID))
+	if hostReply != nil {
+		c.sendHost(hostReply.answering(m.CorrID))
+		return
+	}
+	c.send(out)
 }
 
 // hostAccess reads the levels a command names; the ones it needs are required,

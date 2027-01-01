@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
 import { addressLabel, adminHosts, hostRefLabel } from '../messaging';
-import type { CreatedInvite, InviteAgent, InviteInfo, InvitePreview, InviteTerms, LinkPath, RelaySettings, RelayStatus } from '../wire';
+import type { CreatedInvite, InviteAgent, InviteInfo, InvitePreview, InviteTerms, LinkPath, RelayConfig, RelayStatus } from '../wire';
 
 // The agent an invite dialog links, and the host it is on (absent = this one).
 export interface InviteTarget {
@@ -659,7 +659,7 @@ function RelaySection({ hostId }: { hostId?: string }) {
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!form || saving) return;
-    const relays: RelaySettings = { public: form.public, custom: form.custom.split(/\s+/).filter(Boolean) };
+    const relays: RelayConfig = { public: form.public, custom: form.custom.split(/\s+/).filter(Boolean) };
     setSaving(true);
     setError('');
     try {

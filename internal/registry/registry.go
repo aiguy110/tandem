@@ -206,9 +206,9 @@ type SummaryWorkspace struct {
 	RepoPath    string            `json:"repoPath"`
 	Branch      string            `json:"branch"`
 	CWD         string            `json:"cwd"`
-	GitState    string            `json:"gitState,omitempty"`
-	Ahead       int               `json:"ahead"`
-	Behind      int               `json:"behind"`
+	GitState    string            `json:"gitState,omitempty" ts:"'dirty' | 'ahead' | 'behind' | 'diverged' | 'merged' | 'synced' | 'target_missing' | 'unknown'"`
+	Ahead       int               `json:"ahead" ts:"optional"`
+	Behind      int               `json:"behind" ts:"optional"`
 	TargetRef   string            `json:"targetRef,omitempty"`
 	TargetKind  workspace.RefKind `json:"targetKind,omitempty"`
 	StartCommit string            `json:"startCommit,omitempty"`
@@ -225,6 +225,10 @@ type SummaryProfile struct {
 	Snapshot   string `json:"snapshot,omitempty"`
 }
 
+// Summary is a session as the session list shows it.
+//
+//ts:name SessionSummary
+//ts:export
 type Summary struct {
 	ID               string           `json:"id"`
 	Name             string           `json:"name"`
@@ -232,11 +236,11 @@ type Summary struct {
 	Workspace        SummaryWorkspace `json:"workspace"`
 	Status           session.Status   `json:"status"`
 	PendingApprovals int              `json:"pendingApprovals"`
-	ControlMode      string           `json:"controlMode"`
+	ControlMode      string           `json:"controlMode" ts:"ControlMode"`
 	// Adapter is the agent's stable adapter kind ("acp" or "pty"); it does not
 	// change across an ACP↔CLI handoff. CanHandoff is true when the agent
 	// supports swapping to its resumable CLI (the Chat tab's ACP/CLI switch).
-	Adapter    string          `json:"adapter"`
+	Adapter    string          `json:"adapter" ts:"'acp' | 'pty'"`
 	CanHandoff bool            `json:"canHandoff"`
 	Profile    *SummaryProfile `json:"profile,omitempty"`
 	// WaitingOn lists this agent's open outbound asks (agent messaging);
@@ -265,9 +269,15 @@ type Summary struct {
 	// fresh auto title offered in place of a drifted model-chosen name.
 	NameSource     string `json:"nameSource,omitempty"`
 	NameSuggestion string `json:"nameSuggestion,omitempty"`
+	// HostID and HostName are set on sessions relayed from another host, by
+	// the host relaying them.
+	HostID   string `json:"hostId,omitempty"`
+	HostName string `json:"hostName,omitempty"`
 }
 
 // SummaryBuild is a session's managed ACP build against the current one.
+//
+//ts:name SessionBuild
 type SummaryBuild struct {
 	// Pinned is the version the session's harness runs ("unpinned" for a
 	// managed launch that predates pinning).
@@ -347,6 +357,7 @@ type WorkspaceEntry struct {
 	IsDir bool   `json:"isDir"`
 }
 
+//ts:name AgentCatalogEntry
 type CatalogAgent struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -354,22 +365,26 @@ type CatalogAgent struct {
 	HasTerminal bool   `json:"hasTerminal"`
 	CanResume   bool   `json:"canResume"`
 }
+
+//ts:name AgentHarnessEntry
 type CatalogHarness struct {
 	ID           string   `json:"id"`
 	Agent        string   `json:"agent"`
 	Name         string   `json:"name"`
-	ACPArgs      []string `json:"acpArgs"`
-	TerminalArgs []string `json:"terminalArgs"`
+	ACPArgs      []string `json:"acpArgs" ts:"nonnull"`
+	TerminalArgs []string `json:"terminalArgs" ts:"nonnull"`
 }
+
+//ts:name AgentCatalog
 type Catalog struct {
 	DefaultAgent   string           `json:"defaultAgent"`
 	DefaultHarness string           `json:"defaultHarness,omitempty"`
-	Agents         []CatalogAgent   `json:"agents"`
-	Harnesses      []CatalogHarness `json:"harnesses"`
+	Agents         []CatalogAgent   `json:"agents" ts:"nonnull"`
+	Harnesses      []CatalogHarness `json:"harnesses" ts:"nonnull"`
 }
 type SpawnOptions struct {
-	Modes         json.RawMessage   `json:"modes"`
-	ConfigOptions []json.RawMessage `json:"configOptions"`
+	Modes         json.RawMessage   `json:"modes" ts:"SessionModeState | null"`
+	ConfigOptions []json.RawMessage `json:"configOptions" ts:"SessionConfigOption[]"`
 }
 
 type persistedSessionConfig struct {
@@ -377,13 +392,15 @@ type persistedSessionConfig struct {
 	ConfigOptions map[string]any `json:"configOptions,omitempty"`
 }
 
+// ResumableSession is a session the Resume palette can open: one Tandem
+// started, one the ACP agent lists, or one imported from a transcript.
 type ResumableSession struct {
 	// ExternalSessionID is the upstream agent's own session id (Claude's /
 	// Codex's UUID), not a Tandem session id.
 	ExternalSessionID string `json:"sessionId"`
-	Source            string `json:"source"`
+	Source            string `json:"source" ts:"'tandem' | 'acp' | 'history'"`
 	Agent             string `json:"agent"`
-	Adapter           string `json:"adapter,omitempty"`
+	Adapter           string `json:"adapter,omitempty" ts:"'acp' | 'pty'"`
 	CWD               string `json:"cwd"`
 	// Repo/RepoPath attribute the session to a source repository so the Resume
 	// palette can group by it. RepoPath is the grouping identity; Repo the label.
@@ -410,8 +427,8 @@ type ResumeAdapterInfo struct {
 	SupportsList bool   `json:"supportsList"`
 }
 type ResumeCatalog struct {
-	Sessions []ResumableSession  `json:"sessions"`
-	Adapters []ResumeAdapterInfo `json:"adapters"`
+	Sessions []ResumableSession  `json:"sessions" ts:"nonnull"`
+	Adapters []ResumeAdapterInfo `json:"adapters" ts:"nonnull"`
 }
 
 type SessionSearchHit struct {
@@ -451,7 +468,7 @@ type SessionSearchResponse struct {
 type SessionSearchResult struct {
 	Session ResumableSession   `json:"session"`
 	Score   float64            `json:"score"`
-	Hits    []SessionSearchHit `json:"hits"`
+	Hits    []SessionSearchHit `json:"hits" ts:"nonnull"`
 }
 type Options struct {
 	Store             *store.Store
@@ -668,8 +685,7 @@ func (r *Registry) SetAudioEnabled(id string, enabled bool) error {
 	if err := r.store.SetSessionAudioEnabled(id, enabled, s.Log.Head()); err != nil {
 		return err
 	}
-	payload, _ := json.Marshal(map[string]any{"kind": "audio_preference", "enabled": enabled})
-	s.PushEvent(eventlog.Event{Kind: "audio_preference", Payload: payload})
+	s.Record(audioPreferenceEvent{Enabled: enabled})
 	if enabled && r.onAudioPreference != nil {
 		r.onAudioPreference(s, true)
 	}
@@ -748,7 +764,7 @@ func (r *Registry) Summaries(ctx context.Context) []Summary {
 		out = append(out, summary)
 	}
 	for _, pending := range restoring {
-		summary := r.summary(pending.rec.ID, pending.rec.Name, pending.spec, pending.rec.CWD, states[pending.rec.ID], session.Status(pending.rec.Status), 0, "transcript")
+		summary := r.summary(pending.rec.ID, pending.rec.Name, pending.spec, pending.rec.CWD, states[pending.rec.ID], session.Status(pending.rec.Status), 0, session.ControlTranscript)
 		summary.NameSource = pending.rec.NameSource
 		var pinned *agentadapter.Distribution
 		if pending.spec.ResolvedLaunch != nil {
@@ -1318,17 +1334,15 @@ func (r *Registry) spawn(ctx context.Context, spec agentadapter.Spec, nameSource
 		r.recordOrigin(id, lineage.From(ctx))
 	}
 	if handoff.SourceSessionID != "" {
-		payload, marshalErr := json.Marshal(map[string]any{
-			"kind": "handoff_received", "sourceSessionId": handoff.SourceSessionID,
-			"cutoffSeq": handoff.CutoffSeq, "mode": handoff.Mode,
-			"rendererVersion": 2, "sourceWasActive": handoff.SourceWasActive,
-			"delegations": handoff.Delegations,
+		received, encodeErr := eventlog.Encode(handoffReceivedEvent{
+			SourceSessionID: handoff.SourceSessionID, CutoffSeq: handoff.CutoffSeq, Mode: handoff.Mode,
+			RendererVersion: 2, SourceWasActive: handoff.SourceWasActive, Delegations: handoff.Delegations,
 		})
-		if marshalErr != nil {
+		if encodeErr != nil {
 			_ = r.store.DeleteSession(id)
 			r.rollback(ctx, spec.Workspace, provisioned)
 			r.releaseKnown(id)
-			return nil, marshalErr
+			return nil, encodeErr
 		}
 		destinationLog, logErr := eventlog.New(id, r.store, r.ring)
 		if logErr != nil {
@@ -1337,7 +1351,7 @@ func (r *Registry) spawn(ctx context.Context, spec agentadapter.Spec, nameSource
 			r.releaseKnown(id)
 			return nil, logErr
 		}
-		if _, appendErr := destinationLog.Append(eventlog.Event{Kind: "handoff_received", Payload: payload}); appendErr != nil {
+		if _, appendErr := destinationLog.Append(received); appendErr != nil {
 			_ = r.store.DeleteSession(id)
 			r.rollback(ctx, spec.Workspace, provisioned)
 			r.releaseKnown(id)
@@ -1585,8 +1599,7 @@ func (r *Registry) startDormant(ctx context.Context, rec store.Session, spec age
 		return nil, err
 	}
 	if staleTurn {
-		payload, _ := json.Marshal(map[string]any{"kind": "status", "status": "idle"})
-		s.PushEvent(eventlog.Event{Kind: "status", Payload: payload})
+		s.Record(agentadapter.StatusEvent{Status: session.Idle})
 	}
 	return s, nil
 }
@@ -2011,11 +2024,7 @@ func noteRebuiltBranch(s *session.Session, rebuilt *workspace.RebuiltBranch) {
 	if rebuilt == nil {
 		return
 	}
-	payload, _ := json.Marshal(struct {
-		Kind string `json:"kind"`
-		*workspace.RebuiltBranch
-	}{"workspace_rebuilt", rebuilt})
-	s.PushEvent(eventlog.Event{Kind: "workspace_rebuilt", Payload: payload})
+	s.Record(workspaceRebuiltEvent{*rebuilt})
 }
 
 // idleReapInterval is how often StartIdleReaper looks for idle agents.
@@ -2997,7 +3006,7 @@ func (r *Registry) EnterTerminal(ctx context.Context, id string, interrupt bool)
 	if s.Spec.Adapter != "acp" || s.Spec.Subagent != nil {
 		return errors.New("terminal handoff is only available for ACP agents")
 	}
-	if s.ControlMode() == "terminal" {
+	if s.ControlMode() == session.ControlTerminal {
 		return nil
 	}
 	if (s.Status() == session.Working || s.Status() == session.Blocked || s.ActiveTurn()) && !interrupt {
@@ -3025,17 +3034,16 @@ func (r *Registry) EnterTerminal(ctx context.Context, id string, interrupt bool)
 			return err
 		}
 	}
-	s.SetControlMode("switching")
+	s.SetControlMode(session.ControlSwitching)
 	ptySpec := cloneSpec(s.Spec)
 	ptySpec.Adapter = "pty"
 	ptySpec.ResolvedLaunch.Terminal.StartArgs = expand(terminal.ResumeArgs, id, s.DisplayName(), rec.CWD, *rec.ExternalSessionID)
 	startPTY := func() (agentadapter.Adapter, error) {
 		return r.factory.Start(ctx, agentadapter.StartRequest{SessionID: id, CWD: rec.CWD, Spec: ptySpec, Log: s.Log})
 	}
-	err = s.SwapAdapter(ctx, startPTY, "terminal", func() {
+	err = s.SwapAdapter(ctx, startPTY, session.ControlTerminal, func() {
 		if e := r.LeaveTerminal(context.Background(), id); e != nil {
-			payload, _ := json.Marshal(map[string]any{"kind": "error", "message": "failed to return to Transcript: " + e.Error()})
-			s.PushEvent(eventlog.Event{Kind: "error", Payload: payload})
+			s.Record(agentadapter.ErrorEvent{Message: "failed to return to Transcript: " + e.Error()})
 		}
 	})
 	if err == nil {
@@ -3055,15 +3063,14 @@ func (r *Registry) reloadACP(ctx context.Context, s *session.Session, cwd, exter
 		// resumable CLI while ACP was stopped.
 		return r.factory.Start(ctx, agentadapter.StartRequest{SessionID: s.ID, CWD: cwd, ResumeSessionID: externalSessionID, CaptureReplay: true, Spec: sessionSpec(s), Log: s.Log, Subagents: r.newSubagentRouter(s.ID)})
 	}
-	err := s.SwapAdapter(ctx, startACP, "transcript", nil)
+	err := s.SwapAdapter(ctx, startACP, session.ControlTranscript, nil)
 	if err != nil {
 		// "switching" is a transient state, not a terminal error state. The CLI
 		// has already been killed, so return the UI to the transcript and surface
 		// the failed reload there instead of leaving the toggle spinning forever.
-		s.SetControlMode("transcript")
+		s.SetControlMode(session.ControlTranscript)
 		s.SetStatus(session.Error)
-		payload, _ := json.Marshal(map[string]any{"kind": "error", "message": "failed to reload ACP session: " + err.Error()})
-		s.PushEvent(eventlog.Event{Kind: "error", Payload: payload})
+		s.Record(agentadapter.ErrorEvent{Message: "failed to reload ACP session: " + err.Error()})
 	}
 	return err
 }
@@ -3130,13 +3137,12 @@ func (r *Registry) RestartHarness(ctx context.Context, id string) error {
 	start := func() (agentadapter.Adapter, error) {
 		return r.factory.Start(ctx, agentadapter.StartRequest{SessionID: id, CWD: rec.CWD, ResumeSessionID: resume, Spec: spec, Log: s.Log, Subagents: r.newSubagentRouter(id)})
 	}
-	if err := s.SwapAdapter(ctx, start, "transcript", nil); err != nil {
+	if err := s.SwapAdapter(ctx, start, session.ControlTranscript, nil); err != nil {
 		// The old process is already gone. Make that visible durably rather
 		// than leaving the session looking idle with no live harness behind it.
-		s.SetControlMode("transcript")
+		s.SetControlMode(session.ControlTranscript)
 		s.SetStatus(session.Error)
-		payload, _ := json.Marshal(map[string]any{"kind": "error", "message": "failed to restart harness: " + err.Error()})
-		s.PushEvent(eventlog.Event{Kind: "error", Payload: payload})
+		s.Record(agentadapter.ErrorEvent{Message: "failed to restart harness: " + err.Error()})
 		return fmt.Errorf("restart harness: %w", err)
 	}
 	if sid := s.ExternalSessionID(); sid != "" {
@@ -3245,7 +3251,7 @@ func (r *Registry) LeaveTerminal(ctx context.Context, id string) error {
 	if s == nil {
 		return fmt.Errorf("no such agent: %s", id)
 	}
-	if s.ControlMode() == "transcript" {
+	if s.ControlMode() == session.ControlTranscript {
 		return nil
 	}
 	rec, err := r.store.Session(id)
@@ -3255,7 +3261,7 @@ func (r *Registry) LeaveTerminal(ctx context.Context, id string) error {
 	if rec == nil || rec.ExternalSessionID == nil || *rec.ExternalSessionID == "" {
 		return errors.New("agent session has no resumable ACP session id")
 	}
-	s.SetControlMode("switching")
+	s.SetControlMode(session.ControlSwitching)
 	return r.reloadACP(ctx, s, rec.CWD, *rec.ExternalSessionID)
 }
 

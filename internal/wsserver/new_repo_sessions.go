@@ -71,10 +71,14 @@ type newRepoSessionProfile struct {
 	Profile store.Profile `json:"profile"`
 }
 
+// newRepoSessionTargets is what an `@new-repo-session:` reference may name on
+// one host, with the slugs the daemon resolves (docs/agent-messaging.md).
+//
+//ts:export
 type newRepoSessionTargets struct {
-	Repos           []newRepoSessionRepo    `json:"repos"`
-	Profiles        []newRepoSessionProfile `json:"profiles"`
-	RecentByProject map[string][]string     `json:"recentByProject"`
+	Repos           []newRepoSessionRepo    `json:"repos" ts:"nonnull"`
+	Profiles        []newRepoSessionProfile `json:"profiles" ts:"nonnull"`
+	RecentByProject map[string][]string     `json:"recentByProject" ts:"nonnull"`
 }
 
 // newRepoSessionTargets lists what a reference may name on this host: the spawn
@@ -119,10 +123,10 @@ func (c *connection) sendNewRepoSessionTargets(m clientMessage) {
 	targets, err := c.server.newRepoSessionTargets()
 	if err != nil {
 		slog.Warn("new-repo-session target listing failed", "error", err)
-		c.send(withCorr(map[string]any{"t": "new_repo_session_targets", "error": err.Error()}, m.CorrID))
+		c.send(newRepoSessionTargetsMessage{reply: replyTo(m), Error: err.Error()})
 		return
 	}
-	c.send(withCorr(map[string]any{"t": "new_repo_session_targets", "repos": targets.Repos, "profiles": targets.Profiles, "recentByProject": targets.RecentByProject}, m.CorrID))
+	c.send(newRepoSessionTargetsMessage{reply: replyTo(m), newRepoSessionTargets: &targets})
 }
 
 // newRepoSessionSpawned describes one agent a reference spawned.
@@ -186,7 +190,7 @@ func (c *connection) handleSpawnNewPaddlerSession(m clientMessage) {
 		c.commandError(m, err)
 		return
 	}
-	c.send(withCorr(map[string]any{"t": "new_paddler_session_spawned", "sessionId": spawned.SessionID, "name": spawned.Name, "repo": spawned.Repo, "paddler": spawned.Paddler}, m.CorrID))
+	c.sendHost(hostMessage{"t": "new_paddler_session_spawned", "sessionId": spawned.SessionID, "name": spawned.Name, "repo": spawned.Repo, "paddler": spawned.Paddler}.answering(m.CorrID))
 }
 
 // describeProfile is a profile's full launch settings, as the spawn palette's
@@ -306,7 +310,7 @@ func (c *connection) handleSpawnNewRepoSession(m clientMessage) {
 		c.commandError(m, err)
 		return
 	}
-	c.send(withCorr(map[string]any{"t": "new_repo_session_spawned", "sessionId": spawned.SessionID, "name": spawned.Name, "repo": spawned.Repo, "repoSlug": spawned.RepoSlug, "profileName": spawned.ProfileName}, m.CorrID))
+	c.sendHost(hostMessage{"t": "new_repo_session_spawned", "sessionId": spawned.SessionID, "name": spawned.Name, "repo": spawned.Repo, "repoSlug": spawned.RepoSlug, "profileName": spawned.ProfileName}.answering(m.CorrID))
 }
 
 // spawnedNewRepoSession is one agent spawned for a prompt, kept so a failed

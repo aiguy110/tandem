@@ -8,10 +8,6 @@ import (
 	"github.com/aiguy110/tandem/internal/eventlog"
 )
 
-// paddlerContextEvent records in the session's log that the paddler context
-// went out with a prompt, so a restored session does not send it again.
-const paddlerContextEvent = "paddler_context"
-
 // restorePaddlerNote arms the paddler context note for a session whose agent
 // takes the context as a first-turn preamble (agentadapter.PaddlerPreamble):
 // it is armed until sent, and again after each completed compaction, since
@@ -31,7 +27,7 @@ func (s *Session) restorePaddlerNote() {
 // paddlerNoteDue reports from the log whether the paddler context has yet
 // to be sent, or was sent before the latest completed compaction.
 func (s *Session) paddlerNoteDue() bool {
-	sent, ok, err := s.Log.LatestOfKind(paddlerContextEvent)
+	sent, ok, err := s.Log.LatestOfKind(paddlerContextKind)
 	if err != nil {
 		slog.Warn("restore paddler context marker failed; re-sending it", "session_id", s.ID, "error", err)
 		return true
@@ -85,8 +81,7 @@ func (s *Session) withPaddlerNote(blocks []agentadapter.PromptBlock) []agentadap
 	if !armed {
 		return blocks
 	}
-	payload, _ := json.Marshal(map[string]any{"kind": paddlerContextEvent, "slug": s.Spec.Paddler.Slug})
-	s.emit(eventlog.Event{Kind: paddlerContextEvent, Payload: payload})
+	s.Record(paddlerContextEvent{Slug: s.Spec.Paddler.Slug})
 	slog.Info("sending paddler context with prompt", "session_id", s.ID, "paddler", s.Spec.Paddler.Slug, "bytes", len(context))
 	note := agentadapter.PromptBlock{Type: "text", Text: "[Tandem note — not shown to the user: the paddler context below defines the standing role you work as in this session.]\n\n" +
 		context + "\n\n[End of paddler context. The message follows.]\n\n"}

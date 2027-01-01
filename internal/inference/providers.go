@@ -14,8 +14,10 @@ const (
 )
 
 // Provider is one place that can serve a model, described without secrets.
+//
+//ts:name InferenceProvider
 type Provider struct {
-	Kind string `json:"kind"`
+	Kind string `json:"kind" ts:"'endpoint' | 'host' | 'builtin'"`
 	// Name is an endpoint's origin, a host's name, or the builtin provider.
 	Name   string `json:"name"`
 	HostID string `json:"hostId,omitempty"`

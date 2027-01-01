@@ -10,6 +10,9 @@ import (
 
 // Level is how much a remote host may do to this one. Levels are ordered:
 // each includes everything below it.
+//
+//ts:name HostLinkLevel
+//ts:type 'none' | 'view' | 'message' | 'operate' | 'admin'
 type Level int
 
 const (

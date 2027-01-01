@@ -14,6 +14,8 @@ import (
 )
 
 // Job health states, as list_automation reports them.
+//
+//ts:name AutomationJobState
 const (
 	JobStateOK               = "ok"
 	JobStatePaused           = "paused"            // paused by the user
@@ -52,8 +54,10 @@ const (
 
 // JobHealth is a registered job's current state, derived from the job row
 // and its script file on every read.
+//
+//ts:name AutomationJobHealth
 type JobHealth struct {
-	State  string `json:"state"`
+	State  string `json:"state" ts:"AutomationJobState"`
 	Detail string `json:"detail,omitempty"`
 	// Review is the file's version, if the user has to approve it.
 	Review *SourceReview `json:"review,omitempty"`

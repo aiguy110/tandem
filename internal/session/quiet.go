@@ -87,17 +87,18 @@ func (s *Session) observeQuietLocked(ev eventlog.Event, kind, status, text, pare
 		if !quiet {
 			return ev
 		}
-		var payload map[string]any
-		if json.Unmarshal(ev.Payload, &payload) != nil {
+		var payload agentadapter.StatusEvent
+		if err := json.Unmarshal(ev.Payload, &payload); err != nil {
+			slog.Error("quiet turn end not marked", "session_id", s.ID, "prompt_id", promptID, "error", err)
 			return ev
 		}
-		payload["quiet"] = true
-		payload["promptId"] = promptID
-		marked, err := json.Marshal(payload)
+		payload.Quiet, payload.PromptID = true, promptID
+		marked, err := eventlog.Encode(payload)
 		if err != nil {
+			slog.Error("quiet turn end not marked", "session_id", s.ID, "prompt_id", promptID, "error", err)
 			return ev
 		}
-		ev.Payload = marked
+		ev = marked
 		slog.Info("agent turn ended quietly", "session_id", s.ID, "prompt_id", promptID)
 	}
 	return ev

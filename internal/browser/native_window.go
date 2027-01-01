@@ -23,6 +23,8 @@ import (
 // Window modes of a browser instance. Mirrored browsers run on a private
 // display and are shown to the human through the CDP screencast; native ones
 // open as a real window on the desktop of the machine running the daemon.
+//
+//ts:name BrowserWindowMode
 const (
 	WindowMirrored = "mirrored"
 	WindowNative   = "native"

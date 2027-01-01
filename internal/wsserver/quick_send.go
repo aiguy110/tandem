@@ -148,22 +148,22 @@ func (c *connection) handleQuickSend(m clientMessage) {
 			}
 			log.Info("quick send duplicate reconciled", "state", state)
 		}
-		c.send(withCorr(map[string]any{"t": "ack", "ok": true, "id": m.ID, "slug": m.Slug, "state": state}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m), OK: ptr(true), ID: m.ID, Slug: m.Slug, State: &state})
 		return
 	case "quick_send_upload":
 		// One chunk of a file a federated parent relays for a quick send.
 		data, err := base64.StdEncoding.DecodeString(m.BytesB64)
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": m.T, "error": "invalid upload data"}, m.CorrID))
+			c.sendHost(hostMessage{"t": m.T, "error": "invalid upload data"}.answering(m.CorrID))
 			return
 		}
 		size, err := svc.WriteQuickSendUpload(m.UploadID, m.Offset, bytes.NewReader(data))
 		if err != nil {
 			log.Warn("quick-send upload chunk rejected", "upload_id", m.UploadID, "offset", m.Offset, "bytes", len(data), "error", err)
-			c.send(withCorr(map[string]any{"t": m.T, "error": err.Error()}, m.CorrID))
+			c.sendHost(hostMessage{"t": m.T, "error": err.Error()}.answering(m.CorrID))
 			return
 		}
-		c.send(withCorr(map[string]any{"t": m.T, "uploadId": m.UploadID, "size": size}, m.CorrID))
+		c.sendHost(hostMessage{"t": m.T, "uploadId": m.UploadID, "size": size}.answering(m.CorrID))
 		return
 	case "quick_send_states":
 		// A browser that missed quick_send_status broadcasts (asleep, offline)
@@ -189,7 +189,7 @@ func (c *connection) handleQuickSend(m clientMessage) {
 			}
 		}
 		log.Info("quick send states reconciled", "requested", len(m.IDs), "known", len(states))
-		c.send(withCorr(map[string]any{"t": "quick_send_states", "states": states}, m.CorrID))
+		c.send(quickSendStatesMessage{reply: replyTo(m), States: states})
 		return
 	case "get_quick_send":
 		c.sendQuickSendPrefs(m)
@@ -222,11 +222,7 @@ func (c *connection) sendQuickSendPrefs(m clientMessage) {
 		c.commandError(m, err)
 		return
 	}
-	c.send(withCorr(quickSendPrefsEnvelope(prefs), m.CorrID))
-}
-
-func quickSendPrefsEnvelope(prefs store.QuickSendPrefs) map[string]any {
-	return map[string]any{"t": "quick_send_prefs", "default": prefs.Default, "recent": prefs.Recent}
+	c.send(quickSendPrefsMessage{reply: replyTo(m), QuickSendPrefs: prefs})
 }
 
 func (h *Handler) broadcastQuickSendPrefs() {
@@ -235,11 +231,11 @@ func (h *Handler) broadcastQuickSendPrefs() {
 		slog.Warn("quick-send preferences broadcast failed", "error", err)
 		return
 	}
-	h.broadcast(quickSendPrefsEnvelope(prefs), nil)
+	h.broadcast(quickSendPrefsMessage{QuickSendPrefs: prefs}, nil)
 }
 
 // BroadcastQuickSendStatus reports what became of a quick-send item. The
 // federation bridge stamps this host's id on it for a parent's browsers.
 func (h *Handler) BroadcastQuickSendStatus(id, slug, outcome string) {
-	h.broadcast(map[string]any{"t": "quick_send_status", "id": id, "slug": slug, "outcome": outcome}, nil)
+	h.broadcast(quickSendStatusMessage{ID: id, Slug: slug, Outcome: outcome}, nil)
 }

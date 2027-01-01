@@ -20,10 +20,13 @@ const BrowserGrantsEvent = "browser_instance_grants"
 // so a looping agent cannot launch browsers until the host runs out of memory.
 const maxAutoApprovedInstances = 6
 
+// browserGrantList is the full list of the session's standing browser
+// approvals. The newest one wins.
 type browserGrantList struct {
-	Kind   string                  `json:"kind,omitempty"`
-	Grants []browser.InstanceGrant `json:"grants"`
+	Grants []browser.InstanceGrant `json:"grants" ts:"nonnull"`
 }
+
+func (browserGrantList) EventKind() string { return BrowserGrantsEvent }
 
 // grantList returns the session's grants, loading them from the event log on
 // first use. r.instMu must be held.
@@ -93,11 +96,11 @@ func (r *Registry) SetBrowserGrant(sessionID, profileID string, allow bool) erro
 		return nil
 	}
 	r.browserGrants[sessionID] = next
-	payload, err := json.Marshal(browserGrantList{Kind: BrowserGrantsEvent, Grants: next})
+	event, err := eventlog.Encode(browserGrantList{Grants: next})
 	if err != nil {
 		return err
 	}
-	if _, err := s.AppendEvent(eventlog.Event{Kind: BrowserGrantsEvent, Payload: payload}); err != nil {
+	if _, err := s.AppendEvent(event); err != nil {
 		slog.Warn("persist browser grants failed", "session_id", sessionID, "error", err)
 		return err
 	}

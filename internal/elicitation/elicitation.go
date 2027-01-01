@@ -18,6 +18,8 @@ import (
 )
 
 // Actions a user can answer with. Only ActionAccept carries content.
+//
+//ts:name ElicitationAction
 const (
 	ActionAccept  = "accept"
 	ActionDecline = "decline"
@@ -26,6 +28,8 @@ const (
 
 // Field types after parsing: a string limited to listed values is a choice,
 // an array of them choices.
+//
+//ts:name ElicitationFieldType
 const (
 	TypeString  = "string"
 	TypeNumber  = "number"
@@ -43,17 +47,23 @@ const (
 	otherSuffix = "__other"
 )
 
+// Choice is one value a choice field offers.
+//
+//ts:name ElicitationChoice
 type Choice struct {
 	Value       string `json:"value"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
 }
 
+// Field is one input of a form.
+//
+//ts:name ElicitationField
 type Field struct {
 	Name        string   `json:"name"`
 	Title       string   `json:"title,omitempty"`
 	Description string   `json:"description,omitempty"`
-	Type        string   `json:"type"`
+	Type        string   `json:"type" ts:"ElicitationFieldType"`
 	Required    bool     `json:"required,omitempty"`
 	Format      string   `json:"format,omitempty"`
 	MinLength   *int     `json:"minLength,omitempty"`
@@ -79,6 +89,8 @@ func (f Field) Label() string {
 }
 
 // Request is one open question.
+//
+//ts:name Elicitation
 type Request struct {
 	// Server is the MCP server asking, empty when unknown or when the agent
 	// itself asks (Agent).
@@ -88,7 +100,7 @@ type Request struct {
 	// Agent marks a question of the agent's own, such as a plan approval.
 	Agent   bool    `json:"agent,omitempty"`
 	Message string  `json:"message"`
-	Fields  []Field `json:"fields"`
+	Fields  []Field `json:"fields" ts:"nonnull"`
 	// RaisedAt is Unix milliseconds.
 	RaisedAt int64 `json:"raisedAt,omitempty"`
 }

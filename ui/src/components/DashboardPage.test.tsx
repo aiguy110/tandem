@@ -36,7 +36,7 @@ afterEach(() => {
 function revision(number: number): ArtifactRevisionInfo {
   return {
     artifactId: 'pinned', revision: `r${number}`, revisionNumber: number, title: `Release dashboard ${number}`,
-    filename: 'dashboard.html', size: html.length, contentSha256: `sha${number}`, sessionId: `publisher-${number}`, createdAt: number,
+    filename: 'dashboard.html', type: 'html' as const, mimeType: 'text/html', size: html.length, contentSha256: `sha${number}`, sessionId: `publisher-${number}`, createdAt: number,
   };
 }
 

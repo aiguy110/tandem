@@ -26,8 +26,11 @@ const (
 )
 
 // Match selects events for a trigger or intent. Matching makes no model call.
+//
+//ts:name OrchMatch
 type Match struct {
-	Kind   string            `json:"kind"`
+	Kind string `json:"kind" ts:"OrchEventKind"`
+	// Fields must all hold, by exact equality.
 	Fields map[string]string `json:"fields,omitempty"`
 	// Scope is own | any | session:<id> | paddler:<slug> | repo:<abs path>.
 	Scope string `json:"scope,omitempty"`

@@ -18,7 +18,7 @@ type Orchestration interface {
 	TriggerAction(ctx context.Context, id, action string) error
 	CancelTimer(ctx context.Context, id string) error
 	CancelIntent(ctx context.Context, id string) error
-	CollectionsOf(slug, collection, cursor string) (map[string]any, error)
+	CollectionsOf(slug, collection, cursor string) (orchestration.CollectionsPage, error)
 	PublishScriptReport(context.Context, orchestration.ScriptReport) error
 }
 
@@ -74,7 +74,9 @@ func (c *connection) handleOrchestration(m clientMessage) {
 	case "list_orchestration":
 		var snapshot orchestration.Snapshot
 		if snapshot, err = svc.Snapshot(ctx); err == nil {
-			c.send(withCorr(orchestrationEnvelope(snapshot), m.CorrID))
+			out := newOrchestrationMessage(snapshot)
+			out.CorrID = m.CorrID
+			c.send(out)
 			return
 		}
 	case "trigger_resolve":
@@ -98,10 +100,9 @@ func (c *connection) handleOrchestration(m clientMessage) {
 	case "intent_cancel":
 		err = svc.CancelIntent(ctx, m.ID)
 	case "list_collections":
-		var out map[string]any
-		if out, err = svc.CollectionsOf(m.Slug, m.Collection, m.Cursor); err == nil {
-			out["t"] = "collections"
-			c.send(withCorr(out, m.CorrID))
+		var page orchestration.CollectionsPage
+		if page, err = svc.CollectionsOf(m.Slug, m.Collection, m.Cursor); err == nil {
+			c.send(collectionsMessage{reply: replyTo(m), CollectionsPage: page})
 			return
 		}
 	}
@@ -112,10 +113,6 @@ func (c *connection) handleOrchestration(m clientMessage) {
 	}
 	slog.Info("orchestration browser command applied", "connection_id", c.id, "type", m.T, "id", m.ID, "action", m.Action, "origin", m.FederationOrigin)
 	c.commandAck(m, "")
-}
-
-func orchestrationEnvelope(s orchestration.Snapshot) map[string]any {
-	return map[string]any{"t": "orchestration", "triggers": s.Triggers, "timers": s.Timers, "intents": s.Intents, "schedules": s.Schedules}
 }
 
 // BroadcastOrchestration sends the current triggers, timers and intents to
@@ -131,5 +128,5 @@ func (h *Handler) BroadcastOrchestration() {
 		slog.Warn("orchestration broadcast failed", "error", err)
 		return
 	}
-	h.broadcast(orchestrationEnvelope(snapshot), nil)
+	h.broadcast(newOrchestrationMessage(snapshot), nil)
 }

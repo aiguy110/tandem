@@ -112,10 +112,10 @@ type DashboardAccessRequest struct {
 // which collections.
 type DashboardAccess struct {
 	// Levels maps handles to view or edit; others have no access.
-	Levels map[string]string `json:"levels"`
+	Levels map[string]string `json:"levels" ts:"Record<string, 'view' | 'edit'>"`
 	// Collections are the ones the dashboard can use at all: the paddler's
 	// own and the ones other paddlers share, plus any allowed earlier.
-	Collections []DashboardAccessCollection `json:"collections"`
+	Collections []DashboardAccessCollection `json:"collections" ts:"nonnull"`
 }
 
 type DashboardAccessCollection struct {

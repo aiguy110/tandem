@@ -10,15 +10,20 @@ const inferenceUsageRowLimit = 500
 
 // InferenceUsage is this host's usage for a UTC calendar window. The series
 // includes all calls, even when the breakdown is truncated to its busiest rows.
+//
+//ts:name InferenceUsageReport
 type InferenceUsage struct {
-	Series    []InferenceUsagePoint `json:"series"`
-	Rows      []InferenceUsageRow   `json:"rows"`
+	Series    []InferenceUsagePoint `json:"series" ts:"nonnull"`
+	Rows      []InferenceUsageRow   `json:"rows" ts:"nonnull"`
 	Truncated bool                  `json:"truncated"`
 }
 
 // InferenceUsageTotals are the measures shared by the trend and breakdown.
+//
+//ts:name InferenceUsageCounts
+//ts:export
 type InferenceUsageTotals struct {
-	Billing      string  `json:"billing"`
+	Billing      string  `json:"billing" ts:"'local' | 'subscription' | 'payPerUse' | 'extraUsage' | ''"`
 	Calls        int64   `json:"calls"`
 	Failures     int64   `json:"failures"`
 	WithoutUsage int64   `json:"withoutUsage"`

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
-	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/orchestration"
 	"github.com/aiguy110/tandem/internal/progress"
@@ -21,6 +20,9 @@ import (
 	"github.com/aiguy110/tandem/internal/store"
 )
 
+// Paddler statuses.
+//
+//ts:name PaddlerStatus
 const (
 	active   = "active"
 	paused   = "paused"
@@ -203,7 +205,7 @@ type CreateRequest struct {
 	Profile        string   `json:"profile,omitempty"`
 	PermissionMode string   `json:"permissionMode,omitempty"`
 	Browser        string   `json:"browser,omitempty"`
-	SessionPolicy  string   `json:"sessionPolicy,omitempty"`
+	SessionPolicy  string   `json:"sessionPolicy,omitempty" ts:"PaddlerSessionPolicy"`
 	Memory         string   `json:"memory,omitempty"`
 }
 
@@ -738,10 +740,16 @@ func waitIdle(ctx context.Context, agent *session.Session) error {
 
 const flushPrompt = "Before this session is replaced, save anything durable via memory_add/memory_patch; reply NO_REPLY if nothing."
 
+// flushEvent marks the turn in which a session about to be replaced saves what
+// it knows.
+type flushEvent struct{}
+
+func (flushEvent) EventKind() string { return "paddler_flush" }
+
 func flush(ctx context.Context, agent *session.Session) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	stop, err := agent.PromptWithEventWhenIdle(ctx, []agentadapter.PromptBlock{{Type: "text", Text: flushPrompt}}, eventlog.Event{Kind: "paddler_flush", Payload: []byte(`{"kind":"paddler_flush"}`)})
+	stop, err := agent.PromptWithEventWhenIdle(ctx, []agentadapter.PromptBlock{{Type: "text", Text: flushPrompt}}, flushEvent{})
 	if err == nil && stop != "" && stop != "end_turn" {
 		return fmt.Errorf("memory flush ended with %s", stop)
 	}

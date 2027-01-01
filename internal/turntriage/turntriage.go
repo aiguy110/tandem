@@ -26,6 +26,8 @@ import (
 )
 
 // Bins a turn-end can fall into.
+//
+//ts:name TurnBin
 const (
 	BinBlocked          = "blocked"
 	BinNeedsDecision    = "needs_decision"

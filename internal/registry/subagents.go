@@ -16,6 +16,7 @@ import (
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // Subagent sessions (docs/subagents.md): each ACP child session an agent
@@ -38,6 +39,8 @@ var (
 )
 
 // SubagentSummary is the subagent state carried on a child session's Summary.
+//
+//ts:name SubagentInfo
 type SubagentSummary struct {
 	ExternalID  string `json:"externalId"`
 	Title       string `json:"title,omitempty"`
@@ -46,14 +49,14 @@ type SubagentSummary struct {
 	// "requires_action" (waiting on a permission or question), "idle", or
 	// "unknown" (the agent can no longer observe it). StopReason explains the
 	// last idle.
-	State      string `json:"state"`
+	State      string `json:"state" ts:"'running' | 'requires_action' | 'idle' | 'unknown'"`
 	StopReason string `json:"stopReason,omitempty"`
 	// CanPrompt, CanCancel, and CanSendToParent are what the live agent
 	// process that announced the child allows now; all false for a child no
 	// live connection has announced (after a restart or hibernation).
 	CanPrompt       bool `json:"canPrompt"`
-	CanCancel       bool `json:"canCancel"`
-	CanSendToParent bool `json:"canSendToParent"`
+	CanCancel       bool `json:"canCancel" ts:"optional"`
+	CanSendToParent bool `json:"canSendToParent" ts:"optional"`
 }
 
 // subagentChild is the runtime state of one live subagent session.
@@ -302,7 +305,7 @@ func (rt *subagentRouter) SubagentsDetached() {
 			slog.Info("subagent session detached", "session_id", id, "root_session_id", rt.rootID, "external_id", externalID, "state", state)
 		}
 		if settle {
-			child.adapter.deliver(eventlog.Event{Kind: "status", Payload: json.RawMessage(`{"kind":"status","status":"idle"}`)})
+			child.adapter.report(agentadapter.StatusEvent{Status: session.Idle})
 			r.persistSubagentSpec(id)
 		}
 	}
@@ -369,8 +372,7 @@ func (r *Registry) applySubagentUpdate(parentID string, u agentadapter.SubagentU
 	if stateChanged {
 		status := subagentStatus(state)
 		slog.Info("subagent session state changed", "session_id", id, "parent_session_id", child.parentID, "external_id", u.ExternalID, "state", state, "stop_reason", stopReason)
-		payload, _ := json.Marshal(map[string]any{"kind": "status", "status": string(status)})
-		adapter.deliver(eventlog.Event{Kind: "status", Payload: payload})
+		adapter.report(agentadapter.StatusEvent{Status: status})
 	}
 	if capsChanged {
 		slog.Info("subagent session capabilities changed", "session_id", id, "external_id", u.ExternalID, "can_prompt", caps.Prompt, "can_cancel", caps.Cancel, "can_send_to_parent", caps.sendToParent)
@@ -531,8 +533,7 @@ func (r *Registry) restoreSubagent(rec store.Session, spec agentadapter.Spec) er
 	}
 	// Running, blocked, or errored work died with the previous process.
 	if previous == session.Working || previous == session.Blocked || previous == session.Error {
-		payload, _ := json.Marshal(map[string]any{"kind": "status", "status": "idle"})
-		child.adapter.deliver(eventlog.Event{Kind: "status", Payload: payload})
+		child.adapter.report(agentadapter.StatusEvent{Status: session.Idle})
 	}
 	slog.Info("restored subagent session", "session_id", rec.ID, "parent_session_id", spec.Subagent.ParentID, "external_id", spec.Subagent.ExternalID, "previous_status", rec.Status)
 	return nil
@@ -676,6 +677,16 @@ func (a *subagentAdapter) deliver(ev eventlog.Event) bool {
 	}
 }
 
+// report delivers an event of the daemon's own.
+func (a *subagentAdapter) report(payload wire.Event) {
+	ev, err := eventlog.Encode(payload)
+	if err != nil {
+		slog.Error("subagent event not recorded", "session_id", a.id, "error", err)
+		return
+	}
+	a.deliver(ev)
+}
+
 // live returns the connection that announced the child, its controller,
 // and what the agent allows right now.
 func (a *subagentAdapter) live() (*subagentRouter, agentadapter.SubagentController, subagentCapabilities) {
@@ -788,8 +799,7 @@ func (a *subagentAdapter) SteerAfterAdmission(ctx context.Context, blocks []agen
 			a.r.subagentUnavailable(a.id, conn)
 		}
 		slog.Warn("subagent steer failed", "session_id", a.id, "external_id", a.externalID, "error", err)
-		payload, _ := json.Marshal(map[string]any{"kind": "error", "message": err.Error()})
-		a.deliver(eventlog.Event{Kind: "error", Payload: payload})
+		a.report(agentadapter.ErrorEvent{Message: err.Error()})
 	}()
 	return nil
 }

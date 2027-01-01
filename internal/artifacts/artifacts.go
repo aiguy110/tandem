@@ -237,14 +237,13 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Revision, er
 		}
 		return Revision{}, err
 	}
-	rev.Kind = EventKind
 	if owner != "" && s.opts.Changed != nil {
 		s.opts.Changed()
 	}
 	if publisher.Transcript != "" && s.opts.Sessions != nil {
-		payload, err := json.Marshal(rev)
+		event, err := eventlog.Encode(rev)
 		if err == nil {
-			err = s.opts.Sessions.AppendEvent(publisher.Transcript, eventlog.Event{Kind: EventKind, Payload: payload})
+			err = s.opts.Sessions.AppendEvent(publisher.Transcript, event)
 		}
 		if err != nil {
 			slog.Warn("artifact revision committed but not announced", "session_id", publisher.Transcript, "artifact_id", rev.ArtifactID, "revision", rev.Revision, "error", err)
@@ -390,7 +389,7 @@ func (s *Service) ImportLegacy(ctx context.Context, events []LegacyEvent, read f
 			slog.Warn("legacy artifact content unavailable; not imported", "session_id", ev.SessionID, "artifact_id", old.ArtifactID, "error", err)
 			continue
 		}
-		old.SessionID, old.Kind = ev.SessionID, ""
+		old.SessionID = ev.SessionID
 		if old.Type == "" {
 			old.Type = TypeHTML
 		}
@@ -445,7 +444,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rev, err = s.Publish(r.Context(), req.PublishRequest)
 		if err == nil {
 			log.Info("artifact revision published", "artifact_id", rev.ArtifactID, "revision", rev.Revision, "revision_number", rev.RevisionNumber, "title", rev.Title)
-			rev.Kind = ""
 			value = rev
 		}
 	case "list":

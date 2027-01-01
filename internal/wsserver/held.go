@@ -14,6 +14,7 @@ import (
 	"github.com/aiguy110/tandem/internal/held"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/orchestration"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // Held keeps messages until the agent invites they mention are redeemed.
@@ -32,24 +33,31 @@ func (c *connection) handleHeld(m clientMessage) {
 		c.commandError(m, errors.New("waiting messages are unavailable on this host"))
 		return
 	}
-	reply := map[string]any{"t": m.T, "ok": true}
+	var out wire.Message
 	var err error
 	switch m.T {
 	case "hold_message":
-		reply["held"], err = c.holdMessage(svc, m)
+		var info held.Info
+		info, err = c.holdMessage(svc, m)
+		out = heldMessage{T: m.T, reply: replyTo(m), OK: true, Held: info}
 	case "held_messages":
-		reply["messages"], err = svc.List()
+		var infos []held.Info
+		infos, err = svc.List()
+		out = heldListMessage{reply: replyTo(m), OK: true, Messages: infos}
 	case "held_remove":
 		err = svc.Remove(m.ID)
+		out = heldRemoveMessage{reply: replyTo(m), OK: true}
 	case "held_resume":
-		reply["held"], err = svc.Resume(m.ID, m.HeldToken, m.InviteID)
+		var info held.Info
+		info, err = svc.Resume(m.ID, m.HeldToken, m.InviteID)
+		out = heldMessage{T: m.T, reply: replyTo(m), OK: true, Held: info}
 	}
 	if err != nil {
 		slog.Warn("held message command failed", "type", m.T, "held_id", m.ID, "session_id", m.SessionID, "paddler", m.Slug, "grant", m.InviteID, "origin", m.FederationOrigin, "error", err)
 		c.commandError(m, err)
 		return
 	}
-	c.send(withCorr(reply, m.CorrID))
+	c.send(out)
 }
 
 func (c *connection) holdMessage(svc Held, m clientMessage) (held.Info, error) {
@@ -116,15 +124,15 @@ func (h *Handler) PromptOnce(ctx context.Context, sessionID, requestID string, b
 		}
 		return nil
 	}
-	reply := map[string]any{"t": "ack", "sessionId": sess.ID}
+	ack := ackMessage{SessionID: &sess.ID}
 	blocks, spawned, err := h.resolveNewRepoSessions(ctx, sess, "", blocks)
 	if err == nil {
 		receipt, e := sess.EnqueuePrompt(ctx, blocks)
 		err = e
-		reply["promptId"], reply["disposition"], reply["position"] = receipt.ID, receipt.Disposition, receipt.Position
+		ack.setReceipt(receipt)
 	}
 	if err != nil {
-		reply["error"] = err.Error()
+		ack.Error = err.Error()
 		if msgr, ok := h.opts.Messaging.(newRepoSessionMessaging); ok && len(spawned) > 0 {
 			slog.Warn("prompt with @new-repo-session: references failed; closing the agents it spawned", "session_id", sess.ID, "spawned", len(spawned), "error", err)
 			h.closeNewRepoSessions(msgr, spawned)
@@ -132,8 +140,7 @@ func (h *Handler) PromptOnce(ctx context.Context, sessionID, requestID string, b
 	} else if h.opts.OnUserPrompt != nil {
 		h.opts.OnUserPrompt(sess.ID)
 	}
-	encoded, _ := json.Marshal(reply)
-	if e := db.CompletePromptRequest(sess.ID, requestID, string(encoded)); e != nil {
+	if e := savePromptReceipt(db, sess.ID, requestID, ack); e != nil {
 		slog.Error("prompt receipt persistence failed", "session_id", sess.ID, "request_id", requestID, "error", e)
 	}
 	slog.Info("prompt request completed", "session_id", sess.ID, "request_id", requestID, "type", "held", "failed", err != nil)

@@ -30,7 +30,7 @@ func (c *connection) handleLineage(m clientMessage) {
 			fail(err)
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "sessions_started", "started": started}, m.CorrID))
+		c.send(sessionsStartedMessage{reply: replyTo(m), Started: started})
 		return
 	}
 	found, err := db.SessionLineage(m.SessionID, lineageRequestLimit)
@@ -38,5 +38,5 @@ func (c *connection) handleLineage(m clientMessage) {
 		fail(err)
 		return
 	}
-	c.send(withCorr(map[string]any{"t": "session_lineage", "sessionId": m.SessionID, "lineage": found}, m.CorrID))
+	c.send(sessionLineageMessage{reply: replyTo(m), sessionRef: sessionRef{m.SessionID}, Lineage: found})
 }

@@ -65,6 +65,8 @@ const (
 )
 
 // States reported for a tracked server.
+//
+//ts:name McpServerState
 const (
 	StateChecking   = "checking"
 	StateOpen       = "open"
@@ -93,11 +95,13 @@ type Options struct {
 }
 
 // Status is one server row in the UI's MCP servers panel.
+//
+//ts:name McpServerStatus
 type Status struct {
 	Key          string     `json:"key"`
 	Name         string     `json:"name"`
 	URL          string     `json:"url"`
-	State        string     `json:"state"`
+	State        string     `json:"state" ts:"McpServerState"`
 	Error        string     `json:"error,omitempty"`
 	Scope        string     `json:"scope,omitempty"`
 	AuthorizedAt *time.Time `json:"authorizedAt,omitempty"`

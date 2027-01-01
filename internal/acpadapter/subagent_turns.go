@@ -164,7 +164,7 @@ func (a *Adapter) beginChildTurn(externalID string) int {
 	turn.active++
 	cancels := turn.cancels
 	a.mu.Unlock()
-	a.pushChild(externalID, map[string]any{"kind": "status", "status": "working"})
+	a.pushChild(externalID, agentadapter.StatusEvent{Status: agentadapter.StatusWorking})
 	return cancels
 }
 
@@ -196,8 +196,7 @@ func (a *Adapter) endChildTurn(externalID, stopReason string) {
 	}
 	a.mu.Unlock()
 	if last && state != "running" && state != "requires_action" {
-		status := map[string]any{"kind": "status", "status": "idle", "stopReason": stopReason}
-		a.pushChild(externalID, status)
+		a.pushChild(externalID, agentadapter.StatusEvent{Status: agentadapter.StatusIdle, StopReason: &stopReason})
 	}
 }
 
@@ -311,7 +310,7 @@ func (a *Adapter) sendToParentTurn(ctx context.Context, externalID string, param
 	a.rootHandoff = handoff
 	a.mu.Unlock()
 	a.autoPromptStarted()
-	a.emit(map[string]any{"kind": "status", "status": "working"})
+	a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusWorking})
 	slog.Info("acp subagent send_to_parent: root turn opening", "session", a.cfg.SessionID, "child_session", externalID, "root_session", root, "with_text", params["text"] != nil)
 	type outcome struct {
 		delivery agentadapter.SubagentDelivery
@@ -339,9 +338,9 @@ func (a *Adapter) sendToParentTurn(ctx context.Context, externalID string, param
 		a.mu.Unlock()
 		a.autoPromptEnded()
 		stopServices()
-		status := map[string]any{"kind": "status", "status": "idle"}
+		status := agentadapter.StatusEvent{Status: agentadapter.StatusIdle}
 		if result.Delivery == "turn" {
-			status["stopReason"] = result.StopReason
+			status.StopReason = &result.StopReason
 		}
 		a.emit(status)
 		a.promptGate <- struct{}{}

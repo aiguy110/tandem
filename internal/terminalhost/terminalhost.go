@@ -5,7 +5,6 @@ package terminalhost
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -249,6 +248,15 @@ func normalizeExit(exit proc.Exit, waitErr error) Exit {
 	return Exit{ExitCode: &code}
 }
 
+// OutputEvent is a piece of a terminal's output.
+type OutputEvent struct {
+	TermID    string `json:"termId"`
+	Chunk     string `json:"chunk"`
+	Truncated bool   `json:"truncated"`
+}
+
+func (OutputEvent) EventKind() string { return "terminal_output" }
+
 func (h *Host) onChunk(t *terminal, chunk []byte) {
 	data := append([]byte(nil), chunk...)
 	t.mu.Lock()
@@ -262,14 +270,9 @@ func (h *Host) onChunk(t *terminal, chunk []byte) {
 	truncated := t.truncated
 	t.mu.Unlock()
 
-	payload, err := json.Marshal(struct {
-		Kind      string `json:"kind"`
-		TermID    string `json:"termId"`
-		Chunk     string `json:"chunk"`
-		Truncated bool   `json:"truncated"`
-	}{"terminal_output", t.id, string(data), truncated})
+	event, err := eventlog.Encode(OutputEvent{TermID: t.id, Chunk: string(data), Truncated: truncated})
 	if err == nil {
-		_, err = h.opts.EventLog.Append(eventlog.Event{Kind: "terminal_output", Payload: payload})
+		_, err = h.opts.EventLog.Append(event)
 	}
 	if err != nil {
 		h.mu.Lock()

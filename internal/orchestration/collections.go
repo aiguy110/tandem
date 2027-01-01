@@ -437,28 +437,41 @@ func collectionObject(raw json.RawMessage, name string) (json.RawMessage, error)
 	return compact.Bytes(), nil
 }
 
+// CollectionsPage lists a paddler's collections and, if one was asked for, a
+// page of its documents.
+//
+//ts:export
+type CollectionsPage struct {
+	Slug        string                    `json:"slug"`
+	Collections []store.CollectionSummary `json:"collections" ts:"nonnull"`
+	Collection  string                    `json:"collection,omitempty"`
+	Docs        []store.CollectionDoc     `json:"docs,omitzero"`
+	// Set while more documents follow.
+	NextCursor string `json:"nextCursor,omitempty"`
+}
+
 // CollectionsOf lists a paddler's collections and, when collection is set,
 // one page of its documents newest first, for the UI viewer.
-func (s *Service) CollectionsOf(slug, collection, cursor string) (map[string]any, error) {
+func (s *Service) CollectionsOf(slug, collection, cursor string) (CollectionsPage, error) {
 	collections, err := s.opts.Store.Collections(slug)
 	if err != nil {
-		return nil, err
+		return CollectionsPage{}, err
 	}
-	out := map[string]any{"slug": slug, "collections": collections}
+	out := CollectionsPage{Slug: slug, Collections: collections}
 	if collection == "" {
 		return out, nil
 	}
 	offset, err := store.ParseCollectionCursor(cursor)
 	if err != nil {
-		return nil, err
+		return CollectionsPage{}, err
 	}
 	docs, more, err := s.opts.Store.QueryCollectionDocs(store.CollectionQuery{Owner: slug, Collection: collection, OrderPath: "updatedAt", Desc: true, Limit: defaultCollectionPage, Offset: offset})
 	if err != nil {
-		return nil, err
+		return CollectionsPage{}, err
 	}
-	out["collection"], out["docs"] = collection, docs
+	out.Collection, out.Docs = collection, docs
 	if more {
-		out["nextCursor"] = store.CollectionCursor(offset + len(docs))
+		out.NextCursor = store.CollectionCursor(offset + len(docs))
 	}
 	return out, nil
 }

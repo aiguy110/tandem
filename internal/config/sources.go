@@ -1,6 +1,8 @@
 package config
 
 // Where a resolved value came from.
+//
+//ts:name ValueSourceKind
 const (
 	SourceEnv     = "env"
 	SourceConfig  = "config"
@@ -11,8 +13,10 @@ const (
 // ValueSource says where a resolved setting came from. Name is the environment
 // variable or the config.yml path that supplied it, which is another setting's
 // name when the value was inherited.
+//
+//ts:name InferenceValueSource
 type ValueSource struct {
-	Kind string `json:"kind"`
+	Kind string `json:"kind" ts:"ValueSourceKind"`
 	Name string `json:"name,omitempty"`
 }
 

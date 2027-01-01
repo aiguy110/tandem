@@ -64,7 +64,7 @@ describe('InspectorLineage', () => {
   });
 
   it('groups requests by asker and names askers that are no session', async () => {
-    const script = { kind: 'script', name: 'nightly.ts', promptId: 'p' };
+    const script = { kind: 'script' as const, name: 'nightly.ts', promptId: 'p' };
     setup(local, {
       origin: { kind: 'user', at: 1 },
       requests: [

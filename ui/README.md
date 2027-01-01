@@ -95,7 +95,8 @@ terminal engine. Set `TANDEM_UI_DIR=ui/dist` to override the embedded files whil
 
 ```
 src/
-  wire.ts                 wire types mirrored by the Go daemon protocol types
+  wire.gen.ts             protocol types, generated from the Go structs (go generate ./internal/wire)
+  wire.ts                 those, plus types the UI derives from them
   store.ts                zustand store: the projection of daemon messages + actions
   ws/client.ts            durable WS client (token auth, backoff reconnect, sinceSeq resub)
   useGlobalKeys.ts        scope-aware global key handler

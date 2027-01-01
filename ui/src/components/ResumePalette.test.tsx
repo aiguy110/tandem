@@ -2,14 +2,14 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { useStore } from '../store';
 import type { SessionSearchProgress, SessionView } from '../store';
-import type { ResumableSession, SessionSearchResult } from '../wire';
+import type { HostSession, HostSearchResult } from '../resume';
 import { ResumePalette } from './ResumePalette';
 
 const PLACEHOLDER = 'Resume a session — name, repo, or transcript…';
 
-function session(overrides: Partial<ResumableSession> = {}): ResumableSession {
+function session(overrides: Partial<HostSession> = {}): HostSession {
   return {
-    externalSessionId: 'session-1',
+    sessionId: 'session-1',
     source: 'history',
     agent: 'pi',
     cwd: '/repo',
@@ -33,19 +33,19 @@ function agent(overrides: Partial<SessionView> = {}): SessionView {
   } as SessionView;
 }
 
-function result(value: ResumableSession, text: string, hitCount = 1): SessionSearchResult {
+function result(value: HostSession, text: string, hitCount = 1): HostSearchResult {
   return {
     session: value,
     score: -1,
     hits: Array.from({ length: hitCount }, (_, index) => ({
-      entryId: `${value.externalSessionId}-entry-${index}`,
+      entryId: `${value.sessionId}-entry-${index}`,
       role: index ? 'assistant' : 'user',
       match: { text: `${text} ${index}`, highlights: [{ start: 0, end: Array.from(text).length }] },
     })),
   };
 }
 
-function found(results: SessionSearchResult[]): SessionSearchProgress {
+function found(results: HostSearchResult[]): SessionSearchProgress {
   return { results, pendingHosts: [], failures: [] };
 }
 
@@ -83,7 +83,7 @@ describe('ResumePalette', () => {
       resumeCatalog: {
         sessions: [
           session(),
-          session({ externalSessionId: 'other', repo: 'outpost', repoPath: '/outpost', updatedAt: '2020-01-01T00:00:00Z' }),
+          session({ sessionId: 'other', repo: 'outpost', repoPath: '/outpost', updatedAt: '2020-01-01T00:00:00Z' }),
         ],
         adapters: [],
       },
@@ -99,7 +99,7 @@ describe('ResumePalette', () => {
     const setPane = vi.fn();
     const setModal = vi.fn();
     setup({
-      resumeCatalog: { sessions: [session({ externalSessionId: 'owned', sessionId: 'session-1', source: 'tandem' })], adapters: [] },
+      resumeCatalog: { sessions: [session({ sessionId: 'owned', agentId: 'session-1', source: 'tandem' })], adapters: [] },
       sessions: { 'session-1': agent() },
       order: ['session-1'],
       focus,
@@ -142,9 +142,9 @@ describe('ResumePalette', () => {
     fireEvent.change(input, { target: { value: 'new' } });
     await act(async () => vi.advanceTimersByTime(125));
 
-    await act(async () => resolvers.get('new')!(found([result(session({ externalSessionId: 'new', title: 'zzz' }), 'new context')])));
+    await act(async () => resolvers.get('new')!(found([result(session({ sessionId: 'new', title: 'zzz' }), 'new context')])));
     expect(view.container.textContent).toContain('new context');
-    await act(async () => resolvers.get('old')!(found([result(session({ externalSessionId: 'old', title: 'zzz' }), 'old context')])));
+    await act(async () => resolvers.get('old')!(found([result(session({ sessionId: 'old', title: 'zzz' }), 'old context')])));
     expect(view.container.textContent).toContain('new context');
     expect(view.container.textContent).not.toContain('old context');
   });
@@ -158,13 +158,13 @@ describe('ResumePalette', () => {
     fireEvent.change(input, { target: { value: 'needle' } });
     await act(async () => vi.advanceTimersByTime(125));
 
-    const local = [result(session({ externalSessionId: 'a', title: 'aaa' }), 'needle'), result(session({ externalSessionId: 'b', title: 'bbb' }), 'needle')];
+    const local = [result(session({ sessionId: 'a', title: 'aaa' }), 'needle'), result(session({ sessionId: 'b', title: 'bbb' }), 'needle')];
     act(() => options!.onUpdate!({ results: local, pendingHosts: ['laptop'], failures: [] }));
     expect(view.container.textContent).toContain('Still searching laptop');
     fireEvent.keyDown(view.container.querySelector('.modal')!, { key: 'ArrowDown' });
     expect(view.container.querySelector('.resume-row.sel')?.textContent).toContain('bbb');
 
-    const exact = result(session({ externalSessionId: 'c', title: 'ccc', hostId: 'laptop' }), 'needle');
+    const exact = result(session({ sessionId: 'c', title: 'ccc', hostId: 'laptop' }), 'needle');
     exact.hits[0].phrase = 'exact';
     act(() => options!.onUpdate!({ results: [...local, exact], pendingHosts: [], failures: [{ host: 'desktop', error: 'offline' }] }));
     expect(view.container.querySelector('.resume-row')?.textContent).toContain('exact match');
@@ -245,7 +245,7 @@ describe('ResumePalette', () => {
   it('arrow keys walk rows across repository groups', () => {
     setup({
       resumeCatalog: {
-        sessions: [session({ externalSessionId: 'a' }), session({ externalSessionId: 'b', repo: 'outpost', repoPath: '/outpost' })],
+        sessions: [session({ sessionId: 'a' }), session({ sessionId: 'b', repo: 'outpost', repoPath: '/outpost' })],
         adapters: [],
       },
     });
@@ -259,8 +259,8 @@ describe('ResumePalette', () => {
   it('re-lists in place on a history update and keeps the selected row', async () => {
     vi.useFakeTimers();
     const reloadSessions = vi.fn();
-    const first = session({ externalSessionId: 'first', title: 'First', updatedAt: '2026-02-01T00:00:00Z' });
-    const second = session({ externalSessionId: 'second', title: 'Second' });
+    const first = session({ sessionId: 'first', title: 'First', updatedAt: '2026-02-01T00:00:00Z' });
+    const second = session({ sessionId: 'second', title: 'Second' });
     setup({ resumeCatalog: { sessions: [first, second], adapters: [] }, reloadSessions });
     const view = render(<ResumePalette />);
     fireEvent.keyDown(view.container.querySelector('.modal')!, { key: 'ArrowDown' });
@@ -275,7 +275,7 @@ describe('ResumePalette', () => {
     expect(reloadSessions).toHaveBeenCalledWith('local');
 
     // The refreshed catalog gains a newer session above the selection.
-    const fresh = session({ externalSessionId: 'fresh', title: 'Fresh', updatedAt: '2026-03-01T00:00:00Z' });
+    const fresh = session({ sessionId: 'fresh', title: 'Fresh', updatedAt: '2026-03-01T00:00:00Z' });
     act(() => useStore.setState({ resumeCatalog: { sessions: [fresh, first, second], adapters: [] } }));
     expect(view.container.textContent).toContain('Fresh');
     expect(view.container.querySelector('.resume-row.sel')?.textContent).toContain('Second');
@@ -293,7 +293,7 @@ describe('ResumePalette', () => {
     await act(async () => vi.advanceTimersByTime(400));
     expect(searchSessions).toHaveBeenCalledTimes(1);
 
-    const updated = session({ externalSessionId: 'new', title: 'zzz' });
+    const updated = session({ sessionId: 'new', title: 'zzz' });
     searchSessions.mockResolvedValue(found([result(updated, 'needle fresh')]));
     act(() => useStore.setState({ historyUpdate: { revision: 8, hostId: 'local' } }));
     await act(async () => vi.advanceTimersByTime(400));

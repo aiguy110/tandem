@@ -10,6 +10,14 @@ type TerminalAuthMethod struct {
 	Env []string
 }
 
+// AuthMethod is the client-visible part of a sign-in method; the command and
+// environment stay in the daemon.
+type AuthMethod struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description" ts:"optional"`
+}
+
 // AuthRequiredError reports that the agent refused a request until the user
 // signs in (ACP `-32000` auth_required). Methods are the sign-in commands the
 // agent advertised that Tandem can run interactively; it may be empty.

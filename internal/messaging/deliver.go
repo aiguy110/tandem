@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
-	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 func validKind(k string) bool {
@@ -194,7 +194,7 @@ func (s *Service) accept(ctx context.Context, env Envelope, log *slog.Logger) Re
 	var status, promptID string
 	if consumed {
 		status = StatusDelivered
-		sess.PushEvent(agentMessageEvent("in", env, status, ""))
+		sess.Record(messageEvent{Direction: "in", Envelope: env, Status: status})
 		log.Info("agent link outcome returned to a blocked tool call; not sent to the agent again", "session_id", sess.ID)
 	} else {
 		var err error
@@ -502,13 +502,13 @@ func (s *Service) closeRequest(requestID, status string) bool {
 // link says so and the session supports it, otherwise as a queued prompt.
 // direction is the transcript direction recorded ("in").
 func (s *Service) present(ctx context.Context, sess *session.Session, env Envelope, mode, direction string, log *slog.Logger) (status, promptID string, err error) {
-	if sess.ControlMode() != "transcript" {
+	if sess.ControlMode() != session.ControlTranscript {
 		return "", "", fmt.Errorf("agent %s is controlled from a terminal and cannot receive messages", sess.ID)
 	}
 	s.noteActingFor(sess.ID, env)
 	blocks := []agentadapter.PromptBlock{{Type: "text", Text: s.promptText(env, sess.ID)}}
-	event := func(disposition string) eventlog.Event {
-		return agentMessageEvent(direction, env, disposition, "")
+	event := func(disposition string) wire.Event {
+		return messageEvent{Direction: direction, Envelope: env, Status: disposition}
 	}
 	if mode != DeliveryQueue && sess.ActiveTurn() && sess.Capabilities().Steering {
 		if err := sess.SteerWithEvent(ctx, blocks, event); err == nil {
@@ -567,7 +567,7 @@ func (s *Service) messageRemoved(env Envelope) {
 	}
 	if env.From.Host == s.selfID() {
 		if sess := s.opts.Sessions.Get(env.FromSession); sess != nil {
-			sess.PushEvent(statusEvent(env.ID, StatusRemoved, ""))
+			sess.Record(messageStatusEvent{ID: env.ID, Status: StatusRemoved})
 		}
 		if env.Kind == KindAsk && !s.closeRequest(env.RequestID, "gone") {
 			return // Already told that it timed out, or answered.
@@ -590,23 +590,26 @@ func (s *Service) messageRemoved(env Envelope) {
 	s.dispatchAsync(notice, "")
 }
 
-func agentMessageEvent(direction string, env Envelope, status, errCode string) eventlog.Event {
-	p := map[string]any{"kind": "agent_message", "direction": direction, "envelope": env, "status": status}
-	if errCode != "" {
-		p["error"] = errCode
-	}
-	payload, _ := json.Marshal(p)
-	return eventlog.Event{Kind: "agent_message", Payload: payload}
+// messageEvent is a message to or from another agent, on both transcripts.
+// Shown as its own card, not as a user prompt.
+type messageEvent struct {
+	Direction string   `json:"direction" ts:"'in' | 'out'"`
+	Envelope  Envelope `json:"envelope"`
+	Status    string   `json:"status"`
+	Error     string   `json:"error,omitempty"`
 }
 
-func statusEvent(id, status, errCode string) eventlog.Event {
-	p := map[string]any{"kind": "agent_message_status", "id": id, "status": status}
-	if errCode != "" {
-		p["error"] = errCode
-	}
-	payload, _ := json.Marshal(p)
-	return eventlog.Event{Kind: "agent_message_status", Payload: payload}
+func (messageEvent) EventKind() string { return "agent_message" }
+
+// messageStatusEvent patches the card of the envelope with the same id (e.g.
+// pending -> started).
+type messageStatusEvent struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
 }
+
+func (messageStatusEvent) EventKind() string { return "agent_message_status" }
 
 // promptText renders the text the agent receives for env. The sender is shown
 // as this host's reference for it (from) plus the raw host~agent address

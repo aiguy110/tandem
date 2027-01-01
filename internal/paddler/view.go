@@ -20,24 +20,29 @@ type MessagingLink struct {
 	Paused   bool              `json:"paused,omitempty"`
 }
 
+//ts:name PaddlerView
 type View struct {
-	Slug                string          `json:"slug"`
-	Name                string          `json:"name"`
-	Card                string          `json:"card,omitempty"`
-	Status              string          `json:"status"`
-	Home                string          `json:"home"`
-	HomeRepo            string          `json:"homeRepo"`
-	Ref                 string          `json:"ref"`
-	Profile             string          `json:"profile,omitempty"`
-	PermissionMode      string          `json:"permissionMode,omitempty"`
-	Browser             string          `json:"browser,omitempty"`
+	Slug           string `json:"slug"`
+	Name           string `json:"name"`
+	Card           string `json:"card,omitempty"`
+	Status         string `json:"status" ts:"PaddlerStatus"`
+	Home           string `json:"home"`
+	HomeRepo       string `json:"homeRepo"`
+	Ref            string `json:"ref"`
+	Profile        string `json:"profile,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	// Browser is the saved browser profile (id or name) each session's default
+	// browser starts from.
+	Browser string `json:"browser,omitempty"`
+	// Sandbox (config.yml `sandboxes`) is what its sessions run in instead of
+	// on the host.
 	Sandbox             string          `json:"sandbox,omitempty"`
-	Workspaces          []string        `json:"workspaces"`
+	Workspaces          []string        `json:"workspaces" ts:"nonnull"`
 	DefaultRepo         string          `json:"defaultRepo,omitempty"`
-	SessionPolicy       string          `json:"sessionPolicy"`
+	SessionPolicy       string          `json:"sessionPolicy" ts:"PaddlerSessionPolicy"`
 	PrimarySessionID    string          `json:"primarySessionId,omitempty"`
 	DashboardArtifactID string          `json:"dashboardArtifactId,omitempty"`
-	SessionIDs          []string        `json:"sessionIds"`
+	SessionIDs          []string        `json:"sessionIds" ts:"nonnull"`
 	LastActivity        string          `json:"lastActivity,omitempty"`
 	LinkCount           int             `json:"linkCount"`
 	Links               []MessagingLink `json:"links,omitempty"`
@@ -49,6 +54,7 @@ type View struct {
 	Error               string          `json:"error,omitempty"`
 }
 
+//ts:name AvailablePaddler
 type Available struct {
 	Slug     string `json:"slug"`
 	Name     string `json:"name"`

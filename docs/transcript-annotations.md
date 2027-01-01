@@ -63,7 +63,7 @@ This section is the authoritative contract shared by the daemon and UI slices.
 
 ### Durable annotation type (both sides)
 
-TS (`ui/src/wire.ts`):
+TS (`ui/src/wire.gen.ts`):
 
 ```ts
 export interface Annotation {
@@ -107,7 +107,7 @@ successful mutation the daemon broadcasts the full list (below).
 Extend `PromptBlock` with a third variant so a sent message persists structured,
 replayable references (not a flattened blob).
 
-TS (`ui/src/wire.ts`):
+TS (`ui/src/wire.gen.ts`):
 
 ```ts
 export type PromptBlock =

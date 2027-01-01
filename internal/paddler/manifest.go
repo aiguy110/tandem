@@ -18,10 +18,16 @@ import (
 const (
 	MemoryLimit = paddlermcp.MemoryLimit
 	NoteLimit   = paddlermcp.NoteLimit
-	persistent  = "persistent"
-	daily       = "daily"
-	perWake     = "per-wake"
-	perThread   = "per-thread"
+)
+
+// When a paddler's messages continue a session and when they start another.
+//
+//ts:name PaddlerSessionPolicy
+const (
+	persistent = "persistent"
+	daily      = "daily"
+	perWake    = "per-wake"
+	perThread  = "per-thread"
 )
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)

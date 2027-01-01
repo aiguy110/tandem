@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/workspacefs"
 )
 
@@ -200,7 +201,7 @@ func (a *Adapter) authorizeOutside(ctx context.Context, acpSessionID, op, reques
 	a.permissions[reqID] = pendingPermission{local: choice, sessionID: acpSessionID, approval: Approval{ReqID: reqID, ToolCallID: reqID, Title: title, Options: options}}
 	a.mu.Unlock()
 	slog.Info("acp outside-workspace file access awaiting approval", "session", a.cfg.SessionID, "req_id", reqID, "op", op, "path", path)
-	a.emit(map[string]any{"kind": "permission_request", "reqId": reqID, "toolCallId": reqID, "title": title, "options": options})
+	a.emit(agentadapter.PermissionRequestEvent{ReqID: reqID, ToolCallID: reqID, Title: title, Options: options})
 
 	var optionID string
 	select {

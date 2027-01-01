@@ -20,6 +20,8 @@ import (
 const InstanceRequestsPath = "/internal/browser/instances"
 
 // Source kinds an agent may request a new browser instance from.
+//
+//ts:name BrowserInstanceSourceKind
 const (
 	SourceFresh        = "fresh"
 	SourceSavedProfile = "saved_profile"
@@ -34,8 +36,10 @@ const (
 
 // InstanceSource describes what state an agent asked a new browser to start
 // from. user_choice leaves the decision (including "fresh") to the human.
+//
+//ts:name BrowserInstanceSource
 type InstanceSource struct {
-	Kind        string `json:"kind"`
+	Kind        string `json:"kind" ts:"BrowserInstanceSourceKind"`
 	ProfileID   string `json:"profileId,omitempty"`
 	ProfileName string `json:"profileName,omitempty"`
 }

@@ -13,6 +13,8 @@ import (
 )
 
 // Event kinds.
+//
+//ts:name OrchEventKind
 const (
 	KindSessionIdle           = "session_idle"
 	KindSessionRequiresAction = "session_requires_action"

@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
-	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // LastActivity is the timestamp of the most recent session activity.
@@ -52,11 +52,11 @@ var ErrNotIdleForRotation = errors.New("session is not idle")
 
 // PromptWithEventWhenIdle admits a daemon-generated turn only when it can run
 // immediately. The event records why it ran instead of showing a user prompt.
-func (s *Session) PromptWithEventWhenIdle(ctx context.Context, blocks []agentadapter.PromptBlock, event eventlog.Event) (string, error) {
+func (s *Session) PromptWithEventWhenIdle(ctx context.Context, blocks []agentadapter.PromptBlock, event wire.Event) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	receipt, err := s.enqueuePrompt(ctx, blocks, func(string) eventlog.Event { return event }, nil, true)
+	receipt, err := s.enqueuePrompt(ctx, blocks, func(string) wire.Event { return event }, nil, true)
 	if err != nil {
 		return "", err
 	}

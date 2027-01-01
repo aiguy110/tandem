@@ -19,7 +19,7 @@ function comparisonHistory(artifactId: string, count = 3) {
   const sessionId = 'artifact-reader';
   const revisions = Array.from({ length: count }, (_, i) => {
     const n = count - i;
-    return { artifactId, revision: `r${n}`, revisionNumber: n, title: `Plan v${n}`, filename: `plan-v${n}.html`, size: 10, contentSha256: `sha${n}`, sessionId: `author${n}`, createdAt: n * 1000 };
+    return { artifactId, revision: `r${n}`, revisionNumber: n, title: `Plan v${n}`, filename: `plan-v${n}.html`, type: 'html' as const, mimeType: 'text/html', size: 10, contentSha256: `sha${n}`, sessionId: `author${n}`, createdAt: n * 1000 };
   });
   useStore.setState({ listArtifactRevisions: async () => revisions });
   vi.mocked(fetch).mockImplementation(async (url) => new Response(`<h1>Document ${String(url).split('/').at(-1)}</h1>`));
@@ -163,7 +163,7 @@ describe('ArtifactPage', () => {
   });
 
   it('picks another revision from the header without adding history', async () => {
-    const rev = (n: number, revision: string) => ({ artifactId: 'art-1', revision, revisionNumber: n, title: `Plan v${n}`, filename: 'plan.html', size: 10, contentSha256: `sha${n}`, sessionId: 'sess-3', sessionName: `s${n}`, createdAt: n * 1000 });
+    const rev = (n: number, revision: string) => ({ artifactId: 'art-1', revision, revisionNumber: n, title: `Plan v${n}`, filename: 'plan.html', type: 'html' as const, mimeType: 'text/html', size: 10, contentSha256: `sha${n}`, sessionId: 'sess-3', sessionName: `s${n}`, createdAt: n * 1000 });
     const listArtifactRevisions = vi.fn(async () => [rev(2, 'r2'), rev(1, 'r1')]);
     useStore.setState({ listArtifactRevisions });
     history.replaceState({ tandemArtifact: true }, '', artifactHash('sess-3', 'art-1', 'r1'));
@@ -309,7 +309,7 @@ describe('ArtifactPage', () => {
 
   it('sends a quoted review to the displayed revision’s publisher, not the route session', async () => {
     const prompt = vi.fn().mockResolvedValueOnce({ error: 'Temporarily unavailable' }).mockResolvedValueOnce({ disposition: 'queued' });
-    const revision = { artifactId: 'art-review', revision: 'review-r2', revisionNumber: 2, title: 'Proposal', filename: 'proposal.html', size: 10, contentSha256: 'sha', sessionId: 'new-author', createdAt: 1 };
+    const revision = { artifactId: 'art-review', revision: 'review-r2', revisionNumber: 2, title: 'Proposal', filename: 'proposal.html', type: 'html' as const, mimeType: 'text/html', size: 10, contentSha256: 'sha', sessionId: 'new-author', createdAt: 1 };
     const publisherId = 'fed~workbench~new-author';
     useStore.setState({
       conn: 'connected',
@@ -344,7 +344,7 @@ describe('ArtifactPage', () => {
 
   it('only accepts a requested quote from the artifact frame and never sends on its behalf', async () => {
     const prompt = vi.fn();
-    const revision = { artifactId: 'art-selection', revision: 's1', revisionNumber: 1, title: 'Selectable plan', filename: 'plan.html', size: 10, contentSha256: 'sha', sessionId: 'author', createdAt: 1 };
+    const revision = { artifactId: 'art-selection', revision: 's1', revisionNumber: 1, title: 'Selectable plan', filename: 'plan.html', type: 'html' as const, mimeType: 'text/html', size: 10, contentSha256: 'sha', sessionId: 'author', createdAt: 1 };
     useStore.setState({
       conn: 'connected', prompt, listArtifactRevisions: async () => [revision],
       sessions: { author: { id: 'author', name: 'Author' } as SessionView },
@@ -373,8 +373,8 @@ describe('ArtifactPage', () => {
   it('matches a pre-revision link to its revision by content hash', async () => {
     const sha = 'c'.repeat(64);
     useStore.setState({ listArtifactRevisions: vi.fn(async () => [
-      { artifactId: sha, revision: 'r2', revisionNumber: 2, title: 'New', filename: 'a.html', size: 1, contentSha256: 'x', sessionId: 's', createdAt: 2 },
-      { artifactId: sha, revision: 'r1', revisionNumber: 1, title: 'Old', filename: 'a.html', size: 1, contentSha256: sha, sessionId: 's', createdAt: 1 },
+      { artifactId: sha, revision: 'r2', revisionNumber: 2, title: 'New', filename: 'a.html', type: 'html' as const, mimeType: 'text/html', size: 1, contentSha256: 'x', sessionId: 's', createdAt: 2 },
+      { artifactId: sha, revision: 'r1', revisionNumber: 1, title: 'Old', filename: 'a.html', type: 'html' as const, mimeType: 'text/html', size: 1, contentSha256: sha, sessionId: 's', createdAt: 1 },
     ]) });
     render(<ArtifactPage route={{ sessionId: 'sess-4', artifactId: sha }} />);
     const picker = await screen.findByRole('combobox', { name: 'Revision' }) as HTMLSelectElement;

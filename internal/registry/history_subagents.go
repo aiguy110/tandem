@@ -11,6 +11,7 @@ import (
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // Imported subagent transcripts (docs/subagents.md, "History"). An importer
@@ -145,7 +146,7 @@ func (r *Registry) materializeHistorySubagent(parentID string, item store.Histor
 func historyTranscriptEvents(entries []store.HistoryEntry) []eventlog.Event {
 	out := make([]eventlog.Event, 0, len(entries))
 	previous := ""
-	for _, entry := range entries {
+	for i, entry := range entries {
 		class := entry.Class
 		if class == "" {
 			switch role := strings.ToLower(entry.Role); {
@@ -155,10 +156,10 @@ func historyTranscriptEvents(entries []store.HistoryEntry) []eventlog.Event {
 				class = "tool_result"
 			}
 		}
-		var payload map[string]any
+		var payload wire.Event
 		switch class {
 		case "user":
-			payload = map[string]any{"kind": "user_message", "text": entry.Text, "blocks": []map[string]any{{"type": "text", "text": entry.Text}}}
+			payload = agentadapter.UserMessageEvent{Text: entry.Text, Blocks: []agentadapter.PromptBlock{{Type: "text", Text: entry.Text}}}
 		case "assistant":
 			text := entry.Text
 			// Consecutive agent chunks join into one message; keep the
@@ -166,19 +167,22 @@ func historyTranscriptEvents(entries []store.HistoryEntry) []eventlog.Event {
 			if previous == "message_chunk" {
 				text = "\n\n" + text
 			}
-			payload = map[string]any{"kind": "message_chunk", "text": text}
+			payload = agentadapter.MessageChunkEvent{Text: text}
 		case "tool_result":
-			payload = map[string]any{
-				"kind": "tool_call", "id": "history-" + entry.ExternalID, "title": "Tool output", "status": "done",
-				"content": []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": entry.Text}}},
+			payload = agentadapter.ToolCallEvent{
+				ID: "history-" + entry.ExternalID, Title: "Tool output", Status: agentadapter.ToolDone,
+				ToolCallDetails: agentadapter.ToolCallDetails{Content: []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": entry.Text}}}},
 			}
 		default:
 			continue
 		}
-		kind := payload["kind"].(string)
-		raw, _ := json.Marshal(payload)
-		out = append(out, eventlog.Event{Kind: kind, Payload: raw})
-		previous = kind
+		event, err := eventlog.Encode(payload)
+		if err != nil {
+			slog.Error("history entry not replayed", "entry", i, "class", class, "error", err)
+			continue
+		}
+		out = append(out, event)
+		previous = event.Kind
 	}
 	return out
 }

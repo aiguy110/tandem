@@ -42,7 +42,7 @@ function localDateTime(value: string): string {
   return new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-const INPUT_TYPE = { date: 'date', 'date-time': 'datetime-local', email: 'email', uri: 'url' } as const;
+const INPUT_TYPE: Record<string, string | undefined> = { date: 'date', 'date-time': 'datetime-local', email: 'email', uri: 'url' };
 
 type Values = Record<string, unknown>;
 
@@ -112,7 +112,7 @@ function Field({ field, value, onChange }: { field: ElicitationField; value: unk
       </fieldset>
     );
   }
-  const type = field.format ? INPUT_TYPE[field.format] : 'text';
+  const type = (field.format && INPUT_TYPE[field.format]) || 'text';
   const plain = field.type === 'string' && type === 'text';
   return (
     <div className="elicitation-field">

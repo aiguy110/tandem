@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -169,7 +168,7 @@ func (s *Session) ensureAwake(ctx context.Context) error {
 // The caller must release the returned lease after using the connection.
 func (s *Session) RetainLiveAdapter() (_ func(), ok bool) {
 	s.mu.Lock()
-	if _, dormant := s.adapter.(*dormantAdapter); dormant || s.disposed || s.controlMode != "transcript" {
+	if _, dormant := s.adapter.(*dormantAdapter); dormant || s.disposed || s.controlMode != ControlTranscript {
 		s.mu.Unlock()
 		return nil, false
 	}
@@ -228,7 +227,7 @@ func (s *Session) Hibernate(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	s.mu.Lock()
-	if _, dormant := s.adapter.(*dormantAdapter); dormant || s.disposed || s.active > 0 || s.adapterUsers > 0 || s.status == Working || len(s.approvals) > 0 || s.controlMode != "transcript" {
+	if _, dormant := s.adapter.(*dormantAdapter); dormant || s.disposed || s.active > 0 || s.adapterUsers > 0 || s.status == Working || len(s.approvals) > 0 || s.controlMode != ControlTranscript {
 		s.mu.Unlock()
 		return false, nil
 	}
@@ -246,6 +245,5 @@ func (s *Session) Hibernate(ctx context.Context) (bool, error) {
 }
 
 func (s *Session) emitStatus(status Status) {
-	payload, _ := json.Marshal(map[string]any{"kind": "status", "status": string(status)})
-	s.emit(eventlog.Event{Kind: "status", Payload: payload})
+	s.Record(agentadapter.StatusEvent{Status: status})
 }

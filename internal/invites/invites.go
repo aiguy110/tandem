@@ -203,16 +203,22 @@ func (sc Scope) check() error {
 }
 
 // AgentInfo names an agent to people.
+//
+//ts:name InviteAddress
 type AgentInfo struct {
 	messaging.Address
+	// Ref is the mention that reaches it.
 	Ref string `json:"ref,omitempty"`
 }
 
-// Info is a link or invite as the UI shows it.
+// Info is a link or invite as the UI shows it. Budgets are messages per hour:
+// BudgetIn from the peer, BudgetOut to it. Times are Unix milliseconds.
+//
+//ts:name InviteInfo
 type Info struct {
 	ID        string     `json:"id"`
-	Role      string     `json:"role"`
-	State     string     `json:"state"`
+	Role      string     `json:"role" ts:"'issuer' | 'importer'"`
+	State     string     `json:"state" ts:"'issued' | 'active' | 'ended'"`
 	EndReason string     `json:"endReason,omitempty"`
 	Agent     AgentInfo  `json:"agent"`
 	Peer      *AgentInfo `json:"peer,omitempty"` // nil until redeemed
@@ -234,7 +240,7 @@ type Info struct {
 	EndedAt  int64 `json:"endedAt,omitempty"`
 	// Path is how an active link's peer is reached now: "direct", "relayed",
 	// "unreachable", or "" while there is no connection.
-	Path string `json:"path,omitempty"`
+	Path string `json:"path,omitempty" ts:"LinkPath"`
 	// PeerUnaware: this host ended the link and could not tell the peer yet.
 	PeerUnaware bool `json:"peerUnaware,omitempty"`
 	// IntroducedBy names the host whose user's mention made the link; "" when
@@ -244,6 +250,8 @@ type Info struct {
 
 // Preview is what a ticket offers, before it is redeemed. Budgets and deadline
 // are seen from this host.
+//
+//ts:name InvitePreview
 type Preview struct {
 	ID           string            `json:"id"`
 	Peer         messaging.Address `json:"peer"`
@@ -486,7 +494,7 @@ func (s *Service) List(agent string) ([]Info, error) {
 		}
 		if agent == "" || l.LocalAgent == agent {
 			i := s.info(l, peers)
-			if i.State == store.PeerLinkActive && i.Path != iroh.PathDirect && i.Path != iroh.PathRelayed {
+			if i.State == store.PeerLinkActive && i.Path != PathDirect && i.Path != PathRelayed {
 				s.probe(l.EndpointID)
 			}
 			out = append(out, i)

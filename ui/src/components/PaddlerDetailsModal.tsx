@@ -490,7 +490,7 @@ function TelegramSection({ slug, hostId, granted, invitee, onInvitee, unlinks }:
   const [bot, setBot] = useState<TelegramBotStatus | null | undefined>();
   const [pending, setPending] = useState<TelegramAdminAction['action'] | null>('status');
   const [error, setError] = useState('');
-  const [invite, setInvite] = useState<TelegramInvite & { person: string }>();
+  const [invite, setInvite] = useState<TelegramInvite & { person?: string }>();
   const [groupInvite, setGroupInvite] = useState<TelegramInvite>();
   const [copiedLink, setCopiedLink] = useState<string>();
 

@@ -7,6 +7,8 @@ package lineage
 import "context"
 
 // Source kinds: how a session was started, or a request reached it.
+//
+//ts:name LineageKind
 const (
 	// User: the user started it in Tandem.
 	User = "user"
@@ -29,8 +31,10 @@ const (
 )
 
 // Source is who asked, and how.
+//
+//ts:name LineageSource
 type Source struct {
-	Kind string `json:"kind"`
+	Kind string `json:"kind" ts:"LineageKind"`
 	// Host is the node ID of the host the asker is on, "" for the host that
 	// holds the record.
 	Host string `json:"host,omitempty"`

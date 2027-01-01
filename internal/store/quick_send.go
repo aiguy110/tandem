@@ -24,8 +24,8 @@ const QuickSendKind = "quick_send"
 // QuickSendPrefs is the default target ("" for none) and each used target's
 // last send time in Unix milliseconds.
 type QuickSendPrefs struct {
-	Default string           `json:"default"`
-	Recent  map[string]int64 `json:"recent"`
+	Default string           `json:"default" ts:"optional"`
+	Recent  map[string]int64 `json:"recent" ts:"optional,nonnull"`
 }
 
 func (s *Store) QuickSendPrefs() (QuickSendPrefs, error) {

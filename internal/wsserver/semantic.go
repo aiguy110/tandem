@@ -9,9 +9,10 @@ type SemanticIndex interface {
 	Warm()
 }
 
-func embeddingStatusEnvelope(status *semantic.Status) map[string]any {
-	if status == nil {
-		return map[string]any{"t": "embedding_status", "status": map[string]any{"state": "disabled"}}
+func newEmbeddingStatus(index SemanticIndex) embeddingStatus {
+	if index == nil {
+		return embeddingStatus{State: "disabled"}
 	}
-	return map[string]any{"t": "embedding_status", "status": status}
+	status := index.Status()
+	return embeddingStatus{State: status.State, Status: &status}
 }

@@ -98,6 +98,7 @@ it('jumps from an inbox item to the session that got it', async () => {
   const focus = vi.fn();
   const at = paddler.createdAt;
   const getPaddlerDetails = vi.fn(async () => ({
+    slug: 'dev',
     threads: [],
     inbox: [
       { id: 'a', kind: 'quick_send', state: 'done' as const, lane: 'a', summary: 'delivered', sessionId: 'primary', createdAt: at },
@@ -143,6 +144,7 @@ it('previews five items per section and expands only the selected section', asyn
   useStore.setState({
     refreshAutomation: async () => undefined,
     getPaddlerDetails: async () => ({
+      slug: 'dev',
       threads: ids.map((id) => ({ thread: `thread-${id}`, sessionId: id, createdAt: at, lastActiveAt: at })),
       inbox: ids.map((id) => ({ id, kind: 'quick_send', state: 'done', lane: 'default', summary: `message-${id}`, createdAt: at })),
     }),
@@ -194,7 +196,7 @@ it('lists sessions newest message first with their turn state', async () => {
   const hour = 3_600_000;
   const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
   const lastMessages: Record<string, string> = { old: ago(5 * hour), fresh: ago(2 * hour) };
-  const getPaddlerDetails = vi.fn(async (): Promise<PaddlerDetails> => ({ threads: [], inbox: [], lastMessages }));
+  const getPaddlerDetails = vi.fn(async (): Promise<PaddlerDetails> => ({ slug: 'dev', threads: [], inbox: [], lastMessages }));
   useStore.setState({ refreshAutomation: async () => undefined, getPaddlerDetails });
   const agents = (old: 'working' | 'idle') => __testApplyServerMsg({ t: 'agents', agents: ([['old', old], ['fresh', 'blocked'], ['silent', 'idle']] as const).map(([id, status]) => ({
     id: `fed~${owner}~${id}`, name: `${id} work`, hostId: owner, status,
@@ -221,7 +223,7 @@ it('lists sessions newest message first with their turn state', async () => {
   expect(rows()[0]).toEqual(['old work', 'just now', 'Not running']);
 
   // A host that does not report message times is not shown as having none.
-  getPaddlerDetails.mockResolvedValue({ threads: [], inbox: [] });
+  getPaddlerDetails.mockResolvedValue({ slug: 'dev', threads: [], inbox: [] });
   await act(async () => agents('working'));
   expect(rows().map(([, at]) => at)).toEqual(['—', '—', '—', '—']);
 });

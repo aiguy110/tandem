@@ -28,13 +28,14 @@ type ProposalResult struct {
 	Status     string `json:"status"`
 }
 
+//ts:name PaddlerProposal
 type Proposal struct {
 	ID                string  `json:"id"`
 	ProposerSessionID string  `json:"proposerSessionId"`
 	ProposerName      string  `json:"proposerName"`
 	Promote           bool    `json:"promote"`
 	Slug              string  `json:"slug"`
-	Home              string  `json:"home"`
+	Home              string  `json:"home"` // "" = home-base, else a repo's absolute path
 	PaddlerMd         string  `json:"paddlerMd"`
 	MemoryMd          string  `json:"memoryMd"`
 	BasePaddlerMd     *string `json:"basePaddlerMd,omitempty"`

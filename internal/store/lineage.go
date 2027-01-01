@@ -59,7 +59,7 @@ type SessionRequest struct {
 type StartedSession struct {
 	SessionID string `json:"sessionId"`
 	Name      string `json:"name"`
-	Kind      string `json:"kind"`
+	Kind      string `json:"kind" ts:"LineageKind"`
 	At        int64  `json:"at"`
 	Closed    bool   `json:"closed,omitempty"`
 }
@@ -68,8 +68,8 @@ type StartedSession struct {
 // sessions on this host it started, and its latest requests, newest first.
 type SessionLineage struct {
 	Origin   *SessionOrigin   `json:"origin,omitempty"`
-	Started  []StartedSession `json:"started"`
-	Requests []SessionRequest `json:"requests"`
+	Started  []StartedSession `json:"started" ts:"nonnull"`
+	Requests []SessionRequest `json:"requests" ts:"nonnull"`
 	// RequestCount counts every request, also those not in Requests.
 	RequestCount int `json:"requestCount"`
 }

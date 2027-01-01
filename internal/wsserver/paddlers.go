@@ -61,7 +61,9 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		var roster paddler.Roster
 		roster, err = svc.List(ctx)
 		if err == nil {
-			c.send(withCorr(paddlerEnvelope(roster), m.CorrID))
+			out := newPaddlersMessage(roster)
+			out.CorrID = m.CorrID
+			c.send(out)
 			return
 		}
 	case "paddler_create":
@@ -80,7 +82,7 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		var files paddler.Files
 		files, err = svc.Files(ctx, m.Slug)
 		if err == nil {
-			c.send(withCorr(map[string]any{"t": "paddler_files", "slug": files.Slug, "paddlerMd": files.PaddlerMd, "memoryMd": files.MemoryMd}, m.CorrID))
+			c.send(paddlerFilesMessage{reply: replyTo(m), Files: files})
 			return
 		}
 	case "paddler_update":
@@ -96,14 +98,14 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		var history []paddler.Commit
 		history, err = svc.History(ctx, m.Slug)
 		if err == nil {
-			c.send(withCorr(map[string]any{"t": "paddler_history", "slug": m.Slug, "commits": history}, m.CorrID))
+			c.send(paddlerHistoryMessage{reply: replyTo(m), Slug: m.Slug, Commits: history})
 			return
 		}
 	case "paddler_details":
 		var details paddler.Details
 		details, err = svc.Details(ctx, m.Slug)
 		if err == nil {
-			c.send(withCorr(map[string]any{"t": "paddler_details", "slug": details.Slug, "inbox": details.Inbox, "threads": details.Threads, "fileGrants": details.FileGrants, "lastMessages": details.LastMessages}, m.CorrID))
+			c.send(paddlerDetailsMessage{reply: replyTo(m), Details: details})
 			return
 		}
 	case "paddler_inbox_dismiss":
@@ -125,7 +127,7 @@ func (c *connection) handlePaddlers(m clientMessage) {
 		c.sendPaddlerError(m, err)
 		return
 	}
-	c.send(withCorr(map[string]any{"t": "ack", "ok": true}, m.CorrID))
+	c.send(ackMessage{reply: replyTo(m), OK: ptr(true)})
 }
 
 // launch starts the session a spawn_agent asks for: an ordinary one, or one of
@@ -148,11 +150,7 @@ func (h *Handler) launch(ctx context.Context, spec agentadapter.Spec) (*session.
 
 func (c *connection) sendPaddlerError(m clientMessage, err error) {
 	slog.Warn("paddler browser command failed", "connection_id", c.id, "type", m.T, "paddler", m.Slug, "session_id", m.SessionID, "action", m.Action)
-	c.send(withCorr(map[string]any{"t": "ack", "ok": false, "error": err.Error()}, m.CorrID))
-}
-
-func paddlerEnvelope(roster paddler.Roster) map[string]any {
-	return map[string]any{"t": "paddlers", "paddlers": roster.Paddlers, "available": roster.Available, "proposals": roster.Proposals}
+	c.send(ackMessage{reply: replyTo(m), OK: ptr(false), Error: err.Error()})
 }
 
 // BroadcastPaddlers sends the current paddler and proposal roster as an
@@ -168,7 +166,7 @@ func (h *Handler) BroadcastPaddlers() {
 		slog.Warn("paddler roster broadcast failed", "error", err)
 		return
 	}
-	h.broadcast(paddlerEnvelope(roster), nil)
+	h.broadcast(newPaddlersMessage(roster), nil)
 }
 
 // BroadcastPaddlerSessionClosed handles sessions closed outside a browser

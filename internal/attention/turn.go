@@ -31,8 +31,11 @@ type TurnDetails struct {
 
 // TurnTriage is a decision model's verdict on the turn, with any correction
 // by the user (docs/turn-triage.md).
+//
+//ts:name TurnCardTriage
+//ts:export
 type TurnTriage struct {
-	Bin    string  `json:"bin"`
+	Bin    string  `json:"bin" ts:"TurnBin"`
 	Score  float64 `json:"score"`
 	Folded bool    `json:"folded,omitempty"`
 	// NeedsUser is nil on cards judged before it was recorded.

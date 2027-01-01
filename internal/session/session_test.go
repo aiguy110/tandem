@@ -536,6 +536,14 @@ func usageEvent(used, size float64) eventlog.Event {
 	return ev
 }
 
+type usagePayload struct {
+	Used         float64         `json:"used"`
+	Cost         json.RawMessage `json:"cost"`
+	Subscription bool            `json:"subscription"`
+	Markers      json.RawMessage `json:"markers"`
+	UpdatedAt    int64           `json:"updatedAt"`
+}
+
 func decodeUsage(t *testing.T, ev eventlog.Event) usagePayload {
 	t.Helper()
 	var payload usagePayload

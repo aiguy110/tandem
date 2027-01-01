@@ -9,9 +9,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { LOCAL_HOST_ID } from './store';
 import { storedToken } from './ws/client';
-import type { WireEvent } from './wire';
+import type { SessionEvent } from './wire';
 
-export type ArtifactEvent = Extract<WireEvent, { kind: 'artifact' }>;
+export type ArtifactEvent = Extract<SessionEvent, { kind: 'artifact' }>;
 
 export interface ArtifactRoute {
   sessionId: string;

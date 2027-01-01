@@ -27,13 +27,16 @@ const (
 
 // TurnPolicy is how a script wants a finished turn's card shown and cleared
 // (docs/notification-policy.md). Unset fields leave that to Tandem.
+//
+//ts:name TurnCardPolicy
+//ts:export
 type TurnPolicy struct {
-	Bin     string   `json:"bin,omitempty"`
+	Bin     string   `json:"bin,omitempty" ts:"TurnBin"`
 	Score   *float64 `json:"score,omitempty"`
 	Folded  *bool    `json:"folded,omitempty"`
 	Summary string   `json:"summary,omitempty"`
 	Detail  string   `json:"detail,omitempty"`
-	ClearOn string   `json:"clearOn,omitempty"`
+	ClearOn string   `json:"clearOn,omitempty" ts:"'read' | 'reply' | 'dismiss'"`
 }
 
 // ClearsOn returns the card's clearing rule.

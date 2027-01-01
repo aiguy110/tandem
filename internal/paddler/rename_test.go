@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
-	"github.com/aiguy110/tandem/internal/eventlog"
 )
 
 func TestRenamePaddlerKeepsHomeAndFormerReferences(t *testing.T) {
@@ -32,7 +31,7 @@ func TestRenamePaddlerKeepsHomeAndFormerReferences(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := old.PromptWithEventWhenIdle(t.Context(), []agentadapter.PromptBlock{{Type: "text", Text: "work"}}, eventlog.Event{})
+		_, err := old.PromptWithEventWhenIdle(t.Context(), []agentadapter.PromptBlock{{Type: "text", Text: "work"}}, flushEvent{})
 		done <- err
 	}()
 	take(t, started)

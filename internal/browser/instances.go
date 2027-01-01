@@ -39,6 +39,8 @@ func SplitInstanceKey(key string) (sessionID, browserID string) {
 // Instance is one browser an agent session can drive. Every session has the
 // default instance; additional instances exist only after a human approved
 // them, each with its own Chromium profile, tabs and control owner.
+//
+//ts:name BrowserInstance
 type Instance struct {
 	ID string `json:"id"`
 	// Name is shown to the human and the agent. It defaults to the source saved
@@ -52,7 +54,7 @@ type Instance struct {
 	CreatedAt         int64  `json:"createdAt,omitempty"`
 	// Window is "native" for a browser shown as a real desktop window on the
 	// daemon's host; empty means mirrored through the screencast.
-	Window string `json:"window,omitempty"`
+	Window string `json:"window,omitempty" ts:"'native'"`
 }
 
 // SavedProfileInfo is the agent-visible description of a saved browser
@@ -69,6 +71,8 @@ type SavedProfileInfo struct {
 // InstanceGrant is a standing approval, for one agent session, of browser
 // instance requests that start from one saved profile (or a fresh profile
 // when ProfileID is empty). Matching requests open without asking the human.
+//
+//ts:name BrowserInstanceGrant
 type InstanceGrant struct {
 	ProfileID   string `json:"profileId"`
 	ProfileName string `json:"profileName,omitempty"`

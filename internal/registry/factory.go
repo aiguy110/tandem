@@ -204,8 +204,12 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 				// produces a harness-specific "run /mcp" dead end. Withhold
 				// it and say so in the transcript, with Tandem's own
 				// Authorize action.
-				payload, _ := json.Marshal(map[string]any{"kind": "mcp_auth_required", "server": server.Name, "serverKey": server.AuthKey})
-				notices = append(notices, eventlog.Event{Kind: "mcp_auth_required", Payload: payload})
+				notice, err := eventlog.Encode(mcpAuthRequiredEvent{Server: server.Name, ServerKey: server.AuthKey})
+				if err != nil {
+					slog.Error("MCP sign-in notice not recorded", "session_id", req.SessionID, "server", server.Name, "error", err)
+					continue
+				}
+				notices = append(notices, notice)
 				continue
 			}
 			env := make([]acp.EnvVariable, len(server.Env))

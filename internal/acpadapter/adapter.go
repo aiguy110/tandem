@@ -28,6 +28,7 @@ import (
 	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/terminalhost"
+	"github.com/aiguy110/tandem/internal/wire"
 	"github.com/aiguy110/tandem/internal/workspacefs"
 )
 
@@ -177,14 +178,7 @@ type Approval struct {
 	Elicitation *elicitation.Request `json:"elicitation,omitempty"`
 }
 
-type ApprovalOption struct {
-	OptionID string `json:"optionId"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind,omitempty"`
-	// Group labels alternatives of one choice: consecutive options sharing it
-	// render as a single control (a picker of their names), not as buttons.
-	Group string `json:"group,omitempty"`
-}
+type ApprovalOption = agentadapter.ApprovalOption
 
 type pendingPermission struct {
 	wireID json.RawMessage
@@ -388,9 +382,9 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 	if a.subagentSendToParent {
 		slog.Info("acp agent can send subagent results to their parent", "session", cfg.SessionID)
 	}
-	a.emit(map[string]any{"kind": "prompt_capabilities", "image": init.AgentCapabilities.PromptCapabilities.Image})
-	a.emit(map[string]any{"kind": "aside_capabilities", "fork": init.AgentCapabilities.SessionCapabilities.Fork != nil})
-	a.emit(map[string]any{"kind": "steering_capabilities", "supported": init.Meta.Steering.Supported})
+	a.emit(agentadapter.PromptCapabilitiesEvent{Image: init.AgentCapabilities.PromptCapabilities.Image})
+	a.emit(agentadapter.AsideCapabilitiesEvent{Fork: init.AgentCapabilities.SessionCapabilities.Fork != nil})
+	a.emit(agentadapter.SteeringCapabilitiesEvent{Supported: init.Meta.Steering.Supported})
 
 	if cfg.Fork != nil {
 		progress.Report(ctx, "Forking agent session…")
@@ -411,7 +405,7 @@ func StartAdapter(ctx context.Context, cfg AdapterConfig) (*Adapter, error) {
 		return nil, a.authRequired(err)
 	}
 	a.emitConfigIfPresent()
-	a.emit(map[string]any{"kind": "status", "status": "idle"})
+	a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusIdle})
 	return a, nil
 }
 
@@ -725,13 +719,13 @@ func (a *Adapter) promptSession(ctx context.Context, sessionID string, blocks []
 	a.autoPromptStarted()
 	defer a.autoPromptEnded()
 	if emitStatus {
-		a.emit(map[string]any{"kind": "status", "status": "working"})
+		a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusWorking})
 	}
 	// Always balance the working transition. Transport failures and cancelled
 	// prompt contexts return before a normal ACP response, but the adapter
 	// process can remain healthy and accept another turn.
 	if emitStatus {
-		defer a.emit(map[string]any{"kind": "status", "status": "idle"})
+		defer a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusIdle})
 	}
 	// The turn is interruptible from the moment it reports "working", which is
 	// before session/prompt reaches the agent. ACP cancellation is scoped to a
@@ -931,7 +925,7 @@ func (a *Adapter) Interrupt() error {
 		}
 	}
 	for _, id := range tools {
-		a.emit(map[string]any{"kind": "tool_call_update", "id": id, "status": "cancelled"})
+		a.emit(agentadapter.ToolCallUpdateEvent{ID: id, Status: agentadapter.ToolCancelled})
 	}
 	a.autoInterrupted()
 	if sessionID == "" {
@@ -1089,9 +1083,9 @@ func (a *Adapter) readLoop() {
 	}
 	if err := a.tr.Wait(); err != nil && a.ctx.Err() == nil {
 		a.diagnostic(err)
-		a.emit(map[string]any{"kind": "status", "status": "error"})
+		a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusError})
 	} else if a.ctx.Err() == nil {
-		a.emit(map[string]any{"kind": "status", "status": "idle"})
+		a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusIdle})
 	}
 }
 
@@ -1169,7 +1163,7 @@ func (a *Adapter) handleRequest(req acp.Request) {
 	a.mu.Lock()
 	a.permissions[reqID] = pendingPermission{wireID: cloneRaw(req.ID), sessionID: p.SessionID, approval: Approval{ReqID: reqID, ToolCallID: p.ToolCall.ToolCallID, Title: title, Options: p.Options}}
 	a.mu.Unlock()
-	ev := map[string]any{"kind": "permission_request", "reqId": reqID, "toolCallId": p.ToolCall.ToolCallID, "title": title, "options": p.Options}
+	ev := agentadapter.PermissionRequestEvent{ReqID: reqID, ToolCallID: p.ToolCall.ToolCallID, Title: title, Options: p.Options}
 	if route == routeChild {
 		slog.Info("acp subagent permission request", "session", a.cfg.SessionID, "acp_session", p.SessionID, "req_id", reqID, "tool_call", p.ToolCall.ToolCallID)
 		a.pushChild(p.SessionID, ev)
@@ -1442,32 +1436,17 @@ func (a *Adapter) parentToolCallID(meta json.RawMessage) string {
 	}
 }
 
-// attachParentID adds the normalized parent attribution to an emitted event
-// when one was resolved. Kept separate so every emitting variant opts in with a
-// single line and an empty id never writes a noisy `"parentId":""`.
-// attachToolIntent copies a tool call's `_meta.intent` — a short
-// human-readable statement of what the call is for (omp emits it when intent
-// tracing is on) — onto the event, where the transcript shows it like Claude's
-// Bash rawInput.description.
-func attachToolIntent(ev map[string]any, rawMeta json.RawMessage) {
-	if len(rawMeta) == 0 {
-		return
-	}
+// toolIntent is a tool call's `_meta.intent`, a short human-readable statement
+// of what the call is for (omp emits it when intent tracing is on). The
+// transcript shows it like Claude's Bash rawInput.description.
+func toolIntent(rawMeta json.RawMessage) string {
 	var meta struct {
 		Intent string `json:"intent"`
 	}
-	if json.Unmarshal(rawMeta, &meta) != nil {
-		return
+	if len(rawMeta) == 0 || json.Unmarshal(rawMeta, &meta) != nil {
+		return ""
 	}
-	if intent := strings.TrimSpace(meta.Intent); intent != "" {
-		ev["intent"] = intent
-	}
-}
-
-func attachParentID(ev map[string]any, parentID string) {
-	if parentID != "" {
-		ev["parentId"] = parentID
-	}
+	return strings.TrimSpace(meta.Intent)
 }
 
 func (a *Adapter) handleUpdate(params json.RawMessage) error {
@@ -1503,10 +1482,7 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 	// normalize the extension into the same durable event vocabulary used by
 	// client-owned terminals instead of losing the output at this boundary.
 	if output, ok := terminalOutputMeta(u["_meta"]); ok {
-		a.pushUpdate(note.SessionID, map[string]any{
-			"kind": "terminal_output", "termId": output.TerminalID,
-			"chunk": output.Data, "truncated": false,
-		})
+		a.pushUpdate(note.SessionID, terminalhost.OutputEvent{TermID: output.TerminalID, Chunk: output.Data})
 	}
 	// Claude stamps a subagent's updates with the id of the Agent/Task call
 	// that launched it and routes them to that child (Subagent Sessions RFD),
@@ -1525,18 +1501,14 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		if err != nil {
 			return fmt.Errorf("acp: malformed %s update: %w", header.Variant, err)
 		}
-		kind := "message_chunk"
-		if header.Variant == "agent_thought_chunk" {
-			kind = "thought_chunk"
-		}
-		ev := map[string]any{"kind": kind, "text": text}
 		// The ACP message id is the handle a later session/fork uses to cut
 		// the conversation after this message (see Registry.Fork).
-		if messageID := rawString(u["messageId"]); messageID != "" {
-			ev["messageId"] = messageID
+		ev := agentadapter.MessageChunkEvent{Text: text, MessageID: rawString(u["messageId"]), ParentID: parentID}
+		if header.Variant == "agent_thought_chunk" {
+			a.pushUpdate(note.SessionID, agentadapter.ThoughtChunkEvent(ev))
+		} else {
+			a.pushUpdate(note.SessionID, ev)
 		}
-		attachParentID(ev, parentID)
-		a.pushUpdate(note.SessionID, ev)
 	case "tool_call":
 		id, err := requiredString(u, "toolCallId")
 		if err != nil {
@@ -1553,7 +1525,7 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		if fileCandidate != "" {
 			a.toolFiles[id] = fileCandidate
 		}
-		if status == "pending" || status == "running" {
+		if status.Active() {
 			// A subagent's tool calls are cancelled by its own lifecycle,
 			// not by interrupting the parent's turn.
 			if route != routeChild {
@@ -1572,56 +1544,35 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			delete(a.toolTerminals, id)
 		}
 		a.mu.Unlock()
-		ev := map[string]any{"kind": "tool_call", "id": id, "title": title, "status": status}
 		// A terminal content block is a live reference, rather than the command's
 		// result. Preserve its identity so the UI can render output incrementally.
-		if terminalID != "" {
-			ev["terminalId"] = terminalID
-		}
+		ev := agentadapter.ToolCallEvent{ID: id, Title: title, Status: status, ToolCallDetails: a.toolCallDetails(u, terminalID, parentID)}
 		if content, ok := a.normalizeToolContent(u["content"], finalToolFile(status, fileCandidate)); ok {
-			ev["content"] = content
+			ev.Content = content
 		}
-		if terminalID != "" && status != "pending" && status != "running" {
+		if terminalID != "" && !status.Active() {
 			if content, ok := a.completedTerminalContent(terminalID); ok {
-				ev["content"] = content
+				ev.Content = content
 			}
 		}
-		copyJSONField(ev, "rawInput", u["rawInput"])
-		copyJSONField(ev, "toolKind", u["kind"])
-		attachToolIntent(ev, u["_meta"])
-		a.attachSubagentRefs(ev, u)
-		attachParentID(ev, parentID)
 		a.pushUpdate(note.SessionID, ev)
 	case "tool_call_update":
 		id, err := requiredString(u, "toolCallId")
 		if err != nil {
 			return err
 		}
-		ev := map[string]any{"kind": "tool_call_update", "id": id}
-		status := ""
+		var status agentadapter.ToolStatus
 		if statusWire := rawString(u["status"]); statusWire != "" {
 			status = toolStatus(statusWire)
-			ev["status"] = status
 		}
-		// title/rawInput/kind are optional on an update, but agents that stream
-		// tool input incrementally (e.g. Claude refining a Bash command as it
-		// parses) send the real values here, after an initial tool_call whose
-		// input wasn't fully known yet. Forward them so the transcript picks up
-		// the refined command instead of getting stuck on the placeholder.
-		if titleWire := rawString(u["title"]); titleWire != "" {
-			ev["title"] = titleWire
-		}
-		copyJSONField(ev, "rawInput", u["rawInput"])
-		copyJSONField(ev, "toolKind", u["kind"])
-		attachToolIntent(ev, u["_meta"])
-		a.attachSubagentRefs(ev, u)
+		ended := status != "" && !status.Active()
 		terminalID := terminalIDFromToolContent(u["content"])
 		a.mu.Lock()
 		fileCandidate := a.toolFiles[id]
 		if terminalID == "" {
 			terminalID = a.toolTerminals[id]
 		}
-		if status != "" && status != "pending" && status != "running" {
+		if ended {
 			delete(a.liveTools, id)
 			delete(a.mcpTools, id)
 			delete(a.toolFiles, id)
@@ -1630,27 +1581,28 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 			a.toolTerminals[id] = terminalID
 		}
 		a.mu.Unlock()
-		if terminalID != "" {
-			ev["terminalId"] = terminalID
-		}
-		if content, ok := a.normalizeToolContent(u["content"], finalToolFile(status, fileCandidate)); ok {
-			ev["content"] = content
-		}
+		// title/rawInput/kind are optional on an update, but agents that stream
+		// tool input incrementally (e.g. Claude refining a Bash command as it
+		// parses) send the real values here, after an initial tool_call whose
+		// input wasn't fully known yet. Forward them so the transcript picks up
+		// the refined command instead of getting stuck on the placeholder.
+		ev := agentadapter.ToolCallUpdateEvent{ID: id, Title: rawString(u["title"]), Status: status, ToolCallDetails: a.toolCallDetails(u, terminalID, parentID)}
+		content, hasContent := a.normalizeToolContent(u["content"], finalToolFile(status, fileCandidate))
 		// Codex exposes execute results as a terminal reference on the initial
 		// tool_call, then sends a content-less completion update. Snapshot the
 		// daemon-owned terminal here so the durable transcript contains output.
-		if _, hasContent := ev["content"]; !hasContent && terminalID != "" && status != "" && status != "pending" && status != "running" {
-			if content, ok := a.completedTerminalContent(terminalID); ok {
-				ev["content"] = content
-			}
+		if !hasContent && terminalID != "" && ended {
+			content, hasContent = a.completedTerminalContent(terminalID)
 		}
-		attachParentID(ev, parentID)
-		if a.duplicateToolUpdate(id, status, ev) {
+		if hasContent {
+			ev.Content = content
+		}
+		if a.duplicateToolUpdate(ev) {
 			return nil
 		}
 		a.pushUpdate(note.SessionID, ev)
 		if status == "done" && parentID == "" {
-			if plan := ompTodoPlan(u["rawOutput"]); plan != nil {
+			if plan, ok := ompTodoPlan(u["rawOutput"]); ok {
 				a.pushUpdate(note.SessionID, plan)
 			}
 		}
@@ -1662,14 +1614,14 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		if raw, ok := u["entries"]; !ok || json.Unmarshal(raw, &entries) != nil {
 			return fmt.Errorf("acp: malformed %s update: entries are required", header.Variant)
 		}
-		norm := make([]planEntry, len(entries))
+		norm := make([]agentadapter.PlanEntry, len(entries))
 		for i, e := range entries {
 			if e.Content == "" {
 				return fmt.Errorf("acp: malformed %s update: entry content is required", header.Variant)
 			}
-			norm[i] = planEntry{Label: e.Content, Status: planStatus(e.Status)}
+			norm[i] = agentadapter.PlanEntry{Label: e.Content, Status: planStatus(e.Status)}
 		}
-		a.pushUpdate(note.SessionID, map[string]any{"kind": "plan", "entries": norm})
+		a.pushUpdate(note.SessionID, agentadapter.PlanEvent{Entries: norm})
 	case "current_mode_update":
 		if route == routeChild {
 			// A subagent's mode/config is not the parent session's state.
@@ -1698,24 +1650,24 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		if raw, ok := u["availableCommands"]; !ok || json.Unmarshal(raw, &commands) != nil {
 			return errors.New("acp: malformed available_commands_update")
 		}
-		norm := make([]map[string]any, 0, len(commands))
+		norm := make([]agentadapter.SlashCommand, 0, len(commands))
 		for _, c := range commands {
 			name, _ := c["name"].(string)
 			if name == "" {
 				return errors.New("acp: malformed available_commands_update command")
 			}
-			out := map[string]any{"name": name}
+			out := agentadapter.SlashCommand{Name: name}
 			if v, ok := c["description"].(string); ok {
-				out["description"] = v
+				out.Description = &v
 			}
 			if input, ok := c["input"].(map[string]any); ok {
 				if hint, ok := input["hint"].(string); ok {
-					out["input"] = hint
+					out.Input = &hint
 				}
 			}
 			norm = append(norm, out)
 		}
-		a.pushUpdate(note.SessionID, map[string]any{"kind": "available_commands", "commands": norm})
+		a.pushUpdate(note.SessionID, agentadapter.AvailableCommandsEvent{Commands: norm})
 	case "usage_update":
 		var usage struct {
 			Used float64         `json:"used"`
@@ -1727,48 +1679,37 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 					UsingSubscription bool `json:"usingSubscription"`
 					// Context gauge markers: compaction thresholds and
 					// extension-set points (e.g. self-compact breakpoints).
-					ContextMarkers []struct {
-						Tokens float64 `json:"tokens"`
-						Kind   string  `json:"kind"`
-						Label  string  `json:"label"`
-					} `json:"contextMarkers"`
+					ContextMarkers []agentadapter.ContextMarker `json:"contextMarkers"`
 				} `json:"omp"`
 			} `json:"_meta"`
 		}
 		if err := json.Unmarshal(note.Update, &usage); err != nil || usage.Used < 0 || usage.Size <= 0 {
 			return errors.New("acp: malformed usage_update")
 		}
-		ev := map[string]any{"kind": "usage", "used": usage.Used, "size": usage.Size}
-		if usage.Meta.Omp.UsingSubscription {
-			ev["subscription"] = true
-		}
-		var markers []map[string]any
+		ev := agentadapter.UsageEvent{Used: usage.Used, Size: usage.Size, Subscription: usage.Meta.Omp.UsingSubscription}
 		for _, m := range usage.Meta.Omp.ContextMarkers {
-			if len(markers) == maxContextMarkers {
+			if len(ev.Markers) == maxContextMarkers {
 				slog.Warn("acp usage_update context markers truncated", "session", a.cfg.SessionID, "count", len(usage.Meta.Omp.ContextMarkers), "max", maxContextMarkers)
 				break
 			}
 			if m.Tokens <= 0 || m.Tokens > usage.Size || m.Kind == "" {
 				continue
 			}
-			marker := map[string]any{"tokens": m.Tokens, "kind": m.Kind}
-			if m.Label != "" {
-				marker["label"] = m.Label
-			}
-			markers = append(markers, marker)
-		}
-		if len(markers) > 0 {
-			ev["markers"] = markers
+			ev.Markers = append(ev.Markers, m)
 		}
 		if string(usage.Cost) == "null" {
-			ev["cost"] = nil
+			ev.Cost = usage.Cost
 		} else if len(usage.Cost) != 0 {
 			var cost struct {
 				Amount   float64 `json:"amount"`
 				Currency string  `json:"currency"`
 			}
 			if json.Unmarshal(usage.Cost, &cost) == nil && cost.Currency != "" {
-				ev["cost"] = map[string]any{"amount": cost.Amount, "currency": cost.Currency}
+				encoded, err := json.Marshal(cost)
+				if err != nil {
+					return fmt.Errorf("acp: usage_update cost: %w", err)
+				}
+				ev.Cost = encoded
 			}
 		}
 		a.pushUpdate(note.SessionID, ev)
@@ -1777,7 +1718,7 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		if err != nil {
 			return err
 		}
-		slog.Info("acp compaction update", "session", a.cfg.SessionID, "compaction", ev["id"], "status", ev["status"])
+		slog.Info("acp compaction update", "session", a.cfg.SessionID, "compaction", ev.ID, "status", ev.Status)
 		a.pushUpdate(note.SessionID, ev)
 	case "compaction_summary_chunk":
 		id, err := requiredString(u, "compactionId")
@@ -1788,7 +1729,7 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 		if err != nil {
 			return fmt.Errorf("acp: malformed compaction_summary_chunk update: %w", err)
 		}
-		a.pushUpdate(note.SessionID, map[string]any{"kind": "compaction_summary_chunk", "id": id, "text": text})
+		a.pushUpdate(note.SessionID, agentadapter.CompactionSummaryChunkEvent{ID: id, Text: text})
 	case "session_message":
 		a.handleSessionMessage(note.SessionID, route, u)
 	case "user_message_chunk", "plan_removed", "session_info_update":
@@ -1804,33 +1745,36 @@ func (a *Adapter) handleUpdate(params json.RawMessage) error {
 // error are only present on the event when the update carried them, with null
 // normalized to "". _meta is a replace-patch; Tandem keeps just the
 // provider-neutral contextCompaction facts from it.
-func compactionEvent(u map[string]json.RawMessage) (map[string]any, error) {
+func compactionEvent(u map[string]json.RawMessage) (agentadapter.CompactionEvent, error) {
+	none := agentadapter.CompactionEvent{}
 	id, err := requiredString(u, "compactionId")
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	status, err := requiredString(u, "status")
 	if err != nil {
-		return nil, err
+		return none, err
 	}
-	ev := map[string]any{"kind": "compaction", "id": id, "status": compactionStatus(status)}
+	ev := agentadapter.CompactionEvent{ID: id, Status: compactionStatus(status)}
 	if raw, ok := u["summary"]; ok {
 		var blocks []json.RawMessage
 		if string(raw) != "null" && json.Unmarshal(raw, &blocks) != nil {
-			return nil, errors.New("acp: malformed compaction_update summary")
+			return none, errors.New("acp: malformed compaction_update summary")
 		}
 		var summary strings.Builder
 		for _, block := range blocks {
 			text, err := textContent(block)
 			if err != nil {
-				return nil, fmt.Errorf("acp: malformed compaction_update summary: %w", err)
+				return none, fmt.Errorf("acp: malformed compaction_update summary: %w", err)
 			}
 			summary.WriteString(text)
 		}
-		ev["summary"] = summary.String()
+		text := summary.String()
+		ev.Summary = &text
 	}
 	if raw, ok := u["error"]; ok {
-		ev["error"] = rawString(raw)
+		text := rawString(raw)
+		ev.Error = &text
 	}
 	var meta struct {
 		ContextCompaction *struct {
@@ -1842,39 +1786,28 @@ func compactionEvent(u map[string]json.RawMessage) (map[string]any, error) {
 	}
 	if raw, ok := u["_meta"]; ok && json.Unmarshal(raw, &meta) == nil && meta.ContextCompaction != nil {
 		cc := meta.ContextCompaction
-		if cc.Trigger != "" {
-			ev["trigger"] = cc.Trigger
-		}
-		if cc.PreTokens != nil {
-			ev["preTokens"] = *cc.PreTokens
-		}
-		if cc.PostTokens != nil {
-			ev["postTokens"] = *cc.PostTokens
-		}
-		if cc.DurationMs != nil {
-			ev["durationMs"] = *cc.DurationMs
-		}
+		ev.Trigger, ev.PreTokens, ev.PostTokens, ev.DurationMs = cc.Trigger, cc.PreTokens, cc.PostTokens, cc.DurationMs
 	}
 	return ev, nil
 }
 
 // compactionStatus maps ACP's compaction lifecycle onto Tandem's tool status
 // vocabulary. The ACP enum is open; an unrecognized status stays in progress.
-func compactionStatus(status string) string {
+func compactionStatus(status string) agentadapter.ToolStatus {
 	switch status {
 	case "completed":
-		return "done"
+		return agentadapter.ToolDone
 	case "failed":
-		return "error"
+		return agentadapter.ToolError
 	case "cancelled":
-		return "cancelled"
+		return agentadapter.ToolCancelled
 	default:
-		return "running"
+		return agentadapter.ToolRunning
 	}
 }
 
-func finalToolFile(status, candidate string) string {
-	if status == "done" && candidate != "" {
+func finalToolFile(status agentadapter.ToolStatus, candidate string) string {
+	if status == agentadapter.ToolDone && candidate != "" {
 		return candidate
 	}
 	return ""
@@ -2101,39 +2034,41 @@ func (a *Adapter) emitConfigIfPresent() {
 }
 func (a *Adapter) pushConfig() {
 	state := a.SessionState()
-	var modes any = nil
+	ev := agentadapter.SessionConfigEvent{ConfigOptions: state.ConfigOptions}
 	if len(state.Modes) != 0 {
-		_ = json.Unmarshal(state.Modes, &modes)
+		ev.Modes = state.Modes
 	}
-	options := make([]any, 0, len(state.ConfigOptions))
-	for _, raw := range state.ConfigOptions {
-		var option any
-		_ = json.Unmarshal(raw, &option)
-		options = append(options, option)
+	if ev.ConfigOptions == nil {
+		ev.ConfigOptions = []json.RawMessage{}
 	}
-	a.push(map[string]any{"kind": "session_config", "modes": modes, "configOptions": options})
+	a.push(ev)
 }
 
-func (a *Adapter) push(value map[string]any) {
+func (a *Adapter) push(payload wire.Event) {
 	a.mu.RLock()
 	replaying := a.replaying
 	a.mu.RUnlock()
 	if !replaying {
-		a.emit(value)
+		a.emit(payload)
 	}
 }
 
-func (a *Adapter) pushUpdate(sessionID string, value map[string]any) {
+func (a *Adapter) pushUpdate(sessionID string, payload wire.Event) {
 	switch a.routeOf(sessionID) {
 	case routeAside:
 		a.mu.RLock()
 		asideID := a.asideID
 		a.mu.RUnlock()
-		a.push(map[string]any{"kind": "aside_event", "asideId": asideID, "event": value})
+		event, err := eventlog.Encode(payload)
+		if err != nil {
+			a.fail(err)
+			return
+		}
+		a.push(agentadapter.AsideEvent{AsideID: asideID, Event: event.Payload})
 	case routeChild:
-		a.pushChild(sessionID, value)
+		a.pushChild(sessionID, payload)
 	case routeMain:
-		a.push(value)
+		a.push(payload)
 	}
 }
 
@@ -2168,21 +2103,16 @@ func (a *Adapter) routeOf(sessionID string) updateRoute {
 
 // pushChild hands a normalized event to the subagent session it addresses.
 // Like push, it drops events while a session/load replay is suppressed.
-func (a *Adapter) pushChild(sessionID string, value map[string]any) {
+func (a *Adapter) pushChild(sessionID string, payload wire.Event) {
 	a.mu.RLock()
 	replaying := a.replaying
 	a.mu.RUnlock()
 	if replaying || a.cfg.Subagents == nil {
 		return
 	}
-	b, err := json.Marshal(value)
+	event, err := eventlog.Encode(payload)
 	if err != nil {
 		slog.Warn("acp subagent event encode failed", "session", a.cfg.SessionID, "acp_session", sessionID, "error", err)
-		return
-	}
-	event, err := eventlog.ParseNormalized(b)
-	if err != nil {
-		slog.Warn("acp subagent event invalid", "session", a.cfg.SessionID, "acp_session", sessionID, "error", err)
 		return
 	}
 	if !a.cfg.Subagents.SubagentEvent(sessionID, event) {
@@ -2267,7 +2197,7 @@ func (a *Adapter) handleSubagentUpdate(outerSessionID string, raw json.RawMessag
 	}
 	if text := subagentSpawnPrompt(u.Meta); text != "" {
 		slog.Info("acp subagent spawn prompt", "session", a.cfg.SessionID, "child_session", u.SessionID, "chars", len(text))
-		a.pushUpdate(u.SessionID, map[string]any{"kind": "spawn_prompt", "text": text})
+		a.pushUpdate(u.SessionID, agentadapter.SpawnPromptEvent{Text: text})
 	}
 }
 
@@ -2329,21 +2259,18 @@ func (a *Adapter) handleSessionMessage(sessionID string, route updateRoute, u ma
 	}
 	sender, recipient := rawString(u["senderSessionId"]), rawString(u["recipientSessionId"])
 	if route == routeChild && recipient == sessionID {
-		a.pushUpdate(sessionID, map[string]any{"kind": "user_message", "text": text, "blocks": []map[string]any{{"type": "text", "text": text}}})
+		a.pushUpdate(sessionID, agentadapter.UserMessageEvent{Text: text, Blocks: []agentadapter.PromptBlock{{Type: "text", Text: text}}})
 		return
 	}
-	ev := map[string]any{"kind": "session_message", "text": text}
+	ev := agentadapter.SessionMessageEvent{Text: text, MessageID: rawString(u["messageId"])}
 	switch {
 	case sender == sessionID && recipient != "":
-		ev["direction"], ev["peer"] = "out", recipient
+		ev.Direction, ev.Peer = "out", recipient
 	case recipient == sessionID && sender != "":
-		ev["direction"], ev["peer"] = "in", sender
+		ev.Direction, ev.Peer = "in", sender
 	default:
 		slog.Debug("acp session_message without a peer dropped", "session", a.cfg.SessionID, "acp_session", sessionID, "sender", sender, "recipient", recipient)
 		return
-	}
-	if messageID := rawString(u["messageId"]); messageID != "" {
-		ev["messageId"] = messageID
 	}
 	a.pushUpdate(sessionID, ev)
 	if route == routeMain {
@@ -2351,15 +2278,24 @@ func (a *Adapter) handleSessionMessage(sessionID string, route updateRoute, u ma
 	}
 }
 
-// attachSubagentRefs adds `subagents`, the ACP ids of the announced child
-// sessions a tool call operates on, so the transcript can link the call to
-// them: the RFD's `{"type":"session","sessionId"}` content references
+// toolCallDetails reads the fields a tool_call and a tool_call_update share,
+// except the content.
+func (a *Adapter) toolCallDetails(u map[string]json.RawMessage, terminalID, parentID string) agentadapter.ToolCallDetails {
+	return agentadapter.ToolCallDetails{
+		RawInput: nonNullJSON(u["rawInput"]), ToolKind: nonNullJSON(u["kind"]), Intent: toolIntent(u["_meta"]),
+		TerminalID: terminalID, ParentID: parentID, Subagents: a.subagentRefs(u),
+	}
+}
+
+// subagentRefs returns the ACP ids of the announced child sessions a tool
+// call operates on, so the transcript can link the call to them: the RFD's
+// `{"type":"session","sessionId"}` content references
 // (Claude adds them to a shown launch, SendMessage, or TaskStop call) and the
 // agents in the details of omp's task tool result, whose child sessions are
 // `<root session>/<agentId>`.
-func (a *Adapter) attachSubagentRefs(ev map[string]any, u map[string]json.RawMessage) {
+func (a *Adapter) subagentRefs(u map[string]json.RawMessage) []string {
 	if a.cfg.Subagents == nil {
-		return
+		return nil
 	}
 	var candidates []string
 	var blocks []struct {
@@ -2388,53 +2324,46 @@ func (a *Adapter) attachSubagentRefs(ev map[string]any, u map[string]json.RawMes
 		}
 	}
 	if len(candidates) == 0 {
-		return
+		return nil
 	}
 	var refs []string
 	a.mu.RLock()
+	defer a.mu.RUnlock()
 	for _, id := range candidates {
 		if _, ok := a.children[id]; ok && !slices.Contains(refs, id) {
 			refs = append(refs, id)
 		}
 	}
-	a.mu.RUnlock()
-	if len(refs) > 0 {
-		ev["subagents"] = refs
-	}
+	return refs
 }
 
 // duplicateToolUpdate reports whether ev is byte-identical to the previous
 // forwarded update for the same tool call. ACP tool_call_update merges into
 // the existing call, so an identical repeat carries no information. Terminal
 // statuses clear the remembered update.
-func (a *Adapter) duplicateToolUpdate(id, status string, ev map[string]any) bool {
+func (a *Adapter) duplicateToolUpdate(ev agentadapter.ToolCallUpdateEvent) bool {
 	encoded, err := json.Marshal(ev)
 	if err != nil {
 		return false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if status != "" && status != "pending" && status != "running" {
-		delete(a.lastToolUpdate, id)
+	if ev.Status != "" && !ev.Status.Active() {
+		delete(a.lastToolUpdate, ev.ID)
 		return false
 	}
-	if a.lastToolUpdate[id] == string(encoded) {
+	if a.lastToolUpdate[ev.ID] == string(encoded) {
 		return true
 	}
 	if a.lastToolUpdate == nil {
 		a.lastToolUpdate = make(map[string]string)
 	}
-	a.lastToolUpdate[id] = string(encoded)
+	a.lastToolUpdate[ev.ID] = string(encoded)
 	return false
 }
 
-func (a *Adapter) emit(value map[string]any) {
-	b, err := json.Marshal(value)
-	if err != nil {
-		a.fail(err)
-		return
-	}
-	event, err := eventlog.ParseNormalized(b)
+func (a *Adapter) emit(payload wire.Event) {
+	event, err := eventlog.Encode(payload)
 	if err != nil {
 		a.fail(err)
 		return
@@ -2460,8 +2389,8 @@ func (a *Adapter) fail(err error) {
 	}
 	a.mu.Unlock()
 	a.diagnostic(err)
-	a.emit(map[string]any{"kind": "error", "message": err.Error()})
-	a.emit(map[string]any{"kind": "status", "status": "error"})
+	a.emit(agentadapter.ErrorEvent{Message: err.Error()})
+	a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusError})
 	a.cancel()
 }
 
@@ -2506,16 +2435,16 @@ func rawString(raw json.RawMessage) string {
 	_ = json.Unmarshal(raw, &value)
 	return value
 }
-func toolStatus(status string) string {
+func toolStatus(status string) agentadapter.ToolStatus {
 	switch status {
 	case "in_progress":
-		return "running"
+		return agentadapter.ToolRunning
 	case "completed":
-		return "done"
+		return agentadapter.ToolDone
 	case "failed":
-		return "error"
+		return agentadapter.ToolError
 	default:
-		return "pending"
+		return agentadapter.ToolPending
 	}
 }
 func planStatus(status string) string {
@@ -2528,65 +2457,52 @@ func planStatus(status string) string {
 	return "pending"
 }
 
-type planEntry struct {
-	Label  string `json:"label"`
-	Status string `json:"status"`
-}
-
 // omp sends the phase tree in the todo tool result, then sends the same tasks
 // as a standard flat ACP plan. Keep the structured snapshot in the replay log.
-func ompTodoPlan(raw json.RawMessage) map[string]any {
+func ompTodoPlan(raw json.RawMessage) (plan agentadapter.PlanEvent, ok bool) {
 	if len(raw) == 0 {
-		return nil
+		return plan, false
 	}
 	var output struct {
 		Details struct {
-			Storage string `json:"storage"`
-			Phases  []struct {
-				Name  string `json:"name"`
-				Tasks []struct {
-					Content string `json:"content"`
-					Status  string `json:"status"`
-				} `json:"tasks"`
-			} `json:"phases"`
+			Storage string                   `json:"storage"`
+			Phases  []agentadapter.PlanPhase `json:"phases"`
 		} `json:"details"`
 	}
 	if json.Unmarshal(raw, &output) != nil || output.Details.Phases == nil ||
 		(output.Details.Storage != "session" && output.Details.Storage != "memory") {
-		return nil
+		return plan, false
 	}
-	entries := make([]planEntry, 0)
+	entries := make([]agentadapter.PlanEntry, 0)
 	for _, phase := range output.Details.Phases {
 		if phase.Name == "" || phase.Tasks == nil {
-			return nil
+			return plan, false
 		}
 		for _, task := range phase.Tasks {
 			switch task.Status {
 			case "pending", "in_progress", "completed", "abandoned":
 				if task.Content == "" {
-					return nil
+					return plan, false
 				}
 			default:
-				return nil
+				return plan, false
 			}
 			status := planStatus(task.Status)
 			if task.Status == "abandoned" {
 				status = "done" // matches omp's standard ACP plan
 			}
-			entries = append(entries, planEntry{Label: task.Content, Status: status})
+			entries = append(entries, agentadapter.PlanEntry{Label: task.Content, Status: status})
 		}
 	}
-	return map[string]any{"kind": "plan", "entries": entries, "phases": output.Details.Phases}
+	return agentadapter.PlanEvent{Entries: entries, Phases: output.Details.Phases}, true
 }
 
-func copyJSONField(dst map[string]any, key string, raw json.RawMessage) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return
+// nonNullJSON is raw, or nil when that is null.
+func nonNullJSON(raw json.RawMessage) json.RawMessage {
+	if string(raw) == "null" {
+		return nil
 	}
-	var value any
-	if json.Unmarshal(raw, &value) == nil {
-		dst[key] = value
-	}
+	return raw
 }
 func cloneRaw(raw json.RawMessage) json.RawMessage { return append(json.RawMessage(nil), raw...) }
 func cloneRaws(raw []json.RawMessage) []json.RawMessage {

@@ -21,7 +21,7 @@ const (
 
 // GroupDashboard is how a paddler's dashboard opens from groups.
 type GroupDashboard struct {
-	State string `json:"state"`
+	State string `json:"state" ts:"'ready' | 'setup' | 'unknown'"`
 	// Link opens the dashboard once State is ready.
 	Link string `json:"link"`
 	// AppURL is the address BotFather asks for.

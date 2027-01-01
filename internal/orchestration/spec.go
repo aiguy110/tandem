@@ -20,6 +20,8 @@ const (
 )
 
 // Trigger statuses.
+//
+//ts:name TriggerStatus
 const (
 	TriggerProposed  = "proposed"
 	TriggerActive    = "active"
@@ -41,6 +43,11 @@ const (
 
 // TriggerAction is what a trigger does when it fires. Only the fields of its
 // Type apply.
+//
+//ts:type { type: 'wake_paddler'; slug: string; prompt?: string }
+//ts:type | { type: 'prompt_session'; sessionId: string; prompt: string }
+//ts:type | { type: 'run_script'; repo: string; script: string; args?: string[] }
+//ts:type | { type: 'notify'; title: string; message?: string }
 type TriggerAction struct {
 	Type      string   `json:"type"`
 	Slug      string   `json:"slug,omitempty"`

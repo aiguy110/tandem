@@ -13,6 +13,8 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/progress"
+	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 func (c *connection) handlePromptRequest(m clientMessage) {
@@ -36,16 +38,16 @@ func (c *connection) handlePromptRequest(m clientMessage) {
 		}
 		if !claimed {
 			slog.Info("duplicate prompt request reconciled", "session_id", sess.ID, "request_id", m.RequestID)
-			var reply map[string]any
+			var reply hostMessage
 			if err := json.Unmarshal([]byte(result), &reply); err != nil {
 				c.commandError(m, err)
 				return
 			}
-			c.send(withCorr(reply, m.CorrID))
+			c.sendHost(reply.answering(m.CorrID))
 			return
 		}
 	}
-	reply := map[string]any{"t": "ack", "sessionId": sess.ID}
+	ack := ackMessage{SessionID: &sess.ID}
 	blocks := m.Blocks
 	if blocks == nil {
 		blocks = []agentadapter.PromptBlock{{Type: "text", Text: m.Text}}
@@ -68,20 +70,20 @@ func (c *connection) handlePromptRequest(m clientMessage) {
 	case m.T == "prompt":
 		receipt, e := sess.EnqueuePrompt(context.Background(), blocks)
 		err = e
-		reply["promptId"], reply["disposition"], reply["position"] = receipt.ID, receipt.Disposition, receipt.Position
+		ack.setReceipt(receipt)
 	case m.T == "aside":
 		receipt, e := sess.EnqueueAside(context.Background(), m.Text)
 		err = e
-		reply["promptId"], reply["disposition"], reply["position"] = receipt.ID, receipt.Disposition, receipt.Position
+		ack.setReceipt(receipt)
 	case m.T == "steer":
 		if m.IncludeQueue {
 			var cleared int
 			cleared, err = sess.SteerWithQueue(context.Background(), m.Blocks)
-			reply["cleared"] = cleared
+			ack.Cleared = &cleared
 		} else {
 			err = sess.Steer(context.Background(), blocks)
 		}
-		reply["disposition"] = "steered"
+		ack.Disposition = ptr("steered")
 	}
 	if err != nil && len(spawned) > 0 {
 		slog.Warn("prompt with @new-repo-session: references failed; closing the agents it spawned", "session_id", sess.ID, "spawned", len(spawned), "error", err)
@@ -90,20 +92,29 @@ func (c *connection) handlePromptRequest(m clientMessage) {
 		}
 	}
 	if err != nil {
-		reply["error"] = err.Error()
+		ack.Error = err.Error()
 	} else if c.server.opts.OnUserPrompt != nil {
 		c.server.opts.OnUserPrompt(sess.ID)
 	}
 	if m.RequestID != "" {
-		encoded, _ := json.Marshal(reply)
-		if err := db.CompletePromptRequest(sess.ID, m.RequestID, string(encoded)); err != nil {
+		if err := savePromptReceipt(db, sess.ID, m.RequestID, ack); err != nil {
 			slog.Error("prompt receipt persistence failed", "session_id", sess.ID, "request_id", m.RequestID, "error", err)
 			c.commandError(m, errors.New("prompt receipt could not be saved; check the chat and queue before retrying"))
 			return
 		}
 		slog.Info("prompt request completed", "session_id", sess.ID, "request_id", m.RequestID, "type", m.T, "failed", err != nil)
 	}
-	c.send(withCorr(reply, m.CorrID))
+	ack.CorrID = m.CorrID
+	c.send(ack)
+}
+
+// savePromptReceipt records the acknowledgement that a repeated request gets.
+func savePromptReceipt(db *store.Store, sessionID, requestID string, ack ackMessage) error {
+	encoded, err := wire.Encode(ack, "t", ack.MessageType())
+	if err != nil {
+		return err
+	}
+	return db.CompletePromptRequest(sessionID, requestID, string(encoded))
 }
 
 // promptProgressInterval is how often a prompt's latest spawn phase is resent
@@ -145,7 +156,7 @@ func (p *promptProgress) report(phase string) {
 }
 
 func (p *promptProgress) send(phase string) {
-	p.c.send(withCorr(map[string]any{"t": "prompt_progress", "sessionId": p.sessionID, "phase": phase}, p.corrID))
+	p.c.send(promptProgressMessage{reply: reply{CorrID: p.corrID}, sessionRef: sessionRef{p.sessionID}, Phase: phase})
 }
 
 func (p *promptProgress) heartbeat(stop <-chan struct{}) {

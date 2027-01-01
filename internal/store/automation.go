@@ -37,7 +37,7 @@ type AutomationJob struct {
 	Concurrency         string `json:"concurrency"`
 	// Events is the JSON array of event matches the script subscribes to, nil
 	// for none. Cron is "" for a job that runs only on events.
-	Events       json.RawMessage `json:"events,omitempty"`
+	Events       json.RawMessage `json:"events,omitempty" ts:"OrchMatch[]"`
 	ManifestHash string          `json:"manifestHash"`
 	Enabled      bool            `json:"enabled"`
 	// PausedBy is who disabled the job: "user", "setup" (it comes with Tandem
@@ -76,7 +76,7 @@ type AutomationRun struct {
 	Error             *string         `json:"error,omitempty"`
 	// RepeatCount is how many consecutive identical skipped occurrences this
 	// row stands for: StartedAt is the first, CompletedAt the latest.
-	RepeatCount int `json:"repeatCount"`
+	RepeatCount int `json:"repeatCount" ts:"optional"`
 }
 
 // AutomationWakeup links a run to the agent selected by report() (or the

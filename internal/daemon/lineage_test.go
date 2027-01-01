@@ -12,6 +12,7 @@ import (
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 type steerableAdapter struct{ turnAdapter }
@@ -31,6 +32,14 @@ func (o oneSession) Get(id string) *session.Session {
 }
 func (o oneSession) List() []*session.Session { return []*session.Session{o.s} }
 func (oneSession) CWD(string) string          { return "/work" }
+
+type rawEvent struct {
+	kind    string
+	payload map[string]any
+}
+
+func (e rawEvent) EventKind() string            { return e.kind }
+func (e rawEvent) MarshalJSON() ([]byte, error) { return json.Marshal(e.payload) }
 
 func TestWatchRequestsRecordsAskerAndTurn(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "tandem.db"))
@@ -58,10 +67,8 @@ func TestWatchRequestsRecordsAskerAndTurn(t *testing.T) {
 
 	ctx := context.Background()
 	blocks := []agentadapter.PromptBlock{{Type: "text", Text: "work"}}
-	event := func(kind string, payload map[string]any) func(string) eventlog.Event {
-		payload["kind"] = kind
-		raw, _ := json.Marshal(payload)
-		return func(string) eventlog.Event { return eventlog.Event{Kind: kind, Payload: raw} }
+	event := func(kind string, payload map[string]any) func(string) wire.Event {
+		return func(string) wire.Event { return rawEvent{kind, payload} }
 	}
 	typed, err := s.EnqueuePrompt(ctx, blocks)
 	if err != nil {
@@ -74,7 +81,7 @@ func TestWatchRequestsRecordsAskerAndTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	// What the session itself sends is no request.
-	s.PushEvent(event("agent_message", map[string]any{"direction": "out", "envelope": env})(""))
+	s.Record(event("agent_message", map[string]any{"direction": "out", "envelope": env})(""))
 	script := lineage.Source{Kind: lineage.Script, Name: "nightly.ts", MessageID: "run-1"}
 	queued, err := s.EnqueuePromptWithEvent(ctx, blocks, event("user_message", map[string]any{"text": "work", "orchestration": map[string]any{"lineage": script}}))
 	if err != nil {

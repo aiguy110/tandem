@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
-	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 const messageReceived = "message_received"
@@ -150,8 +150,8 @@ func (s *Service) ConsumePaddlerMessage(ctx context.Context, item store.PaddlerI
 		files, shown = s.withFiles(env, sess)
 		blocks = append(blocks, files...)
 	}
-	receipt, err := sess.EnqueuePromptWithStart(ctx, blocks, func(disposition string) eventlog.Event {
-		return agentMessageEvent("in", shown, disposition, "")
+	receipt, err := sess.EnqueuePromptWithStart(ctx, blocks, func(disposition string) wire.Event {
+		return messageEvent{Direction: "in", Envelope: shown, Status: disposition}
 	}, func(promptID string) error {
 		return s.startPaddlerTurn(ctx, item, sess, env, promptID)
 	})
@@ -179,7 +179,7 @@ func (s *Service) startPaddlerTurn(ctx context.Context, item store.PaddlerInboxI
 	// is ahead of this one. Never send it to a rotated session or a paused
 	// paddler.
 	canStart := func() bool {
-		if ctx.Err() != nil || sess.ControlMode() != "transcript" {
+		if ctx.Err() != nil || sess.ControlMode() != session.ControlTranscript {
 			return false
 		}
 		current, ok := s.paddlerOfSession(sess.ID)

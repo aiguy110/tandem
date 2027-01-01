@@ -26,7 +26,7 @@ type DashboardReader interface {
 }
 
 func (c *connection) handleDashboardRead(m clientMessage) {
-	out := map[string]any{"t": "dashboard_read_result"}
+	out := dashboardReadResultMessage{reply: replyTo(m)}
 	var err error
 	svc := c.server.opts.Dashboards
 	switch {
@@ -35,7 +35,8 @@ func (c *connection) handleDashboardRead(m clientMessage) {
 	default:
 		ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
 		defer cancel()
-		out["result"], err = svc.ReadDashboard(ctx, orchestration.DashboardRead{
+		out.Result = new(any)
+		*out.Result, err = svc.ReadDashboard(ctx, orchestration.DashboardRead{
 			Op: m.Op, Slug: m.Slug, ArtifactID: m.ArtifactID, Revision: m.Revision,
 			Paddler: m.Paddler, Collection: m.Collection, ID: m.ID,
 			OrderBy: m.OrderBy, Cursor: m.Cursor, Where: m.Where, Limit: m.Limit,
@@ -43,16 +44,16 @@ func (c *connection) handleDashboardRead(m clientMessage) {
 	}
 	if err != nil {
 		slog.Debug("dashboard read refused", "connection_id", c.id, "paddler", m.Slug, "op", m.Op, "origin", m.FederationOrigin, "error", err)
-		out["error"] = err.Error()
+		out.Error = err.Error()
 	}
-	c.send(withCorr(out, m.CorrID))
+	c.send(out)
 }
 
 // handleDashboardWrite changes a document in the pinned dashboard paddler's
 // own collections. The browser sends it without confirmation (checkbox-style
 // UX), so the daemon re-checks the pin like a read; it is never replayed.
 func (c *connection) handleDashboardWrite(m clientMessage) {
-	out := map[string]any{"t": "dashboard_write_result"}
+	out := dashboardWriteResultMessage{reply: replyTo(m)}
 	var err error
 	svc := c.server.opts.Dashboards
 	switch {
@@ -61,16 +62,17 @@ func (c *connection) handleDashboardWrite(m clientMessage) {
 	default:
 		ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
 		defer cancel()
-		out["result"], err = svc.WriteDashboard(ctx, orchestration.DashboardWrite{
+		out.Result = new(any)
+		*out.Result, err = svc.WriteDashboard(ctx, orchestration.DashboardWrite{
 			Op: m.Op, Slug: m.Slug, ArtifactID: m.ArtifactID, Revision: m.Revision,
 			Collection: m.Collection, ID: m.ID, Data: m.Data, Merge: m.Merge, IfRevision: m.IfRevision,
 		})
 	}
 	if err != nil {
 		slog.Debug("dashboard write refused", "connection_id", c.id, "paddler", m.Slug, "op", m.Op, "origin", m.FederationOrigin, "error", err)
-		out["error"] = err.Error()
+		out.Error = err.Error()
 	}
-	c.send(withCorr(out, m.CorrID))
+	c.send(out)
 }
 
 // handleDashboardAccess reads or changes who besides the owner may use a
@@ -90,13 +92,13 @@ func (c *connection) handleDashboardAccess(m clientMessage) {
 		c.commandError(m, err)
 		return
 	}
-	c.send(withCorr(map[string]any{"t": "dashboard_access", "access": access}, m.CorrID))
+	c.send(dashboardAccessMessage{reply: replyTo(m), Access: access})
 }
 
 // BroadcastDashboardChanged tells dashboard views to refresh. No collection
 // names, document IDs or values are included in the invalidation.
 func (h *Handler) BroadcastDashboardChanged() {
-	h.broadcast(map[string]any{"t": "dashboard_changed"}, nil)
+	h.broadcast(dashboardChangedMessage{}, nil)
 }
 
 const (
@@ -122,7 +124,7 @@ func (c *connection) handleDashboardSpawn(m clientMessage) {
 	}
 	uncertain := func() {
 		c.server.broadcastAgents()
-		c.send(withCorr(map[string]any{"t": "ack", "state": "dashboard_spawn_uncertain", "error": "Tandem could not clean up the session. Check the session list before starting another."}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m), State: ptr("dashboard_spawn_uncertain"), Error: "Tandem could not clean up the session. Check the session list before starting another."})
 	}
 	svc := c.server.opts.Dashboards
 	spawner, canSpawn := c.server.opts.Paddlers.(newPaddlerSessionSpawner)
@@ -156,7 +158,7 @@ func (c *connection) handleDashboardSpawn(m clientMessage) {
 	}
 	log = log.With("launch", temperature)
 	progress := func(phase string, elapsed time.Duration) {
-		c.send(withCorr(map[string]any{"t": "dashboard_spawn_progress", "phase": phase, "elapsedMs": elapsed.Milliseconds(), "launch": temperature}, m.CorrID))
+		c.send(dashboardSpawnProgressMessage{reply: replyTo(m), Phase: phase, ElapsedMs: elapsed.Milliseconds(), Launch: temperature})
 	}
 	started := time.Now()
 	log.Info("creating dashboard session")
@@ -209,5 +211,5 @@ func (c *connection) handleDashboardSpawn(m clientMessage) {
 	}
 	c.server.broadcastAgents()
 	ref := refs.LocalSessionRef(sess.ID, sess.DisplayName())
-	c.send(withCorr(map[string]any{"t": "ack", "sessionId": sess.ID, "ref": ref}, m.CorrID))
+	c.send(ackMessage{reply: replyTo(m), SessionID: &sess.ID, Ref: ref})
 }

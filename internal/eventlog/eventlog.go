@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // Event retains normalized JSON for ordinary events and decoded bytes for raw
@@ -61,6 +63,36 @@ func ParseNormalized(data []byte) (Event, error) {
 	return Event{Kind: header.Kind, Payload: compact.Bytes()}, nil
 }
 
+// Encode builds the event for a typed payload.
+func Encode(payload wire.Event) (Event, error) {
+	data, err := wire.Encode(payload, "kind", payload.EventKind())
+	if err != nil {
+		return Event{}, fmt.Errorf("encode %s event: %w", payload.EventKind(), err)
+	}
+	return Event{Kind: payload.EventKind(), Payload: data}, nil
+}
+
+// rawPTYEvent is output of the agent's own terminal UI.
+type rawPTYEvent struct {
+	DataB64 string `json:"dataB64"`
+}
+
+func (rawPTYEvent) EventKind() string { return "raw_pty" }
+
+// shellPTYEvent is output of the user's shell in the Terminal tab.
+type shellPTYEvent struct {
+	DataB64 string `json:"dataB64"`
+}
+
+func (shellPTYEvent) EventKind() string { return "shell_pty" }
+
+// shellExitEvent says that the user's shell exited, and how.
+type shellExitEvent struct {
+	Message string `json:"message"`
+}
+
+func (shellExitEvent) EventKind() string { return "shell_exit" }
+
 func RawPTY(data []byte) Event {
 	return Event{Kind: "raw_pty", Data: bytes.Clone(data)}
 }
@@ -75,27 +107,21 @@ func ShellPTY(data []byte) Event {
 // ShellExit records that the user shell process exited so the UI can offer a
 // restart. message is a short human string (e.g. "exited (code 0)").
 func ShellExit(message string) Event {
-	payload, _ := json.Marshal(struct {
-		Kind    string `json:"kind"`
-		Message string `json:"message"`
-	}{"shell_exit", message})
-	return Event{Kind: "shell_exit", Payload: payload}
+	event, err := Encode(shellExitEvent{Message: message})
+	if err != nil {
+		slog.Error("shell exit not encoded", "error", err)
+	}
+	return event
 }
 
 // NormalizedJSON returns the JSON representation shared by SQLite and the
 // browser wire protocol.
 func (e Event) NormalizedJSON() ([]byte, error) {
 	if e.Kind == "raw_pty" {
-		return json.Marshal(struct {
-			Kind    string `json:"kind"`
-			DataB64 string `json:"dataB64"`
-		}{"raw_pty", base64.StdEncoding.EncodeToString(e.Data)})
+		return wire.Encode(rawPTYEvent{DataB64: base64.StdEncoding.EncodeToString(e.Data)}, "kind", e.Kind)
 	}
 	if e.Kind == "shell_pty" {
-		return json.Marshal(struct {
-			Kind    string `json:"kind"`
-			DataB64 string `json:"dataB64"`
-		}{"shell_pty", base64.StdEncoding.EncodeToString(e.Data)})
+		return wire.Encode(shellPTYEvent{DataB64: base64.StdEncoding.EncodeToString(e.Data)}, "kind", e.Kind)
 	}
 	if e.Kind == "" || !json.Valid(e.Payload) {
 		return nil, errors.New("event has invalid normalized JSON")

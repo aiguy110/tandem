@@ -23,6 +23,8 @@ const maxListedCommits = 50
 // submodule fields) are the work a removal would lose; LossDigest fingerprints
 // exactly that set so a confirmation cannot approve work that appeared after
 // the user looked.
+//
+//ts:name CleanupInspection
 type Inspection struct {
 	Branch    string `json:"branch,omitempty"`
 	TargetRef string `json:"targetRef,omitempty"`
@@ -46,7 +48,9 @@ type Inspection struct {
 	// which removing the worktree deletes.
 	LeftoverModules []LeftoverModule `json:"leftoverModules,omitempty"`
 	HeadTime        int64            `json:"headTime,omitempty"`
-	LossDigest      string           `json:"lossDigest,omitempty"`
+	// LossDigest is set when deleting would lose work; a delete must send it
+	// back as acceptLoss.
+	LossDigest string `json:"lossDigest,omitempty"`
 }
 
 // HasLoss reports whether removing the checkout would discard work.

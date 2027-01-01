@@ -44,7 +44,7 @@ afterEach(() => {
 });
 
 describe('session search', () => {
-  const summary = (id: string) => ({ session: { externalSessionId: id, source: 'history' as const, agent: 'pi', cwd: '/r', resumable: true }, score: -1, hits: [] });
+  const summary = (id: string) => ({ session: { sessionId: id, source: 'history' as const, agent: 'pi', cwd: '/r', resumable: true }, score: -1, hits: [] });
   const searches = (send: { mock: { calls: unknown[][] } }) => send.mock.calls.map((call) => call[0] as { t: string; hostId?: string; textOnly?: boolean; searchId?: string; corrId: string });
   const twoHosts = () => useStore.setState({ hosts: [
     { id: LOCAL_HOST_ID, name: 'This host', status: 'connected', local: true },
@@ -57,7 +57,7 @@ describe('session search', () => {
     twoHosts();
     const updates: { ids: string[]; pending: string[] }[] = [];
     const done = useStore.getState().searchSessions('needle', undefined, {
-      onUpdate: (next) => updates.push({ ids: next.results.map((r) => r.session.externalSessionId), pending: next.pendingHosts }),
+      onUpdate: (next) => updates.push({ ids: next.results.map((r) => r.session.sessionId), pending: next.pendingHosts }),
     });
     const [local, remote] = searches(send);
     expect([local.textOnly, remote.textOnly, remote.hostId]).toEqual([true, true, 'laptop']);
@@ -252,9 +252,23 @@ describe('federation projections', () => {
     });
     __testApplyServerMsg({ t: 'sessions', catalog: { sessions: [], adapters: [] } });
     expect(useStore.getState().resumeLoading).toBe(true);
-    __testApplyServerMsg({ t: 'sessions', hostId: 'worker-1', catalog: { sessions: [{ externalSessionId: 'remote', source: 'history', agent: 'pi', cwd: '/repo', resumable: true }], adapters: [] } });
+    __testApplyServerMsg({ t: 'sessions', hostId: 'worker-1', catalog: { sessions: [{ sessionId: 'remote', source: 'history', agent: 'pi', cwd: '/repo', resumable: true }], adapters: [] } });
     expect(useStore.getState().resumeLoading).toBe(false);
     expect(useStore.getState().resumeCatalog?.sessions[0]).toMatchObject({ hostId: 'worker-1', hostName: 'Build host' });
+  });
+});
+
+describe('resuming a session', () => {
+  it('names a Tandem session by its own ID and any other by its harness\'s', () => {
+    const send = vi.spyOn(WsClient.prototype, 'send').mockImplementation(() => true);
+    send.mockClear();
+    const row = { sessionId: 'upstream', agent: 'pi', cwd: '/r', resumable: true };
+    void useStore.getState().resumeSession({ ...row, source: 'tandem', agentId: 'dev-9' });
+    void useStore.getState().resumeSession({ ...row, source: 'history' });
+    expect(send.mock.calls.map(([msg]) => msg)).toEqual([
+      expect.objectContaining({ t: 'resume_session', source: 'tandem', externalSessionId: 'dev-9' }),
+      expect.objectContaining({ t: 'resume_session', source: 'history', externalSessionId: 'upstream' }),
+    ]);
   });
 });
 

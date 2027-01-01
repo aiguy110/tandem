@@ -33,19 +33,19 @@ CREATE INDEX IF NOT EXISTS attention_items_resolved ON attention_items(resolvedA
 type AttentionItem struct {
 	ID         string `json:"id"`
 	Kind       string `json:"kind"`
-	Subject    string `json:"subject"`
-	SourceRef  string `json:"sourceRef"`
+	Subject    string `json:"subject" ts:"optional"`
+	SourceRef  string `json:"sourceRef" ts:"optional"`
 	Title      string `json:"title"`
-	Message    string `json:"message"`
-	Severity   string `json:"severity"`
-	HostID     string `json:"hostId"`
-	HostName   string `json:"hostName"`
+	Message    string `json:"message" ts:"optional"`
+	Severity   string `json:"severity" ts:"'success' | 'attention' | 'failure'"`
+	HostID     string `json:"hostId" ts:"optional"`
+	HostName   string `json:"hostName" ts:"optional"`
 	Blocking   bool   `json:"blocking"`
 	Transient  bool   `json:"-"`
 	RaisedAt   int64  `json:"raisedAt"`
-	ResolvedAt int64  `json:"resolvedAt"`
-	ExpiresAt  int64  `json:"expiresAt"`
-	Resolution string `json:"resolution"`
+	ResolvedAt int64  `json:"resolvedAt" ts:"optional"`
+	ExpiresAt  int64  `json:"expiresAt" ts:"optional"`
+	Resolution string `json:"resolution" ts:"optional"`
 	// HiddenUntil keeps an open item's card out of the rail: until that time,
 	// or until the item resolves when negative.
 	HiddenUntil int64           `json:"hiddenUntil,omitempty"`

@@ -9,10 +9,10 @@ import (
 	"strings"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
-	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/lineage"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 const (
@@ -181,7 +181,7 @@ func (s *Service) ConsumeInboxItem(ctx context.Context, item store.PaddlerInboxI
 		}
 		blocks = append(blocks, attached...)
 	}
-	marker := map[string]any{"source": item.Kind, "eventId": item.ID, "lineage": source}
+	marker := agentadapter.OrchestrationMarker{Source: item.Kind, EventID: item.ID, Lineage: source}
 	recorded := promptEvent(text, blocks, marker)
 	if quick {
 		// The transcript shows what the user wrote. The agent also gets the
@@ -212,7 +212,7 @@ func (s *Service) startInboxTurn(ctx context.Context, item store.PaddlerInboxIte
 	// The claim can be superseded while the session wakes or another prompt
 	// runs ahead. Never present it to a rotated session or a paused paddler.
 	canStart := func() bool {
-		if ctx.Err() != nil || sess.ControlMode() != "transcript" {
+		if ctx.Err() != nil || sess.ControlMode() != session.ControlTranscript {
 			return false
 		}
 		if current, ok := s.opts.Paddlers.PaddlerOfSession(sess.ID); !ok || current != item.Slug {
@@ -239,12 +239,20 @@ func (s *Service) startInboxTurn(ctx context.Context, item store.PaddlerInboxIte
 
 // promptEvent records an orchestration prompt in the transcript as a user
 // message marked with its source.
-func promptEvent(text string, blocks []agentadapter.PromptBlock, marker map[string]any) func(string) eventlog.Event {
-	return func(string) eventlog.Event {
-		payload, _ := json.Marshal(map[string]any{"kind": "user_message", "text": text, "blocks": blocks, "orchestration": marker})
-		return eventlog.Event{Kind: "user_message", Payload: payload}
+func promptEvent(text string, blocks []agentadapter.PromptBlock, marker agentadapter.OrchestrationMarker) func(string) wire.Event {
+	return func(string) wire.Event {
+		return agentadapter.UserMessageEvent{Text: text, Blocks: blocks, Orchestration: &marker}
 	}
 }
+
+// intentNotesEvent says that notes on matched standing intents went to the
+// agent with a prompt.
+type intentNotesEvent struct {
+	Count     int      `json:"count"`
+	IntentIDs []string `json:"intentIds" ts:"nonnull"`
+}
+
+func (intentNotesEvent) EventKind() string { return "intent_notes" }
 
 // inboxSource is who asked for the work of an inbox item, for the lineage of
 // the session that takes it.
@@ -417,8 +425,7 @@ func (s *Service) promptNotes(sess *session.Session) string {
 		b.WriteString("- " + n.Text + "\n")
 	}
 	b.WriteString("[End of intent notes. The message follows.]\n\n")
-	payload, _ := json.Marshal(map[string]any{"kind": "intent_notes", "count": len(notes), "intentIds": ids})
-	sess.PushEvent(eventlog.Event{Kind: "intent_notes", Payload: payload})
+	sess.Record(intentNotesEvent{Count: len(notes), IntentIDs: ids})
 	slog.Info("intent notes sent with prompt", "session_id", sess.ID, "paddler", slug, "count", len(notes))
 	return b.String()
 }

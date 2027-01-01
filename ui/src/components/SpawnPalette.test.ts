@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { WireEvent } from '../wire';
+import type { SessionEvent } from '../wire';
 import { delegatedWorkPreview } from './SpawnPalette';
 
-function events(...event: WireEvent[]): { seq: number; event: WireEvent }[] {
+function events(...event: SessionEvent[]): { seq: number; event: SessionEvent }[] {
   return event.map((item, index) => ({ seq: index + 1, event: item }));
 }
 

@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_BROWSER_ID, agentBlockedOn, isLocalHost, useStore, type BrowserInstanceState, type Takeover } from '../../store';
 import { browserHub, type Frame } from '../../terminal/browserHub';
-import type { BrowserDialog, BrowserInputWire, BrowserInstance, BrowserInstanceGrant, BrowserPages, BrowserSnapshot } from '../../wire';
+import type { BrowserDialog, BrowserInputEvent, BrowserInstance, BrowserInstanceGrant, BrowserPages, BrowserSnapshot } from '../../wire';
 
 const NO_TAKEOVERS: Takeover[] = [];
 const NO_DIALOGS: BrowserDialog[] = [];
@@ -143,7 +143,7 @@ export function BrowserPane() {
   const [navMsg, setNavMsg] = useState('');
   const [navBusy, setNavBusy] = useState(false);
   const addressRef = useRef<HTMLInputElement>(null);
-  const pageURL = pages?.pages.find((page) => page.targetId === pages.selectedTargetId)?.url ?? '';
+  const pageURL = pages?.pages?.find((page) => page.targetId === pages.selectedTargetId)?.url ?? '';
 
   // A blank tab shows an empty address bar, ready for a URL.
   useEffect(() => { if (!editingAddress) setAddress(pageURL === 'about:blank' ? '' : pageURL); }, [pageURL, editingAddress]);
@@ -170,7 +170,7 @@ export function BrowserPane() {
     return () => { disposed = true; clearTimeout(timer); };
   }, [sessionId, viewId, active, browserPages]);
 
-  const navigate = async (event: BrowserInputWire) => {
+  const navigate = async (event: BrowserInputEvent) => {
     if (navBusy || owner !== 'user') return;
     setNavBusy(true);
     setNavMsg('');
@@ -271,8 +271,8 @@ export function BrowserPane() {
     | { kind: 'single'; sx: number; sy: number; lx: number; ly: number; scrolling: boolean }
     | { kind: 'pinch'; distance: number; scale: number; contentX: number; contentY: number };
   const touchRef = useRef<TouchState | null>(null);
-  const pressedPointerRef = useRef<{ pointerId: number; x: number; y: number; button: BrowserInputWire['button'] } | null>(null);
-  const pendingMoveRef = useRef<BrowserInputWire | null>(null);
+  const pressedPointerRef = useRef<{ pointerId: number; x: number; y: number; button: BrowserInputEvent['button'] } | null>(null);
+  const pendingMoveRef = useRef<BrowserInputEvent | null>(null);
   const moveFrameRef = useRef<number | null>(null);
   // Hidden field that drives the mobile soft keyboard (see onKbdInput).
   const kbdRef = useRef<HTMLTextAreaElement>(null);
@@ -383,7 +383,7 @@ export function BrowserPane() {
   // Map an event on the canvas to device (page) coordinates.
   const toPage = (e: { clientX: number; clientY: number }): { x: number; y: number } | null => clientToPage(e.clientX, e.clientY);
 
-  const emit = (event: BrowserInputWire) => browserInput(sessionId, event);
+  const emit = (event: BrowserInputEvent) => browserInput(sessionId, event);
   // Chromium's built-in editing/navigation commands (delete-backward, caret
   // movement, etc.) key off the CDP event's windowsVirtualKeyCode, not just
   // `key`/`code` — a synthetic Backspace with no VK code reaches the page's
@@ -413,7 +413,7 @@ export function BrowserPane() {
     emit({ kind: 'keyup', key, code, keyCode: vk });
   };
 
-  const buttonName = (button: number): BrowserInputWire['button'] => button === 1 ? 'middle' : button === 2 ? 'right' : 'left';
+  const buttonName = (button: number): BrowserInputEvent['button'] => button === 1 ? 'middle' : button === 2 ? 'right' : 'left';
   const flushMove = () => {
     moveFrameRef.current = null;
     const pending = pendingMoveRef.current;
@@ -791,7 +791,7 @@ export function BrowserPane() {
       {active && (
         <div className="browser-navigation" onKeyDown={(event) => event.stopPropagation()}>
           <div className="browser-page-tabs" role="tablist" aria-label="Browser pages">
-            {pages?.pages.map((page) => {
+            {pages?.pages?.map((page) => {
               const name = page.title || page.url || 'New tab';
               const selected = page.targetId === pages.selectedTargetId;
               return (
@@ -835,7 +835,7 @@ export function BrowserPane() {
 
       {dialogs.map((dialog) => (
         <DialogBanner key={`${dialog.targetId}-${dialog.openedAt}`} sessionId={sessionId} browserId={viewId} dialog={dialog}
-          pageTitle={pages?.pages.find((page) => page.targetId === dialog.targetId)?.title} />
+          pageTitle={pages?.pages?.find((page) => page.targetId === dialog.targetId)?.title} />
       ))}
       {otherDialogBrowser && (
         <div className="takeover-banner">

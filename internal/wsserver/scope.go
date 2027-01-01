@@ -2,6 +2,7 @@ package wsserver
 
 import (
 	"github.com/aiguy110/tandem/internal/federation"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // A connection's scope says which hosts besides this one it hears of and may
@@ -52,14 +53,14 @@ func (h *Handler) visibleHosts(see func(string) bool) []federation.Host {
 
 // broadcastVisible sends every connection the message build makes from what
 // its scope may see.
-func (h *Handler) broadcastVisible(build func(see func(string) bool) map[string]any) {
+func (h *Handler) broadcastVisible(build func(see func(string) bool) wire.Message) {
 	h.mu.Lock()
 	connections := make([]*connection, 0, len(h.connections))
 	for c := range h.connections {
 		connections = append(connections, c)
 	}
 	h.mu.Unlock()
-	messages := map[string]map[string]any{}
+	messages := map[string]wire.Message{}
 	for _, c := range connections {
 		message := messages[c.scope]
 		if message == nil {

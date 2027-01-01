@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/federation"
-	"github.com/aiguy110/tandem/internal/iroh"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/store"
 )
@@ -25,6 +24,9 @@ const (
 )
 
 // HostAccess is what a host link allows, seen from this host.
+//
+//ts:name HostLinkAccess
+//ts:export
 type HostAccess struct {
 	Access federation.Level `json:"access"` // what this host may do on the other
 	Grants federation.Level `json:"grants"` // what the other host may do here
@@ -62,13 +64,17 @@ func storedLevel(raw string) federation.Level {
 type HostLinkInfo struct {
 	ID string `json:"id"`
 	// Endpoint is this host's own key, which the peer's user sees.
-	Endpoint  string `json:"endpoint"`
-	Role      string `json:"role"`
-	State     string `json:"state"`
+	Endpoint string `json:"endpoint" ts:"optional"`
+	Role     string `json:"role" ts:"'issuer' | 'importer'"`
+	// State of a move (see Replaces) can also be "offered", until this host's
+	// user agrees, and "accepted", until the new link works; that of a pairing
+	// by phrase "claimed", until the issuer's user agrees, and "confirmed",
+	// until the other host redeems it again.
+	State     string `json:"state" ts:"'issued' | 'offered' | 'accepted' | 'claimed' | 'confirmed' | 'active' | 'ended'"`
 	EndReason string `json:"endReason,omitempty"`
 	// Replaces says that the link takes the place of a tree link, and what the
 	// peer was there: store.TreeParent or TreeChild.
-	Replaces string `json:"replaces,omitempty"`
+	Replaces string `json:"replaces,omitempty" ts:"'parent' | 'child'"`
 	// PeerHost is empty until the ticket is redeemed. PeerName is what this
 	// host calls it; PeerHostName is what it calls itself, which proves
 	// nothing; PeerEndpoint is the key it proved.
@@ -82,7 +88,7 @@ type HostLinkInfo struct {
 	PairedAt  int64 `json:"pairedAt,omitempty"`
 	EndedAt   int64 `json:"endedAt,omitempty"`
 	// Path is as in Info.
-	Path string `json:"path,omitempty"`
+	Path string `json:"path,omitempty" ts:"LinkPath"`
 	// PeerUnaware: the other host does not know yet of a change made here.
 	PeerUnaware bool `json:"peerUnaware,omitempty"`
 }
@@ -415,7 +421,7 @@ func (s *Service) HostLinks() ([]HostLinkInfo, error) {
 		case i.State == store.PeerLinkEnded && !l.Notify && i.EndedAt < now.Add(-showEnded).UnixMilli(),
 			i.EndReason == store.PeerLinkExpired:
 			continue
-		case i.State == store.PeerLinkActive && i.Path != iroh.PathDirect && i.Path != iroh.PathRelayed:
+		case i.State == store.PeerLinkActive && i.Path != PathDirect && i.Path != PathRelayed:
 			s.probe(l.EndpointID)
 		}
 		out = append(out, i)

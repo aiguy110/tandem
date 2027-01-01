@@ -1,10 +1,9 @@
 package daemon
 
 import (
-	"encoding/json"
 	"log/slog"
 
-	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/session"
 )
 
@@ -41,6 +40,5 @@ func unblockAfterRequest(s *session.Session, otherLive bool) {
 
 func pushRequestStatus(s *session.Session, status session.Status, request string) {
 	slog.Info("session status set for request", "session_id", s.ID, "request", request, "previous", s.Status(), "status", status, "active_turn", s.ActiveTurn())
-	payload, _ := json.Marshal(map[string]any{"kind": "status", "status": status})
-	s.PushEvent(eventlog.Event{Kind: "status", Payload: payload})
+	s.Record(agentadapter.StatusEvent{Status: status})
 }

@@ -34,6 +34,8 @@ type LockedFork struct {
 
 // ForkStatus is the fork-tracking view of one managed agent, reported to the UI
 // and the CLI.
+//
+//ts:name ForkTracking
 type ForkStatus struct {
 	Repo            string `json:"repo"`
 	Ref             string `json:"ref"`
@@ -53,7 +55,7 @@ type ForkStatus struct {
 	PackageDir  string `json:"packageDir,omitempty"`
 	BuildScript string `json:"buildScript,omitempty"`
 	// Follow is the policy for trees published on the fork branch.
-	Follow string `json:"follow,omitempty"`
+	Follow string `json:"follow,omitempty" ts:"'offer' | 'auto' | 'off'"`
 	// Installed reports whether the pinned commit is the one currently
 	// installed. False means the record was re-pinned but no session has
 	// spawned since, so the new tree is not built yet.

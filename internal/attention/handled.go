@@ -17,6 +17,8 @@ const HandledReasonLimit = 200
 // TurnHandled says that a script or paddler dealt with a turn, so its card
 // leaves the rail for the Handled list (docs/session-overview.md). The card
 // stays open and the session unread.
+//
+//ts:export
 type TurnHandled struct {
 	By        HandledBy  `json:"by"`
 	Reason    string     `json:"reason"`
@@ -33,8 +35,8 @@ func (h *TurnHandled) Active() bool { return h != nil && h.UndoneAt == 0 }
 // HandledBy is who marked a turn.
 type HandledBy struct {
 	Host string `json:"host,omitempty"` // its host's node ID, unless this one
-	Kind string `json:"kind"`           // "script" or "paddler"
-	ID   string `json:"id"`             // the script's run or the paddler's slug
+	Kind string `json:"kind" ts:"'script' | 'paddler'"`
+	ID   string `json:"id"` // the script's run or the paddler's slug
 	Name string `json:"name"`
 }
 

@@ -50,6 +50,8 @@ cd runtime && npm install
 
 For Go changes, run the relevant package tests or `go test ./...`.
 
+After changing a browser message, an event payload or a type they contain, run `go generate ./internal/wire` and commit `ui/src/wire.gen.ts`; CI fails when it is out of date. `internal/wire/wire.go` documents the `//ts:` directives.
+
 ### Config (env)
 
 | Env | Default | Meaning |
@@ -127,7 +129,8 @@ There is no TypeScript backend or rollback daemon in the repository. Backend beh
 React "mission control" front-end: a durable WS client with reconnect + replay, docked rails (sessions, approvals) + a focus pane, streaming transcript, quick-spawn, command, and resume palettes with a rebindable keymap, a ghostty-web terminal, and the shared-browser pane (screencast + grab/release).
 
 - `store.ts` — client-side state, projected from daemon WS events (zustand).
-- `wire.ts` / `ws/` — the WebSocket client: connection, auth, subscribe/replay handling.
+- `ws/` — the WebSocket client: connection, auth, subscribe/replay handling.
+- `wire.gen.ts` — protocol types, generated from the Go structs; never edit it by hand. `wire.ts` re-exports it with the few types the UI derives.
 - `components/` — rail, transcript, approvals, terminal, browser-pane, and modal components.
 - `commands/` — command palette + spawn palette definitions.
 - `useGlobalKeys.ts` — the rebindable single-key/chord hotkey system.

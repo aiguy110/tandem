@@ -654,7 +654,7 @@ type Annotation struct {
 	ID        string `json:"id"`
 	SessionID string `json:"sessionId"`
 	Seq       int64  `json:"seq"`
-	Role      string `json:"role"`
+	Role      string `json:"role" ts:"'assistant' | 'user' | 'thought' | 'tool'"`
 	Quote     string `json:"quote"`
 	Comment   string `json:"comment"`
 	CreatedAt int64  `json:"createdAt"`

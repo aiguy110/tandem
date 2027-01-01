@@ -13,6 +13,8 @@ const KIND_LABEL: Record<OrchEventKind, string> = {
   collection_changed: 'a collection document changes',
   proposal_decided: 'a proposal is approved or denied',
   rate_limited: 'a session hits a rate limit',
+  attention_raised: 'something needs the user\'s attention',
+  attention_resolved: 'something that needed the user\'s attention is settled',
   turn_card_changed: 'a finished turn\'s card is read, replied to, dismissed or replaced',
   automation_job_broken: 'a scheduled script is paused because it keeps failing to load',
   automation_job_drifted: 'a scheduled script\'s frontmatter drifts from its registration',

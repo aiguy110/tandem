@@ -23,20 +23,20 @@ func (c *connection) listCleanup(m clientMessage) {
 	report, err := c.server.opts.Registry.CleanupList(ctx, idleAfter)
 	if err != nil {
 		slog.Warn("cleanup list failed", "connection_id", c.id, "idle_after", idleAfter.String(), "error", err)
-		c.send(withCorr(map[string]any{"t": "cleanup_list", "error": err.Error()}, m.CorrID))
+		c.send(cleanupListMessage{reply: replyTo(m), Error: err.Error()})
 		return
 	}
-	c.send(withCorr(map[string]any{"t": "cleanup_list", "report": report}, m.CorrID))
+	c.send(cleanupListMessage{reply: replyTo(m), Report: report})
 }
 
 func (c *connection) cleanupDiskUsage(m clientMessage) {
 	du, err := c.server.opts.Registry.CleanupDiskUsage(context.Background(), m.Path)
 	if err != nil {
 		slog.Warn("cleanup disk usage failed", "connection_id", c.id, "path", m.Path, "error", err)
-		c.send(withCorr(map[string]any{"t": "cleanup_disk_usage", "path": m.Path, "error": err.Error()}, m.CorrID))
+		c.send(cleanupDiskUsageMessage{reply: replyTo(m), Path: m.Path, Error: err.Error()})
 		return
 	}
-	c.send(withCorr(map[string]any{"t": "cleanup_disk_usage", "path": m.Path, "usage": du}, m.CorrID))
+	c.send(cleanupDiskUsageMessage{reply: replyTo(m), Path: m.Path, Usage: &du})
 }
 
 func (c *connection) cleanupAction(m clientMessage) {

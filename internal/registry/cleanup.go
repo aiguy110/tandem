@@ -35,7 +35,7 @@ const (
 // closed session, or registered with Git with no session record at all.
 type CleanupItem struct {
 	ID        string `json:"id"`
-	Kind      string `json:"kind"`
+	Kind      string `json:"kind" ts:"'session' | 'worktree'"`
 	SessionID string `json:"sessionId,omitempty"`
 	Name      string `json:"name,omitempty"`
 	Agent     string `json:"agent,omitempty"`
@@ -62,7 +62,7 @@ type CleanupReport struct {
 	GeneratedAt  int64         `json:"generatedAt"`
 	IdleAfterMS  int64         `json:"idleAfterMs"`
 	WorktreesDir string        `json:"worktreesDir"`
-	Items        []CleanupItem `json:"items"`
+	Items        []CleanupItem `json:"items" ts:"nonnull"`
 }
 
 // CleanupAction archives (closes, keeping the worktree) or deletes (closes and
@@ -458,6 +458,7 @@ func (r *Registry) deleteWorktree(ctx context.Context, path, acceptLoss string) 
 	return &workspace.Error{Code: "unknown_worktree", Detail: "not a registered worktree of any repository Tandem knows: " + path}
 }
 
+//ts:name CleanupDiskUsage
 type DiskUsage struct {
 	Bytes      int64 `json:"bytes"`
 	Files      int   `json:"files"`

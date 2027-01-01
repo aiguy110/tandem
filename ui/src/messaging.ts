@@ -9,7 +9,7 @@ const REMOTE_ID_PREFIX = 'fed~';
 const LEGACY_REMOTE_ID_PREFIX = 'federation~';
 
 // The minimal session shape these helpers need (satisfied by SessionView).
-export type SessionRef = Pick<SessionSummary, 'id' | 'name' | 'hostId'> & { hostName?: string };
+export type SessionRef = Pick<SessionSummary, 'id' | 'name' | 'hostId' | 'hostName'>;
 
 function decodeBase64Url(value: string): string | null {
   try {

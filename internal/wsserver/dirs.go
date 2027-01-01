@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/wire"
 	"github.com/aiguy110/tandem/internal/workspace"
 )
 
@@ -93,7 +94,7 @@ func (h *Handler) refreshDirs(reason string, skip *connection) ([]workspace.Repo
 		return dirs, err
 	}
 	slog.Info("repository scan finished", "reason", reason, "repos", len(dirs), "elapsed_ms", time.Since(started).Milliseconds())
-	h.broadcast(map[string]any{"t": "dirs", "dirs": dirs}, skip)
+	h.broadcast(dirsMessage{Dirs: dirs}, skip)
 	return dirs, nil
 }
 
@@ -103,37 +104,37 @@ func (h *Handler) refreshDirs(reason string, skip *connection) ([]workspace.Repo
 func (c *connection) listDirs(m clientMessage) {
 	cached, loaded, fresh := c.server.cachedDirs()
 	if fresh {
-		c.send(withCorr(map[string]any{"t": "dirs", "dirs": cached}, m.CorrID))
+		c.send(dirsMessage{reply: replyTo(m), Dirs: cached})
 		return
 	}
 	if loaded {
-		c.send(withCorr(map[string]any{"t": "dirs", "dirs": cached, "refreshing": true}, m.CorrID))
+		c.send(dirsMessage{reply: replyTo(m), Dirs: cached, Refreshing: true})
 		go func() { _, _ = c.server.refreshDirs("list_dirs", nil) }()
 		return
 	}
 	dirs, err := c.server.refreshDirs("list_dirs", c)
 	if err != nil {
-		c.send(withCorr(map[string]any{"t": "ack", "error": err.Error()}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m), Error: err.Error()})
 		return
 	}
-	c.send(withCorr(map[string]any{"t": "dirs", "dirs": dirs}, m.CorrID))
+	c.send(dirsMessage{reply: replyTo(m), Dirs: dirs})
 }
 
 // allProfilesMessage is the batch profile snapshot: every profile plus each
 // project's recency list.
-func (h *Handler) allProfilesMessage() (map[string]any, error) {
+func (h *Handler) allProfilesMessage() (profilesMessage, error) {
 	catalog, ok := h.opts.Registry.(profileCatalog)
 	if !ok {
-		return nil, errors.New("batch profile listing unavailable")
+		return profilesMessage{}, errors.New("batch profile listing unavailable")
 	}
 	profiles, recent, err := catalog.ListAllProfiles()
 	if err != nil {
-		return nil, err
+		return profilesMessage{}, err
 	}
 	if recent == nil {
 		recent = map[string][]string{}
 	}
-	return map[string]any{"t": "profiles", "profiles": profiles, "recentByProject": recent}, nil
+	return profilesMessage{Profiles: profiles, RecentByProject: recent}, nil
 }
 
 // broadcastProfiles pushes the batch profile snapshot after a profile change,
@@ -148,7 +149,7 @@ func (h *Handler) broadcastProfiles(reason string) {
 	h.broadcast(msg, nil)
 }
 
-func (h *Handler) broadcast(value map[string]any, skip *connection) {
+func (h *Handler) broadcast(value wire.Message, skip *connection) {
 	h.mu.Lock()
 	connections := make([]*connection, 0, len(h.connections))
 	for c := range h.connections {
@@ -158,12 +159,6 @@ func (h *Handler) broadcast(value map[string]any, skip *connection) {
 	}
 	h.mu.Unlock()
 	for _, c := range connections {
-		// Each connection's send normalizes the envelope in place; give each
-		// its own copy.
-		copied := make(map[string]any, len(value))
-		for k, v := range value {
-			copied[k] = v
-		}
-		c.send(copied)
+		c.send(value)
 	}
 }

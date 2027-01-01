@@ -324,7 +324,7 @@ func TestInboxItemPromptsPrimaryAndNoReplyIsQuiet(t *testing.T) {
 	history, _ := sess.Log.FullHistory()
 	marked := false
 	for _, ev := range history {
-		if ev.Event.Kind == "user_message" && strings.Contains(string(ev.Event.Payload), `"orchestration":{"eventId":"tmr-1","lineage":{"kind":"timer","messageId":"tmr-1"},"source":"timer_fired"}`) {
+		if ev.Event.Kind == "user_message" && strings.Contains(string(ev.Event.Payload), `"orchestration":{"source":"timer_fired","eventId":"tmr-1","lineage":{"kind":"timer","messageId":"tmr-1"}}`) {
 			marked = true
 		}
 	}

@@ -13,11 +13,11 @@ afterEach(() => {
 it('allows viewing tabs while the agent drives, but requires control to navigate', async () => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   const pages = {
-    pages: [{ targetId: 'first', title: 'First', url: 'https://example.test' }, { targetId: 'second', title: 'Second', url: 'about:blank' }],
+    pages: [{ targetId: 'first', type: 'page', title: 'First', url: 'https://example.test' }, { targetId: 'second', type: 'page', title: 'Second', url: 'about:blank' }],
     selectedTargetId: 'first', canGoBack: true, canGoForward: true,
   };
   const browserPages = vi.fn(async (_sessionId: string, action?: Parameters<typeof initial.browserPages>[1]) => typeof action === 'object' && 'newPage' in action
-    ? { ...pages, pages: [...pages.pages, { targetId: 'new', title: '', url: 'about:blank' }], selectedTargetId: 'new' }
+    ? { ...pages, pages: [...pages.pages, { targetId: 'new', type: 'page', title: '', url: 'about:blank' }], selectedTargetId: 'new' }
     : { ...pages, selectedTargetId: typeof action === 'string' ? action : 'first' });
   const browserNavigate = vi.fn(async () => ({}));
   const session = { id: 'test', browserActive: true, browserOwner: 'agent', takeovers: [] } as unknown as SessionView;
@@ -51,8 +51,8 @@ it('allows viewing tabs while the agent drives, but requires control to navigate
 
 it('closes the requested tab without selecting it, only when the user has control', async () => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-  const first = { targetId: 'first', title: 'First', url: 'about:blank' };
-  const second = { targetId: 'second', title: 'Second', url: 'https://example.test' };
+  const first = { targetId: 'first', type: 'page', title: 'First', url: 'about:blank' };
+  const second = { targetId: 'second', type: 'page', title: 'Second', url: 'https://example.test' };
   const pages = { pages: [first, second], selectedTargetId: first.targetId, canGoBack: false, canGoForward: false };
   const browserPages = vi.fn(async (_sessionId: string, action?: Parameters<typeof initial.browserPages>[1]) =>
     typeof action === 'object' && 'closePage' in action && action.closePage === second.targetId
@@ -74,7 +74,7 @@ it('closes the requested tab without selecting it, only when the user has contro
 
 it('shows a pending page dialog and answers it without taking control', async () => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-  const pages = { pages: [{ targetId: 'form', title: 'Application form', url: 'https://example.test/form' }], selectedTargetId: 'form', canGoBack: false, canGoForward: false };
+  const pages = { pages: [{ targetId: 'form', type: 'page', title: 'Application form', url: 'https://example.test/form' }], selectedTargetId: 'form', canGoBack: false, canGoForward: false };
   const answerBrowserDialog = vi.fn(async () => ({}));
   const dialog = { targetId: 'form', type: 'beforeunload', message: '', url: 'https://example.test/form', openedAt: 1 };
   const session = {

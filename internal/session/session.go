@@ -18,15 +18,16 @@ import (
 	"github.com/aiguy110/tandem/internal/elicitation"
 	"github.com/aiguy110/tandem/internal/eventlog"
 	proc "github.com/aiguy110/tandem/internal/process"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
-type Status string
+type Status = agentadapter.SessionStatus
 
 const (
-	Idle    Status = "idle"
-	Working Status = "working"
-	Blocked Status = "blocked"
-	Error   Status = "error"
+	Idle    = agentadapter.StatusIdle
+	Working = agentadapter.StatusWorking
+	Blocked = agentadapter.StatusBlocked
+	Error   = agentadapter.StatusError
 )
 
 type Session struct {
@@ -158,12 +159,12 @@ func (s *Session) SetDistribution(d *agentadapter.Distribution) {
 // currently-running prompt is deliberately excluded from this view.
 type QueuedPrompt struct {
 	ID       string                     `json:"id"`
-	Blocks   []agentadapter.PromptBlock `json:"blocks"`
+	Blocks   []agentadapter.PromptBlock `json:"blocks" ts:"nonnull"`
 	QueuedAt time.Time                  `json:"queuedAt"`
 	// Event is the payload of the transcript event the prompt will be recorded
 	// as, when that is not an ordinary user_message of Blocks: an agent message
 	// or an inbox item. Clients show the queued prompt from it.
-	Event json.RawMessage `json:"event,omitempty"`
+	Event json.RawMessage `json:"event,omitempty" ts:"Extract<SessionEvent, { kind: 'agent_message' | 'user_message' }>"`
 }
 
 // ErrPromptRemoved is what waiting on a queued prompt returns after someone
@@ -248,7 +249,7 @@ func NewWithStatus(id, name string, spec agentadapter.Spec, adapter agentadapter
 	if adapter == nil || log == nil {
 		return nil, errors.New("session: adapter and event log are required")
 	}
-	s := &Session{ID: id, Name: name, Spec: spec, Log: log, adapter: adapter, status: status, controlMode: "transcript", lastActivity: time.Now(), approvals: map[string]agentadapter.Approval{}, approvalHandlers: map[string]func(string) error{}, elicitationAnswers: map[string]chan elicitation.Answer{}, listeners: map[uint64]func(eventlog.LoggedEvent){}, done: make(chan struct{})}
+	s := &Session{ID: id, Name: name, Spec: spec, Log: log, adapter: adapter, status: status, controlMode: ControlTranscript, lastActivity: time.Now(), approvals: map[string]agentadapter.Approval{}, approvalHandlers: map[string]func(string) error{}, elicitationAnswers: map[string]chan elicitation.Answer{}, listeners: map[uint64]func(eventlog.LoggedEvent){}, done: make(chan struct{})}
 	if spec.ResolvedLaunch != nil {
 		s.distribution = spec.ResolvedLaunch.Distribution
 	}
@@ -368,7 +369,7 @@ func (s *Session) adapterExited(adapter agentadapter.Adapter, epoch uint64) {
 		s.mu.Unlock()
 		return
 	}
-	if s.waker == nil || s.controlMode != "transcript" {
+	if s.waker == nil || s.controlMode != ControlTranscript {
 		mode := s.controlMode
 		approvals := s.resetApprovalsLocked()
 		s.mu.Unlock()
@@ -400,8 +401,7 @@ func (s *Session) adapterExited(adapter agentadapter.Adapter, epoch uint64) {
 	if !stillDormant {
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{"kind": "error", "message": "The agent process exited unexpectedly. Your next prompt restarts it."})
-	s.emit(eventlog.Event{Kind: "error", Payload: payload})
+	s.Record(agentadapter.ErrorEvent{Message: "The agent process exited unexpectedly. Your next prompt restarts it."})
 	s.emitStatusAfterApproval()
 }
 
@@ -441,27 +441,15 @@ func (s *Session) emit(ev eventlog.Event) {
 	_, _ = s.append(ev)
 }
 
-// usagePayload is the normalized "usage" event. updatedAt is daemon-owned: it
-// is persisted with the event so every client (and every reconnect) reads the
-// same age instead of stamping its own arrival time.
-type usagePayload struct {
-	Kind         string          `json:"kind"`
-	Used         float64         `json:"used"`
-	Size         float64         `json:"size"`
-	Cost         json.RawMessage `json:"cost,omitempty"`
-	Subscription bool            `json:"subscription,omitempty"`
-	Markers      json.RawMessage `json:"markers,omitempty"`
-	UpdatedAt    int64           `json:"updatedAt"`
-}
-
 // stampUsage attaches updatedAt to a usage event. Agents re-report usage on
 // their own cadence (turn boundaries, resumes, idle pings); the timestamp only
 // moves when the reported totals changed, i.e. when the model actually
 // produced content, so the UI's "updated Xm ago" tracks real work rather than
 // bookkeeping chatter.
 func (s *Session) stampUsage(ev eventlog.Event) eventlog.Event {
-	var payload usagePayload
-	if json.Unmarshal(ev.Payload, &payload) != nil || payload.Kind != "usage" {
+	var payload agentadapter.UsageEvent
+	if err := json.Unmarshal(ev.Payload, &payload); err != nil {
+		slog.Warn("usage event not stamped", "session_id", s.ID, "error", err)
 		return ev
 	}
 	s.usageMu.Lock()
@@ -477,12 +465,12 @@ func (s *Session) stampUsage(ev eventlog.Event) eventlog.Event {
 	s.lastUsage = usageReport{Used: payload.Used, Size: payload.Size, UpdatedAt: updatedAt, Present: true}
 	s.usageMu.Unlock()
 	payload.UpdatedAt = updatedAt
-	encoded, err := json.Marshal(payload)
+	stamped, err := eventlog.Encode(payload)
 	if err != nil {
+		slog.Warn("usage event not stamped", "session_id", s.ID, "error", err)
 		return ev
 	}
-	ev.Payload = encoded
-	return ev
+	return stamped
 }
 
 // durableUsage reads the last usage event persisted for this agent so a daemon
@@ -492,7 +480,7 @@ func (s *Session) durableUsage() usageReport {
 	if err != nil || !ok {
 		return usageReport{}
 	}
-	var payload usagePayload
+	var payload agentadapter.UsageEvent
 	if json.Unmarshal(logged.Event.Payload, &payload) != nil {
 		return usageReport{}
 	}
@@ -664,8 +652,8 @@ func (s *Session) Steer(ctx context.Context, blocks []agentadapter.PromptBlock) 
 // transcript instead of the usual user_message when ev is non-nil. Agent
 // messaging uses it so a message from another agent is not presented as
 // something the user typed.
-func (s *Session) SteerWithEvent(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event) error {
-	if s.ControlMode() != "transcript" {
+func (s *Session) SteerWithEvent(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) wire.Event) error {
+	if s.ControlMode() != ControlTranscript {
 		return errors.New("agent session is controlled by the terminal")
 	}
 	if !s.Capabilities().Steering {
@@ -690,7 +678,7 @@ func (s *Session) SteerWithEvent(ctx context.Context, blocks []agentadapter.Prom
 // stay queued: they are not something the user typed. It returns how many
 // queued prompts were steered.
 func (s *Session) SteerWithQueue(ctx context.Context, leading []agentadapter.PromptBlock) (int, error) {
-	if s.ControlMode() != "transcript" {
+	if s.ControlMode() != ControlTranscript {
 		return 0, errors.New("agent session is controlled by the terminal")
 	}
 	if !s.Capabilities().Steering {
@@ -742,7 +730,7 @@ func (s *Session) SteerWithQueue(ctx context.Context, leading []agentadapter.Pro
 
 // steerLocked sends blocks to the adapter's active turn and records them.
 // The caller holds promptMu.
-func (s *Session) steerLocked(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event) error {
+func (s *Session) steerLocked(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) wire.Event) error {
 	outbound := flattenQuoteBlocks(blocks)
 	if ev == nil {
 		// Only text the user typed; a relayed agent message carries its own
@@ -751,17 +739,10 @@ func (s *Session) steerLocked(ctx context.Context, blocks []agentadapter.PromptB
 	}
 	record := func() {
 		if ev != nil {
-			s.emit(ev("steered"))
+			s.Record(ev("steered"))
 			return
 		}
-		text := ""
-		for _, block := range blocks {
-			if block.Type == "text" {
-				text += block.Text
-			}
-		}
-		payload, _ := json.Marshal(map[string]any{"kind": "user_message", "text": text, "blocks": blocks})
-		s.emit(eventlog.Event{Kind: "user_message", Payload: payload})
+		s.Record(userMessage(blocks))
 	}
 	// An ACP child steer is session/prompt: the RPC response arrives at
 	// turn end, not on acceptance. Record before it can start streaming.
@@ -790,7 +771,7 @@ func (s *Session) EnqueuePrompt(ctx context.Context, blocks []agentadapter.Promp
 // EnqueuePromptWithEvent is EnqueuePrompt, but records the event ev builds in
 // the transcript when the prompt starts instead of the usual user_message when
 // ev is non-nil. ev receives the prompt's disposition ("queued" or "started").
-func (s *Session) EnqueuePromptWithEvent(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event) (PromptReceipt, error) {
+func (s *Session) EnqueuePromptWithEvent(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) wire.Event) (PromptReceipt, error) {
 	return s.enqueuePrompt(ctx, blocks, ev, nil, false)
 }
 
@@ -798,12 +779,12 @@ func (s *Session) EnqueuePromptWithEvent(ctx context.Context, blocks []agentadap
 // hook receives the prompt's queue ID and runs without session locks, just
 // before the prompt is executed. If the hook rejects it, no turn is started
 // and Wait returns the hook's error.
-func (s *Session) EnqueuePromptWithStart(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event, beforeStart func(promptID string) error) (PromptReceipt, error) {
+func (s *Session) EnqueuePromptWithStart(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) wire.Event, beforeStart func(promptID string) error) (PromptReceipt, error) {
 	return s.enqueuePrompt(ctx, blocks, ev, beforeStart, false)
 }
 
-func (s *Session) enqueuePrompt(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) eventlog.Event, beforeStart func(string) error, idleOnly bool) (PromptReceipt, error) {
-	if s.ControlMode() != "transcript" {
+func (s *Session) enqueuePrompt(ctx context.Context, blocks []agentadapter.PromptBlock, ev func(disposition string) wire.Event, beforeStart func(string) error, idleOnly bool) (PromptReceipt, error) {
+	if s.ControlMode() != ControlTranscript {
 		return PromptReceipt{}, errors.New("agent session is controlled by the terminal")
 	}
 	if err := s.ValidatePrompt(blocks); err != nil {
@@ -830,15 +811,21 @@ func (s *Session) enqueuePrompt(ctx context.Context, blocks []agentadapter.Promp
 	if startRunner {
 		disposition = "started"
 		position = 0
+	}
+	if ev != nil {
+		event, err := eventlog.Encode(ev(disposition))
+		if err != nil {
+			s.promptMu.Unlock()
+			return PromptReceipt{}, err
+		}
+		prompt.event = &event
+		prompt.Event = event.Payload
+	}
+	if startRunner {
 		s.promptRunning = true
 		s.promptCurrent = prompt
 	} else {
 		s.promptQueue = append(s.promptQueue, prompt)
-	}
-	if ev != nil {
-		event := ev(disposition)
-		prompt.event = &event
-		prompt.Event = event.Payload
 	}
 	if disposition == "queued" {
 		s.emitPromptQueueEvent("prompt_queued", prompt.QueuedPrompt, position)
@@ -855,7 +842,7 @@ func (s *Session) enqueuePrompt(ctx context.Context, blocks []agentadapter.Promp
 // The question and fork output are durable aside events, never user/message
 // events in the parent agent conversation.
 func (s *Session) EnqueueAside(ctx context.Context, text string) (PromptReceipt, error) {
-	if s.ControlMode() != "transcript" {
+	if s.ControlMode() != ControlTranscript {
 		return PromptReceipt{}, errors.New("agent session is controlled by the terminal")
 	}
 	if !s.Capabilities().ForkSession {
@@ -915,15 +902,14 @@ func (s *Session) runPromptQueue() {
 			if err != nil && !errors.Is(err, errAdapterReplaced) {
 				// The error event is observed by the rate-limit detector in append,
 				// together with the tail of this turn's assistant text.
-				payload := map[string]any{"kind": "error", "message": err.Error(), "promptId": prompt.ID}
+				failure := agentadapter.ErrorEvent{Message: err.Error(), PromptID: prompt.ID}
 				var authErr *agentadapter.AuthRequiredError
 				if errors.As(err, &authErr) {
 					s.rememberAuthMethods(authErr.Methods)
-					payload["authRequired"] = true
-					payload["authMethods"] = authMethodSummaries(authErr.Methods)
+					failure.AuthRequired = true
+					failure.AuthMethods = authMethodSummaries(authErr.Methods)
 				}
-				encoded, _ := json.Marshal(payload)
-				s.emit(eventlog.Event{Kind: "error", Payload: encoded})
+				s.Record(failure)
 			}
 			prompt.turnEnded.Store(true)
 			if !prompt.aside {
@@ -959,15 +945,13 @@ func (s *Session) executeAside(ctx context.Context, id string, blocks []agentada
 	question := blocks[0].Text
 	started := time.Now()
 	slog.Info("agent aside started", "session_id", s.ID, "aside_id", id)
-	payload, _ := json.Marshal(map[string]any{"kind": "aside_started", "asideId": id, "question": question})
-	s.emit(eventlog.Event{Kind: "aside_started", Payload: payload})
+	s.Record(asideStartedEvent{AsideID: id, Question: question})
 	stopReason, err := asides.Aside(ctx, id, blocks)
-	completed := map[string]any{"kind": "aside_completed", "asideId": id, "stopReason": stopReason}
+	completed := asideCompletedEvent{AsideID: id, StopReason: stopReason}
 	if err != nil {
-		completed["error"] = err.Error()
+		completed.Error = err.Error()
 	}
-	payload, _ = json.Marshal(completed)
-	s.emit(eventlog.Event{Kind: "aside_completed", Payload: payload})
+	s.Record(completed)
 	if err != nil {
 		slog.Warn("agent aside failed", "session_id", s.ID, "aside_id", id, "elapsed_ms", time.Since(started).Milliseconds(), "error", err)
 	} else {
@@ -1000,17 +984,10 @@ func (s *Session) executePrompt(ctx context.Context, blocks []agentadapter.Promp
 		}
 		s.mu.Unlock()
 	}()
-	text := ""
-	for _, b := range blocks {
-		if b.Type == "text" {
-			text += b.Text
-		}
-	}
 	if override != nil {
 		s.emit(*override)
 	} else {
-		payload, _ := json.Marshal(map[string]any{"kind": "user_message", "text": text, "blocks": blocks})
-		s.emit(eventlog.Event{Kind: "user_message", Payload: payload})
+		s.Record(userMessage(blocks))
 	}
 	slog.Info("agent prompt started", "session_id", s.ID, "adapter_epoch", epoch, "blocks", len(blocks))
 	outbound := flattenQuoteBlocks(blocks)
@@ -1098,12 +1075,11 @@ func (s *Session) ClearPromptQueue() int {
 }
 
 func (s *Session) emitPromptQueueEvent(kind string, prompt QueuedPrompt, position int) {
-	fields := map[string]any{"kind": kind, "promptId": prompt.ID, "blocks": prompt.Blocks, "queuedAt": prompt.QueuedAt, "position": position}
-	if kind == "prompt_queued" && prompt.Event != nil {
-		fields["event"] = prompt.Event
+	event := promptQueueEvent{kind: kind, PromptID: prompt.ID, Blocks: prompt.Blocks, QueuedAt: prompt.QueuedAt, Position: position}
+	if kind == "prompt_queued" {
+		event.Event = prompt.Event
 	}
-	payload, _ := json.Marshal(fields)
-	s.emit(eventlog.Event{Kind: kind, Payload: payload})
+	s.Record(event)
 }
 
 func newPromptID() string {
@@ -1187,19 +1163,7 @@ func (s *Session) RespondElicitation(reqID string, answer elicitation.Answer, vi
 func (s *Session) elicitationResolved(reqID string, request *elicitation.Request, answer elicitation.Answer, via string) {
 	resolution := map[string]string{elicitation.ActionAccept: "answered", elicitation.ActionDecline: "declined", elicitation.ActionCancel: "dismissed"}[answer.Action]
 	slog.Info("elicitation answered", "session_id", s.ID, "req_id", reqID, "server", request.Server, "action", answer.Action, "via", via, "waited_ms", time.Now().UnixMilli()-request.RaisedAt)
-	event := map[string]any{"kind": "elicitation_resolved", "reqId": reqID, "resolution": resolution}
-	if len(answer.Content) > 0 {
-		event["content"] = answer.Content
-	}
-	if via != "" {
-		event["via"] = via
-	}
-	payload, err := json.Marshal(event)
-	if err != nil {
-		slog.Error("elicitation answer cannot be recorded", "session_id", s.ID, "req_id", reqID, "error", err)
-		return
-	}
-	s.emit(eventlog.Event{Kind: "elicitation_resolved", Payload: payload})
+	s.Record(agentadapter.ElicitationResolvedEvent{ReqID: reqID, Resolution: resolution, Content: answer.Content, Via: via})
 }
 
 // RequestElicitation shows a form the daemon itself holds, such as one from an
@@ -1217,15 +1181,14 @@ func (s *Session) RequestElicitation(ctx context.Context, reqID string, request 
 	}
 	s.elicitationAnswers[reqID] = answers
 	s.mu.Unlock()
-	payload, err := json.Marshal(map[string]any{
-		"kind": "elicitation_request", "reqId": reqID, "toolCallId": reqID,
-		"title": request.Title(), "options": []agentadapter.ApprovalOption{}, "elicitation": request,
+	event, err := eventlog.Encode(agentadapter.ElicitationRequestEvent{
+		ReqID: reqID, ToolCallID: reqID, Title: request.Title(), Options: []agentadapter.ApprovalOption{}, Elicitation: request,
 	})
 	if err != nil {
 		return elicitation.Answer{}, err
 	}
 	slog.Info("elicitation raised", "session_id", s.ID, "req_id", reqID, "server", request.Server, "fields", len(request.Fields))
-	s.emit(eventlog.Event{Kind: "elicitation_request", Payload: payload})
+	s.emit(event)
 	select {
 	case answer := <-answers:
 		return answer, nil
@@ -1269,8 +1232,7 @@ func permissionOutcome(approval agentadapter.Approval, optionID string) string {
 }
 
 func (s *Session) permissionResolved(reqID, resolution string) {
-	payload, _ := json.Marshal(map[string]string{"kind": "permission_resolved", "reqId": reqID, "resolution": resolution})
-	s.emit(eventlog.Event{Kind: "permission_resolved", Payload: payload})
+	s.Record(agentadapter.PermissionResolvedEvent{ReqID: reqID, Resolution: resolution})
 }
 
 // resetApprovalsLocked drops the approvals of the agent's process and returns
@@ -1296,8 +1258,7 @@ func (s *Session) expireApprovals(approvals map[string]agentadapter.Approval) {
 	for id, approval := range approvals {
 		if request := approval.Elicitation; request != nil {
 			slog.Info("elicitation expired", "session_id", s.ID, "req_id", id, "server", request.Server, "waited_ms", time.Now().UnixMilli()-request.RaisedAt)
-			payload, _ := json.Marshal(map[string]string{"kind": "elicitation_resolved", "reqId": id, "resolution": "expired"})
-			s.emit(eventlog.Event{Kind: "elicitation_resolved", Payload: payload})
+			s.Record(agentadapter.ElicitationResolvedEvent{ReqID: id, Resolution: "expired"})
 			continue
 		}
 		s.permissionResolved(id, "expired")
@@ -1329,12 +1290,7 @@ func (s *Session) RequestPermission(ctx context.Context, request agentadapter.Ap
 		return fmt.Errorf("unknown permission option: %s", optionID)
 	}
 	s.mu.Unlock()
-	request.ToolCallID = reqID
-	payload, _ := json.Marshal(struct {
-		Kind string `json:"kind"`
-		agentadapter.Approval
-	}{"permission_request", request})
-	s.emit(eventlog.Event{Kind: "permission_request", Payload: payload})
+	s.Record(agentadapter.PermissionRequestEvent{ReqID: reqID, ToolCallID: reqID, Title: request.Title, Options: options, Source: request.Source})
 
 	select {
 	case optionID := <-choice:
@@ -1366,19 +1322,18 @@ func (s *Session) cancelExternalApproval(reqID string) {
 // raised against an idle agent, for example an agent-messaging link request;
 // reporting "working" there would leave the session looking busy forever.)
 func (s *Session) emitStatusAfterApproval() {
-	status := "working"
+	status := Working
 	s.mu.RLock()
 	pending := len(s.approvals)
 	active := s.active > 0
 	s.mu.RUnlock()
 	switch {
 	case pending > 0:
-		status = "blocked"
+		status = Blocked
 	case !active:
-		status = "idle"
+		status = Idle
 	}
-	payload, _ := json.Marshal(map[string]any{"kind": "status", "status": status})
-	s.emit(eventlog.Event{Kind: "status", Payload: payload})
+	s.emitStatus(status)
 }
 func (s *Session) Interrupt() error {
 	s.mu.RLock()
@@ -1518,8 +1473,7 @@ func (s *Session) SetControlMode(mode string) {
 	s.mu.Lock()
 	s.controlMode = mode
 	s.mu.Unlock()
-	payload, _ := json.Marshal(map[string]any{"kind": "control_state", "mode": mode})
-	s.emit(eventlog.Event{Kind: "control_state", Payload: payload})
+	s.Record(controlStateEvent{Mode: mode})
 }
 
 // SwapAdapter disposes the current process, starts its replacement, and keeps

@@ -13,18 +13,21 @@ import (
 // Iroh"). internal/invites runs the move and the store switches the links in
 // one transaction. This file has what the tree contributes.
 
-// TreeLink is this host's link with its parent or a direct child.
+// TreeLink is this host's link with its parent or a direct child. Unlike a
+// host link it can have the level "directory": reach agents, see nothing.
+//
+//ts:name TreeLinkInfo
 type TreeLink struct {
 	HostID string `json:"peerHost"`
 	Name   string `json:"peerName"`
 	// Side is what the other host is to this one: store.TreeParent or TreeChild.
-	Side string `json:"side"`
+	Side string `json:"side" ts:"'parent' | 'child'"`
 	// Address is where Call finds the host, "" while it cannot be called.
 	Address   string `json:"-"`
 	Connected bool   `json:"connected"`
 	// Access is what this host may do there, Grants what the other may do here.
-	Access Level `json:"access"`
-	Grants Level `json:"grants"`
+	Access Level `json:"access" ts:"HostLinkLevel | 'directory'"`
+	Grants Level `json:"grants" ts:"HostLinkLevel | 'directory'"`
 	// Behind names the hosts this one reaches through the link.
 	Behind []string `json:"behind,omitempty"`
 	// LastSeen is when a child was last connected, in unix ms.

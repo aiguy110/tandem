@@ -1941,10 +1941,10 @@ func TestBrowserStateFlowsOnBaseSubscription(t *testing.T) {
 
 func TestSendFrameKeepsOnlyLatestPendingFramePerAgent(t *testing.T) {
 	c := newConnection(New(Options{WriteQueue: 4}), nil)
-	if !c.sendFrame("a", map[string]any{"t": "browser_frame", "dataB64": "old"}) {
+	if !c.sendFrame(browserFrameMessage{sessionRef: sessionRef{"a"}, DataB64: "old"}) {
 		t.Fatal("first frame was rejected")
 	}
-	if !c.sendFrame("a", map[string]any{"t": "browser_frame", "dataB64": "latest"}) {
+	if !c.sendFrame(browserFrameMessage{sessionRef: sessionRef{"a"}, DataB64: "latest"}) {
 		t.Fatal("replacement frame was rejected")
 	}
 	if got := len(c.frameReady); got != 1 {

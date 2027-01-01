@@ -14,6 +14,8 @@ import (
 
 // Settings are the paddler.md session defaults a user edits as a form. A nil
 // field is left as it is.
+//
+//ts:name PaddlerSettings
 type Settings struct {
 	// DefaultRepo is an absolute path; "" falls back to the first workspace,
 	// then the home repository.

@@ -10,6 +10,7 @@ import (
 	"github.com/aiguy110/tandem/internal/attention"
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // AttentionUpdate is a command from a rail card's menu.
@@ -39,16 +40,16 @@ type attentionEnvelope struct {
 func (c *connection) sendAttention(corrID json.RawMessage) {
 	h := c.server
 	if h.opts.Attention == nil {
-		c.send(withCorr(map[string]any{"t": "ack", "error": "list_attention not implemented yet"}, corrID))
+		c.send(ackMessage{reply: reply{CorrID: corrID}, Error: "list_attention not implemented yet"})
 		return
 	}
 	h.attentionMu.Lock()
-	c.send(withCorr(h.attentionMessageLocked(h.sees(c.scope)), corrID))
+	c.send(attentionFeedMessage{reply: reply{CorrID: corrID}, Items: h.attentionItemsLocked(h.sees(c.scope))})
 	h.attentionMu.Unlock()
 	h.syncRemoteAttention("")
 }
 
-func (h *Handler) attentionMessageLocked(see func(string) bool) map[string]any {
+func (h *Handler) attentionItemsLocked(see func(string) bool) []attention.Item {
 	items := h.opts.Attention.List("open", 0, nil)
 	localCount := len(items)
 	for hostID, snapshot := range h.remoteAttention {
@@ -64,7 +65,7 @@ func (h *Handler) attentionMessageLocked(see func(string) bool) map[string]any {
 			return items[i].ID < items[j].ID
 		})
 	}
-	return map[string]any{"t": "attention_feed", "items": items}
+	return items
 }
 
 func (h *Handler) broadcastAttention() {
@@ -74,7 +75,9 @@ func (h *Handler) broadcastAttention() {
 }
 
 func (h *Handler) broadcastAttentionLocked() {
-	h.broadcastVisible(h.attentionMessageLocked)
+	h.broadcastVisible(func(see func(string) bool) wire.Message {
+		return attentionFeedMessage{Items: h.attentionItemsLocked(see)}
+	})
 }
 
 func canRelayAttention(host federation.Host) bool {

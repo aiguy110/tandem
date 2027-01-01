@@ -3,7 +3,6 @@
 // Keep it free of UI imports: the Telegram page must stay small.
 
 import { artifactDocument } from './artifactDocument';
-import type { DashboardCollectionRead, DashboardCollectionWrite } from './wire';
 
 const PROTOCOL = 'dashboard/v1';
 const MAX_IN_FLIGHT = 8;
@@ -17,6 +16,20 @@ const MAX_WRITE_JSON = 64 << 10;
 export const MAX_SPAWN_PROMPT_BYTES = 32 << 10;
 const MAX_SPAWN_TITLE = 200;
 export const MAX_SESSION_NAME = 80;
+
+// What a dashboard may ask of its collections, as validated below. Each goes
+// out as part of a dashboard_read or dashboard_write command.
+export type DashboardCollectionRead = { paddler?: string } & (
+  | { op: 'list' }
+  | { op: 'get'; collection: string; id: string }
+  | { op: 'query'; collection: string; where?: Record<string, unknown>; orderBy?: string; limit?: number; cursor?: string }
+);
+
+export type DashboardCollectionWrite = { collection: string; ifRevision?: number } & (
+  | { op: 'put'; id?: string; data: Record<string, unknown> }
+  | { op: 'patch'; id: string; merge: Record<string, unknown> }
+  | { op: 'delete'; id: string }
+);
 
 export interface DashboardSpawnInput {
   prompt: string;

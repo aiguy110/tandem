@@ -24,13 +24,13 @@ func (c *connection) handleMCPAuth(m clientMessage) {
 	switch m.T {
 	case "list_mcp_servers":
 		if auth == nil {
-			c.send(withCorr(map[string]any{"t": "mcp_servers", "error": errMCPAuthUnavailable.Error()}, m.CorrID))
+			c.send(mcpServersMessage{reply: replyTo(m), Error: errMCPAuthUnavailable.Error()})
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "mcp_servers", "servers": auth.List()}, m.CorrID))
+		c.send(mcpServersMessage{reply: replyTo(m), Servers: auth.List()})
 	case "begin_mcp_auth":
 		if auth == nil {
-			c.send(withCorr(map[string]any{"t": "mcp_auth_url", "error": errMCPAuthUnavailable.Error()}, m.CorrID))
+			c.send(mcpAuthURLMessage{reply: replyTo(m), Error: errMCPAuthUnavailable.Error()})
 			return
 		}
 		// Discovery and client registration are network round trips; keep
@@ -40,10 +40,10 @@ func (c *connection) handleMCPAuth(m clientMessage) {
 			defer cancel()
 			authURL, err := auth.Begin(ctx, m.ID, m.Origin)
 			if err != nil {
-				c.send(withCorr(map[string]any{"t": "mcp_auth_url", "error": err.Error()}, m.CorrID))
+				c.send(mcpAuthURLMessage{reply: replyTo(m), Error: err.Error()})
 				return
 			}
-			c.send(withCorr(map[string]any{"t": "mcp_auth_url", "url": authURL}, m.CorrID))
+			c.send(mcpAuthURLMessage{reply: replyTo(m), URL: authURL})
 		}()
 	case "sign_out_mcp_server":
 		if auth == nil {
@@ -79,14 +79,5 @@ func (h *Handler) BroadcastMCPServers() {
 	if h.opts.MCPAuth == nil {
 		return
 	}
-	message := map[string]any{"t": "mcp_servers", "servers": h.opts.MCPAuth.List()}
-	h.mu.Lock()
-	connections := make([]*connection, 0, len(h.connections))
-	for c := range h.connections {
-		connections = append(connections, c)
-	}
-	h.mu.Unlock()
-	for _, c := range connections {
-		c.send(message)
-	}
+	h.broadcast(mcpServersMessage{Servers: h.opts.MCPAuth.List()}, nil)
 }

@@ -86,24 +86,29 @@ func (p *Payload) rewrite(to map[string]string) {
 }
 
 // Invite is an invite a message waits for. State and EndReason are those of
-// invites.Info; an invite that is no longer stored has ended.
+// invites.Info; an invite that is no longer stored has ended and has no ID.
+//
+//ts:name HeldInvite
 type Invite struct {
 	Token string `json:"token"` // as mentioned: the start of ID
 	invites.Info
 }
 
-// Info is a held message as the UI shows it.
+// Info is a held message as the UI shows it: a prompt to a session, or a quick
+// send to a paddler (Slug).
+//
+//ts:name HeldMessage
 type Info struct {
 	ID        string                     `json:"id"`
 	SessionID string                     `json:"sessionId,omitempty"`
 	Slug      string                     `json:"slug,omitempty"`
-	State     string                     `json:"state"`
+	State     string                     `json:"state" ts:"'waiting' | 'sending' | 'failed' | 'done'"`
 	Error     string                     `json:"error,omitempty"`
 	Text      string                     `json:"text,omitempty"`
 	Blocks    []agentadapter.PromptBlock `json:"blocks,omitempty"`
 	Files     []orchestration.StagedFile `json:"files,omitempty"`
 	CreatedAt int64                      `json:"createdAt"`
-	Invites   []Invite                   `json:"invites"`
+	Invites   []Invite                   `json:"invites" ts:"nonnull"`
 }
 
 // Invites finds an agent's invite by the start of its ID; nil if there is none.

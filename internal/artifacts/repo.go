@@ -61,20 +61,25 @@ func ValidRevision(rev string) bool { return revisionPattern.MatchString(rev) }
 
 // Revision is one stored version of an artifact. It is the metadata recorded
 // in the revision's commit, plus the commit hash and position, and doubles as
-// the payload of the transcript event announcing it.
+// the transcript event announcing it. Events logged before revisions existed
+// lack some fields, and their artifactId is the session asset (content hash)
+// holding the document.
+//
+//ts:export
+//ts:name ArtifactRevision
 type Revision struct {
-	Kind           string `json:"kind,omitempty"`
-	ArtifactID     string `json:"artifactId"`
-	Revision       string `json:"revision"`
-	RevisionNumber int    `json:"revisionNumber"`
-	Type           string `json:"type"`
+	ArtifactID string `json:"artifactId"`
+	// The git commit holding exactly this version.
+	Revision       string `json:"revision" ts:"optional"`
+	RevisionNumber int    `json:"revisionNumber" ts:"optional"`
+	Type           string `json:"type" ts:"'html' | 'pdf'"`
 	Title          string `json:"title"`
 	Filename       string `json:"filename"`
 	MIMEType       string `json:"mimeType"`
 	Size           int64  `json:"size"`
-	ContentSHA256  string `json:"contentSha256"`
+	ContentSHA256  string `json:"contentSha256" ts:"optional"`
 	// SessionID is the host-local session or automation run that published it.
-	SessionID    string `json:"sessionId"`
+	SessionID    string `json:"sessionId" ts:"optional"`
 	PaddlerOwner string `json:"paddlerOwner,omitempty"`
 	// Private hides the artifact from the tools of agents that are not the
 	// owning paddler's. People see it as any other.
@@ -84,6 +89,8 @@ type Revision struct {
 	// SessionName is filled in for listings; it is not stored.
 	SessionName string `json:"sessionName,omitempty"`
 }
+
+func (Revision) EventKind() string { return EventKind }
 
 // OpenRepo opens the repository at dir, creating it when missing.
 func OpenRepo(dir string) (*Repo, error) {
@@ -176,7 +183,7 @@ func (r *Repo) Commit(ctx context.Context, base string, content []byte, meta Rev
 	digest := sha256.Sum256(content)
 	meta.ContentSHA256 = hex.EncodeToString(digest[:])
 	meta.Size = int64(len(content))
-	meta.Kind, meta.Revision, meta.SessionName = "", "", ""
+	meta.Revision, meta.SessionName = "", ""
 
 	blob, err := r.git(ctx, content, "hash-object", "-w", "--stdin")
 	if err != nil {

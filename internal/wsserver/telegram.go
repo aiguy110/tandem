@@ -9,7 +9,7 @@ import (
 )
 
 func (c *connection) handleTelegramAdmin(m clientMessage) {
-	reply := withCorr(map[string]any{"t": "telegram_admin"}, m.CorrID)
+	out := telegramAdminMessage{reply: replyTo(m)}
 	if svc := c.server.opts.Telegram; svc != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -18,16 +18,13 @@ func (c *connection) handleTelegramAdmin(m clientMessage) {
 			ChatID: m.ChatID, Default: m.GroupDefault, Approvals: m.Approvals,
 		})
 		if err == nil {
-			reply["bots"] = result.Bots
-			if result.Invite != nil {
-				reply["invite"] = result.Invite
-			}
+			out.AdminResult = &result
 		} else {
 			slog.Warn("telegram browser action failed", "paddler", m.Slug, "action", m.Action, "error", err)
-			reply["error"] = err.Error()
+			out.Error = err.Error()
 		}
 	} else {
-		reply["error"] = "Telegram is unavailable on this host"
+		out.Error = "Telegram is unavailable on this host"
 	}
-	c.send(reply)
+	c.send(out)
 }

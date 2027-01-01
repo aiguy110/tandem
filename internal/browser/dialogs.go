@@ -26,6 +26,8 @@ var ErrNoDialog = errors.New("no JavaScript dialog is open")
 
 // PendingDialog is a JavaScript dialog (alert, confirm, prompt or
 // beforeunload) that is blocking a page until someone answers it.
+//
+//ts:name BrowserDialog
 type PendingDialog struct {
 	TargetID      string `json:"targetId"`
 	Type          string `json:"type"`

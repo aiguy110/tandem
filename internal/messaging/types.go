@@ -9,6 +9,8 @@ import (
 )
 
 // Envelope kinds.
+//
+//ts:name AgentMessageKind
 const (
 	KindSend    = "send"
 	KindAsk     = "ask"
@@ -68,6 +70,8 @@ const (
 )
 
 // Link delivery modes.
+//
+//ts:name AgentLinkDelivery
 const (
 	DeliverySteer = "steer"
 	DeliveryQueue = "queue"
@@ -117,6 +121,8 @@ const (
 
 // Address names an agent: the stable federation node ID of its host plus a
 // session ID or an "paddler:<slug>" endpoint ID. Name is informational.
+//
+//ts:name AgentAddress
 type Address struct {
 	Host  string `json:"host"`
 	Agent string `json:"agent"`
@@ -139,6 +145,8 @@ func ParseAddress(raw string) (Address, bool) {
 }
 
 // SystemInfo marks a kind=system envelope (or a decline made by the daemon).
+//
+//ts:name AgentSystemInfo
 type SystemInfo struct {
 	Event string `json:"event"`
 	// Former lists the endpoint IDs an endpoint_renamed sender had before.
@@ -148,10 +156,12 @@ type SystemInfo struct {
 }
 
 // Envelope is the unit of agent messaging.
+//
+//ts:name AgentEnvelope
 type Envelope struct {
 	ID         string      `json:"id"`
 	ThreadID   string      `json:"threadId"`
-	Kind       string      `json:"kind"`
+	Kind       string      `json:"kind" ts:"AgentMessageKind"`
 	RequestID  string      `json:"requestId,omitempty"`
 	From       Address     `json:"from"`
 	To         Address     `json:"to"`
@@ -188,6 +198,8 @@ type Envelope struct {
 }
 
 // RequestRef is a request_attention card as the user saw it when replying.
+//
+//ts:name AgentRequestRef
 type RequestRef struct {
 	// Session is the ID of the session that raised it.
 	Session string `json:"session"`
@@ -232,11 +244,13 @@ func (e *Rejection) Error() string {
 }
 
 // Link is the wire form of a stored link.
+//
+//ts:name AgentLink
 type Link struct {
 	ID            string  `json:"id"`
 	From          Address `json:"from"`
 	To            string  `json:"to"`
-	Delivery      string  `json:"delivery"`
+	Delivery      string  `json:"delivery" ts:"AgentLinkDelivery"`
 	BudgetPerHour int     `json:"budgetPerHour"`
 	MaxHops       int     `json:"maxHops"`
 	Paused        bool    `json:"paused"`
@@ -246,9 +260,11 @@ type Link struct {
 }
 
 // LinkInput is what a human sets on a link (set_agent_link).
+//
+//ts:name AgentLinkInput
 type LinkInput struct {
 	From          Address `json:"from"`
-	Delivery      string  `json:"delivery"`
+	Delivery      string  `json:"delivery" ts:"AgentLinkDelivery"`
 	BudgetPerHour int     `json:"budgetPerHour"`
 	MaxHops       int     `json:"maxHops"`
 	Paused        bool    `json:"paused"`
@@ -270,6 +286,8 @@ type LinksView struct {
 
 // LinkPeer is one inbound link as agent summaries carry it: the sender that
 // may message the session, and whether that link is paused.
+//
+//ts:name AgentLinkPeer
 type LinkPeer struct {
 	From   Address `json:"from"`
 	Paused bool    `json:"paused,omitempty"`
@@ -283,6 +301,8 @@ type State struct {
 }
 
 // WaitingOn is one open outbound ask in an agent summary.
+//
+//ts:name AgentWaitingOn
 type WaitingOn struct {
 	RequestID string  `json:"requestId"`
 	To        Address `json:"to"`

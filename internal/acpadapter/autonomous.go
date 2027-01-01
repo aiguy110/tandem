@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/aiguy110/tandem/internal/agentadapter"
 )
 
 // Out-of-turn ("autonomous") activity tracking.
@@ -110,7 +112,7 @@ func (a *Adapter) autoInterrupted() {
 		t.stopLocked()
 		// Emitted under t.mu so a prompt starting concurrently cannot have its
 		// "working" overwritten by this idle.
-		a.emit(map[string]any{"kind": "status", "status": "idle"})
+		a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusIdle})
 	}
 }
 
@@ -124,7 +126,7 @@ func (a *Adapter) autoEmitEnded() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.promptActive == 0 && !t.working {
-		a.emit(map[string]any{"kind": "status", "status": "idle"})
+		a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusIdle})
 	}
 }
 
@@ -168,7 +170,7 @@ func (a *Adapter) observeOutOfTurn(sessionID, variant string, u map[string]json.
 		t.startedAt = t.now()
 		t.updates = 0
 		slog.Info("acp autonomous turn started", "session", a.cfg.SessionID, "trigger", variant)
-		a.emit(map[string]any{"kind": "status", "status": "working"})
+		a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusWorking})
 	}
 	t.updates++
 	switch variant {
@@ -228,7 +230,7 @@ func (a *Adapter) autoQuiet(gen uint64) {
 	}
 	slog.Info("acp autonomous turn ended", "session", a.cfg.SessionID, "reason", "quiet", "elapsed_ms", t.now().Sub(t.startedAt).Milliseconds(), "updates", t.updates)
 	t.stopLocked()
-	a.emit(map[string]any{"kind": "status", "status": "idle"})
+	a.emit(agentadapter.StatusEvent{Status: agentadapter.StatusIdle})
 	t.mu.Unlock()
 }
 

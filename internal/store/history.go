@@ -88,6 +88,7 @@ type HistoryImportRun struct {
 	Error        string `json:"error,omitempty"`
 }
 
+//ts:name HistoryHighlight
 type Highlight struct {
 	Start int `json:"start"`
 	End   int `json:"end"`
@@ -95,7 +96,7 @@ type Highlight struct {
 
 type HistoryExcerpt struct {
 	Text       string      `json:"text"`
-	Highlights []Highlight `json:"highlights"`
+	Highlights []Highlight `json:"highlights"` // nil if there are none
 }
 
 // PhraseMatch says how much of a query a history entry contains verbatim

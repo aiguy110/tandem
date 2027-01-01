@@ -12,18 +12,18 @@ import (
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/eventlog"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // rateLimitState is persisted as a succession of rate_limit events. The last
 // event is authoritative, which makes the opt-in and timer reconstructable on
 // reconnect and daemon restart without another state store.
 type rateLimitState struct {
-	Kind       string `json:"kind"`
 	ID         string `json:"id"`
 	Harness    string `json:"harness"`
 	ResetAt    int64  `json:"resetAt"`
 	Enabled    bool   `json:"enabled"`
-	State      string `json:"state"` // pending, sent, failed, superseded
+	State      string `json:"state" ts:"'pending' | 'sent' | 'failed' | 'superseded'"`
 	DetectedAt int64  `json:"detectedAt"`
 	Subagents  bool   `json:"subagents,omitempty"`
 	// QueuedMessage is appended to the explicit rate-limit-resumption prompt
@@ -32,6 +32,8 @@ type rateLimitState struct {
 	QueuedMessage string `json:"queuedMessage,omitempty"`
 	Error         string `json:"error,omitempty"`
 }
+
+func (rateLimitState) EventKind() string { return "rate_limit" }
 
 type limitParser func(string, time.Time) (time.Time, bool)
 
@@ -159,7 +161,7 @@ func (s *Session) detectRateLimitAt(message string, now time.Time, failed bool) 
 			continue
 		}
 		s.rateLimitMu.Lock()
-		state := rateLimitState{Kind: "rate_limit", ID: fmt.Sprintf("%s-%d", harness, reset.UnixMilli()), Harness: harness, ResetAt: reset.UnixMilli(), State: "pending", DetectedAt: now.UnixMilli(), Subagents: s.rateLimitSawSubagent}
+		state := rateLimitState{ID: fmt.Sprintf("%s-%d", harness, reset.UnixMilli()), Harness: harness, ResetAt: reset.UnixMilli(), State: "pending", DetectedAt: now.UnixMilli(), Subagents: s.rateLimitSawSubagent}
 		if s.rateLimit.ID == state.ID && s.rateLimit.State == "pending" {
 			s.rateLimitMu.Unlock()
 			return
@@ -316,9 +318,8 @@ func (s *Session) fireRateLimit(id string) {
 	blocks := []agentadapter.PromptBlock{{Type: "text", Text: prompt}}
 	// Without a message of theirs, this turn is not one the user started.
 	automatic := state.QueuedMessage == ""
-	_, err = s.EnqueuePromptWithEvent(context.Background(), blocks, func(string) eventlog.Event {
-		payload, _ := json.Marshal(map[string]any{"kind": "user_message", "text": prompt, "blocks": blocks, "automatic": automatic})
-		return eventlog.Event{Kind: "user_message", Payload: payload}
+	_, err = s.EnqueuePromptWithEvent(context.Background(), blocks, func(string) wire.Event {
+		return agentadapter.UserMessageEvent{Text: prompt, Blocks: blocks, Automatic: &automatic}
 	})
 	if err != nil {
 		state.State = "failed"
@@ -336,8 +337,7 @@ func (s *Session) fireRateLimit(id string) {
 }
 
 func (s *Session) emitRateLimit(state rateLimitState) {
-	payload, _ := json.Marshal(state)
-	s.emit(eventlog.Event{Kind: "rate_limit", Payload: payload})
+	s.Record(state)
 }
 
 func parseClaudeLimit(message string, now time.Time) (time.Time, bool) {

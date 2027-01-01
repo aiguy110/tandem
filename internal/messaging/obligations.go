@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/agentadapter"
-	"github.com/aiguy110/tandem/internal/eventlog"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 // Watch starts observing a session's turns so unanswered asks can be
@@ -128,8 +128,8 @@ func (s *Service) remindAgent(sess *session.Session, obs []store.AgentMsgObligat
 	}
 	log := slog.With("session_id", sess.ID, "requests", len(obs))
 	blocks := []agentadapter.PromptBlock{{Type: "text", Text: s.promptText(env, sess.ID)}}
-	receipt, err := sess.EnqueuePromptWithEvent(context.Background(), blocks, func(d string) eventlog.Event {
-		return agentMessageEvent("in", env, d, "")
+	receipt, err := sess.EnqueuePromptWithEvent(context.Background(), blocks, func(disposition string) wire.Event {
+		return messageEvent{Direction: "in", Envelope: env, Status: disposition}
 	})
 	if err != nil {
 		log.Warn("agent reply reminder could not be enqueued", "error", err)

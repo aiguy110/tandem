@@ -77,24 +77,29 @@ const (
 
 // Host is the parent-safe view of a registered agent host. Snapshot is the
 // host's latest opaque catalog/state envelope and excludes its credential.
+//
+//ts:name FederationHost
 type Host struct {
 	ID    string `json:"id"`
 	Local bool   `json:"local,omitempty"`
-	// NodeID is the identity assigned by the node's direct parent. ID is the
-	// route-scoped address used to reach it from this daemon; they differ only
-	// for descendants.
-	NodeID   string   `json:"nodeId,omitempty"`
-	ParentID string   `json:"parentId,omitempty"`
-	Route    []string `json:"route,omitempty"`
-	Depth    int      `json:"depth,omitempty"`
-	Name     string   `json:"name,omitempty"`
+	// NodeID is the identity assigned by the node's direct parent, which
+	// agent-messaging addresses use. ID is the route-scoped address used to
+	// reach it from this daemon; they differ only for descendants.
+	NodeID string `json:"nodeId,omitempty"`
+	// ParentID is the immediate upstream. A host other than the local one that
+	// lacks it is a child of the local one.
+	ParentID string `json:"parentId,omitempty"`
+	// Route leads from this daemon to a descendant host.
+	Route []string `json:"route,omitempty"`
+	Depth int      `json:"depth,omitempty"`
+	Name  string   `json:"name,omitempty"`
 	// Hostname is the machine's OS hostname; only reported for the local
 	// host, whose Name is the generic "This host" unless renamed.
 	Hostname string          `json:"hostname,omitempty"`
 	Endpoint string          `json:"endpoint,omitempty"`
-	Status   string          `json:"status"`
+	Status   string          `json:"status" ts:"optional,'connected' | 'accepted' | 'pending' | 'offline' | 'rejected'"`
 	LastSeen int64           `json:"lastSeenAt,omitempty"`
-	Snapshot json.RawMessage `json:"snapshot,omitempty"`
+	Snapshot json.RawMessage `json:"snapshot,omitempty" ts:"-"`
 	// ProtocolVersion/BuildVersion are what the host reported when it last
 	// connected; both are absent for a host predating version reporting.
 	ProtocolVersion int    `json:"protocolVersion,omitempty"`
@@ -103,21 +108,22 @@ type Host struct {
 	// one of its own descendants: the parent itself, its other branches, and
 	// anything above it. Such hosts are never advertised further upstream.
 	Upstream bool `json:"upstream,omitempty"`
-	// Access is what this daemon may do on the host under that host's
-	// policy: "none", "view", "operate" or "admin".
-	Access string `json:"access,omitempty"`
+	// Access is what this daemon may do on the host under that host's policy.
+	// Daemons predating access control lack it and give full access.
+	// "directory" shows a parent's agents to this host's agents, not to its UI.
+	Access string `json:"access,omitempty" ts:"HostLinkLevel | 'directory'"`
 	// Dialer says which end of the link to ParentID opened the TCP
 	// connection: DialerChild or DialerParent (adoption). Empty when unknown,
 	// e.g. reported by a daemon predating it.
-	Dialer string `json:"dialer,omitempty"`
+	Dialer string `json:"dialer,omitempty" ts:"'child' | 'parent'"`
 	// Link is LinkIroh for a host paired with this one, which is outside the
 	// tree. Path then says how it is reached: "direct", "relayed",
 	// "unreachable", or "" while there is no connection.
-	Link string `json:"link,omitempty"`
-	Path string `json:"path,omitempty"`
+	Link string `json:"link,omitempty" ts:"'iroh'"`
+	Path string `json:"path,omitempty" ts:"LinkPath"`
 	// Rules is the host's own access policy, carried so each relay can
 	// decide which hosts (and snapshots) a requester may see.
-	Rules  Policy `json:"rules,omitempty"`
+	Rules  Policy `json:"rules,omitempty" ts:"-"`
 	nextID string
 }
 

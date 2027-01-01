@@ -5,15 +5,17 @@ package notifications
 
 import "sync"
 
+//ts:name SystemNotificationAction
 type Action struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
 	Primary bool   `json:"primary,omitempty"`
 }
 
+//ts:name SystemNotification
 type Notification struct {
 	ID       string   `json:"id"`
-	Severity string   `json:"severity"`
+	Severity string   `json:"severity" ts:"'success' | 'attention' | 'failure'"`
 	Title    string   `json:"title"`
 	Message  string   `json:"message,omitempty"`
 	Actions  []Action `json:"actions,omitempty"`

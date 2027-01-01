@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"github.com/aiguy110/tandem/internal/progress"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -48,6 +49,7 @@ import (
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/aiguy110/tandem/internal/telegram"
 	"github.com/aiguy110/tandem/internal/voice"
+	"github.com/aiguy110/tandem/internal/wire"
 	"github.com/aiguy110/tandem/internal/workspace"
 	"github.com/gorilla/websocket"
 )
@@ -341,22 +343,14 @@ func withoutDirectoryOnlyHosts(hosts []federation.Host) []federation.Host {
 // broadcastHistoryUpdated tells every browser an agent's history index
 // changed. A parent relays it with the host ID like other host-wide events.
 func (h *Handler) broadcastHistoryUpdated(agent string) {
-	h.mu.Lock()
-	connections := make([]*connection, 0, len(h.connections))
-	for c := range h.connections {
-		connections = append(connections, c)
-	}
-	h.mu.Unlock()
-	slog.Debug("broadcasting history update", "agent", agent, "connections", len(connections))
-	for _, c := range connections {
-		c.send(map[string]any{"t": "history_updated", "agent": agent})
-	}
+	slog.Debug("broadcasting history update", "agent", agent)
+	h.broadcast(historyUpdatedMessage{Agent: agent}, nil)
 }
 
 // broadcastHosts sends every browser this daemon's current host list.
 func (h *Handler) broadcastHosts() {
-	h.broadcastVisible(func(see func(string) bool) map[string]any {
-		return map[string]any{"t": "hosts", "hosts": h.visibleHosts(see)}
+	h.broadcastVisible(func(see func(string) bool) wire.Message {
+		return hostsMessage{Hosts: h.visibleHosts(see)}
 	})
 }
 
@@ -415,7 +409,7 @@ func (h *Handler) Close() {
 }
 
 func (h *Handler) broadcastFederationEvent(hostID string, payload json.RawMessage) {
-	var envelope map[string]any
+	var envelope hostMessage
 	if json.Unmarshal(payload, &envelope) != nil {
 		return
 	}
@@ -501,10 +495,10 @@ func (h *Handler) broadcastFederationEvent(hostID string, payload json.RawMessag
 			}
 		}
 		if envelope["t"] == "browser_frame" && remoteID != "" {
-			c.sendFrame(remoteID, envelope)
+			c.queueFrame(remoteID, envelope.encode())
 			continue
 		}
-		c.send(envelope)
+		c.sendHost(envelope)
 	}
 }
 
@@ -532,7 +526,7 @@ func (h *Handler) requestRemoteResubscribe(hostID string) {
 			continue
 		}
 		sort.Strings(sessionIDs)
-		c.send(map[string]any{"t": "resubscribe", "hostId": hostID, "sessionIds": sessionIDs})
+		c.send(resubscribeMessage{HostID: hostID, SessionIDs: sessionIDs})
 		notified++
 	}
 	slog.Info("requested resubscribe after remote host reconnect", "host_id", hostID, "connections", notified)
@@ -805,6 +799,9 @@ func (m *clientMessage) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
+	if string(m.CorrID) == "null" {
+		m.CorrID = nil // as if absent: a relayed command always has the key
+	}
 	if m.T == "resume_session" && m.ExternalSessionID == "" {
 		m.ExternalSessionID, m.SessionID = m.SessionID, ""
 	}
@@ -865,7 +862,10 @@ type connection struct {
 
 // MaxClientMessageBytes caps one browser→daemon frame. Prompts carry pasted
 // text inline (images go over HTTP upload), so this must fit large logs and
-// HAR dumps; the UI refuses anything bigger before sending (ui/src/wire.ts).
+// HAR dumps; the UI refuses anything bigger before sending.
+//
+//ts:export
+//ts:name MAX_CLIENT_MESSAGE_BYTES
 const MaxClientMessageBytes = 32 << 20
 
 func newConnection(h *Handler, ws *websocket.Conn) *connection {
@@ -896,7 +896,7 @@ func (c *connection) run() {
 		}
 		var m clientMessage
 		if json.Unmarshal(data, &m) != nil {
-			c.send(map[string]any{"t": "ack", "error": "invalid message"})
+			c.send(ackMessage{Error: "invalid message"})
 			continue
 		}
 		c.logCommandReceived(m)
@@ -1185,10 +1185,9 @@ func (c *connection) pushReplay(sub *subscription, data []byte) {
 
 // Replay waits for byte budget instead of disconnecting a healthy client when
 // recovery produces messages faster than its connection can consume them.
-func (c *connection) sendReplay(sub *subscription, value any) bool {
-	normalizeSessionEnvelope(value)
-	data, err := json.Marshal(value)
-	if err != nil {
+func (c *connection) sendReplay(sub *subscription, value wire.Message) bool {
+	data := encodeMessage(value)
+	if data == nil {
 		return false
 	}
 	for c.replayBytes.Load() > 4<<20 {
@@ -1213,10 +1212,9 @@ const maxLiveReplayBytes = 64 << 20
 
 // sendLiveReplay queues a live event behind its subscription's unwritten
 // replay without waiting for byte budget (live callbacks must not block).
-func (c *connection) sendLiveReplay(sub *subscription, value any) bool {
-	normalizeSessionEnvelope(value)
-	data, err := json.Marshal(value)
-	if err != nil {
+func (c *connection) sendLiveReplay(sub *subscription, value wire.Message) bool {
+	data := encodeMessage(value)
+	if data == nil {
 		return false
 	}
 	if c.replayBytes.Load()+int64(len(data)) > maxLiveReplayBytes {
@@ -1228,17 +1226,16 @@ func (c *connection) sendLiveReplay(sub *subscription, value any) bool {
 	return true
 }
 
-func (c *connection) sendSnapshot(sub *subscription, sessionID string, value map[string]any, paged bool) bool {
+func (c *connection) sendSnapshot(sub *subscription, value snapshotMessage, paged bool) bool {
 	if !paged {
 		return c.sendReplay(sub, value)
 	}
-	normalizeSessionEnvelope(value)
-	data, err := json.Marshal(value)
-	if err != nil {
+	data := encodeMessage(value)
+	if data == nil {
 		return false
 	}
 	replayID := fmt.Sprintf("%s-%d", c.id, c.replaySequence.Add(1))
-	if !c.sendReplay(sub, map[string]any{"t": "snapshot_start", "sessionId": sessionID, "replayId": replayID}) {
+	if !c.sendReplay(sub, snapshotBoundary{T: "snapshot_start", sessionRef: value.sessionRef, ReplayID: replayID}) {
 		return false
 	}
 	// ASCII JSON escaping in each chunk preserves UTF-8 across byte boundaries.
@@ -1248,12 +1245,12 @@ func (c *connection) sendSnapshot(sub *subscription, sessionID string, value map
 		for n < len(data) && data[n]&0xc0 == 0x80 {
 			n--
 		}
-		if !c.sendReplay(sub, map[string]any{"t": "snapshot_chunk", "sessionId": sessionID, "replayId": replayID, "data": string(data[:n])}) {
+		if !c.sendReplay(sub, snapshotChunkMessage{sessionRef: value.sessionRef, ReplayID: replayID, Data: string(data[:n])}) {
 			return false
 		}
 		data = data[n:]
 	}
-	return c.sendReplay(sub, map[string]any{"t": "snapshot_end", "sessionId": sessionID, "replayId": replayID})
+	return c.sendReplay(sub, snapshotBoundary{T: "snapshot_end", sessionRef: value.sessionRef, ReplayID: replayID})
 }
 
 func (c *connection) write(data []byte) bool {
@@ -1340,29 +1337,27 @@ func (c *connection) closeWithReason(reason string, cause error) {
 // reaching a federated agent uses this path — the tunnel carries protocol JSON
 // only, so the bytes ride along base64-encoded like raw_pty and browser_frame.
 func (c *connection) renderMessageAudio(m clientMessage) {
-	reply := func(extra map[string]any) {
-		envelope := map[string]any{"t": "message_audio", "sessionId": m.SessionID, "seq": m.Seq}
-		for k, v := range extra {
-			envelope[k] = v
-		}
-		c.send(withCorr(envelope, m.CorrID))
+	reply := func(extra hostMessage) {
+		envelope := hostMessage{"t": "message_audio", "sessionId": m.SessionID, "seq": m.Seq}
+		maps.Copy(envelope, extra)
+		c.sendHost(envelope.answering(m.CorrID))
 	}
 	if m.SessionID == "" || m.Seq < 1 {
-		reply(map[string]any{"error": "sessionId and seq are required"})
+		reply(hostMessage{"error": "sessionId and seq are required"})
 		return
 	}
 	if c.server.opts.RenderMessageAudio == nil {
-		reply(map[string]any{"error": "voice rendering is not configured; run tandem setup"})
+		reply(hostMessage{"error": "voice rendering is not configured; run tandem setup"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	audio, err := c.server.opts.RenderMessageAudio(ctx, m.SessionID, m.Seq)
 	if err != nil {
-		reply(map[string]any{"error": err.Error()})
+		reply(hostMessage{"error": err.Error()})
 		return
 	}
-	reply(map[string]any{"mimeType": audio.MIMEType, "data": base64.StdEncoding.EncodeToString(audio.Data)})
+	reply(hostMessage{"mimeType": audio.MIMEType, "data": base64.StdEncoding.EncodeToString(audio.Data)})
 }
 
 // inferenceSettings describes which models this host's features use.
@@ -1373,7 +1368,7 @@ func (c *connection) inferenceSettings(m clientMessage) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	c.send(withCorr(map[string]any{"t": "inference_settings", "settings": c.server.opts.InferenceSettings(ctx)}, m.CorrID))
+	c.send(inferenceSettingsMessage{reply: replyTo(m), Settings: c.server.opts.InferenceSettings(ctx)})
 }
 
 func (c *connection) inferenceUsage(m clientMessage) {
@@ -1390,27 +1385,24 @@ func (c *connection) inferenceUsage(m clientMessage) {
 		c.commandError(m, err)
 		return
 	}
-	c.send(withCorr(map[string]any{"t": "inference_usage", "usage": usage}, m.CorrID))
+	c.send(inferenceUsageMessage{reply: replyTo(m), Usage: usage})
 }
 
 // handleInference answers another host's (or the local user's) inference
 // request from this host's own model endpoints.
 func (c *connection) handleInference(m clientMessage) {
 	replyType := map[string]string{"list_inference_models": "inference_models", "inference_embed": "inference_embeddings", "inference_chat": "inference_chat_completion", "inference_decide": "inference_decision"}[m.T]
-	reply := func(extra map[string]any) {
-		envelope := map[string]any{"t": replyType}
-		for k, v := range extra {
-			envelope[k] = v
-		}
-		c.send(withCorr(envelope, m.CorrID))
+	reply := func(envelope hostMessage) {
+		envelope["t"] = replyType
+		c.sendHost(envelope.answering(m.CorrID))
 	}
 	svc := c.server.opts.Inference
 	if svc == nil {
-		reply(map[string]any{"error": "inference is unavailable on this host"})
+		reply(hostMessage{"error": "inference is unavailable on this host"})
 		return
 	}
 	if m.T == "list_inference_models" {
-		reply(map[string]any{"models": svc.SharedModels(m.FederationOrigin)})
+		reply(hostMessage{"models": svc.SharedModels(m.FederationOrigin)})
 		return
 	}
 	if m.T == "inference_chat" || m.T == "inference_decide" {
@@ -1431,11 +1423,11 @@ func (c *connection) handleInference(m clientMessage) {
 		case errors.As(err, &endpointErr):
 			// The endpoint's own answer is relayed so the caller sees the
 			// status and message it would have seen calling it directly.
-			reply(map[string]any{"model": m.Model, "error": err.Error(), "status": endpointErr.Status, "errorBody": string(endpointErr.Body)})
+			reply(hostMessage{"model": m.Model, "error": err.Error(), "status": endpointErr.Status, "errorBody": string(endpointErr.Body)})
 		case err != nil:
-			reply(map[string]any{"model": m.Model, "error": err.Error()})
+			reply(hostMessage{"model": m.Model, "error": err.Error()})
 		default:
-			reply(map[string]any{"model": m.Model, "response": response, "provider": provider})
+			reply(hostMessage{"model": m.Model, "response": response, "provider": provider})
 		}
 		return
 	}
@@ -1444,14 +1436,14 @@ func (c *connection) handleInference(m clientMessage) {
 	ctx = modelcall.ForHost(ctx, m.FederationOrigin, m.Feature, m.RequestID)
 	vectors, provider, err := svc.ServeEmbed(ctx, m.FederationOrigin, m.Model, m.Texts)
 	if err != nil {
-		reply(map[string]any{"model": m.Model, "error": err.Error()})
+		reply(hostMessage{"model": m.Model, "error": err.Error()})
 		return
 	}
 	encoded := make([]string, len(vectors))
 	for i, v := range vectors {
 		encoded[i] = inference.EncodeVector(v)
 	}
-	reply(map[string]any{"model": m.Model, "vectors": encoded, "provider": provider})
+	reply(hostMessage{"model": m.Model, "vectors": encoded, "provider": provider})
 }
 
 // handleArtifacts serves the artifacts gallery (the latest revision of every
@@ -1459,137 +1451,134 @@ func (c *connection) handleInference(m clientMessage) {
 // fetch local content from the HTTP artifact route; get_artifact_revision
 // exists so a parent can fetch a federated host's revision over the tunnel.
 func (c *connection) handleArtifacts(m clientMessage) {
-	reply := func(t string, extra map[string]any) {
-		envelope := map[string]any{"t": t}
-		if m.ArtifactID != "" {
-			envelope["artifactId"] = m.ArtifactID
-		}
-		for k, v := range extra {
-			envelope[k] = v
-		}
-		c.send(withCorr(envelope, m.CorrID))
-	}
-	replyType := map[string]string{"list_artifacts": "artifacts", "list_artifact_revisions": "artifact_revisions", "get_artifact_revision": "artifact_revision"}[m.T]
-	if c.server.opts.Artifacts == nil {
-		reply(replyType, map[string]any{"error": "artifacts are unavailable"})
-		return
-	}
+	svc := c.server.opts.Artifacts
 	ctx := context.Background()
 	log := slog.With("type", m.T, "connection_id", c.id, "artifact_id", m.ArtifactID, "revision", m.Revision)
+	unavailable := errors.New("artifacts are unavailable")
 	switch m.T {
 	case "list_artifacts":
-		list, err := c.server.opts.Artifacts.Gallery(ctx, m.Query, m.Limit)
+		out := artifactsMessage{reply: replyTo(m), ArtifactID: m.ArtifactID}
+		var list []artifacts.Revision
+		err := unavailable
+		if svc != nil {
+			list, err = svc.Gallery(ctx, m.Query, m.Limit)
+		}
 		if err != nil {
 			log.Warn("list artifacts failed", "error", err)
-			reply(replyType, map[string]any{"error": err.Error()})
+			out.Error = err.Error()
+			c.send(out)
 			return
 		}
-		items := make([]map[string]any, len(list))
+		out.Artifacts = make([]galleryArtifact, len(list))
 		for i, rev := range list {
-			rev.Kind = artifacts.EventKind
-			items[i] = map[string]any{"sessionId": rev.SessionID, "sessionName": rev.SessionName, "artifact": rev}
+			out.Artifacts[i] = galleryArtifact{SessionID: rev.SessionID, SessionName: rev.SessionName, Artifact: artifactEvent{Kind: artifacts.EventKind, Revision: rev}}
 		}
-		log.Debug("served artifacts gallery", "artifacts", len(items))
-		reply(replyType, map[string]any{"artifacts": items})
+		log.Debug("served artifacts gallery", "artifacts", len(list))
+		c.send(out)
 	case "list_artifact_revisions":
-		list, err := c.server.opts.Artifacts.Revisions(ctx, m.ArtifactID)
+		out := artifactRevisionsMessage{reply: replyTo(m), ArtifactID: m.ArtifactID}
+		err := unavailable
+		if svc != nil {
+			out.Revisions, err = svc.Revisions(ctx, m.ArtifactID)
+		}
 		if err != nil {
 			log.Info("list artifact revisions failed", "error", err)
-			reply(replyType, map[string]any{"error": err.Error()})
-			return
+			out.Revisions, out.Error = nil, err.Error()
 		}
-		reply(replyType, map[string]any{"revisions": list})
+		c.send(out)
 	case "get_artifact_revision":
-		data, rev, err := c.server.opts.Artifacts.Content(ctx, m.ArtifactID, m.Revision)
-		if err != nil {
-			log.Info("artifact revision lookup failed", "error", err)
-			reply(replyType, map[string]any{"error": "artifact revision not found"})
-			return
+		out := hostMessage{"t": "artifact_revision"}
+		if m.ArtifactID != "" {
+			out["artifactId"] = m.ArtifactID
 		}
-		reply(replyType, map[string]any{"revision": rev.Revision, "mimeType": rev.MIMEType, "data": base64.StdEncoding.EncodeToString(data)})
+		if svc == nil {
+			out["error"] = unavailable.Error()
+		} else if data, rev, err := svc.Content(ctx, m.ArtifactID, m.Revision); err != nil {
+			log.Info("artifact revision lookup failed", "error", err)
+			out["error"] = "artifact revision not found"
+		} else {
+			out["revision"], out["mimeType"], out["data"] = rev.Revision, rev.MIMEType, base64.StdEncoding.EncodeToString(data)
+		}
+		c.sendHost(out.answering(m.CorrID))
 	}
 }
 
 // getAsset answers with one stored image inline. Like renderMessageAudio, only
 // a parent reaching a federated agent uses this path.
 func (c *connection) getAsset(m clientMessage) {
-	reply := func(extra map[string]any) {
-		envelope := map[string]any{"t": "asset", "sessionId": m.SessionID, "assetId": m.AssetID}
-		for k, v := range extra {
-			envelope[k] = v
-		}
-		c.send(withCorr(envelope, m.CorrID))
+	reply := func(extra hostMessage) {
+		envelope := hostMessage{"t": "asset", "sessionId": m.SessionID, "assetId": m.AssetID}
+		maps.Copy(envelope, extra)
+		c.sendHost(envelope.answering(m.CorrID))
 	}
 	if m.SessionID == "" || m.AssetID == "" {
-		reply(map[string]any{"error": "sessionId and assetId are required"})
+		reply(hostMessage{"error": "sessionId and assetId are required"})
 		return
 	}
 	if c.server.opts.Asset == nil {
-		reply(map[string]any{"error": "asset storage is not configured"})
+		reply(hostMessage{"error": "asset storage is not configured"})
 		return
 	}
 	stored, err := c.server.opts.Asset(m.SessionID, m.AssetID)
 	if err != nil {
 		slog.Info("asset lookup failed", "session_id", m.SessionID, "asset_id", m.AssetID, "error", err)
-		reply(map[string]any{"error": "asset not found"})
+		reply(hostMessage{"error": "asset not found"})
 		return
 	}
-	reply(map[string]any{"mimeType": stored.MIMEType, "data": base64.StdEncoding.EncodeToString(stored.Data)})
+	reply(hostMessage{"mimeType": stored.MIMEType, "data": base64.StdEncoding.EncodeToString(stored.Data)})
 }
 
 func (c *connection) handleUploadStorage(m clientMessage) {
-	reply := func(extra map[string]any) {
-		envelope := map[string]any{"t": m.T, "sessionId": m.SessionID}
-		for k, v := range extra {
-			envelope[k] = v
-		}
-		c.send(withCorr(envelope, m.CorrID))
+	reply := func(extra hostMessage) {
+		envelope := hostMessage{"t": m.T, "sessionId": m.SessionID}
+		maps.Copy(envelope, extra)
+		c.sendHost(envelope.answering(m.CorrID))
 	}
 	if m.SessionID == "" {
-		reply(map[string]any{"error": "sessionId is required"})
+		reply(hostMessage{"error": "sessionId is required"})
 		return
 	}
 	switch m.T {
 	case "has_upload_directory":
 		if c.server.opts.HasUploadDirectory == nil {
-			reply(map[string]any{"error": "workspace uploads are not configured"})
+			reply(hostMessage{"error": "workspace uploads are not configured"})
 			return
 		}
 		configured, err := c.server.opts.HasUploadDirectory(m.SessionID)
 		if err != nil {
-			reply(map[string]any{"error": err.Error()})
+			reply(hostMessage{"error": err.Error()})
 			return
 		}
-		reply(map[string]any{"configured": configured})
+		reply(hostMessage{"configured": configured})
 	case "save_upload", "put_asset":
 		data, err := base64.StdEncoding.DecodeString(m.BytesB64)
 		if err != nil {
-			reply(map[string]any{"error": "invalid upload data"})
+			reply(hostMessage{"error": "invalid upload data"})
 			return
 		}
 		if m.T == "save_upload" {
 			if c.server.opts.SaveUpload == nil {
-				reply(map[string]any{"error": "workspace uploads are not configured"})
+				reply(hostMessage{"error": "workspace uploads are not configured"})
 				return
 			}
 			path, err := c.server.opts.SaveUpload(m.SessionID, m.Name, data)
 			if err != nil {
-				reply(map[string]any{"error": err.Error()})
+				reply(hostMessage{"error": err.Error()})
 				return
 			}
-			reply(map[string]any{"path": path})
+			reply(hostMessage{"path": path})
 			return
 		}
 		if c.server.opts.PutAsset == nil {
-			reply(map[string]any{"error": "asset storage is not configured"})
+			reply(hostMessage{"error": "asset storage is not configured"})
 			return
 		}
 		stored, err := c.server.opts.PutAsset(m.SessionID, data, m.MIMEType)
 		if err != nil {
-			reply(map[string]any{"error": err.Error()})
+			reply(hostMessage{"error": err.Error()})
 			return
 		}
-		reply(map[string]any{"assetId": stored.AssetID, "mimeType": stored.MIMEType, "size": stored.Size})
+		reply(hostMessage{"assetId": stored.AssetID, "mimeType": stored.MIMEType, "size": stored.Size})
 	}
 }
 
@@ -1613,10 +1602,15 @@ func (c *connection) setAudioFocus(m clientMessage) {
 	c.commandAck(m, m.SessionID)
 }
 
-func (c *connection) send(value any) bool {
-	normalizeSessionEnvelope(value)
-	data, err := json.Marshal(value)
-	if err != nil {
+// send sends a message that the UI's generated types describe.
+func (c *connection) send(value wire.Message) bool { return c.queue(encodeMessage(value)) }
+
+// sendHost sends a message that only other hosts read or that one wrote.
+func (c *connection) sendHost(value hostMessage) bool { return c.queue(value.encode()) }
+
+// queue hands an encoded message to writeLoop; nil is one that failed to encode.
+func (c *connection) queue(data []byte) bool {
+	if data == nil {
 		return false
 	}
 	c.queuedBytes.Add(int64(len(data)))
@@ -1634,31 +1628,14 @@ func (c *connection) send(value any) bool {
 	}
 }
 
-// normalizeSessionEnvelope keeps browser and federation peers interoperable
-// across the agentId -> sessionId protocol migration. sessionId is canonical;
-// agentId is deliberately retained as a one-release compatibility alias.
-func normalizeSessionEnvelope(value any) {
-	envelope, ok := value.(map[string]any)
-	if !ok {
-		return
-	}
-	sessionID, _ := envelope["sessionId"].(string)
-	legacyID, _ := envelope["agentId"].(string)
-	if sessionID == "" && legacyID != "" {
-		envelope["sessionId"] = legacyID
-		sessionID = legacyID
-	}
-	if sessionID != "" && legacyID == "" {
-		envelope["agentId"] = sessionID
-	}
+func (c *connection) sendFrame(frame browserFrameMessage) bool {
+	return c.queueFrame(frame.SessionID, encodeMessage(frame))
 }
 
-// sendFrame retains at most one unsent frame per agent. Screencast frames are
+// queueFrame retains at most one unsent frame per agent. Screencast frames are
 // snapshots, so delivering stale intermediate frames only increases latency.
-func (c *connection) sendFrame(sessionID string, value any) bool {
-	normalizeSessionEnvelope(value)
-	data, err := json.Marshal(value)
-	if err != nil {
+func (c *connection) queueFrame(sessionID string, data []byte) bool {
+	if data == nil {
 		return false
 	}
 	c.frameMu.Lock()
@@ -1684,14 +1661,9 @@ func (c *connection) sendFrame(sessionID string, value any) bool {
 	}
 }
 
-func withCorr(base map[string]any, raw json.RawMessage) map[string]any {
-	if len(raw) > 0 && string(raw) != "null" {
-		base["corrId"] = raw
-	}
-	return base
-}
-
 // automationJobView is a registered job plus when the scheduler next runs it.
+//
+//ts:name AutomationJob
 type automationJobView struct {
 	store.AutomationJob
 	// NextAt (unix ms) is the next cron occurrence; 0 while paused, without a
@@ -1702,12 +1674,14 @@ type automationJobView struct {
 	PendingEvents int `json:"pendingEvents,omitempty"`
 	FailedEvents  int `json:"failedEvents,omitempty"`
 	// Health says whether the job can run as registered.
-	Health automation.JobHealth `json:"health"`
+	Health automation.JobHealth `json:"health" ts:"optional"`
 	// WakeHold is the open wake session holding back scheduled runs.
 	WakeHold *automation.WakeHold `json:"wakeHold,omitempty"`
 }
 
 // automationRunView is a run plus the agent or paddler it woke.
+//
+//ts:name AutomationRun
 type automationRunView struct {
 	store.AutomationRun
 	Wakeup *automationRunWakeup `json:"wakeup,omitempty"`
@@ -1722,14 +1696,14 @@ type automationRunWakeup struct {
 // automationRunsPerJob is how many recent runs list_automation returns per job.
 const automationRunsPerJob = 10
 
-func (c *connection) sendAutomation(repositoryID string, corrID json.RawMessage) {
+func (c *connection) sendAutomation(m clientMessage) {
 	if c.server.opts.Automation == nil {
-		c.send(withCorr(map[string]any{"t": "automation", "error": "automation unavailable"}, corrID))
+		c.send(automationMessage{reply: replyTo(m), Error: "automation unavailable"})
 		return
 	}
-	jobs, err := c.server.opts.Automation.AutomationJobs(repositoryID)
+	jobs, err := c.server.opts.Automation.AutomationJobs(m.RepositoryID)
 	if err != nil {
-		c.send(withCorr(map[string]any{"t": "automation", "error": err.Error()}, corrID))
+		c.send(automationMessage{reply: replyTo(m), Error: err.Error()})
 		return
 	}
 	// Recent runs per job: a job that runs (or skips) every minute must not
@@ -1738,7 +1712,7 @@ func (c *connection) sendAutomation(repositoryID string, corrID json.RawMessage)
 	for _, job := range jobs {
 		jobRuns, err := c.server.opts.Automation.AutomationRuns(job.ID, automationRunsPerJob)
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": "automation", "error": err.Error()}, corrID))
+			c.send(automationMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
 		for _, run := range jobRuns {
@@ -1780,7 +1754,7 @@ func (c *connection) sendAutomation(repositoryID string, corrID json.RawMessage)
 		}
 		views = append(views, view)
 	}
-	c.send(withCorr(map[string]any{"t": "automation", "jobs": views, "runs": runs}, corrID))
+	c.send(automationMessage{reply: replyTo(m), Jobs: views, Runs: runs})
 }
 
 // spawnOptions answers get_spawn_options. It runs off the read loop, so its
@@ -1791,13 +1765,13 @@ func (c *connection) spawnOptions(m clientMessage) {
 	elapsed := time.Since(started)
 	if err != nil {
 		slog.Warn("websocket spawn options failed", "connection_id", c.id, "agent", m.Agent, "harness", m.Harness, "elapsed_ms", elapsed.Milliseconds(), "error", err)
-		c.send(withCorr(map[string]any{"t": "spawn_options", "error": err.Error()}, m.CorrID))
+		c.send(spawnOptionsMessage{reply: replyTo(m), Error: err.Error()})
 		return
 	}
 	if elapsed >= 3*time.Second {
 		slog.Warn("websocket slow spawn options", "connection_id", c.id, "agent", m.Agent, "harness", m.Harness, "elapsed_ms", elapsed.Milliseconds())
 	}
-	c.send(withCorr(map[string]any{"t": "spawn_options", "options": options}, m.CorrID))
+	c.send(spawnOptionsMessage{reply: replyTo(m), Options: &options})
 }
 
 func (c *connection) handle(m clientMessage) {
@@ -1811,7 +1785,10 @@ func (c *connection) handle(m clientMessage) {
 		}
 	}()
 	if m.T == "ping" {
-		data, _ := json.Marshal(withCorr(map[string]any{"t": "pong"}, m.CorrID))
+		data := encodeMessage(pongMessage{replyTo(m)})
+		if data == nil {
+			return
+		}
 		c.queuedBytes.Add(int64(len(data)))
 		select {
 		case c.priority <- data:
@@ -1829,10 +1806,10 @@ func (c *connection) handle(m clientMessage) {
 	}
 	if m.T == "list_hosts" {
 		if c.server.opts.Federation == nil {
-			c.send(withCorr(map[string]any{"t": "hosts", "hosts": []any{}}, m.CorrID))
+			c.send(hostsMessage{reply: replyTo(m), Hosts: []federation.Host{}})
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "hosts", "hosts": c.server.hostsFor(c.scope)}, m.CorrID))
+		c.send(hostsMessage{reply: replyTo(m), Hosts: c.server.hostsFor(c.scope)})
 		return
 	}
 	// A display name belongs to this daemon's view, so it is never relayed
@@ -1944,7 +1921,7 @@ func (c *connection) handle(m clientMessage) {
 		total := len(metrics)
 		metrics = downsampleHostMetrics(metrics, m.MaxPoints)
 		slog.Debug("served local host metrics history", "samples", len(metrics), "stored_samples", total, "max_points", m.MaxPoints, "since", m.SinceSeq)
-		c.send(withCorr(map[string]any{"t": "host_metrics", "metrics": metrics}, m.CorrID))
+		c.send(hostMetricsMessage{reply: replyTo(m), Metrics: metrics})
 	case "subscribe":
 		c.subscribe(m)
 	case "unsubscribe":
@@ -1956,7 +1933,7 @@ func (c *connection) handle(m clientMessage) {
 			started := time.Now()
 			c.server.agentsMu.Lock()
 			sessions := c.server.sessionSummaries(c.server.sees(c.scope))
-			c.send(withCorr(map[string]any{"t": "agents", "agents": sessions}, m.CorrID))
+			c.send(agentsMessage{reply: replyTo(m), Agents: sessions})
 			c.server.agentsMu.Unlock()
 			slog.Info("websocket session listing completed", "connection_id", c.id, "sessions", len(sessions), "elapsed_ms", time.Since(started).Milliseconds())
 		}()
@@ -1980,14 +1957,14 @@ func (c *connection) handle(m clientMessage) {
 		}
 		c.sendWorkspaceEntries(m)
 	case "list_automation":
-		c.sendAutomation(m.RepositoryID, m.CorrID)
+		c.sendAutomation(m)
 	case "set_automation_enabled", "delete_automation_job", "sync_automation_job", "run_automation_job":
 		if c.server.opts.Automation == nil {
-			c.send(withCorr(map[string]any{"t": "automation", "error": "automation unavailable"}, m.CorrID))
+			c.send(automationMessage{reply: replyTo(m), Error: "automation unavailable"})
 			return
 		}
 		if m.ID == "" {
-			c.send(withCorr(map[string]any{"t": "automation", "error": "id is required"}, m.CorrID))
+			c.send(automationMessage{reply: replyTo(m), Error: "id is required"})
 			return
 		}
 		var err error
@@ -2003,22 +1980,22 @@ func (c *connection) handle(m clientMessage) {
 		}
 		if err != nil {
 			slog.Warn("automation job command failed", "command", m.T, "job_id", m.ID, "err", err)
-			c.send(withCorr(map[string]any{"t": "automation", "error": err.Error()}, m.CorrID))
+			c.send(automationMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
-		c.sendAutomation(m.RepositoryID, m.CorrID)
+		c.sendAutomation(m)
 	case "list_git_refs":
 		refs, err := c.server.opts.Registry.ListGitRefs(context.Background(), m.Repo)
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": "git_refs", "error": err.Error()}, m.CorrID))
+			c.send(gitRefsMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
 		if refs == nil {
 			refs = []workspace.GitRefInfo{}
 		}
-		c.send(withCorr(map[string]any{"t": "git_refs", "refs": refs}, m.CorrID))
+		c.send(gitRefsMessage{reply: replyTo(m), Refs: refs})
 	case "list_agent_catalog":
-		c.send(withCorr(map[string]any{"t": "agent_catalog", "catalog": c.server.opts.Registry.AgentCatalog()}, m.CorrID))
+		c.send(agentCatalogMessage{reply: replyTo(m), Catalog: c.server.opts.Registry.AgentCatalog()})
 	case "list_sessions":
 		if c.server.opts.History != nil {
 			c.server.opts.History.TriggerStale("")
@@ -2042,7 +2019,7 @@ func (c *connection) handle(m clientMessage) {
 				c.commandError(m, err)
 				return
 			}
-			c.send(withCorr(map[string]any{"t": "sessions", "catalog": catalog}, m.CorrID))
+			c.send(sessionsMessage{reply: replyTo(m), Catalog: catalog})
 		}()
 	case "list_artifacts", "list_artifact_revisions", "get_artifact_revision":
 		c.handleArtifacts(m)
@@ -2059,7 +2036,7 @@ func (c *connection) handle(m clientMessage) {
 		if cancel, ok := c.server.searches.Load(m.SearchID); ok {
 			(*cancel.(*context.CancelFunc))()
 		}
-		c.send(withCorr(map[string]any{"t": "ack"}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m)})
 	case "refresh_history":
 		if c.server.opts.History == nil {
 			c.commandError(m, errors.New("session history import is unsupported"))
@@ -2070,25 +2047,20 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, err)
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "history_refresh", "agent": m.Agent, "reindex": m.Reindex, "scheduled": scheduled}, m.CorrID))
+		c.send(historyRefreshMessage{reply: replyTo(m), Agent: m.Agent, Reindex: m.Reindex, Scheduled: scheduled})
 	case "embedding_status":
-		if c.server.opts.Semantic == nil {
-			c.send(withCorr(embeddingStatusEnvelope(nil), m.CorrID))
-			return
-		}
-		status := c.server.opts.Semantic.Status()
-		c.send(withCorr(embeddingStatusEnvelope(&status), m.CorrID))
+		c.send(embeddingStatusMessage{reply: replyTo(m), Status: newEmbeddingStatus(c.server.opts.Semantic)})
 	case "history_status":
 		if c.server.opts.History == nil {
-			c.send(withCorr(map[string]any{"t": "history_status", "agents": []any{}}, m.CorrID))
+			c.send(historyStatusMessage{reply: replyTo(m), Agents: []historyimport.AgentStatus{}})
 			return
 		}
 		status, err := c.server.opts.History.Status(m.Agent)
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": "history_status", "error": err.Error()}, m.CorrID))
+			c.send(historyStatusMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "history_status", "agents": status}, m.CorrID))
+		c.send(historyStatusMessage{reply: replyTo(m), Agents: status})
 	case "resume_session":
 		backend, ok := c.server.opts.Registry.(interface {
 			Resume(context.Context, string, string, string, string) (*session.Session, error)
@@ -2119,7 +2091,7 @@ func (c *connection) handle(m clientMessage) {
 		}
 		if err != nil {
 			if sess != nil {
-				c.send(withCorr(map[string]any{"t": "ack", "sessionId": sess.ID, "error": err.Error()}, m.CorrID))
+				c.send(ackMessage{reply: replyTo(m), SessionID: &sess.ID, Error: err.Error()})
 				return
 			}
 			c.commandError(m, err)
@@ -2243,7 +2215,7 @@ func (c *connection) handle(m clientMessage) {
 			return
 		}
 		count := sess.ClearPromptQueue()
-		c.send(withCorr(map[string]any{"t": "ack", "sessionId": sess.ID, "cleared": count}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m), SessionID: &sess.ID, Cleared: &count})
 	case "set_rate_limit_auto_continue":
 		sess, ok := c.requireSession(m)
 		if !ok {
@@ -2266,7 +2238,7 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, err)
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "ack", "sessionId": sess.ID, "cleared": count}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m), SessionID: &sess.ID, Cleared: &count})
 	case "input":
 		sess, ok := c.requireSession(m)
 		if !ok {
@@ -2336,7 +2308,7 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, err)
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "ack", "sessionId": m.SessionID, "ok": true, "delivery": delivery}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m), OK: ptr(true), SessionID: &m.SessionID, Delivery: &delivery})
 	case "set_mode":
 		sess, ok := c.requireSession(m)
 		if !ok {
@@ -2374,7 +2346,7 @@ func (c *connection) handle(m clientMessage) {
 				return
 			}
 			slog.Info("spawn progress", "corr_id", strings.Trim(string(m.CorrID), `"`), "agent", m.Spec.Agent, "phase", phase)
-			c.send(withCorr(map[string]any{"t": "spawn_progress", "phase": phase}, m.CorrID))
+			c.send(spawnProgressMessage{reply: replyTo(m), Phase: phase})
 		})
 		sess, err := c.server.launch(spawnCtx, m.Spec)
 		spawnDone.Store(true)
@@ -2399,19 +2371,19 @@ func (c *connection) handle(m clientMessage) {
 		c.handleMCPAuth(m)
 	case "list_agent_distributions":
 		if c.server.opts.AgentDistributions == nil {
-			c.send(withCorr(map[string]any{"t": "agent_distributions", "error": "managed ACP adapters are unavailable"}, m.CorrID))
+			c.send(agentDistributionsMessage{reply: replyTo(m), Error: "managed ACP adapters are unavailable"})
 			return
 		}
 		items, err := c.server.opts.AgentDistributions(context.Background())
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": "agent_distributions", "error": err.Error()}, m.CorrID))
+			c.send(agentDistributionsMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
-		reply := map[string]any{"t": "agent_distributions", "adapters": items}
+		out := agentDistributionsMessage{reply: replyTo(m), Adapters: items}
 		if c.server.opts.ACPForkRebaseProfile != nil {
-			reply["rebaseProfile"] = c.server.opts.ACPForkRebaseProfile()
+			out.RebaseProfile = ptr(c.server.opts.ACPForkRebaseProfile())
 		}
-		c.send(withCorr(reply, m.CorrID))
+		c.send(out)
 	case "set_acp_fork_rebase_profile":
 		if c.server.opts.SetACPForkRebaseProfile == nil {
 			c.commandError(m, errors.New("the ACP fork rebase profile cannot be changed on this host"))
@@ -2481,7 +2453,7 @@ func (c *connection) handle(m clientMessage) {
 		}
 		c.commandAck(m, sessionID)
 		if c.server.opts.Federation != nil {
-			c.send(map[string]any{"t": "hosts", "hosts": c.server.hostsFor(c.scope)})
+			c.send(hostsMessage{Hosts: c.server.hostsFor(c.scope)})
 		}
 	case "get_spawn_options":
 		// The probe launches an ACP process and may first wait to provision the
@@ -2491,31 +2463,32 @@ func (c *connection) handle(m clientMessage) {
 	case "capture_snapshot":
 		snap, err := c.server.opts.Registry.CaptureSnapshot(context.Background(), m.SessionID, browserIDOf(m), m.Name)
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": "snapshots", "error": err.Error()}, m.CorrID))
+			c.send(browserSnapshotsMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
 		snaps, _ := c.server.opts.Registry.ListSnapshots()
-		c.send(withCorr(map[string]any{"t": "snapshots", "captured": snap, "snapshots": snaps}, m.CorrID))
+		c.send(browserSnapshotsMessage{reply: replyTo(m), Captured: &snap, Snapshots: snaps})
 	case "list_snapshots":
 		snaps, err := c.server.opts.Registry.ListSnapshots()
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": "snapshots", "error": err.Error()}, m.CorrID))
+			c.send(browserSnapshotsMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "snapshots", "snapshots": snaps}, m.CorrID))
+		c.send(browserSnapshotsMessage{reply: replyTo(m), Snapshots: snaps})
 	case "delete_snapshot":
 		if err := c.server.opts.Registry.DeleteSnapshot(m.ID); err != nil {
-			c.send(withCorr(map[string]any{"t": "snapshots", "error": err.Error()}, m.CorrID))
+			c.send(browserSnapshotsMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
 		snaps, _ := c.server.opts.Registry.ListSnapshots()
-		c.send(withCorr(map[string]any{"t": "snapshots", "snapshots": snaps}, m.CorrID))
+		c.send(browserSnapshotsMessage{reply: replyTo(m), Snapshots: snaps})
 	case "list_profiles":
 		if m.All {
 			// Older daemons ignore "all" and answer the per-project form
 			// below; clients detect that by the missing recentByProject.
 			if msg, err := c.server.allProfilesMessage(); err == nil {
-				c.send(withCorr(msg, m.CorrID))
+				msg.CorrID = m.CorrID
+				c.send(msg)
 				return
 			} else {
 				slog.Warn("batch profile listing failed; answering per-project", "error", err)
@@ -2523,17 +2496,17 @@ func (c *connection) handle(m clientMessage) {
 		}
 		profiles, recent, err := c.server.opts.Registry.ListProfiles(m.Project)
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": "profiles", "error": err.Error()}, m.CorrID))
+			c.send(profilesMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "profiles", "profiles": profiles, "recent": recent, "project": m.Project}, m.CorrID))
+		c.send(profilesMessage{reply: replyTo(m), Profiles: profiles, Recent: recent, Project: &m.Project})
 	case "rename_profile":
 		if err := c.server.opts.Registry.RenameProfile(m.ID, m.Name); err != nil {
-			c.send(withCorr(map[string]any{"t": "profiles", "error": err.Error()}, m.CorrID))
+			c.send(profilesMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
 		profiles, recent, _ := c.server.opts.Registry.ListProfiles(m.Project)
-		c.send(withCorr(map[string]any{"t": "profiles", "profiles": profiles, "recent": recent, "project": m.Project}, m.CorrID))
+		c.send(profilesMessage{reply: replyTo(m), Profiles: profiles, Recent: recent, Project: &m.Project})
 		c.server.broadcastProfiles("rename_profile")
 	case "reorder_session":
 		if err := c.server.opts.Registry.Reorder(m.SessionID, m.TargetSessionID, m.After); err != nil {
@@ -2632,19 +2605,19 @@ func (c *connection) handle(m clientMessage) {
 		c.commandAck(m, m.SessionID)
 	case "forget_profile":
 		if err := c.server.opts.Registry.ForgetProfile(m.ID, m.Project); err != nil {
-			c.send(withCorr(map[string]any{"t": "profiles", "error": err.Error()}, m.CorrID))
+			c.send(profilesMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
 		profiles, recent, _ := c.server.opts.Registry.ListProfiles(m.Project)
-		c.send(withCorr(map[string]any{"t": "profiles", "profiles": profiles, "recent": recent, "project": m.Project}, m.CorrID))
+		c.send(profilesMessage{reply: replyTo(m), Profiles: profiles, Recent: recent, Project: &m.Project})
 		c.server.broadcastProfiles("forget_profile")
 	case "delete_profile":
 		if err := c.server.opts.Registry.DeleteProfile(m.ID); err != nil {
-			c.send(withCorr(map[string]any{"t": "profiles", "error": err.Error()}, m.CorrID))
+			c.send(profilesMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
 		profiles, recent, _ := c.server.opts.Registry.ListProfiles(m.Project)
-		c.send(withCorr(map[string]any{"t": "profiles", "profiles": profiles, "recent": recent, "project": m.Project}, m.CorrID))
+		c.send(profilesMessage{reply: replyTo(m), Profiles: profiles, Recent: recent, Project: &m.Project})
 		c.server.broadcastProfiles("delete_profile")
 	case "list_paddlers", "paddler_files", "paddler_history", "paddler_details":
 		go c.handlePaddlers(m)
@@ -2683,7 +2656,7 @@ func (c *connection) handle(m clientMessage) {
 	case "get_close_preview":
 		preview, err := c.server.opts.Registry.ClosePreview(context.Background(), m.SessionID)
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": "close_preview", "error": err.Error()}, m.CorrID))
+			c.send(closePreviewMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
 		if preview == nil {
@@ -2692,14 +2665,14 @@ func (c *connection) handle(m clientMessage) {
 			slog.Info("close preview for session that is already gone", "session_id", m.SessionID)
 			preview = &workspace.ClosePreview{}
 		}
-		c.send(withCorr(map[string]any{"t": "close_preview", "preview": preview}, m.CorrID))
+		c.send(closePreviewMessage{reply: replyTo(m), Preview: preview})
 	case "get_diff":
 		diff, err := c.server.opts.Registry.Diff(context.Background(), m.SessionID)
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": "diff", "error": err.Error()}, m.CorrID))
+			c.send(diffMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
-		c.send(withCorr(map[string]any{"t": "diff", "diff": diff}, m.CorrID))
+		c.send(diffMessage{reply: replyTo(m), Diff: diff})
 	case "close_agent":
 		deleteWorktree := true
 		if m.DeleteWorktree != nil {
@@ -2892,7 +2865,7 @@ func (c *connection) handle(m clientMessage) {
 		c.commandAck(m, m.SessionID)
 	case "browser_pages", "browser_select_page", "browser_new_page", "browser_close_page":
 		if c.server.opts.Browser == nil {
-			c.send(withCorr(map[string]any{"t": "browser_pages", "sessionId": m.SessionID, "error": "browser subsystem disabled"}, m.CorrID))
+			c.send(browserPagesMessage{reply: replyTo(m), sessionRef: sessionRef{m.SessionID}, Error: "browser subsystem disabled"})
 			return
 		}
 		if _, ok := c.requireSession(m); !ok {
@@ -2922,12 +2895,12 @@ func (c *connection) handle(m clientMessage) {
 		if err == nil {
 			pages, err = shared.Pages(ctx)
 		}
-		reply := map[string]any{"t": "browser_pages", "sessionId": m.SessionID, "browserId": browserIDOf(m), "data": pages}
+		out := browserPagesMessage{reply: replyTo(m), sessionRef: sessionRef{m.SessionID}, BrowserID: browserIDOf(m), Data: &pages}
 		if err != nil {
 			slog.Warn("browser viewer command failed", "session_id", m.SessionID, "browser_id", browserIDOf(m), "command", m.T, "error", err)
-			reply["error"] = err.Error()
+			out.Error = err.Error()
 		}
-		c.send(withCorr(reply, m.CorrID))
+		c.send(out)
 	case "browser_input":
 		if c.server.opts.Browser == nil {
 			c.commandError(m, errors.New("browser subsystem disabled"))
@@ -2953,7 +2926,7 @@ func (c *connection) handle(m clientMessage) {
 			c.commandError(m, err)
 			return
 		}
-		if len(m.CorrID) > 0 && string(m.CorrID) != "null" {
+		if len(m.CorrID) > 0 {
 			c.commandAck(m, m.SessionID)
 		}
 	case "add_annotation":
@@ -3026,9 +2999,9 @@ func (c *connection) handle(m clientMessage) {
 		}
 		c.commandAnnotationAck(m, sess.ID)
 	case "merge_back":
-		c.send(withCorr(map[string]any{"t": "ack", "sessionId": m.SessionID, "error": "merge_back not implemented yet"}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m), SessionID: &m.SessionID, Error: "merge_back not implemented yet"})
 	default:
-		c.send(withCorr(map[string]any{"t": "ack", "error": m.T + " not implemented yet"}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m), Error: m.T + " not implemented yet"})
 	}
 }
 
@@ -3041,7 +3014,7 @@ func (c *connection) startSearch(m clientMessage) {
 		SearchSessions(context.Context, registry.SessionSearchQuery) (registry.SessionSearchResponse, error)
 	})
 	if !ok {
-		c.send(withCorr(map[string]any{"t": "session_search", "error": "session history search is unsupported"}, m.CorrID))
+		c.send(sessionSearchMessage{reply: replyTo(m), Error: "session history search is unsupported"})
 		return
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
@@ -3057,14 +3030,10 @@ func (c *connection) startSearch(m clientMessage) {
 			Query: m.Query, Limit: m.Limit, MaxHitsPerSession: m.MaxHits, TextOnly: m.TextOnly,
 		})
 		if err != nil {
-			c.send(withCorr(map[string]any{"t": "session_search", "error": err.Error()}, m.CorrID))
+			c.send(sessionSearchMessage{reply: replyTo(m), Error: err.Error()})
 			return
 		}
-		reply := map[string]any{"t": "session_search", "query": m.Query, "results": found.Results}
-		if found.SemanticPending {
-			reply["semanticPending"] = true
-		}
-		c.send(withCorr(reply, m.CorrID))
+		c.send(sessionSearchMessage{reply: replyTo(m), Query: &m.Query, Results: found.Results, SemanticPending: found.SemanticPending})
 	}()
 }
 
@@ -3128,13 +3097,13 @@ func (c *connection) forwardFederation(m clientMessage) {
 			return
 		}
 		if !claimed {
-			var reply map[string]any
+			var reply hostMessage
 			if err := json.Unmarshal([]byte(result), &reply); err != nil {
 				c.commandError(m, err)
 				return
 			}
 			slog.Info("duplicate remote prompt reconciled", "session_id", requestKey, "request_id", m.RequestID)
-			c.send(withCorr(reply, m.CorrID))
+			c.sendHost(reply.answering(m.CorrID))
 			return
 		}
 	}
@@ -3183,7 +3152,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 	m.FederationOrigin = ""
 	if origin == "" {
 		for _, notice := range c.server.linkRelayedMentions(hostID, &m) {
-			c.send(map[string]any{"t": "notice", "text": notice})
+			c.send(noticeMessage{Text: notice})
 		}
 	}
 	payload, err := json.Marshal(m)
@@ -3296,7 +3265,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 		return
 	}
 	slog.Info("remote browser command completed", "type", m.T, "host_id", hostID, "session_id", m.SessionID)
-	var envelope map[string]any
+	var envelope hostMessage
 	if err := json.Unmarshal(response, &envelope); err != nil {
 		c.commandError(m, fmt.Errorf("remote host returned invalid protocol response: %w", err))
 		return
@@ -3323,7 +3292,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 	// stale while the child UI has already updated.
 	if strings.HasSuffix(m.T, "_annotation") || m.T == "clear_annotations" {
 		if annotations, ok := envelope["annotations"]; ok {
-			c.send(map[string]any{
+			c.sendHost(hostMessage{
 				"t":           "annotations",
 				"sessionId":   envelope["sessionId"],
 				"agentId":     envelope["agentId"],
@@ -3346,7 +3315,7 @@ func (c *connection) forwardFederation(m clientMessage) {
 			return
 		}
 	}
-	c.send(envelope)
+	c.sendHost(envelope)
 }
 
 // remoteSessionID namespaces a host-local identifier. Session IDs are the main
@@ -3451,7 +3420,7 @@ func (h *Handler) sessionSummaries(see func(string) bool) []any {
 }
 
 func (c *connection) sendSystemNotifications(corrID json.RawMessage) {
-	c.send(withCorr(map[string]any{"t": "system_notifications", "notifications": c.server.systemNotifications(c.server.sees(c.scope))}, corrID))
+	c.send(systemNotificationsMessage{reply: reply{CorrID: corrID}, Notifications: c.server.systemNotifications(c.server.sees(c.scope))})
 }
 
 // systemNotifications merges this daemon's own notifications with those
@@ -3593,13 +3562,13 @@ func (h *Handler) fetchHostNotifications(hostID string) {
 // signature; the snapshot is recomputed here because it also folds in remote
 // hosts, which the Center itself knows nothing about.
 func (h *Handler) broadcastSystemNotifications([]notifications.Notification) {
-	h.broadcastVisible(func(see func(string) bool) map[string]any {
-		return map[string]any{"t": "system_notifications", "notifications": h.systemNotifications(see)}
+	h.broadcastVisible(func(see func(string) bool) wire.Message {
+		return systemNotificationsMessage{Notifications: h.systemNotifications(see)}
 	})
 }
 
 func (c *connection) commandAck(m clientMessage, sessionID string) {
-	c.send(withCorr(map[string]any{"t": "ack", "sessionId": sessionID}, m.CorrID))
+	c.send(ackMessage{reply: replyTo(m), SessionID: &sessionID})
 }
 
 // commandAnnotationAck broadcasts a mutation to every local subscriber and
@@ -3614,17 +3583,17 @@ func (c *connection) commandAnnotationAck(m clientMessage, sessionID string) {
 		return
 	}
 	c.server.broadcastAnnotationSnapshot(sessionID, annotations)
-	c.send(withCorr(map[string]any{"t": "ack", "sessionId": sessionID, "annotations": annotations}, m.CorrID))
+	c.send(ackMessage{reply: replyTo(m), SessionID: &sessionID, Annotations: annotations})
 }
 func (c *connection) commandError(m clientMessage, err error) {
-	value := map[string]any{"t": "ack", "error": err.Error()}
+	ack := ackMessage{reply: replyTo(m), Error: err.Error()}
 	if m.T == "list_paddlers" || strings.HasPrefix(m.T, "paddler_") {
-		value["ok"] = false
+		ack.OK = ptr(false)
 	}
 	if m.SessionID != "" {
-		value["sessionId"] = m.SessionID
+		ack.SessionID = &m.SessionID
 	}
-	c.send(withCorr(value, m.CorrID))
+	c.send(ack)
 }
 
 // browserIDOf returns the browser instance a command targets, defaulting to
@@ -3659,14 +3628,13 @@ func browserSurfaceOf(m clientMessage) string {
 // whole private display for browser.DisplaySurface, to this client.
 func (c *connection) addFrameListener(sessionID, browserID, surface string) func() {
 	key := browser.InstanceKey(sessionID, browserID)
-	if surface == browser.DisplaySurface {
-		return c.server.opts.Browser.AddDisplayListener(key, func(frame browser.ScreencastFrame) {
-			c.sendFrame(sessionID, map[string]any{"t": "browser_frame", "sessionId": sessionID, "browserId": browserID, "surface": surface, "dataB64": frame.DataB64, "meta": frame.Meta})
-		})
+	send := func(frame browser.ScreencastFrame) {
+		c.sendFrame(browserFrameMessage{sessionRef: sessionRef{sessionID}, BrowserID: browserID, Surface: surface, DataB64: frame.DataB64, Meta: frame.Meta})
 	}
-	return c.server.opts.Browser.AddFrameListener(key, func(frame browser.ScreencastFrame) {
-		c.sendFrame(sessionID, map[string]any{"t": "browser_frame", "sessionId": sessionID, "browserId": browserID, "dataB64": frame.DataB64, "meta": frame.Meta})
-	})
+	if surface == browser.DisplaySurface {
+		return c.server.opts.Browser.AddDisplayListener(key, send)
+	}
+	return c.server.opts.Browser.AddFrameListener(key, send)
 }
 
 // browserView switches which of a session's browsers this client watches.
@@ -3743,7 +3711,7 @@ func (h *Handler) broadcastClosed(sessionID string) {
 		}
 		c.mu.Unlock()
 		if sub != nil {
-			c.send(map[string]any{"t": "agent_closed", "sessionId": sessionID})
+			c.send(agentClosedMessage{sessionRef: sessionRef{sessionID}})
 		}
 	}
 }
@@ -3781,7 +3749,7 @@ func (h *Handler) broadcastAnnotationSnapshot(sessionID string, annotations []st
 		_, subscribed := c.subs[sessionID]
 		c.mu.Unlock()
 		if subscribed {
-			c.send(map[string]any{"t": "annotations", "sessionId": sessionID, "annotations": annotations})
+			c.send(annotationsMessage{sessionRef: sessionRef{sessionID}, Annotations: annotations})
 		}
 	}
 }
@@ -3808,7 +3776,7 @@ func (h *Handler) broadcastAudioPosition(sessionID string, seq, positionMs, upda
 		_, subscribed := c.subs[sessionID]
 		c.mu.Unlock()
 		if subscribed {
-			c.send(map[string]any{"t": "audio_position", "sessionId": sessionID, "seq": seq, "positionMs": positionMs, "updatedAt": updatedAt})
+			c.send(audioPositionMessage{sessionRef: sessionRef{sessionID}, audioPosition: audioPosition{Seq: seq, PositionMs: positionMs, UpdatedAt: updatedAt}})
 		}
 	}
 }
@@ -3819,8 +3787,8 @@ func (h *Handler) BroadcastAgents() { h.broadcastAgents() }
 func (h *Handler) broadcastAgents() {
 	h.agentsMu.Lock()
 	defer h.agentsMu.Unlock()
-	h.broadcastVisible(func(see func(string) bool) map[string]any {
-		return map[string]any{"t": "agents", "agents": h.sessionSummaries(see)}
+	h.broadcastVisible(func(see func(string) bool) wire.Message {
+		return agentsMessage{Agents: h.sessionSummaries(see)}
 	})
 }
 
@@ -3842,7 +3810,7 @@ func (h *Handler) scheduleAgentsBroadcast() {
 	})
 }
 
-var allChannels = []string{"transcript", "pty", "terminals", "browser", "status"}
+var allChannels = []string{channelTranscript, channelPTY, channelTerminals, channelBrowser, channelStatus}
 
 func makeChannels(in []string) map[string]bool {
 	if len(in) == 0 {
@@ -3936,20 +3904,20 @@ func (c *connection) sendWorkspaceEntries(m clientMessage) {
 	}
 	if err != nil {
 		slog.Debug("workspace entries unavailable", "session_id", m.SessionID, "paddler", m.Paddler, "path", m.Path, "err", err)
-		c.send(withCorr(map[string]any{"t": "workspace_entries", "error": err.Error()}, m.CorrID))
+		c.send(workspaceEntriesMessage{reply: replyTo(m), Error: err.Error()})
 		return
 	}
 	if entries == nil {
 		entries = []registry.WorkspaceEntry{}
 	}
-	c.send(withCorr(map[string]any{"t": "workspace_entries", "entries": entries}, m.CorrID))
+	c.send(workspaceEntriesMessage{reply: replyTo(m), Entries: entries})
 }
 
 func (c *connection) subscribe(m clientMessage) {
 	started := time.Now()
 	sess := c.server.opts.Registry.Get(m.SessionID)
 	if sess == nil {
-		c.send(withCorr(map[string]any{"t": "ack", "error": "no such agent: " + m.SessionID}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m), Error: "no such agent: " + m.SessionID})
 		return
 	}
 	viewID := browserIDOf(m)
@@ -3976,11 +3944,11 @@ func (c *connection) subscribe(m clientMessage) {
 		// on the replay lane behind it so a client never sees seq N+1 before
 		// the snapshot ending at N.
 		if sub.replayPending.Load() > 0 {
-			c.sendLiveReplay(sub, eventMessage(sess.ID, le))
+			c.sendLiveReplay(sub, newEventMessage(sess.ID, le))
 			sub.mu.Unlock()
 		} else {
 			sub.mu.Unlock()
-			c.send(eventMessage(sess.ID, le))
+			c.send(newEventMessage(sess.ID, le))
 		}
 		// Status transitions (turn start/end, blocked/unblocked) are the
 		// moments the workspace's git state is likely to have changed, so
@@ -4000,7 +3968,7 @@ func (c *connection) subscribe(m clientMessage) {
 	replay, err := sess.Log.ReplaySince(m.SinceSeq)
 	if err != nil {
 		sub.stop()
-		c.send(withCorr(map[string]any{"t": "ack", "sessionId": m.SessionID, "error": err.Error()}, m.CorrID))
+		c.send(ackMessage{reply: replyTo(m), SessionID: &m.SessionID, Error: err.Error()})
 		return
 	}
 	boundary := int64(0)
@@ -4032,9 +4000,9 @@ func (c *connection) subscribe(m clientMessage) {
 			wanted, partial = lightTranscript(wanted, m.TranscriptTail)
 			slog.Debug("websocket light snapshot", "connection_id", c.id, "session_id", sess.ID, "tail", m.TranscriptTail, "events", before, "kept", len(wanted), "partial", partial)
 		}
-		transcript := make([]map[string]any, 0, len(wanted))
+		transcript := make([]loggedEvent, 0, len(wanted))
 		for _, le := range wanted {
-			transcript = append(transcript, map[string]any{"seq": le.Seq, "ts": le.TS, "event": wireEvent(le.Event)})
+			transcript = append(transcript, newLoggedEvent(le))
 		}
 		annotations, err := c.server.opts.Registry.ListAnnotations(sess.ID)
 		if err != nil || annotations == nil {
@@ -4044,27 +4012,28 @@ func (c *connection) subscribe(m clientMessage) {
 		if c.server.opts.AudioReadySeqs != nil {
 			readySeqs = c.server.opts.AudioReadySeqs(sess.ID)
 		}
-		audioReady := []map[string]any{}
+		audioReady := []audioClip{}
 		if c.server.opts.AudioReady != nil {
 			for _, clip := range c.server.opts.AudioReady(sess.ID) {
-				audioReady = append(audioReady, map[string]any{"seq": clip.Seq, "durationMs": clip.DurationMs})
+				audioReady = append(audioReady, audioClip{Seq: clip.Seq, DurationMs: clip.DurationMs})
 			}
 		}
-		snapshot := map[string]any{"t": "snapshot", "sessionId": sess.ID, "seq": boundary, "transcript": transcript, "status": sess.Status(), "controlMode": sess.ControlMode(), "pendingApprovals": sess.PendingApprovals(), "queuedPrompts": sess.QueuedPrompts(), "annotations": annotations, "audioReadySeqs": readySeqs, "audioReady": audioReady}
-		if partial {
-			snapshot["partial"] = true
+		snapshot := snapshotMessage{
+			sessionRef: sessionRef{sess.ID}, Seq: boundary, Transcript: transcript, Partial: partial,
+			Status: sess.Status(), ControlMode: sess.ControlMode(), PendingApprovals: sess.PendingApprovals(), QueuedPrompts: sess.QueuedPrompts(),
+			Annotations: annotations, AudioReadySeqs: readySeqs, AudioReady: audioReady,
 		}
 		if pos, err := c.server.opts.Registry.AudioPosition(sess.ID); err == nil && pos != nil {
-			snapshot["audioPosition"] = map[string]any{"seq": pos.Seq, "positionMs": pos.PositionMs, "updatedAt": pos.UpdatedAt}
+			snapshot.AudioPosition = &audioPosition{Seq: pos.Seq, PositionMs: pos.PositionMs, UpdatedAt: pos.UpdatedAt}
 		}
-		if !c.sendSnapshot(sub, sess.ID, snapshot, m.PagedReplay) {
+		if !c.sendSnapshot(sub, snapshot, m.PagedReplay) {
 			sub.stop()
 			return
 		}
 	} else {
 		for _, le := range replay.Events {
 			if sub.wants(le.Event) {
-				if !c.sendReplay(sub, eventMessage(sess.ID, le)) {
+				if !c.sendReplay(sub, newEventMessage(sess.ID, le)) {
 					sub.stop()
 					return
 				}
@@ -4084,7 +4053,7 @@ func (c *connection) subscribe(m clientMessage) {
 		}
 	}
 	if queueRelevant {
-		if !c.sendReplay(sub, map[string]any{"t": "prompt_queue", "sessionId": sess.ID, "queuedPrompts": queuedPrompts}) {
+		if !c.sendReplay(sub, promptQueueMessage{sessionRef: sessionRef{sess.ID}, QueuedPrompts: queuedPrompts}) {
 			sub.stop()
 			return
 		}
@@ -4101,7 +4070,7 @@ func (c *connection) subscribe(m clientMessage) {
 		sub.mu.Unlock()
 		for _, le := range pending {
 			if le.Seq > boundary {
-				if !c.sendReplay(sub, eventMessage(sess.ID, le)) {
+				if !c.sendReplay(sub, newEventMessage(sess.ID, le)) {
 					sub.stop()
 					return
 				}
@@ -4117,7 +4086,11 @@ func (c *connection) subscribe(m clientMessage) {
 			if dialogs == nil {
 				dialogs = []browser.PendingDialog{}
 			}
-			c.send(map[string]any{"t": "browser_state", "sessionId": sess.ID, "browserId": browserID, "active": state.Active, "controlOwner": state.ControlOwner, "dialogs": dialogs, "agentWaiting": state.AgentWaiting, "window": state.Window, "nativeAvailable": state.NativeAvailable, "displayAvailable": state.DisplayAvailable})
+			c.send(browserStateMessage{
+				sessionRef: sessionRef{sess.ID}, BrowserID: browserID, Active: state.Active, ControlOwner: state.ControlOwner,
+				Dialogs: dialogs, AgentWaiting: state.AgentWaiting, Window: state.Window,
+				NativeAvailable: state.NativeAvailable, DisplayAvailable: state.DisplayAvailable,
+			})
 		})
 		sub.mu.Lock()
 		active := sub.active.Load()
@@ -4145,7 +4118,7 @@ func (c *connection) subscribe(m clientMessage) {
 			}
 		}
 	}
-	c.sendReplay(sub, withCorr(map[string]any{"t": "ack", "sessionId": m.SessionID}, m.CorrID))
+	c.sendReplay(sub, ackMessage{reply: replyTo(m), SessionID: &m.SessionID})
 	slog.Info("websocket replay completed", "connection_id", c.id, "session_id", sess.ID, "elapsed_ms", time.Since(started).Milliseconds(), "queue_bytes", c.queuedBytes.Load())
 }
 
@@ -4263,10 +4236,7 @@ func (c *connection) unsubscribe(m clientMessage) {
 	if frameOff != nil {
 		frameOff()
 	}
-	c.send(withCorr(map[string]any{"t": "ack", "sessionId": m.SessionID}, m.CorrID))
+	c.send(ackMessage{reply: replyTo(m), SessionID: &m.SessionID})
 }
 
-func eventMessage(id string, le eventlog.LoggedEvent) map[string]any {
-	return map[string]any{"t": "event", "sessionId": id, "seq": le.Seq, "ts": le.TS, "event": wireEvent(le.Event)}
-}
 func wireEvent(ev eventlog.Event) json.RawMessage { b, _ := ev.NormalizedJSON(); return b }

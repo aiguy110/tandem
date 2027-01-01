@@ -9,21 +9,30 @@ import (
 	"github.com/aiguy110/tandem/internal/iroh"
 )
 
-// PathUnreachable: the peer did not answer when it was last dialled.
-const PathUnreachable = "unreachable"
+// How the peer of a link is reached.
+//
+//ts:name LinkPath
+const (
+	PathDirect  = iroh.PathDirect
+	PathRelayed = iroh.PathRelayed
+	// PathUnreachable: the peer did not answer when it was last dialled.
+	PathUnreachable = "unreachable"
+)
 
 // Relays is the relay settings and what became of them.
+//
+//ts:name RelayStatus
 type Relays struct {
 	Public bool     `json:"public"`
-	Custom []string `json:"custom"`
+	Custom []string `json:"custom" ts:"nonnull"`
 	// Available is false in a build that cannot reach other hosts by invite.
 	Available bool `json:"available"`
 	// Running: the endpoint is on the network, which it is while there are
 	// links or invites. Connected lists the relays peers can use to reach it.
 	Running    bool     `json:"running"`
-	Connected  []string `json:"connected"`
+	Connected  []string `json:"connected" ts:"optional,nonnull"`
 	Error      string   `json:"error,omitempty"`
-	EndpointID string   `json:"endpointId"`
+	EndpointID string   `json:"endpointId" ts:"optional"`
 }
 
 func (s *Service) Relays() Relays {

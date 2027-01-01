@@ -51,11 +51,14 @@ func call(t *testing.T, s *Service, token, op, body string) (*httptest.ResponseR
 
 func eventRevision(t *testing.T, ev eventlog.Event) Revision {
 	t.Helper()
-	var rev Revision
-	if err := json.Unmarshal(ev.Payload, &rev); err != nil || rev.Kind != EventKind {
+	var logged struct {
+		Kind string `json:"kind"`
+		Revision
+	}
+	if err := json.Unmarshal(ev.Payload, &logged); err != nil || logged.Kind != EventKind {
 		t.Fatalf("payload=%s err=%v", ev.Payload, err)
 	}
-	return rev
+	return logged.Revision
 }
 
 func TestPublishCommitsRevisionAndAppendsTranscriptEvent(t *testing.T) {

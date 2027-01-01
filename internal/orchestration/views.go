@@ -14,13 +14,13 @@ import (
 // TriggerView is a trigger as the browser and agents see it.
 type TriggerView struct {
 	ID                string        `json:"id"`
-	Owner             string        `json:"owner"`
+	Owner             string        `json:"owner"` // paddler slug or "user"
 	Name              string        `json:"name"`
 	Match             Match         `json:"match"`
 	Action            TriggerAction `json:"action"`
 	DebounceSec       int           `json:"debounceSec"`
 	MaxPerHour        int           `json:"maxPerHour"`
-	Status            string        `json:"status"`
+	Status            string        `json:"status" ts:"TriggerStatus"`
 	Reason            string        `json:"reason,omitempty"`
 	ProposerSessionID string        `json:"proposerSessionId,omitempty"`
 	ProposerName      string        `json:"proposerName,omitempty"`
@@ -28,7 +28,8 @@ type TriggerView struct {
 	LastFiredAt       string        `json:"lastFiredAt,omitempty"`
 	FiresLastHour     int           `json:"firesLastHour"`
 	PendingCount      int           `json:"pendingCount"`
-	// Declared marks a trigger written in its paddler's paddler.md.
+	// Declared marks a trigger written in its paddler's paddler.md: the user
+	// can only pause it; removing it from the file deletes it.
 	Declared bool `json:"declared,omitempty"`
 	// Replaces is, on a proposal, the trigger approval updates in place.
 	Replaces string `json:"replaces,omitempty"`
@@ -39,11 +40,11 @@ type TimerView struct {
 	Paddler   string `json:"paddler"`
 	Note      string `json:"note"`
 	FireAt    string `json:"fireAt"`
-	Status    string `json:"status"`
+	Status    string `json:"status" ts:"'armed' | 'fired' | 'cancelled'"`
 	CreatedAt string `json:"createdAt"`
 	// Session is "same" or "fresh" in timer_set's result for a per-thread
 	// paddler: which session the timer wakes.
-	Session string `json:"session,omitempty"`
+	Session string `json:"session,omitempty" ts:"-"`
 }
 
 type IntentView struct {
@@ -51,8 +52,8 @@ type IntentView struct {
 	Paddler     string `json:"paddler"`
 	Description string `json:"description"`
 	Match       Match  `json:"match"`
-	Action      string `json:"action"`
-	Status      string `json:"status"`
+	Action      string `json:"action" ts:"'inject' | 'wake'"`
+	Status      string `json:"status" ts:"'armed' | 'fired' | 'done' | 'expired' | 'cancelled'"`
 	Fires       int    `json:"fires"`
 	MaxFires    int    `json:"maxFires"`
 	CooldownSec int    `json:"cooldownSec"`

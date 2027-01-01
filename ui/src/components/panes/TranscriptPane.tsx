@@ -4,7 +4,7 @@ import { LOCAL_HOST_ID, isLocalHost, subagentActive, subagentPeer, useStore } fr
 import { UnifiedDiff } from '../diff/UnifiedDiff';
 import { createUnifiedPatch } from '../diff/textDiff';
 import type { AckResult, DraftAttachment, PromptProgress, SessionView } from '../../store';
-import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionItem, AuthMethod, ContextMarker, Elicitation, ElicitationContent, ElicitationResolution, FederationHost, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, WireEvent, WorkspaceEntry } from '../../wire';
+import type { AgentAddress, AgentEnvelope, Annotation, Approval, ApprovalOption, AttentionItem, AuthMethod, ContextMarker, Elicitation, ElicitationContent, ElicitationResolution, FederationHost, ImageAssetRef, PaddlerView, PromptBlock, QueuedPrompt, NewRepoSessionTargets, SlashCommand, SubagentInfo, ToolStatus, SessionEvent, WorkspaceEntry } from '../../wire';
 import { storedToken } from '../../ws/client';
 import { addressHost, addressHostLabel, addressRef, adminHosts, agentHostLabel, canAdminHost, sessionRef, sessionRoute, splitSessionId, findAgentByAddress, hostRefLabel, readableHosts } from '../../messaging';
 import { parseNewRepoSessionQuery, profileSettings, NEW_REPO_SESSION_PREFIX } from '../../newRepoSession';
@@ -39,7 +39,7 @@ import type { ArtifactEvent } from '../../artifacts';
 // tool rows are skipped for v1) can be anchored to it and turned into a
 // durable Annotation. `permission` and `plan` rows are never annotatable.
 
-type PlanEvent = Extract<WireEvent, { kind: 'plan' }>;
+type PlanEvent = Extract<SessionEvent, { kind: 'plan' }>;
 
 // ts (Unix ms) is absent on events from hosts too old to send it. A message's
 // is that of its last chunk, live and replayed alike.
@@ -150,7 +150,7 @@ function MessageTime({ ts, kind }: { ts: number; kind: Item['kind'] }) {
   return <time className={`message-time${kind === 'message' ? '' : ' boxed'}${kind === 'user' ? ' end' : ''}`} dateTime={at.toISOString()} title={at.toLocaleString([], { dateStyle: 'full', timeStyle: 'medium' })}>{label}</time>;
 }
 
-function build(events: { seq: number; ts?: number; event: WireEvent }[], pending: Approval[]): Item[] {
+function build(events: { seq: number; ts?: number; event: SessionEvent }[], pending: Approval[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, Extract<Item, { kind: 'tool' }>>();
   const terms = new Map<string, Extract<Item, { kind: 'terminal' }>>();

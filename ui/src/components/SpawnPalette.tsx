@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { LOCAL_HOST_ID, useStore } from '../store';
 import { fuzzyFilter, fuzzyFilterFields } from '../fuzzy';
-import type { BrowserSnapshot, FederationHost, GitRefInfo, Profile, RepoInfo, SpawnSpec, ToolStatus, WireEvent } from '../wire';
+import type { BrowserSnapshot, FederationHost, GitRefInfo, Profile, RepoInfo, SpawnSpec, ToolStatus, SessionEvent } from '../wire';
 import { paddlerRepo, railSession } from '../paddlers';
 import { usePresence, useValuePresence } from '../transitions';
 import { EMPTY_HARNESS_DEFAULTS, findProfile, harnessChoices, harnessForProfile, HarnessSettingsFields, offeredSettings, useSpawnOptions } from './launchSettings';
@@ -26,7 +26,7 @@ export interface DelegatedWorkPreview {
 // events point back to the spawning tool call. Summarize only top-level roots,
 // since nested delegates are part of that root's work rather than additional
 // hand-off units. Sessions from older daemons simply produce no preview.
-export function delegatedWorkPreview(events: { seq: number; event: WireEvent }[]): DelegatedWorkPreview | null {
+export function delegatedWorkPreview(events: { seq: number; event: SessionEvent }[]): DelegatedWorkPreview | null {
   const tools = new Map<string, { title: string; status: ToolStatus; parentId?: string; order: number }>();
   const referencedParents = new Set<string>();
   for (const { seq, event } of events) {

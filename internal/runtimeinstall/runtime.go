@@ -353,15 +353,16 @@ func (u UpdateInfo) OfferKey() string {
 	return u.LatestVersion
 }
 
+//ts:name ManagedAdapter
 type AdapterStatus struct {
 	Agent             string   `json:"agent"`
 	Package           string   `json:"package"`
 	Constraint        string   `json:"constraint"`
 	CurrentVersion    string   `json:"currentVersion"`
-	InstalledVersions []string `json:"installedVersions"`
+	InstalledVersions []string `json:"installedVersions" ts:"nonnull"`
 	// AvailableVersions is every published version, newest first — not only the
 	// ones inside Constraint, which only seeds a fresh install.
-	AvailableVersions []string `json:"availableVersions"`
+	AvailableVersions []string `json:"availableVersions" ts:"nonnull"`
 	// LatestVersion is the newest published *release*. AvailableVersions can lead
 	// with a prerelease (1.12.1-preview.1 outranks 1.12.0 in semver), and an
 	// "update to latest" action must never mean "move onto a preview", so this is

@@ -83,16 +83,16 @@ type inferenceSetting struct {
 type inferenceRoute struct {
 	Kind      string               `json:"kind"`
 	Model     string               `json:"model"`
-	Providers []inference.Provider `json:"providers"`
+	Providers []inference.Provider `json:"providers" ts:"nonnull"`
 }
 
 type inferenceFeature struct {
 	ID       string             `json:"id"`
 	Name     string             `json:"name"`
-	State    string             `json:"state"`
+	State    string             `json:"state" ts:"'on' | 'off' | 'unconfigured' | 'error'"`
 	Detail   string             `json:"detail,omitempty"`
-	Settings []inferenceSetting `json:"settings"`
-	Routes   []inferenceRoute   `json:"routes"`
+	Settings []inferenceSetting `json:"settings" ts:"optional,nonnull"`
+	Routes   []inferenceRoute   `json:"routes" ts:"optional,nonnull"`
 	Last     *modelAnswer       `json:"last,omitempty"`
 }
 
@@ -104,14 +104,16 @@ type inferenceModel struct {
 	Endpoint      string   `json:"endpoint"`
 	EndpointModel string   `json:"endpointModel,omitempty"`
 	APIKeySet     bool     `json:"apiKeySet"`
-	Headers       []string `json:"headers"`
-	ShareWith     []string `json:"shareWith"`
+	Headers       []string `json:"headers" ts:"optional,nonnull"`
+	ShareWith     []string `json:"shareWith" ts:"optional,nonnull"`
 	Billing       string   `json:"billing,omitempty"`
 }
 
+//ts:name InferenceSettings
+//ts:export
 type inferencePage struct {
-	Features []inferenceFeature `json:"features"`
-	Models   []inferenceModel   `json:"models"`
+	Features []inferenceFeature `json:"features" ts:"optional,nonnull"`
+	Models   []inferenceModel   `json:"models" ts:"optional,nonnull"`
 }
 
 // inferenceSettings describes the model each feature uses. It copies only named

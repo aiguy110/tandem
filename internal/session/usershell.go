@@ -124,10 +124,10 @@ func (s *Session) rememberAuthMethods(methods []agentadapter.TerminalAuthMethod)
 
 // authMethodSummaries is the client-visible part of the sign-in methods; the
 // command and environment stay in the daemon.
-func authMethodSummaries(methods []agentadapter.TerminalAuthMethod) []map[string]string {
-	out := make([]map[string]string, 0, len(methods))
+func authMethodSummaries(methods []agentadapter.TerminalAuthMethod) []agentadapter.AuthMethod {
+	out := make([]agentadapter.AuthMethod, 0, len(methods))
 	for _, m := range methods {
-		out = append(out, map[string]string{"id": m.ID, "name": m.Name, "description": m.Description})
+		out = append(out, agentadapter.AuthMethod{ID: m.ID, Name: m.Name, Description: m.Description})
 	}
 	return out
 }

@@ -819,10 +819,16 @@ instead of hard-coding agent names. Launch commands and environment values stay 
 
 ## Messages
 
+The Go structs of the messages are the definition: `internal/wsserver/commands.go` for browser →
+daemon, `internal/wsserver/messages*.go` and the event payload structs for daemon → browser.
+`go generate ./internal/wire` writes the UI's types from them to `ui/src/wire.gen.ts`, and CI
+fails when that file is out of date. `internal/wire` documents the `//ts:` comments and `ts`
+tags that say what Go's types cannot.
+
 All client messages accept an optional `corrId` echoed back on the matching `ack`.
 
 A browser → daemon frame may be at most 32 MiB (`wsserver.MaxClientMessageBytes`,
-mirrored by `MAX_CLIENT_MESSAGE_BYTES` in `ui/src/wire.ts`). The daemon closes the socket
+`MAX_CLIENT_MESSAGE_BYTES` in the UI). The daemon closes the socket
 (1009) on anything larger, and the UI replays unacknowledged prompts on reconnect, so the UI
 fails an oversized `prompt`/`steer`/`aside` locally instead of sending it.
 

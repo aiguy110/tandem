@@ -9,7 +9,7 @@
 
 import { fuzzyScore } from './fuzzy';
 import type { SessionView } from './store';
-import type { ResumableSession, SessionSearchHit, SessionSearchResult } from './wire';
+import type { ResumableSession, ResumeCatalog, SessionSearchHit, SessionSearchResult } from './wire';
 
 // How well the query matched, best first. Compared before FIELD. PHRASE and
 // PASSAGE are transcripts containing the query, or a run of its words,
@@ -39,7 +39,7 @@ function quotedText(query: string): string | undefined {
 const WORD_BOUNDARY = /[\s/_\-.]/;
 
 export interface ResumeEntry {
-  session: ResumableSession;
+  session: HostSession;
   hits: SessionSearchHit[];
   // Set when a running agent owns this session: Resume focuses it instead of
   // spawning a second agent to resume the same transcript.
@@ -61,19 +61,25 @@ export interface ResumeGroup {
   entries: ResumeEntry[];
 }
 
-export function sessionKey(session: ResumableSession): string {
-	return `${session.hostId ?? 'local'}\0${session.agent}\0${session.externalSessionId || session.sessionId || session.cwd}`;
+// A session as its host lists it, tagged with that host. The local host's
+// sessions have no tag.
+export type HostSession = ResumableSession & { hostId?: string; hostName?: string };
+export type HostCatalog = Omit<ResumeCatalog, 'sessions'> & { sessions: HostSession[] };
+export type HostSearchResult = Omit<SessionSearchResult, 'session'> & { session: HostSession };
+
+export function sessionKey(session: HostSession): string {
+	return `${session.hostId ?? 'local'}\0${session.agent}\0${session.sessionId || session.agentId || session.cwd}`;
 }
 
-export function sessionName(session: ResumableSession): string {
-	return session.title || session.agentName || session.externalSessionId || 'Untitled session';
+export function sessionName(session: HostSession): string {
+	return session.title || session.sessionName || session.sessionId || 'Untitled session';
 }
 
-function repoKeyOf(session: ResumableSession): string {
+function repoKeyOf(session: HostSession): string {
   return session.repoPath || session.repo || session.cwd || 'unknown';
 }
 
-function repoLabelOf(session: ResumableSession): string {
+function repoLabelOf(session: HostSession): string {
   return session.repo || lastSegment(session.repoPath) || lastSegment(session.cwd) || 'Unknown repository';
 }
 
@@ -98,18 +104,18 @@ export function matchQuality(query: string, target: string): number {
 
 // A running agent may have no resumable-catalog row yet (no ACP session id
 // recorded, or the catalog is mid-refresh), so Resume synthesizes one. It is
-	// never resumed — live sessionId routes selection to focus instead.
-export function sessionFromLiveAgent(agent: SessionView): ResumableSession {
+// never resumed: a live agentId routes selection to focus instead.
+export function sessionFromLiveAgent(agent: SessionView): HostSession {
   return {
-		externalSessionId: '',
+    sessionId: '',
     source: 'tandem',
     agent: agent.agent ?? '',
     cwd: agent.workspace.cwd,
     repo: agent.workspace.repo,
     repoPath: agent.workspace.repoPath,
     title: agent.name,
-    sessionId: agent.id,
-    agentName: agent.name,
+    agentId: agent.id,
+    sessionName: agent.name,
     branch: agent.workspace.branch,
     live: true,
     status: agent.status,
@@ -123,8 +129,8 @@ export function sessionFromLiveAgent(agent: SessionView): ResumableSession {
 
 // Incidental identifiers, kept searchable at the lowest field priority so a
 // branch or agent name stays findable without competing with real titles.
-function contextText(session: ResumableSession): string {
-	return [session.agent, session.branch, session.cwd, session.externalSessionId].filter(Boolean).join(' ');
+function contextText(session: HostSession): string {
+	return [session.agent, session.branch, session.cwd, session.sessionId].filter(Boolean).join(' ');
 }
 
 // Recency is the final tiebreaker, and the only ordering when the query is
@@ -161,7 +167,7 @@ function rankEntry(entry: ResumeEntry, query: string, verbatim: boolean): boolea
   consider(FIELD.REPO, repoLabelOf(entry.session));
   consider(FIELD.CONTEXT, contextText(entry.session));
   // On its own, so that a link to a closed session finds exactly that one.
-  if (entry.session.sessionId) consider(FIELD.CONTEXT, entry.session.sessionId);
+  if (entry.session.agentId) consider(FIELD.CONTEXT, entry.session.agentId);
   if (entry.hits.length > 0) {
     // The daemon already ranked the transcript results; entry.score holds that
     // ordering, so it is preserved as the within-tier tiebreak.
@@ -178,14 +184,14 @@ function rankEntry(entry: ResumeEntry, query: string, verbatim: boolean): boolea
 // daemon's relevance order, which is preserved within the transcript tier.
 export function buildResumeGroups(
   query: string,
-  sessions: ResumableSession[],
+  sessions: HostSession[],
   liveAgents: SessionView[],
-  historyResults: SessionSearchResult[],
+  historyResults: HostSearchResult[],
 ): ResumeGroup[] {
   const quoted = quotedText(query.trim());
   const trimmed = (quoted ?? query).trim();
   const byKey = new Map<string, ResumeEntry>();
-  const add = (session: ResumableSession) => {
+  const add = (session: HostSession) => {
     const key = sessionKey(session);
     const existing = byKey.get(key);
     if (existing) return existing;
@@ -200,7 +206,7 @@ export function buildResumeGroups(
   // overlays the catalog row rather than adding a duplicate.
   const byAgentId = new Map<string, ResumeEntry>();
   for (const entry of byKey.values()) {
-    if (entry.session.sessionId) byAgentId.set(entry.session.sessionId, entry);
+    if (entry.session.agentId) byAgentId.set(entry.session.agentId, entry);
   }
   for (const agent of liveAgents) {
     const existing = byAgentId.get(agent.id);
@@ -211,7 +217,7 @@ export function buildResumeGroups(
       live: true,
       status: agent.status,
       title: entry.session.title || agent.name,
-      agentName: agent.name,
+      sessionName: agent.name,
       repo: entry.session.repo || agent.workspace.repo,
       repoPath: entry.session.repoPath || agent.workspace.repoPath,
       branch: entry.session.branch || agent.workspace.branch,

@@ -14,6 +14,7 @@ import { frontendVersion } from './version';
 import { loadAppearance, saveAppearance, type Appearance } from './appearance';
 import { loadSpawnCache, saveSpawnCache, type DirsStatus, type HostProfiles } from './spawnCache';
 import { controllableHosts, findAgentByAddress, readableHosts, sessionRoute } from './messaging';
+import type { HostCatalog, HostSearchResult, HostSession } from './resume';
 import { NEW_REPO_SESSION_PREFIX } from './newRepoSession';
 import { parseSessionRoute, sessionUrl } from './sessionLinks';
 import { NEW_PADDLER_SESSION_PREFIX } from './newPaddlerSession';
@@ -22,6 +23,7 @@ import type {
   QuickSendAttachment,
   SessionStatus,
   SessionSummary,
+  SummaryWorkspace,
   SubagentInfo,
   SessionBuild,
   AgentAddress,
@@ -35,8 +37,7 @@ import type {
   AutomationJob,
   AutomationRun,
   BrowserDialog,
-  BrowserInputWire,
-  BrowserSurface,
+  BrowserInputEvent,
   BrowserInstance,
   BrowserInstanceGrant,
   BrowserInstanceSource,
@@ -62,7 +63,7 @@ import type {
   InvitePreview,
 CreatedPairing, HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview,
   InviteTerms,
-  RelaySettings,
+  RelayConfig,
   RelayStatus,
   SessionLineage,
   StartedSession,
@@ -99,7 +100,6 @@ CreatedPairing, HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostP
   Profile,
   NewRepoSessionTargets,
   RepoInfo,
-  ResumableSession,
   ResumeCatalog,
   SessionSearchResult,
   ServerMsg,
@@ -112,12 +112,11 @@ CreatedPairing, HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostP
   SpawnOptions,
   PromptBlock,
   QueuedPrompt,
-  WireEvent,
+  SessionEvent,
   WorkspaceDiff,
   WorkspaceEntry,
   ClientDiag,
   ContextMarker,
-  SessionEvent,
   ElicitationAction,
   ElicitationContent,
 } from './wire';
@@ -200,8 +199,8 @@ export interface SecretRequest {
   existing?: { name: string; username?: string }[];
 }
 
-export function secretRequestFromEvent({ kind: _kind, ...request }: Extract<SessionEvent, { kind: 'secret_request' }>): SecretRequest {
-  return request;
+export function secretRequestFromEvent({ kind: _kind, hosts, fields, ...request }: Extract<SessionEvent, { kind: 'secret_request' }>): SecretRequest {
+  return { ...request, hosts: hosts ?? undefined, fields: fields ?? undefined };
 }
 
 // Severity of a completed-turn notification, in ascending order of urgency.
@@ -300,21 +299,9 @@ export interface SessionView {
     permission?: string;
     snapshot?: string;
   };
-  workspace: {
-    kind: 'worktree' | 'existing' | 'sandbox';
-    repo: string;
-    repoPath: string;
-    branch: string;
-    cwd: string;
-    gitState?: 'dirty' | 'ahead' | 'behind' | 'diverged' | 'merged' | 'synced' | 'target_missing' | 'unknown';
-    ahead?: number;
-    behind?: number;
-    targetRef?: string;
-    targetKind?: 'local-branch' | 'remote-branch' | 'detached';
-    startCommit?: string;
-  };
+  workspace: SummaryWorkspace;
   status: SessionStatus;
-  events: { seq: number; ts?: number; event: WireEvent }[]; // transcript/terminals channel, seq-ordered
+  events: { seq: number; ts?: number; event: SessionEvent }[]; // transcript/terminals channel, seq-ordered
   lastSeq: number;
   pendingApprovals: Approval[];
   turnNotifications: TurnNotification[];
@@ -350,7 +337,7 @@ export interface SessionView {
   browserViewId: string;
   // Browser-local choice to watch the viewed instance's whole display
   // (native dialogs, file pickers) instead of its page.
-  browserSurface?: BrowserSurface;
+  browserSurface?: BrowserInputEvent['surface'];
   browserInstanceRequests: BrowserInstanceRequest[];
   // Standing approvals: matching browser requests open without asking.
   browserGrants: BrowserInstanceGrant[];
@@ -468,7 +455,7 @@ export interface OrchestrationView {
 
 // A session search's results so far, across hosts.
 export interface SessionSearchProgress {
-  results: SessionSearchResult[];
+  results: HostSearchResult[];
   // Names of hosts yet to answer in full.
   pendingHosts: string[];
   failures: { host: string; error: string }[];
@@ -566,8 +553,8 @@ export interface StoreState {
   automationByHost: Record<string, HostAutomation>;
   // Resume palette: the resumable-session catalog (null until first fetched) and
   // a loading flag while the daemon probes sessions for external sessions.
-  resumeCatalog: ResumeCatalog | null;
-  resumeCatalogByHost: Record<string, ResumeCatalog>;
+  resumeCatalog: HostCatalog | null;
+  resumeCatalogByHost: Record<string, HostCatalog>;
   resumePendingHostIds: Record<string, boolean>;
   resumeLoading: boolean;
   // What the Resume palette searches for when it opens.
@@ -697,7 +684,7 @@ export interface StoreState {
   // results as hosts answer; the promise resolves with the final ones, or
   // never once signal aborts the search.
   searchSessions: (query: string, hostId?: string, options?: { signal?: AbortSignal; onUpdate?: (progress: SessionSearchProgress) => void }) => Promise<SessionSearchProgress>;
-  resumeSession: (s: ResumableSession) => Promise<AckResult>;
+  resumeSession: (s: HostSession) => Promise<AckResult>;
   enterTerminal: (sessionId: string, interrupt?: boolean) => Promise<AckResult>;
   leaveTerminal: (sessionId: string) => Promise<AckResult>;
   // User escape-hatch shell (Terminal tab).
@@ -842,7 +829,7 @@ export interface StoreState {
   moveHostLink: (peerHost: string, terms: HostLinkAccess) => Promise<HostLinkInfo>;
   removeHost: (peerHost: string) => Promise<string>;
   // Reads the host's Iroh relays, or saves and applies new ones.
-  requestRelaySettings: (hostId?: string, relays?: RelaySettings, signal?: AbortSignal) => Promise<RelayStatus>;
+  requestRelaySettings: (hostId?: string, relays?: RelayConfig, signal?: AbortSignal) => Promise<RelayStatus>;
   // Reads or changes who else may use the paddler's dashboard; resolves to
   // the access afterwards.
   requestDashboardAccess: (slug: string, action: DashboardAccessAction, hostId?: string, signal?: AbortSignal) => Promise<DashboardAccess>;
@@ -892,10 +879,10 @@ export interface StoreState {
   restartBrowser: (sessionId: string, snapshotId?: string) => Promise<AckResult>;
   restartHarness: (sessionId: string) => Promise<AckResult>;
   forkSession: (sessionId: string, at?: { seq: number; edit?: PromptBlock[] }) => Promise<AckResult>;
-  browserInput: (sessionId: string, event: BrowserInputWire) => void;
+  browserInput: (sessionId: string, event: BrowserInputEvent) => void;
   /** Lists tabs in the viewed browser, optionally after selecting, opening, or closing one. */
   browserPages: (sessionId: string, action?: string | { newPage: true } | { closePage: string }) => Promise<BrowserPages>;
-  browserNavigate: (sessionId: string, event: BrowserInputWire) => Promise<AckResult>;
+  browserNavigate: (sessionId: string, event: BrowserInputEvent) => Promise<AckResult>;
   toggleWheel: (sessionId: string) => void;
   setBrowserControl: (sessionId: string, browserId: string, action: 'grab' | 'release') => void;
   // Acknowledge an agent's request when the user already owns this browser.
@@ -910,7 +897,7 @@ export interface StoreState {
   // Browser instances. Commands above act on the session's viewed instance.
   setBrowserView: (sessionId: string, browserId: string) => void;
   // Switches the viewed instance between its page and its whole display.
-  setBrowserSurface: (sessionId: string, surface: BrowserSurface | undefined) => void;
+  setBrowserSurface: (sessionId: string, surface: BrowserInputEvent['surface']) => void;
   closeBrowserInstance: (sessionId: string, browserId: string) => Promise<AckResult>;
   // Clears an agent's takeover request without taking the wheel (e.g. its
   // browser died); the waiting tool call is told it was dismissed.
@@ -1073,7 +1060,7 @@ const MAX_LINK_PULSES = 20;
 // An inbound message counts as live only when it was sent moments ago; older
 // ones are history replayed on (re)subscribe.
 const LINK_PULSE_LIVE_MS = 10_000;
-function linkPulse(st: Pick<StoreState, 'sessions' | 'hosts'>, to: string, event: WireEvent): LinkPulse | null {
+function linkPulse(st: Pick<StoreState, 'sessions' | 'hosts'>, to: string, event: SessionEvent): LinkPulse | null {
   if (event.kind !== 'agent_message' || event.direction !== 'in') return null;
   const now = Date.now();
   if (!(now - Date.parse(event.envelope.sentAt) < LINK_PULSE_LIVE_MS)) return null;
@@ -1090,14 +1077,14 @@ const pendingCleanupLists = new Map<string, { resolve: (report: CleanupReport) =
 const pendingCleanupDiskUsage = new Map<string, { resolve: (usage: CleanupDiskUsage) => void; reject: (error: Error) => void }>();
 // list_paddlers requests in flight, by corrId → host.
 const pendingPaddlerLists = new Map<string, string>();
-const pendingPaddlerFiles = new Map<string, { resolve: (files: { paddlerMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
-const pendingPaddlerHistory = new Map<string, { resolve: (commits: PaddlerCommit[]) => void; reject: (error: Error) => void }>();
-const pendingPaddlerDetails = new Map<string, { resolve: (details: PaddlerDetails) => void; reject: (error: Error) => void }>();
+const pendingPaddlerFiles = new Map<string | undefined, { resolve: (files: { paddlerMd: string; memoryMd: string }) => void; reject: (error: Error) => void }>();
+const pendingPaddlerHistory = new Map<string | undefined, { resolve: (commits: PaddlerCommit[]) => void; reject: (error: Error) => void }>();
+const pendingPaddlerDetails = new Map<string | undefined, { resolve: (details: PaddlerDetails) => void; reject: (error: Error) => void }>();
 // telegram_admin, people_admin, dashboard_access and lineage requests in flight.
-const pendingAdmin = new Map<string, (result?: unknown, error?: string) => void>();
-const pendingCollections = new Map<string, { resolve: (page: CollectionsPage) => void; reject: (error: Error) => void }>();
-const pendingDashboardReads = new Map<string, (result?: unknown, error?: string) => void>();
-const dashboardSpawnProgress = new Map<string, (phase: DashboardSpawnPhase) => void>();
+const pendingAdmin = new Map<string | undefined, (result?: unknown, error?: string) => void>();
+const pendingCollections = new Map<string | undefined, { resolve: (page: CollectionsPage) => void; reject: (error: Error) => void }>();
+const pendingDashboardReads = new Map<string | undefined, (result?: unknown, error?: string) => void>();
+const dashboardSpawnProgress = new Map<string | undefined, (phase: DashboardSpawnPhase) => void>();
 // list_orchestration requests in flight, by the host they list.
 const pendingOrchestrationLists = new Map<string, string>();
 const pendingSnapshots = new Map<string, { resolve: (snaps: BrowserSnapshot[]) => void; reject: (error: Error) => void }>();
@@ -1251,7 +1238,7 @@ function normalizedHosts(hosts: FederationHost[]): FederationHost[] {
   return [explicitLocal ? { ...local, ...explicitLocal, id: LOCAL_HOST_ID, local: true } : local, ...remotes];
 }
 
-function catalogForHost(catalog: ResumeCatalog, hostId: string, hosts: FederationHost[]): ResumeCatalog {
+function catalogForHost(catalog: ResumeCatalog, hostId: string, hosts: FederationHost[]): HostCatalog {
   const host = hosts.find((entry) => entry.id === hostId);
   return {
     ...catalog,
@@ -1261,7 +1248,7 @@ function catalogForHost(catalog: ResumeCatalog, hostId: string, hosts: Federatio
   };
 }
 
-function combinedCatalog(catalogs: Record<string, ResumeCatalog>): ResumeCatalog | null {
+function combinedCatalog(catalogs: Record<string, HostCatalog>): HostCatalog | null {
   const values = Object.values(catalogs);
   if (!values.length) return null;
   return {
@@ -1651,7 +1638,7 @@ export const useStore = create<StoreState>((set, get, api) => {
 		const pending = msg.corrId ? pendingHostMetrics.get(msg.corrId) : undefined;
 		if (pending && msg.corrId) {
 			pendingHostMetrics.delete(msg.corrId);
-			if (msg.error) pending.reject(new Error(msg.error)); else pending.resolve(msg.metrics ?? []);
+			pending.resolve(msg.metrics ?? []);
 		}
 		return;
       }
@@ -1907,7 +1894,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         const pending = pendingPaddlerDetails.get(msg.corrId);
         if (pending) {
           pendingPaddlerDetails.delete(msg.corrId);
-          pending.resolve({ inbox: msg.inbox ?? [], threads: msg.threads ?? [], fileGrants: msg.fileGrants ?? [], lastMessages: msg.lastMessages });
+          pending.resolve({ slug: msg.slug, inbox: msg.inbox ?? [], threads: msg.threads ?? [], fileGrants: msg.fileGrants ?? [], lastMessages: msg.lastMessages });
         }
         return;
       }
@@ -1993,7 +1980,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         const pending = pendingCollections.get(msg.corrId);
         if (pending) {
           pendingCollections.delete(msg.corrId);
-          pending.resolve({ collections: msg.collections ?? [], docs: msg.docs, nextCursor: msg.nextCursor });
+          pending.resolve({ slug: msg.slug, collections: msg.collections ?? [], docs: msg.docs, nextCursor: msg.nextCursor });
         }
         return;
       }
@@ -2022,7 +2009,7 @@ export const useStore = create<StoreState>((set, get, api) => {
       case 'browser_pages': {
         const pending = msg.corrId ? pendingBrowserPages.get(msg.corrId) : undefined;
         if (msg.corrId) pendingBrowserPages.delete(msg.corrId);
-        if (msg.error) pending?.reject(new Error(msg.error));
+        if (msg.error || !msg.data) pending?.reject(new Error(msg.error || 'browser pages unavailable'));
         else pending?.resolve(msg.data);
         return;
       }
@@ -2182,7 +2169,7 @@ export const useStore = create<StoreState>((set, get, api) => {
             ref: msg.ref,
             error: msg.error,
             promptId: msg.promptId,
-            disposition: msg.disposition,
+            disposition: msg.disposition || undefined,
             position: msg.position,
             cleared: msg.cleared,
             state: msg.state,
@@ -2294,7 +2281,7 @@ export const useStore = create<StoreState>((set, get, api) => {
             } else if (event.kind === 'browser_instance_grants') {
               replayedGrants = event.grants ?? [];
             } else if (event.kind === 'browser_instance_request' && !replayedInstanceRequests.some((r) => r.requestId === event.requestId)) {
-              replayedInstanceRequests.push({ requestId: event.requestId, source: event.source, reason: event.reason, name: event.name, window: event.window });
+              replayedInstanceRequests.push({ requestId: event.requestId, source: event.source, reason: event.reason, name: event.name, window: event.window || undefined });
             } else if (event.kind === 'browser_instance_resolved') {
               const index = replayedInstanceRequests.findIndex((r) => r.requestId === event.requestId);
               if (index !== -1) replayedInstanceRequests.splice(index, 1);
@@ -3080,7 +3067,7 @@ export const useStore = create<StoreState>((set, get, api) => {
     automationJobCommand: (hostId, t, id, reviewToken) => sendAutomation(hostId, { t, id, ...(reviewToken && { reviewToken }) }),
     searchSessions: (query, hostId, { signal, onUpdate } = {}) => {
       const targets = get().hosts.filter((host) => (hostId ? host.id === hostId : host.local || host.status === 'connected' || host.status === 'accepted'));
-      const results = new Map<string, SessionSearchResult[]>();
+      const results = new Map<string, HostSearchResult[]>();
       const pending = new Map(targets.map((host) => [host.id, host.name ?? host.id]));
       const failures: SessionSearchProgress['failures'] = [];
       const progress = (): SessionSearchProgress => ({
@@ -3158,9 +3145,9 @@ export const useStore = create<StoreState>((set, get, api) => {
           // upstream agent's opaque session ID.  Use the durable ID when it
           // is available so the daemon can recover its saved workspace even
           // if the upstream ID is no longer discoverable.
-          externalSessionId: session.source === 'tandem' && session.sessionId
-            ? session.sessionId
-            : session.externalSessionId,
+          externalSessionId: session.source === 'tandem' && session.agentId
+            ? session.agentId
+            : session.sessionId,
           source: session.source,
           agent: session.agent,
           cwd: session.cwd || undefined,
@@ -3253,7 +3240,7 @@ export const useStore = create<StoreState>((set, get, api) => {
           resolve(r);
         });
         const remote = spec.hostId ? get().hosts.find((h) => h.id === spec.hostId) : undefined;
-        const where = spec.workspace.kind === 'worktree' ? spec.workspace.repo : spec.workspace.cwd;
+        const where = (spec.workspace.kind === 'worktree' ? spec.workspace.repo : spec.workspace.cwd) ?? '';
         const previous = get().focusedId;
         if (previous && wantsPty(previous)) subscribeAgent(previous);
         set((st) => ({
@@ -4288,11 +4275,11 @@ function mergeSummary(prev: SessionView | undefined, s: SessionSummary): Session
 // The daemon stamps usage events with the moment the reported totals last
 // changed and persists that with the event, so age survives reconnects, page
 // loads, and other browsers. Pre-updatedAt events fall back to arrival time.
-function usageUpdatedAt(event: Extract<WireEvent, { kind: 'usage' }>): number {
+function usageUpdatedAt(event: Extract<SessionEvent, { kind: 'usage' }>): number {
   return typeof event.updatedAt === 'number' && event.updatedAt > 0 ? event.updatedAt : Date.now();
 }
 
-function usageView(event: Extract<WireEvent, { kind: 'usage' }>): NonNullable<SessionView['usage']> {
+function usageView(event: Extract<SessionEvent, { kind: 'usage' }>): NonNullable<SessionView['usage']> {
   return {
     used: event.used,
     size: event.size,
@@ -4306,7 +4293,7 @@ function usageView(event: Extract<WireEvent, { kind: 'usage' }>): NonNullable<Se
 // Takeover, browser, and secret requests do not imply a status: the daemon sends
 // 'blocked' itself when the request interrupts running work, and an idle session
 // that raised one from a background job stays idle.
-function applyEventToView(v: SessionView, event: WireEvent): void {
+function applyEventToView(v: SessionView, event: SessionEvent): void {
   if (event.kind === 'status') v.status = event.status;
   if (event.kind === 'permission_request' || event.kind === 'elicitation_request') {
     v.status = 'blocked';
@@ -4332,7 +4319,7 @@ function applyEventToView(v: SessionView, event: WireEvent): void {
   if (event.kind === 'browser_instances') Object.assign(v, browserInstancesPatch(v, event.instances));
   if (event.kind === 'browser_instance_request') {
     if (!v.browserInstanceRequests.some((r) => r.requestId === event.requestId)) {
-      v.browserInstanceRequests = [...v.browserInstanceRequests, { requestId: event.requestId, source: event.source, reason: event.reason, name: event.name, window: event.window }];
+      v.browserInstanceRequests = [...v.browserInstanceRequests, { requestId: event.requestId, source: event.source, reason: event.reason, name: event.name, window: event.window || undefined }];
     }
   }
   if (event.kind === 'browser_instance_grants') v.browserGrants = event.grants ?? [];

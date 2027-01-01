@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/aiguy110/tandem/internal/acp"
+	"github.com/aiguy110/tandem/internal/agentadapter"
 	"github.com/aiguy110/tandem/internal/elicitation"
+	"github.com/aiguy110/tandem/internal/wire"
 )
 
 const (
@@ -81,7 +83,7 @@ func (a *Adapter) handleElicitation(req acp.Request) {
 	a.permissions[reqID] = pendingPermission{wireID: cloneRaw(req.ID), sessionID: p.SessionID, approval: approval}
 	a.mu.Unlock()
 	slog.Info("elicitation raised", "session", a.cfg.SessionID, "acp_session", p.SessionID, "req_id", reqID, "server", request.Server, "inferred", request.Inferred, "agent", request.Agent, "fields", len(fields))
-	ev := map[string]any{"kind": "elicitation_request", "reqId": reqID, "toolCallId": toolCallID, "title": approval.Title, "options": approval.Options, "elicitation": request}
+	ev := agentadapter.ElicitationRequestEvent{ReqID: reqID, ToolCallID: toolCallID, Title: approval.Title, Options: approval.Options, Elicitation: request}
 	if route == routeChild {
 		a.pushChild(p.SessionID, ev)
 		return
@@ -222,17 +224,16 @@ func (a *Adapter) handleCancelRequest(params json.RawMessage) {
 	if reqID == "" {
 		return
 	}
-	kind := "permission_resolved"
+	var ev wire.Event = agentadapter.PermissionResolvedEvent{ReqID: reqID, Resolution: "expired"}
 	waited := time.Duration(0)
 	if e := pending.approval.Elicitation; e != nil {
-		kind = "elicitation_resolved"
+		ev = agentadapter.ElicitationResolvedEvent{ReqID: reqID, Resolution: "expired"}
 		waited = time.Since(time.UnixMilli(e.RaisedAt))
 	}
-	slog.Info("acp request withdrawn by the agent", "session", a.cfg.SessionID, "req_id", reqID, "kind", kind, "waited_ms", waited.Milliseconds())
+	slog.Info("acp request withdrawn by the agent", "session", a.cfg.SessionID, "req_id", reqID, "kind", ev.EventKind(), "waited_ms", waited.Milliseconds())
 	if err := a.tr.RespondError(pending.wireID, requestCancelled, "request cancelled", nil); err != nil && a.ctx.Err() == nil {
 		a.diagnostic(err)
 	}
-	ev := map[string]any{"kind": kind, "reqId": reqID, "resolution": "expired"}
 	if a.routeOf(pending.sessionID) == routeChild {
 		a.pushChild(pending.sessionID, ev)
 	} else {
@@ -261,7 +262,7 @@ func (a *Adapter) emitStatusAfter(sessionID string) {
 	child := a.routeOf(sessionID) == routeChild
 	autonomous := !child && a.autonomousWorking()
 	a.mu.RLock()
-	status := "working"
+	status := agentadapter.StatusWorking
 	running := autonomous || a.turnSessionID != ""
 	if child {
 		link, turn := a.children[sessionID], a.childTurns[sessionID]
@@ -269,7 +270,7 @@ func (a *Adapter) emitStatusAfter(sessionID string) {
 	}
 	for _, other := range a.permissions {
 		if other.sessionID == sessionID {
-			status, running = "blocked", true
+			status, running = agentadapter.StatusBlocked, true
 			break
 		}
 	}
@@ -277,7 +278,7 @@ func (a *Adapter) emitStatusAfter(sessionID string) {
 	if !running {
 		return
 	}
-	ev := map[string]any{"kind": "status", "status": status}
+	ev := agentadapter.StatusEvent{Status: status}
 	if child {
 		a.pushChild(sessionID, ev)
 		return

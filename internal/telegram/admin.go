@@ -21,19 +21,22 @@ const Path = "/internal/telegram"
 
 var tokenPattern = regexp.MustCompile(`^[0-9]{1,20}:[A-Za-z0-9_-]{1,128}$`)
 
+//ts:name TelegramBotStatus
 type BotStatus struct {
 	Paddler  string       `json:"paddler"`
 	Username string       `json:"username"`
 	Topics   bool         `json:"topics"`
-	Links    []LinkStatus `json:"links"`
-	// Approvals: permission requests and forms go to the owner's chat.
-	Approvals bool `json:"approvals"`
-	// Groups are the group chats the bot serves.
-	Groups []GroupStatus `json:"groups"`
+	Links    []LinkStatus `json:"links" ts:"nonnull"`
+	// Approvals: permission requests and forms go to the owner's chat. Older
+	// hosts omit it.
+	Approvals bool `json:"approvals" ts:"optional"`
+	// Groups are the group chats the bot serves. Older hosts omit them.
+	Groups []GroupStatus `json:"groups" ts:"nonnull,optional"`
 	// GroupDashboard is set when the bot serves a group and has a dashboard.
 	GroupDashboard *GroupDashboard `json:"groupDashboard,omitempty"`
 }
 
+//ts:name TelegramGroupStatus
 type GroupStatus struct {
 	ChatID int64  `json:"chatId"`
 	Title  string `json:"title"`
@@ -41,11 +44,13 @@ type GroupStatus struct {
 	Default bool `json:"default"`
 }
 
+//ts:name TelegramLinkStatus
 type LinkStatus struct {
 	Person       string `json:"person"`
 	TelegramName string `json:"telegramName"`
 }
 
+//ts:name TelegramInvite
 type Invite struct {
 	Link string `json:"link"`
 	// Command does the same as a group invite's link when sent in the group.
@@ -237,8 +242,10 @@ type AdminRequest struct {
 	Approvals bool `json:"approvals,omitempty"`
 }
 
+//ts:name TelegramAdminResult
+//ts:export
 type AdminResult struct {
-	Bots   []BotStatus `json:"bots"`
+	Bots   []BotStatus `json:"bots" ts:"nonnull"`
 	Invite *Invite     `json:"invite,omitempty"`
 }
 

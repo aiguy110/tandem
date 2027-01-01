@@ -25,7 +25,7 @@ import (
 type PersonInfo struct {
 	Handle    string   `json:"handle"`
 	Name      string   `json:"name,omitempty"`
-	Paddlers  []string `json:"paddlers"`
+	Paddlers  []string `json:"paddlers" ts:"nonnull"` // slugs of those they may message
 	CreatedAt string   `json:"createdAt"`
 }
 

@@ -360,7 +360,7 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 	log := slog.With("envelope_id", env.ID, "kind", env.Kind, "from", env.From.String(), "to", env.To.String(), "body_bytes", len(env.Body), "request_id", env.RequestID, "people", strings.Join(env.People, ","))
 	reject := func(code, msg string) (Result, error) {
 		log.Warn("agent message not sent", "code", code, "detail", msg)
-		sess.PushEvent(agentMessageEvent("out", env, StatusRejected, code))
+		sess.Record(messageEvent{Direction: "out", Envelope: env, Status: StatusRejected, Error: code})
 		return Result{}, &Rejection{Code: code, Message: msg}
 	}
 	if s.selfID() == "" {
@@ -416,7 +416,7 @@ func (s *Service) sendFrom(ctx context.Context, sess *session.Session, env Envel
 		return reject(res.Error, firstNonEmpty(res.Message, res.Error))
 	}
 	log.Info("agent message sent", "status", res.Status)
-	sess.PushEvent(agentMessageEvent("out", env, res.Status, ""))
+	sess.Record(messageEvent{Direction: "out", Envelope: env, Status: res.Status})
 	return res, nil
 }
 
@@ -706,7 +706,7 @@ func (s *Service) noteOutboxResolved(row store.AgentMsgOutbox, status, errCode s
 		return
 	}
 	if sess := s.opts.Sessions.Get(row.FromSession); sess != nil {
-		sess.PushEvent(statusEvent(row.ID, status, errCode))
+		sess.Record(messageStatusEvent{ID: row.ID, Status: status, Error: errCode})
 	}
 }
 

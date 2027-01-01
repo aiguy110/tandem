@@ -27,25 +27,26 @@ type ScreencastMetadata struct {
 
 // BrowserInputEvent is the normalized browser_input.event wire shape.
 type BrowserInputEvent struct {
-	Kind       string
-	URL        string
-	TargetID   string
-	X, Y       float64
-	Button     string
-	Buttons    int
-	ClickCount int
-	DeltaX     float64
-	DeltaY     float64
-	Key        string
-	Code       string
-	KeyCode    int
-	AutoRepeat bool
-	Text       string
+	Kind       string  `json:"kind" ts:"'mousemove' | 'mousedown' | 'mouseup' | 'click' | 'wheel' | 'keydown' | 'keyup' | 'text' | 'navigate' | 'back' | 'forward' | 'reload'"`
+	URL        string  `json:"url,omitempty"`
+	TargetID   string  `json:"targetId,omitempty"`
+	X          float64 `json:"x,omitempty"`
+	Y          float64 `json:"y,omitempty"`
+	Button     string  `json:"button,omitempty" ts:"'left' | 'middle' | 'right'"`
+	Buttons    int     `json:"buttons,omitempty"`
+	ClickCount int     `json:"clickCount,omitempty"`
+	DeltaX     float64 `json:"deltaX,omitempty"`
+	DeltaY     float64 `json:"deltaY,omitempty"`
+	Key        string  `json:"key,omitempty"`
+	Code       string  `json:"code,omitempty"`
+	KeyCode    int     `json:"keyCode,omitempty"`
+	AutoRepeat bool    `json:"autoRepeat,omitempty"`
+	Text       string  `json:"text,omitempty"`
 	// Modifiers is the CDP bitmask: Alt=1, Ctrl=2, Meta=4, Shift=8.
-	Modifiers int
+	Modifiers int `json:"modifiers,omitempty"`
 	// Surface is DisplaySurface when coordinates and keys target the whole
 	// private display rather than the page.
-	Surface string
+	Surface string `json:"surface,omitempty" ts:"'display'"`
 }
 
 const (
@@ -356,7 +357,7 @@ type BrowserPage struct {
 }
 
 type BrowserPages struct {
-	Pages            []BrowserPage `json:"pages"`
+	Pages            []BrowserPage `json:"pages"` // nil if they could not be listed
 	SelectedTargetID string        `json:"selectedTargetId"`
 	CanGoBack        bool          `json:"canGoBack"`
 	CanGoForward     bool          `json:"canGoForward"`

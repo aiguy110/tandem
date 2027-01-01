@@ -14,6 +14,7 @@ type Files struct {
 	MemoryMd  string `json:"memoryMd"`
 }
 
+//ts:name PaddlerCommit
 type Commit struct {
 	SHA     string `json:"sha"`
 	Subject string `json:"subject"`

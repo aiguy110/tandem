@@ -19,13 +19,16 @@ import (
 // it after a restart and the UI projects it from the transcript.
 const BrowserInstancesEvent = "browser_instances"
 
+// browserInstanceList is the full list of the session's browser instances. The
+// newest one wins.
 type browserInstanceList struct {
-	Kind      string             `json:"kind,omitempty"`
-	Instances []browser.Instance `json:"instances"`
+	Instances []browser.Instance `json:"instances" ts:"nonnull"`
 	// Next is the ordinal of the next additional instance. IDs are never
 	// reused within a session, so a stale ID cannot alias a newer browser.
-	Next int `json:"next"`
+	Next int `json:"next" ts:"optional"`
 }
+
+func (browserInstanceList) EventKind() string { return BrowserInstancesEvent }
 
 // instanceList returns the session's additional (non-default) browser
 // instances, loading them from the event log on first use. r.instMu must be
@@ -366,11 +369,11 @@ func (r *Registry) persistInstancesLocked(sessionID string, list *browserInstanc
 		defaultInstance.SourceProfileID, defaultInstance.SourceProfileName = override.SourceProfileID, override.SourceProfileName
 		defaultInstance.Window = override.Window
 	}
-	payload, err := json.Marshal(browserInstanceList{Kind: BrowserInstancesEvent, Instances: append([]browser.Instance{defaultInstance}, list.Instances...), Next: list.Next})
-	if err != nil {
-		return
+	event, err := eventlog.Encode(browserInstanceList{Instances: append([]browser.Instance{defaultInstance}, list.Instances...), Next: list.Next})
+	if err == nil {
+		_, err = s.AppendEvent(event)
 	}
-	if _, err := s.AppendEvent(eventlog.Event{Kind: BrowserInstancesEvent, Payload: payload}); err != nil {
+	if err != nil {
 		slog.Warn("persist browser instances failed", "session_id", sessionID, "error", err)
 	}
 }
