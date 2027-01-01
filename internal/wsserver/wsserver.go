@@ -716,8 +716,10 @@ type clientMessage struct {
 	Reason    string               `json:"reason,omitempty"`
 	IDs       []string             `json:"ids,omitempty"`
 	Results   []messaging.PullAck  `json:"results,omitempty"`
-	// invite_*: links with agents outside the fleet. Ticket is a credential.
+	// invite_*: links with agents outside the fleet. Ticket is a credential; it
+	// may be a phrase. Phrase asks invite_create for one.
 	Ticket   string `json:"ticket,omitempty"`
+	Phrase   bool   `json:"phrase,omitempty"`
 	InviteID string `json:"inviteId,omitempty"`
 	// HeldToken says which mention of a held message InviteID replaces.
 	HeldToken   string `json:"heldToken,omitempty"`

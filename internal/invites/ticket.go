@@ -23,6 +23,7 @@ var (
 	errBadTicket     = errors.New("this is not a complete Tandem ticket; copy it again")
 	errInviteTicket  = errors.New("this ticket invites an agent; enter it with an agent's external links")
 	errPairingTicket = errors.New("this ticket pairs hosts; enter it in Fleet View")
+	errOwnInvite     = errors.New("this was created on this host; enter it on the other one")
 )
 
 // ticket is what the issuer's user hands over. The secret proves it, so a

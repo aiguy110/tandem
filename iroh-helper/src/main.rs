@@ -6,13 +6,17 @@
 //! JSON line and then carries raw bytes, so Go sees an ordinary net.Conn:
 //!   dial:   Go connects to `dial_socket`, sends `Dial`, reads `{"ok":true}` or `{"error":…}`
 //!   accept: the helper connects to `accept_socket` and sends `{"peer":…,"alpn":…}`
+//! `dial_socket` also takes `DhtRequest`s, one per connection, which only get a JSON line back:
+//! `{"nodes":n}` for a put, `{"payload":hex or null}` for a get, or `{"error":…}`.
 use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
+use futures_lite::StreamExt;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey,
     TransportAddr, Watcher,
     endpoint::{Connection, PortmapperConfig, RecvStream, SendStream, presets},
 };
+use mainline::{Dht, MutableItem};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{
@@ -48,6 +52,65 @@ struct Address {
 struct Dial {
     addr: Address,
     alpn: String,
+}
+
+/// One operation on the BitTorrent Mainline DHT. `payload` is a signed BEP 44 item as pkarr
+/// relays take it: signature (64 bytes), sequence number (8, big-endian), value.
+#[derive(Deserialize)]
+struct DhtRequest {
+    dht: DhtOp,
+    key: String,
+    #[serde(default)]
+    payload: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DhtOp {
+    Put,
+    Get,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Request {
+    Dial(Dial),
+    Dht(DhtRequest),
+}
+
+const DHT_BOOTSTRAP: [&str; 3] =
+    ["router.bittorrent.com:6881", "dht.transmissionbt.com:6881", "dht.libtorrent.org:25401"];
+
+/// Runs a request on a DHT node of its own: one that kept running on a public address would
+/// start to serve the DHT to others.
+async fn dht(req: DhtRequest) -> Result<serde_json::Value, Error> {
+    let key: [u8; 32] = hex::decode(&req.key)?.try_into().map_err(|_| "bad DHT key")?;
+    let dht = Dht::builder().bootstrap(&DHT_BOOTSTRAP).build()?.as_async();
+    match req.dht {
+        DhtOp::Put => {
+            let p = hex::decode(&req.payload)?;
+            let (sig, rest) = p.split_first_chunk::<64>().ok_or("short DHT payload")?;
+            let (seq, value) = rest.split_first_chunk::<8>().ok_or("short DHT payload")?;
+            let item = MutableItem::new_signed_unchecked(key, *sig, value, i64::from_be_bytes(*seq), None);
+            let put = tokio::time::timeout(Duration::from_secs(30), dht.put_mutable(item, None));
+            let stored = put.await.map_err(|_| "the DHT did not answer in time")??;
+            Ok(json!({"nodes": stored.stored_at}))
+        }
+        DhtOp::Get => {
+            let mut items = dht.get_mutable(&key, None, None);
+            let found = tokio::time::timeout(Duration::from_secs(10), items.next()).await;
+            if let Ok(Some(i)) = found {
+                let payload = [&i.signature()[..], &i.seq().to_be_bytes(), i.value()].concat();
+                return Ok(json!({"payload": hex::encode(payload)}));
+            }
+            // Silence means "not there" only from nodes that were reached.
+            let reached = tokio::time::timeout(Duration::from_secs(5), dht.bootstrapped()).await;
+            if !reached.unwrap_or(false) {
+                return Err("no DHT node answers".into());
+            }
+            Ok(json!({"payload": null}))
+        }
+    }
 }
 
 fn event(v: serde_json::Value) {
@@ -105,7 +168,12 @@ impl Node {
         let mut line = String::new();
         sock.read_line(&mut line).await?;
         let opened = match serde_json::from_str(&line) {
-            Ok(dial) => self.open(dial).await,
+            Ok(Request::Dial(dial)) => self.open(dial).await,
+            Ok(Request::Dht(req)) => {
+                let reply = dht(req).await.unwrap_or_else(|e| json!({"error": e.to_string()}));
+                sock.write_all(format!("{reply}\n").as_bytes()).await?;
+                return Ok(());
+            }
             Err(e) => Err(e.into()),
         };
         match opened {

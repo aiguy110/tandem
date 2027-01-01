@@ -16,6 +16,7 @@ import (
 // Invites links agents with agents on hosts outside the fleet, and pairs hosts.
 type Invites interface {
 	Create(ctx context.Context, agent string, sc invites.Scope) (ticket string, info invites.Info, err error)
+	CreatePhrase(ctx context.Context, agent string, sc invites.Scope) (phrase string, info invites.Info, err error)
 	Check(ctx context.Context, ticket string) (invites.Preview, error)
 	Redeem(ctx context.Context, ticket, agent, alias string, sc invites.Scope) (invites.Info, error)
 	List(agent string) ([]invites.Info, error)
@@ -52,12 +53,13 @@ func (h *Handler) BroadcastInvitesChanged() {
 	}
 }
 
-// inviteTimeout covers waiting for a relay and two requests to a slow peer.
+// inviteTimeout covers looking up a phrase, waiting for a relay, and two
+// requests to a peer, or one slow one.
 const inviteTimeout = 100 * time.Second
 
 // handleInvite serves invite_* and relay_settings, which only people send:
-// agents have no tool for them. A ticket is a credential, so it is never logged and
-// only its creator's browser gets it.
+// agents have no tool for them. A ticket or phrase is a credential, so it is
+// never logged and only its creator's browser gets it.
 func (c *connection) handleInvite(m clientMessage) {
 	svc := c.server.opts.Invites
 	if svc == nil {
@@ -79,7 +81,11 @@ func (c *connection) handleInvite(m clientMessage) {
 	if err == nil {
 		switch m.T {
 		case "invite_create":
-			reply["ticket"], reply["invite"], err = svc.Create(ctx, agent, scope)
+			if m.Phrase {
+				reply["phrase"], reply["invite"], err = svc.CreatePhrase(ctx, agent, scope)
+			} else {
+				reply["ticket"], reply["invite"], err = svc.Create(ctx, agent, scope)
+			}
 		case "invite_check":
 			reply["preview"], err = svc.Check(ctx, m.Ticket)
 		case "invite_redeem":

@@ -862,6 +862,8 @@ CREATE INDEX IF NOT EXISTS orchestration_inbox_claims ON orchestration_paddler_i
 		{movedLinksSchema, "moved federation links table"},
 		{heldMessageSchema, "held messages table"},
 		{"ALTER TABLE peer_links ADD COLUMN introducedBy TEXT NOT NULL DEFAULT ''", "peer_links.introducedBy"},
+		{"ALTER TABLE peer_links ADD COLUMN redeemBy INTEGER NOT NULL DEFAULT 0", "peer_links.redeemBy"},
+		{"ALTER TABLE peer_links ADD COLUMN phraseRecord BLOB", "peer_links.phraseRecord"},
 		{"ALTER TABLE agent_msg_outbox ADD COLUMN grantId TEXT NOT NULL DEFAULT ''", "agent_msg_outbox.grantId"},
 		{"ALTER TABLE agent_msg_requests ADD COLUMN grantId TEXT NOT NULL DEFAULT ''", "agent_msg_requests.grantId"},
 		{"ALTER TABLE agent_msg_obligations ADD COLUMN grantId TEXT NOT NULL DEFAULT ''", "agent_msg_obligations.grantId"},

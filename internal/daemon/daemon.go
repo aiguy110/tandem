@@ -64,6 +64,7 @@ import (
 	"github.com/aiguy110/tandem/internal/paddlermcp"
 	"github.com/aiguy110/tandem/internal/promptfiles"
 	"github.com/aiguy110/tandem/internal/registry"
+	"github.com/aiguy110/tandem/internal/rendezvous"
 	"github.com/aiguy110/tandem/internal/runtimeinstall"
 	"github.com/aiguy110/tandem/internal/sandbox"
 	"github.com/aiguy110/tandem/internal/secretbroker"
@@ -784,13 +785,15 @@ func ServeWithOptions(ctx context.Context, cfg config.Config, stdout io.Writer, 
 			h.BroadcastInvitesChanged()
 		}
 	}
+	irohTransport := iroh.New(iroh.Config{
+		SecretKey: irohKey, ALPNs: []string{invites.ALPN, invites.HostALPN}, PublicRelays: cfg.Relays.Public, Relays: cfg.Relays.Custom,
+		OnAddress: func(a iroh.Address) { inviteService.AddressChanged(a) },
+		OnPath:    func(peer string) { inviteService.PathChanged(peer) },
+	})
 	inviteService = invites.New(invites.Options{
 		Store: db, Messaging: messagingService, Federation: federationService, Notifications: notificationCenter, HostName: federationName,
-		Transport: iroh.New(iroh.Config{
-			SecretKey: irohKey, ALPNs: []string{invites.ALPN, invites.HostALPN}, PublicRelays: cfg.Relays.Public, Relays: cfg.Relays.Custom,
-			OnAddress: func(a iroh.Address) { inviteService.AddressChanged(a) },
-			OnPath:    func(peer string) { inviteService.PathChanged(peer) },
-		}),
+		Transport:  irohTransport,
+		Rendezvous: &rendezvous.Network{DHT: irohTransport, Relays: rendezvous.Relays},
 		SaveRelays: func(r config.RelayConfig) (config.RelayConfig, error) { return config.SaveRelays(cfg.Home, r) },
 		OnChange: func() {
 			invitesChanged()

@@ -62,6 +62,37 @@ it('creates a one-way invite on the agent\'s host and shows its ticket once', as
   expect(document.body.innerHTML).not.toContain('secret-ticket');
 });
 
+it('creates an invite as a phrase, and says so when an older host makes a ticket', async () => {
+  render(<InviteSection target={{ agent: { sessionId: 'sess-1' }, name: 'planner' }} />);
+  const create = async (body: object) => {
+    fireEvent.click(screen.getByRole('button', { name: 'Create invite…' }));
+    fireEvent.change(screen.getByLabelText('Hand it over as'), { target: { value: 'phrase' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create invite' }));
+    expect(last('invite_create')).toMatchObject({ phrase: true });
+    await reply('invite_create', body);
+  };
+  const redeemBy = Date.now() + HOUR;
+  await create({ phrase: 'correct horse battery yo-yo', invite: link({ role: 'issuer', state: 'issued', peer: undefined, redeemBy }) });
+  expect((screen.getByLabelText('Phrase') as HTMLTextAreaElement).value).toBe('correct horse battery yo-yo');
+  expect(screen.getByRole('dialog').textContent).toContain(`works until ${new Date(redeemBy).toLocaleString()}`);
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  expect(document.body.innerHTML).not.toContain('battery');
+
+  await create({ ticket: 'secret-ticket', invite: link({ role: 'issuer', state: 'issued', peer: undefined }) });
+  expect((screen.getByLabelText('Ticket') as HTMLTextAreaElement).value).toBe('secret-ticket');
+  expect(screen.getByRole('dialog').textContent).toContain('too old for phrases');
+});
+
+it('shows an unused phrase as ended after its hour, and the link it became as live', async () => {
+  render(<InviteSection target={{ agent: { slug: 'visa' }, name: 'visa' }} />);
+  const redeemBy = Date.now() - 1000;
+  await reply('invite_list', { invites: [link({ id: 'used', role: 'issuer', redeemBy }), link({ id: 'unused', role: 'issuer', state: 'issued', peer: undefined, redeemBy })] });
+  expect(within(screen.getByRole('list', { name: 'Invites and links' })).getAllByRole('listitem')).toHaveLength(1);
+  expect(screen.getByText('@session:farhost/worker')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Show 1 ended' }));
+  expect(screen.getByText('Unused invite')).toBeTruthy();
+});
+
 it('lists links with their connection, revokes one, and refreshes on invites_changed', async () => {
   render(<InviteSection target={{ agent: { slug: 'visa' }, name: 'visa' }} />);
   expect(last('invite_list')).toMatchObject({ slug: 'visa' });
@@ -109,9 +140,9 @@ it('redeems before sending a text that names @ad-hoc-peer, then sends it with th
   const dialog = screen.getByRole('dialog', { name: 'Redeem invite' });
   expect(last('quick_send')).toBeUndefined();
 
-  fireEvent.change(within(dialog).getByLabelText('Ticket'), { target: { value: ' tick\net ' } });
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Check ticket' }));
-  expect(last('invite_check').ticket).toBe('ticket');
+  fireEvent.change(within(dialog).getByLabelText('Ticket or phrase'), { target: { value: ' tandem-invite-1:tick et ' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Check invite' }));
+  expect(last('invite_check').ticket).toBe('tandem-invite-1:ticket');
   await reply('invite_check', { preview: preview() });
   expect(dialog.textContent).toContain('endpoint-key');
   fireEvent.change(within(dialog).getByLabelText(/Name for its host/), { target: { value: 'pal' } });
@@ -119,7 +150,7 @@ it('redeems before sending a text that names @ad-hoc-peer, then sends it with th
   fireEvent.click(within(dialog).getByRole('button', { name: 'Redeem invite' }));
   // Only what was narrowed is sent.
   const { corrId: _, ...request } = last('invite_redeem');
-  expect(request).toEqual({ t: 'invite_redeem', ticket: 'ticket', slug: 'visa', alias: 'pal', budgetIn: 10 });
+  expect(request).toEqual({ t: 'invite_redeem', ticket: 'tandem-invite-1:ticket', slug: 'visa', alias: 'pal', budgetIn: 10 });
 
   await reply('invite_redeem', { invite: link({ peer: { host: 'far', agent: 'sess-9', name: 'worker', ref: '@session:pal/worker' } }) });
   await waitFor(() => expect(last('quick_send')).toMatchObject({ slug: 'visa', text: 'ask @session:pal/worker to help' }));
@@ -172,10 +203,10 @@ it('shows what a waiting message waits for, and offers a new invite when it cann
   await list(waiting(), waiting({ id: 'other', slug: undefined, sessionId: 'sess-1' }));
   const group = screen.getByRole('group', { name: 'Waiting for a link' });
   expect(within(group).getAllByRole('status')).toHaveLength(1);
-  expect(within(group).getByRole('status').textContent).toBe('Waiting for the ticket to be redeemed, ends in 24 h');
+  expect(within(group).getByRole('status').textContent).toBe('Waiting for the invite to be redeemed, ends in 24 h');
   await refresh();
   await list(waiting({ invites: [{ ...issued({ checkedAt: Date.now() }), token: 'a1b2c3d4' }] }));
-  expect(within(group).getByRole('status').textContent).toContain('opened the ticket');
+  expect(within(group).getByRole('status').textContent).toContain('opened the invite');
 
   const over = waiting({ invites: [{ ...issued({ state: 'ended', endReason: 'revoked' }), token: 'a1b2c3d4' }] });
   await refresh();
@@ -242,10 +273,10 @@ it.each([
   expect(fireEvent.paste(input, { clipboardData: { files: [], getData: () => ' tandem-invite-1:ab\r\n  c_-9\n' } })).toBe(false);
   expect(input.value).toBe(text);
   const dialog = screen.getByRole('dialog', { name: 'Redeem invite' });
-  expect((within(dialog).getByLabelText('Ticket') as HTMLInputElement).value).toBe('tandem-invite-1:abc_-9');
+  expect((within(dialog).getByLabelText('Ticket or phrase') as HTMLInputElement).value).toBe('tandem-invite-1:abc_-9');
   // Checking contacts the issuer, so it waits for the user.
   expect(last('invite_check')).toBeUndefined();
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Check ticket' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Check invite' }));
   await reply('invite_check', { preview: preview() });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Redeem invite' }));
   await reply('invite_redeem', { invite: link({ peer: { host: 'far', agent: 'sess-9', name: 'worker', ref: '@session:pal/worker' } }) });
@@ -256,21 +287,22 @@ it.each([
 it('offers to redeem at @ad-hoc-peer, and Escape cancels only the dialog', () => {
   const input = quickSend('hi @ad-h');
   fireEvent.mouseDown(screen.getByText('redeem invite'));
-  const ticket = screen.getByLabelText('Ticket');
+  const ticket = screen.getByLabelText('Ticket or phrase');
   fireEvent.keyDown(ticket, { key: 'Escape' });
   expect(screen.queryByRole('dialog', { name: 'Redeem invite' })).toBeNull();
   expect(useStore.getState().modal).toBe('quick-send');
   expect(input.value).toBe('hi @ad-h');
 });
 
-it('keeps the ticket after a failed check', async () => {
+it('sends a phrase as typed, and keeps it after a failed check', async () => {
   render(<InviteSection target={{ agent: { sessionId: 'sess-1' }, name: 'planner' }} />);
   fireEvent.click(screen.getByRole('button', { name: 'Redeem invite…' }));
-  fireEvent.change(screen.getByLabelText('Ticket'), { target: { value: 'ticket' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Check ticket' }));
+  fireEvent.change(screen.getByLabelText('Ticket or phrase'), { target: { value: 'correct horse ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Check invite' }));
+  expect(last('invite_check').ticket).toBe('correct horse ');
   await act(async () => __testApplyServerMsg({ t: 'ack', corrId: last('invite_check').corrId!, ok: false, error: 'no answer from the peer' }));
   expect(screen.getByRole('alert').textContent).toBe('no answer from the peer');
-  expect((screen.getByLabelText('Ticket') as HTMLInputElement).value).toBe('ticket');
+  expect((screen.getByLabelText('Ticket or phrase') as HTMLInputElement).value).toBe('correct horse ');
 });
 
 it('saves relays for the picked host, keeping edits across a refresh', async () => {

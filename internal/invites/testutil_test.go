@@ -23,6 +23,7 @@ import (
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
 	"github.com/aiguy110/tandem/internal/promptfiles"
+	"github.com/aiguy110/tandem/internal/rendezvous"
 	"github.com/aiguy110/tandem/internal/session"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/gorilla/websocket"
@@ -89,6 +90,7 @@ func (c *clock) Advance(d time.Duration) { c.mu.Lock(); c.t = c.t.Add(d); c.mu.U
 
 // fabric stands in for the Iroh network.
 type fabric struct {
+	dht *fakeDHT
 	mu  sync.Mutex
 	eps map[string]*fakeTransport
 }
@@ -311,7 +313,9 @@ type host struct {
 	changes atomic.Int32 // calls of OnChange
 }
 
-func newFabric() *fabric { return &fabric{eps: map[string]*fakeTransport{}} }
+func newFabric() *fabric {
+	return &fabric{eps: map[string]*fakeTransport{}, dht: &fakeDHT{items: map[string][]byte{}, nodes: 20}}
+}
 
 // host runs one unfederated daemon's messaging and invites. endpoint is its
 // Iroh ID.
@@ -331,7 +335,7 @@ func (f *fabric) host(t *testing.T, id, endpoint string) *host {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.inv = New(Options{Store: db, Messaging: fleetView{h.msg, h.fleet}, Transport: h.tr, Federation: h.fed, Notifications: h.notes, HostName: strings.ToUpper(id), Now: h.clock.Now,
+	h.inv = New(Options{Store: db, Messaging: fleetView{h.msg, h.fleet}, Transport: h.tr, Rendezvous: &rendezvous.Network{DHT: f.dht}, Federation: h.fed, Notifications: h.notes, HostName: strings.ToUpper(id), Now: h.clock.Now,
 		SaveRelays: func(r config.RelayConfig) (config.RelayConfig, error) { return config.SaveRelays(t.TempDir(), r) },
 		OnChange:   func() { h.changes.Add(1) }})
 	h.msg.SetPeers(h.inv)

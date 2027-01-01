@@ -299,16 +299,49 @@ func (t *Transport) Address() Address {
 
 // Dial opens a stream to addr, starting the endpoint if needed.
 func (t *Transport) Dial(ctx context.Context, addr Address, alpn string) (net.Conn, error) {
+	h, err := t.running(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.dial(ctx, addr, alpn)
+}
+
+// running returns the helper, starting the endpoint if needed.
+func (t *Transport) running(ctx context.Context) (*helper, error) {
 	if err := t.Start(ctx); err != nil {
 		return nil, err
 	}
 	t.mu.Lock()
-	h := t.helper
-	t.mu.Unlock()
-	if h == nil {
+	defer t.mu.Unlock()
+	if t.helper == nil {
 		return nil, errors.New("the Iroh helper is restarting")
 	}
-	return h.dial(ctx, addr, alpn)
+	return t.helper, nil
+}
+
+// DHTPut stores a signed BEP 44 item (signature, sequence number, value) under
+// its public key on the BitTorrent Mainline DHT, and returns how many nodes
+// took it. The helper does this, so the endpoint is started.
+func (t *Transport) DHTPut(ctx context.Context, key, payload []byte) (int, error) {
+	h, err := t.running(ctx)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := h.dht(ctx, "put", key, payload)
+	return resp.Nodes, err
+}
+
+// DHTGet returns the item stored under key, or nil when the DHT has none.
+func (t *Transport) DHTGet(ctx context.Context, key []byte) ([]byte, error) {
+	h, err := t.running(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := h.dht(ctx, "get", key, nil)
+	if err != nil || resp.Payload == "" {
+		return nil, err
+	}
+	return hex.DecodeString(resp.Payload)
 }
 
 // Accept returns the next stream a peer opened, across stops and restarts.

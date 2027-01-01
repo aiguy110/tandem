@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { isLocalHost, LOCAL_HOST_ID, useStore } from '../store';
 import { addressLabel, adminHosts, hostRefLabel } from '../messaging';
-import type { InviteAgent, InviteInfo, InvitePreview, InviteTerms, LinkPath, RelaySettings, RelayStatus } from '../wire';
+import type { CreatedInvite, InviteAgent, InviteInfo, InvitePreview, InviteTerms, LinkPath, RelaySettings, RelayStatus } from '../wire';
 
 // The agent an invite dialog links, and the host it is on (absent = this one).
 export interface InviteTarget {
@@ -51,6 +51,11 @@ export const END_REASONS: Record<string, string> = {
   revoked_by_peer: 'revoked by the other host',
   agent_gone: 'its agent is gone',
 };
+
+// When an invite or link ends by itself. An unused phrase ends sooner than the
+// link it would make.
+export const inviteDeadline = ({ state, expiresAt, redeemBy }: InviteInfo) =>
+  (state === 'issued' && redeemBy ? Math.min(redeemBy, expiresAt) : expiresAt);
 
 export function remaining(ms: number): string {
   // Rounded, so a link made for a day does not at once end in 23 h.
@@ -114,16 +119,18 @@ export function Dialog({ title, sub, dismissible = true, onClose, children }: {
   );
 }
 
-// Shows a new ticket, which is never shown again. `holder` says what anyone
-// who has it can do.
-export function TicketDialog({ title, sub, ticket, holder, onClose, children }: {
+// Shows a new ticket or phrase, which is never shown again. `holder` says what
+// anyone who has it can do.
+export function TicketDialog({ title, sub, ticket, isPhrase = false, holder, onClose, children }: {
   title: string;
   sub: string;
   ticket: string;
+  isPhrase?: boolean;
   holder: string;
   onClose: () => void;
   children: ReactNode;
 }) {
+  const noun = isPhrase ? 'phrase' : 'ticket';
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const copy = async () => {
@@ -132,28 +139,32 @@ export function TicketDialog({ title, sub, ticket, holder, onClose, children }: 
       setCopied(true);
       setError('');
     } catch {
-      setError('Could not copy the ticket. Select it and copy it manually.');
+      setError(`Could not copy the ${noun}. Select it and copy it manually.`);
     }
   };
   return <Dialog title={title} sub={sub} dismissible={false} onClose={onClose}>
     <div className="paddler-form">
-      <label>Ticket
-        <textarea className="invite-ticket" readOnly rows={4} value={ticket} autoFocus onFocus={(e) => e.currentTarget.select()} />
+      <label>{isPhrase ? 'Phrase' : 'Ticket'}
+        <textarea className={isPhrase ? 'invite-phrase' : 'invite-ticket'} readOnly rows={isPhrase ? 2 : 4} value={ticket} autoFocus onFocus={(e) => e.currentTarget.select()} />
       </label>
-      <p className="invite-warning">Copy it now: it is not shown again. Anyone who has it can {holder}, so send it privately. It works once.</p>
+      <p className="invite-warning">{isPhrase
+        ? `Read it out or write it down before you close this: it is not shown again. The first to use it can ${holder}, so make sure nobody else hears it. It works once.`
+        : `Copy it now: it is not shown again. Anyone who has it can ${holder}, so send it privately. It works once.`}</p>
       <p className="paddler-details-card">{children}</p>
     </div>
     {error && <div className="modal-err" role="alert">{error}</div>}
     <div className="foot">
       <button type="button" className="btn" onClick={onClose}>Done</button>
-      <button type="button" className="btn primary" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy ticket'}</button>
+      <button type="button" className="btn primary" onClick={() => void copy()}>{copied ? 'Copied' : `Copy ${noun}`}</button>
     </div>
   </Dialog>;
 }
 
-// Takes a pasted ticket and asks its issuer what it offers.
-export function CheckTicketForm<T>({ ticket, onTicket, check, onChecked, onCancel, alternative }: {
+// Takes a pasted ticket, or with `phrases` also a typed phrase, and asks its
+// issuer what it offers.
+export function CheckTicketForm<T>({ ticket, phrases = false, onTicket, check, onChecked, onCancel, alternative }: {
   ticket: string;
+  phrases?: boolean;
   onTicket: (ticket: string) => void;
   check: (ticket: string, signal: AbortSignal) => Promise<T>;
   onChecked: (preview: T) => void;
@@ -162,10 +173,12 @@ export function CheckTicketForm<T>({ ticket, onTicket, check, onChecked, onCance
 }) {
   const [checking, setChecking] = useState<AbortController>();
   const [error, setError] = useState('');
+  // Only a phrase has spaces; chat apps and terminals break tickets into lines.
+  const isPhrase = (text: string) => phrases && !text.trimStart().startsWith('tandem-');
   useEffect(() => () => checking?.abort(), [checking]);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!ticket || checking) return;
+    if (!ticket.trim() || checking) return;
     const controller = new AbortController();
     setChecking(controller);
     setError('');
@@ -180,19 +193,20 @@ export function CheckTicketForm<T>({ ticket, onTicket, check, onChecked, onCance
   };
   return <form className="invite-form" onSubmit={(e) => void submit(e)}>
     <div className="paddler-form">
-      <label>Ticket
+      <label>{phrases ? 'Ticket or phrase' : 'Ticket'}
         <input autoFocus required autoComplete="off" autoCapitalize="none" spellCheck={false} value={ticket} disabled={!!checking}
-          onChange={(e) => onTicket(e.target.value.replace(/\s+/g, ''))} />
+          onChange={(e) => onTicket(isPhrase(e.target.value) ? e.target.value : e.target.value.replace(/\s+/g, ''))} />
       </label>
       <p className="paddler-details-card">
-        Checking the ticket does not use it up. It contacts the host that issued it over Iroh, directly or through a relay that cannot read the traffic.
+        {phrases ? 'Checking does not use it up.' : 'Checking the ticket does not use it up.'} It contacts the host that issued it over Iroh, directly or through a relay that cannot read the traffic.
+        {phrases && ' A phrase is first looked up in the BitTorrent network and two public relays for it, which see the IP address of the host that looks.'}
       </p>
     </div>
     {error && <div className="modal-err" role="alert">{error}</div>}
     <div className="foot">
-      {checking ? <span role="status">Contacting the other host…</span> : alternative}
+      {checking ? <span role="status">{isPhrase(ticket) ? 'Looking up the phrase and contacting the other host…' : 'Contacting the other host…'}</span> : alternative}
       <button type="button" className="btn" onClick={onCancel}>Cancel</button>
-      <button type="submit" className="btn primary" disabled={!ticket || !!checking}>Check ticket</button>
+      <button type="submit" className="btn primary" disabled={!ticket.trim() || !!checking}>{phrases ? 'Check invite' : 'Check ticket'}</button>
     </div>
   </form>;
 }
@@ -246,17 +260,19 @@ function BudgetField({ label, max = MAX_BUDGET, min = 1, value, onChange }: { la
 
 type Direction = 'both' | 'in' | 'out';
 
-// Creates an invite to one agent and shows its ticket, once. onClose gets the
-// invite if one was created. `note` says what becomes of the text it is for.
+// Creates an invite to one agent and shows its ticket or phrase, once. onClose
+// gets the invite if one was created. `note` says what becomes of the text it
+// is for.
 export function CreateInviteDialog({ target, note, onClose }: { target: InviteTarget; note?: string; onClose: (created?: InviteInfo) => void }) {
   const createInvite = useStore((s) => s.createInvite);
   const [direction, setDirection] = useState<Direction>('both');
   const [budgetIn, setBudgetIn] = useState(String(DEFAULT_BUDGET));
   const [budgetOut, setBudgetOut] = useState(String(DEFAULT_BUDGET));
   const [lifetime, setLifetime] = useState<number | undefined>(DAY);
+  const [asPhrase, setAsPhrase] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [created, setCreated] = useState<{ ticket: string; invite: InviteInfo }>();
+  const [created, setCreated] = useState<CreatedInvite>();
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -272,6 +288,7 @@ export function CreateInviteDialog({ target, note, onClose }: { target: InviteTa
         budgetIn: direction === 'out' ? 0 : Number(budgetIn),
         budgetOut: direction === 'in' ? 0 : Number(budgetOut),
         lifetimeSec: lifetime,
+        ...(asPhrase ? { phrase: true } : {}),
       }, target.hostId));
     } catch (err) {
       setError(errorText(err));
@@ -281,9 +298,21 @@ export function CreateInviteDialog({ target, note, onClose }: { target: InviteTa
   };
   const name = `@${target.name}`;
   if (created) {
-    return <TicketDialog title="Invite ticket" sub={`Links one agent on another host with ${name}`} ticket={created.ticket} holder="link their agent" onClose={() => onClose(created.invite)}>
+    const shared = { sub: `Links one agent on another host with ${name}`, holder: 'link their agent', onClose: () => onClose(created.invite) };
+    const ends = new Date(created.invite.expiresAt).toLocaleString();
+    if (created.phrase) {
+      const redeemBy = inviteDeadline(created.invite);
+      return <TicketDialog title="Invite phrase" ticket={created.phrase} isPhrase {...shared}>
+        On the other host, which needs Tandem v0.129 or later, choose Redeem invite for the agent to link and type the four words.
+        {redeemBy < created.invite.expiresAt
+          ? ` The phrase works until ${new Date(redeemBy).toLocaleString()}. The link then lasts until ${ends}.`
+          : ` The phrase and the link both end ${ends}.`}{note && ` ${note}`}
+      </TicketDialog>;
+    }
+    return <TicketDialog title="Invite ticket" ticket={created.ticket ?? ''} {...shared}>
+      {asPhrase && 'The Tandem on this agent\'s host is too old for phrases, so it made a ticket instead. '}
       On the other host, choose Redeem invite for the agent to link or, from Tandem v0.116, paste it into a prompt to that agent.
-      The ticket and the link both end {new Date(created.invite.expiresAt).toLocaleString()}.{note && ` ${note}`}
+      The ticket and the link both end {ends}.{note && ` ${note}`}
     </TicketDialog>;
   }
   return <Dialog title="Create invite" sub={`Lets one agent on a host outside your fleet exchange messages with ${name}`} dismissible={!busy} onClose={() => onClose()}>
@@ -301,6 +330,16 @@ export function CreateInviteDialog({ target, note, onClose }: { target: InviteTa
           {direction !== 'out' && <BudgetField label={`Messages per hour to ${name}`} value={budgetIn} onChange={setBudgetIn} />}
           {direction !== 'in' && <BudgetField label={`Messages per hour from ${name}`} value={budgetOut} onChange={setBudgetOut} />}
         </div>
+        <label>Hand it over as
+          <select value={asPhrase ? 'phrase' : 'ticket'} onChange={(e) => setAsPhrase(e.target.value === 'phrase')}>
+            <option value="ticket">A ticket to copy and paste</option>
+            <option value="phrase">A phrase of four words to read out or type</option>
+          </select>
+        </label>
+        {asPhrase && <p className="paddler-details-card">
+          The phrase works for up to an hour. Until it is used, this host publishes its address, encrypted with the phrase, in the public BitTorrent network and through two relays for it.
+          They see this host's IP address, but not what the record says.
+        </p>}
         <p className="paddler-details-card">
           The invite carries messages only. The other host sees nothing else here and does not join your fleet.
           While an invite or link exists, this host stays reachable over Iroh, directly or through a relay that cannot read the messages.
@@ -308,7 +347,7 @@ export function CreateInviteDialog({ target, note, onClose }: { target: InviteTa
       </div>
       {error && <div className="modal-err" role="alert">{error}</div>}
       <div className="foot">
-        {busy && <span role="status">Creating… connecting to a relay can take a minute.</span>}
+        {busy && <span role="status">{asPhrase ? 'Creating and publishing… this can take a minute.' : 'Creating… connecting to a relay can take a minute.'}</span>}
         <button type="button" className="btn" onClick={() => onClose()}>Cancel</button>
         <button type="submit" className="btn primary" disabled={busy}>Create invite</button>
       </div>
@@ -316,7 +355,7 @@ export function CreateInviteDialog({ target, note, onClose }: { target: InviteTa
   </Dialog>;
 }
 
-// Checks a pasted ticket, shows what it offers, and links the agent on
+// Checks a ticket or phrase, shows what it offers, and links the agent on
 // confirmation. onRedeemed is called once, before onClose. A ticket pasted
 // elsewhere (`initialTicket`) is filled in but not checked: that contacts its
 // issuer, which the user decides.
@@ -354,7 +393,7 @@ export function RedeemInviteDialog({ target, initialTicket = '', onRedeemed, onC
     {preview
       ? <RedeemForm preview={preview} name={name} busy={redeeming} error={error} onError={setError}
         onBack={() => { setPreview(undefined); setError(''); }} onSubmit={(terms) => void redeem(terms)} />
-      : <CheckTicketForm ticket={ticket} onTicket={setTicket} check={(text, signal) => checkInvite(text, target.hostId, signal)}
+      : <CheckTicketForm phrases ticket={ticket} onTicket={setTicket} check={(text, signal) => checkInvite(text, target.hostId, signal)}
         onChecked={setPreview} onCancel={onClose}
         alternative={onCreateInstead && <button type="button" className="btn" onClick={onCreateInstead}>Create invite instead…</button>} />}
   </Dialog>;
@@ -467,7 +506,7 @@ export function InviteList({ hostId, invites, now, showAgent = false, reload }: 
   const [confirming, setConfirming] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const hasEnded = (invite: InviteInfo) => invite.state === 'ended' || invite.expiresAt <= now;
+  const hasEnded = (invite: InviteInfo) => invite.state === 'ended' || inviteDeadline(invite) <= now;
   const live = invites.filter((invite) => !hasEnded(invite));
   const ended = invites.filter(hasEnded);
 
@@ -499,8 +538,8 @@ export function InviteList({ hostId, invites, now, showAgent = false, reload }: 
         <div className="paddler-faint">
           {showAgent && `with ${addressLabel(invite.agent)} · `}
           {over
-            ? `${END_REASONS[invite.endReason ?? 'expired'] ?? invite.endReason}, ${new Date(invite.endedAt ?? invite.expiresAt).toLocaleString()}${invite.peerUnaware ? ' · the other host has not been told yet' : ''}`
-            : <>{scopeText(invite)} · <span title={new Date(invite.expiresAt).toLocaleString()}>ends {remaining(invite.expiresAt - now)}</span></>}
+            ? `${END_REASONS[invite.endReason ?? 'expired'] ?? invite.endReason}, ${new Date(invite.endedAt ?? inviteDeadline(invite)).toLocaleString()}${invite.peerUnaware ? ' · the other host has not been told yet' : ''}`
+            : <>{scopeText(invite)} · <span title={new Date(inviteDeadline(invite)).toLocaleString()}>ends {remaining(inviteDeadline(invite) - now)}</span></>}
           {invite.introducedBy && <> · <span title="Made because you mentioned one agent to the other there. A new mention renews it.">introduced by {invite.introducedBy}</span></>}
         </div>
       </div>
