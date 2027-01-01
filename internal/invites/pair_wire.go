@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiguy110/tandem/internal/federation"
 	"github.com/aiguy110/tandem/internal/iroh"
+	"github.com/aiguy110/tandem/internal/peerinference"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/gorilla/websocket"
 )
@@ -141,6 +142,23 @@ func (s *Service) NoteAccess(grantID string, level federation.Level) {
 		slog.Info("the other host changed this host's access", "grant", grantID, "access", level.String())
 		s.hostsChanged()
 	}
+}
+
+// DialHostInference opens an inference stream to the active host link.
+func (s *Service) DialHostInference(ctx context.Context, grantID string) (net.Conn, error) {
+	l, err := s.st.HostLink(grantID)
+	if err != nil {
+		return nil, err
+	}
+	if l == nil || l.State != store.PeerLinkActive {
+		return nil, store.ErrInviteEnded
+	}
+	addr, err := s.reach(l.EndpointID)
+	if err != nil {
+		return nil, err
+	}
+	s.touch()
+	return s.tr.Dial(ctx, addr, peerinference.ALPN)
 }
 
 // DialPeer implements federation.PeerTransport.

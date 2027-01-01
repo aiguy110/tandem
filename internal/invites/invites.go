@@ -27,6 +27,7 @@ import (
 	"github.com/aiguy110/tandem/internal/iroh"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/peerinference"
 	"github.com/aiguy110/tandem/internal/rendezvous"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/gorilla/websocket"
@@ -122,6 +123,9 @@ type Options struct {
 	// changed. It must not block.
 	OnChange func()
 	Now      func() time.Time
+	// HostInference serves the separate streaming protocol, with the authenticated endpoint ID.
+	HostInference func(http.ResponseWriter, *http.Request, string)
+	OnHostChange  func()
 }
 
 type Service struct {
@@ -138,9 +142,10 @@ type Service struct {
 	servers map[string]*http.Server
 	wake    chan struct{}
 
-	saveRelays func(config.RelayConfig) (config.RelayConfig, error)
-	onChange   func()
-	relaysMu   sync.Mutex // one change of the relays at a time
+	saveRelays   func(config.RelayConfig) (config.RelayConfig, error)
+	onChange     func()
+	onHostChange func()
+	relaysMu     sync.Mutex // one change of the relays at a time
 
 	mu       sync.Mutex
 	lastUse  time.Time
@@ -158,7 +163,7 @@ type Service struct {
 
 func New(o Options) *Service {
 	s := &Service{st: o.Store, msg: o.Messaging, fed: o.Federation, tr: o.Transport, rdv: o.Rendezvous, notes: o.Notifications, name: cleanName(o.HostName), now: o.Now,
-		saveRelays: o.SaveRelays, onChange: o.OnChange,
+		saveRelays: o.SaveRelays, onChange: o.OnChange, onHostChange: o.OnHostChange,
 		wake: make(chan struct{}, 1), coolDown: map[string]time.Time{}, probed: map[string]time.Time{},
 		moving: map[string]bool{}, checked: map[string]int64{}, publish: map[string]time.Time{}, found: map[[32]byte]found{}, asked: map[string]bool{}}
 	if s.now == nil {
@@ -166,6 +171,17 @@ func New(o Options) *Service {
 	}
 	s.client = s.newClient()
 	s.servers = map[string]*http.Server{ALPN: newServer(s.inviteRoutes()), HostALPN: newServer(s.hostRoutes())}
+	if o.HostInference != nil {
+		server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			o.HostInference(w, r, r.Context().Value(peerKey{}).(string))
+		}))
+		// Requests can upload large conversations and stream for minutes.
+		server.ReadHeaderTimeout = 10 * time.Second
+		server.ReadTimeout = 0
+		server.WriteTimeout = 0
+		server.IdleTimeout = 30 * time.Second
+		s.servers[peerinference.ALPN] = server
+	}
 	return s
 }
 

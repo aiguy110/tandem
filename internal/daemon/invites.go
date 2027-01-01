@@ -9,6 +9,7 @@ import (
 	"github.com/aiguy110/tandem/internal/held"
 	"github.com/aiguy110/tandem/internal/invites"
 	"github.com/aiguy110/tandem/internal/iroh"
+	"github.com/aiguy110/tandem/internal/peerinference"
 	"github.com/aiguy110/tandem/internal/rendezvous"
 )
 
@@ -24,16 +25,19 @@ func (d *server) openInvites(ctx context.Context) error {
 			h.BroadcastInvitesChanged()
 		}
 	}
+	inference := d.openPeerInference()
 	irohTransport := iroh.New(iroh.Config{
-		SecretKey: irohKey, ALPNs: []string{invites.ALPN, invites.HostALPN}, PublicRelays: d.cfg.Relays.Public, Relays: d.cfg.Relays.Custom,
+		SecretKey: irohKey, ALPNs: []string{invites.ALPN, invites.HostALPN, peerinference.ALPN}, PublicRelays: d.cfg.Relays.Public, Relays: d.cfg.Relays.Custom,
 		OnAddress: func(a iroh.Address) { d.inviteService.AddressChanged(a) },
 		OnPath:    func(peer string) { d.inviteService.PathChanged(peer) },
 	})
 	d.inviteService = invites.New(invites.Options{
 		Store: d.db, Messaging: d.messagingService, Federation: d.federationService, Notifications: d.notificationCenter, HostName: d.federationName,
-		Transport:  irohTransport,
-		Rendezvous: &rendezvous.Network{DHT: irohTransport, Relays: rendezvous.Relays},
-		SaveRelays: func(r config.RelayConfig) (config.RelayConfig, error) { return config.SaveRelays(d.cfg.Home, r) },
+		Transport:     irohTransport,
+		HostInference: inference.serveHome,
+		OnHostChange:  inference.linksChanged,
+		Rendezvous:    &rendezvous.Network{DHT: irohTransport, Relays: rendezvous.Relays},
+		SaveRelays:    func(r config.RelayConfig) (config.RelayConfig, error) { return config.SaveRelays(d.cfg.Home, r) },
 		OnChange: func() {
 			d.invitesChanged()
 			if s := d.heldRef.Load(); s != nil {

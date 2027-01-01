@@ -129,9 +129,12 @@ func (s *Store) InferenceUsage(ctx context.Context, days int, groupBy string) (I
 		GROUP BY feature, model, provider, billing` + groupCallers + orderBy + ` LIMIT ?`
 	label := `''`
 	if groupBy == "session" {
-		// Look up labels only after limiting the breakdown. Both lookups use
-		// unique keys and imported titles live under the history source.
+		// Look up labels only after limiting the breakdown.
 		label = `COALESCE(CASE
+			WHEN usageCallerKind = 'peer' THEN (
+				SELECT COALESCE(NULLIF(p.alias, ''), NULLIF(p.name, ''), h.peerHost)
+				FROM host_links h LEFT JOIN iroh_peers p ON p.endpointId = h.endpointId
+				WHERE h.id = usageCallerId)
 			WHEN usageCallerKind = 'session' AND feature != 'agent' THEN (SELECT name FROM sessions WHERE id = usageCallerId)
 			WHEN usageCallerKind != '' THEN (SELECT title FROM history_sessions
 				WHERE source = 'history' AND agent = usageCallerKind AND externalId = usageCallerId)

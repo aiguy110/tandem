@@ -1,6 +1,6 @@
 # Minions
 
-**Status: agreed on 2027-01-01, not built.** Order and progress:
+**Status: Iroh inference implemented; minion install and lifecycle still planned.** Order and progress:
 [`roadmap.md` § 11](roadmap.md#11-minions).
 
 A minion is a temporary agent on a machine that has no Tandem. One command and four words
@@ -35,7 +35,7 @@ Chosen on the home host for each minion. The minion sees them but cannot change 
 | Confirm before it joins | on | Off lets the first machine that uses the phrase join at once, for when the user is about to walk over to it. |
 | Accept prompts on the minion | off | On lets whoever is at the minion's terminal prompt and interrupt it, not only watch. |
 | Lifetime | 1 day | As for an [invite](federation.md#agent-invites), up to 30 days. |
-| Models | the session's model | The models the minion may use. |
+| Models | the session's model, if offered by the home gateway | The models the minion may use. If the session's model is unavailable, choose from the home gateway's catalog. |
 
 **Without confirmation** the phrase alone gives access to inference, so the dialog says so. The
 phrase still works once and for at most an hour, and the home host shows a notification with
@@ -103,14 +103,39 @@ daemon, which passes them over the Iroh connection to the home.
 - **Transport.** A separate Iroh protocol carries ordinary streamed HTTP. Federation commands
   can't be used: they have one reply each, so [nothing would stream](backlog.md). A call that is
   canceled on the minion is canceled at the provider.
-- **Providers.** The home runs omp's `auth-gateway` on loopback, with its own logins. It offers
-  the models an omp session has there, in omp's native format. It needs an omp auth broker, which
-  Tandem also runs on loopback, unless the user has configured one.
+- **Providers.** The home runs omp's `auth-gateway` on loopback. It offers the gateway catalog
+  for providers with credentials in the home broker. Session-local model overrides, custom
+  `models.yml` entries, and Tandem's `tandem` provider are not offered. Tandem runs a loopback
+  broker against the home's omp credential store unless omp already has a broker configured.
 - **Limits.** Each minion has a client token for the gateway that covers only its models. The
   home's daemon holds the token and adds it to requests that arrive on that minion's grant, so
   the minion never has one.
 - **Upload size.** A model call repeats the whole conversation. The gateway's delta tunnel sends
   only what changed since the previous call, which matters on a relayed connection: a public
   relay carried about 0.4 Mbit/s in our tests.
-- **Usage** is recorded at home under the minion's name
-  ([call records](inference.md#call-records)), and not a second time from the transcript.
+- **Usage** is recorded at home in [hourly totals](inference.md#iroh-peer-inference), attributed
+  to the linked host. Minion omp must use its private agent directory, outside Tandem's regular
+  omp history import, so the same usage is not counted from its transcript.
+
+The inference path can already be used with an ordinary
+[paired Iroh host](inference.md#iroh-peer-inference). Minion invites will set the model grant
+automatically; they are not available yet.
+
+### First-token latency
+
+Measured on 2027-01-01 with two Iroh endpoints on one workstation, omp 19.9.1's gateway,
+and a local Anthropic-compatible fixture with a fixed 15 ms delay before emitting text.
+The first request carried a 64-turn, 320 KB conversation. Three subsequent turns each
+added about 2 KB of text. Times run from request submission to the first text token,
+with the Iroh connection already established. The relayed run disabled direct IP
+transports and verified that traffic crossed the public US-East Iroh relay.
+
+| Request | Direct | Public relay | Request payload |
+|---|---:|---:|---:|
+| Full HTTP body | 26 ms | 6.88 s | 320 KB |
+| Delta tunnel, first upload | 40 ms | 5.17 s | 241 KB |
+| Delta tunnel, next three turns | 21–23 ms | 91–98 ms | 1.8 KB each |
+
+A relay is usable for ongoing turns; the initial upload of a long conversation and
+reconnects that discard the delta state still cost seconds. These are fixture times,
+not a prediction of provider generation latency or other relays.

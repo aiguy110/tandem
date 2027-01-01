@@ -446,6 +446,10 @@ type Settings struct {
 // host serves, optionally shared with other federated hosts
 // (docs/inference.md).
 type InferenceSettings struct {
+	// PeerModels grants an Iroh host link specific omp auth-gateway models.
+	PeerModels map[string][]string `yaml:"peerModels,omitempty"`
+	// OmpCommand runs the auth gateway and, when needed, the broker.
+	OmpCommand string          `yaml:"ompCommand,omitempty"`
 	Embeddings []ModelProvider `yaml:"embeddings,omitempty"`
 	// Chat lists OpenAI-compatible Chat Completions endpoints.
 	Chat []ModelProvider `yaml:"chat,omitempty"`
@@ -492,14 +496,28 @@ func validBilling(setting, billing string) error {
 
 // InferenceConfig is the resolved inference block.
 type InferenceConfig struct {
-	Embeddings     []ModelProvider `json:"embeddings,omitempty"`
-	Chat           []ModelProvider `json:"chat,omitempty"`
-	Decisions      []ModelProvider `json:"decisions,omitempty"`
-	SemanticSearch bool            `json:"semanticSearch"`
+	PeerModels     map[string][]string `json:"-"`
+	OmpCommand     string              `json:"-"`
+	Embeddings     []ModelProvider     `json:"embeddings,omitempty"`
+	Chat           []ModelProvider     `json:"chat,omitempty"`
+	Decisions      []ModelProvider     `json:"decisions,omitempty"`
+	SemanticSearch bool                `json:"semanticSearch"`
 }
 
 func resolveInference(env map[string]string, s InferenceSettings, sources Sources) (InferenceConfig, error) {
-	out := InferenceConfig{SemanticSearch: s.SemanticSearch == nil || *s.SemanticSearch}
+	out := InferenceConfig{SemanticSearch: s.SemanticSearch == nil || *s.SemanticSearch,
+		PeerModels: s.PeerModels, OmpCommand: s.OmpCommand}
+	for link, models := range s.PeerModels {
+		if len(models) == 0 {
+			return out, fmt.Errorf("settings.inference.peerModels[%q] requires a list of exact provider/model IDs", link)
+		}
+		for _, model := range models {
+			provider, id, qualified := strings.Cut(model, "/")
+			if !qualified || provider == "" || id == "" || strings.ContainsAny(model, "*? \t\r\n") {
+				return out, fmt.Errorf("settings.inference.peerModels[%q]: %q is not an exact provider/model ID", link, model)
+			}
+		}
+	}
 	sources.set("inference.semanticSearch", s.SemanticSearch != nil)
 	switch raw := strings.TrimSpace(env["TANDEM_SEMANTIC_SEARCH"]); {
 	case raw == "":
