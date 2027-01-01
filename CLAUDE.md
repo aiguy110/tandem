@@ -114,6 +114,7 @@ Self-hosted Daemon
 
 ### Native daemon (`cmd/`, `internal/`)
 
+- `internal/daemon/` — startup and shutdown. `startup` in `daemon.go` lists the steps in order; each step is in its feature's file, and there it also registers its HTTP routes, browser-protocol and HTTP options, notification actions, and what ends it (`onStop`; services stop in reverse order).
 - `internal/registry/` + `internal/session/` — agent lifecycle, restore, handoff, and durable session state.
 - `internal/wsserver/` + `internal/httpserver/` — browser protocol, auth, subscriptions, and static UI serving. A browser command lives in its feature's file, with its entry in that feature's `commands`; `command.go` says what an entry can set. Its access level for other hosts is in `internal/federation/access.go`.
 - `internal/acpadapter/` + `internal/ptyadapter/` — structured ACP and raw terminal adapters.
