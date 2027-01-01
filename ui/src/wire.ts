@@ -1374,6 +1374,14 @@ export interface InviteAddress extends AgentAddress {
   ref?: string;
 }
 
+// A new invite with what redeems it: one of ticket and phrase. Hosts before
+// v0.129 know only tickets.
+export interface CreatedInvite {
+  ticket?: string;
+  phrase?: string;
+  invite: InviteInfo;
+}
+
 // An invite to an agent on a host outside the fleet, and the link it became
 // once redeemed (docs/federation.md, "Agent invites"). Times are Unix ms.
 export interface InviteInfo {
@@ -1391,6 +1399,8 @@ export interface InviteInfo {
   createdAt: number;
   redeemedAt?: number;
   expiresAt: number;
+  // When an unredeemed invite stops working, if before expiresAt.
+  redeemBy?: number;
   endedAt?: number;
   // How the peer is reached; absent before the first connection.
   path?: LinkPath;
@@ -1756,7 +1766,9 @@ export type ClientMsg =
   | { t: 'paddler_details'; slug: string; hostId?: string; corrId?: string }
   | ({ t: 'telegram_admin'; slug: string; hostId?: string; corrId?: string } & TelegramAdminAction)
   | ({ t: 'people_admin'; slug: string; hostId?: string; corrId?: string } & PeopleAdminAction)
-  | ({ t: 'invite_create'; hostId?: string; corrId?: string } & InviteAgent & InviteTerms)
+  // phrase asks for a phrase instead of a ticket.
+  | ({ t: 'invite_create'; phrase?: boolean; hostId?: string; corrId?: string } & InviteAgent & InviteTerms)
+  // ticket may be a phrase, here and in invite_redeem.
   | { t: 'invite_check'; ticket: string; hostId?: string; corrId?: string }
   | ({ t: 'invite_redeem'; ticket: string; alias?: string; hostId?: string; corrId?: string } & InviteAgent & InviteTerms)
   // Without an agent, every invite of the host.
@@ -1971,7 +1983,7 @@ export type ServerMsg =
   | { t: 'dashboard_write_result'; corrId: string; result?: unknown; error?: string }
   | { t: 'dashboard_spawn_progress'; corrId: string; phase: DashboardSpawnPhase; elapsedMs: number; launch: 'cold' | 'warm' }
   | { t: 'dashboard_changed'; hostId?: string }
-  | { t: 'invite_create'; corrId: string; ticket: string; invite: InviteInfo }
+  | ({ t: 'invite_create'; corrId: string } & CreatedInvite)
   | { t: 'invite_check'; corrId: string; preview: InvitePreview }
   | { t: 'invite_redeem'; corrId: string; invite: InviteInfo }
   | { t: 'invite_list'; corrId: string; invites?: InviteInfo[] }

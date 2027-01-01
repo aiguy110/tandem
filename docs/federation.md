@@ -393,6 +393,10 @@ deadline and network use, and lets the user set a local alias. Confirming consum
 and replaces the placeholder with the named mention. Neither host joins the other's fleet or
 exposes its directory.
 
+If the ticket cannot be copied to the other host, choose a phrase of four words under **Hand it
+over as**, and type it in **Redeem invite** there. It works for up to an hour
+([details](#invite-phrases)).
+
 **Messages that wait for a link.** A text can mention the other agent before anyone redeemed
 the ticket. Creating an invite at `@ad-hoc-peer` leaves `@ad-hoc-peer:<start of the invite's
 ID>` in the text. When the user sends that text, the agent's host keeps it, across restarts
@@ -415,7 +419,8 @@ the [browser protocol](ws-protocol.md#agent-invites).
 
 - **Lifetime.** 1 hour, 1 day (default), 7 days, or a custom time up to 30 days. There is no
   unlimited option. **The ticket and the resulting link expire at the same time**; redeeming
-  does not reset the clock. Allow for clock differences between the hosts.
+  does not reset the clock. An unused phrase expires sooner. Allow for clock
+  differences between the hosts.
 - **Scope.** Two-way by default until the deadline, and closing an ask does not close the
   link. The issuer sets the maximum for each direction. The importer can narrow the scope or
   shorten the deadline, never extend them.
@@ -506,13 +511,14 @@ a Tandem version with introductions.
 - The prompt waits up to 8 seconds for the link. The user is told in the browser when a link
   fails or takes longer; a slow one is still made in the background.
 
-### Invite phrases (planned)
+### Invite phrases
 
-Agreed on 2026-12-31, not built: [roadmap §8](roadmap.md#8-invite-phrases). For when the user
-cannot copy a ticket between the hosts, **Create invite** and **Add host** can show a short
+For when the user cannot copy a ticket between the hosts, **Create invite** can show a short
 phrase to read out or type instead. It is a choice for each invite; the ticket stays the default.
+Both hosts need Tandem v0.129 or later. Phrases for **Add host** are agreed but not built
+([roadmap 8.3](roadmap.md#8-invite-phrases)).
 
-**Derivation.** The phrase is five random words from a list of 7,776 (about 65 bits).
+**Derivation.** The phrase is four random words from a list of 7,776 (about 52 bits).
 Tandem always generates it. Everything else comes from it:
 
 ```
@@ -524,8 +530,12 @@ HKDF(root, "redeem")  -> the ticket's one-time secret
 
 - The published address must not help to compute the other two, so all three are derived
   separately from `root`. Hashing the address again would give the encryption key to everyone.
-- The record is public, so phrases can be guessed offline. Argon2id makes each guess slow.
-  The salt has to be fixed, because the redeemer knows only the phrase.
+- The record is public, so phrases can be guessed offline. Argon2id with 256 MiB makes each guess
+  slow. The salt has to be fixed, because the redeemer knows only the phrase, so the one-hour
+  lifetime is not the only limit: someone could make a table of phrases in advance. By our
+  estimate (a few hundred guesses a second on a fast GPU) that takes hundreds of thousands of
+  GPU-years for four words, but only tens for three. Someone who did guess a phrase in time could
+  use up that one invite; later they would only learn the host's address.
 - A Magic Wormhole-style code could be shorter, but the part used for the lookup would be
   guessable. Strangers could then find the host's address or use up the invite.
 
@@ -534,16 +544,18 @@ BitTorrent Mainline DHT, in the [pkarr](https://github.com/pubky/pkarr) format s
 also go through HTTPS relays where a network blocks the DHT. It holds the encrypted ticket ID
 and endpoint address, without the secret. The signed value may be at most 996 bytes: DHT nodes
 count its length prefix towards BEP 44's 1,000. A typical record takes 316, and one with 14
-direct addresses 956, so the issuer leaves out direct addresses beyond what fits. Nodes drop it
-after about two hours, so the issuer republishes it every hour. For that it stores the signed
-record, never the phrase or the keys.
+direct addresses 956, so the issuer leaves out direct addresses beyond what fits. Nodes come and
+go, and drop the record after about two hours, so the issuer republishes it every 20 minutes. For
+that it stores the signed record, never the phrase or the keys. A record keeps the address it was
+made with: after a change of relays, create a new phrase, as with a ticket.
 
 **Publishing and lookup.** Both sides use the DHT and the relays `https://pkarr.pubky.org` and
 `https://relay.pkarr.org` at the same time. These relays read from and write to the same DHT, so
 a record published one way is found the other way.
 
-- Publishing counts as done once at least ten DHT nodes have the record, and is repeated
-  otherwise. pkarr.pubky.org reports the number too; relay.pkarr.org does not.
+- Publishing counts as done once at least ten DHT nodes have the record. With fewer, the phrase is
+  shown and the record published again after two minutes. pkarr.pubky.org reports the number too;
+  relay.pkarr.org does not. If nothing takes the record, no invite is created.
 - The first valid answer to a lookup wins. "Not found" is only final after a few tries over about
   15 seconds. A `429` from a relay means try again later, not that the record is missing.
 - Go builds, signs and encrypts the record and talks to the relays. Only the DHT part is in the
@@ -554,10 +566,10 @@ a record published one way is found the other way.
 Publishing stops when it is redeemed, revoked or expired. The link keeps the lifetime chosen
 for the invite.
 
-**Redeeming.** The user types the phrase where a ticket is entered. After the lookup, the
-usual check, preview, confirmation and single use apply. A phrase is easier to overhear than a
-ticket and the first to redeem it wins, so for host pairing the issuer also confirms the other
-host before it gets any access.
+**Redeeming.** The user types the phrase where a ticket is entered; capitals, commas and hyphens
+between the words do not matter. After the lookup, the usual check, preview, confirmation and
+single use apply. A phrase is easier to overhear than a ticket and the first to redeem it wins,
+so for host pairing the issuer will also confirm the other host before it gets any access.
 
 **Privacy.** This is the one exception to not publishing endpoint addresses, and only the
 encrypted form is published. DHT nodes and relays still see the IP address of the publisher

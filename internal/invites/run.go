@@ -102,7 +102,7 @@ func (s *Service) tend(ctx context.Context) {
 	var untold []store.PeerLink
 	for _, l := range links {
 		switch {
-		case now.UnixMilli() >= l.ExpiresAt: // messaging marks it ended
+		case now.UnixMilli() >= l.Deadline(): // messaging marks it ended
 		case l.State != store.PeerLinkEnded:
 			needed = true
 			if l.EndpointID != "" {
@@ -133,6 +133,9 @@ func (s *Service) tend(ctx context.Context) {
 	if err := s.tr.Start(ctx); err != nil {
 		slog.Error("Iroh peers are out of reach", "error", err)
 		return
+	}
+	for _, l := range s.toPublish(now, links) {
+		go s.republish(ctx, l)
 	}
 	for _, l := range untold {
 		go s.tellRevoked(ctx, l)

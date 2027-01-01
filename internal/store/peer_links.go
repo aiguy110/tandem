@@ -43,7 +43,9 @@ CREATE TABLE IF NOT EXISTS peer_links (
         expiresAt  INTEGER NOT NULL,
         endedAt    INTEGER NOT NULL DEFAULT 0,
         notify     INTEGER NOT NULL DEFAULT 0,
-        introducedBy TEXT NOT NULL DEFAULT ''
+        introducedBy TEXT NOT NULL DEFAULT '',
+        redeemBy   INTEGER NOT NULL DEFAULT 0,
+        phraseRecord BLOB
       );
 CREATE INDEX IF NOT EXISTS peer_links_local ON peer_links(localAgent, state);`
 
@@ -98,6 +100,20 @@ type PeerLink struct {
 	// people made it with an invite. Only an introduced link can be extended.
 	// Before it is redeemed, PeerHost and PeerAgent say who may redeem it.
 	IntroducedBy string
+	// RedeemBy is when an unredeemed invite stops working if that is before
+	// ExpiresAt, which the link keeps; 0 otherwise.
+	RedeemBy int64
+	// PhraseRecord is what an invite handed over as a phrase publishes while
+	// nobody has redeemed it: public, signed, and encrypted with the phrase.
+	PhraseRecord []byte
+}
+
+// Deadline is when the link, or the unredeemed invite, ends (unix ms).
+func (l *PeerLink) Deadline() int64 {
+	if l.State == PeerLinkIssued && l.RedeemBy != 0 {
+		return min(l.RedeemBy, l.ExpiresAt)
+	}
+	return l.ExpiresAt
 }
 
 // introductionWindow is how long the ticket of an introduction works. The
@@ -138,12 +154,12 @@ func (s *Store) IrohSecretKey() ([]byte, error) {
 	return stored, nil
 }
 
-const peerLinkColumns = `id, role, state, endReason, verifier, localAgent, endpointId, peerHost, peerAgent, peerName, budgetIn, budgetOut, createdAt, redeemedAt, expiresAt, endedAt, notify, introducedBy`
+const peerLinkColumns = `id, role, state, endReason, verifier, localAgent, endpointId, peerHost, peerAgent, peerName, budgetIn, budgetOut, createdAt, redeemedAt, expiresAt, endedAt, notify, introducedBy, redeemBy, phraseRecord`
 
 func scanPeerLink(row interface{ Scan(...any) error }) (PeerLink, error) {
 	var l PeerLink
 	err := row.Scan(&l.ID, &l.Role, &l.State, &l.EndReason, &l.Verifier, &l.LocalAgent, &l.EndpointID, &l.PeerHost, &l.PeerAgent, &l.PeerName,
-		&l.BudgetIn, &l.BudgetOut, &l.CreatedAt, &l.RedeemedAt, &l.ExpiresAt, &l.EndedAt, &l.Notify, &l.IntroducedBy)
+		&l.BudgetIn, &l.BudgetOut, &l.CreatedAt, &l.RedeemedAt, &l.ExpiresAt, &l.EndedAt, &l.Notify, &l.IntroducedBy, &l.RedeemBy, &l.PhraseRecord)
 	return l, err
 }
 
@@ -203,8 +219,8 @@ func (s *Store) AddPeerInvite(l PeerLink) error {
 	if l.ID == "" || l.LocalAgent == "" || len(l.Verifier) == 0 || l.ExpiresAt <= 0 {
 		return errors.New("invalid peer invite")
 	}
-	_, err := s.db.Exec(`INSERT INTO peer_links (id, role, state, verifier, localAgent, peerHost, peerAgent, budgetIn, budgetOut, createdAt, expiresAt, introducedBy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		l.ID, PeerLinkIssuer, PeerLinkIssued, l.Verifier, l.LocalAgent, l.PeerHost, l.PeerAgent, l.BudgetIn, l.BudgetOut, l.CreatedAt, l.ExpiresAt, l.IntroducedBy)
+	_, err := s.db.Exec(`INSERT INTO peer_links (id, role, state, verifier, localAgent, peerHost, peerAgent, budgetIn, budgetOut, createdAt, expiresAt, introducedBy, redeemBy, phraseRecord) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.ID, PeerLinkIssuer, PeerLinkIssued, l.Verifier, l.LocalAgent, l.PeerHost, l.PeerAgent, l.BudgetIn, l.BudgetOut, l.CreatedAt, l.ExpiresAt, l.IntroducedBy, l.RedeemBy, l.PhraseRecord)
 	return err
 }
 
@@ -222,7 +238,7 @@ func peerInvite(db peerLinkQuerier, id string, verifier []byte, now int64) (*Pee
 	if l == nil || l.Role != PeerLinkIssuer || subtle.ConstantTimeCompare(l.Verifier, verifier) != 1 {
 		return nil, ErrInviteUnknown
 	}
-	if l.State == PeerLinkEnded || now >= l.ExpiresAt || l.State == PeerLinkIssued && l.IntroducedBy != "" && now >= l.CreatedAt+introductionWindow {
+	if l.State == PeerLinkEnded || now >= l.Deadline() || l.State == PeerLinkIssued && l.IntroducedBy != "" && now >= l.CreatedAt+introductionWindow {
 		return nil, ErrInviteEnded
 	}
 	return l, nil
@@ -255,7 +271,7 @@ func (s *Store) RedeemPeerInvite(verifier []byte, want PeerLink, peer IrohPeer, 
 		return nil, err
 	}
 	res, err := tx.Exec(`UPDATE peer_links SET state = ?, endpointId = ?, peerHost = ?, peerAgent = ?, peerName = ?,
-budgetIn = MIN(budgetIn, ?), budgetOut = MIN(budgetOut, ?), expiresAt = MIN(expiresAt, ?), redeemedAt = ?
+budgetIn = MIN(budgetIn, ?), budgetOut = MIN(budgetOut, ?), expiresAt = MIN(expiresAt, ?), redeemedAt = ?, phraseRecord = NULL
 WHERE id = ? AND state = ?`, PeerLinkActive, peer.EndpointID, peer.HostID, want.PeerAgent, want.PeerName,
 		want.BudgetIn, want.BudgetOut, want.ExpiresAt, now, want.ID, PeerLinkIssued)
 	if err != nil {
@@ -342,7 +358,7 @@ func (s *Store) SetIrohPeerAddress(endpointID, address string) error {
 // live. The peer is to be told when this host ended a redeemed link.
 func (s *Store) EndPeerLink(id, reason string, at int64) (bool, error) {
 	notify := reason == PeerLinkRevoked
-	res, err := s.db.Exec(`UPDATE peer_links SET state = ?, endReason = ?, endedAt = ?, notify = (? AND endpointId != '') WHERE id = ? AND state != ?`,
+	res, err := s.db.Exec(`UPDATE peer_links SET state = ?, endReason = ?, endedAt = ?, notify = (? AND endpointId != ''), phraseRecord = NULL WHERE id = ? AND state != ?`,
 		PeerLinkEnded, reason, at, notify, id, PeerLinkEnded)
 	if err != nil {
 		return false, err
@@ -366,7 +382,7 @@ func (s *Store) ExtendPeerLink(id string, expiresAt, now int64) (bool, error) {
 // endPeerLinksOf ends the links of a deleted or archived agent for good: an
 // agent created later under the same name does not inherit them.
 func endPeerLinksOf(db agentMsgWriter, localAgent string, at int64) error {
-	_, err := db.Exec(`UPDATE peer_links SET state = ?, endReason = ?, endedAt = ?, notify = (endpointId != '') WHERE localAgent = ? AND state != ?`,
+	_, err := db.Exec(`UPDATE peer_links SET state = ?, endReason = ?, endedAt = ?, notify = (endpointId != ''), phraseRecord = NULL WHERE localAgent = ? AND state != ?`,
 		PeerLinkEnded, PeerLinkAgentGone, at, localAgent, PeerLinkEnded)
 	return err
 }
@@ -384,7 +400,7 @@ func (s *Store) ExpirePeerLinks(now int64) ([]PeerLink, error) {
 	if _, err := s.db.Exec(`UPDATE peer_links SET notify = 0 WHERE notify = 1 AND expiresAt <= ?`, now); err != nil {
 		return nil, err
 	}
-	due, err := s.queryPeerLinks(`WHERE state != ? AND expiresAt <= ?`, PeerLinkEnded, now)
+	due, err := s.queryPeerLinks(`WHERE state != ?1 AND (expiresAt <= ?2 OR state = ?3 AND redeemBy != 0 AND redeemBy <= ?2)`, PeerLinkEnded, now, PeerLinkIssued)
 	if err != nil {
 		return nil, err
 	}

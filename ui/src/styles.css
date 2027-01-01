@@ -1614,6 +1614,7 @@ body.dock-resizing .app { transition: none; }
 .invite-form > .foot, .invite-form > .modal-err { flex: none; }
 .invite-warning { margin: 0; color: var(--warn); font-size: var(--fs-sm); }
 .paddler-form textarea.invite-ticket { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.paddler-form textarea.invite-phrase { resize: none; font-size: var(--fs-lg); line-height: 1.6; text-align: center; }
 .invite-custom-time { display: flex; gap: 6px; }
 .invite-preview { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 0; font-size: var(--fs-sm); }
 .invite-preview dt { color: var(--text-dim); }

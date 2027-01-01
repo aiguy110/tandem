@@ -1191,11 +1191,13 @@ An invite links one agent on this host with one on a host outside the fleet (see
 [federation.md](federation.md#agent-invites)). Only people send these commands; agents have no
 tool for them. All take `corrId` and optional `hostId`, and all, listing included, require
 admin access on a federated host. The ticket is a credential: only `invite_create`'s reply
-carries it, and it cannot be shown again.
+carries it, and it cannot be shown again. The same goes for a
+[phrase](federation.md#invite-phrases), which `invite_check` and `invite_redeem` take in
+`ticket`. An unredeemed `invite` with `redeemBy` ends then, not at `expiresAt`.
 
 | Request `t` | Fields | Result, with the same `t` |
 |---|---|---|
-| `invite_create` | `sessionId` or paddler `slug`, optional `budgetIn`, `budgetOut`, `lifetimeSec` | `ticket`, `invite` |
+| `invite_create` | `sessionId` or paddler `slug`, optional `budgetIn`, `budgetOut`, `lifetimeSec`, `phrase` (true for a phrase instead of a ticket) | `ticket` or `phrase`, `invite`. A host older than v0.129 ignores `phrase` and returns a `ticket` |
 | `invite_check` | `ticket` | `preview`: `{id, peer, peerHostName?, peerEndpoint, budgetIn, budgetOut, expiresAt, actsForOwner}`. Does not use up the ticket |
 | `invite_redeem` | `ticket`, `sessionId` or `slug`, optional `alias`, `budgetIn`, `budgetOut`, `lifetimeSec` | `invite`. Budgets and lifetime can only lower the issuer's |
 | `invite_list` | optional `sessionId` or `slug` | `invites`, including those that ended in the last 31 days |

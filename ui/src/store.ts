@@ -57,6 +57,7 @@ import type {
   PersonInfo,
   HeldMessage,
   InviteAgent,
+  CreatedInvite,
   InviteInfo,
   InvitePreview,
 HostLinkAccess, HostLinkInfo, HostLinkLevel, HostLinkList, HostPreview,
@@ -810,10 +811,10 @@ export interface StoreState {
   // Lists or changes who else may message paddlers on the host; resolves to
   // everyone on it afterwards.
   requestPeopleAdmin: (slug: string, action: PeopleAdminAction, hostId?: string, signal?: AbortSignal) => Promise<PersonInfo[]>;
-  // Invites to agents outside the fleet. A ticket is a credential: callers
-  // keep it in component state only.
+  // Invites to agents outside the fleet. A ticket or phrase is a credential:
+  // callers keep it in component state only.
   listInvites: (hostId?: string, agent?: InviteAgent, signal?: AbortSignal) => Promise<InviteInfo[]>;
-  createInvite: (agent: InviteAgent, terms: InviteTerms, hostId?: string) => Promise<{ ticket: string; invite: InviteInfo }>;
+  createInvite: (agent: InviteAgent, terms: InviteTerms & { phrase?: boolean }, hostId?: string) => Promise<CreatedInvite>;
   // Keeps a prompt on its host until the invites it mentions are redeemed.
   // Clears the draft it came from, like prompt.
   holdPrompt: (sessionId: string, input: string | PromptBlock[]) => Promise<AckResult>;
@@ -1924,7 +1925,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         return;
       }
       case 'invite_create':
-        pendingAdmin.get(msg.corrId)?.({ ticket: msg.ticket, invite: msg.invite });
+        pendingAdmin.get(msg.corrId)?.({ ticket: msg.ticket, phrase: msg.phrase, invite: msg.invite });
         return;
       case 'invite_check':
         pendingAdmin.get(msg.corrId)?.(msg.preview);

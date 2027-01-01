@@ -27,6 +27,7 @@ import (
 	"github.com/aiguy110/tandem/internal/iroh"
 	"github.com/aiguy110/tandem/internal/messaging"
 	"github.com/aiguy110/tandem/internal/notifications"
+	"github.com/aiguy110/tandem/internal/rendezvous"
 	"github.com/aiguy110/tandem/internal/store"
 	"github.com/gorilla/websocket"
 )
@@ -98,11 +99,19 @@ type Federation interface {
 	RemoveChild(hostID string) ([]string, error)
 }
 
+// Rendezvous is where invites handed over as a phrase are published and found.
+type Rendezvous interface {
+	// Publish returns how many DHT nodes are known to have the record.
+	Publish(ctx context.Context, r rendezvous.Record) (int, error)
+	Lookup(ctx context.Context, k rendezvous.Keys) ([]byte, error)
+}
+
 type Options struct {
 	Store      *store.Store
 	Messaging  Messaging
 	Federation Federation
 	Transport  Transport
+	Rendezvous Rendezvous
 	// Notifications asks this host's user about moves of tree links.
 	Notifications *notifications.Center
 	HostName      string // what peers are told this host is called
@@ -119,6 +128,7 @@ type Service struct {
 	msg    Messaging
 	fed    Federation
 	tr     Transport
+	rdv    Rendezvous
 	notes  *notifications.Center
 	name   string
 	now    func() time.Time
@@ -139,15 +149,17 @@ type Service struct {
 	probed   map[string]time.Time // when List last had a peer dialled
 	moving   map[string]bool      // moves of tree links being finished, by grant
 	checked  map[string]int64     // when a peer last looked at an unredeemed invite, unix ms
+	publish  map[string]time.Time // when to publish the record of a phrase again, by grant
+	found    map[[32]byte]found   // tickets that phrases led to, by phraseKey
 
 	asked map[string]bool // offers of a move that were asked about; tend's own
 }
 
 func New(o Options) *Service {
-	s := &Service{st: o.Store, msg: o.Messaging, fed: o.Federation, tr: o.Transport, notes: o.Notifications, name: cleanName(o.HostName), now: o.Now,
+	s := &Service{st: o.Store, msg: o.Messaging, fed: o.Federation, tr: o.Transport, rdv: o.Rendezvous, notes: o.Notifications, name: cleanName(o.HostName), now: o.Now,
 		saveRelays: o.SaveRelays, onChange: o.OnChange,
 		wake: make(chan struct{}, 1), coolDown: map[string]time.Time{}, probed: map[string]time.Time{},
-		moving: map[string]bool{}, checked: map[string]int64{}, asked: map[string]bool{}}
+		moving: map[string]bool{}, checked: map[string]int64{}, publish: map[string]time.Time{}, found: map[[32]byte]found{}, asked: map[string]bool{}}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -215,7 +227,10 @@ type Info struct {
 	CheckedAt  int64 `json:"checkedAt,omitempty"`
 	RedeemedAt int64 `json:"redeemedAt,omitempty"`
 	ExpiresAt  int64 `json:"expiresAt"`
-	EndedAt    int64 `json:"endedAt,omitempty"`
+	// RedeemBy is when an unredeemed invite stops working if that is before
+	// ExpiresAt, as for a phrase.
+	RedeemBy int64 `json:"redeemBy,omitempty"`
+	EndedAt  int64 `json:"endedAt,omitempty"`
 	// Path is how an active link's peer is reached now: "direct", "relayed",
 	// "unreachable", or "" while there is no connection.
 	Path string `json:"path,omitempty"`
@@ -243,6 +258,20 @@ type Preview struct {
 
 // Create makes an invite to agent and returns its ticket, which is not kept.
 func (s *Service) Create(ctx context.Context, agent string, sc Scope) (string, Info, error) {
+	return s.create(ctx, agent, sc, func(ctx context.Context) (ticket, string, []byte, error) {
+		t, text, err := s.newTicket(ctx, ticketPrefix)
+		return t, text, nil, err
+	})
+}
+
+// CreatePhrase is Create for a phrase instead of a ticket.
+func (s *Service) CreatePhrase(ctx context.Context, agent string, sc Scope) (string, Info, error) {
+	return s.create(ctx, agent, sc, s.newPhrase)
+}
+
+// create makes an invite. issue returns its ticket, the text to hand over, and
+// for a phrase the record that leads to it.
+func (s *Service) create(ctx context.Context, agent string, sc Scope, issue func(context.Context) (ticket, string, []byte, error)) (string, Info, error) {
 	if err := sc.check(); err != nil {
 		return "", Info{}, err
 	}
@@ -263,30 +292,39 @@ func (s *Service) Create(ctx context.Context, agent string, sc Scope) (string, I
 	if err != nil {
 		return "", Info{}, err
 	}
-	t, text, err := s.newTicket(ctx, ticketPrefix)
+	t, text, record, err := issue(ctx)
 	if err != nil {
 		return "", Info{}, err
 	}
 	now := s.now()
 	l := store.PeerLink{ID: t.ID, Role: store.PeerLinkIssuer, State: store.PeerLinkIssued, Verifier: verifier(t.Secret), LocalAgent: local.Agent,
-		BudgetIn: in, BudgetOut: out, CreatedAt: now.UnixMilli(), ExpiresAt: now.Add(sc.Lifetime).UnixMilli()}
+		BudgetIn: in, BudgetOut: out, CreatedAt: now.UnixMilli(), ExpiresAt: now.Add(sc.Lifetime).UnixMilli(), PhraseRecord: record}
+	if record != nil && sc.Lifetime > phraseLifetime {
+		l.RedeemBy = now.Add(phraseLifetime).UnixMilli()
+	}
 	if err := s.st.AddPeerInvite(l); err != nil {
 		return "", Info{}, err
 	}
-	slog.Info("invite created", "grant", l.ID, "endpoint", l.LocalAgent, "budget_in", in, "budget_out", out, "lifetime", sc.Lifetime, "relayed", len(t.Addr.Relays) > 0)
+	slog.Info("invite created", "grant", l.ID, "endpoint", l.LocalAgent, "budget_in", in, "budget_out", out, "lifetime", sc.Lifetime, "relayed", len(t.Addr.Relays) > 0, "phrase", record != nil)
 	s.changed()
 	s.Wake()
 	return text, s.info(l, nil), nil
 }
 
+// reachable returns where peers can reach this host.
+func (s *Service) reachable(ctx context.Context) (iroh.Address, error) {
+	addr, err := s.online(ctx)
+	if err == nil && len(addr.Relays) == 0 && len(addr.Direct) == 0 {
+		err = errors.New("no Iroh relay answers and this host has no public address, so a peer could not reach it")
+	}
+	return addr, err
+}
+
 // newTicket makes a ticket for this host, and its text.
 func (s *Service) newTicket(ctx context.Context, prefix string) (ticket, string, error) {
-	addr, err := s.online(ctx)
+	addr, err := s.reachable(ctx)
 	if err != nil {
 		return ticket{}, "", err
-	}
-	if len(addr.Relays) == 0 && len(addr.Direct) == 0 {
-		return ticket{}, "", errors.New("no Iroh relay answers and this host has no public address, so a peer could not reach it")
 	}
 	t := ticket{ID: randomID(), Secret: make([]byte, secretSize), Addr: addr}
 	rand.Read(t.Secret)
@@ -294,9 +332,9 @@ func (s *Service) newTicket(ctx context.Context, prefix string) (ticket, string,
 	return t, text, err
 }
 
-// Check asks the issuer what a ticket offers, without using it up.
+// Check asks the issuer what a ticket or phrase offers, without using it up.
 func (s *Service) Check(ctx context.Context, text string) (Preview, error) {
-	t, err := s.parse(text, ticketPrefix)
+	t, err := s.resolve(ctx, text, true)
 	if err != nil {
 		return Preview{}, err
 	}
@@ -307,7 +345,7 @@ func (s *Service) Check(ctx context.Context, text string) (Preview, error) {
 func (s *Service) parse(text, prefix string) (ticket, error) {
 	t, err := parseTicket(text, prefix)
 	if err == nil && t.Addr.ID == s.tr.ID() {
-		err = errors.New("this ticket was created on this host; enter it on the other one")
+		err = errOwnInvite
 	}
 	return t, err
 }
@@ -333,8 +371,9 @@ func (s *Service) check(ctx context.Context, t ticket) (Preview, offer, error) {
 		ExpiresAt: asked.UnixMilli() + o.ExpiresInMs, ActsForOwner: true}, o, nil
 }
 
-// Redeem uses up a ticket and links agent with the one that issued it. After a
-// lost confirmation, redeeming again for the same agent finishes the job.
+// Redeem uses up a ticket or phrase and links agent with the one that issued
+// it. After a lost confirmation, redeeming again for the same agent finishes
+// the job.
 func (s *Service) Redeem(ctx context.Context, text, agent, alias string, sc Scope) (Info, error) {
 	return s.redeem(ctx, text, agent, alias, sc, nil)
 }
@@ -344,7 +383,7 @@ func (s *Service) redeem(ctx context.Context, text, agent, alias string, sc Scop
 	if err := sc.check(); err != nil {
 		return Info{}, err
 	}
-	t, err := s.parse(text, ticketPrefix)
+	t, err := s.resolve(ctx, text, false)
 	if err != nil {
 		return Info{}, err
 	}
@@ -536,10 +575,11 @@ func (s *Service) info(l store.PeerLink, peers map[string]store.IrohPeer) Info {
 	}
 	i := Info{ID: l.ID, Role: l.Role, State: l.State, EndReason: l.EndReason, Agent: AgentInfo{Address: local, Ref: s.msg.Ref(local)},
 		BudgetIn: l.BudgetIn, BudgetOut: l.BudgetOut, CreatedAt: l.CreatedAt, RedeemedAt: l.RedeemedAt, ExpiresAt: l.ExpiresAt, EndedAt: l.EndedAt, PeerUnaware: l.Notify}
-	if l.State != store.PeerLinkEnded && s.now().UnixMilli() >= l.ExpiresAt { // the sweep has not run yet
-		i.State, i.EndReason, i.EndedAt = store.PeerLinkEnded, store.PeerLinkExpired, l.ExpiresAt
+	if end := l.Deadline(); l.State != store.PeerLinkEnded && s.now().UnixMilli() >= end { // the sweep has not run yet
+		i.State, i.EndReason, i.EndedAt = store.PeerLinkEnded, store.PeerLinkExpired, end
 	}
 	if i.State == store.PeerLinkIssued {
+		i.RedeemBy = l.RedeemBy
 		s.mu.Lock()
 		i.CheckedAt = s.checked[l.ID]
 		s.mu.Unlock()

@@ -206,22 +206,38 @@ func (h *helper) acceptLoop(streams chan<- Stream) {
 }
 
 func (h *helper) dial(ctx context.Context, addr Address, alpn string) (net.Conn, error) {
+	// The helper itself gives up after 20 s.
+	c, _, err := h.request(ctx, map[string]any{"addr": addr, "alpn": alpn}, 25*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("reach the peer over Iroh: %w", err)
+	}
+	return c, nil
+}
+
+// reply is the helper's answer to a request on its dial socket.
+type reply struct {
+	Error   string
+	Nodes   int
+	Payload string
+}
+
+// request opens a connection to the dial socket with req and reads the answer.
+func (h *helper) request(ctx context.Context, req any, wait time.Duration) (net.Conn, reply, error) {
+	var resp reply
 	c, err := (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(h.dir, "dial"))
 	if err != nil {
-		return nil, err
+		return nil, resp, err
 	}
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	err = func() error {
-		req, err := json.Marshal(map[string]any{"addr": addr, "alpn": alpn})
+		line, err := json.Marshal(req)
 		if err != nil {
 			return err
 		}
-		if _, err := c.Write(append(req, '\n')); err != nil {
+		if _, err := c.Write(append(line, '\n')); err != nil {
 			return err
 		}
-		var resp struct{ Error string }
-		// The helper itself gives up after 20 s.
-		if err := readHeader(c, time.Now().Add(25*time.Second), &resp); err != nil {
+		if err := readHeader(c, time.Now().Add(wait), &resp); err != nil {
 			return err
 		}
 		if resp.Error != "" {
@@ -234,9 +250,19 @@ func (h *helper) dial(ctx context.Context, addr Address, alpn string) (net.Conn,
 	}
 	if err != nil {
 		c.Close()
-		return nil, fmt.Errorf("reach the peer over Iroh: %w", err)
+		return nil, resp, err
 	}
-	return c, nil
+	return c, resp, nil
+}
+
+// dht runs one DHT operation; the helper's own limits are 30 s for a put and
+// 15 s for a get.
+func (h *helper) dht(ctx context.Context, op string, key, payload []byte) (reply, error) {
+	c, resp, err := h.request(ctx, map[string]string{"dht": op, "key": hex.EncodeToString(key), "payload": hex.EncodeToString(payload)}, 35*time.Second)
+	if err != nil {
+		return resp, fmt.Errorf("DHT %s: %w", op, err)
+	}
+	return resp, c.Close()
 }
 
 // close stops the process: closing stdin asks it to leave the network cleanly.

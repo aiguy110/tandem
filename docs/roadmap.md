@@ -129,7 +129,7 @@ propose the edit.
 
 ## 8. Invite phrases
 
-Design: [`federation.md` § Invite phrases](federation.md#invite-phrases-planned).
+Design: [`federation.md` § Invite phrases](federation.md#invite-phrases).
 
 | Item | Needs | Touches | Done |
 |---|---|---|---|
@@ -137,7 +137,7 @@ Design: [`federation.md` § Invite phrases](federation.md#invite-phrases-planned
 | 8.2 Phrases for agent invites: derive the keys, publish, republish and stop, and look up. **Create invite** offers a phrase as an option, and **Redeem invite** takes one. | 8.1 | federation, messaging | |
 | 8.3 Phrases for host pairing in Fleet View, where the issuer confirms the other host before it gets any access. | 8.2 | federation | |
 
-Done when the user can link two agents, or pair two hosts, by typing five words on the second
+Done when the user can link two agents, or pair two hosts, by typing four words on the second
 host, also on a network that blocks the DHT.
 
 ## 9. Release notes and upgrade review

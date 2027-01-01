@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AD_HOC_PEER_TOKEN, inviteMention } from '../adHocPeer';
 import { LOCAL_HOST_ID, useStore } from '../store';
 import type { HeldInvite, HeldMessage } from '../wire';
-import { CreateInviteDialog, END_REASONS, errorText, REFRESH_MS, remaining, type InviteTarget } from './Invites';
+import { CreateInviteDialog, END_REASONS, errorText, inviteDeadline, REFRESH_MS, remaining, type InviteTarget } from './Invites';
 
 // The messages a host keeps until their invites are redeemed, kept current.
 // Empty for hosts that this browser may not administer or that are too old.
@@ -37,7 +37,7 @@ export function useHeldMessages(hostId: string | undefined, enabled: boolean) {
   return { messages, now, reload: load };
 }
 
-const isOver = (invite: HeldInvite, now: number) => invite.state === 'ended' || invite.expiresAt <= now;
+const isOver = (invite: HeldInvite, now: number) => invite.state === 'ended' || inviteDeadline(invite) <= now;
 
 function statusText({ state, error, invites }: HeldMessage, now: number): string {
   if (state === 'failed') return `Not sent: ${error ?? 'unknown error'}`;
@@ -45,8 +45,8 @@ function statusText({ state, error, invites }: HeldMessage, now: number): string
   if (over) return `Not sent: the invite ${over.endReason === 'agent_gone' ? 'ended, its agent is gone' : `was ${END_REASONS[over.endReason ?? 'expired'] ?? over.endReason}`}`;
   const waiting = invites.filter((invite) => invite.state === 'issued');
   if (state === 'sending' || waiting.length === 0) return 'Linked, sending…';
-  const first = waiting.reduce((a, b) => (b.expiresAt < a.expiresAt ? b : a));
-  return `${first.checkedAt ? 'The other host opened the ticket. Waiting for it to be redeemed' : 'Waiting for the ticket to be redeemed'}, ends ${remaining(first.expiresAt - now)}`;
+  const first = waiting.reduce((a, b) => (inviteDeadline(b) < inviteDeadline(a) ? b : a));
+  return `${first.checkedAt ? 'The other host opened the invite. Waiting for it to be redeemed' : 'Waiting for the invite to be redeemed'}, ends ${remaining(inviteDeadline(first) - now)}`;
 }
 
 // The text to edit, or null for a message with more than text. A mention whose
@@ -130,7 +130,7 @@ export function HeldMessages({ hostId, messages, now, reload, targetOf, editing 
     {error && <div className="held-error" role="alert">{error}</div>}
     {inviting && <CreateInviteDialog
       target={inviting.target}
-      note="Your message goes out when the ticket is redeemed."
+      note="Your message goes out when the invite is redeemed."
       onClose={(invite) => {
         setInviting(undefined);
         if (invite) void act(() => resumeHeldMessage(inviting.id, { token: inviting.token, inviteId: invite.id }, hostId));
