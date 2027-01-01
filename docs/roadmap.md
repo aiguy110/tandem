@@ -152,6 +152,28 @@ Design: [`upgrade-review.md`](upgrade-review.md).
 Done when an upgrade that affects the user's setup offers one review covering everything since
 their last version, and any other upgrade asks nothing.
 
+## 10. Simplify the core
+
+Agreed on 2027-01-01, instead of a rewrite in Rust. The debt sits in a few places: one function
+of about 1,240 lines handles browser messages (`connection.handle` in `internal/wsserver`), one
+of about 1,480 starts the daemon (`ServeWithOptions` in `internal/daemon`), `ui/src/wire.ts`
+copies the Go types by hand, and the session registry guards unrelated state with several locks
+whose order only comments record.
+
+These items change structure, not behavior: the protocol, the database and what the user sees
+stay the same. Land each in small steps, and keep the existing tests passing without loosening
+them. Report bugs found on the way separately instead of fixing them silently.
+
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 10.1 Generate the UI's protocol types from the Go types, so `wire.ts` no longer copies them by hand. CI fails when the generated file is out of date. Where the two disagree today, match what the daemon really sends. | | protocol, ui | |
+| 10.2 Split the browser message handler and daemon startup by feature, so that adding a message or a service means changing that feature's code and one registration. Keep the order in which services start and stop. | 10.1 | protocol, daemon | |
+| 10.3 Break up the session registry: each part, such as subagents, browser instances, quotas and caches, owns its state and its lock, and no caller has to know a lock order. Run the affected tests with the race detector. | 10.2 | registry, daemon | |
+| 10.4 Split `TranscriptPane.tsx` and `store.ts` by feature. Check the transcript, reconnecting and replay in a browser, and that long transcripts render no slower. | 10.3 | ui | |
+
+Done when the UI's types can't drift from the daemon's, and a typical feature no longer has to
+edit the same few large files.
+
 ## Working through it
 
 [`.tandem/scripts/roadmap.ts`](../.tandem/scripts/roadmap.ts) runs every 30 minutes. It uses no model. It marks each item that can be
