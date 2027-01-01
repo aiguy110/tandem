@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,7 +40,7 @@ type AgentQuota struct {
 }
 
 type quotaTarget struct {
-	agent, harness, repo string
+	agent, harness, repo, provider string
 }
 
 // managedLaunchArgs points a managed launch, which names the legacy shared
@@ -68,13 +69,13 @@ func (r *Registry) Quota(ctx context.Context, agent string) (AgentQuota, error) 
 	if !ok {
 		return AgentQuota{}, fmt.Errorf("%w %q", errUnknownAgent, agent)
 	}
-	return r.readQuota(ctx, quotaTarget{agent: agent}, acp.Config{Command: launch.Cmd, Args: launch.Args, Env: envList(launch.Env)})
+	return r.readQuota(ctx, quotaTarget{agent: agent}, acp.Config{Command: launch.Cmd, Args: launch.Args, Env: envList(launch.Env)}, false)
 }
 
 // PaddlerQuota resolves the fresh session launch, including a harness default
-// model when no model is saved. ReadAt and the quota cache are account scoped,
-// not model scoped: the model is resolved on every call.
-func (r *Registry) PaddlerQuota(ctx context.Context, repo, ref string) (AgentQuota, error) {
+// model when no model is saved. With refresh, probe the current default
+// rather than serving cached launch options or quota.
+func (r *Registry) PaddlerQuota(ctx context.Context, repo, ref string, refresh bool) (AgentQuota, error) {
 	profile, err := r.paddlerLaunchProfile(repo, ref)
 	if err != nil {
 		return AgentQuota{}, err
@@ -91,7 +92,11 @@ func (r *Registry) PaddlerQuota(ctx context.Context, repo, ref string) (AgentQuo
 	if model == "" {
 		// Callers may poll rarely, so a stale answer would name a default the
 		// user changed long ago.
-		options, err := r.cachedSpawnOptions(ctx, spec.Agent, spec.Harness, nil, repo, true)
+		freshness := spawnOptionsWaitStale
+		if refresh {
+			freshness = spawnOptionsRefresh
+		}
+		options, err := r.cachedSpawnOptions(ctx, spec.Agent, spec.Harness, nil, repo, freshness)
 		if err != nil {
 			return AgentQuota{}, err
 		}
@@ -108,10 +113,15 @@ func (r *Registry) PaddlerQuota(ctx context.Context, repo, ref string) (AgentQuo
 	}
 	launch := spec.ResolvedLaunch.ACP
 	target := quotaTarget{agent: spec.Agent, harness: spec.Harness, repo: repo}
+	if spec.Agent == "omp" {
+		if provider, _, ok := strings.Cut(model, "/"); ok {
+			target.provider = provider
+		}
+	}
 	quota, err := r.readQuota(ctx, target, acp.Config{
 		Command: launch.Cmd, Args: expand(launch.Args, "quota", "quota", repo, ""),
 		Dir: repo, Env: envList(launch.Env),
-	})
+	}, refresh)
 	quota.Model = model
 	return quota, err
 }
@@ -126,10 +136,10 @@ type quotaCache struct {
 
 // get returns a recent answer for target, calling read when there is none.
 // read must not use the cache.
-func (c *quotaCache) get(target quotaTarget, read func() (AgentQuota, error)) (AgentQuota, error) {
+func (c *quotaCache) get(target quotaTarget, refresh bool, read func() (AgentQuota, error)) (AgentQuota, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if cached, ok := c.last[target]; ok && time.Since(time.UnixMilli(cached.ReadAt)) < quotaTTL {
+	if cached, ok := c.last[target]; !refresh && ok && time.Since(time.UnixMilli(cached.ReadAt)) < quotaTTL {
 		return cached, nil
 	}
 	quota, err := read()
@@ -148,16 +158,22 @@ func (c *quotaCache) get(target quotaTarget, read func() (AgentQuota, error)) (A
 	return quota, nil
 }
 
-func (r *Registry) readQuota(ctx context.Context, target quotaTarget, launch acp.Config) (AgentQuota, error) {
-	return r.quota.get(target, func() (AgentQuota, error) { return r.askQuota(ctx, target, launch) })
+func (r *Registry) readQuota(ctx context.Context, target quotaTarget, launch acp.Config, refresh bool) (AgentQuota, error) {
+	return r.quota.get(target, refresh, func() (AgentQuota, error) { return r.askQuota(ctx, target, launch, refresh) })
 }
 
-func (r *Registry) askQuota(ctx context.Context, target quotaTarget, launch acp.Config) (AgentQuota, error) {
+func (r *Registry) askQuota(ctx context.Context, target quotaTarget, launch acp.Config, refresh bool) (AgentQuota, error) {
 	agent := target.agent
 	ctx, cancel := context.WithTimeout(ctx, quotaReadTimeout)
 	defer cancel()
 	started := time.Now()
-	status, source := r.liveQuota(ctx, target)
+	var status acpadapter.QuotaStatus
+	var source string
+	// omp loads provider configuration in the harness process. Its running
+	// sessions may predate a provider/account change even with the same model ID.
+	if !refresh || agent != "omp" {
+		status, source = r.liveQuota(ctx, target)
+	}
 	if len(status.Pools) == 0 {
 		source = "process"
 		var err error
@@ -200,15 +216,30 @@ func (r *Registry) liveQuota(ctx context.Context, target quotaTarget) (acpadapte
 			slog.Warn("session quota read failed", "session_id", s.ID, "agent", agent, "error", err)
 			continue
 		}
-		if len(status.Pools) > 0 {
+		if len(status.Pools) > 0 && quotaHasProvider(status.Pools, target.provider) {
 			return status, "session"
 		}
 	}
 	return acpadapter.QuotaStatus{}, ""
 }
 
+func quotaHasProvider(pools []json.RawMessage, provider string) bool {
+	if provider == "" {
+		return true
+	}
+	for _, raw := range pools {
+		var pool struct {
+			ID string `json:"poolId"`
+		}
+		if json.Unmarshal(raw, &pool) == nil && (pool.ID == provider || strings.HasPrefix(pool.ID, provider+":")) {
+			return true
+		}
+	}
+	return false
+}
+
 // QuotaHandler serves Quota to holders of the daemon token.
-func (r *Registry) QuotaHandler(token string, paddlerQuota func(context.Context, string) (AgentQuota, error)) http.Handler {
+func (r *Registry) QuotaHandler(token string, paddlerQuota func(context.Context, string, bool) (AgentQuota, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		want := "Bearer " + token
 		if token == "" || subtle.ConstantTimeCompare([]byte(req.Header.Get("Authorization")), []byte(want)) != 1 {
@@ -228,10 +259,15 @@ func (r *Registry) QuotaHandler(token string, paddlerQuota func(context.Context,
 			http.Error(w, "agent and paddler are mutually exclusive", http.StatusBadRequest)
 			return
 		}
+		refresh := query.Get("refresh") == "true"
+		if refresh && paddler == "" {
+			http.Error(w, "refresh requires a paddler", http.StatusBadRequest)
+			return
+		}
 		var quota AgentQuota
 		var err error
 		if paddler != "" {
-			quota, err = paddlerQuota(req.Context(), paddler)
+			quota, err = paddlerQuota(req.Context(), paddler, refresh)
 		} else {
 			quota, err = r.Quota(req.Context(), agent)
 		}

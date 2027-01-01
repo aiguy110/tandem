@@ -51,12 +51,18 @@ type spawnOptionsFlight struct {
 // ACP session of this agent offers, for the spawn palette and profile
 // resolution. It never registers an agent or provisions a workspace.
 func (r *Registry) SpawnOptions(ctx context.Context, agent, harness string, acpArgs []string, cwd string) (SpawnOptions, error) {
-	return r.cachedSpawnOptions(ctx, agent, harness, acpArgs, cwd, false)
+	return r.cachedSpawnOptions(ctx, agent, harness, acpArgs, cwd, spawnOptionsCached)
 }
 
-// cachedSpawnOptions implements SpawnOptions. With waitStale, a cached answer
-// due for revalidation is not served: the caller waits for the new probe.
-func (r *Registry) cachedSpawnOptions(ctx context.Context, agent, harness string, acpArgs []string, cwd string, waitStale bool) (SpawnOptions, error) {
+type spawnOptionsFreshness uint8
+
+const (
+	spawnOptionsCached spawnOptionsFreshness = iota
+	spawnOptionsWaitStale
+	spawnOptionsRefresh
+)
+
+func (r *Registry) cachedSpawnOptions(ctx context.Context, agent, harness string, acpArgs []string, cwd string, freshness spawnOptionsFreshness) (SpawnOptions, error) {
 	spec, err := r.resolve(agentadapter.Spec{Adapter: "acp", Agent: agent, Harness: harness, ACPArgs: acpArgs, Workspace: workspace.Workspace{Kind: workspace.KindExisting, CWD: cwd}})
 	if err != nil {
 		return SpawnOptions{}, err
@@ -64,15 +70,14 @@ func (r *Registry) cachedSpawnOptions(ctx context.Context, agent, harness string
 	if err := r.resolveManagedDistribution(ctx, &spec); err != nil {
 		return SpawnOptions{}, fmt.Errorf("provision agent %s for spawn options: %w", spec.Agent, err)
 	}
-	return r.spawnOptions.get(ctx, spec, waitStale, r.probeSpawnOptions)
+	return r.spawnOptions.get(ctx, spec, freshness, r.probeSpawnOptions)
 }
 
 type spawnOptionsProbe func(context.Context, agentadapter.Spec) (SpawnOptions, error)
 
 // get returns the options of spec's launch, from the cache or a probe shared
-// with every caller asking meanwhile. With waitStale, a cached answer due for
-// revalidation is not served.
-func (c *spawnOptionsCache) get(ctx context.Context, spec agentadapter.Spec, waitStale bool, probe spawnOptionsProbe) (SpawnOptions, error) {
+// with every caller asking meanwhile.
+func (c *spawnOptionsCache) get(ctx context.Context, spec agentadapter.Spec, freshness spawnOptionsFreshness, probe spawnOptionsProbe) (SpawnOptions, error) {
 	cwd := spec.Workspace.CWD
 	// The resolved spec names the exact launch (command, args, env, pinned
 	// distribution) and cwd, so an agent update or config change misses.
@@ -90,7 +95,7 @@ func (c *spawnOptionsCache) get(ctx context.Context, spec agentadapter.Spec, wai
 	if e != nil && !e.fetchedAt.IsZero() {
 		options, age := e.options, time.Since(e.fetchedAt)
 		stale := age >= spawnOptionsRevalidateAfter
-		if !stale || !waitStale {
+		if freshness == spawnOptionsCached || (freshness == spawnOptionsWaitStale && !stale) {
 			revalidate := stale && e.flight == nil
 			if revalidate {
 				c.startProbeLocked(key, e, spec, probe)
@@ -99,7 +104,7 @@ func (c *spawnOptionsCache) get(ctx context.Context, spec agentadapter.Spec, wai
 			slog.Info("spawn options served from cache", "agent", spec.Agent, "harness", spec.Harness, "cwd", cwd, "age_ms", age.Milliseconds(), "revalidating", revalidate)
 			return options, nil
 		}
-		slog.Info("spawn options waiting for revalidation", "agent", spec.Agent, "harness", spec.Harness, "cwd", cwd, "age_ms", age.Milliseconds())
+		slog.Info("spawn options waiting for revalidation", "agent", spec.Agent, "harness", spec.Harness, "cwd", cwd, "age_ms", age.Milliseconds(), "refresh", freshness == spawnOptionsRefresh)
 	}
 	if e == nil {
 		e = &spawnOptionsEntry{}

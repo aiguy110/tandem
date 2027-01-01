@@ -258,20 +258,31 @@ func (s *server) handle(ctx context.Context, line []byte) {
 			var args struct {
 				Agent   string `json:"agent"`
 				Paddler string `json:"paddler"`
+				Refresh bool   `json:"refresh"`
 			}
 			if len(p.Arguments) != 0 && json.Unmarshal(p.Arguments, &args) != nil {
-				s.rpcError(req.ID, -32602, "agent and paddler must be strings")
+				s.rpcError(req.ID, -32602, "agent and paddler must be strings and refresh must be a boolean")
 				return
 			}
-			suffix := ""
+			query := url.Values{}
 			switch {
 			case args.Agent != "" && args.Paddler != "":
 				s.rpcError(req.ID, -32602, "agent and paddler are mutually exclusive")
 				return
+			case args.Refresh && args.Paddler == "":
+				s.rpcError(req.ID, -32602, "refresh requires a paddler")
+				return
 			case args.Paddler != "":
-				suffix = "?" + url.Values{"paddler": {args.Paddler}}.Encode()
+				query.Set("paddler", args.Paddler)
 			case args.Agent != "":
-				suffix = "?" + url.Values{"agent": {args.Agent}}.Encode()
+				query.Set("agent", args.Agent)
+			}
+			if args.Refresh {
+				query.Set("refresh", "true")
+			}
+			suffix := ""
+			if len(query) != 0 {
+				suffix = "?" + query.Encode()
 			}
 			var result json.RawMessage
 			if err := s.daemonJSON(ctx, http.MethodGet, QuotaPath, suffix, nil, &result); err != nil {
@@ -552,6 +563,7 @@ func quotaStatusDeclaration() map[string]any {
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"agent":   map[string]string{"type": "string", "description": "Agent ID, such as omp, claude or codex. Defaults to this host's default agent if neither field is given."},
 			"paddler": map[string]string{"type": "string", "description": "Local paddler slug. Read quota for its fresh session launch instead of specifying an agent."},
+			"refresh": map[string]string{"type": "boolean", "description": "With paddler, bypass cached quota and re-read the harness's default model."},
 		}},
 	}
 }

@@ -445,9 +445,11 @@ second schema just for the page.
 
 For a live example, see the [roadmap dashboard](https://github.com/aiguy110/tandem/blob/master/.tandem/roadmap-dashboard.html).
 Its dispatcher publishes the latest quota reading, pause thresholds, and pause
-reason as collection data. The dashboard doesn't probe the harness itself;
-the numbers are from the last check, not a live meter. Unknown usage is shown
-as unknown, never as 0%.
+reason as collection data. The numbers are from the last check, not a live
+meter. **Refresh usage** writes a request to `roadmap-action/current`;
+the dispatcher subscribes to changes to that document, rechecks the quota
+without waking work, and records the result. Unknown usage is shown as unknown,
+never as 0%.
 
 A pinned dashboard and every script it loads can read its paddler's private
 collections and change its own collections. Pin only trusted code, preferably self-contained, and don't
@@ -470,8 +472,9 @@ limits is used; `request_attention`. The paddler must be `session: per-thread`.
 
 **Don't start the next item because the last one finished.** Dependencies say what
 *may* start, not that it should: unchecked, back-to-back items can use up a
-subscription in an evening. Leave starts to the schedule and the pacing below. Don't add a
-`collection_changed` trigger that runs the script.
+subscription in an evening. Leave automatic starts to the schedule and the
+pacing below. The dashboard subscription matches explicit requests only, not
+changes to roadmap items or completions.
 
 **Roadmap file.** It owns the content, so the user can review and reorder it in
 git. List only work the user agreed to: the paddler builds what is there without
@@ -565,6 +568,13 @@ it. `stalled` means that kept happening: tell the user and stop.
    approval; that is as of the dispatcher's last run. In the app, opening the link keeps a way back to the
    dashboard. **Cleared, resume** sets an item to `ready`; the next eligible
    run still applies the quota checks.
+   **Refresh usage** forces a fresh model and quota check without starting work,
+   including after changing the default omp provider. **Start now** requests only
+   the selected non-blocked item, bypassing quota but retaining dependencies,
+   gates, overlap, concurrency and start spacing. The dispatcher validates these
+   rules again on receipt. Register the script's event subscription in step 2
+   before enabling the buttons. Completed items retain recorded session links;
+   items without session evidence do not link to a guessed session.
 5. Every item done: `scripts_unregister {path: ".tandem/scripts/roadmap.ts"}`,
    then tell the user.
 

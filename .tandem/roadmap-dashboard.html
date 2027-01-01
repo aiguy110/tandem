@@ -16,14 +16,16 @@ h2{font-size:13px;color:var(--dim);font-weight:600;margin:22px 0 8px}
 button{font:inherit;font-size:13px;margin-top:8px;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
 #usage{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:18px}
-#usage h2{margin:0 0 8px;color:var(--fg)}.quota-state{font-size:13px;margin-top:8px}.quota-state[data-paused=true]{color:var(--blocked)}
+#usage h2{margin:0;color:var(--fg)}.quota-state{font-size:13px;margin-top:8px}.quota-state[data-paused=true]{color:var(--blocked)}
+.usage-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.usage-header button{margin:0}
 .quota-bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px 20px}
 .quota-caption{display:flex;justify-content:space-between;gap:8px;font-size:13px}
 .quota-track{position:relative;height:8px;margin:6px 1px;background:var(--line);border-radius:4px}
 .quota-fill{height:100%;background:var(--doing);border-radius:4px}.quota-fill[data-paused=true]{background:var(--blocked)}
 .quota-mark{position:absolute;inset-block:-3px;width:2px;transform:translateX(-50%);background:var(--fg);border-radius:1px}
 </style></head><body><main>
-<h1>Roadmap</h1><div id="meta">Loading…</div><section id="usage" aria-labelledby="usage-heading" hidden></section><div id="error" role="alert"></div><div id="list"></div>
+<h1>Roadmap</h1><div id="meta">Loading…</div><section id="usage" aria-labelledby="usage-heading" hidden></section><div id="error" role="alert"></div><div id="action-status" class="sub" role="status"></div><div id="list"></div>
 </main><script>
 async function request(op, args = {}) {
   const token = window.tandemDashboardToken;
@@ -41,18 +43,50 @@ const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls)
 const fail = (e) => { document.getElementById("error").textContent = e ? e.message : ""; };
 const groups = [["blocked", "Blocked"], ["doing", "In progress"], ["ready", "Resuming"], ["waiting", "Up next"], ["done", "Completed"]];
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const actionTTL = 5 * 60_000;
+let submitting = false;
+let refreshVersion = 0;
+let actionTimer;
+function actionButton(label, action, doc) {
+  const button = el("button", "", label);
+  const pending = doc?.data.state === "pending" && Date.now() - doc.data.requestedAt < actionTTL;
+  button.disabled = submitting || pending;
+  button.dataset.roadmapAction = "";
+  button.onclick = async () => {
+    if (submitting) return;
+    submitting = true;
+    for (const control of document.querySelectorAll("[data-roadmap-action]")) control.disabled = true;
+    fail();
+    let error;
+    try {
+      await request("put", {
+        collection: "roadmap-action", id: "current", ifRevision: doc?.revision ?? 0,
+        data: { action, state: "pending", requestedAt: Date.now() },
+      });
+    } catch (e) { error = e; }
+    finally { submitting = false; }
+    await refresh();
+    if (error) fail(error);
+  };
+  return button;
+}
 function sessionLink(id, label) {
-  if (!id || !/^https?:\/\//.test(document.referrer)) return null;
-  const href = new URL(document.referrer);
-  href.search = "";
-  href.hash = `/session/${encodeURIComponent(id)}`;
+  const hasReferrer = /^https?:\/\//.test(document.referrer);
+  if (!id || (!hasReferrer && !window.tandemDashboardCanOpenSession)) return null;
+  const hash = `#/session/${encodeURIComponent(id)}`;
   const link = el("a", "", label);
-  link.href = href.href;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
+  link.href = hash;
+  if (hasReferrer) {
+    const href = new URL(document.referrer);
+    href.search = "";
+    href.hash = hash;
+    link.href = href.href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
   link.onclick = async (event) => {
-    if (!window.tandemDashboardCanOpenSession || event.button !== 0 ||
-        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (!window.tandemDashboardCanOpenSession || (hasReferrer &&
+        (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey))) return;
     event.preventDefault();
     try { await request("open_session", { sessionId: id }); }
     catch (e) { fail(e); }
@@ -76,7 +110,7 @@ function completionDetails(i) {
   return sub;
 }
 const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-function renderUsage(usage) {
+function renderUsage(usage, action) {
   const panel = document.getElementById("usage");
   const heading = el("h2", "", usage?.launch ? `Subscription usage · ${usage.launch}` : "Subscription usage");
   heading.id = "usage-heading";
@@ -106,16 +140,33 @@ function renderUsage(usage) {
     : usage.hold ? `Automatic work paused: ${usage.hold}` : "Automatic work is within quota.");
   state.dataset.paused = Boolean(usage?.hold);
   const at = usage?.readAt ? el("div", "sub", `Last checked ${dateTime.format(usage.readAt)}`) : "";
-  panel.replaceChildren(heading, bars, state, at);
+  const header = el("div", "usage-header");
+  header.append(heading, actionButton("Refresh usage", { kind: "refresh" }, action));
+  panel.replaceChildren(header, bars, state, at);
   panel.hidden = false;
 }
 async function refresh() {
+  const version = ++refreshVersion;
   try {
-    const [view, live] = await Promise.all([request("query", { collection: "roadmap-view", limit: 1 }), request("query", { collection: "roadmap", limit: 200 })]);
+    const [view, live, response] = await Promise.all([
+      request("query", { collection: "roadmap-view", limit: 1 }),
+      request("query", { collection: "roadmap", limit: 200 }),
+      request("get", { collection: "roadmap-action", id: "current" }),
+    ]);
+    if (version !== refreshVersion) return;
+    const action = response.doc;
+    const remaining = actionTTL - (Date.now() - action?.data.requestedAt);
+    const pending = action?.data.state === "pending";
+    const status = document.getElementById("action-status");
+    status.textContent = pending
+      ? remaining > 0 ? "Waiting for the dispatcher…" : "The dispatcher did not answer. Try again."
+      : action?.data.message ?? "";
+    clearTimeout(actionTimer);
+    if (pending && remaining > 0) actionTimer = setTimeout(refresh, remaining);
     const doc = view.docs[0];
     const list = document.getElementById("list");
     const meta = document.getElementById("meta");
-    renderUsage(doc?.data.usage);
+    renderUsage(doc?.data.usage, action);
     if (!doc) { meta.textContent = "The dispatcher has not run yet."; list.replaceChildren(); return; }
     meta.textContent = `Items come from ${doc.data.source} at ${doc.data.commit}. To add, reorder or change one, edit that file.`;
     const docs = new Map(live.docs.map((d) => [d.id, d]));
@@ -144,7 +195,7 @@ async function refresh() {
           card.append(completionDetails(i));
         } else {
           const detail = [i.needs.length && `Needs ${i.needs.join(", ")}`, i.touches.length && `Touches ${i.touches.join(", ")}`].filter(Boolean).join(" · ");
-          const link = state === "doing" || state === "blocked"
+          const link = i.doc
             ? sessionLink(i.doc.data.session?.split("/")[1] || i.sessionId, "Working session")
             : null;
           if (detail || link) {
@@ -161,13 +212,15 @@ async function refresh() {
             catch (e) { await refresh(); fail(e); }
           };
           card.append(go);
+        } else if ((state === "waiting" || state === "ready") && i.canStart) {
+          card.append(actionButton("Start now", { kind: "start", item: i.id }, action));
         }
         out.push(card);
       }
     }
     if (!out.length) out.push(el("p", "", "Every item is done."));
     list.replaceChildren(...out); fail();
-  } catch (e) { document.getElementById("meta").textContent = ""; fail(e); }
+  } catch (e) { if (version === refreshVersion) { document.getElementById("meta").textContent = ""; fail(e); } }
 }
 refresh();
 if (window.tandemDashboardToken) {

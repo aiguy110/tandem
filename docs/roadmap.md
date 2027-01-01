@@ -202,6 +202,11 @@ soonest. No session is woken while the Claude 5-hour limit is at 50% or more, th
 limit is more than 10 points ahead of an even pace, or usage can't be read. Items already
 begun skip the spacing, not the usage limits.
 
+On the Tandem Dev dashboard, **Refresh usage** checks the subscription for the
+current launch settings without waking work. **Start now** wakes only the selected
+item and skips the subscription check, not the spacing, dependency or concurrency
+rules. Completed and in-progress items link to their session when it was recorded.
+
 A session that takes an item without being woken for it, because the user asked, first creates
 the document as `{source, state: "doing", session: "<host>/<agent>"}`, with the values from its
 `address` in `messages_directory`. The script then watches that session instead of starting one.
@@ -209,7 +214,8 @@ the document as `{source, state: "doing", session: "<host>/<agent>"}`, with the 
 In a session woken for an item (the wake's context has `item` and `reason`):
 
 1. Read the item here on current `master`, and its document in the `roadmap` collection.
-   Work only on that item.
+   Work only on that item. Patch `session: "<host>/<agent>"` into the live
+   document so the dashboard can link to this session before the next sweep.
 2. Build, verify and land it, following `AGENTS.md` and the release policy. When you mark it
    **Done**, first patch its `roadmap` document with
    `{completion: {at: "<ISO 8601 timestamp>", sessionId: "<agent>"}}`, using your own

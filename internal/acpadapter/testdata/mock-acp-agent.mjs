@@ -39,6 +39,13 @@
 import process from 'node:process';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
+
+const accountConfig = process.env.TANDEM_MOCK_ACCOUNT_FILE
+  ? JSON.parse(readFileSync(process.env.TANDEM_MOCK_ACCOUNT_FILE, 'utf8'))
+  : undefined;
+const defaultModel = accountConfig?.model ?? 'mock-large';
+const quotaPools = accountConfig?.pools ?? (process.env.TANDEM_MOCK_QUOTA && JSON.parse(process.env.TANDEM_MOCK_QUOTA));
 
 process.stdin.on('end', () => process.exit(0));
 process.stdout.on('error', (e) => {
@@ -131,7 +138,7 @@ function handle(msg) {
           loadSession: true,
           sessionCapabilities: { list: true, fork: {}, ...(process.env.TANDEM_MOCK_ADDITIONAL_DIRECTORIES === 'true' ? { additionalDirectories: {} } : {}) },
           promptCapabilities: { image: process.env.TANDEM_MOCK_IMAGE_CAPABILITY !== 'false' },
-          ...(process.env.TANDEM_MOCK_QUOTA ? { quota: {} } : {}),
+          ...(quotaPools ? { quota: {} } : {}),
         },
       },
     });
@@ -139,8 +146,7 @@ function handle(msg) {
   }
   if (msg.method === '_omp/subagent/send_to_parent') return void sendToParent(msg);
   if (msg.method === 'quota/status') {
-    // TANDEM_MOCK_QUOTA is the JSON pools list.
-    send({ jsonrpc: '2.0', id: msg.id, result: { pools: JSON.parse(process.env.TANDEM_MOCK_QUOTA) } });
+    send({ jsonrpc: '2.0', id: msg.id, result: { pools: quotaPools } });
     return;
   }
   if (msg.method === 'session/list') {
@@ -192,7 +198,7 @@ function handle(msg) {
       sessionId,
       modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: 'Automatic' }] },
       configOptions: [
-        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'mock-large', options: [{ value: 'mock-large', name: 'Mock Large' }] },
+        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: defaultModel, options: [{ value: defaultModel, name: 'Mock Large' }] },
         { id: 'thought_level', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }] },
       ],
     } });

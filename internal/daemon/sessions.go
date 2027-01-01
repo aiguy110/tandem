@@ -52,12 +52,12 @@ func (d *server) openSessions(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	d.routes.exact(controlmcp.QuotaPath, d.agents.QuotaHandler(d.token, func(ctx context.Context, slug string) (registry.AgentQuota, error) {
+	d.routes.exact(controlmcp.QuotaPath, d.agents.QuotaHandler(d.token, func(ctx context.Context, slug string, refresh bool) (registry.AgentQuota, error) {
 		repo, profile, err := d.paddlerService.QuotaLaunch(ctx, slug)
 		if err != nil {
 			return registry.AgentQuota{}, err
 		}
-		return d.agents.PaddlerQuota(ctx, repo, profile)
+		return d.agents.PaddlerQuota(ctx, repo, profile, refresh)
 	}).ServeHTTP)
 	d.clientOptions.Registry = d.agents
 	d.clientOptions.SaveUpload, d.clientOptions.HasUploadDirectory = d.agents.Save, d.agents.HasConfiguredDirectory

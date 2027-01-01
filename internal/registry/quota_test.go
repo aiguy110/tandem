@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -22,14 +23,26 @@ func TestQuotaHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch := config.Launch{Cmd: node, Args: []string{mock}, Env: map[string]string{"TANDEM_MOCK_QUOTA": `[{"poolId":"plan","meters":[]}]`}}
+	accountFile := filepath.Join(t.TempDir(), "account.json")
+	configureAccount := func(model, pool string) {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{"model": model, "pools": []map[string]any{{"poolId": pool, "meters": []any{}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(accountFile, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configureAccount("mock-large", "plan")
+	launch := config.Launch{Cmd: node, Args: []string{mock}, Env: map[string]string{"TANDEM_MOCK_ACCOUNT_FILE": accountFile}}
 	r, db, cfg := phaseSetup(t, &phaseFactory{}, launch)
 	r.factory = DefaultFactory{Config: cfg}
 	repo := t.TempDir()
 	r.config.Harnesses["named"] = config.Harness{Agent: "fake"}
 	r.config.DefaultHarness = "named"
-	handler := r.QuotaHandler("tok", func(ctx context.Context, slug string) (AgentQuota, error) {
-		return r.PaddlerQuota(ctx, repo, slug)
+	handler := r.QuotaHandler("tok", func(ctx context.Context, slug string, refresh bool) (AgentQuota, error) {
+		return r.PaddlerQuota(ctx, repo, slug, refresh)
 	})
 	r.config.ACP.Agents["silent"] = config.Launch{Cmd: node, Args: []string{mock}}
 	r.config.ACP.Agents["broken"] = config.Launch{Cmd: filepath.Join(t.TempDir(), "missing")}
@@ -52,7 +65,7 @@ func TestQuotaHandler(t *testing.T) {
 	if rec := get("Bearer tok", "?agent=fake&paddler=roadmap"); rec.Code != http.StatusBadRequest {
 		t.Errorf("both targets: status %d", rec.Code)
 	}
-	launchQuota, err := r.PaddlerQuota(context.Background(), repo, "")
+	launchQuota, err := r.PaddlerQuota(context.Background(), repo, "", false)
 	if err != nil || launchQuota.Model != "mock-large" || launchQuota.Harness != "named" {
 		t.Fatalf("default harness quota = %+v (%v)", launchQuota, err)
 	}
@@ -63,10 +76,22 @@ func TestQuotaHandler(t *testing.T) {
 		e.fetchedAt = e.fetchedAt.Add(-2 * spawnOptionsRevalidateAfter)
 	}
 	r.spawnOptions.mu.Unlock()
-	if again, err := r.PaddlerQuota(context.Background(), repo, ""); err != nil || again.Model != "mock-large" {
+	if again, err := r.PaddlerQuota(context.Background(), repo, "", false); err != nil || again.Model != "mock-large" {
 		t.Fatalf("quota with a stale default model = %+v (%v)", again, err)
 	}
+	// A refresh must not use a previous default or account reading, even if
+	// both were freshly cached.
 	profile := store.Profile{ID: "roadmap", Name: "Roadmap", Agent: "fake", Harness: "named"}
+	if err := db.UpsertProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	configureAccount("new-provider/model", "new-provider:plan")
+	rec := get("Bearer tok", "?paddler=roadmap&refresh=true")
+	var fresh AgentQuota
+	if err := json.Unmarshal(rec.Body.Bytes(), &fresh); rec.Code != 200 || err != nil ||
+		fresh.Model != "new-provider/model" || len(fresh.Pools) != 1 || !quotaHasProvider(fresh.Pools, "new-provider") {
+		t.Fatalf("refreshed paddler quota = %s (%v)", rec.Body, err)
+	}
 	for _, model := range []string{"anthropic/opus", "openai-codex/gpt-6.2-sol"} {
 		profile.Model = model
 		if err := db.UpsertProfile(profile); err != nil {
@@ -75,12 +100,12 @@ func TestQuotaHandler(t *testing.T) {
 		rec := get("Bearer tok", "?paddler=roadmap")
 		var picked AgentQuota
 		if err := json.Unmarshal(rec.Body.Bytes(), &picked); rec.Code != 200 || err != nil ||
-			picked.Model != model || picked.Harness != "named" || picked.ReadAt != launchQuota.ReadAt || len(picked.Pools) != 1 {
+			picked.Model != model || picked.Harness != "named" || picked.ReadAt != fresh.ReadAt || len(picked.Pools) != 1 {
 			t.Fatalf("paddler quota for %s = %s (%v)", model, rec.Body, err)
 		}
 	}
 	var quota AgentQuota
-	rec := get("Bearer tok", "")
+	rec = get("Bearer tok", "")
 	if err := json.Unmarshal(rec.Body.Bytes(), &quota); err != nil || quota.Agent != "fake" || quota.ReadAt == 0 || len(quota.Pools) != 1 {
 		t.Fatalf("default agent quota = %s (%v)", rec.Body, err)
 	}

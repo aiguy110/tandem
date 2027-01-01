@@ -12,9 +12,9 @@ const items = table(
   "| 1.5 Bot | gate:quota | bot | |",
   "| 1.6 Search | | search | |",
 );
-const run = (live: Record<string, Partial<Live>> = {}, sessions: Record<string, string> = {}, gate = "", graph = items, pace = { usage: "", lastStart: 0 }) => {
+const run = (live: Record<string, Partial<Live>> = {}, sessions: Record<string, string> = {}, gate = "", graph = items, pace = { usage: "", lastStart: 0 }, action?: Parameters<typeof decide>[5]) => {
   const docs = new Map(Object.entries(live).map(([id, l]) => [id, { revision: 1, ...l } as Live]));
-  const plan = decide(graph, docs, new Map(Object.entries(sessions)), () => gate, now, pace);
+  const plan = decide(graph, docs, new Map(Object.entries(sessions)), () => gate, now, pace, action);
   return { ...plan, woken: plan.wakes.map((w) => `${w.item.id} ${w.reason}`), why: Object.fromEntries(plan.view.map((v) => [v.id, v.why])) };
 };
 const asks = { state: "blocked", blockedOn: { who: "user", what: "a choice" } } as const;
@@ -35,6 +35,32 @@ test("spacing does not delay begun items, but usage holds everything", () => {
   const held = run(live, {}, "", items, { usage: "used up", lastStart: 0 });
   expect(held.woken).toEqual([]);
   expect(held.why).toMatchObject({ "1.2": "its session stopped; used up", "1.6": "used up" });
+});
+
+test("refresh is read-only even when automatic work could start or be retried", () => {
+  const plan = run({ "1.2": { state: "doing", idleSince: 1 }, "1.6": { state: "ready" } }, {}, "", items, { usage: "", lastStart: 0 }, { kind: "refresh" });
+  expect(plan.woken).toEqual([]);
+  expect(plan.patches).toEqual([]);
+  expect(plan.view.find((row) => row.id === "1.6")?.canStart).toBe(true);
+});
+
+test("Start now selects only the requested item, without quota but with normal eligibility checks", () => {
+  const request = (item: string, live: Record<string, Partial<Live>> = {}, gate = "", lastStart = 0, sessions = {}) =>
+    run(live, sessions, gate, items, { usage: "used up", lastStart }, { kind: "start", item });
+  const due = { state: "blocked", blockedOn: { who: "external", what: "review", checkAfter: "2026-12-26" } } as const;
+  const doing = { state: "doing", idleSince: 1 } as const;
+  const ready = { state: "ready" } as const;
+  expect(request("1.6", { "1.2": doing }).woken).toEqual(["1.6 ready"]);
+  expect(request("1.6", { "1.6": ready }, "", now).woken).toEqual(["1.6 unblocked"]);
+  expect(request("1.6", { "1.6": ready }, "", now, { "1.6": "working" }).woken).toEqual([]);
+  expect(request("1.6", {}, "", now - SPACING_MS + 1).woken).toEqual([]);
+  expect(request("1.6", {}, "", now - SPACING_MS).woken).toEqual(["1.6 ready"]);
+  expect(request("1.6", { "1.6": due }).woken).toEqual([]);
+  expect(request("1.4").woken).toEqual([]);
+  expect(request("1.5", {}, "gate closed").woken).toEqual([]);
+  expect(request("1.3", { "1.2": doing }).woken).toEqual([]);
+  expect(request("1.6", { "1.2": doing, "1.5": doing }).woken).toEqual([]);
+  expect(request("1.1").woken).toEqual([]);
 });
 
 const DAY = 86_400_000;
