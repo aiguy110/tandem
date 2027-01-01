@@ -134,7 +134,7 @@ Design: [`federation.md` § Invite phrases](federation.md#invite-phrases).
 | Item | Needs | Touches | Done |
 |---|---|---|---|
 | 8.1 Lookup spike: publish and find an encrypted record through the Mainline DHT and through HTTPS pkarr relays, between two real networks and with UDP blocked. Measure how long it takes, how reliable it is, whether the record fits in 1,000 bytes, and what it adds to the helper's size. Find out which public relays accept such records. Record the results in the design. If they are good, mark this done and tell the user briefly. Ask for their go-ahead only if something is unfavorable, such as slow or unreliable lookups, no usable public relay, a record that doesn't fit, a much larger helper, or a needed change to the design. | 5.3, 5.4 | federation | 2026-12-31, no release |
-| 8.2 Phrases for agent invites: derive the keys, publish, republish and stop, and look up. **Create invite** offers a phrase as an option, and **Redeem invite** takes one. | 8.1 | federation, messaging | |
+| 8.2 Phrases for agent invites: derive the keys, publish, republish and stop, and look up. **Create invite** offers a phrase as an option, and **Redeem invite** takes one. | 8.1 | federation, messaging | v0.129.0 |
 | 8.3 Phrases for host pairing in Fleet View, where the issuer confirms the other host before it gets any access. | 8.2 | federation | |
 
 Done when the user can link two agents, or pair two hosts, by typing four words on the second
