@@ -40,6 +40,28 @@ it('groups by the feed blocking flag and counts only feed items', () => {
   expect(screen.getByText(/No notifications/)).toBeTruthy();
 });
 
+it.each([
+  { screen: 'phone', phone: true },
+  { screen: 'desktop', phone: false },
+])('opens the sessions rail from a card on a $screen, folding notifications only on a phone', ({ phone }) => {
+  vi.stubGlobal('matchMedia', () => ({ matches: phone }));
+  try {
+    useStore.setState({ approvalsRailCollapsed: false, sessionsRailCollapsed: true });
+    __testApplyServerMsg({ t: 'attention_feed', items: [
+      { id: 'turn-1', kind: 'turn_complete', subject: 'session-1', title: 'Turn complete', severity: 'success', blocking: false, raisedAt: 1, details: { seq: 8 } },
+    ] });
+    render(<ApprovalsRail />);
+    fireEvent.click(screen.getByText('session-1'));
+    const state = useStore.getState();
+    expect(state.focusedId).toBe('session-1');
+    expect(state.railReveal?.id).toBe('session-1');
+    expect(state.sessionsRailCollapsed).toBe(false);
+    expect(state.approvalsRailCollapsed).toBe(phone);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('dispatches browser-local system actions to the host and sends daemon actions with sourceRef', async () => {
   const send = vi.fn(async () => ({}));
   const openAdapters = vi.fn();

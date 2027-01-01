@@ -1438,8 +1438,11 @@ const saveSessionPanes = (panes: Record<string, PaneId>) => {
 // Rails collapse by default on narrow viewports (phones/small tablets), but the
 // user can still toggle them open regardless of width.
 const MOBILE_BREAKPOINT = '(max-width: 860px)';
-const isNarrowViewport = (): boolean =>
-  typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(MOBILE_BREAKPOINT).matches;
+// Below this width two open rails leave no room for the focus pane.
+const ONE_RAIL_BREAKPOINT = '(max-width: 640px)';
+const viewportMatches = (query: string): boolean =>
+  typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(query).matches;
+const isNarrowViewport = (): boolean => viewportMatches(MOBILE_BREAKPOINT);
 
 // Background sessions subscribe with a state-only snapshot (stateSnapshot), so
 // a page load on a slow link (e.g. a phone on a tailnet) downloads only the
@@ -2903,10 +2906,12 @@ export const useStore = create<StoreState>((set, get, api) => {
       if (subagentFolds !== st.subagentFolds) {
         try { localStorage.setItem(SUBAGENT_FOLDS_KEY, JSON.stringify(subagentFolds)); } catch { /* storage unavailable */ }
       }
+      const opening = openRail && st.sessionsRailCollapsed;
       return {
         subagentFolds,
         railReveal: { id, nonce: (st.railReveal?.nonce ?? 0) + 1 },
         sessionsRailCollapsed: st.sessionsRailCollapsed && !openRail,
+        approvalsRailCollapsed: st.approvalsRailCollapsed || (opening && viewportMatches(ONE_RAIL_BREAKPOINT)),
       };
     }),
     toggleApprovalsRail: () => set((st) => ({ approvalsRailCollapsed: !st.approvalsRailCollapsed })),
@@ -3897,7 +3902,7 @@ export const useStore = create<StoreState>((set, get, api) => {
         if (!session) return { error: 'That session is no longer open.' };
         get().focus(session.id);
         get().setPane('chat');
-        get().revealInRail(session.id);
+        get().revealInRail(session.id, true);
         return {};
       }
       console.warn('Unsupported notification action', { action });

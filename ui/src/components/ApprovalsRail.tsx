@@ -28,11 +28,12 @@ const SEVERITY_LABEL: Record<NotifSeverity, string> = {
 };
 const MCP_AUTH_PREFIX = 'mcp-auth:';
 
-// A card's session opens in the focus pane and is shown in the sessions rail.
+// A card's session opens in the focus pane and is shown in the sessions rail,
+// which opens if it was collapsed.
 function openSession(sessionId: string, completedTurnSeq?: number) {
   const state = useStore.getState();
   state.focus(sessionId, completedTurnSeq);
-  state.revealInRail(sessionId);
+  state.revealInRail(sessionId, true);
 }
 
 const ORDERS: { value: NotificationsOrder; label: string; title: string }[] = [
