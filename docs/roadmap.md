@@ -174,6 +174,22 @@ them. Report bugs found on the way separately instead of fixing them silently.
 Done when the UI's types can't drift from the daemon's, and a typical feature no longer has to
 edit the same few large files.
 
+## 11. Minions
+
+Design: [`minions.md`](minions.md).
+
+| Item | Needs | Touches | Done |
+|---|---|---|---|
+| 11.1 Inference for a linked host over its own Iroh protocol: omp's auth gateway and broker run by the home's daemon, a grant limited to chosen models, streaming, cancellation, the delta tunnel, and usage recorded at home. Measure the delay before the first token on a direct and on a relayed connection with a long conversation, and record it in the design. Ask the user only if the relayed case is too slow to use or the gateway doesn't fit. | | inference, federation | |
+| 11.2 Prebuilt, compressed binaries of Tandem's omp fork for amd64 and arm64, glibc and musl, with checksums, published where the minion script can download the version that matches its Tandem. | | release, omp-fork | |
+| 11.3 `tandem minion` and `scripts/minion.sh`: install into a private directory, join by phrase with or without confirmation, run one session, and clean up when dismissed, stopped or expired. Includes the home's side of the protocol, reconnecting, the root warning and `--stay`. Test on a machine without Tandem, omp or Bun, and on Alpine. | 11.1, 11.2 | federation, daemon | |
+| 11.4 `@minion` in the composer and quick send: the options, the phrase, the waiting message, the confirmation or the notice that one joined, and **Dismiss minion**. | 11.3 | federation, messaging, ui | |
+| 11.5 The viewer on the machine: a loopback collab relay in the daemon, and `omp join` from the script, view-only. | 11.3 | daemon, omp-fork | |
+| 11.6 The option to accept prompts on the minion: the omp fork hands a guest's prompts and interrupts to Tandem, which checks the option and marks them in the transcript. | 11.4, 11.5 | daemon, omp-fork, ui | |
+
+Done when one command and four words on a machine without Tandem give a session an agent
+there, which the user can watch from both ends and which leaves nothing of its own behind.
+
 ## Working through it
 
 [`.tandem/scripts/roadmap.ts`](../.tandem/scripts/roadmap.ts) runs every 30 minutes. It uses no model. It marks each item that can be
