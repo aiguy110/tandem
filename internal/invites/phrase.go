@@ -31,13 +31,15 @@ const (
 
 // What a phrase's record is for.
 const (
-	kindAgent = "agent"
-	kindHost  = "host"
+	kindAgent  = "agent"
+	kindHost   = "host"
+	kindMinion = "minion"
 )
 
 var (
-	errAgentPhrase = errors.New("this phrase invites an agent; enter it with an agent's external links")
-	errHostPhrase  = errors.New("this phrase pairs hosts; enter it in Fleet View")
+	errAgentPhrase  = errors.New("this phrase invites an agent; enter it with an agent's external links")
+	errHostPhrase   = errors.New("this phrase pairs hosts; enter it in Fleet View")
+	errMinionPhrase = errors.New("this phrase invites a minion; enter it with tandem minion")
 )
 
 // phraseRecord is the plaintext of a published record.
@@ -170,6 +172,8 @@ func (f found) of(kind string) (ticket, error) {
 		return f.ticket, nil
 	case f.kind == kindAgent:
 		return ticket{}, errAgentPhrase
+	case f.kind == kindMinion:
+		return ticket{}, errMinionPhrase
 	}
 	return ticket{}, errHostPhrase
 }
@@ -180,6 +184,9 @@ func phraseKey(phrase string) [32]byte { return sha256.Sum256([]byte(phrase)) }
 // for. Unless fresh is set it uses what an earlier lookup found.
 func (s *Service) resolve(ctx context.Context, text, kind string, fresh bool) (ticket, error) {
 	if strings.HasPrefix(strings.TrimSpace(text), "tandem-") {
+		if kind == kindMinion {
+			return ticket{}, errors.New("a minion joins with an invite phrase")
+		}
 		prefix := ticketPrefix
 		if kind == kindHost {
 			prefix = hostTicketPrefix
@@ -231,7 +238,7 @@ func (s *Service) lookup(ctx context.Context, phrase string) (found, error) {
 		return found{}, err
 	}
 	var r phraseRecord
-	if json.Unmarshal(plain, &r) != nil || r.ID == "" || r.Addr.ID == "" || r.Kind != kindAgent && r.Kind != kindHost {
+	if json.Unmarshal(plain, &r) != nil || r.ID == "" || r.Addr.ID == "" || r.Kind != kindAgent && r.Kind != kindHost && r.Kind != kindMinion {
 		return found{}, errors.New("the invite for this phrase is unreadable; the other host may run a newer Tandem")
 	}
 	if r.Addr.ID == s.tr.ID() {

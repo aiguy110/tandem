@@ -237,7 +237,7 @@ The connection streams replies and supports omp's delta tunnel for repeated turn
 
 The home records accepted omp broker usage reports in hourly Usage totals as
 `peer-inference`, grouped by peer and model. The reports are already aggregated, so they
-do not create individual rows in **Call records**. Use a private `OMP_CODING_AGENT_DIR`
+do not create individual rows in **Call records**. Use a private `PI_CODING_AGENT_DIR`
 on the linked host for these sessions; importing that transcript as an ordinary local omp
 session would count its usage again.
 

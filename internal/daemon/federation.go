@@ -14,7 +14,11 @@ import (
 // openFederation sets up the links to other hosts. They connect in linkFederation.
 func (d *server) openFederation(ctx context.Context) error {
 	var err error
-	loopback, err := federation.NewLoopbackLocal(d.origin, d.token, federation.ScopeTree)
+	scope := federation.ScopeTree
+	if d.runOpts.minion {
+		scope = federation.ScopeLocal
+	}
+	loopback, err := federation.NewLoopbackLocal(d.origin, d.token, scope)
 	if err != nil {
 		return fmt.Errorf("configure federation loopback: %w", err)
 	}
@@ -35,21 +39,24 @@ func (d *server) openFederation(ctx context.Context) error {
 	for _, child := range d.cfg.FederationChildren {
 		d.childLinks = append(d.childLinks, federation.ChildLink{URL: child.URL, Name: child.Name, JoinToken: child.JoinToken, ProxyURL: child.Proxy})
 	}
-	d.federationService, err = federation.New(federation.Options{
+	opts := federation.Options{
 		Store: d.db, Notifications: d.notificationCenter, ParentURL: d.parentURL, ProxyURL: d.cfg.ParentProxy,
 		Children: d.childLinks, JoinToken: d.cfg.FederationJoinToken,
 		Name: d.federationName, Endpoint: d.origin, Local: loopback, BuildVersion: buildinfo.Version,
 		Policy: policy,
-		// Each child that controls this host upstream gets its own private
-		// browser socket, so its subscriptions and events stay its own.
-		NewLocal: func() (federation.Local, error) {
-			return federation.NewLoopbackLocal(d.origin, d.token, federation.ScopeTree)
-		},
 		NewPeerLocal: func() (federation.Local, error) {
 			return federation.NewLoopbackLocal(d.origin, d.token, federation.ScopeLocal)
 		},
-	})
-	if err != nil {
+	}
+	if !d.runOpts.minion {
+		// Each child that controls this host upstream gets its own private
+		// browser socket, so its subscriptions and events stay its own.
+		opts.NewLocal = func() (federation.Local, error) {
+			return federation.NewLoopbackLocal(d.origin, d.token, federation.ScopeTree)
+		}
+	}
+	d.federationService, err = federation.New(opts)
+	if err != nil || d.runOpts.minion {
 		return err
 	}
 	d.routes.prefix("/internal/federation/", d.federationService.ServeHTTP)

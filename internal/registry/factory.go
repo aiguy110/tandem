@@ -43,6 +43,10 @@ type DefaultFactory struct {
 	// SessionEnv adds variables to every agent process a session launches
 	// (its inference credentials). Configured agent env wins on conflict.
 	SessionEnv func(sessionID string) map[string]string
+	// StandaloneACPDir runs a prebuilt ACP process without the managed runtime
+	// or inherited host environment. It changes the subprocess startup
+	// directory only: ACP still receives the session's workspace.
+	StandaloneACPDir string
 	// Sandboxes runs the sessions whose workspace is a sandbox. Without it
 	// those sessions cannot start.
 	Sandboxes *sandbox.Manager
@@ -141,6 +145,9 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 	if launch.ACP == nil {
 		return nil, errors.New("ACP launch is missing")
 	}
+	if f.StandaloneACPDir != "" {
+		return f.startStandaloneACP(ctx, req, launch.ACP)
+	}
 	// The pinned distribution says nothing about whether the JS runtime it runs
 	// on (or the shared browser MCP server) is present on this host yet.
 	progress.Report(ctx, "Checking JavaScript runtime…")
@@ -188,40 +195,11 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 		fs.Close()
 		return nil, err
 	}
-	var mcpServers []acpadapter.MCPServer
-	var notices []eventlog.Event
-	if f.MCPServers != nil {
-		progress.Report(ctx, "Preparing MCP servers…")
-		configured, err := f.MCPServers(req.SessionID, req.CWD)
-		if err != nil {
-			fs.Close()
-			host.Close(context.Background())
-			return nil, fmt.Errorf("load MCP servers: %w", err)
-		}
-		for _, server := range configured {
-			if server.AuthRequired {
-				// Handing the agent a server it cannot authenticate to only
-				// produces a harness-specific "run /mcp" dead end. Withhold
-				// it and say so in the transcript, with Tandem's own
-				// Authorize action.
-				notice, err := eventlog.Encode(mcpAuthRequiredEvent{Server: server.Name, ServerKey: server.AuthKey})
-				if err != nil {
-					slog.Error("MCP sign-in notice not recorded", "session_id", req.SessionID, "server", server.Name, "error", err)
-					continue
-				}
-				notices = append(notices, notice)
-				continue
-			}
-			env := make([]acp.EnvVariable, len(server.Env))
-			for i, variable := range server.Env {
-				env[i] = acp.EnvVariable{Name: variable.Name, Value: variable.Value}
-			}
-			headers := make([]acp.EnvVariable, len(server.Headers))
-			for i, header := range server.Headers {
-				headers[i] = acp.EnvVariable{Name: header.Name, Value: header.Value}
-			}
-			mcpServers = append(mcpServers, acpadapter.MCPServer{Name: server.Name, Type: server.Type, Command: server.Command, Args: server.Args, Env: env, URL: server.URL, Headers: headers})
-		}
+	mcpServers, notices, err := f.acpMCPServers(ctx, req)
+	if err != nil {
+		fs.Close()
+		host.Close(context.Background())
+		return nil, err
 	}
 	var grants *acpadapter.OutsideGrants
 	if f.OutsideGrants != nil {
@@ -234,6 +212,66 @@ func (f DefaultFactory) Start(ctx context.Context, req agentadapter.StartRequest
 		return nil, err
 	}
 	wrapped := &acpAdapter{Adapter: a, fs: fs, host: host, appender: proxy, events: make(chan eventlog.Event, 256)}
+	for _, notice := range notices {
+		wrapped.events <- notice
+	}
+	go wrapped.forwardEvents()
+	return wrapped, nil
+}
+
+func (f DefaultFactory) acpMCPServers(ctx context.Context, req agentadapter.StartRequest) ([]acpadapter.MCPServer, []eventlog.Event, error) {
+	if f.MCPServers == nil {
+		return nil, nil, nil
+	}
+	progress.Report(ctx, "Preparing MCP servers…")
+	configured, err := f.MCPServers(req.SessionID, req.CWD)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load MCP servers: %w", err)
+	}
+	servers := make([]acpadapter.MCPServer, 0, len(configured))
+	var notices []eventlog.Event
+	for _, server := range configured {
+		if server.AuthRequired {
+			// Withhold unreachable servers instead of sending the agent
+			// to a harness-specific sign-in dead end.
+			notice, err := eventlog.Encode(mcpAuthRequiredEvent{Server: server.Name, ServerKey: server.AuthKey})
+			if err != nil {
+				slog.Error("MCP sign-in notice not recorded", "session_id", req.SessionID, "server", server.Name, "error", err)
+				continue
+			}
+			notices = append(notices, notice)
+			continue
+		}
+		env := make([]acp.EnvVariable, len(server.Env))
+		for i, variable := range server.Env {
+			env[i] = acp.EnvVariable{Name: variable.Name, Value: variable.Value}
+		}
+		headers := make([]acp.EnvVariable, len(server.Headers))
+		for i, header := range server.Headers {
+			headers[i] = acp.EnvVariable{Name: header.Name, Value: header.Value}
+		}
+		servers = append(servers, acpadapter.MCPServer{Name: server.Name, Type: server.Type, Command: server.Command, Args: server.Args, Env: env, URL: server.URL, Headers: headers})
+	}
+	return servers, notices, nil
+}
+
+// startStandaloneACP leaves filesystem and shell tools to the agent. It
+// deliberately does not offer host-side terminal or child-session services.
+func (f DefaultFactory) startStandaloneACP(ctx context.Context, req agentadapter.StartRequest, launch *agentadapter.Launch) (agentadapter.Adapter, error) {
+	env := f.withSessionEnv(req.SessionID, launch.Env)
+	servers, notices, err := f.acpMCPServers(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	a, err := acpadapter.StartAdapter(ctx, acpadapter.AdapterConfig{
+		SessionID: req.SessionID, Cwd: req.CWD, ResumeSessionID: req.ResumeSessionID, CaptureReplay: req.CaptureReplay,
+		MCPServers: servers, Assets: f.Assets, UploadDir: uploads.SessionDir(f.Config.UploadsDir, req.SessionID),
+		Transport: acp.Config{Command: launch.Cmd, Args: launch.Args, Dir: f.StandaloneACPDir, Env: envListFrom([]string{}, env), Stderr: os.Stderr},
+	})
+	if err != nil {
+		return nil, err
+	}
+	wrapped := &acpAdapter{Adapter: a, appender: &eventAppender{fallback: req.Log}, events: make(chan eventlog.Event, 256)}
 	for _, notice := range notices {
 		wrapped.events <- notice
 	}
@@ -290,7 +328,10 @@ func envMap(list []string) map[string]string {
 }
 
 func envList(m map[string]string) []string {
-	out := append([]string{}, os.Environ()...)
+	return envListFrom(os.Environ(), m)
+}
+
+func envListFrom(out []string, m map[string]string) []string {
 	positions := make(map[string]int, len(out))
 	for i, entry := range out {
 		key, _, _ := strings.Cut(entry, "=")

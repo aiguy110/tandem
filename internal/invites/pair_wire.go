@@ -212,8 +212,11 @@ func (s *Service) DialPeer(ctx context.Context, grantID string) (*websocket.Conn
 
 func (s *Service) hostRoutes() http.Handler {
 	mux := http.NewServeMux()
-	handle(s, mux, "/v1/check", s.serveHostCheck)
-	handle(s, mux, "/v1/redeem", s.serveHostRedeem)
+	if !s.minionOnly {
+		handle(s, mux, "/v1/check", s.serveHostCheck)
+		handle(s, mux, "/v1/redeem", s.serveHostRedeem)
+		s.minionRoutes(mux)
+	}
 	handle(s, mux, "/v1/grant", s.serveHostGrant)
 	mux.HandleFunc("GET "+tunnelPath, s.serveTunnel)
 	return mux
@@ -304,6 +307,9 @@ func (s *Service) serveHostGrant(_ context.Context, peer string, in hostGrant) (
 	switch {
 	case in.Ended:
 		s.hostLinkGone(*l)
+	case s.isMinion(l.ID):
+		// Neither end can change a minion's access levels in place.
+		return struct{}{}, nil
 	case unfinished(l):
 		return nil, errUnfinished
 	case l.State != store.PeerLinkActive:
@@ -337,6 +343,8 @@ func (s *Service) mayTunnel(peer string, h http.Header) (*store.HostLink, error)
 		return nil, errUnfinished
 	case l.State != store.PeerLinkActive:
 		return nil, &wireError{codeEnded, "the host link ended"}
+	case !s.minionLive(l.ID):
+		return nil, store.ErrInviteEnded
 	case h.Get(hostHeader) != l.PeerHost:
 		return nil, refused("the host ID changed since the hosts were paired; pair them again")
 	case accessOf(*l).Grants == federation.LevelNone:

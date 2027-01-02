@@ -42,6 +42,9 @@ type GatewayClient struct {
 	Models []string
 }
 
+// GatewayClients is an immutable snapshot of the desired clients.
+type GatewayClients map[string]GatewayClient
+
 // Gateway owns a loopback omp gateway and, when omp has no broker configured,
 // a loopback broker serving the local omp credential store.
 type Gateway struct {
@@ -53,6 +56,7 @@ type Gateway struct {
 	// All mutable process and file state is serialized by gate.
 	dir          string
 	clients      []byte
+	configured   *GatewayClients
 	probeToken   string
 	gateway      *gatewayProcess
 	broker       *gatewayProcess
@@ -68,9 +72,10 @@ func NewGateway(opts GatewayOptions) *Gateway {
 	return &Gateway{opts: opts, life: life, cancel: cancel, gate: make(chan struct{}, 1)}
 }
 
-// Configure replaces the complete client set. An unchanged set needs no file
-// write or reload. The request's context bounds readiness, not child lifetime.
-func (g *Gateway) Configure(ctx context.Context, clients map[string]GatewayClient) (*url.URL, error) {
+// Configure reads the desired client snapshot after entering the gate, so a
+// queued caller cannot replace the configuration with an older snapshot.
+// The request's context bounds readiness, not child lifetime.
+func (g *Gateway) Configure(ctx context.Context, current func() *GatewayClients) (*url.URL, error) {
 	select {
 	case g.gate <- struct{}{}:
 		defer func() { <-g.gate }()
@@ -90,15 +95,6 @@ func (g *Gateway) Configure(ctx context.Context, clients map[string]GatewayClien
 	stop := context.AfterFunc(g.life, cancel)
 	defer stop()
 
-	entries, err := makeGatewayClientEntries(clients)
-	if err != nil {
-		return nil, err
-	}
-	config, err := json.Marshal(entries)
-	if err != nil {
-		return nil, err
-	}
-
 	if g.broker != nil && !g.broker.running() {
 		// The replacement broker will bind a new port. Its former gateway
 		// and optional reverse proxy must not outlive it.
@@ -107,13 +103,22 @@ func (g *Gateway) Configure(ctx context.Context, clients map[string]GatewayClien
 	if g.gateway != nil && !g.gateway.running() {
 		g.gateway = nil
 	}
-	if g.gateway == nil {
-		if err := g.start(ctx, config); err != nil {
-			g.stop()
+	clients := current()
+	if g.gateway == nil || clients != g.configured {
+		entries, err := makeGatewayClientEntries(*clients)
+		if err != nil {
 			return nil, err
 		}
-	} else {
-		if !bytes.Equal(config, g.clients) {
+		config, err := json.Marshal(entries)
+		if err != nil {
+			return nil, err
+		}
+		if g.gateway == nil {
+			if err := g.start(ctx, config); err != nil {
+				g.stop()
+				return nil, err
+			}
+		} else if !bytes.Equal(config, g.clients) {
 			// An unshared, model-less token proves omp applied this entire
 			// replacement, including removals or changes to existing tokens.
 			// No restart is needed and in-flight requests can finish.
@@ -135,15 +140,82 @@ func (g *Gateway) Configure(ctx context.Context, clients map[string]GatewayClien
 			}
 			g.clients, g.probeToken = config, probe
 		}
-		if g.probeToken != "" {
-			if err := g.gateway.awaitReload(ctx, g.probeToken); err != nil {
-				return nil, err
-			}
-			g.probeToken = ""
+		g.configured = clients
+	}
+	if g.probeToken != "" {
+		if err := g.gateway.awaitReload(ctx, g.probeToken); err != nil {
+			return nil, err
 		}
+		g.probeToken = ""
 	}
 	endpoint := *g.gateway.url
 	return &endpoint, nil
+}
+
+// ValidateModels checks exact chat model selections against the live catalog
+// without installing a temporary client or calling any provider.
+func (g *Gateway) ValidateModels(ctx context.Context, current func() *GatewayClients, models []string) error {
+	if len(models) == 0 {
+		return errors.New("select at least one minion model")
+	}
+	for _, model := range models {
+		provider, id, ok := strings.Cut(model, "/")
+		if !ok || provider == "" || id == "" || strings.TrimSpace(provider) != provider ||
+			strings.TrimSpace(id) != id || strings.Contains(model, "*") {
+			return fmt.Errorf("minion model %q must be an exact provider/model ID", model)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, gatewayStartupTimeout)
+	defer cancel()
+	target, err := g.Configure(ctx, current)
+	if err != nil {
+		return err
+	}
+	out, err := g.commandJSON(ctx, "auth-gateway", "token")
+	var result struct {
+		Token string `json:"token"`
+	}
+	if err != nil || json.Unmarshal(out, &result) != nil || !validGatewayToken(result.Token) {
+		return errors.New("could not read the local omp gateway bearer token")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.ResolveReference(&url.URL{Path: modelsPath}).String(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+result.Token)
+	client := &http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("omp gateway catalog returned HTTP %d", res.StatusCode)
+	}
+	type catalogModel struct {
+		Provider string `json:"provider"`
+		ID       string `json:"id"`
+		Kind     string `json:"kind"`
+	}
+	var catalog struct {
+		Models []catalogModel `json:"models"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 32<<20)).Decode(&catalog); err != nil {
+		return fmt.Errorf("read omp gateway catalog: %w", err)
+	}
+	for _, model := range models {
+		provider, id, _ := strings.Cut(model, "/")
+		if !slices.ContainsFunc(catalog.Models, func(m catalogModel) bool {
+			return m.Provider == provider && m.ID == id && (m.Kind == "" || m.Kind == "chat")
+		}) {
+			return fmt.Errorf("minion model %q is not in the omp gateway chat catalog", model)
+		}
+	}
+	return nil
 }
 
 // Close prevents future starts and stops the gateway before its broker path.
@@ -173,7 +245,7 @@ func (g *Gateway) stop() {
 		}
 		g.dir = ""
 	}
-	g.clients, g.probeToken, g.brokerEnv = nil, "", nil
+	g.clients, g.configured, g.probeToken, g.brokerEnv = nil, nil, "", nil
 }
 
 func (g *Gateway) start(ctx context.Context, config []byte) error {
@@ -207,7 +279,7 @@ func (g *Gateway) prepareBroker(ctx context.Context) error {
 	// Let omp resolve its own profile, dotenv, YAML and !command references.
 	// A failed health check still reports the configured URL; it is not a
 	// reason to substitute the credentials from this machine's local store.
-	out, err := g.commandJSON(ctx, "status")
+	out, err := g.commandJSON(ctx, "auth-broker", "status")
 	if ctx.Err() != nil {
 		return fmt.Errorf("resolve omp broker configuration: %w", ctx.Err())
 	}
@@ -224,7 +296,7 @@ func (g *Gateway) prepareBroker(ctx context.Context) error {
 		// omp has no option for placing its master bearer files outside its
 		// config root. Keep them under the normal private omp home/profile
 		// so credential/keyring paths and settings do not change.
-		out, err := g.commandJSON(ctx, "token")
+		out, err := g.commandJSON(ctx, "auth-broker", "token")
 		if ctx.Err() != nil {
 			return fmt.Errorf("read the local omp broker bearer token: %w", ctx.Err())
 		}
@@ -263,8 +335,8 @@ func (g *Gateway) prepareBroker(ctx context.Context) error {
 	return nil
 }
 
-func (g *Gateway) commandJSON(ctx context.Context, action string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, g.opts.Command, "auth-broker", action, "--json")
+func (g *Gateway) commandJSON(ctx context.Context, service, action string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, g.opts.Command, service, action, "--json")
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = time.Second
 	return cmd.Output()

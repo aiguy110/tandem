@@ -1,6 +1,7 @@
 # Minions
 
-**Status: Iroh inference implemented; minion install and lifecycle still planned.** Order and progress:
+**Status: install, join, inference and cleanup are available.** The local viewer and the
+`@minion` composer flow are planned. Order and progress:
 [`roadmap.md` § 11](roadmap.md#11-minions).
 
 A minion is a temporary agent on a machine that has no Tandem. One command and four words
@@ -9,18 +10,25 @@ session that asked for it, and removes itself when it is done.
 
 ## Using it
 
-1. In a session, the user types `@minion find out why this box drops off the network`. A
-   dialog asks for the [options](#options) and shows a [phrase](federation.md#invite-phrases)
-   of four words. The message waits, like one to an `@ad-hoc-peer`.
+1. On the home host, create an invite for an open local session. Use model IDs from
+   the [home inference gateway](#inference), including the provider prefix:
+
+   ```sh
+   tandem minion create --session ID --models PROVIDER/MODEL
+   ```
+
+   This prints a four-word [phrase](federation.md#invite-phrases) and the home key.
+   Use `--lifetime 2h` to change the deadline or `--no-confirm` to waive approval.
 2. On the other machine, someone runs the script and types the words when asked:
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/aiguy110/tandem/master/scripts/minion.sh | sh
    ```
 
-   A shorter address can come later; nothing else depends on it.
-3. The home host shows who wants to join, and the user confirms. The waiting message goes to
-   the session, whose agent now has a link to the minion and gives it the task.
+   To verify the home before joining, pass `--home-key HOME_KEY` to `sh -s --`.
+3. Compare the minion's key with the confirmation card on the home host, then approve it.
+   You can also run `tandem minion list` and `tandem minion approve MINION_ID` there.
+   The inviting session gets a messaging link once the minion has joined.
 
 The script reads the words from `/dev/tty`, because its stdin is the pipe. Without a terminal
 it takes them from `TANDEM_MINION_PHRASE`. They are never a command argument, which other users
@@ -33,25 +41,24 @@ Chosen on the home host for each minion. The minion sees them but cannot change 
 | Option | Default | Meaning |
 |---|---|---|
 | Confirm before it joins | on | Off lets the first machine that uses the phrase join at once, for when the user is about to walk over to it. |
-| Accept prompts on the minion | off | On lets whoever is at the minion's terminal prompt and interrupt it, not only watch. |
+| Accept prompts on the minion (planned) | off | On lets whoever is at the minion's terminal prompt and interrupt it, not only watch. |
 | Lifetime | 1 day | As for an [invite](federation.md#agent-invites), up to 30 days. |
-| Models | the session's model, if offered by the home gateway | The models the minion may use. If the session's model is unavailable, choose from the home gateway's catalog. |
+| Models | required | The models the minion may use, from the home gateway's catalog. |
 
-**Without confirmation** the phrase alone gives access to inference, so the dialog says so. The
+**Without confirmation** the phrase alone gives access to inference. The
 phrase still works once and for at most an hour, and the home host shows a notification with
 the machine's name, user and key, and **Dismiss minion**, as soon as one joins.
 
 **Keys.** The script shows the start of the home's key before it joins and of its own after,
 as for [host pairing](federation.md#host-links). Someone who overheard the phrase could pose as
 the home, and a false home could run commands on the machine, so comparing keys protects the
-machine as well. With confirmation off, the dialog shows the home's key next to the phrase, for
-the user to take along.
+machine as well. The home command prints the key next to the phrase.
 
 ## On the machine
 
 - **Install.** The script downloads the Tandem binary and a prebuilt omp for the machine's
   architecture and libc, checks their checksums, and puts them in one private directory. It
-  changes no shell profile, service or existing omp or Tandem configuration. An existing
+  changes no shell profile or existing omp or Tandem configuration. An existing
   Tandem on the machine is left alone. Linux only, like Tandem.
   Starting with the first release that includes prebuilt omp, the matching Tandem tag has
   `omp_linux_<amd64|arm64>_<glibc|musl>.gz` and a sibling `.gz.sha256` for each variant.
@@ -62,14 +69,18 @@ the user to take along.
   connects outward only, over Iroh.
 - **Commands run without asking**, with the permissions of whoever ran the script. The script
   says so before asking for the phrase, and adds a warning when that is root.
-- **End.** The minion ends when it is dismissed from home, stopped on the machine, or past its
-  deadline. It then stops its processes and deletes its directory, its transcript included; what
-  the agent found out is in its messages to the session. Files it changed elsewhere stay.
+- **End.** Use **Dismiss minion** on the home card or `tandem minion dismiss MINION_ID` on
+  home. On the minion machine, run the private `tandem minion stop` command printed by the
+  installer. The minion also ends at its deadline. It stops its processes and deletes its
+  directory, including its transcript. If stopped while disconnected, the home may not see
+  the stop and expires the grant at its deadline. Files changed outside the directory stay.
 - **Lost connections** don't end it. It keeps running and reconnects until the deadline, also
   when the terminal closes. After a reboot it does not come back, and what is left is the
-  directory; `--stay` installs a user service that restarts it until the deadline.
+  directory. Pass `--stay` to `sh -s --` to enable a systemd user service, removed when the
+  minion ends. It resumes when the user manager starts, at boot if lingering is already
+  enabled, otherwise at login. On Alpine without systemd, omit `--stay`.
 
-## Watching on the machine
+## Watching on the machine (planned)
 
 In a terminal, the script opens omp's own interface on the minion's session, so that whoever is
 there sees its replies, tool calls and subagents live. omp can already share an ACP session as
@@ -121,9 +132,9 @@ daemon, which passes them over the Iroh connection to the home.
   to the linked host. Minion omp must use its private agent directory, outside Tandem's regular
   omp history import, so the same usage is not counted from its transcript.
 
-The inference path can already be used with an ordinary
-[paired Iroh host](inference.md#iroh-peer-inference). Minion invites will set the model grant
-automatically; they are not available yet.
+The inference path also works with an ordinary
+[paired Iroh host](inference.md#iroh-peer-inference). Minion invites set the model grant
+automatically.
 
 ### First-token latency
 

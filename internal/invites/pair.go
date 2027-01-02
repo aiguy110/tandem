@@ -435,6 +435,9 @@ func (s *Service) SetHostGrant(id string, level federation.Level) (HostLinkInfo,
 	if level == federation.LevelDirectory {
 		return HostLinkInfo{}, HostAccess{Grants: level}.check()
 	}
+	if s.isMinion(id) {
+		return HostLinkInfo{}, errors.New("a minion's access is fixed; dismiss the minion to end it")
+	}
 	l, err := s.st.HostLink(id)
 	if err != nil {
 		return HostLinkInfo{}, err

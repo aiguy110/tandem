@@ -15,7 +15,10 @@ import (
 // RunOptions selects daemon runtime behavior without rewriting the user's
 // configuration file. ParentURL makes this daemon a child of that parent,
 // overriding settings.federation.parent.url.
-type RunOptions struct{ ParentURL string }
+type RunOptions struct {
+	ParentURL string
+	minion    bool
+}
 
 // Run loads runtime configuration and serves until SIGINT or SIGTERM.
 func Run(stdout io.Writer) error { return RunWithOptions(stdout, RunOptions{}) }

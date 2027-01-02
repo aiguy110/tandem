@@ -224,6 +224,10 @@ func runChannel(args []string, stdout, stderr io.Writer) int {
 
 // callDaemon calls the local daemon's HTTP API with its bearer token.
 func callDaemon(method, path string, body any) ([]byte, error) {
+	return callDaemonWithTimeout(method, path, body, 15*time.Second)
+}
+
+func callDaemonWithTimeout(method, path string, body any, timeout time.Duration) ([]byte, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
@@ -244,7 +248,7 @@ func callDaemon(method, path string, body any) ([]byte, error) {
 		}
 		reader = bytes.NewReader(data)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, "http://"+net.JoinHostPort(host, strconv.Itoa(cfg.Port))+path, reader)
 	if err != nil {

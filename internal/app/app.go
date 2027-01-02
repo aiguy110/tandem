@@ -26,7 +26,7 @@ import (
 	"github.com/mattn/go-isatty"
 )
 
-const usage = "usage: tandem [--parent URL|setup [--agent|--complete]|mcp add [--project] [--transport stdio|http] [--header 'Name: Value']... NAME COMMAND-or-URL [ARGS...]|acp status|acp fork AGENT [flags]|acp upstream AGENT|sandbox list|sandbox shell NAME [COMMAND...]|channel list|channel add NAME [--user HANDLE] [--to AGENT]...|channel revoke NAME|inference key list|inference key create NAME|inference key revoke NAME|telegram COMMAND|update|release-notes [VERSION|--since VERSION]|version|debug config]"
+const usage = "usage: tandem [--parent URL|setup [--agent|--complete]|mcp add [--project] [--transport stdio|http] [--header 'Name: Value']... NAME COMMAND-or-URL [ARGS...]|acp status|acp fork AGENT [flags]|acp upstream AGENT|sandbox list|sandbox shell NAME [COMMAND...]|channel list|channel add NAME [--user HANDLE] [--to AGENT]...|channel revoke NAME|inference key list|inference key create NAME|inference key revoke NAME|minion COMMAND|telegram COMMAND|update|release-notes [VERSION|--since VERSION]|version|debug config]"
 
 var stdinIsTerminal = func() bool {
 	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
@@ -159,6 +159,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) >= 1 && args[0] == "inference" {
 		return runInference(args[1:], stdout, stderr)
+	}
+	if len(args) >= 1 && args[0] == "minion" {
+		return runMinion(args[1:], stdout, stderr)
 	}
 	if len(args) >= 1 && args[0] == "release-notes" {
 		return runReleaseNotes(args[1:], stdout, stderr)

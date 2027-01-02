@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -31,11 +32,12 @@ func TestGatewayManagedBrokerAndReload(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
-	clients := map[string]GatewayClient{
+	clients := GatewayClients{
 		"link-a": {Token: "test-token-a", Models: []string{"cloud/a", "cloud/b"}},
 		"link-b": {Token: "test-token-b"},
 	}
-	u, err := g.Configure(ctx, clients)
+	current := func() *GatewayClients { return &clients }
+	u, err := g.Configure(ctx, current)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,11 +64,13 @@ func TestGatewayManagedBrokerAndReload(t *testing.T) {
 
 	// Reordering an equivalent set must neither replace the client's file
 	// nor restart either child, even when Configure calls overlap.
-	clients["link-a"] = GatewayClient{Token: "test-token-a", Models: []string{"cloud/b", "cloud/a", "cloud/a"}}
+	reordered := maps.Clone(clients)
+	reordered["link-a"] = GatewayClient{Token: "test-token-a", Models: []string{"cloud/b", "cloud/a", "cloud/a"}}
+	current = func() *GatewayClients { return &reordered }
 	done := make(chan error, 2)
 	for range 2 {
 		go func() {
-			result, err := g.Configure(ctx, clients)
+			result, err := g.Configure(ctx, current)
 			if err == nil && result.String() != u.String() {
 				err = fmt.Errorf("gateway changed address on idempotent Configure")
 			}
@@ -83,10 +87,12 @@ func TestGatewayManagedBrokerAndReload(t *testing.T) {
 		t.Fatal("equivalent client sets replaced the private file")
 	}
 
-	delete(clients, "link-b")
-	clients["link-a"] = GatewayClient{Token: "test-token-a", Models: []string{"cloud/b"}}
-	clients["link-c"] = GatewayClient{Token: "test-token-c", Models: []string{"cloud/c"}}
-	updated, err := g.Configure(ctx, clients)
+	replacement := GatewayClients{
+		"link-a": {Token: "test-token-a", Models: []string{"cloud/b"}},
+		"link-c": {Token: "test-token-c", Models: []string{"cloud/c"}},
+	}
+	current = func() *GatewayClients { return &replacement }
+	updated, err := g.Configure(ctx, current)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +104,7 @@ func TestGatewayManagedBrokerAndReload(t *testing.T) {
 	gatewayTestModels(t, u, "test-token-c", http.StatusOK, []string{"cloud/c"})
 
 	gatewayTestKill(t, g.gateway)
-	u, err = g.Configure(ctx, clients)
+	u, err = g.Configure(ctx, current)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +113,7 @@ func TestGatewayManagedBrokerAndReload(t *testing.T) {
 		t.Fatalf("unexpected process lifecycle before Close: %q", got)
 	}
 	gatewayTestKill(t, g.broker)
-	u, err = g.Configure(ctx, clients)
+	u, err = g.Configure(ctx, current)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +126,7 @@ func TestGatewayManagedBrokerAndReload(t *testing.T) {
 	if left, err := os.ReadDir(parent); err != nil || len(left) != 0 {
 		t.Fatal("runtime files survived gateway Close")
 	}
-	if _, err := g.Configure(ctx, clients); err == nil {
+	if _, err := g.Configure(ctx, current); err == nil {
 		t.Fatal("Configure restarted a closed gateway")
 	}
 }
@@ -139,13 +145,41 @@ func TestGatewayKeepsConfiguredBrokerAuth(t *testing.T) {
 	t.Cleanup(g.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	u, err := g.Configure(ctx, map[string]GatewayClient{"a": {Token: "peer-bearer"}})
+	clients := GatewayClients{"a": {Token: "peer-bearer"}}
+	u, err := g.Configure(ctx, func() *GatewayClients { return &clients })
 	if err != nil {
 		t.Fatal(err)
 	}
 	gatewayTestModels(t, u, "peer-bearer", http.StatusOK, []string{})
 	if got := gatewayTestEvents(t, events); got != "gateway start\n" {
 		t.Fatalf("configured broker unexpectedly replaced: %q", got)
+	}
+}
+
+func TestGatewayValidatesExactChatModelsFromCatalog(t *testing.T) {
+	command, events := gatewayTestCommand(t)
+	g := NewGateway(GatewayOptions{Command: command, Directory: t.TempDir()})
+	t.Cleanup(g.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	clients := GatewayClients{}
+	current := func() *GatewayClients { return &clients }
+	if err := g.ValidateModels(ctx, current, []string{"cloud/*"}); err == nil {
+		t.Fatal("accepted a wildcard minion grant")
+	}
+	if _, err := os.Stat(events); !os.IsNotExist(err) {
+		t.Fatalf("invalid model selection started gateway processes: %v", err)
+	}
+	if err := g.ValidateModels(ctx, current, []string{"cloud/a", "cloud/org/b"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, unavailable := range []string{"other/a", "cloud/b", "cloud/embedding"} {
+		if err := g.ValidateModels(ctx, current, []string{"cloud/a", unavailable}); err == nil || !strings.Contains(err.Error(), unavailable) {
+			t.Errorf("selection including %s: %v", unavailable, err)
+		}
+	}
+	if got := gatewayTestEvents(t, events); got != "broker start\ngateway start\n" {
+		t.Fatalf("catalog lookup restarted a process: %q", got)
 	}
 }
 
@@ -255,7 +289,11 @@ func TestGatewayHelperProcess(t *testing.T) {
 		fmt.Println(`{"reason":"not_configured"}`)
 		os.Exit(0)
 	case "token":
-		fmt.Println(`{"token":"managed-bearer"}`)
+		if args[0] == "auth-gateway" {
+			fmt.Println(`{"token":"catalog-bearer"}`)
+		} else {
+			fmt.Println(`{"token":"managed-bearer"}`)
+		}
 		os.Exit(0)
 	case "serve":
 	default:
@@ -296,6 +334,14 @@ func TestGatewayHelperProcess(t *testing.T) {
 		}
 		path := strings.TrimPrefix(args[3], "--clients=")
 		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == modelsPath {
+				if r.Header.Get("Authorization") != "Bearer catalog-bearer" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				io.WriteString(w, `{"models":[{"provider":"cloud","id":"a","kind":"chat"},{"provider":"cloud","id":"org/b"},{"provider":"cloud","id":"embedding","kind":"embedding"}]}`)
+				return
+			}
 			if r.URL.Path != "/v1/models" {
 				w.WriteHeader(http.StatusNotFound)
 				return

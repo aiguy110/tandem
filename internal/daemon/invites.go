@@ -36,6 +36,7 @@ func (d *server) openInvites(ctx context.Context) error {
 		Transport:     irohTransport,
 		HostInference: inference.serveHome,
 		OnHostChange:  inference.linksChanged,
+		MinionOnly:    d.runOpts.minion,
 		Rendezvous:    &rendezvous.Network{DHT: irohTransport, Relays: rendezvous.Relays},
 		SaveRelays:    func(r config.RelayConfig) (config.RelayConfig, error) { return config.SaveRelays(d.cfg.Home, r) },
 		OnChange: func() {
@@ -52,6 +53,12 @@ func (d *server) openInvites(ctx context.Context) error {
 	}
 	d.onNotificationAction(idPrefix(invites.MovePrefix), inviteAction)
 	d.onNotificationAction(idPrefix(invites.PairPrefix), inviteAction)
+	if !d.runOpts.minion {
+		d.onNotificationAction(idPrefix(invites.MinionPrefix), func(_ context.Context, id, action string) (string, error) {
+			return "", d.inviteService.HandleMinionAction(id, action)
+		})
+		d.openMinionAdmin(inference)
+	}
 	d.clientOptions.Invites = d.inviteService
 	return nil
 }

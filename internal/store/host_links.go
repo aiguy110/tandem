@@ -414,6 +414,13 @@ func (s *Store) ImportHostLink(l HostLink, peer IrohPeer) error {
 // replaceHostLinks ends what pairing the same hosts again supersedes. Both
 // hosts do it, so neither has to tell the other.
 func replaceHostLinks(tx *sql.Tx, endpointID string, at int64) error {
+	var minion bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM minions WHERE endpointId = ? AND state = ?)`, endpointID, PeerLinkActive).Scan(&minion); err != nil {
+		return err
+	}
+	if minion {
+		return errors.New("an active minion cannot be paired as a regular host")
+	}
 	_, err := tx.Exec(`UPDATE host_links SET state = ?, endReason = ?, endedAt = ?, notify = 0 WHERE endpointId = ? AND state = ?`,
 		PeerLinkEnded, HostLinkReplaced, at, endpointID, PeerLinkActive)
 	return err

@@ -108,6 +108,12 @@ func (s *Service) routePeer(env *Envelope) *Rejection {
 	}
 	link, known := s.peerLinkTo(env.From.Agent, env.To)
 	now := ms(s.now())
+	if !link.Active(now) && env.FromSession != "" && env.FromSession != env.From.Agent {
+		// Minions are linked to an exact session, not its paddler identity.
+		if direct, _ := s.peerLinkTo(env.FromSession, env.To); direct.Active(now) {
+			link = direct
+		}
+	}
 	if link.Active(now) {
 		if rej := maySendOn(link, *env); rej != nil {
 			return rej

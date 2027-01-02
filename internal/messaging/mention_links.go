@@ -60,6 +60,12 @@ func (s *Service) linkMention(ctx context.Context, sess *session.Session, from, 
 		return nil
 	}
 	log = log.With("to", dest.String())
+	if from.Agent != sess.ID {
+		if link, _ := s.peerLinkTo(sess.ID, dest); link.Active(ms(s.now())) {
+			log.Info("agent mention linked to this session by invite")
+			return nil
+		}
+	}
 	if known, err := s.peerMention(from.Agent, dest); known {
 		log.Info("agent mention of an agent linked by invite", "error", err)
 		return err

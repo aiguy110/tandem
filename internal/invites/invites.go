@@ -126,6 +126,7 @@ type Options struct {
 	// HostInference serves the separate streaming protocol, with the authenticated endpoint ID.
 	HostInference func(http.ResponseWriter, *http.Request, string)
 	OnHostChange  func()
+	MinionOnly    bool // this daemon accepts only the links that its home granted
 }
 
 type Service struct {
@@ -158,14 +159,17 @@ type Service struct {
 	publish  map[string]time.Time // when to publish the record of a phrase again, by grant
 	found    map[[32]byte]found   // tickets that phrases led to, by phraseKey
 
-	asked map[string]bool // questions for this host's user, by notification; tend's own
+	asked       map[string]bool // questions for this host's user, by notification; tend's own
+	minionOnly  bool
+	minionCards map[string]string // last shown state; only tend touches it
 }
 
 func New(o Options) *Service {
 	s := &Service{st: o.Store, msg: o.Messaging, fed: o.Federation, tr: o.Transport, rdv: o.Rendezvous, notes: o.Notifications, name: cleanName(o.HostName), now: o.Now,
 		saveRelays: o.SaveRelays, onChange: o.OnChange, onHostChange: o.OnHostChange,
 		wake: make(chan struct{}, 1), coolDown: map[string]time.Time{}, probed: map[string]time.Time{},
-		moving: map[string]bool{}, checked: map[string]int64{}, publish: map[string]time.Time{}, found: map[[32]byte]found{}, asked: map[string]bool{}}
+		moving: map[string]bool{}, checked: map[string]int64{}, publish: map[string]time.Time{}, found: map[[32]byte]found{}, asked: map[string]bool{},
+		minionOnly: o.MinionOnly, minionCards: map[string]string{}}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -576,7 +580,7 @@ func (s *Service) Revoke(id string) (Info, error) {
 	}
 	if ended {
 		slog.Info("invite revoked", "grant", id, "role", l.Role, "redeemed", l.EndpointID != "", "endpoint", l.LocalAgent, "peer_host", l.PeerHost)
-		s.linksChanged()
+		s.agentLinkEnded(id)
 		s.Wake()
 	}
 	if l, err = s.st.PeerLink(id); err != nil || l == nil {

@@ -1102,24 +1102,29 @@ func TestRoutedHostTopologyChangeRefreshesAgents(t *testing.T) {
 	}
 }
 
-func TestFederationWebSocketUpgradeUsesFallbackRouter(t *testing.T) {
+func TestServiceWebSocketUpgradeUsesFallbackRouter(t *testing.T) {
 	_, backend, _, _, _ := setupWS(t, 0)
-	called := make(chan struct{}, 1)
-	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called <- struct{}{}
-		http.Error(w, "federation route", http.StatusTeapot)
+	fallback := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "service route", http.StatusTeapot)
 	})
-	server := httptest.NewServer(New(Options{Token: "browser-secret", Registry: backend, Fallback: fallback}))
+	handler := New(Options{Token: "browser-secret", Registry: backend, Fallback: fallback})
+	t.Cleanup(handler.Close)
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/internal/federation/tunnel"
-	_, response, err := websocket.DefaultDialer.Dial(url, nil)
-	if err == nil || response == nil || response.StatusCode != http.StatusTeapot {
-		t.Fatalf("dial err=%v response=%#v", err, response)
-	}
-	select {
-	case <-called:
-	case <-time.After(time.Second):
-		t.Fatal("federation fallback was not called")
+	for _, path := range []string{"/internal/federation/tunnel", "/peer-inference/test-link/v1/tunnel"} {
+		t.Run(path, func(t *testing.T) {
+			url := "ws" + strings.TrimPrefix(server.URL, "http") + path
+			conn, response, err := websocket.DefaultDialer.Dial(url, nil)
+			if conn != nil {
+				conn.Close()
+			}
+			if response != nil {
+				defer response.Body.Close()
+			}
+			if err == nil || response == nil || response.StatusCode != http.StatusTeapot {
+				t.Fatalf("dial err=%v response=%#v", err, response)
+			}
+		})
 	}
 }
 

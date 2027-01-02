@@ -249,7 +249,7 @@ func (s *Service) peerEnded(link store.PeerLink) {
 	}
 	if ended {
 		slog.Info("peer link ended by the other host", "grant", link.ID, "endpoint", link.LocalAgent, "peer_host", link.PeerHost)
-		s.linksChanged()
+		s.agentLinkEnded(link.ID)
 	}
 }
 
@@ -304,8 +304,10 @@ type peerKey struct{}
 
 func (s *Service) inviteRoutes() http.Handler {
 	mux := http.NewServeMux()
-	handle(s, mux, "/v1/check", s.serveCheck)
-	handle(s, mux, "/v1/redeem", s.serveRedeem)
+	if !s.minionOnly {
+		handle(s, mux, "/v1/check", s.serveCheck)
+		handle(s, mux, "/v1/redeem", s.serveRedeem)
+	}
 	handle(s, mux, "/v1/messages", s.serveMessage)
 	handle(s, mux, "/v1/revoke", s.serveRevoke)
 	handle(s, mux, "/v1/hello", func(context.Context, string, struct{}) (any, error) { return struct{}{}, nil })

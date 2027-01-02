@@ -20,6 +20,7 @@ const brokerUsagePath = "/v1/usage/observed"
 type usageReportKey struct{}
 
 type peerUsageReport struct {
+	linkID    string
 	InstallID string `json:"installId"`
 	App       string `json:"app"`
 	Entries   []struct {
@@ -38,7 +39,7 @@ type peerUsageReport struct {
 // usageBroker sees the gateway's reports even when it uses an externally run
 // broker. We count a report only after the broker accepts it and never copy a
 // snapshot or other credentials into the ledger.
-func usageBroker(db *store.Store, identities map[string]string) func(*url.URL) (*url.URL, func(), error) {
+func usageBroker(db *store.Store, usageLink func(string) string) func(*url.URL) (*url.URL, func(), error) {
 	return func(upstream *url.URL) (*url.URL, func(), error) {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -48,7 +49,7 @@ func usageBroker(db *store.Store, identities map[string]string) func(*url.URL) (
 		proxy.ModifyResponse = func(r *http.Response) error {
 			report, _ := r.Request.Context().Value(usageReportKey{}).(*peerUsageReport)
 			if report != nil && r.StatusCode >= 200 && r.StatusCode < 300 {
-				recordPeerUsage(db, identities[report.InstallID], report)
+				recordPeerUsage(db, report.linkID, report)
 			}
 			return nil
 		}
@@ -62,8 +63,11 @@ func usageBroker(db *store.Store, identities map[string]string) func(*url.URL) (
 				r.Body.Close()
 				r.Body = io.NopCloser(bytes.NewReader(body))
 				var report peerUsageReport
-				if json.Unmarshal(body, &report) == nil && report.App == "tandem-peer-inference" && identities[report.InstallID] != "" {
-					r = r.WithContext(context.WithValue(r.Context(), usageReportKey{}, &report))
+				if json.Unmarshal(body, &report) == nil && report.App == "tandem-peer-inference" {
+					report.linkID = usageLink(report.InstallID)
+					if report.linkID != "" {
+						r = r.WithContext(context.WithValue(r.Context(), usageReportKey{}, &report))
+					}
 				}
 			}
 			proxy.ServeHTTP(w, r)

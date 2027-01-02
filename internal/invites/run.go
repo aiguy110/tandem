@@ -34,12 +34,25 @@ func (s *Service) Run(ctx context.Context) {
 	}()
 	t := time.NewTicker(loopEvery)
 	defer t.Stop()
+	expiry := time.NewTimer(time.Hour)
+	defer expiry.Stop()
 	for {
-		s.tend(ctx)
+		expiry.Stop()
+		next, phrases, err := s.tendMinions(s.now())
+		if err != nil {
+			slog.Error("minion upkeep failed", "error", err)
+		}
+		s.tend(ctx, !next.IsZero(), phrases)
+		var due <-chan time.Time
+		if !next.IsZero() {
+			expiry.Reset(next.Sub(s.now()))
+			due = expiry.C
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-due:
 		case <-s.wake:
 		}
 	}
@@ -87,7 +100,7 @@ func (s *Service) online(ctx context.Context) (iroh.Address, error) {
 }
 
 // tend does one round of upkeep.
-func (s *Service) tend(ctx context.Context) {
+func (s *Service) tend(ctx context.Context, minionNeeded bool, minionPhrases []openPhrase) {
 	now := s.now()
 	if err := s.st.PrunePeerLinks(now.Add(-keepEnded).UnixMilli()); err != nil {
 		slog.Error("old peer links could not be removed", "error", err)
@@ -118,7 +131,7 @@ func (s *Service) tend(ctx context.Context) {
 		slog.Error("host links lookup failed", "error", err)
 		return
 	}
-	needed = needed || hosts.needed
+	needed = needed || hosts.needed || minionNeeded
 	s.mu.Lock()
 	up, idle := s.up, now.Sub(s.lastUse) > idleStop
 	s.up = needed || up && !idle
@@ -134,7 +147,7 @@ func (s *Service) tend(ctx context.Context) {
 		slog.Error("Iroh peers are out of reach", "error", err)
 		return
 	}
-	for _, p := range s.toPublish(now, openPhrases(now, links, hosts.links)) {
+	for _, p := range s.toPublish(now, append(openPhrases(now, links, hosts.links), minionPhrases...)) {
 		go s.republish(ctx, p)
 	}
 	for _, l := range untold {

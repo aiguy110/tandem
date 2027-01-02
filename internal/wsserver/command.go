@@ -158,6 +158,10 @@ func (c *connection) handle(m clientMessage) {
 			slog.Debug("websocket command completed", "connection_id", c.id, "type", m.T, "session_id", m.SessionID, "elapsed_ms", elapsed.Milliseconds())
 		}
 	}()
+	if allow := c.server.opts.AllowCommand; allow != nil && !allow(m.T) {
+		c.commandError(m, fmt.Errorf("%s is not available on this daemon", m.T))
+		return
+	}
 	cmd, known := commandTable[m.T]
 	if cmd.local {
 		cmd.run(c, m)

@@ -85,6 +85,8 @@ type Backend interface {
 }
 
 type Options struct {
+	// AllowCommand can limit this daemon to a subset of the browser protocol.
+	AllowCommand   func(string) bool
 	PromptRequests *store.Store
 	Token          string
 	Registry       Backend
@@ -265,9 +267,10 @@ func (h *Handler) Close() {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Federation has its own WebSocket authentication and must reach the
-	// daemon's fallback router before the browser-socket upgrader below.
-	if strings.HasPrefix(r.URL.Path, "/internal/federation/") && h.opts.Fallback != nil {
+	// Federation and peer inference have their own WebSocket protocols and
+	// authentication. Route them before the browser-socket upgrader.
+	if h.opts.Fallback != nil && (strings.HasPrefix(r.URL.Path, "/internal/federation/") ||
+		strings.HasPrefix(r.URL.Path, "/peer-inference/")) {
 		h.opts.Fallback.ServeHTTP(w, r)
 		return
 	}
